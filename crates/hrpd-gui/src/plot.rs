@@ -5,7 +5,7 @@ use std::sync::Arc;
 use egui::{
     Align2, Color32, FontId, Key, PointerButton, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
-use hrpd_mcp::view::{MarkRow, Scattering};
+use hrpd_mcp::view::{Axis, MarkRow, Places, Scattering};
 use rsplot::{
     CurveSpec, ItemHandle, LineStyle, Margins, Plot1D, PlotInteractionMode, PlotResponse, Symbol,
     YAxis,
@@ -124,6 +124,7 @@ pub struct PatternPlot {
     lower: Plot1D,
     shown: Option<Arc<Shown>>,
     data: Observed,
+    places: Option<Places>,
     /// Points before which the lines are interrupted.
     breaks: Vec<usize>,
     uploaded: Option<Uploaded>,
@@ -148,7 +149,7 @@ impl PatternPlot {
     pub fn new(render: &egui_wgpu::RenderState) -> Self {
         let mut main = new_plot(render, 1);
         let mut lower = new_plot(render, 2);
-        lower.set_graph_x_label("2θ (°)");
+        lower.set_graph_x_label(Axis::default().title());
         lower.set_graph_y_label("obs − calc", YAxis::Left);
         main.set_graph_x_label("");
         Self {
@@ -156,6 +157,7 @@ impl PatternPlot {
             lower,
             shown: None,
             data: Observed::default(),
+            places: None,
             breaks: Vec::new(),
             uploaded: None,
             curves: Vec::new(),
@@ -252,6 +254,9 @@ impl PatternPlot {
             Some(curves) => Observed::with(curves, &shown.snapshot, &member.name),
             None => Observed::of(&shown.snapshot, &member.name).unwrap_or_default(),
         };
+        let params = &shown.snapshot.params;
+        self.places = Places::of(&member.setup, params, &member.name).ok();
+        self.lower.set_graph_x_label(self.data.axis.title());
         self.breaks = picture::breaks(&self.data.two_theta, &self.data.excluded.regions);
         // Kept until here so that no later calculation gets its address.
         self.shown = Some(Arc::clone(shown));
@@ -335,9 +340,9 @@ impl PatternPlot {
         if let Some((from, to)) = self.next.take() {
             self.zoom(from, to);
         }
-        let Some(member) = shown.snapshot.experiment.patterns.get(self.pattern) else {
+        if self.pattern >= shown.snapshot.experiment.patterns.len() {
             return;
-        };
+        }
         let mode = match self.drag {
             Drag::Zoom => PlotInteractionMode::Zoom,
             Drag::Move => PlotInteractionMode::Pan,
@@ -414,8 +419,8 @@ impl PatternPlot {
             for part in parts {
                 ui.painter().vline(to_x(angle), part.y_range(), line);
             }
-            let wavelength = member.setup.wavelength();
-            self.readout = picture::read(&self.data, marks, wavelength, angle);
+            let d = self.places.as_ref().and_then(|p| p.spacing(angle));
+            self.readout = picture::read(&self.data, marks, d, angle);
         } else {
             self.readout.clear();
         }
@@ -444,7 +449,7 @@ impl PatternPlot {
             self.from = pointer.press_origin().map(angle);
         }
         let to = pointer.interact_pos().map(angle)?;
-        let region = picture::marked(self.from?, to);
+        let region = picture::marked(self.data.axis, self.from?, to);
         if !pointer.primary_down() {
             self.from = None;
             self.marked = region;

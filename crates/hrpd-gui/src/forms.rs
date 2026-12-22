@@ -139,6 +139,7 @@ pub fn choices(label: &str) -> &'static [&'static str] {
     match label {
         "axis" => &["scattering_vector", "spindle"],
         "model" => &["sabine", "empirical"],
+        "pulse" => &["back_to_back", "ikeda_carpenter", "crossover"],
         "interpolation" => &["linear", "spline"],
         _ => &[],
     }

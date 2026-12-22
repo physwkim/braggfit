@@ -221,7 +221,7 @@ pub fn describe(origin: &Origin) -> String {
         },
         Command::SetSampling { pattern, sampling } => match sampling {
             Sampling::Point => format!("{pattern} is a step scan"),
-            Sampling::Bins { width } => format!("{pattern} is in bins of {width}°"),
+            Sampling::Bins { width } => format!("{pattern} is in bins of width {width}"),
         },
         Command::SetExcluded { pattern, regions } => match regions.is_empty() {
             true => format!("nothing excluded from {pattern}"),

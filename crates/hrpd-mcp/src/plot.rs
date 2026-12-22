@@ -4,6 +4,7 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
+use crate::axis::Axis;
 use crate::curves::{MarkRow, Scattering};
 
 const INK: [u8; 3] = [0x19, 0x19, 0x19];
@@ -31,6 +32,7 @@ const TITLE: f32 = 24.0;
 pub struct Figure<'a> {
     pub title: &'a str,
     pub range: [f64; 2],
+    pub axis: Axis,
     pub two_theta: &'a [f64],
     pub observed: &'a [f64],
     pub calculated: &'a [f64],
@@ -346,7 +348,7 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
         }
         pen -= 40.0;
     }
-    let label = "2θ (degrees)";
+    let label = figure.axis.title();
     let middle = 0.5 * (LEFT + width - RIGHT - canvas.width(label));
     canvas.text(label, middle, height - 12.0, SECOND_INK);
     canvas
@@ -380,6 +382,7 @@ mod tests {
             let png = draw(&Figure {
                 title: "",
                 range: [10.0, 50.0],
+                axis: Axis::Angle,
                 two_theta: &[10.0, 50.0],
                 observed: &[1.0, 2.0],
                 calculated: &[1.0, 2.0],

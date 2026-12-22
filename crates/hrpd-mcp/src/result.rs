@@ -239,15 +239,14 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
         }
     }
     if !judged.worst_regions.is_empty() {
-        text += "\nWorst regions (2theta)\n";
+        text += "\nWorst regions\n";
     }
     for region in &judged.worst_regions {
         let _ = writeln!(
             text,
-            "{}: {} to {}: {:.1}% of the misfit, worst {:+.1} sigma",
+            "{}: {}: {:.1}% of the misfit, worst {:+.1} sigma",
             region.pattern,
-            region.from,
-            region.to,
+            region.axis.named_range([region.from, region.to]),
             100.0 * region.share_of_misfit,
             region.worst
         );

@@ -1,6 +1,6 @@
 use egui::{CollapsingHeader, ScrollArea, Ui};
 use hrpd_engine::{Amount, Line, Member, Radiation, Restraint, Sampling, Weighting};
-use hrpd_mcp::view;
+use hrpd_mcp::view::{self, Axis};
 use hrpd_project::Command;
 use serde_json::{Value, json};
 
@@ -57,9 +57,15 @@ impl Model {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let part = |title: &str| CollapsingHeader::new(title).default_open(true);
             part("Data and radiation").show(ui, |ui| self.data(ui, desk, member, requests));
-            part("Peak shape").show(ui, |ui| {
-                self.shape(ui, desk, member, None);
-                self.resolution(ui, member, requests);
+            part("Peak shape").show(ui, |ui| match Axis::of(&member.setup) {
+                Axis::Angle => {
+                    self.shape(ui, desk, member, None);
+                    self.resolution(ui, member, requests);
+                }
+                Axis::Time => {
+                    let text = "that of the pulse, under Corrections";
+                    ui.label(colored(text, desk.colors.muted));
+                }
             });
             part("Background").show(ui, |ui| self.background(ui, desk, member, requests));
             part("Corrections").show(ui, |ui| self.corrections(ui, desk, member));
@@ -81,9 +87,11 @@ impl Model {
     ) {
         let setup = &member.setup;
         let pattern = || member.name.clone();
+        let axis = Axis::of(setup);
         let angles = &setup.data.two_theta;
         if let (Some(first), Some(last)) = (angles.first(), angles.last()) {
-            let text = format!("{} points, 2θ {first} to {last}°", angles.len());
+            let range = axis.named_range([*first, *last].map(|at| axis.round(at)));
+            let text = format!("{} points, {range}", angles.len());
             fact(ui, desk.colors, "data in use", &text);
         }
         ui.horizontal(|ui| {
@@ -99,12 +107,18 @@ impl Model {
                 }
             }
             let edit = egui::TextEdit::singleline(&mut self.range);
-            let edit = edit.hint_text("all, or 10 to 120").desired_width(110.0);
+            let hint = match axis {
+                Axis::Angle => "all, or 10 to 120",
+                Axis::Time => "all, or 5000 to 20000",
+            };
+            let edit = edit.hint_text(hint).desired_width(150.0);
             let response = ui.add(edit);
             name(ui.ctx(), response.id, "range of new data");
         });
         excluded(ui, desk, member);
-        lines(ui, desk, member);
+        if axis == Axis::Angle {
+            lines(ui, desk, member);
+        }
 
         let key = |what: &str| format!("{}: {what}", member.name);
         let kinds = ["X-rays".to_owned(), "neutrons".to_owned()];
@@ -141,20 +155,23 @@ impl Model {
                 })
             });
         }
-        let shown = setup.radius_mm.map_or_else(String::new, cells::number);
-        desk.line(ui, &key("radius"), "radius (mm)", &shown, |text| {
-            Ok(vec![Command::SetRadius {
-                pattern: pattern(),
-                radius_mm: cells::parse_optional(text)?,
-            }])
-        });
-        let hint = "of a Bragg-Brentano goniometer, brings in the displacement; empty without";
-        ui.label(colored(hint, desk.colors.muted));
+        if axis == Axis::Angle {
+            let shown = setup.radius_mm.map_or_else(String::new, cells::number);
+            desk.line(ui, &key("radius"), "radius (mm)", &shown, |text| {
+                Ok(vec![Command::SetRadius {
+                    pattern: pattern(),
+                    radius_mm: cells::parse_optional(text)?,
+                }])
+            });
+            let hint = "of a Bragg-Brentano goniometer, brings in the displacement; empty without";
+            ui.label(colored(hint, desk.colors.muted));
+        }
         let shown = match setup.sampling {
             Sampling::Point => String::new(),
             Sampling::Bins { width } => cells::number(width),
         };
-        desk.line(ui, &key("sampling"), "bin width (°)", &shown, |text| {
+        let caption = format!("bin width ({})", axis.unit());
+        desk.line(ui, &key("sampling"), &caption, &shown, |text| {
             let width = cells::parse_optional(text)?;
             Ok(vec![Command::SetSampling {
                 pattern: pattern(),
@@ -313,6 +330,8 @@ impl Model {
                 })
             },
         );
+        let snapshot = &desk.view.snapshot;
+        let fitted = |example: &Value| model::fitted(example, snapshot, member);
         let parts = |parts| {
             set(Background {
                 parts,
@@ -327,7 +346,7 @@ impl Model {
                 "Add part",
                 &now.parts,
                 &view::background_parts(),
-                Value::clone,
+                fitted,
                 parts,
             );
             if ui.button("Load measured background…").clicked() {
@@ -371,14 +390,17 @@ impl Model {
         for (index, phase) in member.setup.phases.iter().enumerate() {
             heading(ui, &phase.name);
             let [a, b, c, alpha, beta, gamma] = phase.cell().map(cells::number);
-            let text = format!("{a} {b} {c} Å   {alpha} {beta} {gamma}°");
+            let text = format!("{a} {b} {c} Å   {alpha} {beta} {gamma} degrees");
             fact(ui, desk.colors, "cell", &text);
             let atoms: Vec<String> = phase.sites().into_iter().map(|site| site.label).collect();
             fact(ui, desk.colors, "atoms", &atoms.join(", "));
             if ui.button(format!("Parameters of {}", phase.name)).clicked() {
                 requests.push(Request::Parameters(format!("{}/*", phase.name)));
             }
-            self.shape(ui, desk, member, Some(index));
+            let of_angles = Axis::of(&member.setup) == Axis::Angle;
+            if of_angles {
+                self.shape(ui, desk, member, Some(index));
+            }
             let shown = phase.symmetry().join("; ");
             let key = format!("{}: symmetry", phase.name);
             desk.line(ui, &key, "symmetry instead", &shown, |text| {
@@ -388,16 +410,19 @@ impl Model {
                     operations: operations.filter(|part| !part.is_empty()).collect(),
                 }])
             });
-            let words = ["those of the pattern", "own ones, added to those"].map(str::to_owned);
-            let key = format!("{}/{}: widths", member.name, phase.name);
-            let now = &words[usize::from(phase.own_widths)];
-            desk.choice(ui, &key, "widths", now, &words, |index| {
-                Ok(vec![Command::SetOwnWidths {
-                    pattern: member.name.clone(),
-                    phase: phase.name.clone(),
-                    own_widths: index == 1,
-                }])
-            });
+            if of_angles {
+                let words = ["those of the pattern", "own ones, added to those"];
+                let words = words.map(str::to_owned);
+                let key = format!("{}/{}: widths", member.name, phase.name);
+                let now = &words[usize::from(phase.own_widths)];
+                desk.choice(ui, &key, "widths", now, &words, |index| {
+                    Ok(vec![Command::SetOwnWidths {
+                        pattern: member.name.clone(),
+                        phase: phase.name.clone(),
+                        own_widths: index == 1,
+                    }])
+                });
+            }
             self.intensities(ui, desk, member, index, requests);
             scattering(ui, desk, member, phase);
             if member.setup.radiation == Radiation::Neutron {
@@ -547,13 +572,15 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
             regions,
         }]
     };
+    let axis = Axis::of(&member.setup);
+    let caption = format!("excluded ({})", axis.unit());
     let key = format!("{}: excluded", member.name);
     let shown = regions.iter().map(|[low, high]| format!("{low} to {high}"));
     let shown: Vec<_> = shown.collect();
     fields(
         ui,
         desk,
-        [&key, "excluded (°)", "excluded region"],
+        [&key, &caption, "excluded region"],
         &shown,
         |index, text| {
             let mut changed = regions.to_vec();
@@ -571,7 +598,13 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
     let left_out =
         measured.map_or(0, |all| all.two_theta.len()) - member.setup.data.two_theta.len();
     let text = match regions.is_empty() {
-        true => "as 20 to 21.5, or press exclude above the curves and drag".to_owned(),
+        true => {
+            let example = match axis {
+                Axis::Angle => "20 to 21.5",
+                Axis::Time => "8000 to 8200",
+            };
+            format!("as {example}, or press exclude above the curves and drag")
+        }
         false => format!("{left_out} points are excluded and count nowhere"),
     };
     ui.label(colored(text, desk.colors.muted));

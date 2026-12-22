@@ -14,7 +14,7 @@ use hrpd_engine::{
     Member, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
-use hrpd_mcp::view::Scattering;
+use hrpd_mcp::view::{self, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, magnetic};
 use hrpd_project::{Author, Command, Method, Origin, Project, Reply};
 use serde::de::DeserializeOwned;
@@ -1392,14 +1392,16 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     let list = |what: &str| offered[what].as_array().unwrap().clone();
 
     let mut taken = BTreeSet::new();
-    for example in list("corrections") {
+    let of_time = |example: &Value| example.get("time_of_flight").is_some();
+    let (times, corrections): (Vec<Value>, _) = list("corrections").into_iter().partition(of_time);
+    for example in corrections {
         let shown = set(json!({ "corrections": [example] }));
         assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
         taken.insert(kind(&example));
     }
     let shown = set(json!({ "corrections": [], "resolution": { "path": "made.irf", "res": 1 } }));
     taken.insert(kind(&shown["in_use"][0]["corrections"][0]));
-    assert_eq!(taken, variants::<TermSpec>(json!("no such")));
+    let mut corrections = taken;
 
     let mut taken = BTreeSet::new();
     for example in list("shapes") {
@@ -1417,6 +1419,110 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     let parts = shown["in_use"][0]["background_parts"].clone();
     taken.insert(kind(parts.as_array().unwrap().last().unwrap()));
     assert_eq!(taken, variants::<BackgroundSpec>(json!("no such")));
+
+    set(json!({
+        "shape": "default", "lines": [{ "wavelength": 1.0 }],
+        "background": { "terms": 1, "parts": [] },
+    }));
+    std::fs::write(folder.join("times.xy"), times_of_flight()).unwrap();
+    let load = json!({ "base_revision": shared.snapshot().revision, "path": "times.xy" });
+    client.call("load_data", load).unwrap();
+    for example in times {
+        let shown = set(json!({ "corrections": [example] }));
+        assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
+        corrections.insert(kind(&example));
+    }
+    assert_eq!(corrections, variants::<TermSpec>(json!("no such")));
+}
+
+/// Intensities of one over times (µs) that show spacings from 2 to 5 Å with a difC of 5000.
+fn times_of_flight() -> String {
+    let times = (0..900).map(|i| 10_000.0 * 1.001f64.powi(i));
+    times.map(|time| format!("{time:.3} 1\n")).collect()
+}
+
+#[test]
+fn a_pattern_of_times_of_flight_is_one_everywhere() {
+    let shared = project(60, 5);
+    let place = Place::new("times", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    let call = |tool: &str, change: Value| {
+        let mut asked = json!({ "base_revision": shared.snapshot().revision });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        client.call(tool, asked)
+    };
+    call("set_model", json!({ "radiation": "neutron" })).unwrap();
+    std::fs::write(folder.join("times.xy"), times_of_flight()).unwrap();
+    call("load_data", json!({ "path": "times.xy", "max": 23000 })).unwrap();
+    let bank = json!({ "time_of_flight": {
+        "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back",
+    } });
+    call("set_model", json!({ "corrections": [bank] })).unwrap();
+    let changes = json!([
+        { "name": "pattern/zero", "value": 20.0 },
+        { "name": "pattern/difA", "value": -3.0 },
+        { "name": "pattern/difB", "value": 5.0 },
+        { "name": "pattern/background/0", "value": 0.1, "refine": true },
+    ]);
+    call("set_parameters", json!({ "changes": changes })).unwrap();
+    call(
+        "set_model",
+        json!({ "excluded": [[15000, 15200]], "sampling": { "bins": { "width": 5.0 } } }),
+    )
+    .unwrap();
+
+    let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
+    assert_eq!(now["time_us"][0], 10_000.0);
+    assert_eq!(now["excluded"], json!([[15000.0, 15200.0]]));
+    assert_eq!(now["sampling"], json!({ "bins": { "width": 5.0 } }));
+    for name in ["two_theta", "lines", "shape", "axial", "radius_mm"] {
+        assert!(now.get(name).is_none(), "{name}");
+    }
+    let shown = client.raw("plot", json!({ "min": 12000, "max": 20000 }));
+    let shown = shown.unwrap();
+    assert!(shown.contains("time 12000 to 20000 µs"), "{shown}");
+    let refused = client.raw("plot", json!({ "min": 90000 })).unwrap_err();
+    assert!(refused.contains(" µs"), "{refused}");
+    let base = shared.snapshot().revision;
+    client.refine(base);
+    let regions = client.call("get_result", json!({})).unwrap()["worst_regions"].clone();
+    assert!(!regions.as_array().unwrap().is_empty());
+    for region in regions.as_array().unwrap() {
+        assert_eq!(region["axis"], "time_us");
+    }
+    for kind in ["xye", "curves", "report"] {
+        let asked = json!({ "kind": kind, "path": format!("{kind}.txt") });
+        client.call("export", asked).unwrap();
+        let text = std::fs::read_to_string(folder.join(format!("{kind}.txt"))).unwrap();
+        // The history has the commands, and the angle of the bank is one.
+        let of_times = text.replace("\"two_theta\":90.0", "");
+        assert!(!of_times.contains("theta"), "{text}");
+        assert!(!of_times.contains(['θ', '°']), "{text}");
+        assert!(text.contains(if kind == "report" { " µs" } else { "time_us" }));
+    }
+
+    let now = shared.snapshot();
+    let own = |name: &str| now.params[&format!("pattern/{name}")].value;
+    let rows = view::mark_rows(&now, &now.params, "pattern", [10_000.0, 23_000.0]).unwrap();
+    assert!(rows[0].marks.len() > 5);
+    for mark in &rows[0].marks {
+        let cell = ["a", "b", "c"].map(|axis| now.params[&format!("g/{axis}")].value);
+        let parts = mark.hkl.iter().zip(cell);
+        let square: f64 = parts.map(|(h, a)| (f64::from(*h) / a).powi(2)).sum();
+        let d = square.sqrt().recip();
+        let wanted = own("zero") + own("difC") * d + own("difA") * d * d + own("difB") / d;
+        assert!(
+            (mark.two_theta - wanted).abs() < 1.0e-6,
+            "{mark:?} {wanted}"
+        );
+    }
+    let curves = &view::curves(&shared, &now).unwrap()[0];
+    let points = curves.two_theta.iter().zip(&curves.calculated);
+    let highest = points.max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+    let nearest = (rows[0].marks.iter()).map(|mark| (mark.two_theta - highest).abs());
+    assert!(nearest.fold(f64::MAX, f64::min) < 60.0);
 }
 
 #[test]

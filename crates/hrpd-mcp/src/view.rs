@@ -11,6 +11,7 @@ use hrpd_project::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
+pub use crate::axis::{Axis, Places};
 pub use crate::bodies::{Centre, Form, Gathered, bodies, body, examples as example_bodies};
 use crate::cif;
 pub use crate::cif::{operation_text, with_esd};
@@ -148,6 +149,9 @@ pub fn pattern_name(snapshot: &Snapshot, asked: Option<&str>) -> Result<String, 
 /// What a snapshot holds, without its parameters. Only a magnetic structure has its numbers in it,
 /// as set_model takes them.
 pub fn model(snapshot: &Snapshot) -> Value {
+    /// What a pattern of times of flight does not have or use.
+    const OF_ANGLES: [&str; 4] = ["lines", "shape", "axial", "radius_mm"];
+
     let all = snapshot.experiment.patterns.iter();
     let own = all.flat_map(|member| &member.setup.phases);
     let own = own.filter(|phase| phase.magnetic.is_some());
@@ -194,10 +198,11 @@ pub fn model(snapshot: &Snapshot) -> Value {
         let measured = snapshot
             .measured(&member.name)
             .map_or(0, |d| d.two_theta.len());
-        json!({
+        let axis = Axis::of(setup);
+        let mut shown = json!({
             "name": member.name,
             "points": two_theta.len(),
-            "two_theta": [two_theta.first(), two_theta.last()],
+            axis.column(): [two_theta.first(), two_theta.last()],
             "excluded": snapshot.excluded(&member.name),
             "points_excluded": measured - two_theta.len(),
             "lines": setup.lines,
@@ -216,7 +221,11 @@ pub fn model(snapshot: &Snapshot) -> Value {
             "corrections": setup.terms.iter().map(|term| brief(&term.spec())).collect::<Vec<_>>(),
             "max_iterations": setup.max_iterations,
             "phases": phases.collect::<Vec<_>>(),
-        })
+        });
+        if let (Axis::Time, Some(shown)) = (axis, shown.as_object_mut()) {
+            shown.retain(|name, _| !OF_ANGLES.contains(&name.as_str()));
+        }
+        shown
     });
     json!(patterns.collect::<Vec<_>>())
 }
@@ -656,7 +665,7 @@ pub fn data_text(snapshot: &Snapshot, pattern: Option<&str>) -> Result<String, S
     let sigma = setup.sigma();
     let sigma = sigma.ok_or("the data have no standard uncertainty: choose a weighting first")?;
     Ok(hrpd_io::table(
-        &["two_theta", "observed", "sigma"],
+        &[Axis::of(setup).column(), "observed", "sigma"],
         &[&setup.data.two_theta, &setup.data.intensity, &sigma],
     ))
 }
@@ -672,7 +681,7 @@ pub fn curves_text(
     })?;
     Ok(hrpd_io::table(
         &[
-            "two_theta",
+            curves.axis.column(),
             "observed",
             "calculated",
             "background",

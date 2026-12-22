@@ -44,13 +44,13 @@ struct OpenProject {
 #[serde(deny_unknown_fields)]
 struct LoadData {
     base_revision: u64,
-    /// Text with the columns 2θ in degrees, intensity and, if known, its standard uncertainty.
+    /// Text with the columns 2θ in degrees (for a time-of-flight pattern the time in µs), intensity and, if known, its standard uncertainty.
     path: PathBuf,
     /// The pattern whose data these replace; not needed when there is only one.
     pattern: Option<String>,
-    /// Leaves out the points below this 2θ.
+    /// Leaves out the points below this 2θ or time.
     min: Option<f64>,
-    /// Leaves out the points above this 2θ.
+    /// Leaves out the points above this 2θ or time.
     max: Option<f64>,
 }
 
@@ -147,7 +147,7 @@ struct SetModel {
     /// brings in pattern/displacement (mm). The radius in an absorption correction is its own.
     radius: Option<RadiusName>,
     /// What a point of the data is: "point" of a step scan, or {"bins": {"width": 0.01}}, the mean
-    /// over a bin that wide (degrees 2θ), no wider than the points are apart.
+    /// over a bin that wide (degrees 2θ, or µs of time of flight), no wider than the points are apart.
     sampling: Option<SamplingName>,
     /// How points without a standard uncertainty are weighted.
     weighting: Option<WeightingName>,
@@ -159,20 +159,25 @@ struct SetModel {
     /// Replaces all emission lines of the pattern; the first is the reference. A single
     /// wavelength is one line.
     lines: Option<Vec<LineName>>,
-    /// Replaces all excluded regions of the pattern: [low, high] in 2θ (degrees), both limits
+    /// Replaces all excluded regions of the pattern: [low, high] in 2θ (degrees) or time of
+    /// flight (µs), both limits
     /// excluded too. Their points stay in the project and count nowhere: not in a fit, its
     /// agreement factors, a plot or an exported file. An empty list brings them back.
     excluded: Option<Vec<[f64; 2]>>,
     /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts, a
     /// refinable wavelength, widths of a further emission line, widths and shift of the magnetic
-    /// lines of a phase, single reflections); write out
+    /// lines of a phase, single reflections) and `time_of_flight`; write out
     /// those that stay, as list_models shows them. `phase` in one is the position in the phases of
-    /// the pattern, `line` that in its emission lines, both from 0.
+    /// the pattern, `line` that in its emission lines, both from 0. `time_of_flight` makes the
+    /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,
+    /// excluded regions, bins, background points and plots are then times in µs. It wants neutrons
+    /// and a single line, which is not used, and neither a radius nor a peak shape; load the data
+    /// before it. A spectrum has to cover the data.
     corrections: Option<Vec<Value>>,
     /// Adds the widths of the instrument from a file, in place of those of another file.
     resolution: Option<ResolutionName>,
     background: Option<BackgroundName>,
-    /// A measured background (2θ, intensity), as of an empty holder, that is scaled and added to
+    /// A measured background (2θ or time, intensity), as of an empty holder, that is scaled and added to
     /// the others in place of another measured one.
     background_file: Option<PathBuf>,
     /// Symmetry operations such as "-x,y+1/2,-z" for the phase, in place of those of its CIF; an
@@ -418,9 +423,9 @@ struct Which {
 struct Plot {
     /// Not needed when there is only one.
     pattern: Option<String>,
-    /// Lowest 2θ in degrees.
+    /// Lowest 2θ in degrees, or time of flight in µs.
     min: Option<f64>,
-    /// Highest 2θ in degrees.
+    /// Highest 2θ in degrees, or time of flight in µs.
     max: Option<f64>,
     /// Square roots of the intensities, to see weak peaks beside strong ones.
     #[serde(default)]
@@ -495,9 +500,9 @@ struct Export {
 enum Kind {
     /// The structure of a phase, with standard uncertainties after a refinement.
     Cif,
-    /// The observed data: 2θ, intensity, standard uncertainty.
+    /// The observed data: 2θ (`two_theta`) or time of flight in µs (`time_us`), intensity, standard uncertainty.
     Xye,
-    /// 2θ, observed, calculated, background, difference.
+    /// 2θ or time, observed, calculated, background, difference.
     Curves,
     /// The result, all parameters and the history as text.
     Report,
@@ -753,8 +758,8 @@ impl Server {
         let end = curves.two_theta.partition_point(|t| *t <= range[1]);
         if range[0] >= range[1] || end < start + 2 {
             return Err(format!(
-                "fewer than two points in this range: the pattern goes from {} to {}",
-                ends[0], ends[1]
+                "fewer than two points in this range: the pattern goes from {}",
+                curves.axis.range(ends)
             ));
         }
         let size = |asked: Option<u32>, least: u32, usual: u32| {
@@ -774,6 +779,7 @@ impl Server {
         let png = draw(&Figure {
             title: &title,
             range,
+            axis: curves.axis,
             two_theta: &curves.two_theta[start..end],
             observed: &curves.observed[start..end],
             calculated: &curves.calculated[start..end],
@@ -784,9 +790,8 @@ impl Server {
             height,
         })?;
         let words = format!(
-            "{title}: 2theta {} to {}, {} points",
-            range[0],
-            range[1],
+            "{title}: {}, {} points",
+            curves.axis.named_range(range),
             end - start
         );
         let png = base64::engine::general_purpose::STANDARD.encode(png);
@@ -854,7 +859,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Put the merged data of a file (2theta, intensity, optional sigma) in the place of those of a pattern."
+        description = "Put the merged data of a file (2theta or time of flight, intensity, optional sigma) in the place of those of a pattern."
     )]
     async fn load_data(
         &self,
@@ -897,12 +902,12 @@ impl Server {
             }
             let pcr = [
                 asked.data.is_some(),
+                asked.magnetic_form_factors.is_some(),
                 asked.pattern.is_some(),
                 asked.radius_mm.is_some(),
                 asked.drop_unsupported,
             ];
             if pcr.contains(&true) {
-                asked.magnetic_form_factors.is_some(),
                 return Err(
                     "`data`, `magnetic_form_factors`, `pattern`, `radius_mm` and \
                      `drop_unsupported` are for a PCR"
@@ -968,7 +973,9 @@ impl Server {
         .await
     }
 
-    #[tool(description = "The models that set_model can choose from and those in use.")]
+    #[tool(
+        description = "The models that set_model can choose from and those in use. Places and widths on the axis of a time-of-flight pattern, such as the nodes of a background, are times in µs."
+    )]
     async fn list_models(&self) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let snapshot = server.project()?.snapshot();
@@ -996,7 +1003,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, f′ and f″, own widths or magnetic structure of a phase; restraints and rigid bodies. New parameters start fixed."
+        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections, time of flight), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, f′ and f″, own widths or magnetic structure of a phase; restraints and rigid bodies. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -1358,7 +1365,7 @@ impl Server {
     }
 
     #[tool(
-        description = "A picture (PNG) of the observed and calculated patterns, their difference and the reflection marks of each phase, in a range of 2theta."
+        description = "A picture (PNG) of the observed and calculated patterns, their difference and the reflection marks of each phase, in a range of 2theta or time of flight."
     )]
     async fn plot(&self, Parameters(asked): Parameters<Plot>) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| server.picture(&asked)).await

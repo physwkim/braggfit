@@ -1,14 +1,15 @@
 //! What the plots draw, from the curves of a snapshot.
 
-use hrpd_mcp::view::{Curves, Mark, MarkRow, Scattering};
+use hrpd_mcp::view::{Axis, Curves, Mark, MarkRow, Scattering};
 use hrpd_project::Snapshot;
 
-/// The reflections of each phase, by angle.
+/// The reflections of each phase, in the order of their places.
 pub type Rows = Vec<MarkRow>;
 
 /// The observed data alone, where nothing can be calculated.
 #[derive(Clone, Debug, Default)]
 pub struct Observed {
+    pub axis: Axis,
     pub two_theta: Vec<f64>,
     pub observed: Vec<f64>,
     pub calculated: Option<Calculated>,
@@ -61,10 +62,9 @@ fn joined(regions: &[[f64; 2]]) -> Vec<[f64; 2]> {
     out
 }
 
-/// What a drag from one angle to another marks, in steps finer than those of any data here.
-pub fn marked(from: f64, to: f64) -> Option<[f64; 2]> {
-    let round = |angle: f64| (angle * 1e4).round() / 1e4;
-    let (low, high) = (round(from.min(to)), round(from.max(to)));
+/// What a drag from one place to another marks.
+pub fn marked(axis: Axis, from: f64, to: f64) -> Option<[f64; 2]> {
+    let (low, high) = (axis.round(from.min(to)), axis.round(from.max(to)));
     (low < high).then_some([low, high])
 }
 
@@ -78,8 +78,10 @@ pub struct Calculated {
 impl Observed {
     pub fn of(snapshot: &Snapshot, pattern: &str) -> Option<Self> {
         let mut members = snapshot.experiment.patterns.iter();
-        let data = &members.find(|member| member.name == pattern)?.setup.data;
+        let setup = &members.find(|member| member.name == pattern)?.setup;
+        let data = &setup.data;
         Some(Self {
+            axis: Axis::of(setup),
             two_theta: data.two_theta.clone(),
             observed: data.intensity.clone(),
             calculated: None,
@@ -89,6 +91,7 @@ impl Observed {
 
     pub fn with(curves: &Curves, snapshot: &Snapshot, pattern: &str) -> Self {
         Self {
+            axis: curves.axis,
             excluded: Excluded::of(snapshot, pattern),
             two_theta: curves.two_theta.clone(),
             observed: curves.observed.clone(),
@@ -185,11 +188,6 @@ pub fn window(two_theta: &[f64], from: f64, to: f64) -> std::ops::Range<usize> {
     start..two_theta.partition_point(|angle| *angle <= to).max(start)
 }
 
-pub fn d_spacing(two_theta: f64, wavelength: f64) -> Option<f64> {
-    let sine = (two_theta.to_radians() / 2.0).sin();
-    (sine > 0.0 && wavelength > 0.0).then(|| wavelength / (2.0 * sine))
-}
-
 pub fn nearest(rows: &Rows, two_theta: f64) -> Option<(&MarkRow, &Mark)> {
     let candidates = rows.iter().flat_map(|row| {
         let marks = &row.marks;
@@ -204,10 +202,10 @@ pub fn nearest(rows: &Rows, two_theta: f64) -> Option<(&MarkRow, &Mark)> {
     })
 }
 
-/// What the cursor points at.
-pub fn read(data: &Observed, rows: &Rows, wavelength: f64, two_theta: f64) -> String {
-    let mut text = format!("2θ {two_theta:.4}°");
-    if let Some(d) = d_spacing(two_theta, wavelength) {
+/// What the cursor points at, where the spacing is `d`.
+pub fn read(data: &Observed, rows: &Rows, d: Option<f64>, two_theta: f64) -> String {
+    let mut text = data.axis.named(two_theta);
+    if let Some(d) = d {
         text += &format!("   d {d:.5} Å");
     }
     let excluded = data.excluded.holds(two_theta) && !data.excluded.two_theta.is_empty();
@@ -237,8 +235,8 @@ pub fn read(data: &Observed, rows: &Rows, wavelength: f64, two_theta: f64) -> St
         };
         let (phase, indices) = (&row.phase, mark.indices());
         text += &format!(
-            "   nearest {kind}{phase} {indices} at {:.4}°",
-            mark.two_theta
+            "   nearest {kind}{phase} {indices} at {}",
+            data.axis.place(mark.two_theta)
         );
     }
     text
@@ -277,14 +275,18 @@ mod tests {
 
     #[test]
     fn a_drag_marks_the_same_region_in_either_direction() {
-        assert_eq!(marked(20.12344, 21.0), Some([20.1234, 21.0]));
-        assert_eq!(marked(21.0, 20.12344), Some([20.1234, 21.0]));
-        assert_eq!(marked(20.0, 20.00001), None);
+        let angles = |from, to| marked(Axis::Angle, from, to);
+        assert_eq!(angles(20.12344, 21.0), Some([20.1234, 21.0]));
+        assert_eq!(angles(21.0, 20.12344), Some([20.1234, 21.0]));
+        assert_eq!(angles(20.0, 20.00001), None);
+        let times = marked(Axis::Time, 9000.0, 8000.12344);
+        assert_eq!(times, Some([8000.12, 9000.0]));
     }
 
     #[test]
     fn the_cursor_reads_an_excluded_point_as_such() {
         let data = Observed {
+            axis: Axis::Angle,
             two_theta: vec![1.0, 4.0],
             observed: vec![10.0, 40.0],
             calculated: Some(Calculated {
@@ -298,7 +300,7 @@ mod tests {
                 regions: vec![[1.5, 3.5]],
             },
         };
-        let read = |angle| read(&data, &Vec::new(), 1.0, angle);
+        let read = |angle| read(&data, &Vec::new(), None, angle);
         assert!(
             read(2.9).ends_with("observed 30.0 (excluded)"),
             "{}",
@@ -344,13 +346,18 @@ mod tests {
             let (found, mark) = nearest(&rows, at).unwrap();
             assert_eq!((&*found.phase, mark.hkl[0]), (phase, h), "{at}");
         }
-        let text = |angle| read(&Observed::default(), &rows, 1.0, angle);
+        let text = |angle| read(&Observed::default(), &rows, None, angle);
         assert!(text(29.0).ends_with("nearest magnetic a (0 0 0) + k2 at 30.0000°"));
         assert!(text(19.0).ends_with("nearest a (2 0 0) at 20.0000°"));
         assert!(nearest(&Vec::new(), 1.0).is_none());
-        let d = d_spacing(60.0, 1.5).unwrap();
-        assert!((d - 1.5).abs() < 1e-12);
-        assert_eq!(d_spacing(0.0, 1.5), None);
+        let times = Observed {
+            axis: Axis::Time,
+            ..Observed::default()
+        };
+        assert_eq!(
+            read(&times, &rows, Some(1.5), 19.0),
+            "time 19.00 µs   d 1.50000 Å   nearest a (2 0 0) at 20.00 µs"
+        );
     }
 
     #[test]

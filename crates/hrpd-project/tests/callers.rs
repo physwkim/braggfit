@@ -209,7 +209,7 @@ fn data_are_replaced_and_a_phase_is_added_with_the_rest_kept() {
     };
     assert!(project.execute(load("other", None)).is_err());
     let error = project.execute(load("pattern", Some(25.0))).unwrap_err();
-    assert!(error.to_string().contains("no data in this 2θ range"));
+    assert!(error.to_string().contains("no data in this range"));
     project.execute(load("pattern", Some(15.0))).unwrap();
     let now = project.snapshot();
     let data = &now.experiment.patterns[0].setup.data;

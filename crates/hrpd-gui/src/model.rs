@@ -1,7 +1,7 @@
 //! Parts of the model as JSON, and the commands that put changed ones in their place.
 
 use hrpd_engine::{Body, Found, Line, Member, PeakShape, Quantity, Tls, Weighting};
-use hrpd_mcp::view::{self, Centre, Form, Gathered};
+use hrpd_mcp::view::{self, Axis, Centre, Form, Gathered};
 use hrpd_project::{Command, Snapshot};
 use serde_json::{Value, json};
 
@@ -109,13 +109,30 @@ pub fn set_particles(member: &Member, text: &str) -> Commands {
     }])
 }
 
-/// An example that the first phase of `member` can take: not every phase has the reflection of
-/// the one for single reflections.
+/// An example that `member` can take: its first phase need not have the reflection of the one for
+/// single reflections, and its data have their own range.
 pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
     let mut example = example.clone();
+    let axis = Axis::of(&member.setup);
+    let angles = &member.setup.data.two_theta;
+    let range = [angles.first(), angles.last()].map(|angle| angle.copied().unwrap_or(0.0));
+    for places in ["/points/points", "/time_of_flight/spectrum/table"] {
+        if let Some(Value::Array(nodes)) = example.pointer_mut(places) {
+            let last = (nodes.len() - 1) as f64;
+            for (index, node) in nodes.iter_mut().enumerate() {
+                let share = index as f64 / last;
+                node[0] = json!(match index {
+                    0 => range[0],
+                    _ if share == 1.0 => range[1],
+                    _ => axis.round(range[0] + (range[1] - range[0]) * share),
+                });
+            }
+        }
+    }
+    if let Some(covered) = example.pointer_mut("/time_of_flight/spectrum/coefficients/range") {
+        *covered = json!(range);
+    }
     if example.get("single").is_some() {
-        let angles = &member.setup.data.two_theta;
-        let range = [angles.first(), angles.last()].map(|angle| angle.copied().unwrap_or(0.0));
         let rows = view::mark_rows(snapshot, &snapshot.params, &member.name, range);
         let marks = rows.unwrap_or_default().into_iter().next();
         let marks = marks.map(|row| row.marks).unwrap_or_default();
@@ -158,6 +175,9 @@ pub fn replaced(list: &[Value], index: usize, spec: Value) -> Vec<Value> {
 /// Name of an example among others of its kind.
 pub fn example_name(example: &Value) -> String {
     let kind = crate::forms::kind(example).replace('_', " ");
+    if let Some(pulse) = example["time_of_flight"]["pulse"].as_str() {
+        return format!("{kind}, {}", pulse.replace('_', " "));
+    }
     match &example["size"]["shape"] {
         Value::Null => kind,
         Value::String(shape) => format!("{kind}, {shape}"),
@@ -239,7 +259,7 @@ pub fn atoms_of(body: &Body) -> String {
 pub fn measured(found: &Found) -> String {
     let unit = match found.quantity {
         Quantity::Distance { .. } => " Å",
-        Quantity::Angle { .. } => "°",
+        Quantity::Angle { .. } => " degrees",
         Quantity::Sum(_) => "",
     };
     let value = crate::cells::value(found.value, found.esd);

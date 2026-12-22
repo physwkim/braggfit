@@ -52,7 +52,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// The 2θ regions left out of a pattern, both edges included in what is left out.
+    /// The regions (2θ, or time of flight) left out of a pattern, both edges included in what is left out.
     #[must_use]
     pub fn excluded(&self, pattern: &str) -> &[[f64; 2]] {
         self.cuts.regions(pattern)
@@ -271,7 +271,7 @@ pub enum Command {
         pattern: String,
         path: PathBuf,
     },
-    /// Puts the data of a file in the place of those of a pattern, cut to a 2θ range. The excluded
+    /// Puts the data of a file in the place of those of a pattern, cut to a range of 2θ or time of flight. The excluded
     /// regions stay.
     LoadData {
         pattern: String,
@@ -279,7 +279,7 @@ pub enum Command {
         min: Option<f64>,
         max: Option<f64>,
     },
-    /// Leaves the points in these 2θ regions out of a pattern, `low <= 2θ <= high`, in place of the
+    /// Leaves the points in these regions out of a pattern, `low <= 2θ or time <= high`, in place of the
     /// regions given before. The project keeps the points. Regions may overlap.
     SetExcluded {
         pattern: String,
@@ -480,7 +480,7 @@ impl Change {
                 if data.two_theta.len() < 2 {
                     return Err(ProjectError::File {
                         path: path.display().to_string(),
-                        reason: "no data in this 2θ range".into(),
+                        reason: "no data in this range".into(),
                     });
                 }
                 Content::Data(Arc::new(data))
@@ -939,7 +939,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 && !(width.is_finite() && *width > 0.0)
             {
                 return Err(EngineError::Unsupported(format!(
-                    "a bin width of {width}°: it has to be above 0"
+                    "a bin width of {width}: it has to be above 0"
                 )));
             }
             member(&mut next, pattern)?.setup.sampling = *sampling;

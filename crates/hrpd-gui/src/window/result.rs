@@ -116,7 +116,8 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
         heading(ui, "Where the misfit is");
         for region in &judged.worst_regions {
             ui.horizontal(|ui| {
-                let text = format!("{:.2} to {:.2}°", region.from, region.to);
+                let ends = [region.from, region.to].map(|end| (end * 100.0).round() / 100.0);
+                let text = region.axis.range(ends);
                 if ui.link(text).on_hover_text("Show it").clicked() {
                     wanted = Some((region.pattern.clone(), region.from, region.to));
                 }

@@ -325,14 +325,19 @@ fn every_correction_shape_and_background_has_a_widget() {
             s.click(&label);
         });
     };
+    let mut times = Vec::new();
     for (button, examples) in [
         ("Add correction", view::corrections()),
         ("Add part", view::background_parts()),
     ] {
         for example in examples {
+            let kind = kind(&example);
+            if kind == "time_of_flight" {
+                times.push(example);
+                continue;
+            }
             chooses(&mut screen, button, &example_name(&example));
             note(&screen);
-            let kind = kind(&example);
             if matches!(kind, "single" | "march" | "line_widths") {
                 screen.reach(&format!("Remove {}", kind.replace('_', " ")));
                 screen.settle();
@@ -359,6 +364,24 @@ fn every_correction_shape_and_background_has_a_widget() {
             screen.picture("axial");
             enters(&mut screen, AXIAL, "");
         }
+    }
+
+    // A bank has none of what belongs to angles.
+    for remove in ["Remove line 2", "Remove the magnetic structure of g"] {
+        changes(&mut screen, remove, |s| {
+            s.reach(remove);
+            s.click(remove);
+        });
+    }
+    chooses(&mut screen, "shape first: shape", "default");
+    let lines = (0..600).map(|i| format!("{:.3} 5\n", 8000.0 * 1.001f64.powi(i)));
+    let file = folder.join("times.xy");
+    std::fs::write(&file, lines.collect::<String>()).unwrap();
+    loads(&mut screen, "Load data…", &file);
+    for example in times {
+        chooses(&mut screen, "Add correction", &example_name(&example));
+        note(&screen);
+        removes(&mut screen, kind(&example));
     }
     assert_eq!(
         reached,

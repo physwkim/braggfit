@@ -6,6 +6,7 @@ use hrpd_project::Snapshot;
 use phasesmith_crystallography::{PreparedReflectionGenerator, ReflectionRange, UnitCell};
 use serde::Serialize;
 
+use crate::axis::{Axis, Places};
 use crate::magnetic;
 
 const MAX_CANDIDATES: usize = 20_000_000;
@@ -14,6 +15,8 @@ const MAX_CANDIDATES: usize = 20_000_000;
 #[derive(Debug)]
 pub struct Curves {
     pub pattern: String,
+    pub axis: Axis,
+    /// Or the times: see `axis`.
     pub two_theta: Vec<f64>,
     pub observed: Vec<f64>,
     pub sigma: Option<Vec<f64>>,
@@ -25,6 +28,7 @@ impl Curves {
     pub fn new(pattern: &str, setup: &Setup, calculated: &[f64], background: &[f64]) -> Self {
         Self {
             pattern: pattern.to_owned(),
+            axis: Axis::of(setup),
             two_theta: setup.data.two_theta.clone(),
             observed: setup.data.intensity.clone(),
             sigma: setup.sigma(),
@@ -58,6 +62,8 @@ pub fn of_outcome(experiment: &Experiment, outcome: &Outcome) -> Vec<Curves> {
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Region {
     pub pattern: String,
+    /// Of `from` and `to`.
+    pub axis: Axis,
     pub from: f64,
     pub to: f64,
     /// Of the sum of ((observed - calculated) / σ)² over the pattern.
@@ -108,6 +114,7 @@ pub fn worst_regions(curves: &Curves) -> Vec<Region> {
             let part = residuals[start..end].iter().copied();
             Region {
                 pattern: curves.pattern.clone(),
+                axis: curves.axis,
                 from: curves.two_theta[start],
                 to: curves.two_theta[end - 1],
                 share_of_misfit: sum / total,
@@ -172,6 +179,7 @@ pub fn structures(snapshot: &Snapshot) -> Result<Vec<(String, Vec<Phase>)>, Stri
 /// Where a reflection stands in a pattern.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mark {
+    /// Or the time, for a pattern of times of flight.
     pub two_theta: f64,
     pub hkl: [i32; 3],
     /// The number, from 0, of the wave vector that is added to `hkl`.
@@ -213,8 +221,7 @@ pub struct MarkRow {
     pub marks: Vec<Mark>,
 }
 
-/// The reflections of a phase of one kind between `from` and `to`, for the first line of the pattern,
-/// with the shifts of the zero and of the specimen displacement.
+/// The reflections of a phase of one kind between `from` and `to`, as [`Places`] has them.
 pub fn marks(
     setup: &Setup,
     params: &Params,
@@ -223,32 +230,20 @@ pub fn marks(
     scattering: Scattering,
     [from, to]: [f64; 2],
 ) -> Result<Vec<Mark>, String> {
-    let line = setup.lines.first().ok_or("no wavelength")?;
-    let own = |name: &str| {
-        let own = params.get(&format!("{pattern}/{name}"));
-        own.map_or(0.0, |param| param.value)
-    };
-    let (zero, displacement) = (own("zero"), own("displacement"));
-    let shift = |two_theta: f64| {
-        let moved = setup.radius_mm.map_or(0.0, |radius| {
-            let cos = (0.5 * two_theta).to_radians().cos();
-            -(2.0 * displacement * cos / radius).to_degrees()
-        });
-        two_theta + zero + moved
-    };
+    let places = Places::of(setup, params, pattern)?;
     let place = |hkl, wave, d: f64| Mark {
-        two_theta: shift(2.0 * (0.5 * line.wavelength / d).min(1.0).asin().to_degrees()),
+        two_theta: places.place(d),
         hkl,
         wave,
         d,
     };
     let within = |mark: &Mark| (from..=to).contains(&mark.two_theta);
+    let [shortest, longest] = places.spacings([from, to])?;
     if scattering == Scattering::Magnetic {
         let Some(own) = &phase.magnetic else {
             return Ok(Vec::new());
         };
-        let widest = (0.5 * (to + 1.0).min(179.9)).to_radians().sin();
-        let found = magnetic::reflections(phase, own, 0.5 * line.wavelength / widest)?;
+        let found = magnetic::reflections(phase, own, shortest)?;
         let marks = found.iter().map(|r| place(r.hkl, Some(r.wave), r.spacing));
         return Ok(marks.filter(within).collect());
     }
@@ -256,10 +251,9 @@ pub fn marks(
     let [a, b, c, alpha, beta, gamma] = phase.cell();
     let generator = PreparedReflectionGenerator::new(group, true, MAX_CANDIDATES)
         .map_err(|error| error.to_string())?;
-    let range = ReflectionRange::CwTwoTheta {
-        min_deg: (from - 1.0).max(0.1),
-        max_deg: (to + 1.0).min(179.9),
-        wavelength_angstrom: line.wavelength,
+    let range = ReflectionRange::DSpacing {
+        min_angstrom: shortest,
+        max_angstrom: longest,
     };
     let cell = UnitCell {
         a_angstrom: a,

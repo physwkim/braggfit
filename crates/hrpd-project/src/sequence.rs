@@ -19,7 +19,7 @@ pub struct Sequence {
     pub method: Method,
     /// Whose data the files take the place of; may be left out if there is only one.
     pub pattern: Option<String>,
-    /// Each is cut to the 2θ range of the data it replaces.
+    /// Each is cut to the range of the data it replaces.
     pub files: Vec<PathBuf>,
     pub start: Start,
     /// CSV file with a line for each file, written as soon as this is done.
@@ -178,7 +178,7 @@ fn with_data(from: &Snapshot, member: usize, path: &Path) -> Result<Snapshot, St
     let (first, last) = (0.5 * (x[1] - x[0]), 0.5 * (x[x.len() - 1] - x[x.len() - 2]));
     let data = read.window(x[0] - first, x[x.len() - 1] + last);
     if data.two_theta.len() < 2 {
-        return Err("no data in the 2θ range of the pattern".into());
+        return Err("no data in the range of the pattern".into());
     }
     let regions = from.excluded(pattern).to_vec();
     next.observe(pattern, Arc::new(data), regions)

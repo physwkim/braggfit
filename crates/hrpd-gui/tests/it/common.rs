@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hrpd_engine::{Experiment, Line, Member, Phase, Radiation, Sampling, Setup, Weighting};
+use hrpd_engine::{
+    Experiment, IncidentSpectrum, Line, Member, Phase, PulseShape, Radiation, Sampling, Setup,
+    TermSpec, TimeOfFlight, Weighting,
+};
 use hrpd_gui::session::{Serving, Session};
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Method, Project};
@@ -54,6 +57,27 @@ fn filled(mut setup: Setup) -> Setup {
 
 pub fn project(points: usize) -> Project {
     Project::new(filled(setup(points, 1.0))).unwrap()
+}
+
+/// Times of flight from 8 to 23 ms in a bank at 90°.
+pub fn times() -> Project {
+    let mut setup = setup(2100, 1.0);
+    setup.data = Arc::new(Pattern {
+        two_theta: (0..2100).map(|i| 8000.0 * 1.0005f64.powi(i)).collect(),
+        intensity: vec![1.0; 2100],
+        sigma: None,
+    });
+    setup.radiation = Radiation::Neutron;
+    let bank = TimeOfFlight {
+        spectrum: Some(IncidentSpectrum::Table(vec![
+            [8000.0, 700.0],
+            [13_000.0, 1000.0],
+            [23_000.0, 400.0],
+        ])),
+        ..TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack)
+    };
+    setup.terms = vec![TermSpec::TimeOfFlight(bank).build(&setup.phases).unwrap()];
+    Project::new(filled(setup)).unwrap()
 }
 
 pub fn many_phases(points: usize, count: usize) -> Project {
