@@ -18,7 +18,9 @@ use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
 use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinateModel};
 
 use crate::data::Data;
-use crate::model::{Atom, Background, Beta, Contribution, Form, Param, Pattern, Pcr, Phase, Point};
+use crate::model::{
+    Atom, Background, Beta, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase, Point,
+};
 use crate::text::{At, Issue, Number};
 use anisotropy::{Crystal, anisotropy};
 use links::{Links, Unit};
@@ -646,11 +648,6 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
     if shifts.lambda.item.is_refined() {
         log.drop(shifts.lambda.line, "Lambda", "wavelengths are not refined");
     }
-    if let Some(more) = pattern.microabsorption
-        && let Some(param) = more.values().into_iter().find(|p| is_active(*p))
-    {
-        log.drop(param.line, "P0 Cp Tau", "this model of microabsorption");
-    }
     let range = pattern.range;
     if range.item.sent0.get() > range.item.min.get().max(0.0) {
         log.drop(
@@ -839,6 +836,16 @@ fn optics(
     };
     let [offset, depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !setting.is_round());
     let mu_r = optics.mu_r.get();
+    let mut constant = 1.0;
+    let given = pattern.microabsorption;
+    let mut rough = given.filter(|m| [m.p0, m.cp].into_iter().any(is_active));
+    if let Some(ignored) = rough
+        && (setting.is_round() || mu_r > 0.0)
+    {
+        let reason = "microabsorption is that of a flat plate, not of a cylinder";
+        log.drop(ignored.p0.line, "P0 Cp Tau", reason);
+        rough = None;
+    }
     let beside_axis = setting.is_round() && (is_active(shifts.sycos) || is_active(shifts.sysin));
     if options.radius_mm.is_some() || offset || depth || beside_axis {
         writeln!(toml, "radius_mm = {radius:?}").ok()?;
@@ -913,8 +920,13 @@ fn optics(
         }
     } else if mu_r < 0.0 {
         log.fatal(line, "muR", "is negative");
-    } else if depth {
+    } else if depth || rough.is_some() {
         writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
+    }
+    if let Some(rough) = rough {
+        constant = roughness(rough, toml, links, log)?;
+    }
+    if depth && mu_r == 0.0 {
         let value = shifts.sysin.item.value.get();
         if value < 0.0 {
             let mu = 5.0f64.to_degrees() / (radius * -value);
@@ -942,7 +954,39 @@ fn optics(
             log.drop(shifts.sysin.line, "SySin", reason);
         }
     }
-    Some(intensity)
+    Some(intensity * constant)
+}
+
+/// The `roughness` of a plate. Returns the constant part of the factor, which a project has in the
+/// scale.
+fn roughness(
+    rough: Microabsorption,
+    toml: &mut String,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<f64> {
+    let line = rough.p0.line;
+    let constant = 1.0 - rough.p0.item.value.get();
+    if constant <= 0.0 {
+        log.fatal(line, "P0", "leaves no intensity");
+        return None;
+    }
+    if rough.p0.item.is_refined() {
+        let reason = "is a factor of the scales here, with which it is refined";
+        log.note(line, "P0", reason);
+    }
+    let unit = Unit::scale(constant.recip());
+    let c = unit.of(rough.cp.item.value.get());
+    let tau = rough.tau.item.value.get();
+    writeln!(toml, "roughness = {{ c = {c:?}, tau = {tau:?} }}").ok()?;
+    for (name, param, unit, value) in [
+        ("pattern/roughness_c", rough.cp, unit, c),
+        ("pattern/roughness_tau", rough.tau, Unit::scale(1.0), tau),
+    ] {
+        links.set(name, value);
+        links.refine(name, param, unit, log);
+    }
+    Some(constant)
 }
 
 /// `polarization`. Returns by how much the program's intensities exceed ours for it.

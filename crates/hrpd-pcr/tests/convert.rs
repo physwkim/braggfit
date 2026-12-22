@@ -716,6 +716,31 @@ fn shifts_of_a_cylinder_are_offsets_from_the_axis() {
 }
 
 #[test]
+fn microabsorption_is_the_roughness_of_a_plate() {
+    let more = |line: &str| {
+        let text = with(
+            SINGLE,
+            "0.000000    0.00   0\n",
+            &format!("0.000000    0.00   1\n{line}"),
+        );
+        with(&text, "     16    !", "     18    !")
+    };
+    let text = more(" 0.2000 0.00 0.8000 171.00 0.0500 181.00\n");
+    let p = project(&text);
+    let roughness = &p.toml["specimen"]["plate"]["roughness"];
+    near(roughness["c"].as_float().unwrap(), 1.0);
+    near(p.value("pattern/roughness_c"), 1.0);
+    near(p.value("pattern/roughness_tau"), 0.05);
+    assert!(p.is_free("pattern/roughness_c") && p.is_free("pattern/roughness_tau"));
+    near(
+        p.value("Cubic/scale"),
+        0.8 * project(SINGLE).value("Cubic/scale"),
+    );
+    let none = project(&more(" 0.0 0.00 0.0 0.00 0.0500 0.00\n"));
+    assert!(none.toml.get("specimen").is_none());
+}
+
+#[test]
 fn neutrons_have_scattering_lengths_and_no_polarization() {
     let neutrons = with(SINGLE, "   0   7   2   4", "   1   7   2   4");
     let neutrons = with(&neutrons, "-0.03000   31.0", " 0.00000    0.0");
