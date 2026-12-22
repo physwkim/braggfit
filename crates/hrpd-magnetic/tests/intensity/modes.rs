@@ -1,9 +1,14 @@
-use crate::support::{M, Op, V, assert_same, factor, halved, mode_lines, of, powder};
+use crate::support::{
+    M, Op, Point, V, assert_same, axes, combine, cross, dot, factor, halved, mode_lines, of,
+    powder, reciprocal, scan,
+};
 use hrpd_magnetic::{
     Amplitudes, Atom, Complex64, Displacement, Error, Mode, ModeModel, ModeParameter,
-    ModeStructure, Model, Moment, Operation, Site, SitePart,
+    ModeStructure, Model, Moment, Operation, Orbit, Site, SitePart, SpaceGroup, helix, sine_wave,
 };
+use std::f64::consts::TAU;
 
+const TRICLINIC: [f64; 6] = [5.1, 6.3, 7.2, 82.0, 97.0, 108.0];
 const HEXAGONAL: [f64; 6] = [5.4, 5.4, 8.1, 90.0, 90.0, 120.0];
 const CUBIC: [f64; 6] = [5.2, 5.2, 5.2, 90.0, 90.0, 90.0];
 
@@ -34,6 +39,96 @@ fn mode(amplitudes: Amplitudes, coefficient: Complex64) -> Mode {
         real: coefficient.re,
         imaginary: coefficient.im,
     }
+}
+
+/// One atom in each of `size` cells, with its moment as a function of the turns k·R.
+fn block(cell: [f64; 6], k: V, size: [i32; 3], x: V, moment: impl Fn(f64) -> V) -> Vec<Point> {
+    let axes = axes(cell);
+    let mut points = Vec::new();
+    for h in 0..size[0] {
+        for i in 0..size[1] {
+            for l in 0..size[2] {
+                let r = [h, i, l].map(f64::from);
+                points.push(Point {
+                    place: combine(&axes, std::array::from_fn(|a| r[a] + x[a])),
+                    moment: moment(dot(k, r)),
+                    atom: 0,
+                    spread: ONE.map(|row| row.map(|u| 0.01 * u)),
+                    weight: 0.9,
+                });
+            }
+        }
+    }
+    points
+}
+
+/// The moment 1.7 across `axis` turned about it, by Rodrigues' formula in Cartesian axes.
+#[test]
+fn helices_of_both_hands_and_a_cycloid() {
+    let k = [1.0 / 7.0, 0.0, 0.4];
+    let size = [7, 1, 5];
+    let x = [0.11, 0.23, 0.37];
+    let own = axes(TRICLINIC);
+    // Along k in the axes a, b, c, and a direction that is not.
+    let q = combine(&reciprocal(&own), k);
+    let along: V = std::array::from_fn(|i| dot(reciprocal(&own)[i], q));
+    for axis in [along, [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]] {
+        let normal = combine(&own, axis);
+        let normal = normal.map(|c| c / dot(normal, normal).sqrt());
+        let start = own[usize::from(axis == [1.0, 0.0, 0.0])];
+        let start: V = std::array::from_fn(|c| start[c] - dot(start, normal) * normal[c]);
+        let start = start.map(|c| 1.7 * c / dot(start, start).sqrt());
+        let phase = 0.13;
+        for hand in [1.0, -1.0] {
+            let turned = |turns: f64| -> V {
+                let (sine, cosine) = (TAU * (hand * turns + phase)).sin_cos();
+                let side = cross(normal, start);
+                std::array::from_fn(|c| cosine * start[c] + sine * side[c])
+            };
+            let points = block(TRICLINIC, k, size, x, turned);
+            let expected = scan(TRICLINIC, &points, &[factor(20.0)], size, 1.9);
+
+            let mut amplitude = helix(TRICLINIC, axis).unwrap();
+            if hand < 0.0 {
+                amplitude = amplitude.map(|c| c.conj());
+            }
+            let coefficient = Complex64::from_polar(1.7, -hand * TAU * phase);
+            let model = ModeModel {
+                cell: TRICLINIC,
+                waves: vec![k],
+                sites: vec![site(
+                    x,
+                    &parse(&["x,y,z"]),
+                    vec![mode(vec![amplitude], coefficient)],
+                )],
+            };
+            let structure = ModeStructure::new(model).unwrap();
+            assert_same(&mode_lines(&structure, 1.9), &expected);
+        }
+    }
+}
+
+#[test]
+fn a_sine_wave() {
+    let k = [0.0, 0.3, 0.0];
+    let size = [1, 10, 1];
+    let x = [0.11, 0.23, 0.37];
+    let direction = [1.0, 2.0, -1.0];
+    let vector = combine(&axes(TRICLINIC), direction);
+    let vector = vector.map(|c| 2.3 * c / dot(vector, vector).sqrt());
+    let moment = |turns: f64| vector.map(|c| c * (TAU * (turns + 0.2)).cos());
+    let points = block(TRICLINIC, k, size, x, moment);
+    let expected = scan(TRICLINIC, &points, &[factor(20.0)], size, 1.6);
+    let amplitude = sine_wave(TRICLINIC, direction).unwrap();
+    let coefficient = Complex64::from_polar(2.3, -TAU * 0.2);
+    let modes = vec![mode(vec![amplitude], coefficient)];
+    let model = ModeModel {
+        cell: TRICLINIC,
+        waves: vec![k],
+        sites: vec![site(x, &parse(&["x,y,z"]), modes)],
+    };
+    let structure = ModeStructure::new(model).unwrap();
+    assert_same(&mode_lines(&structure, 1.6), &expected);
 }
 
 /// The same structure from a group and from two modes: positions, tensors and moments turn alike.
@@ -88,6 +183,65 @@ fn modes_on_the_images_of_an_atom() {
     })
     .unwrap();
     assert_same(&mode_lines(&structure, 1.2), &expected);
+}
+
+/// The chirality of the amplitude, along k.
+fn chirality(k: V, amplitude: [Complex64; 3]) -> f64 {
+    let [re, im] = [amplitude.map(|c| c.re), amplitude.map(|c| c.im)];
+    dot(k, cross(re, im))
+}
+
+#[test]
+fn domains_of_both_chiralities_and_of_every_arm_give_one_powder() {
+    let k = [0.0, 0.0, 0.2];
+    let group = ["-y,x,z", "z,x,y", "-x,-y,-z"];
+    let star = SpaceGroup::new(CUBIC, &parse(&group)).unwrap().star(k);
+    assert_eq!(star.arms.len(), 6);
+    let screw = helix(CUBIC, k).unwrap();
+    assert!((chirality(k, screw) - 0.2).abs() < 1.0e-12);
+
+    // Two atoms with ellipses of different phase, so that single reflections differ.
+    let places = [[0.0; 3], [0.3, 0.0, 0.4]];
+    let ellipse = [screw[0], 0.6 * screw[1], screw[2]];
+    let turned = ellipse.map(|c| c * Complex64::cis(0.7));
+    let atoms: Vec<(Orbit, Amplitudes)> = places
+        .iter()
+        .zip([ellipse, turned])
+        .map(|(&position, amplitude)| {
+            let orbit = Orbit {
+                images: parse(&["x,y,z"]),
+                positions: vec![position],
+            };
+            (orbit, vec![amplitude])
+        })
+        .collect();
+    let powder = |k: V, atoms: &[(Orbit, Amplitudes)]| {
+        let sites = atoms.iter().zip(places).map(|((orbit, amplitudes), at)| {
+            let modes = vec![mode(amplitudes.clone(), Complex64::from(2.0))];
+            site(at, &orbit.images, modes)
+        });
+        let model = ModeModel {
+            cell: CUBIC,
+            waves: vec![k],
+            sites: sites.collect(),
+        };
+        mode_lines(&ModeStructure::new(model).unwrap(), 1.3)
+    };
+    let image = |operation: &Operation| -> Vec<(Orbit, Amplitudes)> {
+        let images = atoms.iter().map(|(o, a)| star.image(operation, o, a));
+        images.collect()
+    };
+    let first = powder(k, &atoms);
+    for arm in &star.arms {
+        assert_same(&powder(arm.k, &image(&arm.operation)), &first);
+    }
+
+    let mut opposite = image(&parse(&["-x,-y,-z"])[0]);
+    for (_, amplitudes) in &mut opposite {
+        amplitudes[0] = amplitudes[0].map(|c| c.conj());
+        assert!(chirality(k, amplitudes[0]) < 0.0);
+    }
+    assert_same(&powder(k, &opposite), &first);
 }
 
 fn value(model: &mut ModeModel, parameter: ModeParameter) -> &mut f64 {
@@ -204,4 +358,5 @@ fn refuses_modes_that_do_not_fit() {
     };
     let error = ModeStructure::new(model).err();
     assert_eq!(error, Some(Error::Mode { site: 0, mode: 0 }));
+    assert_eq!(helix(CUBIC, [0.0; 3]), Err(Error::Direction([0.0; 3])));
 }

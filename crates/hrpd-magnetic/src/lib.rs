@@ -18,6 +18,7 @@ mod factor;
 mod form_factor;
 mod mode;
 mod operation;
+mod polarization;
 mod reflection;
 mod representation;
 mod star;
@@ -30,6 +31,7 @@ pub use form_factor::{FormFactor, RadialIntegral};
 pub use mode::{Mode, ModeModel, ModeParameter, ModeStructure, Site, SitePart};
 pub use num_complex::Complex64;
 pub use operation::{Fourth, Operation};
+pub use polarization::{helix, sine_wave};
 pub use reflection::{Reflection, Strength};
 pub use representation::Representation;
 pub use star::{Arm, Orbit, SpaceGroup, Star};
@@ -71,6 +73,8 @@ pub enum Error {
     },
     #[error("mode {mode} of site {site} has no wave, or not one amplitude for each atom")]
     Mode { site: usize, mode: usize },
+    #[error("{0:?} is not a direction")]
+    Direction([f64; 3]),
     #[error("the symmetry of its site does not allow the moment of atom {atom} in wave {wave}")]
     Forbidden { atom: usize, wave: usize },
     #[error("a smallest spacing of {0} Å gives too many reflections")]
