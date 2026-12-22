@@ -545,6 +545,7 @@ dependencies = [
  "phasesmith-model",
  "phasesmith-workflows",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 

@@ -6,7 +6,10 @@ use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hrpd_engine::{Anomalous, Formula, Line, Member, State, TermSpec, TextureAxis};
+use hrpd_engine::{
+    Anomalous, BackgroundSpec, ExtraSize, Formula, HklRule, HklShift, Interpolation, Line, Member,
+    SizeShape, State, TermSpec, TextureAxis,
+};
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
 };
@@ -31,6 +34,8 @@ fn history(project: &Project) -> Vec<Arc<Snapshot>> {
     }
 }
 
+const LAW: &str = "Made up\n0.02 -0.01 0.01 0.01 0.02 0\n0.02 -0.01 0.02 0.01 0.02 0\n";
+
 /// Two patterns with everything a file has to hold away from its default.
 fn everything() -> Project {
     let shape = |text| Some(serde_json::from_str(text).unwrap());
@@ -54,7 +59,53 @@ fn everything() -> Project {
             axis: TextureAxis::Spindle,
             r: 0.9,
         },
+        TermSpec::Harmonics {
+            phase: 0,
+            order: 4,
+            axis: TextureAxis::Spindle,
+        },
+        TermSpec::Strain {
+            phase: 0,
+            strain: 1.0e-3,
+            mixing: 0.25,
+        },
+        TermSpec::Size {
+            phase: 0,
+            diameter: 500.0,
+            mixing: 0.75,
+            shape: SizeShape::Quadratic,
+            extra: vec![
+                ExtraSize::Platelet([0, 0, 1]),
+                ExtraSize::Rule(HklRule::new([1, 1, 0], 2, 1).unwrap()),
+            ],
+        },
+        TermSpec::HklShifts {
+            phase: 0,
+            shifts: vec![HklShift::Cosine([0, 0, 1]), HklShift::Form(2)],
+        },
+        TermSpec::ResolutionFile {
+            text: LAW.into(),
+            res: 1,
+            bank: 0,
+            wavelengths: Some([1.0, 1.01]),
+        },
     ];
+    let parts = [
+        BackgroundSpec::Points {
+            points: vec![[15.0, 1.0], [30.0, 2.0], [55.0, 1.5]],
+            interpolation: Interpolation::Spline,
+        },
+        BackgroundSpec::Debye {
+            wavelength: 1.0,
+            distances: vec![1.6],
+        },
+        BackgroundSpec::Measured {
+            two_theta: vec![10.0, 60.0],
+            intensity: vec![3.0, 4.0],
+        },
+    ];
+    first.background_parts = parts.iter().map(|spec| spec.build().unwrap()).collect();
+    first.background_filter = Some(400);
     first.terms = (specs.iter().map(|spec| spec.build(&first.phases).unwrap())).collect();
     let mut second = setup(40);
     second.phases[0].own_widths = true;

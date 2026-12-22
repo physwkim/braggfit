@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Experiment, Line, Member, Params, PeakShape, Phase, Radiation, Sampling, Setup,
-    Site, TermSpec, Weighting,
+    Anomalous, BackgroundSpec, Experiment, Line, Member, Params, PeakShape, Phase, Radiation,
+    Sampling, Setup, Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Author, Command, Origin, ProjectError, Snapshot};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -78,6 +78,12 @@ struct SavedMember {
     shape: Option<PeakShape>,
     phases: Vec<SavedPhase>,
     background_terms: usize,
+    /// Since version 4.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    background_parts: Vec<BackgroundSpec>,
+    /// Since version 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background_filter: Option<usize>,
     max_iterations: usize,
     terms: Vec<TermSpec>,
 }
@@ -159,11 +165,10 @@ fn save_member(
         max_iterations,
         terms,
     } = setup;
-    if !background_parts.is_empty() || background_filter.is_some() {
-        return Err(format!(
-            "{name}: a project file holds a polynomial background alone"
-        ));
-    }
+    let parts = background_parts.iter().map(|part| {
+        let spec = part.spec();
+        spec.ok_or_else(|| format!("{name}: a project file cannot hold {part:?}"))
+    });
     let terms = terms.iter().map(|term| {
         let spec = term.spec();
         spec.ok_or_else(|| format!("{name}: a project file cannot hold {term:?}"))
@@ -192,6 +197,8 @@ fn save_member(
         shape: *shape,
         phases: phases.collect(),
         background_terms: *background_terms,
+        background_parts: parts.collect::<Result<_, _>>()?,
+        background_filter: *background_filter,
         max_iterations: *max_iterations,
         terms: terms.collect::<Result<_, _>>()?,
     })
@@ -254,6 +261,8 @@ fn load_member(
     }
     let terms = saved.terms.iter().map(|spec| spec.build(&phases));
     let terms = terms.collect::<Result<_, _>>();
+    let parts = saved.background_parts.iter().map(BackgroundSpec::build);
+    let parts = parts.collect::<Result<_, _>>();
     Ok(Member {
         name: saved.name,
         weight: saved.weight,
@@ -269,8 +278,8 @@ fn load_member(
             terms: terms.map_err(|error| error.to_string())?,
             phases,
             background_terms: saved.background_terms,
-            background_parts: Vec::new(),
-            background_filter: None,
+            background_parts: parts.map_err(|error| error.to_string())?,
+            background_filter: saved.background_filter,
             max_iterations: saved.max_iterations,
         },
     })

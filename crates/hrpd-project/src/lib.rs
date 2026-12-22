@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Calculation, EngineError, Experiment, Fraction, Member, Outcome, Param, Params, PeakShape,
-    Phase, RFactors, State, Status, Value, Weighting,
+    Background, BackgroundSpec, Calculation, EngineError, Experiment, Fraction, Measured, Member,
+    Outcome, Param, Params, PeakShape, Phase, RFactors, Setup, State, Status, TermSpec, Texture,
+    Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,9 @@ pub struct PatternReport {
     pub name: String,
     pub factors: RFactors,
     pub fractions: Vec<Fraction>,
+    /// Since version 4 of the project file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub textures: Vec<Texture>,
 }
 
 impl From<&Outcome> for Report {
@@ -93,6 +97,7 @@ impl From<&Outcome> for Report {
             name: fitted.name.clone(),
             factors: fitted.factors,
             fractions: fitted.fractions.clone(),
+            textures: fitted.textures.clone(),
         });
         Self {
             status: outcome.status.clone(),
@@ -147,6 +152,38 @@ pub enum Command {
         pattern: String,
         phase: Option<String>,
         shape: Option<PeakShape>,
+    },
+    /// Puts these in the place of the terms of a pattern: absorption, texture, size, strain, shifts
+    /// by indices and a resolution file. The parameters of a term that was there with the same
+    /// values stay; those of a new or changed one start from its values, fixed.
+    SetTerms {
+        pattern: String,
+        terms: Vec<TermSpec>,
+    },
+    /// Adds the widths in a resolution file to those of a pattern, in place of those of another
+    /// file. See [`TermSpec::ResolutionFile`].
+    LoadResolution {
+        pattern: String,
+        path: PathBuf,
+        res: i32,
+        #[serde(default)]
+        bank: usize,
+        wavelengths: Option<[f64; 2]>,
+    },
+    /// The background of a pattern: a polynomial of so many terms, parts on top of it and a
+    /// Fourier filter, see [`hrpd_engine::Setup::background_filter`]. Its parameters stay or start as
+    /// in [`Self::SetTerms`].
+    SetBackground {
+        pattern: String,
+        terms: usize,
+        #[serde(default)]
+        parts: Vec<BackgroundSpec>,
+        filter: Option<usize>,
+    },
+    /// Adds a measured background to that of a pattern, in place of another measured one.
+    LoadBackground {
+        pattern: String,
+        path: PathBuf,
     },
     /// Puts the data of a file in the place of those of a pattern, cut to a 2θ range.
     LoadData {
@@ -253,27 +290,37 @@ struct Change {
 enum Content {
     None,
     Data(Arc<Pattern>),
+    Text(String),
     Phase(Box<Phase>),
 }
 
 impl Change {
     fn read(command: Command) -> Result<Self, ProjectError> {
+        let pattern = |path: &Path| {
+            Pattern::read(path).map_err(|error| match error {
+                PatternError::Read { source, .. } => ProjectError::io(path)(source),
+                other => ProjectError::File {
+                    path: path.display().to_string(),
+                    reason: other.to_string(),
+                },
+            })
+        };
         let content = match &command {
             Command::LoadData { path, min, max, .. } => {
-                let file = |reason| ProjectError::File {
-                    path: path.display().to_string(),
-                    reason,
-                };
-                let data = Pattern::read(path).map_err(|error| match error {
-                    PatternError::Read { source, .. } => ProjectError::io(path)(source),
-                    other => file(other.to_string()),
-                })?;
+                let data = pattern(path)?;
                 let (min, max) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
                 let data = data.window(min, max);
                 if data.two_theta.len() < 2 {
-                    return Err(file("no data in this 2θ range".into()));
+                    return Err(ProjectError::File {
+                        path: path.display().to_string(),
+                        reason: "no data in this 2θ range".into(),
+                    });
                 }
                 Content::Data(Arc::new(data))
+            }
+            Command::LoadBackground { path, .. } => Content::Data(Arc::new(pattern(path)?)),
+            Command::LoadResolution { path, .. } => {
+                Content::Text(std::fs::read_to_string(path).map_err(ProjectError::io(path))?)
             }
             Command::AddPhase { name, path } => {
                 Content::Phase(Box::new(Phase::from_cif(name, path)?))
@@ -395,6 +442,10 @@ impl Project {
             | Command::SetWeighting { .. }
             | Command::SetWeight { .. }
             | Command::SetShape { .. }
+            | Command::SetTerms { .. }
+            | Command::LoadResolution { .. }
+            | Command::SetBackground { .. }
+            | Command::LoadBackground { .. }
             | Command::LoadData { .. }
             | Command::AddPhase { .. }
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
@@ -545,22 +596,57 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             phase,
             shape,
         } => {
-            let mut with = |shape| {
-                *slot(&mut next, pattern, phase.as_deref())? = shape;
-                hrpd_engine::initial_parameters(&*next.experiment)
+            *slot(&mut next, pattern, phase.as_deref())? = None;
+            let common = Arc::clone(&next.experiment);
+            *slot(&mut next, pattern, phase.as_deref())? = *shape;
+            renew(&mut next, current, &common)?;
+        }
+        Command::SetTerms { pattern, terms } => {
+            set_terms(&mut next, current, pattern, terms)?;
+        }
+        Command::LoadResolution {
+            pattern,
+            res,
+            bank,
+            wavelengths,
+            ..
+        } => {
+            let Content::Text(text) = &change.content else {
+                unreachable!("read before");
             };
-            // The names that are there whatever the shape.
-            let others = with(None)?;
-            let wanted = with(*shape)?;
-            let before = hrpd_engine::initial_parameters(&*current.experiment)?;
-            next.params.retain(|name, _| {
-                let stays = others.contains_key(name) && wanted.contains_key(name);
-                stays || !before.contains_key(name)
+            let mut terms = specs(&member(&mut next, pattern)?.setup)?;
+            terms.retain(|term| !matches!(term, TermSpec::ResolutionFile { .. }));
+            terms.push(TermSpec::ResolutionFile {
+                text: text.clone(),
+                res: *res,
+                bank: *bank,
+                wavelengths: *wavelengths,
             });
-            for (name, param) in wanted {
-                next.params.entry(name).or_insert(param);
-            }
-            hrpd_engine::check_ties(&next.params)?;
+            set_terms(&mut next, current, pattern, &terms)?;
+        }
+        Command::SetBackground {
+            pattern,
+            terms,
+            parts,
+            filter,
+        } => {
+            let built = parts.iter().map(BackgroundSpec::build);
+            let built = built.collect::<Result<_, _>>()?;
+            set_background(&mut next, current, pattern, *terms, built, *filter)?;
+        }
+        Command::LoadBackground { pattern, .. } => {
+            let Content::Data(data) = &change.content else {
+                unreachable!("read before");
+            };
+            let setup = &member(&mut next, pattern)?.setup;
+            let (terms, filter) = (setup.background_terms, setup.background_filter);
+            let measured = |part: &Arc<dyn Background>| {
+                matches!(part.spec(), Some(BackgroundSpec::Measured { .. }))
+            };
+            let mut parts = setup.background_parts.clone();
+            parts.retain(|part| !measured(part));
+            parts.push(Arc::new(Measured::new((**data).clone())?));
+            set_background(&mut next, current, pattern, terms, parts, filter)?;
         }
         Command::LoadData { pattern, .. } => {
             let Content::Data(data) = &change.content else {
@@ -619,6 +705,77 @@ fn parameter<'a>(snapshot: &'a mut Snapshot, name: &str) -> Result<&'a mut Param
         (snapshot.params).insert(name.to_owned(), Param { value, state });
     }
     Ok(snapshot.params.get_mut(name).expect("inserted above"))
+}
+
+/// Gives `next` the parameters of its experiment. Those that `common`, what it shares with
+/// `current`, has too stay as they are; the others start anew.
+fn renew(next: &mut Snapshot, current: &Snapshot, common: &Experiment) -> Result<(), EngineError> {
+    let others = hrpd_engine::initial_parameters(common)?;
+    let wanted = hrpd_engine::initial_parameters(&*next.experiment)?;
+    let before = hrpd_engine::initial_parameters(&*current.experiment)?;
+    let mut gone = Vec::new();
+    for name in next.params.keys() {
+        let shared = hrpd_engine::shared(&*current.experiment, name)?;
+        let name_in_all = shared.as_ref().unwrap_or(name);
+        let stays = others.contains_key(name_in_all) && wanted.contains_key(name_in_all);
+        if before.contains_key(name_in_all) && !stays {
+            gone.push(name.clone());
+        }
+    }
+    for name in gone {
+        next.params.remove(&name);
+    }
+    for (name, param) in wanted {
+        next.params.entry(name).or_insert(param);
+    }
+    hrpd_engine::check_ties(&next.params)
+}
+
+fn specs(setup: &Setup) -> Result<Vec<TermSpec>, EngineError> {
+    let specs = setup.terms.iter().map(|term| {
+        let spec = term.spec();
+        spec.ok_or_else(|| EngineError::Unsupported(format!("{term:?} cannot be written down")))
+    });
+    specs.collect()
+}
+
+fn set_terms(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    pattern: &str,
+    terms: &[TermSpec],
+) -> Result<(), EngineError> {
+    let setup = &mut member(next, pattern)?.setup;
+    let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
+    let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
+    setup.terms.retain(|term| {
+        let spec = term.spec();
+        spec.is_some_and(|spec| terms.contains(&spec))
+    });
+    let common = Arc::clone(&next.experiment);
+    member(next, pattern)?.setup.terms = wanted;
+    renew(next, current, &common)
+}
+
+fn set_background(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    pattern: &str,
+    terms: usize,
+    parts: Vec<Arc<dyn Background>>,
+    filter: Option<usize>,
+) -> Result<(), EngineError> {
+    let setup = &mut member(next, pattern)?.setup;
+    setup.background_terms = setup.background_terms.min(terms);
+    setup.background_filter = None;
+    let wanted: Vec<_> = parts.iter().map(|part| part.spec()).collect();
+    (setup.background_parts).retain(|part| wanted.contains(&part.spec()));
+    let common = Arc::clone(&next.experiment);
+    let setup = &mut member(next, pattern)?.setup;
+    setup.background_terms = terms;
+    setup.background_parts = parts;
+    setup.background_filter = filter;
+    renew(next, current, &common)
 }
 
 fn slot<'a>(

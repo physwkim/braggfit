@@ -1,9 +1,13 @@
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{EngineError, Experiment, Formula, Member, State, Status};
-use hrpd_project::{Command, End, Method, Project};
+use hrpd_engine::{
+    BackgroundSpec, EngineError, Experiment, Formula, Interpolation, Member, State, Status,
+    TermSpec,
+};
+use hrpd_project::{Command, End, Method, Project, Reply};
 
 use common::{project, refine, setup, sqrt};
 
@@ -180,4 +184,177 @@ fn a_pattern_gets_its_own_cell_and_gives_it_back() {
     assert!(project.execute(weight(0.0)).is_err());
     project.execute(weight(2.0)).unwrap();
     assert_eq!(project.snapshot().experiment.patterns[1].weight, 2.0);
+}
+
+fn values(project: &Project, text: &str) -> Vec<(String, f64)> {
+    let snapshot = project.snapshot();
+    let found = snapshot
+        .params
+        .iter()
+        .filter(|(name, _)| name.contains(text));
+    found
+        .map(|(name, param)| (name.clone(), param.value))
+        .collect()
+}
+
+#[test]
+fn terms_keep_the_parameters_that_stay() {
+    let project = project(50);
+    let terms = |terms: Vec<TermSpec>| {
+        let pattern = "pattern".into();
+        project.execute(Command::SetTerms { pattern, terms })
+    };
+    let strain = |strain| TermSpec::Strain {
+        phase: 0,
+        strain,
+        mixing: 0.5,
+    };
+    let capillary = TermSpec::Capillary { mu_r: 0.3 };
+    let before = project.snapshot().params.clone();
+    terms(vec![strain(1.0e-3), capillary.clone()]).unwrap();
+    let started = values(&project, "g/s");
+    assert_eq!(values(&project, "strain_mixing").len(), 1);
+    let set = |name: &str, value| {
+        let name = name.into();
+        project.execute(Command::Set { name, value }).unwrap();
+    };
+    set("pattern/muR", 0.4);
+    set("g/s400", 7.0);
+
+    // One goes, the other stays as it is.
+    terms(vec![capillary.clone()]).unwrap();
+    assert_eq!(values(&project, "pattern/muR")[0].1, 0.4);
+    assert!(values(&project, "g/s400").is_empty());
+    // Another start is another term.
+    terms(vec![capillary, strain(1.0e-3)]).unwrap();
+    set("g/s400", 7.0);
+    terms(vec![strain(2.0e-3)]).unwrap();
+    let first = started.iter().find(|(name, _)| name == "g/s400").unwrap().1;
+    let again = values(&project, "g/s400")[0].1;
+    assert!((again / first - 4.0).abs() < 1e-12, "{again} {first}");
+    assert!(values(&project, "muR").is_empty());
+
+    let refused = project.snapshot();
+    let missing = TermSpec::HklShifts {
+        phase: 1,
+        shifts: Vec::new(),
+    };
+    assert!(terms(vec![missing]).is_err());
+    assert_eq!(project.snapshot().revision, refused.revision);
+    terms(Vec::new()).unwrap();
+    assert_eq!(project.snapshot().params, before);
+}
+
+#[test]
+fn a_term_that_goes_takes_the_values_of_single_patterns_along() {
+    let member = |name: &str| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup: setup(10),
+    };
+    let patterns = vec![member("one"), member("two")];
+    let project = Project::new(Experiment { patterns }).unwrap();
+    let before = project.snapshot().params.clone();
+    let terms = |pattern: &str, terms: Vec<TermSpec>| {
+        let pattern = pattern.into();
+        project
+            .execute(Command::SetTerms { pattern, terms })
+            .unwrap();
+    };
+    let strain = TermSpec::Strain {
+        phase: 0,
+        strain: 1.0e-3,
+        mixing: 0.5,
+    };
+    for pattern in ["one", "two"] {
+        terms(pattern, vec![strain.clone()]);
+    }
+    let own = "two/g/s400".to_owned();
+    let own = Command::Set {
+        name: own,
+        value: 9.0,
+    };
+    project.execute(own).unwrap();
+    // The other pattern still has it.
+    terms("one", Vec::new());
+    let left = values(&project, "s400");
+    assert!(left.iter().any(|(_, value)| *value == 9.0), "{left:?}");
+    terms("two", Vec::new());
+    assert_eq!(project.snapshot().params, before);
+}
+
+#[test]
+fn files_give_a_resolution_and_a_background() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("instrument-files");
+    std::fs::create_dir_all(&directory).unwrap();
+    let (law, empty) = (directory.join("made.irf"), directory.join("empty.xye"));
+    std::fs::write(
+        &law,
+        "Made up\n0.02 0 0.01 0.01 0.02 0\n0.02 0 0.01 0.01 0.02 0\n",
+    )
+    .unwrap();
+    let background: String = (0..50).map(|i| format!("{} 5.0 1.0\n", 10 + i)).collect();
+    std::fs::write(&empty, background).unwrap();
+    let project = project(50);
+    let pattern = || "pattern".to_owned();
+    let resolution = |path: &Path| Command::LoadResolution {
+        pattern: pattern(),
+        path: path.into(),
+        res: 1,
+        bank: 0,
+        wavelengths: None,
+    };
+    let calculated = || match project.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    let highest = || calculated().into_iter().fold(0.0, f64::max);
+    let sharp = highest();
+    // The second one takes the place of the first.
+    project.execute(resolution(&law)).unwrap();
+    let broad = highest();
+    assert!(broad < 0.9 * sharp, "{broad} {sharp}");
+    project.execute(resolution(&law)).unwrap();
+    assert_eq!(highest(), broad);
+    assert!(
+        project
+            .execute(resolution(&directory.join("none")))
+            .is_err()
+    );
+
+    let load = || Command::LoadBackground {
+        pattern: pattern(),
+        path: empty.clone(),
+    };
+    let below = calculated();
+    let name = "pattern/background/0".into();
+    let constant = project.snapshot().params["pattern/background/0"].clone();
+    project.execute(load()).unwrap();
+    let above = calculated();
+    let added = above.iter().zip(&below).map(|(a, b)| a - b);
+    assert!(added.into_iter().all(|d| (d - 5.0).abs() < 1e-9));
+    project.execute(Command::Set { name, value: 3.0 }).unwrap();
+    project.execute(load()).unwrap();
+    assert_eq!(values(&project, "background/file_").len(), 4);
+    assert_eq!(values(&project, "background/0")[0].1, 3.0);
+
+    let points = BackgroundSpec::Points {
+        points: vec![[15.0, 1.0], [55.0, 2.0]],
+        interpolation: Interpolation::Linear,
+    };
+    let set = Command::SetBackground {
+        pattern: pattern(),
+        terms: 1,
+        parts: vec![points],
+        filter: Some(300),
+    };
+    project.execute(set).unwrap();
+    let names = values(&project, "pattern/background/");
+    let names: Vec<_> = names
+        .iter()
+        .map(|(name, value)| (&name[19..], *value))
+        .collect();
+    assert_eq!(names, [("0", 3.0), ("point1", 1.0), ("point2", 2.0)]);
+    let state = &project.snapshot().params["pattern/background/0"].state;
+    assert_eq!(*state, constant.state);
 }
