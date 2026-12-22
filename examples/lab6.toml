@@ -1,0 +1,38 @@
+# NIST SRM 660c LaB6, laboratory Cu Kα with a graphite diffracted-beam monochromator.
+# Fetch the data first: scripts/fetch-nist-660c.sh
+
+[data]
+file = "../data/nist660c/100a.xye"
+
+[instrument]
+# Cu Kα1 and Kα2, Hölzer et al., Phys. Rev. A 56 (1997) 4554.
+wavelength = 1.5405929
+kalpha2 = { wavelength = 1.5444140, ratio = 0.5 }
+# cos²(2·26.6°) graphite monochromator: p = 1 / (1 + cos² 2θm).
+polarization = 0.5557
+# Finger-Cox-Jephcoat S/L and H/L, held fixed.
+axial = [0.02, 0.02]
+radius_mm = 217.5
+
+[model]
+background_terms = 8
+max_iterations = 200
+
+[[phase]]
+name = "LaB6"
+cif = "LaB6.cif"
+
+[[stage]]
+free = ["LaB6/scale", "pattern/background/*"]
+
+[[stage]]
+free = ["LaB6/a", "pattern/displacement"]
+
+[[stage]]
+free = ["pattern/W", "pattern/X", "pattern/Y"]
+
+[[stage]]
+free = ["LaB6/La/uiso", "LaB6/B/uiso", "LaB6/B/q0"]
+
+[[stage]]
+free = ["pattern/U", "pattern/V"]
