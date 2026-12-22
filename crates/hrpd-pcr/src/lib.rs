@@ -1,10 +1,14 @@
 //! FullProf control files (PCR): [`Pcr::parse`] reads one into a typed structure, `Display`
-//! writes it back.
+//! writes it back, and [`convert`] makes a project of `hrpd` of it.
 
+mod convert;
+mod data;
 mod model;
 mod read;
 mod text;
 mod write;
 
+pub use convert::{Conversion, Options, convert};
+pub use data::Data;
 pub use model::*;
 pub use text::{At, Issue, Number};

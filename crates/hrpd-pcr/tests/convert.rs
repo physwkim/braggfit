@@ -1,0 +1,574 @@
+use std::f64::consts::PI;
+
+use hrpd_pcr::{Conversion, Data, Options, Pcr, convert};
+
+const SINGLE: &str = include_str!("data/two-phases.pcr");
+const MULTI: &str = include_str!("data/two-patterns.pcr");
+
+const VARIANCE: f64 = 0.180_336_880_111_120_4;
+const B_TO_U: f64 = 1.0 / (8.0 * PI * PI);
+
+fn with(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old}");
+    text.replace(old, new)
+}
+
+struct Project {
+    conversion: Conversion,
+    toml: toml::Table,
+}
+
+impl Project {
+    fn file(&self, name: &str) -> &str {
+        let mut files = self.conversion.files.iter();
+        &files.find(|(n, _)| n == name).expect(name).1
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.toml["parameters"].get(name).is_some()
+    }
+
+    fn entry(&self, name: &str) -> &toml::Value {
+        let parameters = &self.toml["parameters"];
+        parameters.get(name).unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    fn value(&self, name: &str) -> f64 {
+        self.entry(name)["value"].as_float().unwrap()
+    }
+
+    fn is_free(&self, name: &str) -> bool {
+        self.entry(name).get("refine").is_some()
+    }
+
+    /// Master and factor.
+    fn tie(&self, name: &str) -> (&str, f64) {
+        let entry = self.entry(name);
+        let master = entry["tie"].as_str().unwrap();
+        let master = master.trim_start_matches('{').trim_end_matches('}');
+        (master, entry["factor"].as_float().unwrap())
+    }
+
+    fn notes(&self) -> String {
+        let notes = self.conversion.notes.iter();
+        notes.map(|n| format!("{n}\n")).collect()
+    }
+
+    fn background(&self, two_theta: f64) -> f64 {
+        let angles = self.angles();
+        let (low, high) = (angles[0], angles[angles.len() - 1]);
+        let t = ((2.0 * two_theta - low - high) / (high - low)).acos();
+        let terms = self.toml["model"]["background_terms"].as_integer().unwrap();
+        (0..terms)
+            .map(|k| self.value(&format!("pattern/background/{k}")) * (k as f64 * t).cos())
+            .sum()
+    }
+
+    fn angles(&self) -> Vec<f64> {
+        let first = |line: &str| line.split(' ').next().unwrap().parse().unwrap();
+        self.file("data.xye").lines().map(first).collect()
+    }
+}
+
+fn attempt(text: &str, options: &Options) -> Result<Project, String> {
+    let pcr = Pcr::parse(text).unwrap().pcr;
+    let conversion = convert(&pcr, None, options).map_err(|issues| {
+        let lines = issues.iter().map(|issue| format!("{issue}\n"));
+        lines.collect::<String>()
+    })?;
+    let toml = conversion.files[0].1.parse().unwrap();
+    Ok(Project { conversion, toml })
+}
+
+fn project(text: &str) -> Project {
+    attempt(text, &Options::default()).unwrap_or_else(|reasons| panic!("{reasons}"))
+}
+
+fn refusal(text: &str) -> String {
+    match attempt(text, &Options::default()) {
+        Ok(_) => panic!("converted"),
+        Err(reasons) => reasons,
+    }
+}
+
+fn dropping(text: &str) -> Project {
+    let options = Options {
+        drop_unsupported: true,
+        ..Options::default()
+    };
+    attempt(text, &options).unwrap_or_else(|reasons| panic!("{reasons}"))
+}
+
+#[track_caller]
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1.0e-9 * b.abs().max(1.0e-6), "{a} for {b}");
+}
+
+/// The fixture with `Aut` = 0 and this number of refined parameters.
+fn counted(count: &str) -> String {
+    let text = with(SINGLE, "0   0   0   0   1\n!Ipr", "0   0   0   0   0\n!Ipr");
+    with(
+        &text,
+        "      16    !Number",
+        &format!("  {count}    !Number"),
+    )
+}
+
+#[test]
+fn values_in_the_units_of_a_project() {
+    let p = project(SINGLE);
+    near(p.value("pattern/zero"), 0.012);
+    near(p.value("pattern/displacement"), 0.03 * 200.0 * PI / 360.0);
+    near(p.value("pattern/U"), 0.012 * VARIANCE);
+    near(p.value("pattern/V"), -0.01 * VARIANCE);
+    near(p.value("pattern/W"), 0.009 * VARIANCE);
+    near(p.value("pattern/X"), 0.04);
+    near(p.value("pattern/Y"), 0.05);
+    near(p.value("pattern/S_L"), 0.02);
+    near(p.value("pattern/H_L"), 0.03);
+    near(p.value("Hexagonal/march"), 0.9);
+    near(p.value("Hexagonal/O/uiso"), 0.7 * B_TO_U);
+    // Monochromator of cos²2θ = 0.8.
+    near(
+        p.toml["instrument"]["polarization"].as_float().unwrap(),
+        1.0 / 1.8,
+    );
+    near(p.value("Cubic/scale"), 1.2e-3 * 0.9);
+    assert!(p.notes().contains("S_L D_L: the program computes"));
+    assert!(p.notes().contains("radius is taken as 200 mm"));
+    let sites = p.file("Cubic.cif");
+    assert!(sites.contains("Zr Zr 0.0 0.0 0.0 0.72"), "{sites}");
+}
+
+#[test]
+fn displacement_scales_with_the_radius_given() {
+    let options = Options {
+        radius_mm: Some(500.0),
+        ..Options::default()
+    };
+    let p = attempt(SINGLE, &options).ok().unwrap();
+    near(p.value("pattern/displacement"), 0.03 * 500.0 * PI / 360.0);
+    assert!(!p.notes().contains("radius is taken"));
+}
+
+#[test]
+fn codewords_become_free_and_tied_parameters() {
+    let p = project(SINGLE);
+    assert!(p.is_free("Cubic/Zr/uiso"));
+    assert_eq!(p.tie("Cubic/Y/uiso"), ("Cubic/Zr/uiso", 1.0));
+    assert_eq!(p.tie("Cubic/O/uiso"), ("Cubic/Zr/uiso", 0.5));
+    near(
+        p.entry("Cubic/O/uiso")["offset"].as_float().unwrap(),
+        0.4 * B_TO_U,
+    );
+    let (master, factor) = p.tie("Cubic/Y/occ");
+    assert_eq!((master, factor), ("Cubic/Zr/occ", -1.0));
+    assert!(p.is_free("Cubic/a"));
+    assert!(p.is_free("Hexagonal/a"));
+    assert!(p.is_free("Hexagonal/c"));
+    assert!(p.entry("pattern/V").get("refine").is_none());
+    let z = p.entry("Hexagonal/O/z");
+    near(z["min"].as_float().unwrap(), 0.3);
+    near(z["max"].as_float().unwrap(), 0.45);
+    // The absent codewords leave nothing behind.
+    assert!(!p.has("Hexagonal/Zn/z"));
+}
+
+#[test]
+fn the_number_of_refined_parameters_counts_without_aut_only() {
+    let refined = |text: &str| project(text).file("project.toml").contains("refine = true");
+    assert!(refined(&with(
+        SINGLE,
+        "      16    !Number",
+        "       0    !Number"
+    )));
+    assert!(refined(&counted("16")));
+    assert!(!refined(&counted(" 0")));
+    let notes = project(&counted(" 0")).notes();
+    assert_eq!(notes.matches("all stay fixed").count(), 1, "{notes}");
+    assert!(!notes.contains("all terms are refined"));
+}
+
+#[test]
+fn a_multiplier_alone_is_a_parameter_with_aut_only() {
+    let v = ["        71.00         0.00", "        71.00         1.00"];
+    let own = SINGLE.replace(v[0], v[1]);
+    assert!(project(&own).is_free("Cubic/V"));
+    let p = project(&counted("16").replace(v[0], v[1]));
+    assert!(p.entry("pattern/V").get("refine").is_none());
+    assert!(p.notes().contains("has a multiplier but no parameter"));
+}
+
+#[test]
+fn widths_of_one_phase_alone_leave_none_to_the_pattern() {
+    let shared = project(SINGLE);
+    assert!(!shared.has("Cubic/U"));
+    let row = "     0.012000    -0.010000     0.009000";
+    let at = SINGLE.rfind(row).unwrap();
+    let mut text = SINGLE.to_owned();
+    text.replace_range(
+        at..at + row.len(),
+        "     0.012000    -0.010000     0.008000",
+    );
+    let own = project(&text);
+    for label in ["U", "V", "W", "X", "Y"] {
+        assert_eq!(own.value(&format!("pattern/{label}")), 0.0);
+        assert!(
+            own.entry(&format!("pattern/{label}"))
+                .get("refine")
+                .is_none()
+        );
+    }
+    near(own.value("Cubic/W"), 0.009 * VARIANCE);
+    near(own.value("Hexagonal/W"), 0.008 * VARIANCE);
+    assert_eq!(own.tie("Hexagonal/U"), ("Cubic/U", 1.0));
+}
+
+#[test]
+fn a_gaussian_size_adds_to_u_and_w() {
+    let size = |v: &str| SINGLE.replace("0.040000     0.000000", &format!("0.040000     {v}"));
+    let p = project(&size("0.002000"));
+    near(p.value("pattern/U"), 0.014 * VARIANCE);
+    near(p.value("pattern/V"), -0.01 * VARIANCE);
+    near(p.value("pattern/W"), 0.011 * VARIANCE);
+}
+
+#[test]
+fn an_overall_displacement_adds_to_every_atom() {
+    let text = with(
+        SINGLE,
+        " 0.1200000E-02   0.00000   0.00000",
+        " 0.1200000E-02   0.00000   0.20000",
+    );
+    let p = project(&text);
+    near(p.value("Cubic/Zr/uiso"), 0.6 * B_TO_U);
+    near(p.value("Hexagonal/O/uiso"), 0.7 * B_TO_U);
+}
+
+/// `beta` for the zinc of the hexagonal phase, on a threefold axis.
+fn anisotropic(beta: &str, codes: &str, bov: &str) -> String {
+    let atom = "Zn      ZN      0.33333  0.66667  0.00000  0.50000   0.16667   0   0   0    0\n";
+    let row = "                  0.00     0.00     0.00   121.00     0.00\n";
+    let before = [atom, row].concat();
+    let after = format!(
+        "{}{}   {beta}\n   {codes}\n",
+        atom.replace("0   0   0    0\n", "0   0   2    0\n"),
+        row.replace("121.00", "  0.00"),
+    );
+    let text = with(SINGLE, &before, &after);
+    with(
+        &text,
+        " 0.3000000E-03   0.00000   0.00000",
+        &format!(" 0.3000000E-03   0.00000   {bov}"),
+    )
+}
+
+/// U₁₁ U₂₂ U₃₃ U₂₃ U₁₃ U₁₂ of the zinc.
+fn tensor(p: &Project) -> Vec<f64> {
+    let (_, rows) = p.file("Hexagonal.cif").split_once("_aniso_U_12\n").unwrap();
+    let row = rows.strip_prefix("Zn ").unwrap().lines().next().unwrap();
+    row.split(' ').map(|v| v.parse().unwrap()).collect()
+}
+
+#[test]
+fn beta_becomes_a_displacement_tensor() {
+    let codes = " 171.00   171.00   181.00   170.50     0.00     0.00";
+    let p = project(&anisotropic(
+        "0.02 0.02 0.006 0.01 0.0 0.0",
+        codes,
+        "0.00000",
+    ));
+    // a* = 2/(a√3), c* = 1/c.
+    let along_a = 0.02 * 0.75 * 3.25 * 3.25 / (2.0 * PI * PI);
+    let along_c = 0.006 * 5.207 * 5.207 / (2.0 * PI * PI);
+    let expected = [along_a, along_a, along_c, 0.0, 0.0, 0.5 * along_a];
+    for (u, expected) in tensor(&p).into_iter().zip(expected) {
+        near(u, expected);
+    }
+    assert!(p.is_free("Hexagonal/Zn/u11"));
+    assert!(p.is_free("Hexagonal/Zn/u33"));
+    assert!(!p.has("Hexagonal/Zn/u22") && !p.has("Hexagonal/Zn/u12"));
+    assert!(!p.has("Hexagonal/Zn/uiso"));
+    assert!(p.has("Hexagonal/O/uiso"));
+    assert!(!p.notes().contains("does not go with the symmetry"));
+}
+
+#[test]
+fn an_overall_displacement_is_isotropic_in_a_tensor() {
+    let none = " 0 0 0 0 0 0";
+    let p = project(&anisotropic("0 0 0 0 0 0", none, "0.80000"));
+    let u = 0.8 * B_TO_U;
+    // The angle between a* and b* is 60°.
+    for (got, expected) in tensor(&p).into_iter().zip([u, u, u, 0.0, 0.0, 0.5 * u]) {
+        near(got, expected);
+    }
+}
+
+#[test]
+fn a_code_against_the_site_symmetry_is_noted() {
+    let codes = " 171.00     0.00     0.00     0.00     0.00     0.00";
+    let p = project(&anisotropic(
+        "0.02 0.02 0.006 0.01 0.0 0.0",
+        codes,
+        "0.00000",
+    ));
+    assert!(p.is_free("Hexagonal/Zn/u11"));
+    assert!(p.notes().contains("u22 does not go with the symmetry"));
+}
+
+#[test]
+fn occupancies_in_any_unit() {
+    let occ = |cation: &str, oxygen: &str| {
+        let text = SINGLE.replace("0.16667   0   0   0    0", "OCC   0   0   0    0");
+        text.replacen("OCC", cation, 1).replacen("OCC", oxygen, 1)
+    };
+    let plain = project(SINGLE);
+    let p = project(&occ("2.00000", "1.00000"));
+    near(p.value("Hexagonal/Zn/occ"), 1.0);
+    near(p.value("Hexagonal/O/occ"), 0.5);
+    near(
+        p.value("Hexagonal/scale") / plain.value("Hexagonal/scale"),
+        144.0,
+    );
+    assert!(p.notes().contains("Occ is 12.0000 times m/M"));
+    let p = project(&occ("0.08333", "0.08333"));
+    near(p.value("Hexagonal/Zn/occ"), 6.0 * 0.08333);
+    assert!(p.notes().contains("no site is then full"));
+}
+
+#[test]
+fn a_rhombohedral_cell_counts_as_the_hexagonal_one() {
+    let phase = |symbol: &str, cell: &str| {
+        let text = with(SINGLE, "F m -3 m    ", symbol);
+        let text = with(
+            &text,
+            "   5.140000   5.140000   5.140000  90.000000  90.000000  90.000000",
+            cell,
+        );
+        let text = with(&text, "0.40000   0.01500", "0.40000   0.08333");
+        let text = with(&text, "0.40000   0.00500", "0.00000   0.00000");
+        with(&text, "0.60000   0.04000", "0.60000   0.00000")
+    };
+    let hexagonal = project(&phase("R -3 m", "  4.0 4.0 10.0 90.0 90.0 120.0"));
+    let rhombohedral = project(&phase("R -3 m:R", "  4.0 4.0 4.0 60.5 60.5 60.5"));
+    near(hexagonal.value("Cubic/scale"), 1.2e-3 * 0.9);
+    near(rhombohedral.value("Cubic/scale"), 9.0 * 1.2e-3 * 0.9);
+}
+
+#[test]
+fn polarization_and_wavelengths_in_the_scale() {
+    let optics = |ilo: &str, line: &str| {
+        let text = with(SINGLE, "1   0   0   0   0   0   0   1   0", ilo);
+        with(
+            &text,
+            " 1.540600 1.544400  0.50000   50.000  20.000  0.8000  0.0000   60.00    0.0000",
+            line,
+        )
+    };
+    let laboratory = "1   0   0   0   0   0   0   1   0";
+    let synchrotron = "1   0   0   3   0   0   0   1   0";
+    let two = project(SINGLE);
+    assert_eq!(two.toml["instrument"]["line"].as_array().unwrap().len(), 2);
+    let equal = project(&optics(
+        laboratory,
+        " 1.5406 1.5406  0.5 50.0 20.0  0.8 0.0 60.0 0.0",
+    ));
+    near(equal.value("Cubic/scale"), two.value("Cubic/scale"));
+    near(
+        equal.toml["instrument"]["wavelength"].as_float().unwrap(),
+        1.5406,
+    );
+    let p = project(&optics(
+        synchrotron,
+        " 0.8 0.8  0.0 50.0 20.0  1.0 0.0 60.0 0.1",
+    ));
+    near(
+        p.toml["instrument"]["polarization"].as_float().unwrap(),
+        0.9,
+    );
+    near(p.value("Cubic/scale"), 1.2e-3 * 0.5);
+    let ratio = optics(
+        laboratory,
+        " 1.5406 1.5444 -0.5 50.0 20.0  0.8 0.0 60.0 0.0",
+    );
+    let widths = "  0.0 0.0 0.0\n  0.0 0.0 0.0\n";
+    let ratio = with(&ratio, "\nHexagonal\n", &format!("\n{widths}Hexagonal\n"));
+    let ratio = with(&ratio, "! Limits", &format!("{widths}! Limits"));
+    assert!(refusal(&ratio).contains("line 8: Ratio"));
+}
+
+/// The fixture with this kind of background and these rows of it.
+fn background(kind: &str, rows: &str) -> Project {
+    let text = with(
+        SINGLE,
+        "2   4   1   1   1",
+        &format!("2   {kind}   1   1   1"),
+    );
+    let from = text.find("       20.0000       100.0000").unwrap();
+    let to = text.find("! Excluded regions").unwrap();
+    let after = text.find("  0.01200   21.0").unwrap();
+    let after = after + text[after..].find('\n').unwrap() + 1;
+    let place = |text: &str| {
+        // Coefficients stand after the zero, points before the excluded regions.
+        [&text[..from], &text[to..after], rows, &text[after..]].concat()
+    };
+    project(&place(&text))
+}
+
+#[test]
+fn every_background_is_the_same_function() {
+    let polynomial = background(
+        "0",
+        "  50.0 -20.0  8.0 0.0 0.0 0.0\n  171.0 0.0 0.0 0.0 0.0 0.0\n",
+    );
+    for x in [20.0, 47.0, 100.0] {
+        let u = x / 50.0 - 1.0;
+        near(polynomial.background(x), 50.0 - 20.0 * u + 8.0 * u * u);
+    }
+    assert!(polynomial.is_free("pattern/background/2"));
+
+    let rest = "  0 0 0 0 0 0\n  0 0 0 0 0 0\n";
+    let chebyshev = format!("  50.0 -20.0  8.0 0 0 0\n  0 0 0 0 0 0\n{rest}{rest}{rest}");
+    let p = background("-5", &chebyshev);
+    for (x, t) in [(20.0, -1.0), (60.0, 0.0), (80.0, 0.5f64)] {
+        near(p.background(x), 50.0 - 20.0 * t + 8.0 * (2.0 * t * t - 1.0));
+    }
+    let cosine = format!("  50.0 -20.0  8.0 0 0 0\n  0 0 0 0 0 0\n{rest}{rest}");
+    let p = background("-4", &cosine);
+    for x in [20.0f64, 60.0, 100.0] {
+        let expected = 50.0 - 20.0 * x.to_radians().cos() + 8.0 * (2.0 * x).to_radians().cos();
+        assert!((p.background(x) - expected).abs() < 0.15);
+    }
+}
+
+#[test]
+fn a_background_through_points_is_fitted_and_its_error_told() {
+    let p = project(SINGLE);
+    for (x, y) in [(30.0, 92.0), (52.5, 75.0), (80.0, 72.5)] {
+        assert!((p.background(x) - y).abs() < 0.3, "{x}");
+    }
+    assert!(p.notes().contains("Chebyshev terms, off by up to"));
+}
+
+#[test]
+fn excluded_regions_hold_their_low_edge_alone() {
+    let angles = project(SINGLE).angles();
+    assert_eq!((angles[0], angles[angles.len() - 1]), (20.0, 100.0));
+    let near = |x: f64| angles.iter().any(|a| (a - x).abs() < 1.0e-6);
+    assert!(near(29.98) && !near(30.0) && !near(31.48) && near(31.5));
+}
+
+#[test]
+fn the_choice_of_origin_with_a_centre() {
+    let text = with(SINGLE, "F m -3 m    ", "F d -3 m    ");
+    let text = with(&text, "0.01500", "0.00000");
+    let p = project(&text);
+    let cif = p.file("Cubic.cif");
+    assert!(cif.contains(":2") || cif.contains("-F 4vw 2vw 3"), "{cif}");
+}
+
+#[test]
+fn what_cannot_be_held_is_refused_or_left_out() {
+    let asymmetric = with(
+        SINGLE,
+        "  0.90000  0.00000  0.00000",
+        "  0.90000  0.00000  0.10000",
+    );
+    let refused = refusal(&asymmetric);
+    assert!(refused.starts_with("line 61: Asy1 to Asy4"), "{refused}");
+    let p = dropping(&asymmetric);
+    assert!(p.notes().contains("line 61: Asy1 to Asy4: left out"));
+
+    let neutrons = with(SINGLE, "   0   7   2   4", "   1   7   2   4");
+    let options = Options {
+        drop_unsupported: true,
+        ..Options::default()
+    };
+    let refused = attempt(&neutrons, &options).err().unwrap();
+    assert!(refused.contains("line 4: Job"), "{refused}");
+    let unknown = with(SINGLE, "Zn      ZN  ", "Zn      QQ  ");
+    assert!(refusal(&unknown).contains("line 51: Zn: \"QQ\" is not a known kind"));
+}
+
+#[test]
+fn equal_axes_may_differ_in_the_last_digit() {
+    let cell = |b: &str| {
+        with(
+            SINGLE,
+            "5.140000   5.140000   5.140000",
+            &format!("5.140000   {b}   5.140000"),
+        )
+    };
+    let p = project(&cell("5.139999"));
+    assert!(p.notes().contains("differ in the last digit alone"));
+    assert!(p.file("Cubic.cif").contains("_cell_length_b 5.14\n"));
+    assert!(p.is_free("Cubic/a"));
+    assert!(refusal(&cell("5.139000")).contains("cell: does not go with F m -3 m"));
+}
+
+#[test]
+fn one_pattern_of_several() {
+    assert!(refusal(MULTI).contains("2 patterns"));
+    let choose = |pattern| {
+        let options = Options {
+            pattern: Some(pattern),
+            ..Options::default()
+        };
+        attempt(MULTI, &options)
+    };
+    let first = choose(1).ok().unwrap();
+    near(
+        first.toml["instrument"]["wavelength"].as_float().unwrap(),
+        0.8,
+    );
+    near(first.value("Cubic_in_both/scale"), 0.01 * 0.5 * 2.0);
+    assert!(!first.has("Cubic_in_the_second/scale"));
+    let mixed = choose(2).err().unwrap();
+    assert!(mixed.contains("cannot mix profile matching"), "{mixed}");
+    assert!(choose(3).err().unwrap().contains("no pattern 3"));
+    assert!(choose(0).is_err());
+}
+
+#[test]
+fn profile_matching_needs_no_atoms_and_has_no_scale() {
+    let atoms = SINGLE.find("Zn      ZN").unwrap();
+    let after = SINGLE.find(" 0.3000000E-03").unwrap();
+    let text = [&SINGLE[..atoms], &SINGLE[after..]].concat();
+    let text = with(
+        &text,
+        "   2   0   0 0.0 0.0 1.0   0",
+        "   0   0   0 0.0 0.0 1.0   2",
+    );
+    let text = with(
+        &text,
+        "   3   0   0 0.0 0.0 1.0   0",
+        "   3   0   0 0.0 0.0 1.0   2",
+    );
+    let p = project(&text);
+    assert!(!p.has("Cubic/scale") && !p.has("Hexagonal/scale"));
+    assert!(!p.has("Cubic/Zr/uiso") && !p.has("Hexagonal/march"));
+    assert!(p.is_free("Cubic/a"));
+    assert!(p.notes().contains("run it as hrpd lebail"));
+    assert!(p.notes().contains("atoms: are not used"));
+}
+
+#[test]
+fn data_formats() {
+    let scan = "title\n10.0 0.5 12.0\n 1 2 3\n 4 5\n";
+    let data = Data::parse(scan, 0).unwrap();
+    assert_eq!(data.two_theta, [10.0, 10.5, 11.0, 11.5, 12.0]);
+    assert_eq!(data.intensity, [1.0, 2.0, 3.0, 4.0, 5.0]);
+    let error = Data::parse(&scan.replace(" 4 5\n", " 4\n"), 0).unwrap_err();
+    assert!(
+        error.to_string().contains("4 values follow where"),
+        "{error}"
+    );
+
+    let xy = "XYDATA\nINTER 1.0 10.0 0\n\n\n\n\n1.0 5.0 0.5\n1.1 6.0 0.6\n";
+    let data = Data::parse(xy, 10).unwrap();
+    assert_eq!(data.intensity, [50.0, 60.0]);
+    assert_eq!(data.sigma, Some(vec![5.0, 6.0]));
+    assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "0.9 6.0 0.6"), 10).is_err());
+    assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "1.1 6.0"), 10).is_err());
+    assert!(Data::parse(xy, 6).unwrap_err().to_string().contains("Ins"));
+}

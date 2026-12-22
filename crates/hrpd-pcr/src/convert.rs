@@ -1,0 +1,1553 @@
+//! A control file as a project of `hrpd`.
+
+mod background;
+mod links;
+
+use std::f64::consts::{LN_2, PI};
+use std::fmt::Write;
+
+use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
+use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
+use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinateModel};
+
+use crate::data::Data;
+use crate::model::{Atom, Beta, Block, Contribution, Form, Param, Pattern, Pcr, Phase};
+use crate::text::{At, Issue, Number};
+use links::{Links, Unit};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Which pattern, from 1; needed when there are several.
+    pub pattern: Option<usize>,
+    /// Radius of the goniometer, which the control file does not hold.
+    pub radius_mm: Option<f64>,
+    /// Leave out what a project cannot hold instead of failing.
+    pub drop_unsupported: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Conversion {
+    /// Name and contents: `project.toml`, `data.xye` and one CIF per phase.
+    pub files: Vec<(String, String)>,
+    /// What differs from the program, or was left out.
+    pub notes: Vec<Issue>,
+}
+
+/// What a conversion has to say, by weight.
+#[derive(Default)]
+pub(crate) struct Log {
+    fatal: Vec<Issue>,
+    /// Effects that the control file asks for and a project cannot hold.
+    dropped: Vec<Issue>,
+    notes: Vec<Issue>,
+}
+
+impl Log {
+    fn fatal(&mut self, line: usize, item: &str, reason: impl Into<String>) {
+        self.fatal.push(Issue::new(line, item, reason));
+    }
+
+    fn drop(&mut self, line: usize, item: &str, reason: impl Into<String>) {
+        self.dropped.push(Issue::new(line, item, reason));
+    }
+
+    fn note(&mut self, line: usize, item: &str, reason: impl Into<String>) {
+        let issue = Issue::new(line, item, reason);
+        if !self.notes.contains(&issue) {
+            self.notes.push(issue);
+        }
+    }
+}
+
+/// FWHM² to variance.
+const VARIANCE: f64 = 1.0 / (8.0 * LN_2);
+/// B to U.
+const DISPLACEMENT: f64 = 1.0 / (8.0 * PI * PI);
+/// Order of the U_ij of a project.
+const INDICES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
+const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
+/// The engine's, for site symmetry.
+const TOLERANCE: f64 = 1.0e-4;
+const DEFAULT_RADIUS: f64 = 200.0;
+
+fn is_active(param: Param) -> bool {
+    param.item.value.get() != 0.0 || param.item.is_refined()
+}
+
+/// Letters, digits, `_` and `-` alone, and different from the names in `taken`.
+fn plain_name(text: &str, fallback: &str, taken: &[String]) -> String {
+    let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)));
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    let stem = match words.join("_") {
+        joined if joined.is_empty() || joined == "pattern" => fallback.to_owned(),
+        joined => joined,
+    };
+    let numbered = (2..).map(|i| format!("{stem}_{i}"));
+    let mut names = std::iter::once(stem.clone()).chain(numbered);
+    names.find(|name| !taken.contains(name)).expect("endless")
+}
+
+/// The integers of a record that are not zero, as `Label = value`.
+fn set(labels: &[&str], values: &[i32]) -> Vec<String> {
+    let both = labels.iter().zip(values).filter(|(_, v)| **v != 0);
+    both.map(|(label, value)| format!("{label} = {value}"))
+        .collect()
+}
+
+struct Setting<'a> {
+    pcr: &'a Pcr,
+    pattern: &'a Pattern,
+    /// The phases in the pattern.
+    phases: Vec<Member<'a>>,
+}
+
+struct Member<'a> {
+    phase: &'a Phase,
+    contribution: &'a Contribution,
+    /// In the project.
+    name: String,
+}
+
+impl Setting<'_> {
+    fn line(&self) -> usize {
+        self.pattern.control.line
+    }
+}
+
+/// Convert one pattern. `data` may be missing when only a calculation is wanted. The error holds
+/// every reason against the conversion.
+pub fn convert(
+    pcr: &Pcr,
+    data: Option<&Data>,
+    options: &Options,
+) -> Result<Conversion, Vec<Issue>> {
+    let mut log = Log::default();
+    let files = files(pcr, data, options, &mut log);
+    let Log {
+        mut fatal,
+        mut dropped,
+        mut notes,
+    } = log;
+    if !options.drop_unsupported {
+        fatal.append(&mut dropped);
+    }
+    fatal.sort_by_key(|issue| issue.line);
+    let Some(files) = files.filter(|_| fatal.is_empty()) else {
+        return Err(fatal);
+    };
+    for mut issue in dropped {
+        issue.reason = format!("left out: {}", issue.reason);
+        notes.push(issue);
+    }
+    notes.sort_by_key(|issue| issue.line);
+    Ok(Conversion { files, notes })
+}
+
+fn files(
+    pcr: &Pcr,
+    data: Option<&Data>,
+    options: &Options,
+    log: &mut Log,
+) -> Option<Vec<(String, String)>> {
+    let index = match (options.pattern, pcr.patterns.len()) {
+        (None, 1) => 0,
+        (None, count) => {
+            let reason = format!("{count} patterns; a project holds one, so one must be chosen");
+            log.fatal(pcr.control.line, "NPATT", reason);
+            return None;
+        }
+        (Some(number), count) if (1..=count).contains(&number) => number - 1,
+        (Some(number), count) => {
+            log.fatal(
+                pcr.control.line,
+                "NPATT",
+                format!("no pattern {number} among {count}"),
+            );
+            return None;
+        }
+    };
+    let mut names = Vec::new();
+    let phases = pcr.phases.iter().filter_map(|phase| {
+        let contribution = phase.contributions.get(index)?.as_ref()?;
+        let name = plain_name(&phase.name.item, "phase", &names);
+        names.push(name.clone());
+        Some(Member {
+            phase,
+            contribution,
+            name,
+        })
+    });
+    let setting = Setting {
+        pcr,
+        pattern: &pcr.patterns[index],
+        phases: phases.collect(),
+    };
+    if setting.phases.is_empty() {
+        log.fatal(setting.line(), "phases", "none contributes to this pattern");
+        return None;
+    }
+    check_pattern(&setting, log);
+    let data = observed(&setting, data, log)?;
+    let lebail = is_lebail(&setting, log)?;
+    let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item);
+    if !links.is_active() {
+        let reason = "the number of refined parameters is 0, so all stay fixed";
+        log.note(pcr.refined.line, "codewords", reason);
+    }
+
+    let mut toml = String::from("[data]\nfile = \"data.xye\"\nsampling = \"point\"\n");
+    match (setting.pattern.control.item.iwg, &data.observed.sigma) {
+        (2, _) => toml.push_str("weighting = \"unit\"\n"),
+        (_, None) => toml.push_str("weighting = \"sqrt\"\n"),
+        _ => {}
+    }
+    toml.push_str("\n[instrument]\n");
+    let intensity = optics(&setting, options, &mut toml, &mut links, log)?;
+    let mut terms = 1;
+    background(&setting, &data, &mut terms, &mut links, log);
+    writeln!(toml, "\n[model]\nbackground_terms = {terms}").ok()?;
+    let own_widths = own_widths(&setting);
+    if own_widths {
+        for label in ["U", "V", "W", "X", "Y"] {
+            links.set(format!("pattern/{label}"), 0.0);
+        }
+    } else {
+        widths("pattern", setting.phases[0].contribution, &mut links, log);
+    }
+    let mut files = vec![
+        (String::new(), String::new()),
+        ("data.xye".into(), data.text()),
+    ];
+    for member in &setting.phases {
+        let Member {
+            contribution, name, ..
+        } = member;
+        check_phase(member, log);
+        let Some(converted) = structure(&setting, member, lebail, &mut links, log) else {
+            continue;
+        };
+        if !lebail {
+            let scale = contribution.sample.scale;
+            let unit = Unit::scale(intensity * converted.intensity);
+            let name = format!("{name}/scale");
+            links.set(&name, unit.of(scale.item.value.get()));
+            links.refine(&name, scale, unit, log);
+        }
+        toml.push_str(&converted.toml);
+        if own_widths {
+            toml.push_str("own_widths = true\n");
+            widths(name, contribution, &mut links, log);
+        }
+        files.push((format!("{name}.cif"), converted.cif));
+    }
+    toml.push('\n');
+    toml.push_str(&links.toml(&pcr.limits, log));
+    files[0] = ("project.toml".into(), toml);
+    Some(files)
+}
+
+fn is_lebail(setting: &Setting, log: &mut Log) -> Option<bool> {
+    let line = |i: usize| setting.phases[i].phase.control.line;
+    let kinds: Vec<i32> = setting
+        .phases
+        .iter()
+        .map(|p| p.phase.control.item.jbt)
+        .collect();
+    if let Some(i) = kinds.iter().position(|k| ![0, 2].contains(k)) {
+        log.fatal(
+            line(i),
+            "Jbt",
+            "profile matching with constant relative intensities",
+        );
+        return None;
+    }
+    if let Some(i) = kinds.iter().position(|k| *k != kinds[0]) {
+        let reason = "a project cannot mix profile matching with structures";
+        log.fatal(line(i), "Jbt", reason);
+        return None;
+    }
+    if kinds[0] == 2 {
+        log.note(line(0), "Jbt", "profile matching: run it as hrpd lebail");
+    }
+    Some(kinds[0] == 2)
+}
+
+fn check_pattern(setting: &Setting, log: &mut Log) {
+    let (pcr, pattern) = (setting.pcr, setting.pattern);
+    let At {
+        line,
+        item: control,
+    } = pattern.control;
+    if ![0, 2].contains(&control.job) {
+        log.fatal(
+            line,
+            "Job",
+            format!("{}: only X-rays, 0 and 2, are supported", control.job),
+        );
+    }
+    if control.npr != 7 {
+        let reason = format!(
+            "{}: only the Thompson-Cox-Hastings function, 7, is supported",
+            control.npr
+        );
+        log.fatal(line, "Npr", reason);
+    }
+    if control.res != 0 {
+        log.fatal(
+            line,
+            "Res",
+            "an instrumental resolution file is not supported",
+        );
+    }
+    if control.cor != 0 {
+        log.drop(line, "Cor", "a file with intensity corrections");
+    }
+    if control.iwg == 1 {
+        log.note(
+            line,
+            "Iwg",
+            "maximum likelihood weights become those of the data",
+        );
+    }
+    if !pattern.active.item {
+        log.note(
+            pattern.active.line,
+            "pattern",
+            "is switched off in the control file",
+        );
+    }
+    if pcr.patterns.len() > 1 {
+        let reason = "the other patterns and the weight of this one are left out";
+        log.note(pcr.control.line, "NPATT", reason);
+    }
+    let cycles = pcr.cycles.item;
+    if [cycles.r_at, cycles.r_an, cycles.r_pr, cycles.r_gl]
+        .iter()
+        .any(|r| r.get() != 1.0)
+    {
+        log.note(
+            pcr.cycles.line,
+            "relaxation factors",
+            "have no counterpart; steps are damped as needed",
+        );
+    }
+    for command in &pcr.commands {
+        log.drop(command.line, "command", format!("{:?}", command.item));
+    }
+    let shifts = pattern.shifts;
+    if shifts.lambda.item.is_refined() {
+        log.drop(shifts.lambda.line, "Lambda", "wavelengths are not refined");
+    }
+    if let Some(more) = pattern.microabsorption
+        && let Some(param) = more.values().into_iter().find(|p| is_active(*p))
+    {
+        log.drop(param.line, "P0 Cp Tau", "this model of microabsorption");
+    }
+    let range = pattern.range;
+    if range.item.sent0.get() > range.item.min.get() {
+        log.drop(
+            range.line,
+            "Sent0",
+            "the correction for a beam wider than the sample",
+        );
+    }
+    for scattering in &pattern.scattering {
+        if !matches!(scattering.item.form, Form::Tabulated) {
+            let reason = "own form factor; the table of the engine takes its place";
+            log.drop(scattering.line, &scattering.item.name, reason);
+        }
+    }
+}
+
+struct Observed {
+    observed: Data,
+    /// First and last angle before regions were taken out.
+    scan: [f64; 2],
+}
+
+impl Observed {
+    fn text(&self) -> String {
+        let data = &self.observed;
+        let mut text = String::new();
+        for (i, (x, y)) in data.two_theta.iter().zip(&data.intensity).enumerate() {
+            // The angles of a step scan are sums, whose last digits mean nothing.
+            write!(text, "{:.6} {y:?}", x).expect("a String takes all");
+            if let Some(sigma) = &data.sigma {
+                write!(text, " {:?}", sigma[i]).expect("a String takes all");
+            }
+            text.push('\n');
+        }
+        text
+    }
+}
+
+fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Observed> {
+    let range = setting.pattern.range;
+    let [min, step, max] = [range.item.min, range.item.step, range.item.max].map(Number::get);
+    let data = match data {
+        Some(data) => data.clone(),
+        None => {
+            log.note(
+                range.line,
+                "data",
+                "none given; the intensities are zero, for calculation only",
+            );
+            let Some(blank) = Data::blank(min, step, max) else {
+                log.fatal(
+                    range.line,
+                    "Thmin Step Thmax",
+                    "give no pattern without data",
+                );
+                return None;
+            };
+            blank
+        }
+    };
+    let every = setting.pattern.control.item.ste.max(1) as usize;
+    let within = |x: f64| max <= min || (min - 1.0e-6..=max + 1.0e-6).contains(&x);
+    let scan = data.only(|i, x| within(x) && i % every == 0);
+    let excluded = |x: f64| {
+        let regions = setting.pattern.excluded.iter();
+        regions
+            .map(|r| r.item.map(Number::get))
+            .any(|[a, b]| (a..b).contains(&x))
+    };
+    let mut kept = scan.only(|_, x| !excluded(x));
+    let ends = |data: &Data| Some([*data.two_theta.first()?, *data.two_theta.last()?]);
+    let (Some(scan), Some([first, last])) = (ends(&scan), ends(&kept).filter(|e| e[0] < e[1]))
+    else {
+        log.fatal(
+            range.line,
+            "range",
+            "the data have fewer than two points in it",
+        );
+        return None;
+    };
+    for region in &setting.pattern.excluded {
+        let [a, b] = region.item.map(Number::get);
+        if setting.phases[0].phase.control.item.jbt == 2 && a > first && b < last && a < b {
+            let reason = "intensities of peaks inside this gap in the data are not determined";
+            log.note(region.line, "excluded region", reason);
+        }
+    }
+    if kept
+        .sigma
+        .as_ref()
+        .is_some_and(|s| s.iter().any(|s| *s <= 0.0))
+    {
+        let sigma = kept.sigma.take().expect("just seen");
+        let before = sigma.len();
+        kept.sigma = Some(sigma.clone());
+        kept = kept.only(|i, _| sigma[i] > 0.0);
+        let reason = format!(
+            "{} points without an uncertainty are left out",
+            before - kept.two_theta.len()
+        );
+        log.note(range.line, "data", reason);
+        if kept.two_theta.len() < 2 {
+            log.fatal(range.line, "data", "no uncertainty is positive");
+            return None;
+        }
+    }
+    Some(Observed {
+        observed: kept,
+        scan,
+    })
+}
+
+/// `[instrument]` and `[specimen]`, zero and displacement. Returns by how much the program's
+/// intensities exceed ours at the same scale.
+fn optics(
+    setting: &Setting,
+    options: &Options,
+    toml: &mut String,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<f64> {
+    let pattern = setting.pattern;
+    let At { line, item: optics } = pattern.optics;
+    let [first, second, ratio] = [optics.lambda1, optics.lambda2, optics.ratio].map(Number::get);
+    if ratio < 0.0 {
+        log.fatal(
+            line,
+            "Ratio",
+            "a second wavelength with widths of its own is not supported",
+        );
+        return None;
+    }
+    if first <= 0.0 || (ratio > 0.0 && second <= 0.0) {
+        log.fatal(line, "Lambda1 Lambda2", "the wavelengths must be positive");
+        return None;
+    }
+    // The program takes no notice of the ratio of two equal wavelengths.
+    let split = ratio > 0.0 && first != second;
+    if !split {
+        writeln!(toml, "wavelength = {first:?}").ok()?;
+    }
+    let (k, monochromator) = (optics.rpolarz.get(), optics.cthm.get());
+    let ilo = pattern.control.item.ilo;
+    let (constant, cosine) = match ilo {
+        0 => (0.5, 0.5 * monochromator),
+        3 => (0.5 * (1.0 - k), 0.5 * k),
+        _ => {
+            let reason = format!("{ilo}: only 0 and 3 are supported");
+            log.fatal(pattern.control.line, "Ilo", reason);
+            return None;
+        }
+    };
+    if constant < 0.0 || cosine < 0.0 {
+        log.fatal(line, "Cthm Rpolarz", "give a negative polarization factor");
+        return None;
+    }
+    let intensity = constant + cosine;
+    writeln!(toml, "polarization = {:?}", constant / intensity).ok()?;
+    axial(setting, toml, links, log);
+
+    let shifts = pattern.shifts;
+    links.set("pattern/zero", shifts.zero.item.value.get());
+    links.refine("pattern/zero", shifts.zero, Unit::scale(1.0), log);
+    let radius = options.radius_mm.unwrap_or(DEFAULT_RADIUS);
+    let assumed = |log: &mut Log, line: usize, item: &str| {
+        if options.radius_mm.is_none() {
+            let reason = format!(
+                "the goniometer radius is taken as {DEFAULT_RADIUS} mm; the pattern does not \
+                 depend on it, the value of our parameter does"
+            );
+            log.note(line, item, reason);
+        }
+    };
+    if options.radius_mm.is_some() || is_active(shifts.sycos) || is_active(shifts.sysin) {
+        writeln!(toml, "radius_mm = {radius:?}").ok()?;
+        let unit = Unit::scale(-radius * PI / 360.0);
+        links.set(
+            "pattern/displacement",
+            unit.of(shifts.sycos.item.value.get()),
+        );
+        links.refine("pattern/displacement", shifts.sycos, unit, log);
+        if is_active(shifts.sycos) {
+            assumed(log, shifts.sycos.line, "SyCos");
+        }
+    }
+    if split {
+        for (wavelength, weight) in [(first, 1.0), (second, ratio)] {
+            writeln!(
+                toml,
+                "\n[[instrument.line]]\nwavelength = {wavelength:?}\nweight = {weight:?}"
+            )
+            .ok()?;
+        }
+    }
+
+    let mu_r = optics.mu_r.get();
+    let other = optics.second_mu_r.get();
+    if split && other != 0.0 && other != mu_r {
+        log.drop(
+            line,
+            "2nd-muR",
+            "an absorption of its own for the second wavelength",
+        );
+    }
+    let textured = setting
+        .phases
+        .iter()
+        .any(|m| march(m.contribution, pattern.control.item.nor).is_some());
+    let depth = is_active(shifts.sysin);
+    if mu_r > 0.0 {
+        writeln!(toml, "\n[specimen.capillary]\nmu_r = {mu_r:?}").ok()?;
+        log.note(
+            line,
+            "muR",
+            "absorption is integrated over the cylinder, not taken from a polynomial; above 1 the \
+             two give different intensities",
+        );
+        if depth {
+            log.drop(
+                shifts.sysin.line,
+                "SySin",
+                "transparency of a flat plate besides the absorption of a cylinder",
+            );
+        }
+        if textured {
+            log.drop(
+                line,
+                "muR",
+                "preferred orientation about the scattering vector in a cylinder",
+            );
+        }
+    } else if mu_r < 0.0 {
+        log.fatal(line, "muR", "is negative");
+    } else if depth || textured {
+        toml.push_str("\n[specimen.plate]\n");
+        let value = shifts.sysin.item.value.get();
+        if depth && value < 0.0 {
+            let mu = 5.0f64.to_degrees() / (radius * -value);
+            writeln!(toml, "mu_per_cm = {mu:?}").ok()?;
+            links.set("pattern/mu", mu);
+            links.refine_alone("pattern/mu", shifts.sysin, mu, log);
+            assumed(log, shifts.sysin.line, "SySin");
+            let reason = "transparency also broadens the peaks here, not only shifts them";
+            log.note(shifts.sysin.line, "SySin", reason);
+            let number = i64::from(shifts.sysin.item.parameter());
+            if let Some(limit) = setting
+                .pcr
+                .limits
+                .iter()
+                .find(|l| i64::from(l.item.parameter) == number)
+            {
+                log.drop(
+                    limit.line,
+                    "limits",
+                    "limits of SySin, whose place an absorption takes",
+                );
+            }
+        } else if depth {
+            let reason = "transparency shifts peaks to lower angles, which needs a negative value";
+            log.drop(shifts.sysin.line, "SySin", reason);
+        }
+    }
+    Some(intensity)
+}
+
+/// Whether a value and its codeword are the same in every phase, so that the pattern can hold it.
+fn is_shared(setting: &Setting, of: impl Fn(&Contribution) -> Param) -> bool {
+    let mut params = setting.phases.iter().map(|m| of(m.contribution));
+    let first = params.next().expect("checked for phases");
+    let own = setting.pcr.control.item.aut != 0
+        && first.item.is_refined()
+        && first.item.parameter() == 0
+        && setting.phases.len() > 1;
+    !own && params.all(|param| param.item == first.item)
+}
+
+fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut Log) {
+    let shape = setting.phases[0].contribution.shape;
+    let pair = [shape.s_l, shape.d_l];
+    let same = |of: fn(&Contribution) -> Param| is_shared(setting, of);
+    if !same(|c| c.shape.s_l) || !same(|c| c.shape.d_l) {
+        let reason = format!(
+            "differ between phases in value or codeword; a project has one pair, that of {}",
+            setting.phases[0].name
+        );
+        log.drop(pair[0].line, "S_L D_L", reason);
+    }
+    let [s, h] = pair.map(|p| p.item.value.get());
+    if s <= 0.0 && h <= 0.0 {
+        if let Some(param) = pair.iter().find(|p| is_active(**p)) {
+            log.drop(
+                param.line,
+                "S_L D_L",
+                "axial divergence that starts from zero or below",
+            );
+        }
+        return;
+    }
+    writeln!(toml, "axial = [{:?}, {:?}]", s.max(0.0), h.max(0.0)).expect("a String takes all");
+    let reason = "the program computes this asymmetry in another way; the same values give \
+                  somewhat different low-angle peaks, so refine them again";
+    log.note(pair[0].line, "S_L D_L", reason);
+    let limit = setting.pattern.optics.item.asy_lim.get();
+    let reason =
+        format!("the program has asymmetric peaks only below {limit}°, a project everywhere");
+    log.note(setting.pattern.optics.line, "AsyLim", reason);
+    for ((name, param), label) in ["pattern/S_L", "pattern/H_L"]
+        .into_iter()
+        .zip(pair)
+        .zip(["S_L", "D_L"])
+    {
+        let value = nonnegative(param.item.value.get(), param.line, label, log);
+        links.set(name, value);
+        links.refine(name, param, Unit::scale(1.0), log);
+    }
+}
+
+/// Whether the phases need widths of their own.
+fn own_widths(setting: &Setting) -> bool {
+    let labels: [fn(&Contribution) -> Param; 6] = [
+        |c| c.widths.u,
+        |c| c.widths.v,
+        |c| c.widths.w,
+        |c| c.widths.x,
+        |c| c.widths.y,
+        |c| c.widths.gau_siz,
+    ];
+    !labels.into_iter().all(|of| is_shared(setting, of))
+}
+
+/// Widths of one phase as the parameters `owner/U` and so on.
+fn widths(owner: &str, contribution: &Contribution, links: &mut Links, log: &mut Log) {
+    let widths = contribution.widths;
+    let size = widths.gau_siz;
+    // Lorentzian terms: X is that of strain here and that of size in a project.
+    let mut parts = Vec::new();
+    for (label, param, factor) in [
+        ("U", widths.u, VARIANCE),
+        ("V", widths.v, VARIANCE),
+        ("W", widths.w, VARIANCE),
+        ("X", widths.y, 1.0),
+        ("Y", widths.x, 1.0),
+    ] {
+        let name = format!("{owner}/{label}");
+        let value = param.item.value.get();
+        // IG/cos²θ is IG + IG·tan²θ.
+        let isotropic = ["U", "W"].contains(&label);
+        let shift = if isotropic {
+            factor * size.item.value.get()
+        } else {
+            0.0
+        };
+        let unit = Unit {
+            gain: factor,
+            shift,
+        };
+        links.set(&name, unit.of(value));
+        links.refine(&name, param, unit, log);
+        if isotropic {
+            parts.push((
+                name,
+                Unit {
+                    gain: factor,
+                    shift: factor * value,
+                },
+            ));
+        }
+    }
+    if size.item.is_refined() && (widths.u.item.is_refined() || widths.w.item.is_refined()) {
+        log.drop(
+            size.line,
+            "GauSiz",
+            "refined together with U or W, of which it is a part",
+        );
+    } else {
+        links.refine_together(parts, size, log);
+    }
+}
+
+fn background(
+    setting: &Setting,
+    data: &Observed,
+    terms: &mut usize,
+    links: &mut Links,
+    log: &mut Log,
+) {
+    let background = &setting.pattern.background;
+    let optics = setting.pattern.optics.item;
+    let two_theta = &data.observed.two_theta;
+    let range = [two_theta[0], two_theta[two_theta.len() - 1]];
+    let line = background.line();
+    let origin = optics.bkpos.get();
+    let Some(series) = (origin != 0.0)
+        .then(|| background.series(origin, data.scan, range, optics.lambda1.get()))
+        .flatten()
+    else {
+        log.fatal(
+            line,
+            "background",
+            "from a file, or with points out of order or Bkpos = 0",
+        );
+        return;
+    };
+    if series.deviation > 0.0 {
+        let reason = format!(
+            "fitted with {} Chebyshev terms, off by up to {:.3}",
+            series.coefficients.len(),
+            series.deviation
+        );
+        log.note(line, "background", reason);
+    }
+    *terms = series.coefficients.len();
+    let refined = background.is_refined() && links.is_active();
+    if refined {
+        log.note(
+            line,
+            "background",
+            "all terms are refined, without the ties and limits of the control file",
+        );
+    }
+    for (i, value) in series.coefficients.into_iter().enumerate() {
+        let name = format!("pattern/background/{i}");
+        links.set(&name, value);
+        if refined {
+            links.free(name, value);
+        }
+    }
+}
+
+fn check_phase(member: &Member, log: &mut Log) {
+    let Member {
+        phase,
+        contribution,
+        ..
+    } = member;
+    let At {
+        line,
+        item: control,
+    } = contribution.control;
+    if ![0, 7].contains(&control.npr) {
+        log.fatal(
+            line,
+            "Npr",
+            format!("{}: this phase has another peak shape", control.npr),
+        );
+    }
+    if ![0, 2].contains(&control.jtyp) {
+        log.fatal(
+            line,
+            "Jtyp",
+            format!("{}: this phase is not of X-rays", control.jtyp),
+        );
+    }
+    if control.irf != 0 {
+        log.drop(
+            line,
+            "Irf",
+            format!("{}: reflections from a file", control.irf),
+        );
+    }
+    if let Some(extra) = phase.extra {
+        let item = extra.item;
+        let labels = ["Hel", "Mom", "Ter", "N_Domains"];
+        for text in set(&labels, &[item.hel, item.mom, item.ter, item.domains]) {
+            log.drop(extra.line, "Hel Mom Ter N_Domains", text);
+        }
+    }
+    let orientation = contribution.orientation;
+    let own = [
+        orientation.item.rmu_a,
+        orientation.item.rmu_b,
+        orientation.item.rmu_c,
+    ];
+    if own.iter().any(|v| v.get() != 0.0) {
+        log.drop(
+            orientation.line,
+            "RMua RMub RMuc",
+            "absorption of this phase alone",
+        );
+    }
+    let shape = contribution.shape;
+    let asymmetry = [shape.asy1, shape.asy2, shape.asy3, shape.asy4];
+    if let Some(param) = asymmetry.into_iter().find(|p| is_active(*p)) {
+        log.drop(param.line, "Asy1 to Asy4", "this correction for asymmetry");
+    }
+    let (sample, widths) = (contribution.sample, contribution.widths);
+    let strains = [sample.str1, sample.str2, sample.str3];
+    for (model, item, params) in [
+        (contribution.strain_model, "Str1 to Str3", &strains[..]),
+        (contribution.size_model, "LorSiz", &[widths.lor_siz][..]),
+    ] {
+        let Some(param) = params.iter().find(|p| is_active(**p)) else {
+            continue;
+        };
+        match model.item {
+            0 => log.note(
+                param.line,
+                item,
+                "has no effect without a model and is left out",
+            ),
+            model => log.drop(
+                param.line,
+                item,
+                format!("broadening by direction, model {model}"),
+            ),
+        }
+    }
+    if is_active(sample.shape1) {
+        log.note(
+            sample.shape1.line,
+            "Shape1",
+            "has no effect with Npr = 7 and is left out",
+        );
+    }
+    for block in &contribution.anisotropic {
+        let params = match block {
+            Block::Plain(values) => {
+                let any = values.item.iter().any(|v| v.get() != 0.0);
+                if any {
+                    log.drop(
+                        values.line,
+                        "hkl-dependent terms",
+                        "shifts, sizes or strains by direction",
+                    );
+                }
+                continue;
+            }
+            Block::Coded(params) | Block::Shifts(params, _) | Block::Pairs(params) => params,
+        };
+        if let Some(param) = params.iter().find(|p| is_active(**p)) {
+            log.drop(
+                param.line,
+                "hkl-dependent terms",
+                "shifts, sizes or strains by direction",
+            );
+        }
+    }
+    for command in &phase.commands {
+        log.drop(command.line, "command", format!("{:?}", command.item));
+    }
+    if let Some(user) = &phase.symmetry {
+        log.fatal(
+            user.header.line,
+            "Nsym",
+            "symmetry operators in the file are not supported",
+        );
+    }
+    for (name, param) in &phase.user {
+        log.drop(param.line, name, "a parameter of the user's own");
+    }
+    if let Some(restraint) = phase.restraints.first() {
+        let reason = format!(
+            "{} restraints of distances and angles",
+            phase.restraints.len()
+        );
+        log.drop(restraint.line, "restraints", reason);
+    }
+}
+
+/// Direction, G₁ and its line when the phase has a texture.
+fn march(contribution: &Contribution, nor: i32) -> Option<([Number; 3], Param)> {
+    let first = contribution.shape.pref1;
+    let axis = contribution.orientation.item;
+    let none = if nor == 0 { 0.0 } else { 1.0 };
+    (first.item.value.get() != none || first.item.is_refined())
+        .then_some(([axis.pr1, axis.pr2, axis.pr3], first))
+}
+
+fn nonnegative(value: f64, line: usize, item: &str, log: &mut Log) -> f64 {
+    if value < 0.0 {
+        log.drop(
+            line,
+            item,
+            format!("{value} is negative; zero takes its place"),
+        );
+    }
+    value.max(0.0)
+}
+
+/// A coordinate cut off after a few digits, where symmetry needs the fraction itself.
+fn exact(value: f64) -> f64 {
+    let twelfth = (12.0 * value).round() / 12.0;
+    if (value - twelfth).abs() < 5.0e-5 {
+        twelfth
+    } else {
+        value
+    }
+}
+
+/// `TI+4` is Ti4+ in the tables; returns the element too.
+fn species(kind: &str) -> Option<(String, String)> {
+    let letters: String = kind.chars().take_while(char::is_ascii_alphabetic).collect();
+    let mut symbol = letters.to_ascii_lowercase();
+    symbol.get_mut(..1)?.make_ascii_uppercase();
+    xray_species_metadata(&symbol)?;
+    let rest = &kind[letters.len()..];
+    let digits: String = rest.chars().filter(char::is_ascii_digit).collect();
+    let signs: String = rest.chars().filter(|c| !c.is_ascii_digit()).collect();
+    match (signs.as_str(), digits.as_str()) {
+        ("", "") => Some((symbol.clone(), symbol)),
+        ("+" | "-", "") => Some((format!("{symbol}1{signs}"), symbol)),
+        ("+" | "-", _) => Some((format!("{symbol}{digits}{signs}"), symbol)),
+        _ => None,
+    }
+}
+
+/// Where the program puts the origin: at a centre of symmetry, if it has a choice.
+fn space_group(symbol: &str) -> Option<SpaceGroupInfo> {
+    let symbol = symbol.trim();
+    let mut words: Vec<String> = symbol.split_whitespace().map(str::to_lowercase).collect();
+    words.first_mut()?.make_ascii_uppercase();
+    let symbol = words.join(" ");
+    if !symbol.contains(':')
+        && let Ok(found) = space_group_by_symbol(&format!("{symbol}:2"))
+    {
+        return Some(found);
+    }
+    space_group_by_symbol(&symbol).ok()
+}
+
+/// Lengths, and angles, that agree to the digits a file holds made equal.
+fn without_rounding(cell: UnitCell) -> UnitCell {
+    let equal = |value: f64, others: &[f64]| {
+        let mut others = others.iter().copied();
+        others
+            .find(|o| (value - o).abs() <= 1.0e-5 * o)
+            .unwrap_or(value)
+    };
+    let UnitCell {
+        a_angstrom: a,
+        b_angstrom: b,
+        c_angstrom: c,
+        alpha_deg: alpha,
+        beta_deg: beta,
+        gamma_deg: gamma,
+    } = cell;
+    UnitCell {
+        b_angstrom: equal(b, &[a]),
+        c_angstrom: equal(c, &[a, b]),
+        beta_deg: equal(beta, &[alpha]),
+        gamma_deg: equal(gamma, &[alpha, beta]),
+        ..cell
+    }
+}
+
+struct Structure {
+    toml: String,
+    cif: String,
+    /// By how much the program's intensities exceed ours at the same scale.
+    intensity: f64,
+}
+
+fn structure(
+    setting: &Setting,
+    member: &Member,
+    lebail: bool,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<Structure> {
+    let Member {
+        phase,
+        contribution,
+        name,
+    } = member;
+    let symbol = &phase.space_group;
+    let Some(info) = space_group(&symbol.item) else {
+        log.fatal(
+            symbol.line,
+            "space group",
+            format!("{:?} is not a known symbol", symbol.item),
+        );
+        return None;
+    };
+    let group = &info.space_group;
+    let cell = contribution.cell;
+    let [a, b, c, alpha, beta, gamma] = cell.values()[..] else {
+        unreachable!("six items")
+    };
+    let value = |param: Param| param.item.value.get();
+    let unit_cell = UnitCell {
+        a_angstrom: value(a),
+        b_angstrom: value(b),
+        c_angstrom: value(c),
+        alpha_deg: value(alpha),
+        beta_deg: value(beta),
+        gamma_deg: value(gamma),
+    };
+    let rounded = without_rounding(unit_cell);
+    let exact = LatticeParameterization::new(group.clone(), unit_cell).map(|l| (l, unit_cell));
+    let (lattice, unit_cell) = match exact.or_else(|error| {
+        let lattice = LatticeParameterization::new(group.clone(), rounded).map_err(|_| error)?;
+        log.note(
+            a.line,
+            "cell",
+            format!(
+                "values that differ in the last digit alone are equal in {}",
+                symbol.item
+            ),
+        );
+        Ok::<_, LatticeError>((lattice, rounded))
+    }) {
+        Ok(found) => found,
+        Err(error) => {
+            log.fatal(
+                a.line,
+                "cell",
+                format!("does not go with {}: {error}", symbol.item),
+            );
+            return None;
+        }
+    };
+    refine_cell(&lattice, &unit_cell, &cell.values(), name, links, log);
+
+    let mut toml = format!("\n[[phase]]\nname = \"{name}\"\ncif = \"{name}.cif\"\n");
+    let nor = setting.pattern.control.item.nor;
+    if let Some((axis, first)) = march(contribution, nor).filter(|_| !lebail) {
+        let direction = axis.map(Number::get);
+        let whole = direction
+            .iter()
+            .all(|v| v.fract() == 0.0 && v.abs() < 1000.0);
+        let line = contribution.orientation.line;
+        if nor != 1 {
+            log.drop(
+                first.line,
+                "Pref1",
+                "the exponential function of preferred orientation",
+            );
+        } else if !whole || direction == [0.0; 3] {
+            log.drop(
+                line,
+                "Pr1 Pr2 Pr3",
+                "a direction of preferred orientation not of whole numbers",
+            );
+        } else if !(0.1..=10.0).contains(&value(first)) {
+            log.drop(first.line, "Pref1", "a coefficient outside 0.1 to 10");
+        } else if setting.pattern.optics.item.mu_r.get() <= 0.0 {
+            let [h, k, l] = direction;
+            writeln!(
+                toml,
+                "march = {{ direction = [{h}, {k}, {l}], r = {:?} }}",
+                value(first)
+            )
+            .ok()?;
+            let name = format!("{name}/march");
+            links.set(&name, value(first));
+            links.refine(&name, first, Unit::scale(1.0), log);
+            let second = contribution.shape.pref2;
+            if is_active(second) {
+                log.drop(second.line, "Pref2", "an untextured part of the phase");
+            }
+        }
+    }
+
+    let mut cif = format!("data_{name}\n");
+    for (tag, value) in [
+        ("length_a", unit_cell.a_angstrom),
+        ("length_b", unit_cell.b_angstrom),
+        ("length_c", unit_cell.c_angstrom),
+        ("angle_alpha", unit_cell.alpha_deg),
+        ("angle_beta", unit_cell.beta_deg),
+        ("angle_gamma", unit_cell.gamma_deg),
+    ] {
+        writeln!(cif, "_cell_{tag} {value}").ok()?;
+    }
+    writeln!(cif, "_symmetry_space_group_name_H-M '{}'", info.hm_symbol).ok()?;
+    writeln!(
+        cif,
+        "_symmetry_space_group_name_Hall '{}'",
+        info.hall_symbol
+    )
+    .ok()?;
+    let mut intensity = 1.0;
+    if lebail {
+        if !phase.atoms.is_empty() {
+            log.note(
+                phase.control.line,
+                "atoms",
+                "are not used in profile matching",
+            );
+        }
+    } else {
+        intensity = atoms(
+            setting,
+            member,
+            (group, unit_cell),
+            &mut toml,
+            &mut cif,
+            links,
+            log,
+        )?;
+    }
+    Some(Structure {
+        toml,
+        cif,
+        intensity,
+    })
+}
+
+fn refine_cell(
+    lattice: &LatticeParameterization,
+    cell: &UnitCell,
+    params: &[Param],
+    phase: &str,
+    links: &mut Links,
+    log: &mut Log,
+) {
+    let jacobian = (lattice.values_from_cell(*cell)).and_then(|v| lattice.cell_jacobian(&v));
+    let Ok(jacobian) = jacobian else {
+        log.fatal(params[0].line, "cell", "is not a possible one");
+        return;
+    };
+    let names = lattice.parameter_names();
+    for (j, name) in names.iter().enumerate() {
+        let name = name.trim_end_matches("_angstrom").trim_end_matches("_deg");
+        let moved = (0..6).filter(|row| jacobian[row * names.len() + j] != 0.0);
+        if let Some(row) = moved.into_iter().find(|&row| params[row].item.is_refined()) {
+            let value = params[row].item.value.get();
+            links.refine_alone(format!("{phase}/{name}"), params[row], value, log);
+        }
+    }
+}
+
+/// Reduced echelon form of the row-major `N × n` directions values can move in, as the engine
+/// names them by the one each starts at.
+fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])> {
+    let count = basis.len() / N;
+    let mut columns: Vec<[f64; N]> = (0..count)
+        .map(|k| std::array::from_fn(|axis| basis[axis * count + k]))
+        .collect();
+    let mut axes = Vec::new();
+    for axis in 0..N {
+        let done = axes.len();
+        let Some(pivot) = (done..count).find(|&k| columns[k][axis].abs() > 1.0e-9) else {
+            continue;
+        };
+        columns.swap(done, pivot);
+        let scale = columns[done][axis];
+        let direction = columns[done].map(|v| v / scale);
+        for column in &mut columns {
+            let factor = column[axis];
+            *column = std::array::from_fn(|i| column[i] - factor * direction[i]);
+        }
+        columns[done] = direction;
+        axes.push(axis);
+    }
+    axes.into_iter().zip(columns).collect()
+}
+
+/// Free the values of a site that codewords move, along the directions symmetry leaves.
+fn refine_site<const N: usize>(
+    names: [String; N],
+    params: [Param; N],
+    units: [Unit; N],
+    free: &[(usize, [f64; N])],
+    links: &mut Links,
+    log: &mut Log,
+) {
+    let bare = |p: Param| p.item.parameter() == 0;
+    let mut follows = [0.0; N];
+    for &(axis, direction) in free {
+        let own = params[axis];
+        // A codeword on a dependent value alone moves the free one with it.
+        let mover = (0..N).filter(|&i| direction[i] != 0.0 && params[i].item.is_refined());
+        let Some(mover) = std::iter::once(axis)
+            .filter(|_| own.item.is_refined())
+            .chain(mover)
+            .next()
+        else {
+            continue;
+        };
+        let moved = params[mover];
+        let slope = 1.0 / direction[mover];
+        let shift = own.item.value.get() - slope * moved.item.value.get();
+        let unit = Unit {
+            gain: units[axis].gain * slope,
+            shift: units[axis].of(shift),
+        };
+        links.refine(&names[axis], moved, unit, log);
+        for i in 0..N {
+            follows[i] += direction[i] * slope * moved.item.multiplier();
+        }
+    }
+    for (i, param) in params.into_iter().enumerate() {
+        let asked = if param.item.is_refined() {
+            param.item.multiplier()
+        } else {
+            0.0
+        };
+        let is_free = free.iter().any(|(axis, _)| *axis == i);
+        if (is_free && !param.item.is_refined() && follows[i] == 0.0)
+            || (follows[i] - asked).abs() < 1.0e-3
+        {
+            continue;
+        }
+        if links.is_active() && !(bare(param) && param.item.is_refined() && follows[i] != 0.0) {
+            let reason = format!(
+                "the codeword of {} does not go with the symmetry of the site, which decides \
+                 instead",
+                names[i]
+            );
+            log.note(param.line, "codeword", reason);
+        }
+    }
+}
+
+/// The β a site allows: their mean over the operations that leave it in place, in the order 11,
+/// 22, 33, 23, 13, 12.
+fn tensors(group: &SpaceGroup, xyz: [f64; 3]) -> Vec<(usize, [f64; 6])> {
+    let mut sum = [0.0; 36];
+    for operation in group.operations() {
+        let image = operation.apply_fractional(xyz);
+        let is_fixed = image.iter().zip(xyz).all(|(a, b)| {
+            let apart = a - b;
+            (apart - apart.round()).abs() <= TOLERANCE
+        });
+        if !is_fixed {
+            continue;
+        }
+        let r = operation.rotation().map(|row| row.map(f64::from));
+        for (row, (i, j)) in INDICES.into_iter().enumerate() {
+            for (column, (k, l)) in INDICES.into_iter().enumerate() {
+                sum[6 * row + column] += r[i][k] * r[j][l];
+                if k != l {
+                    sum[6 * row + column] += r[i][l] * r[j][k];
+                }
+            }
+        }
+    }
+    // The length of a basis is of no consequence, so the sum serves as the mean.
+    directions(&sum)
+}
+
+struct Placed<'a> {
+    atom: &'a Atom,
+    label: String,
+    xyz: [f64; 3],
+    /// Occupancy per unit of the program's Occ, before normalisation.
+    per_occ: f64,
+    orbit: Vec<[f64; 3]>,
+}
+
+impl Placed<'_> {
+    fn is_at(&self, xyz: [f64; 3]) -> bool {
+        self.orbit.iter().any(|p| {
+            (0..3).all(|i| {
+                let apart = p[i] - xyz[i];
+                (apart - apart.round()).abs() < 1.0e-3
+            })
+        })
+    }
+}
+
+/// The sites, into the CIF and as parameters. Returns the ratio of |F|² to the program's.
+fn atoms(
+    setting: &Setting,
+    member: &Member,
+    (group, cell): (&SpaceGroup, UnitCell),
+    toml: &mut String,
+    cif: &mut String,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<f64> {
+    let Member {
+        phase,
+        contribution,
+        name,
+    } = member;
+    if phase.atoms.is_empty() {
+        log.fatal(
+            phase.control.line,
+            "Nat",
+            "a phase without atoms needs profile matching",
+        );
+        return None;
+    }
+    let order = group.operations().len() as f64;
+    let mut placed: Vec<Placed> = Vec::new();
+    for atom in &phase.atoms {
+        let line = atom.numbers.line;
+        let xyz = [atom.site.x, atom.site.y, atom.site.z].map(|p| exact(p.item.value.get()));
+        let orbit = match group.expand_sites(&[xyz], TOLERANCE) {
+            Ok(sites) => sites.fractional_xyz,
+            Err(error) => {
+                log.fatal(line, &atom.label, error.to_string());
+                return None;
+            }
+        };
+        let taken: Vec<String> = placed.iter().map(|p| p.label.clone()).collect();
+        let label = plain_name(&atom.label, "atom", &taken);
+        if label != atom.label {
+            log.note(line, &atom.label, format!("is called {label}"));
+        }
+        if atom.numbers.item[..2] != [0, 0] {
+            log.drop(
+                line,
+                "In Fin",
+                "an atom under some of the symmetry operators only",
+            );
+        }
+        let per_occ = order / orbit.len() as f64;
+        placed.push(Placed {
+            atom,
+            label,
+            xyz,
+            per_occ,
+            orbit,
+        });
+    }
+    // The program leaves the unit of Occ open: at the fullest site the atoms add up to one.
+    let full = |site: &Placed| {
+        let there = placed.iter().filter(|p| p.is_at(site.xyz));
+        there
+            .map(|p| p.per_occ * p.atom.site.occ.item.value.get())
+            .sum::<f64>()
+    };
+    let fullest = placed.iter().map(full).fold(0.0, f64::max);
+    let line = phase.atoms[0].numbers.line;
+    let mut unit = 1.0;
+    if fullest > 1.01 {
+        unit = fullest;
+        let reason =
+            format!("{name}: Occ is {unit:.4} times m/M; the fullest site is taken as full");
+        log.note(line, "Occ", reason);
+    } else if fullest < 0.99 {
+        let reason =
+            format!("{name}: Occ is taken as m/M times the occupancy; no site is then full");
+        log.note(line, "Occ", reason);
+    }
+
+    cif.push_str(
+        "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n\
+         _atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n_atom_site_U_iso_or_equiv\n",
+    );
+    let bov = contribution.sample.bov;
+    let reciprocal = match cell.geometry() {
+        Ok(geometry) => geometry.reciprocal_metric,
+        Err(error) => {
+            log.fatal(contribution.cell.a.line, "cell", error.to_string());
+            return None;
+        }
+    };
+    let rhombohedral = phase
+        .space_group
+        .item
+        .trim()
+        .to_uppercase()
+        .starts_with('R')
+        && cell.gamma_deg != 120.0;
+    let mut anomalous = Vec::new();
+    let mut together = Vec::new();
+    let mut tensor_loop = Vec::new();
+    for Placed {
+        atom,
+        label,
+        xyz,
+        per_occ,
+        ..
+    } in &placed
+    {
+        let line = atom.numbers.line;
+        let Some((kind, element)) = species(&atom.kind) else {
+            let own = (setting.pattern.scattering.iter())
+                .any(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
+            let reason = match own {
+                true => "has a form factor of its own in this file, which a project cannot hold",
+                false => "is not a known kind of atom",
+            };
+            log.fatal(line, label, format!("{:?} {reason}", atom.kind));
+            continue;
+        };
+        if kind != element {
+            log.note(
+                line,
+                label,
+                format!(
+                    "{}: the engine has the form factor of the neutral atom",
+                    atom.kind
+                ),
+            );
+        }
+        let prefix = format!("{name}/{label}");
+        let site = atom.site;
+        let model = match SiteCoordinateModel::new(group, *xyz, TOLERANCE) {
+            Ok(model) => model,
+            Err(error) => {
+                log.fatal(line, label, error.to_string());
+                continue;
+            }
+        };
+        refine_site(
+            ["x", "y", "z"].map(|axis| format!("{prefix}/{axis}")),
+            [site.x, site.y, site.z],
+            [Unit::scale(1.0); 3],
+            &directions(model.basis()),
+            links,
+            log,
+        );
+
+        let occ = Unit::scale(per_occ / unit);
+        let occupancy = nonnegative(occ.of(site.occ.item.value.get()), site.occ.line, "Occ", log);
+        links.set(format!("{prefix}/occ"), occupancy);
+        links.refine(format!("{prefix}/occ"), site.occ, occ, log);
+
+        let mut b = site.biso.item.value.get();
+        if let Some(beta) = atom.beta {
+            b = equivalent(&beta.values(), &contribution.cell.values());
+            let Beta {
+                b11,
+                b22,
+                b33,
+                b12,
+                b13,
+                b23,
+            } = beta;
+            let params = [b11, b22, b33, b23, b13, b12];
+            let units: [Unit; 6] = std::array::from_fn(|k| {
+                let (i, j) = INDICES[k];
+                let length = (reciprocal[i][i] * reciprocal[j][j]).sqrt();
+                Unit {
+                    gain: 1.0 / (2.0 * PI * PI * length),
+                    shift: DISPLACEMENT * bov.item.value.get() * reciprocal[i][j] / length,
+                }
+            });
+            let u: [f64; 6] = std::array::from_fn(|k| units[k].of(params[k].item.value.get()));
+            tensor_loop.push((label.clone(), u));
+            let names = COMPONENTS.map(|c| format!("{prefix}/{c}"));
+            refine_site(names, params, units, &tensors(group, *xyz), links, log);
+            if bov.item.is_refined() {
+                log.drop(
+                    bov.line,
+                    "Bov",
+                    "refined with an atom of anisotropic displacement",
+                );
+            }
+        }
+        let shift = DISPLACEMENT * bov.item.value.get();
+        let b_unit = Unit {
+            gain: DISPLACEMENT,
+            shift,
+        };
+        let u = nonnegative(b_unit.of(b), site.biso.line, "Biso", log);
+        let u_name = format!("{prefix}/uiso");
+        if atom.beta.is_none() {
+            links.set(&u_name, u);
+        }
+        if atom.beta.is_none() && (u > 0.0 || b_unit.of(b) == 0.0) {
+            if site.biso.item.is_refined() && bov.item.is_refined() {
+                log.drop(bov.line, "Bov", "refined together with the Biso of atoms");
+            } else {
+                links.refine(&u_name, site.biso, b_unit, log);
+                together.push((
+                    u_name,
+                    Unit {
+                        gain: DISPLACEMENT,
+                        shift: DISPLACEMENT * b,
+                    },
+                ));
+            }
+        }
+        let [x, y, z] = xyz;
+        writeln!(cif, "{label} {kind} {x:?} {y:?} {z:?} {occupancy:?} {u:?}").ok()?;
+
+        let given = (setting.pattern.scattering.iter())
+            .find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
+        if let Some(given) = given {
+            let [real, imaginary] = [given.item.dfp, given.item.dfpp].map(Number::get);
+            anomalous.push(format!("{label} = [{real:?}, {imaginary:?}]"));
+        } else {
+            let reason = "f′ and f″ come from the table of the engine, not of the program";
+            log.note(setting.pattern.optics.line, "scattering factors", reason);
+        }
+    }
+    if !tensor_loop.is_empty() {
+        cif.push_str("loop_\n_atom_site_aniso_label\n");
+        for (i, j) in INDICES {
+            writeln!(cif, "_atom_site_aniso_U_{}{}", i.min(j) + 1, i.max(j) + 1).ok()?;
+        }
+        for (label, u) in tensor_loop {
+            let u = u.map(|v| format!("{v:?}")).join(" ");
+            writeln!(cif, "{label} {u}").ok()?;
+        }
+    }
+    links.refine_together(together, bov, log);
+    match anomalous.is_empty() {
+        true => toml.push_str("anomalous = \"table\"\n"),
+        false => writeln!(toml, "anomalous = {{ {} }}", anomalous.join(", ")).ok()?,
+    }
+    // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
+    let points = if rhombohedral { 3.0 } else { 1.0 };
+    Some((unit * points).powi(2))
+}
+
+/// B of the same mean square displacement as the dimensionless β of exp(−h²β₁₁ − … − 2hkβ₁₂ …).
+fn equivalent(beta: &[Param], cell: &[Param]) -> f64 {
+    let value = |p: &Param| p.item.value.get();
+    let [a, b, c, alpha, beta_angle, gamma] = std::array::from_fn(|i| value(&cell[i]));
+    let angle = |v: f64| v.to_radians().cos();
+    let metric = [
+        a * a,
+        b * b,
+        c * c,
+        2.0 * a * b * angle(gamma),
+        2.0 * a * c * angle(beta_angle),
+        2.0 * b * c * angle(alpha),
+    ];
+    let sum: f64 = beta.iter().zip(metric).map(|(b, g)| value(b) * g).sum();
+    4.0 / 3.0 * sum
+}

@@ -7,4 +7,10 @@ license.workspace = true
 
 [dependencies]
 clap.workspace = true
+phasesmith-crystallography.workspace = true
+phasesmith-io.workspace = true
+phasesmith-workflows.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

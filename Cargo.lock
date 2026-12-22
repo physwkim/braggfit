@@ -231,7 +231,11 @@ name = "hrpd-pcr"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "phasesmith-crystallography",
+ "phasesmith-io",
+ "phasesmith-workflows",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

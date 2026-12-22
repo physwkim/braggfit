@@ -1,8 +1,8 @@
-//! A damaged file is read or refused; it never stops the program.
+//! A damaged file is read and converted, or refused; it never stops the program.
 
 use std::path::Path;
 
-use hrpd_pcr::Pcr;
+use hrpd_pcr::{Data, Options, Pcr, convert};
 
 const REPLACEMENTS: &[&str] = &[
     "",
@@ -23,14 +23,46 @@ fn read(text: &str) {
     if let Ok(reading) = Pcr::parse(text) {
         let again = Pcr::parse(&reading.pcr.to_string());
         assert!(again.is_ok_and(|a| a.pcr == reading.pcr), "{text}");
+        let two_theta: Vec<f64> = (1..160).map(f64::from).collect();
+        let data = Data {
+            intensity: vec![1.0; two_theta.len()],
+            two_theta,
+            sigma: None,
+        };
+        for pattern in 1..=reading.pcr.patterns.len() {
+            for drop_unsupported in [false, true] {
+                let options = Options {
+                    pattern: Some(pattern),
+                    radius_mm: None,
+                    drop_unsupported,
+                };
+                if let Err(reasons) = convert(&reading.pcr, Some(&data), &options) {
+                    assert!(!reasons.is_empty(), "{text}");
+                }
+            }
+        }
     }
 }
 
+fn read_all(texts: &[String]) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    std::thread::scope(|scope| {
+        for first in 0..threads {
+            scope.spawn(move || {
+                for text in texts.iter().skip(first).step_by(threads) {
+                    read(text);
+                }
+            });
+        }
+    });
+}
+
 /// Every `step`th prefix, item replaced and line left out or doubled.
-fn damage(text: &str, step: usize) {
+fn damage(text: &str, step: usize) -> Vec<String> {
+    let mut texts = Vec::new();
     for end in (0..text.len()).step_by(step) {
         if let Some(prefix) = text.get(..end) {
-            read(prefix);
+            texts.push(prefix.to_owned());
         }
     }
     let lines: Vec<&str> = text.lines().collect();
@@ -44,8 +76,8 @@ fn damage(text: &str, step: usize) {
     };
     for index in 0..lines.len() {
         if index % step == 0 {
-            read(&around(index, "!"));
-            read(&around(index, &[lines[index]; 2].join("\n")));
+            texts.push(around(index, "!"));
+            texts.push(around(index, &[lines[index]; 2].join("\n")));
         }
         let items: Vec<&str> = lines[index].split_whitespace().collect();
         for item in 0..items.len() {
@@ -53,32 +85,34 @@ fn damage(text: &str, step: usize) {
                 let new = REPLACEMENTS[(index + item) / step % REPLACEMENTS.len()];
                 let mut items = items.clone();
                 items[item] = new;
-                read(&around(index, &items.join(" ")));
+                texts.push(around(index, &items.join(" ")));
             }
         }
     }
+    texts
 }
 
 /// Every character replaced by one of the replacements in turn.
-fn garble(text: &str) {
+fn garble(text: &str) -> Vec<String> {
     let turn = REPLACEMENTS.iter().cycle();
-    for ((start, old), new) in text.match_indices(|c: char| !c.is_whitespace()).zip(turn) {
-        read(&[&text[..start], new, &text[start + old.len()..]].concat());
-    }
+    let characters = text.match_indices(|c: char| !c.is_whitespace());
+    (characters.zip(turn))
+        .map(|((start, old), new)| [&text[..start], new, &text[start + old.len()..]].concat())
+        .collect()
 }
 
 #[test]
 fn single_pattern() {
     let text = include_str!("data/two-phases.pcr");
-    damage(text, 1);
-    garble(text);
+    read_all(&damage(text, 1));
+    read_all(&garble(text));
 }
 
 #[test]
 fn several_patterns() {
     let text = include_str!("data/two-patterns.pcr");
-    damage(text, 1);
-    garble(text);
+    read_all(&damage(text, 1));
+    read_all(&garble(text));
 }
 
 /// Set by `scripts/check-examples.sh`.
@@ -96,7 +130,7 @@ fn files_of_a_directory() {
                 directories.push(path);
             } else if (path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("pcr")) {
                 let bytes = std::fs::read(&path).unwrap();
-                damage(&String::from_utf8_lossy(&bytes), 7);
+                read_all(&damage(&String::from_utf8_lossy(&bytes), 7));
                 count += 1;
             }
         }
