@@ -9,6 +9,12 @@ Sources, paths below <directory>, and what is allowed, written down before the f
 pbso4      pbso4-hill-round-robin/PBSO4.XRA. Every value within the range of the X-ray participants of
            the round robin, Hill (1992) J. Appl. Cryst. 25, 589, Table 7. Judged with f′ and f″; the
            same refinement without them is printed.
+           With PBSO4.CWN, D1A neutrons of 1.909 Å, refined alone and together with the X-rays:
+           alone, every value within the range of the neutron participants, same table. Together,
+           with one structure and a cell for each wavelength as given out: each cell within the range of
+           its column; the oxygen coordinates, which the neutrons fix, within the neutron range; Pb, S
+           and the displacements, whose two columns differ by more than their esds, between the
+           lowest and the highest limit of both.
 lab6       11bm-fitpeaks/11bmb_3844.fxye, SRM 660a: a = 4.1569162 Å ± 50 ppm, which is an error of
            0.001° at 20°, that of the line check in its SOURCE.md. x(B) = 0.1993 ± 0.0015.
 nac        nac-11bm/11BM_NAC.fxye with NAC.cif: a ± 50 ppm, coordinates ± 0.002 (the reference has
@@ -26,7 +32,8 @@ cpd        cpd-qpa-round-robin/data/cpd-2.prn, textured brucite: with March-Doll
            409. The same with one peak shape for all is printed.
 
 Weights: PBSO4.XRA and cpd-2.prn hold integers whose variance is their mean (1.02 and 1.02 of it),
-so they are raw counts. The 11-BM files have esds. The capillary files hold processed intensities
+so they are raw counts. PBSO4.CWN gives means Y over N counters, N from 1 to 10, so σ = √(Y/N), as Hill
+has it; the scatter in quiet stretches is 0.56 of that variance on average. The 11-BM files have esds. The capillary files hold processed intensities
 without esds and get the square root of the uncorrected intensity, times the correction.
 
 Changed after the first run: the capillary weights, which were one and so differed between a
@@ -37,6 +44,10 @@ lines in this pattern ask for 1.4.
 With isotropic displacements z(F2) of nac was 0.00002 beyond its limit, and with one peak shape for all
 phases the corundum of cpd 0.2 wt% beyond; both were judged so until the program had the features
 named above. The limits are the first ones.
+The first neutron fits had isotropic displacements, Rwp 3.33 % where 1.94 % is expected, and O3 y 0.0002
+beyond its limit. With anisotropic ones, 2.17 %, they are judged now and miss two limits, O2 x by 0.0001
+and 0.0002 and O3 y by 0.00004 and 0.0001, that is by 0.4 to 2 esd. The range is that of participants who
+mostly had isotropic ones; the number of background terms, 5 to 20, moves O3 y by 0.0003.
 """
 
 import argparse
@@ -138,6 +149,16 @@ def counts(path, width=8):
     return [(start + i * step, value) for i, value in enumerate(values[:points])]
 
 
+def counters(path):
+    """Fields of the number of counters and their mean count, the esd being √(mean / number)."""
+    _, header, *lines = pathlib.Path(path).read_text().splitlines()
+    points, start, step = int(header.split()[2]), 10.0, 0.05
+    fields = [line[k:k + 8] for line in lines for k in range(0, 80, 8) if line[k:k + 8].strip()]
+    assert len(fields) >= points
+    rows = [(int(field[:2]), float(field[2:])) for field in fields[:points]]
+    return [(start + i * step, mean, math.sqrt(mean / number)) for i, (number, mean) in enumerate(rows)]
+
+
 def columns(path):
     """Angle, intensity and esd (none in some files) after any header."""
     rows = []
@@ -212,6 +233,76 @@ HILL = {
     "Pb/uiso": (0.90, 2.39, 1.42, 0.11), "S/uiso": (0.29, 1.37, 0.98, 0.08), "O1/uiso": (0.50, 4.2, 1.24, 0.10),
     "O2/uiso": (0.1, 5.8, 1.31, 0.13), "O3/uiso": (0.8, 4.6, 1.27, 0.11),
 }
+HILL_NEUTRON = {
+    "a": (8.4646, 8.4723, 8.4667, 0.0006), "b": (5.3879, 5.3930, 5.3889, 0.0002), "c": (6.9466, 6.9530, 6.9477, 0.0012),
+    "Pb/x": (0.1874, 0.1881, 0.18773, 0.00005), "Pb/z": (0.1670, 0.1677, 0.16731, 0.00005),
+    "S/x": (0.0638, 0.0666, 0.06490, 0.00017), "S/z": (0.6804, 0.6866, 0.68443, 0.00028),
+    "O1/x": (0.9069, 0.9093, 0.90857, 0.00014), "O1/z": (0.5946, 0.5958, 0.59535, 0.00007),
+    "O2/x": (0.1930, 0.1947, 0.19366, 0.00012), "O2/z": (0.5425, 0.5438, 0.54329, 0.00008),
+    "O3/x": (0.0806, 0.0812, 0.08084, 0.00004), "O3/y": (0.0264, 0.0272, 0.02701, 0.00005), "O3/z": (0.8080, 0.8092, 0.80852, 0.00008),
+    "Pb/uiso": (1.18, 1.78, 1.59, 0.03), "S/uiso": (0.36, 0.97, 0.67, 0.04), "O1/uiso": (1.80, 2.33, 2.11, 0.03),
+    "O2/uiso": (1.30, 2.05, 1.67, 0.03), "O3/uiso": (1.31, 1.70, 1.55, 0.03),
+}
+
+
+def pbso4_neutrons(run, xray, lines):
+    """The neutron pattern alone and with the X-ray one."""
+    cwn = run.data("pbso4-cwn", counters(run.source / "pbso4-hill-round-robin/PBSO4.CWN"))
+
+    def pattern(prefix, data, instrument):
+        return (f'[{prefix}data]\nfile = "{data}"\nsampling = "point"\n[{prefix}instrument]\naxial = [0.02, 0.02]\n'
+                + instrument.replace("[[", f"[[{prefix}"))
+
+    def rest(own, positions, phase, parameters, tensors=True):
+        cells = [f"{own}PbSO4/{axis}" for axis in "abc"]
+        u = [f"PbSO4/*/u{ij}" for ij in ("11", "22", "33", "12", "13", "23")] if tensors else ["PbSO4/*/uiso"]
+        stages = [["*PbSO4/scale", "*/background/*"], ["*/W", *cells, *positions],
+                  ["*/U", "*/V", "*/X", "*/Y", *(f"PbSO4/*/{x}" for x in "xyz")], ["*/S_L", *u]]
+        text = "[model]\nbackground_terms = 10\nmax_iterations = 200\n"
+        text += f'[[phase]]\nname = "PbSO4"\ncif = "PbSO4.cif"\n{phase}' + 'anisotropic = ["*"]\n' * tensors
+        text += "".join("[[stage]]\nfree = [" + ", ".join(f'"{name}"' for name in free) + "]\n" for free in stages)
+        return text + "[parameters]\n" + parameters
+
+    neutron = 'radiation = "neutron"\nwavelength = 1.909\n'
+    copper = f"polarization = {GRAPHITE}\nradius_mm = 173.0\n"
+    copper += "".join(f"[[instrument.line]]\nwavelength = {w}\nweight = {i}\n" for w, i, _ in lines)
+    start = '"{0}/H_L" = {{ tie = "{0}/S_L" }}\n"{0}/W" = {{ value = {1} }}\n'
+    for name, tensors in [("pbso4-neutron", True), ("pbso4-neutron-isotropic", False)]:
+        run.fit(name, pattern("", cwn, neutron) + rest("", ["pattern/zero"], "", start.format("pattern", 0.2), tensors))
+    both = '[[pattern]]\nname = "xray"\n' + pattern("pattern.", xray, copper).replace("[pattern.instrument]", 'weighting = "sqrt"\n[pattern.instrument]', 1)
+    both += '[[pattern]]\nname = "neutron"\n' + pattern("pattern.", cwn, neutron)
+    cells = [f"PbSO4/{axis}" for axis in "abc"]
+    run.fit("pbso4-both", both + rest("neutron/", ["xray/displacement", "neutron/zero", *cells], 'anomalous = "table"\n',
+                                      start.format("xray", 0.01) + start.format("neutron", 0.2)))
+
+
+def judge_neutrons(run):
+    alone, both = run.converged("pbso4-neutron"), run.converged("pbso4-both")
+    print(f"  pbso4-neutron-isotropic: {run.fits['pbso4-neutron-isotropic'].summary()}")
+    for line in re.findall(r"^pattern \S+: Rp.*", both.text.split("== stage")[-1], re.M):
+        print(f"        {line}")
+
+    def value(fit, name, key):
+        if key.endswith("uiso"):
+            atom = key.split("/")[0]
+            return 8 * math.pi**2 * float(re.findall(rf"^  {atom} .* uiso (\S+)", fit.text, re.M)[0])
+        value = fit.value.get(name, math.nan)
+        return value + (key == "O1/x" and value < 0)
+
+    def show(good, title, key, found, low, high, mean, sigma):
+        run.check(good, f"{title:<8} {key.replace('uiso', 'B'):<5} {found:9.5f}  range {low} to {high}  mean {mean}({sigma})  {(found - mean) / sigma:+6.1f} esd of the mean")
+
+    for key, (low, high, mean, sigma) in HILL_NEUTRON.items():
+        found = value(alone, f"PbSO4/{key}", key)
+        show(low <= found <= high, "neutrons", key, found, low, high, mean, sigma)
+    for key, (low, high, mean, sigma) in HILL_NEUTRON.items():
+        found = value(both, f"PbSO4/{key}", key)
+        if len(key) == 1:
+            show(HILL[key][0] <= found <= HILL[key][1], "X-rays", key, found, *HILL[key])
+            found = value(both, f"neutron/PbSO4/{key}", key)
+        elif not key.startswith("O") or key.endswith("uiso"):
+            low, high = min(low, HILL[key][0]), max(high, HILL[key][1])
+        show(low <= found <= high, "both", key, found, low, high, mean, sigma)
 
 
 def pbso4(run):
@@ -225,7 +316,9 @@ def pbso4(run):
     for name, anomalous in [("pbso4-with", 'anomalous = "table"\n'), ("pbso4-without", "")]:
         run.fit(name, toml(data, [("PbSO4", anomalous)], lines, GRAPHITE, stages, axial=0.02, radius=173.0,
                            background=10, weighting="sqrt"))
+    pbso4_neutrons(run, data, lines)
     yield
+    judge_neutrons(run)
     fits = [run.converged("pbso4-with"), run.fits["pbso4-without"]]
     print(f"  pbso4-without: {fits[1].summary()}")
     for key, (low, high, mean, sigma) in HILL.items():
