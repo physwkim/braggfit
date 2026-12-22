@@ -56,6 +56,25 @@ fn times_widths_and_tails_match_finite_differences() {
 }
 
 #[test]
+fn a_width_cut_at_zero_has_no_slope() {
+    let bank = Bank::new(&bank(PulseShape::BackToBack)).unwrap();
+    let mut values = values(PulseShape::BackToBack, &[]);
+    values[SIGMA..PULSE].copy_from_slice(&[-9.0, 9.0, 0.0, -2.0, 2.0, 0.0]);
+    for (d, open) in [(1.1, true), (0.9, false)] {
+        let ray = ray(&bank, d);
+        check_at("variance", &ray, &values, &|ray, v| {
+            bank.widths(ray, v).unwrap().variance
+        });
+        check_at("lorentzian", &ray, &values, &|ray, v| {
+            bank.widths(ray, v).unwrap().lorentzian
+        });
+        let widths = bank.widths(&ray, &values).unwrap();
+        assert_eq!(widths.variance.value > 0.0, open);
+        assert_eq!(widths.lorentzian.value > 0.0, open);
+    }
+}
+
+#[test]
 fn intensities_match_finite_differences() {
     let absorptions = [
         (None, vec![]),

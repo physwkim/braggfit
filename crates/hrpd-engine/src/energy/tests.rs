@@ -46,6 +46,27 @@ fn effects_match_finite_differences() {
     }
 }
 
+/// The conditions keep widths positive over the data alone, and peaks beyond reach into them.
+#[test]
+fn a_width_cut_at_zero_has_no_slope() {
+    let detector = EnergyDetector::new(&EnergyDispersive::new(9.0)).unwrap();
+    let mut values = VALUES[..SIZE].to_vec();
+    values[SIGMA..].copy_from_slice(&[4.0, -0.1, 0.0, 0.4, -0.01]);
+    for (energy, open) in [(20.0, true), (60.0, false)] {
+        let mut ray = RAY;
+        ray.line.wavelength = 1.0e-3 * HC / energy;
+        check_at("variance", &ray, &values, &|ray, v| {
+            detector.widths(ray, v).unwrap().variance
+        });
+        check_at("lorentzian", &ray, &values, &|ray, v| {
+            detector.widths(ray, v).unwrap().lorentzian
+        });
+        let widths = detector.widths(&ray, &values).unwrap();
+        assert_eq!(widths.variance.value > 0.0, open);
+        assert_eq!(widths.lorentzian.value > 0.0, open);
+    }
+}
+
 /// What a detector displaced by a small angle does to a line, against the slope of its place.
 #[test]
 fn a_degree_is_what_the_angle_does() {

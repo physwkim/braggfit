@@ -378,8 +378,7 @@ impl Term for EnergyDetector {
                 effect.by_wavelength -= power * part;
                 effect.by_parameters[first + i] = *factor;
             }
-            effect.value = effect.value.max(0.0);
-            effect
+            effect.not_negative(1.0e-9)
         };
         Some(Widths {
             variance: sum(SIGMA, &[1.0, energy, energy * energy]),

@@ -438,6 +438,16 @@ impl Effect {
         self
     }
 
+    /// 0 without a slope for a value below 0, and with it down to `slack`: at the limit itself the
+    /// slope must stay, or the fit could not leave it again.
+    pub(crate) fn not_negative(mut self, slack: f64) -> Self {
+        let kept = f64::from(u8::from(self.value >= -slack));
+        let value = self.value.max(0.0);
+        self = self.scaled(kept);
+        self.value = value;
+        self
+    }
+
     /// `other` depends on the parameters in `own`.
     pub(crate) fn times(mut self, other: &Self, own: &Range<usize>) -> Self {
         let (a, b) = (self.value, other.value);
