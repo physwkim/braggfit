@@ -13,8 +13,8 @@ use crate::model::{Radiation, Sampling, Setup};
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::tails::{Pulse, erfc, pulse};
 use crate::terms::{
-    Condition, Effect, Parameter, Peaks, Profile, PseudoVoigt, Ray, Shape, Tails, Term, TermSpec,
-    Widths,
+    Condition, Effect, FixedAngle, Parameter, Peaks, Profile, PseudoVoigt, Ray, Shape, Tails, Term,
+    TermSpec, Widths,
 };
 use crate::{BackgroundSpec, EngineError, HklShift, upstream};
 
@@ -109,50 +109,16 @@ impl TimeOfFlight {
         })
     }
 
-    /// Refuse what has a meaning on an axis of angles alone.
     pub(crate) fn check(&self, setup: &Setup) -> Result<(), EngineError> {
-        let specs: Vec<TermSpec> = setup.terms.iter().filter_map(|term| term.spec()).collect();
-        let banks = specs
-            .iter()
-            .filter(|s| matches!(s, TermSpec::TimeOfFlight(_)));
-        let unfit = |spec: &TermSpec| match spec {
-            TermSpec::Capillary { .. } => Some("a capillary: use the absorption of the bank"),
-            TermSpec::Plate { .. } => Some("a flat plate: use the absorption of the bank"),
-            TermSpec::Roughness { .. } | TermSpec::Pitschke { .. } => Some("surface roughness"),
-            TermSpec::Wavelength => Some("a refined wavelength: refine pattern/difC"),
-            TermSpec::LineWidths { .. } => Some("widths of an emission line"),
-            TermSpec::Offset { .. } => Some("an offset capillary"),
-            TermSpec::ResolutionFile { .. } => Some("a resolution file in degrees"),
-            TermSpec::HklShifts { shifts, .. } => shifts
-                .iter()
-                .any(|s| matches!(s, HklShift::Cosine(_) | HklShift::Sine(_)))
-                .then_some("shifts in degrees"),
-            _ => None,
-        };
-        let parts = setup.background_parts.iter().filter_map(|part| part.spec());
-        let widths = setup.phases.iter().any(|phase| phase.own_widths);
-        let shapes = setup.phases.iter().any(|phase| phase.shape.is_some());
         let refused = [
-            (setup.lines.len() != 1, "several emission lines"),
             (setup.radiation != Radiation::Neutron, "X-rays"),
-            (setup.axial.is_some(), "axial divergence"),
-            (setup.shape.is_some() || shapes, "a peak shape in degrees"),
-            (setup.radius_mm.is_some(), "a specimen displacement"),
-            (widths, "own widths U, V, W, X, Y of a phase"),
-            (banks.count() > 1, "a second bank"),
-            (
-                parts
-                    .into_iter()
-                    .any(|p| matches!(p, BackgroundSpec::Debye { .. })),
-                "a Debye background",
-            ),
             (
                 self.relative_bins.is_some() && setup.sampling != Sampling::Point,
                 "both a relative and a constant bin width",
             ),
         ];
         let first = refused.iter().find(|(is, _)| *is).map(|(_, what)| *what);
-        match first.or_else(|| specs.iter().find_map(unfit)) {
+        match first.or_else(|| for_angles(setup)) {
             Some(what) => Err(EngineError::Unsupported(format!(
                 "a time-of-flight pattern cannot have {what}"
             ))),
@@ -161,8 +127,51 @@ impl TimeOfFlight {
     }
 }
 
+/// What a pattern at one scattering angle cannot have, since it is about an axis of angles.
+pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
+    let specs: Vec<TermSpec> = setup.terms.iter().filter_map(|term| term.spec()).collect();
+    let banks = specs.iter().filter(|spec| {
+        matches!(
+            spec,
+            TermSpec::TimeOfFlight(_) | TermSpec::EnergyDispersive(_)
+        )
+    });
+    let unfit = |spec: &TermSpec| match spec {
+        TermSpec::Capillary { .. } => Some("a capillary: use the absorption of the bank"),
+        TermSpec::Plate { .. } => Some("a flat plate: use the absorption of the bank"),
+        TermSpec::Roughness { .. } | TermSpec::Pitschke { .. } => Some("surface roughness"),
+        TermSpec::Wavelength => Some("a refined wavelength: refine the calibration of the bank"),
+        TermSpec::LineWidths { .. } => Some("widths of an emission line"),
+        TermSpec::Offset { .. } => Some("an offset capillary"),
+        TermSpec::ResolutionFile { .. } => Some("a resolution file in degrees"),
+        TermSpec::HklShifts { shifts, .. } => shifts
+            .iter()
+            .any(|s| matches!(s, HklShift::Cosine(_) | HklShift::Sine(_)))
+            .then_some("shifts in degrees"),
+        _ => None,
+    };
+    let mut parts = setup.background_parts.iter().filter_map(|part| part.spec());
+    let widths = setup.phases.iter().any(|phase| phase.own_widths);
+    let shapes = setup.phases.iter().any(|phase| phase.shape.is_some());
+    let refused = [
+        (setup.lines.len() != 1, "several emission lines"),
+        (setup.axial.is_some(), "axial divergence"),
+        (setup.shape.is_some() || shapes, "a peak shape in degrees"),
+        (setup.radius_mm.is_some(), "a specimen displacement"),
+        (widths, "own widths U, V, W, X, Y of a phase"),
+        (banks.count() > 1, "a second bank"),
+        (
+            parts.any(|p| matches!(p, BackgroundSpec::Debye { .. })),
+            "a Debye background",
+        ),
+    ];
+    let first = refused.iter().find(|(is, _)| *is).map(|(_, what)| *what);
+    first.or_else(|| specs.iter().find_map(unfit))
+}
+
+/// By time (µs) or energy (keV).
 #[derive(Debug)]
-enum Spectrum {
+pub(crate) enum Spectrum {
     Table {
         time: Vec<f64>,
         log: Vec<f64>,
@@ -172,7 +181,7 @@ enum Spectrum {
 }
 
 impl Spectrum {
-    fn new(of: &IncidentSpectrum) -> Result<Self, EngineError> {
+    pub(crate) fn new(of: &IncidentSpectrum) -> Result<Self, EngineError> {
         match of {
             IncidentSpectrum::Table(points) => {
                 let time: Vec<f64> = points.iter().map(|p| p[0]).collect();
@@ -180,8 +189,8 @@ impl Spectrum {
                 let positive = points.iter().flatten().all(|v| *v > 0.0 && v.is_finite());
                 if points.len() < 2 || !rising || !positive {
                     return Err(EngineError::Unsupported(
-                        "an incident spectrum needs two points or more, with growing times and \
-                         positive intensities"
+                        "an incident spectrum needs two points or more, with growing times or \
+                         energies and positive intensities"
                             .into(),
                     ));
                 }
@@ -207,7 +216,7 @@ impl Spectrum {
         }
     }
 
-    fn range(&self) -> [f64; 2] {
+    pub(crate) fn range(&self) -> [f64; 2] {
         match self {
             Self::Table { time, .. } => [time[0], time[time.len() - 1]],
             Self::Function(function) => [function.min_tof_us, function.max_tof_us],
@@ -215,7 +224,7 @@ impl Spectrum {
     }
 
     /// Value and slope; those of the ends stay beyond them.
-    fn at(&self, time: f64) -> [f64; 2] {
+    pub(crate) fn at(&self, time: f64) -> [f64; 2] {
         let [low, high] = self.range();
         let inside = time.clamp(low, high);
         let [value, slope] = match self {
@@ -243,7 +252,7 @@ fn mean_fall(x: f64) -> [f64; 2] {
 }
 
 /// Transmission of a plate perpendicular to the beam and its slope by μt.
-fn through_plate(mu_t: f64, two_theta: f64) -> [f64; 2] {
+pub(crate) fn through_plate(mu_t: f64, two_theta: f64) -> [f64; 2] {
     let secant = 1.0 / two_theta.to_radians().cos();
     if secant > 0.0 {
         let out = (-mu_t * secant).exp();
@@ -255,6 +264,44 @@ fn through_plate(mu_t: f64, two_theta: f64) -> [f64; 2] {
     }
 }
 
+/// Transmission of a cylinder at one scattering angle.
+#[derive(Debug)]
+pub(crate) struct Cylinder {
+    two_theta: f64,
+    /// ln A and its slope at even steps of μR.
+    table: OnceLock<Vec<[f64; 2]>>,
+}
+
+impl Cylinder {
+    pub fn new(two_theta: f64) -> Self {
+        Self {
+            two_theta: two_theta.to_radians(),
+            table: OnceLock::new(),
+        }
+    }
+
+    /// With its slope by μR, from cubic pieces of the logarithm.
+    pub fn transmission(&self, mu_r: f64) -> [f64; 2] {
+        const STEPS: u32 = 200;
+        const STEP: f64 = 0.1;
+        let exact = |mu_r| transmission(mu_r, self.two_theta, 24, 32);
+        let place = mu_r / STEP;
+        if !(0.0..f64::from(STEPS)).contains(&place) {
+            return exact(mu_r);
+        }
+        let table = self.table.get_or_init(|| {
+            let knots = (0..=STEPS).map(|i| exact(STEP * f64::from(i)));
+            knots.map(|[a, slope]| [a.ln(), STEP * slope / a]).collect()
+        });
+        let k = place as usize;
+        let ([a, m], [b, n], t) = (table[k], table[k + 1], place.fract());
+        let (second, third) = (3.0 * (b - a) - 2.0 * m - n, m + n - 2.0 * (b - a));
+        let value = (a + t * (m + t * (second + t * third))).exp();
+        let slope = m + t * (2.0 * second + 3.0 * t * third);
+        [value, value * slope / STEP]
+    }
+}
+
 /// The term of [`TermSpec::TimeOfFlight`].
 #[derive(Debug)]
 pub struct Bank {
@@ -262,8 +309,7 @@ pub struct Bank {
     spectrum: Option<Spectrum>,
     /// Shortest and longest d-spacing of the data, where the conditions hold.
     range: Option<[f64; 2]>,
-    /// ln A and its slope at even steps of μR.
-    cylinder: OnceLock<Vec<[f64; 2]>>,
+    cylinder: Cylinder,
 }
 
 /// Positions among the parameters: the time, the variance, the Lorentzian width, then those of
@@ -302,7 +348,7 @@ impl Bank {
             spectrum: spec.spectrum.as_ref().map(Spectrum::new).transpose()?,
             spec: spec.clone(),
             range: None,
-            cylinder: OnceLock::new(),
+            cylinder: Cylinder::new(spec.two_theta),
         })
     }
 
@@ -323,18 +369,6 @@ impl Bank {
         }
         self.range = Some([first, last].map(|t| t / self.spec.dif_c));
         Ok(self)
-    }
-
-    pub(crate) fn two_theta(&self) -> f64 {
-        self.spec.two_theta
-    }
-
-    pub(crate) fn pulse(&self) -> PulseShape {
-        self.spec.pulse
-    }
-
-    pub(crate) fn wavelength(&self, d: f64) -> f64 {
-        2.0 * d * (0.5 * self.spec.two_theta).to_radians().sin()
     }
 
     fn spacing(&self, ray: &Ray) -> f64 {
@@ -406,7 +440,9 @@ impl Bank {
         let first = self.first_of_absorption();
         let own = &values[first..];
         let [value, slope] = match self.spec.absorption? {
-            BeamAbsorption::Cylinder { .. } => self.through_cylinder(own[0] + own[1] * wavelength),
+            BeamAbsorption::Cylinder { .. } => {
+                self.cylinder.transmission(own[0] + own[1] * wavelength)
+            }
             BeamAbsorption::Plate { .. } => {
                 through_plate(own[0] + own[1] * wavelength, self.spec.two_theta)
             }
@@ -423,27 +459,6 @@ impl Bank {
         effect.by_parameters[first] = slope;
         effect.by_parameters[first + 1] = slope * wavelength;
         Some(effect)
-    }
-
-    /// Transmission of a cylinder and its slope by μR, from cubic pieces of the logarithm.
-    fn through_cylinder(&self, mu_r: f64) -> [f64; 2] {
-        const STEPS: u32 = 200;
-        const STEP: f64 = 0.1;
-        let exact = |mu_r| transmission(mu_r, self.spec.two_theta.to_radians(), 24, 32);
-        let place = mu_r / STEP;
-        if !(0.0..f64::from(STEPS)).contains(&place) {
-            return exact(mu_r);
-        }
-        let table = self.cylinder.get_or_init(|| {
-            let knots = (0..=STEPS).map(|i| exact(STEP * f64::from(i)));
-            knots.map(|[a, slope]| [a.ln(), STEP * slope / a]).collect()
-        });
-        let k = place as usize;
-        let ([a, m], [b, n], t) = (table[k], table[k + 1], place.fract());
-        let (second, third) = (3.0 * (b - a) - 2.0 * m - n, m + n - 2.0 * (b - a));
-        let value = (a + t * (m + t * (second + t * third))).exp();
-        let slope = m + t * (2.0 * second + 3.0 * t * third);
-        [value, value * slope / STEP]
     }
 
     fn first_of_absorption(&self) -> usize {
@@ -508,6 +523,40 @@ fn epithermal(d: f64, pulse: &[f64]) -> [f64; 4] {
         slope * width,
         slope * (place - 1.0 / d),
     ]
+}
+
+impl FixedAngle for Bank {
+    fn two_theta(&self) -> f64 {
+        self.spec.two_theta
+    }
+
+    fn grows_with_spacing(&self) -> bool {
+        true
+    }
+
+    fn shortest(
+        &self,
+        [first, _]: [f64; 2],
+        margin: f64,
+        values: &[f64],
+    ) -> Result<f64, EngineError> {
+        self.arriving(first - margin, values)
+    }
+
+    /// Δ2θ = -2 tan θ Δd/d and Δt = difC Δd.
+    fn per_degree(&self, ray: &Ray, values: &[f64]) -> Effect {
+        let mut effect = Effect::constant(0.0, values.len());
+        let tan = (0.5 * self.spec.two_theta).to_radians().tan();
+        let factor = self.spacing(ray) / (2.0 * tan).to_degrees();
+        effect.value = factor * values[1];
+        effect.by_wavelength = effect.value;
+        effect.by_parameters[1] = factor;
+        effect
+    }
+
+    fn pulse(&self) -> Option<PulseShape> {
+        Some(self.spec.pulse)
+    }
 }
 
 impl Term for Bank {
@@ -823,18 +872,6 @@ impl Shape for Pulsed {
             own: rows,
         })
     }
-}
-
-/// Δt per degree of Δ2θ that a term about the specimen gives at the angle of the bank, for a
-/// change of d: Δ2θ = -2 tan θ Δd/d and Δt = difC Δd.
-pub(crate) fn per_degree(bank: &Bank, ray: &Ray, values: &[f64]) -> Effect {
-    let mut effect = Effect::constant(0.0, values.len());
-    let tan = (0.5 * bank.two_theta()).to_radians().tan();
-    let factor = bank.spacing(ray) / (2.0 * tan).to_degrees();
-    effect.value = factor * values[1];
-    effect.by_wavelength = effect.value;
-    effect.by_parameters[1] = factor;
-    effect
 }
 
 #[cfg(test)]

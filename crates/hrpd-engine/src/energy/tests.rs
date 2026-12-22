@@ -1,0 +1,113 @@
+use super::*;
+use crate::terms::tests::{RAY, check_at};
+
+fn detector(shape: SpecimenShape) -> EnergyDispersive {
+    EnergyDispersive {
+        spectrum: Some(vec![
+            [5.0, 300.0],
+            [30.0, 1000.0],
+            [60.0, 700.0],
+            [150.0, 20.0],
+        ]),
+        absorption: Some(EnergyAbsorption {
+            shape,
+            size_mm: 0.3,
+            coefficients: vec![[5.0, 90.0], [29.2, 0.9], [29.2, 4.0], [150.0, 0.1]],
+        }),
+        ..EnergyDispersive::new(8.0)
+    }
+}
+
+const VALUES: [f64; 9] = [
+    0.04, 1.003, 2.0e-5, 4.0e-3, 3.0e-4, 2.0e-3, 0.01, 1.0e-3, 0.3,
+];
+
+#[test]
+fn effects_match_finite_differences() {
+    for shape in [SpecimenShape::Cylinder, SpecimenShape::Plate] {
+        let detector = EnergyDetector::new(&detector(shape)).unwrap();
+        assert_eq!(detector.parameters().len(), VALUES.len());
+        for d in [0.9, 2.0, 3.7] {
+            let mut ray = RAY;
+            ray.line.wavelength = detector.wavelength(d);
+            let check = |name: &str, effect: &dyn Fn(&Ray, &[f64]) -> Effect| {
+                check_at(&format!("{shape:?} {name}"), &ray, &VALUES, effect);
+            };
+            check("place", &|ray, v| detector.shift(ray, v).unwrap());
+            check("degree", &|ray, v| detector.per_degree(ray, v));
+            check("intensity", &|ray, v| detector.intensity(ray, v).unwrap());
+            check("variance", &|ray, v| {
+                detector.widths(ray, v).unwrap().variance
+            });
+            check("lorentzian", &|ray, v| {
+                detector.widths(ray, v).unwrap().lorentzian
+            });
+        }
+    }
+}
+
+/// What a detector displaced by a small angle does to a line, against the slope of its place.
+#[test]
+fn a_degree_is_what_the_angle_does() {
+    let at = |two_theta: f64| {
+        let detector = EnergyDetector::new(&EnergyDispersive::new(two_theta)).unwrap();
+        1.0e-3 * HC / detector.wavelength(2.0)
+    };
+    let detector = EnergyDetector::new(&EnergyDispersive::new(8.0)).unwrap();
+    let mut ray = RAY;
+    ray.line.wavelength = detector.wavelength(2.0);
+    let own = detector.per_degree(&ray, &[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    // A spacing that is seen at a larger angle has, at the angle of the detector, more energy.
+    let expected = -(at(8.001) - at(7.999)) / 0.002;
+    assert!((own.value / expected - 1.0).abs() < 1.0e-6);
+}
+
+#[test]
+fn an_energy_leads_back_to_its_spacing() {
+    let detector = EnergyDetector::new(&detector(SpecimenShape::Plate)).unwrap();
+    for bend in [-1.0e-3, 0.0, 2.0e-5] {
+        let mut values = VALUES;
+        values[2] = bend;
+        for d in [0.9, 2.0, 3.7] {
+            let energy = 1.0e-3 * HC / detector.wavelength(d);
+            let place = EnergyDetector::position(energy, &values).value;
+            let back = detector.shortest([1.0, place - 0.5], 0.5, &values).unwrap();
+            assert!((back / d - 1.0).abs() < 1.0e-12, "{bend} {d} {back}");
+        }
+    }
+    let mut values = VALUES;
+    values[2] = -1.0e-2;
+    let error = detector.shortest([1.0, 60.0], 0.5, &values).unwrap_err();
+    assert!(error.to_string().contains("has no energy for 60.5 keV"));
+}
+
+#[test]
+fn what_has_no_meaning_is_refused() {
+    let refused = |change: &dyn Fn(&mut EnergyDispersive), what: &str| {
+        let mut spec = detector(SpecimenShape::Plate);
+        change(&mut spec);
+        let made = EnergyDetector::new(&spec).and_then(|made| made.over([10.0, 100.0]));
+        let error = made.unwrap_err().to_string();
+        assert!(error.contains(what), "{error}");
+    };
+    refused(&|spec| spec.two_theta = 180.0, "a scattering angle");
+    refused(&|spec| spec.two_theta = 90.0, "away from 90°");
+    refused(
+        &|spec| spec.absorption.as_mut().unwrap().size_mm = 0.0,
+        "positive size",
+    );
+    refused(
+        &|spec| spec.absorption.as_mut().unwrap().coefficients.reverse(),
+        "attenuation coefficients need",
+    );
+    refused(
+        &|spec| spec.absorption.as_mut().unwrap().coefficients.truncate(3),
+        "goes from 5.000 to 29.200 keV and the data from 10 to 100 keV",
+    );
+    refused(
+        &|spec| spec.spectrum.as_mut().unwrap()[0][0] = 11.0,
+        "the incident spectrum goes from 11.000",
+    );
+    let low = EnergyDetector::new(&EnergyDispersive::new(8.0)).unwrap();
+    assert!(low.over([0.0, 10.0]).is_err());
+}

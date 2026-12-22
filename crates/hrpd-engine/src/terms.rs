@@ -10,14 +10,15 @@ use phasesmith_core::{Accumulation, GridView, TchShape, TchWidths};
 use serde::{Deserialize, Serialize};
 
 use crate::axial::Axial;
+use crate::energy::EnergyDetector;
 use crate::model::{Line, Phase, Setup};
 use crate::shapes::{Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings};
-use crate::tof::{Bank, per_degree};
+use crate::tof::Bank;
 use crate::{
-    Capillary, CorrelatedStrain, Distribution, EngineError, Extinction, ExtinctionModel,
-    Extinguished, ExtraSize, Harmonics, HklShift, HklShifts, MagneticLines, March, Offset,
-    Pitschke, Plate, Radiation, ResolutionFile, Roughness, Single, Size, SizeShape, Strain,
-    StrainComponent, TextureAxis, TimeOfFlight, upstream,
+    Capillary, CorrelatedStrain, Distribution, EnergyDispersive, EngineError, Extinction,
+    ExtinctionModel, Extinguished, ExtraSize, Harmonics, HklShift, HklShifts, MagneticLines, March,
+    Offset, Pitschke, Plate, PulseShape, Radiation, ResolutionFile, Roughness, Single, Size,
+    SizeShape, Strain, StrainComponent, TextureAxis, TimeOfFlight, upstream,
 };
 
 /// Largest axial span, in FWHM, that the 48 nodes of [`Axial`] integrate to 0.1 % of the height.
@@ -229,6 +230,8 @@ pub enum TermSpec {
     },
     /// [`Bank::new`]
     TimeOfFlight(TimeOfFlight),
+    /// [`EnergyDetector::new`]
+    EnergyDispersive(EnergyDispersive),
 }
 
 impl TermSpec {
@@ -311,6 +314,7 @@ impl TermSpec {
                 wavelengths,
             } => Arc::new(ResolutionFile::new(text, res, bank, wavelengths)?),
             Self::TimeOfFlight(ref bank) => Arc::new(Bank::new(bank)?),
+            Self::EnergyDispersive(ref detector) => Arc::new(EnergyDetector::new(detector)?),
         })
     }
 }
@@ -503,12 +507,38 @@ impl Depth {
     }
 }
 
+/// Of a detector whose scattering angle stays, so that every reflection has its own wavelength.
+pub(crate) trait FixedAngle: Term {
+    /// Degrees.
+    fn two_theta(&self) -> f64;
+
+    /// Of the line of a d-spacing.
+    fn wavelength(&self, d: f64) -> f64 {
+        2.0 * d * (0.5 * self.two_theta()).to_radians().sin()
+    }
+
+    /// Whether a larger spacing comes later on the axis.
+    fn grows_with_spacing(&self) -> bool;
+
+    /// The shortest d-spacing within `margin` of data between `ends`.
+    fn shortest(&self, ends: [f64; 2], margin: f64, values: &[f64]) -> Result<f64, EngineError>;
+
+    /// How far along the axis, away from 0 or towards it, a line goes per degree of Δ2θ that a term
+    /// about the specimen gives.
+    fn per_degree(&self, ray: &Ray, values: &[f64]) -> Effect;
+
+    /// Of the source, which then gives the shape of all peaks.
+    fn pulse(&self) -> Option<PulseShape> {
+        None
+    }
+}
+
 /// The terms of one setup and the parameters of all of them, one after the other.
 pub(crate) struct Terms {
     terms: Vec<(Arc<dyn Term>, Range<usize>)>,
     pub parameters: Vec<Parameter>,
-    /// On an axis of times; also among the terms, at this place.
-    bank: Option<(Arc<Bank>, usize)>,
+    /// On an axis of times or energies; also among the terms, at this place.
+    bank: Option<(Arc<dyn FixedAngle>, usize)>,
 }
 
 impl Terms {
@@ -518,12 +548,12 @@ impl Terms {
         if let Some(bank) = TimeOfFlight::of(setup) {
             bank.check(setup)?;
             let bank = Arc::new(Bank::new(&bank)?.over(ends)?);
-            let is_bank =
-                |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::TimeOfFlight(_)));
-            let place = setup.terms.iter().position(is_bank).expect("found above");
-            let mut terms = setup.terms.clone();
-            terms[place] = bank.clone();
-            return Ok(Self::of(terms, Some((bank, place))));
+            return Ok(Self::at_one_angle(setup, bank));
+        }
+        if let Some(detector) = EnergyDispersive::of(setup) {
+            EnergyDispersive::check(setup)?;
+            let detector = Arc::new(EnergyDetector::new(&detector)?.over(ends)?);
+            return Ok(Self::at_one_angle(setup, detector));
         }
         let mut terms: Vec<Arc<dyn Term>> = vec![
             Arc::new(LorentzPolarization(match setup.radiation {
@@ -546,7 +576,15 @@ impl Terms {
         Ok(Self::of(terms, None))
     }
 
-    fn of(terms: Vec<Arc<dyn Term>>, bank: Option<(Arc<Bank>, usize)>) -> Self {
+    fn at_one_angle(setup: &Setup, bank: Arc<dyn FixedAngle>) -> Self {
+        let is_bank = |term: &Arc<dyn Term>| term.spec() == bank.spec();
+        let place = setup.terms.iter().position(is_bank).expect("made of it");
+        let mut terms = setup.terms.clone();
+        terms[place] = bank.clone();
+        Self::of(terms, Some((bank, place)))
+    }
+
+    fn of(terms: Vec<Arc<dyn Term>>, bank: Option<(Arc<dyn FixedAngle>, usize)>) -> Self {
         let mut parameters = Vec::new();
         let terms = terms.into_iter().map(|term| {
             let first = parameters.len();
@@ -560,7 +598,7 @@ impl Terms {
         }
     }
 
-    pub fn bank(&self) -> Option<&Bank> {
+    pub fn bank(&self) -> Option<&dyn FixedAngle> {
         self.bank.as_ref().map(|(bank, _)| &**bank)
     }
 
@@ -570,9 +608,9 @@ impl Terms {
         own.map_or(&[], |own| &values[own.clone()])
     }
 
-    /// On an axis of times: `effect` of the term at `place` in µs, when it is in degrees. The angle
-    /// of a bank follows nothing.
-    fn in_time(
+    /// On an axis of times or energies: `effect` of the term at `place` in its unit, when it is in
+    /// degrees. The angle of a bank follows nothing.
+    fn along_axis(
         &self,
         effect: Effect,
         place: usize,
@@ -586,7 +624,7 @@ impl Terms {
         let mut whole = self.none();
         whole.add(&effect, &self.terms[place].1);
         let own = &self.terms[*own].1;
-        let unit = per_degree(bank, ray, &values[own.clone()]);
+        let unit = bank.per_degree(ray, &values[own.clone()]);
         (0..power).fold(whole, |whole, _| whole.times(&unit, own))
     }
 
@@ -598,7 +636,7 @@ impl Terms {
         power: i32,
         (ray, values): (&Ray, &[f64]),
     ) {
-        let effect = self.in_time(effect, place, power, ray, values);
+        let effect = self.along_axis(effect, place, power, ray, values);
         let own = match &self.bank {
             Some((_, bank)) if *bank != place => 0..self.parameters.len(),
             _ => self.terms[place].1.clone(),
@@ -677,8 +715,9 @@ impl Terms {
         let mut total = self.none();
         for (place, (term, own)) in self.terms.iter().enumerate() {
             if let Some(shift) = term.shift(ray, &values[own.clone()]) {
-                // A larger spacing comes at a smaller angle and later.
-                let later = self.bank.as_ref().is_some_and(|(_, bank)| *bank != place);
+                // A larger spacing comes at a smaller angle and a lower energy, but later.
+                let later = (self.bank.as_ref())
+                    .is_some_and(|(bank, own)| *own != place && bank.grows_with_spacing());
                 let shift = if later { shift.scaled(-1.0) } else { shift };
                 self.gather(&mut total, shift, place, 1, (ray, values));
             }

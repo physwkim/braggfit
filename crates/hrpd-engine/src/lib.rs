@@ -5,6 +5,7 @@ mod anomalous;
 mod axial;
 mod background;
 mod displacement;
+mod energy;
 mod experiment;
 mod extinction;
 mod fit;
@@ -47,6 +48,7 @@ pub use anomalous::Anomalous;
 pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
 };
+pub use energy::{EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape};
 pub use experiment::{Experiment, Member, Patterns};
 pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};

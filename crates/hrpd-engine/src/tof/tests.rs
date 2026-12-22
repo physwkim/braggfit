@@ -43,7 +43,7 @@ fn times_widths_and_tails_match_finite_differences() {
                 check_at(&format!("{pulse:?} {name}"), &ray, &values, effect);
             };
             check("time", &|ray, v| bank.shift(ray, v).unwrap());
-            check("degree", &|ray, v| per_degree(&bank, ray, v));
+            check("degree", &|ray, v| bank.per_degree(ray, v));
             check("variance", &|ray, v| bank.widths(ray, v).unwrap().variance);
             check("lorentzian", &|ray, v| {
                 bank.widths(ray, v).unwrap().lorentzian
@@ -122,7 +122,7 @@ fn the_cubic_pieces_follow_the_transmission_of_a_cylinder() {
         .unwrap();
         for mu_r in [0.0, 0.03, 0.17, 0.55, 1.23, 4.04, 12.36] {
             let exact = transmission(mu_r, two_theta.to_radians(), 24, 32)[0];
-            let own = bank.through_cylinder(mu_r)[0];
+            let own = bank.cylinder.transmission(mu_r)[0];
             assert!((own / exact - 1.0).abs() < 1.0e-5, "{two_theta} {mu_r}");
         }
     }

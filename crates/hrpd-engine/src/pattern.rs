@@ -13,8 +13,10 @@ use phasesmith_workflows::{
     LatticeBounds, LatticeParameterization, SiteCoordinateModel, cw_lattice_geometry,
 };
 
+use crate::anomalous::Dispersion;
 use crate::background::{Curve, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
+use crate::energy::Plain;
 use crate::fixed::FixedIntensities;
 use crate::form_factors::{FormFactors, form_factor};
 use crate::harmonics::Metric;
@@ -27,13 +29,13 @@ use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Bins, Nodes};
 use crate::shapes::{Analytic, PeakShape, Symmetric};
 use crate::terms::{
-    Broadening, Condition, Effect, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray,
-    Shape, Tails, Term, TermSpec, Terms, Widths,
+    Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
+    PseudoVoigt, Ray, Shape, Tails, Term, TermSpec, Terms, Widths,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
-    ELECTRON, EngineError, FEMTOMETRE, Radiation, TimeOfFlight, anomalous, neutron, unsupported,
-    upstream,
+    ELECTRON, EnergyDispersive, EngineError, FEMTOMETRE, PulseShape, Radiation, TimeOfFlight,
+    anomalous, neutron, unsupported, upstream,
 };
 
 /// Part of a pattern below which a slope by a moment is rounding.
@@ -109,6 +111,8 @@ struct SiteModel {
 
 enum Scattering {
     XRay(FormFactors),
+    /// With f′ and f″, since each reflection has its own wavelength.
+    EnergyDispersive(FormFactors, Dispersion),
     /// Real part of the length (fm) by site, the same at every angle.
     Neutron(Vec<f64>),
 }
@@ -117,6 +121,20 @@ impl Scattering {
     fn evaluate(&self, s: &[f64]) -> Result<ScatteringBatch, EngineError> {
         match self {
             Self::XRay(factors) => factors.evaluate(s),
+            Self::EnergyDispersive(factors, dispersion) => {
+                let mut batch = factors.evaluate(s)?;
+                let sites = batch.site_count;
+                for (r, &s) in s.iter().enumerate() {
+                    for (i, [[f1, f2], [slope1, slope2]]) in dispersion.at(s).enumerate() {
+                        let at = r * sites + i;
+                        batch.real[at] += f1;
+                        batch.imag[at] += f2;
+                        batch.d_real_d_s[at] += slope1;
+                        batch.d_imag_d_s[at] += slope2;
+                    }
+                }
+                Ok(batch)
+            }
             Self::Neutron(lengths) => {
                 let zeros = vec![0.0; s.len() * lengths.len()];
                 Ok(ScatteringBatch {
@@ -319,7 +337,7 @@ struct Placed {
     span: [f64; 2],
 }
 
-/// Variance of a Gaussian a tenth of the mean step wide, or of the least one of a bank, whose steps
+/// Variance of a Gaussian a tenth of the mean step wide, or of the least one of times, whose steps
 /// grow; far below what the data can show.
 fn variance_floor(setup: &Setup) -> f64 {
     let x = &setup.data.two_theta;
@@ -330,6 +348,14 @@ fn variance_floor(setup: &Setup) -> f64 {
     (0.1 * step).powi(2) / (8.0 * std::f64::consts::LN_2)
 }
 
+/// Where on the axis `x` of a bank the shortest d-spacings are.
+fn short_end(bank: &dyn FixedAngle, x: &[f64]) -> f64 {
+    match bank.grows_with_spacing() {
+        true => x[0],
+        false => x[x.len() - 1],
+    }
+}
+
 /// That of the pattern, if a phase uses it, and those of the phases; and which one each phase has.
 type Shapes = (Vec<Box<dyn Shape>>, Vec<usize>);
 
@@ -337,6 +363,9 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
     if let Some(TimeOfFlight { pulse: shape, .. }) = TimeOfFlight::of(setup) {
         let pulsed = Pulsed { floor, shape };
         return Ok((vec![Box::new(pulsed)], vec![0; setup.phases.len()]));
+    }
+    if EnergyDispersive::of(setup).is_some() {
+        return Ok((vec![Box::new(Plain { floor })], vec![0; setup.phases.len()]));
     }
     let analytic = |shape: &PeakShape, owner: &str| -> Box<dyn Shape> {
         Box::new(Analytic {
@@ -559,11 +588,12 @@ impl PhaseModel {
             warnings: Vec::new(),
         };
         let mut lengths = Vec::new();
+        let detector = EnergyDispersive::of(setup);
         let anomalous::Resolved {
             values,
             mut warnings,
         } = match setup.radiation {
-            _ if fixed.is_some() => constant(vec![[0.0; 2]; atoms.len()]),
+            _ if fixed.is_some() || detector.is_some() => constant(vec![[0.0; 2]; atoms.len()]),
             Radiation::XRay { .. } => anomalous::resolve(phase, &setup.lines)?,
             Radiation::Neutron => {
                 let known = neutron::lengths(phase)?;
@@ -605,7 +635,17 @@ impl PhaseModel {
         let scattering = match setup.radiation {
             Radiation::XRay { .. } if fixed.is_none() => {
                 let species = species(phase, &mut warnings);
-                Scattering::XRay(FormFactors::new(phase, species)?)
+                let factors = FormFactors::new(phase, species)?;
+                match detector {
+                    None => Scattering::XRay(factors),
+                    Some(detector) => {
+                        let x = &setup.data.two_theta;
+                        let range = [x[0], x[x.len() - 1]];
+                        let (dispersion, told) = Dispersion::new(phase, detector.two_theta, range)?;
+                        warnings.extend(told);
+                        Scattering::EnergyDispersive(factors, dispersion)
+                    }
+                }
             }
             _ => Scattering::Neutron(lengths),
         };
@@ -1238,7 +1278,7 @@ impl<'a> Model<'a> {
     }
 
     /// The lines, and 2θ, of the shortest d-spacing that comes within `margin` of the data: above
-    /// the largest angle, or before the first time.
+    /// the largest angle or energy, or before the first time.
     fn edge(&self, params: &Params, margin: f64) -> Result<(Vec<Line>, f64), EngineError> {
         let x = &self.setup.data.two_theta;
         let mut lines = self.lines(params)?;
@@ -1246,7 +1286,8 @@ impl<'a> Model<'a> {
             return Ok((lines, (x[x.len() - 1] + margin).min(HIGHEST)));
         };
         let values = self.values(params)?;
-        let d = bank.arriving(x[0] - margin, self.terms.of_bank(&values.terms))?;
+        let ends = [x[0], x[x.len() - 1]];
+        let d = bank.shortest(ends, margin, self.terms.of_bank(&values.terms))?;
         for line in &mut lines {
             line.wavelength = bank.wavelength(d);
         }
@@ -1333,7 +1374,10 @@ impl<'a> Model<'a> {
         // The first margin, and the last.
         let (least, most) = match self.terms.bank() {
             None => (1.0, HIGHEST - x[x.len() - 1]),
-            Some(_) => (0.02 * x[0], 0.5 * x[0]),
+            Some(bank) => {
+                let edge = short_end(bank, x);
+                (0.02 * edge, 0.5 * edge)
+            }
         };
         // Steps of two, with every reflection inside, so that the set does not follow the
         // intensities at `params`: models that differ in them alone get the same one.
@@ -1386,7 +1430,7 @@ impl<'a> Model<'a> {
         // The shift between a line's Bragg angle and its place stays below a degree.
         let margin = match self.terms.bank() {
             None => 1.0,
-            Some(_) => 0.02 * x[0],
+            Some(bank) => 0.02 * short_end(bank, x),
         };
         let (lines, high) = self.edge(params, margin)?;
         self.generate(params, (&lines, high))?;
@@ -1558,8 +1602,8 @@ impl<'a> Model<'a> {
                     let place = |d| ray_at(d).map(|ray| self.unshifted(&ray, &at));
                     // Where the line is nearest to the data. Beyond 180° it does not exist.
                     let (first, second) = match self.terms.bank() {
-                        None => (long, short),
-                        Some(_) => (short, long),
+                        Some(bank) if bank.grows_with_spacing() => (short, long),
+                        _ => (long, short),
                     };
                     let Some(lowest) = place(first) else {
                         continue;
@@ -1606,7 +1650,9 @@ impl<'a> Model<'a> {
                         .map_or(indices[first], |(_, &hkl)| hkl);
                     let ray = ray(hkl);
                     let [low, high] = self.fwhm(&ray, &at)?;
-                    let after = self.pulse_span(&ray, &at).map_or(0.0, |[_, after]| after);
+                    let after = (self.terms.bank().and_then(FixedAngle::pulse))
+                        .and_then(|pulse| self.pulse_span(pulse, &ray, &at))
+                        .map_or(0.0, |[_, after]| after);
                     let factor = match areas {
                         true => 1.0,
                         false => self.terms.intensity(&ray, &at.terms).value,
@@ -1707,7 +1753,7 @@ impl<'a> Model<'a> {
         })
     }
 
-    /// What a line's place is counted from: its Bragg angle; on an axis of times the shift is all.
+    /// What a line's place is counted from: its Bragg angle; for a bank the shift is all.
     fn base(&self, ray: &Ray) -> f64 {
         match self.terms.bank() {
             None => ray.two_theta,
@@ -1735,17 +1781,18 @@ impl<'a> Model<'a> {
     }
 
     /// First and last time of the pulse around a line's position.
-    fn pulse_span(&self, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
-        let bank = self.terms.bank()?;
-        let tails = self.terms.tails(ray, &values.terms)?;
-        bank.pulse().span(&tails)
+    fn pulse_span(&self, pulse: PulseShape, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
+        pulse.span(&self.terms.tails(ray, &values.terms)?)
     }
 
     /// Over which the profile shape spreads a line at `position`; `None` where it is not defined.
     fn span(&self, ray: &Ray, position: f64, values: &Values) -> Option<[f64; 2]> {
-        if self.terms.bank().is_some() {
-            let inside = (position > 0.0).then(|| self.pulse_span(ray, values));
-            return inside.flatten().map(|span| span.map(|t| position + t));
+        if let Some(bank) = self.terms.bank() {
+            let around = match bank.pulse() {
+                Some(pulse) => self.pulse_span(pulse, ray, values)?,
+                None => [0.0; 2],
+            };
+            return (position > 0.0).then(|| around.map(|part| position + part));
         }
         let inside = position > 0.0 && position < 180.0;
         let k = self.shape_of[ray.phase];
@@ -3249,9 +3296,33 @@ mod tests {
             }),
             ..TimeOfFlight::new(90.0, 5000.0, pulse)
         };
+        let mut params = at_one_angle(&mut setup, TermSpec::TimeOfFlight(spec));
+        let mut set = |name: &str, value: f64| params.get_mut(name).unwrap().value = value;
+        for (name, value) in [
+            ("zero", -4.0),
+            ("difA", 3.0),
+            ("difB", 2.0),
+            ("sigma0", 5.0),
+            ("sigma1", 25.0),
+            ("sigma2", 1.0),
+            ("gamma0", 1.0),
+            ("gamma1", 2.0),
+            ("gamma2", 0.3),
+        ] {
+            set(&format!("pattern/{name}"), value);
+        }
+        if pulse == PulseShape::Crossover {
+            set("pattern/zero_e", 7.0);
+            set("pattern/difC_e", 4990.0);
+            set("pattern/crossover", 0.4);
+        }
+        (setup, params)
+    }
+
+    fn at_one_angle(setup: &mut Setup, spec: TermSpec) -> Params {
         let phase = 0;
         let specs = [
-            TermSpec::TimeOfFlight(spec),
+            spec,
             TermSpec::March {
                 phase,
                 direction: [0, 0, 1],
@@ -3283,34 +3354,187 @@ mod tests {
         setup.terms = (specs.iter())
             .map(|spec| spec.build(&setup.phases).unwrap())
             .collect();
-        let mut params = initial_parameters(&setup).unwrap();
-        let mut set = |name: &str, value: f64| params.get_mut(name).unwrap().value = value;
-        set("g/scale", 1.0);
-        for (name, value) in [
-            ("zero", -4.0),
-            ("difA", 3.0),
-            ("difB", 2.0),
-            ("sigma0", 5.0),
-            ("sigma1", 25.0),
-            ("sigma2", 1.0),
-            ("gamma0", 1.0),
-            ("gamma1", 2.0),
-            ("gamma2", 0.3),
-        ] {
-            set(&format!("pattern/{name}"), value);
-        }
-        if pulse == PulseShape::Crossover {
-            set("pattern/zero_e", 7.0);
-            set("pattern/difC_e", 4990.0);
-            set("pattern/crossover", 0.4);
-        }
+        let mut params = initial_parameters(&*setup).unwrap();
+        params.get_mut("g/scale").unwrap().value = 1.0;
         for (i, (_, param)) in (params.iter_mut())
             .filter(|(name, _)| name.contains("/shift_"))
             .enumerate()
         {
             param.value = 0.02 + 0.003 * i as f64;
         }
+        params
+    }
+
+    /// The L edges of lead, 13 to 15.9 keV, are among the data.
+    fn energies(sampling: Sampling, shape: crate::SpecimenShape) -> (Setup, Params) {
+        let mut setup = setup(sampling);
+        setup.phases[0].anomalous = crate::Anomalous {
+            table: true,
+            sites: [("O1".into(), vec![[1.5, 6.0]])].into(),
+        };
+        let energy: Vec<f64> = (0..700).map(|i| 12.0 + 0.02 * f64::from(i)).collect();
+        setup.data = Arc::new(hrpd_io::Pattern {
+            intensity: vec![100.0; energy.len()],
+            two_theta: energy,
+            sigma: None,
+        });
+        setup.lines.truncate(1);
+        (setup.axial, setup.radius_mm) = (None, None);
+        let spec = EnergyDispersive {
+            spectrum: Some(vec![[8.0, 300.0], [16.0, 1000.0], [40.0, 200.0]]),
+            absorption: Some(crate::EnergyAbsorption {
+                shape,
+                size_mm: 0.4,
+                coefficients: vec![[8.0, 9.0], [15.2, 1.6], [15.2, 3.0], [40.0, 0.2]],
+            }),
+            ..EnergyDispersive::new(14.0)
+        };
+        let mut params = at_one_angle(&mut setup, TermSpec::EnergyDispersive(spec));
+        for (name, value) in [
+            ("zero", 0.03),
+            ("gain", 1.002),
+            ("gain2", 1.0e-5),
+            ("sigma0", 2.0e-3),
+            ("sigma1", 1.0e-4),
+            ("sigma2", 3.0e-5),
+            ("gamma0", 0.01),
+            ("gamma1", 1.0e-3),
+        ] {
+            params.get_mut(&format!("pattern/{name}")).unwrap().value = value;
+        }
         (setup, params)
+    }
+
+    #[test]
+    fn derivatives_by_energy_match_finite_differences() {
+        for (sampling, shape) in [
+            (Sampling::Point, crate::SpecimenShape::Cylinder),
+            (Sampling::Bins { width: 0.02 }, crate::SpecimenShape::Plate),
+        ] {
+            let (setup, params) = energies(sampling, shape);
+            check_params(&setup, params, &Intensities::Structure, true, 1.0e-6);
+        }
+        let (setup, params) = energies(Sampling::Point, crate::SpecimenShape::Plate);
+        check_params(&setup, params, &Intensities::Extracted(&[]), false, 1.0e-6);
+    }
+
+    /// Everything but |F|², which has its own test, written out here; the bins as means over 400
+    /// points.
+    #[test]
+    fn a_pattern_of_energies_matches_a_direct_sum() {
+        const WIDTH: f64 = 0.1;
+        let (mut setup, _) = energies(Sampling::Point, crate::SpecimenShape::Plate);
+        setup.sampling = Sampling::Bins { width: WIDTH };
+        let energy: Vec<f64> = (0..140).map(|i| 12.0 + WIDTH * f64::from(i)).collect();
+        setup.data = Arc::new(hrpd_io::Pattern {
+            intensity: vec![100.0; energy.len()],
+            two_theta: energy,
+            sigma: None,
+        });
+        setup.terms.truncate(1);
+        let mut params = initial_parameters(&setup).unwrap();
+        let [scale, zero, gain, bend] = [2.0, 0.03, 1.002, 1.0e-4];
+        let (sigma, gamma) = ([2.0e-3, 1.0e-4, 3.0e-6], [0.01, 1.0e-3]);
+        for (name, value) in [
+            ("g/scale", scale),
+            ("pattern/zero", zero),
+            ("pattern/gain", gain),
+            ("pattern/gain2", bend),
+            ("pattern/sigma0", sigma[0]),
+            ("pattern/sigma1", sigma[1]),
+            ("pattern/sigma2", sigma[2]),
+            ("pattern/gamma0", gamma[0]),
+            ("pattern/gamma1", gamma[1]),
+        ] {
+            params.get_mut(name).unwrap().value = value;
+        }
+        for (name, param) in &mut params {
+            if name.starts_with("pattern/background") {
+                param.value = 0.0;
+            }
+        }
+        let model = (Model::new(&setup).unwrap())
+            .with_reflections(&params)
+            .unwrap();
+        let phase = &model.phases[0];
+        let lattice = model.lattice_values(0, &params).unwrap();
+        let (d, _) = spacing(phase, &lattice, &phase.indices(&[])).unwrap();
+        let strengths = &model.structures(0, &d, &params).unwrap()[0].intensity;
+        let ln = f64::ln;
+        // A straight line of ln μ by ln E, and the natural cubic spline through three points.
+        let mu = |e: f64| {
+            let [[e0, m0], [e1, m1]]: [[f64; 2]; 2] = match e < 15.2 {
+                true => [[8.0, 9.0], [15.2, 1.6]],
+                false => [[15.2, 3.0], [40.0, 0.2]],
+            };
+            m0 * (m1 / m0).powf(ln(e / e0) / ln(e1 / e0))
+        };
+        let spectrum = |e: f64| {
+            let (h, y) = ([8.0, 24.0], [300.0, 1000.0, 200.0].map(ln));
+            let bend = 3.0 * ((y[2] - y[1]) / h[1] - (y[1] - y[0]) / h[0]) / (h[0] + h[1]);
+            let (i, from_knot) = if e < 16.0 {
+                (0, e - 8.0)
+            } else {
+                (1, 40.0 - e)
+            };
+            let (end, t) = ([y[0], y[2]][i], from_knot / h[i]);
+            (end + t * (y[1] - end) - bend * h[i].powi(2) / 6.0 * (t - t.powi(3))).exp()
+        };
+        let secant = 1.0 / 14.0f64.to_radians().cos();
+        let peaks: Vec<[f64; 4]> = (d.iter().zip(strengths))
+            .map(|(d, strength)| {
+                let e = 12.398_419_84 / (2.0 * d * 7.0f64.to_radians().sin());
+                let depths = (0..2000).map(|i| (f64::from(i) + 0.5) / 2000.0);
+                let absorbed: f64 = depths
+                    .map(|x| (-mu(e) * 0.4 * (x + (1.0 - x) * secant)).exp())
+                    .sum::<f64>()
+                    / 2000.0;
+                let area = scale * strength * d * d * spectrum(e) * absorbed;
+                let g = (8.0 * std::f64::consts::LN_2)
+                    * (sigma[0] + sigma[1] * e + sigma[2] * e * e + variance_floor(&setup));
+                let (g, l) = (g.sqrt(), gamma[0] + gamma[1] * e);
+                // Thompson, Cox & Hastings, J. Appl. Cryst. 20 (1987) 79.
+                let sum = g.powi(5)
+                    + 2.69269 * g.powi(4) * l
+                    + 2.42843 * g.powi(3) * l * l
+                    + 4.47163 * g * g * l.powi(3)
+                    + 0.07842 * g * l.powi(4)
+                    + l.powi(5);
+                let fwhm = sum.powf(0.2);
+                let q = l / fwhm;
+                let eta = 1.36603 * q - 0.47719 * q * q + 0.11116 * q.powi(3);
+                [zero + gain * e + bend * e * e, area, fwhm, eta]
+            })
+            .collect();
+        let at = |x: f64| -> f64 {
+            let one = |&[position, area, fwhm, eta]: &[f64; 4]| {
+                let u = 2.0 * (x - position) / fwhm;
+                let gauss = (std::f64::consts::LN_2 / std::f64::consts::PI).sqrt()
+                    * (-std::f64::consts::LN_2 * u * u).exp();
+                let lorentz = 1.0 / (std::f64::consts::PI * (1.0 + u * u));
+                area * 2.0 / fwhm * (eta * lorentz + (1.0 - eta) * gauss)
+            };
+            peaks.iter().map(one).sum()
+        };
+        let found = calculate(&setup, &params).unwrap().calculated;
+        let expected: Vec<f64> = (setup.data.two_theta.iter())
+            .map(|x| {
+                let offsets = (0..400).map(|i| ((f64::from(i) + 0.5) / 400.0 - 0.5) * WIDTH);
+                offsets.map(|offset| at(x + offset)).sum::<f64>() / 400.0
+            })
+            .collect();
+        let highest = expected.iter().copied().fold(0.0, f64::max);
+        let worst = (found.iter().zip(&expected))
+            .map(|(a, b)| (a - b).abs() / highest)
+            .fold(0.0, f64::max);
+        println!("{} lines, {worst:.1e} of the highest", peaks.len());
+        assert!(worst < 1.0e-4, "{worst}");
+    }
+
+    #[test]
+    fn energy_dispersive_intensities_match_a_direct_sum() {
+        let (setup, _) = energies(Sampling::Point, crate::SpecimenShape::Plate);
+        matches_a_direct_sum(&setup, &[0]);
     }
 
     fn check_bank(pulse: PulseShape) {
@@ -4303,15 +4527,26 @@ mod tests {
                 [0.5 + x, 0.5 - y, -z],
             ]
         };
-        let mut differing = 0;
+        let (mut differing, mut at_an_edge) = (0, 0);
         for (r, hkl) in phase.hkl.iter().enumerate() {
             let s = 0.5 / d[r];
-            let normal = phase.scattering.evaluate(&[s]).unwrap().real;
+            let (normal, dispersion) = match &phase.scattering {
+                Scattering::EnergyDispersive(factors, _) => {
+                    let line = Line::sharp(2.0 * d[r] * 7.0f64.to_radians().sin());
+                    // No tabulated value right at an edge.
+                    let Ok(known) = anomalous::resolve(&setup.phases[0], &[line]) else {
+                        at_an_edge += 1;
+                        continue;
+                    };
+                    (factors.evaluate(&[s]).unwrap().real, known.values)
+                }
+                other => (other.evaluate(&[s]).unwrap().real, phase.anomalous.clone()),
+            };
             for (l, structure) in structures.iter().enumerate() {
                 let square = |sign: f64| {
                     let (mut a, mut b) = (0.0, 0.0);
                     for (i, site) in sites.iter().enumerate() {
-                        let [f1, f2] = phase.anomalous[l][i];
+                        let [f1, f2] = dispersion[l][i];
                         let u = params[&format!("g/{}/uiso", site.label)].value;
                         let debye = (-8.0 * std::f64::consts::PI.powi(2) * u * s * s).exp();
                         let weight = site.occupancy * debye;
@@ -4337,7 +4572,7 @@ mod tests {
                 );
             }
         }
-        assert!(differing > 10);
+        assert!(differing > 10 && 10 * at_an_edge < phase.hkl.len());
     }
 
     /// One LaB6 line at a time against the mean of 500 points per bin.

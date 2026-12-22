@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EngineError, Line, Phase};
 
-const HC: f64 = 12_398.419_84;
+/// eV Å
+pub(crate) const HC: f64 = 12_398.419_84;
 /// The table describes free atoms. This near to an edge (eV, or this fraction of its energy) the
 /// chemical state moves the edge and shapes the absorption.
 const NEAR: [f64; 2] = [100.0, 0.01];
@@ -60,6 +61,33 @@ fn elements() -> &'static BTreeMap<u8, Element> {
     })
 }
 
+impl Element {
+    fn of(species: &str) -> Option<&'static Self> {
+        xray_species_metadata(species).and_then(|species| elements().get(&species.atomic_number))
+    }
+
+    fn range(&self) -> [f64; 2] {
+        let last = &self.branches[self.branches.len() - 1];
+        [self.branches[0][0][0], last[last.len() - 1][0]]
+    }
+}
+
+/// f′ and f″ and their slopes by ln E, inside a branch.
+fn between(branch: &[[f64; 3]], energy: f64) -> [[f64; 2]; 2] {
+    let i = branch.partition_point(|node| node[0] < energy).max(1);
+    let ([e0, real0, imag0], [e1, real1, imag1]) = (branch[i - 1], branch[i]);
+    let step = (e1 / e0).ln();
+    let t = (energy / e0).ln() / step;
+    let imaginary = imag0 * (imag1 / imag0).powf(t);
+    [
+        [real0 + t * (real1 - real0), imaginary],
+        [
+            (real1 - real0) / step,
+            imaginary * (imag1 / imag0).ln() / step,
+        ],
+    ]
+}
+
 /// f′ and f″ and, when it is too near for them to be trusted, the edge (eV).
 fn look_up(species: &str, wavelength: f64) -> Result<([f64; 2], Option<f64>), EngineError> {
     let energy = HC / wavelength;
@@ -69,19 +97,14 @@ fn look_up(species: &str, wavelength: f64) -> Result<([f64; 2], Option<f64>), En
              project file"
         ))
     };
-    let element = xray_species_metadata(species)
-        .and_then(|species| elements().get(&species.atomic_number))
-        .ok_or_else(|| error("the element is not in the table".into()))?;
+    let element =
+        Element::of(species).ok_or_else(|| error("the element is not in the table".into()))?;
     let edge = (element.edges.iter().copied())
         .min_by(|a, b| (a - energy).abs().total_cmp(&(b - energy).abs()));
-    let ends = |branch: &Vec<[f64; 3]>| [branch[0][0], branch[branch.len() - 1][0]];
-    let branch = (element.branches.iter()).find(|branch| {
-        let [low, high] = ends(branch);
-        (low..=high).contains(&energy)
-    });
+    let branch = (element.branches.iter())
+        .find(|branch| (branch[0][0]..=branch[branch.len() - 1][0]).contains(&energy));
     let Some(branch) = branch else {
-        let low = ends(&element.branches[0])[0];
-        let high = ends(&element.branches[element.branches.len() - 1])[1];
+        let [low, high] = element.range();
         return Err(error(match edge {
             Some(edge) if (low..=high).contains(&energy) => {
                 format!("it lies on the absorption edge at {:.4} Å", HC / edge)
@@ -89,12 +112,102 @@ fn look_up(species: &str, wavelength: f64) -> Result<([f64; 2], Option<f64>), En
             _ => format!("the table covers {:.3} to {:.3} Å", HC / high, HC / low),
         }));
     };
-    let i = branch.partition_point(|node| node[0] < energy).max(1);
-    let ([e0, real0, imag0], [e1, real1, imag1]) = (branch[i - 1], branch[i]);
-    let t = (energy / e0).ln() / (e1 / e0).ln();
-    let values = [real0 + t * (real1 - real0), imag0 * (imag1 / imag0).powf(t)];
     let near = |edge: &f64| (edge - energy).abs() < NEAR[0].max(NEAR[1] * edge);
-    Ok((values, edge.filter(near)))
+    Ok((between(branch, energy)[0], edge.filter(near)))
+}
+
+enum Source {
+    Constant([f64; 2]),
+    Table(&'static Element),
+}
+
+/// f′ and f″ where every reflection has its own wavelength.
+pub(crate) struct Dispersion {
+    sites: Vec<Source>,
+    /// sin θ of the detector.
+    sine: f64,
+}
+
+impl Dispersion {
+    /// For data from `low` to `high` keV at the scattering angle `two_theta`; with warnings.
+    pub fn new(
+        phase: &Phase,
+        two_theta: f64,
+        [low, high]: [f64; 2],
+    ) -> Result<(Self, Vec<String>), EngineError> {
+        check(phase, 1)?;
+        let mut edges = Vec::new();
+        let mut sites = Vec::new();
+        for site in &phase.structure.sites {
+            if let Some(pairs) = phase.anomalous.sites.get(&site.site_id) {
+                sites.push(Source::Constant(pairs[0]));
+                continue;
+            }
+            if !phase.anomalous.table {
+                sites.push(Source::Constant([0.0; 2]));
+                continue;
+            }
+            let symbol = &site.element_symbol;
+            let refuse = |reason: String| {
+                Err(EngineError::Unsupported(format!(
+                    "no tabulated f′ and f″ of {symbol} for the whole pattern: {reason}; give \
+                     them in the project file, or restrict the data"
+                )))
+            };
+            let Some(element) = Element::of(symbol) else {
+                return refuse("the element is not in the table".into());
+            };
+            let [first, last] = element.range().map(|energy| 1.0e-3 * energy);
+            if low < first || last < high {
+                return refuse(format!(
+                    "the table covers {first:.3} to {last:.3} keV and the data {low} to {high} keV"
+                ));
+            }
+            for edge in element.edges.iter().map(|edge| 1.0e-3 * edge) {
+                let named = format!("{symbol} {edge:.3} keV");
+                if (low..=high).contains(&edge) && !edges.contains(&named) {
+                    edges.push(named);
+                }
+            }
+            sites.push(Source::Table(element));
+        }
+        let warnings = (!edges.is_empty()).then(|| {
+            format!(
+                "{}: the data contain absorption edges ({}), and within {} % of them the \
+                 tabulated f′ and f″ cannot be trusted",
+                phase.name,
+                edges.join(", "),
+                100.0 * NEAR[1]
+            )
+        });
+        let sine = (0.5 * two_theta).to_radians().sin();
+        Ok((Self { sites, sine }, warnings.into_iter().collect()))
+    }
+
+    /// By site, f′ and f″ and their slopes by `s` = sin θ/λ. In the gap of the table at an edge and
+    /// beyond its ends they are those of the nearest entry.
+    pub fn at(&self, s: f64) -> impl Iterator<Item = [[f64; 2]; 2]> {
+        let energy = HC * s / self.sine;
+        self.sites.iter().map(move |source| {
+            let element = match source {
+                Source::Constant(values) => return [*values, [0.0; 2]],
+                Source::Table(element) => element,
+            };
+            let outside = |branch: &&Vec<[f64; 3]>| {
+                let [low, high] = [branch[0][0], branch[branch.len() - 1][0]];
+                (low - energy).max(energy - high).max(0.0)
+            };
+            let nearest = (element.branches.iter())
+                .min_by(|a, b| outside(a).total_cmp(&outside(b)))
+                .expect("an element has a branch");
+            let ends = [nearest[0][0], nearest[nearest.len() - 1][0]];
+            let [values, slopes] = between(nearest, energy.clamp(ends[0], ends[1]));
+            match outside(&nearest) > 0.0 {
+                true => [values, [0.0; 2]],
+                false => [values, slopes.map(|slope| slope / s)],
+            }
+        })
+    }
 }
 
 /// Atomic mass (u) by site.
@@ -102,8 +215,7 @@ pub(crate) fn masses(phase: &Phase) -> Result<Vec<f64>, EngineError> {
     let sites = phase.structure.sites.iter();
     sites
         .map(|site| {
-            xray_species_metadata(&site.element_symbol)
-                .and_then(|species| elements().get(&species.atomic_number))
+            Element::of(&site.element_symbol)
                 .map(|element| site.isotope.map_or(element.mass, f64::from))
                 .ok_or_else(|| {
                     EngineError::Unsupported(format!(
@@ -137,7 +249,8 @@ pub(crate) struct Resolved {
     pub warnings: Vec<String>,
 }
 
-pub(crate) fn resolve(phase: &Phase, lines: &[Line]) -> Result<Resolved, EngineError> {
+/// The f′ and f″ given by hand, for so many emission lines.
+fn check(phase: &Phase, lines: usize) -> Result<(), EngineError> {
     let Phase {
         name,
         structure,
@@ -150,11 +263,11 @@ pub(crate) fn resolve(phase: &Phase, lines: &[Line]) -> Result<Resolved, EngineE
                 "f′ and f″ are given for {name}/{label}, which is not an atom of the phase"
             )));
         }
-        if ![1, lines.len()].contains(&pairs.len()) {
+        if ![1, lines].contains(&pairs.len()) {
             return Err(EngineError::Unsupported(format!(
                 "{name}/{label} has {} pairs of f′ and f″ for {} emission lines",
                 pairs.len(),
-                lines.len()
+                lines
             )));
         }
         if pairs
@@ -166,6 +279,12 @@ pub(crate) fn resolve(phase: &Phase, lines: &[Line]) -> Result<Resolved, EngineE
             )));
         }
     }
+    Ok(())
+}
+
+pub(crate) fn resolve(phase: &Phase, lines: &[Line]) -> Result<Resolved, EngineError> {
+    check(phase, lines.len())?;
+    let (structure, anomalous) = (&phase.structure, &phase.anomalous);
     let mut warnings = Vec::new();
     let mut values = Vec::new();
     for (l, line) in lines.iter().enumerate() {

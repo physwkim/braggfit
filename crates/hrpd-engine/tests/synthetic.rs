@@ -4,13 +4,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain,
-    EngineError, Experiment, Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment,
-    Harmonic, Image, Internal, Line, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated, ModulatedAtom,
-    ModulatedMoment, Moments, Numerical, Offset, Outcome, Params, PeakShape, Period, Phase,
-    Pitschke, Plate, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling,
-    Setup, Single, Split, State, Status, StrainComponent, Symmetric, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
+    FormFactor, Formula, FourierMoment, Harmonic, Image, Internal, Line, LineWidths, Link, Listed,
+    Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines, MagneticSite, March,
+    Modulated, ModulatedAtom, ModulatedMoment, Moments, Numerical, Offset, Outcome, Params,
+    PeakShape, Period, Phase, Pitschke, Plate, PulseShape, Quantity, RadialTerm, Radiation,
+    Restraint, Roughness, Sampling, Setup, Single, SpecimenShape, Split, State, Status,
+    StrainComponent, Symmetric, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple, Wavelength,
+    Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -81,6 +82,7 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "g/m/S1/distance" | "g/m/O1/distance" => 0.02,
         "g/m/t11" | "g/m/t22" | "g/m/t33" => 0.003,
         "g/m/l33" => 4.0,
+        "pattern/sigma1" if truth < 1.0 => 0.2 * truth,
         "pattern/sigma1" => 10.0,
         "pattern/alpha1" => 0.1 * truth,
         "pattern/beta0" if truth < 1.0 => 0.004,
@@ -422,6 +424,49 @@ const BACK_TO_BACK: Case = Case {
         ("pattern/sigma1", 30.0),
         ("pattern/alpha1", 0.2),
         ("pattern/beta0", 0.05),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// With the L edges of lead, and those of its attenuation, among the data.
+const ENERGIES: Case = Case {
+    prepare: |setup| {
+        let energy: Vec<f64> = (0..900).map(|i| 11.0 + 0.02 * f64::from(i)).collect();
+        setup.data = Arc::new(Pattern {
+            intensity: vec![1.0; energy.len()],
+            two_theta: energy,
+            sigma: None,
+        });
+        setup.sampling = Sampling::Bins { width: 0.02 };
+        setup.lines.truncate(1);
+        (setup.axial, setup.radius_mm) = (None, None);
+        setup.phases[0].anomalous = Anomalous {
+            table: true,
+            ..Anomalous::default()
+        };
+        let detector = EnergyDispersive {
+            spectrum: Some(vec![[10.0, 0.6], [18.0, 1.0], [30.0, 0.5]]),
+            absorption: Some(EnergyAbsorption {
+                shape: SpecimenShape::Cylinder,
+                size_mm: 0.05,
+                coefficients: vec![[10.0, 30.0], [13.04, 14.0], [13.04, 32.0], [30.0, 4.0]],
+            }),
+            ..EnergyDispersive::new(14.0)
+        };
+        let spec = TermSpec::EnergyDispersive(detector);
+        setup.terms = vec![spec.build(&setup.phases).unwrap()];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/zero", 0.02),
+        ("pattern/sigma1", 5.0e-4),
+        ("pattern/gamma0", 0.03),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
@@ -1268,6 +1313,63 @@ fn a_bank_recovers_the_truth() {
     recovers_the_truth(&BACK_TO_BACK);
     recovers_the_truth(&IKEDA_CARPENTER);
     recovers_the_truth(&CROSSOVER);
+}
+
+#[test]
+fn energies_recover_the_truth() {
+    recovers_the_truth(&ENERGIES);
+}
+
+#[test]
+fn pulls_by_energy_are_standard_normal() {
+    pulls_are_standard_normal(&ENERGIES, [0.432, 0.705, 1.316]);
+}
+
+/// The gain and the cell are determined by their ratio alone.
+#[test]
+fn the_gain_is_not_refined_with_the_cell() {
+    let (experiment, params) = at_the_truth(&ENERGIES);
+    let pattern = (RIETVELD.pattern)(&experiment, &params);
+    let (experiment, mut params) = with_start(&ENERGIES, &pattern, None);
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    params.get_mut("pattern/gain").unwrap().state = free;
+    let fit = |params: &Params| rietveld(&experiment, params, &Control::default());
+    let error = fit(&params).unwrap_err().to_string();
+    assert!(error.contains("pattern/gain"), "{error}");
+    params.get_mut("g/a").unwrap().state = State::Fixed;
+    fit(&params).unwrap();
+}
+
+#[test]
+fn a_pattern_of_energies_refuses_what_belongs_to_angles() {
+    let refused = |change: &dyn Fn(&mut Setup), what: &str| {
+        let mut setup = blank_setup(ENERGIES.cif);
+        (ENERGIES.prepare)(&mut setup);
+        change(&mut setup);
+        let error = initial_parameters(&setup).unwrap_err().to_string();
+        assert!(error.contains(what), "{error}");
+    };
+    refused(&|setup| setup.radiation = Radiation::Neutron, "neutrons");
+    refused(
+        &|setup| setup.phases[0].particle_um = Some(1.0),
+        "microabsorption",
+    );
+    refused(&|setup| setup.axial = Some([0.01; 2]), "cannot have");
+    refused(
+        &|setup| setup.terms.push(Arc::new(Capillary::new(1.0))),
+        "cannot have",
+    );
+    refused(
+        &|setup| {
+            let bank = TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack);
+            let bank = TermSpec::TimeOfFlight(bank);
+            setup.terms.push(bank.build(&setup.phases).unwrap());
+        },
+        "time-of-flight pattern cannot have X-rays",
+    );
 }
 
 #[test]

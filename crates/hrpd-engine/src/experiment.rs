@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::EngineError;
+use crate::energy::GAIN;
 use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
 use crate::pattern::{Column, Evaluation, Intensities, Model, WAVELENGTH};
@@ -300,9 +301,9 @@ impl<'a> Stack<'a> {
         })
     }
 
-    /// Refuse to refine a wavelength that nothing holds. The lines depend on the ratio of the cell
-    /// to the wavelength alone, so a fixed one of either is needed in the pattern, or in others
-    /// that share a cell with it.
+    /// Refuse to refine a wavelength, or the constant of a detector, that nothing holds. The lines
+    /// depend on its ratio to the cell alone, so a fixed one of either is needed in the pattern, or
+    /// in others that share a cell with it.
     pub fn check_wavelengths(&self, now: &Resolved) -> Result<(), EngineError> {
         let moves = |name: &String| now.free.contains(name) || now.slopes.contains_key(name);
         let global = |part: &Part, local: &str| {
@@ -313,7 +314,7 @@ impl<'a> Stack<'a> {
         };
         let refined: Vec<Option<String>> = (self.parts.iter())
             .map(|part| {
-                let mut scales = [WAVELENGTH, DIF_C].into_iter();
+                let mut scales = [WAVELENGTH, DIF_C, GAIN].into_iter();
                 scales.find_map(|local| global(part, local).filter(|name| moves(name)))
             })
             .collect();
@@ -340,7 +341,7 @@ impl<'a> Stack<'a> {
         };
         Err(EngineError::Unsupported(format!(
             "{name} cannot be refined with the cell of every phase: the lines give only their \
-             ratio. Fix the wavelength, or the cell of one phase whose cell is known"
+             ratio. Fix it, or the cell of one phase whose cell is known"
         )))
     }
 
