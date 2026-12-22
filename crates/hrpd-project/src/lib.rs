@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
     Calculation, EngineError, Experiment, Fraction, Member, Outcome, Param, Params, PeakShape,
-    RFactors, State, Status, Value, Weighting,
+    Phase, RFactors, State, Status, Value, Weighting,
 };
+use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
 
 pub use file::VERSION;
@@ -25,11 +26,30 @@ pub const UNEXPLAINED: f64 = 0.5;
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    /// Position in the history.
+    /// One more than that of the snapshot before it. A project never gives a number twice, not even
+    /// after [`Command::Open`], so that it names one snapshot for as long as the project lives.
     pub revision: u64,
+    pub author: Author,
     pub origin: Origin,
     pub experiment: Arc<Experiment>,
     pub params: Params,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    #[default]
+    Human,
+    Ai,
+}
+
+/// Who gives a command, and what they have seen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Caller {
+    pub author: Author,
+    /// The revision that a change or a job is meant for. If another one is current by the time it
+    /// would take effect it is refused.
+    pub base: Option<u64>,
 }
 
 /// What made a snapshot out of the one before it.
@@ -38,7 +58,14 @@ pub struct Snapshot {
 pub enum Origin {
     Start,
     Changed(Command),
-    Refined { method: Method, report: Report },
+    Refined {
+        method: Method,
+        report: Report,
+    },
+    /// By [`Project::import`].
+    Imported {
+        from: PathBuf,
+    },
 }
 
 /// An [`Outcome`] without its curves and values of the fixed parameters.
@@ -121,6 +148,18 @@ pub enum Command {
         phase: Option<String>,
         shape: Option<PeakShape>,
     },
+    /// Puts the data of a file in the place of those of a pattern, cut to a 2θ range.
+    LoadData {
+        pattern: String,
+        path: PathBuf,
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    /// Adds the structure of a CIF to every pattern, with the starting values of a new phase.
+    AddPhase {
+        name: String,
+        path: PathBuf,
+    },
     /// Makes an earlier snapshot the current one again; those since then stay in the history.
     Restore {
         revision: u64,
@@ -182,6 +221,8 @@ pub enum ProjectError {
     NoJob(u64),
     #[error("there is no revision {0}")]
     NoRevision(u64),
+    #[error("revision {base} is out of date: the current one is {current}")]
+    Stale { base: u64, current: u64 },
     #[error("{path}: {source}")]
     Io {
         path: String,
@@ -200,6 +241,46 @@ impl ProjectError {
             path: path.clone(),
             source,
         }
+    }
+}
+
+/// A command with the contents of the file it names, read before the project is locked.
+struct Change {
+    command: Command,
+    content: Content,
+}
+
+enum Content {
+    None,
+    Data(Arc<Pattern>),
+    Phase(Box<Phase>),
+}
+
+impl Change {
+    fn read(command: Command) -> Result<Self, ProjectError> {
+        let content = match &command {
+            Command::LoadData { path, min, max, .. } => {
+                let file = |reason| ProjectError::File {
+                    path: path.display().to_string(),
+                    reason,
+                };
+                let data = Pattern::read(path).map_err(|error| match error {
+                    PatternError::Read { source, .. } => ProjectError::io(path)(source),
+                    other => file(other.to_string()),
+                })?;
+                let (min, max) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
+                let data = data.window(min, max);
+                if data.two_theta.len() < 2 {
+                    return Err(file("no data in this 2θ range".into()));
+                }
+                Content::Data(Arc::new(data))
+            }
+            Command::AddPhase { name, path } => {
+                Content::Phase(Box::new(Phase::from_cif(name, path)?))
+            }
+            _ => Content::None,
+        };
+        Ok(Self { command, content })
     }
 }
 
@@ -249,6 +330,11 @@ impl Owned {
         let refining = self.job.iter().find(|job| job.refines() && job.running());
         refining.map_or(Ok(()), |job| Err(ProjectError::Busy(job.id())))
     }
+
+    fn replace(&mut self, history: Vec<Arc<Snapshot>>) -> Arc<Snapshot> {
+        self.history = file::numbered(history, self.current().revision + 1);
+        Arc::clone(self.current())
+    }
 }
 
 impl Project {
@@ -257,6 +343,7 @@ impl Project {
         let params = hrpd_engine::initial_parameters(&experiment)?;
         Ok(Self::with(vec![Arc::new(Snapshot {
             revision: 0,
+            author: Author::default(),
             origin: Origin::Start,
             experiment: Arc::new(experiment),
             params,
@@ -279,12 +366,28 @@ impl Project {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The project as its caller knows it. What the caller asks for has to happen before the guard
+    /// is dropped.
+    fn owned_by(&self, caller: Caller) -> Result<MutexGuard<'_, Owned>, ProjectError> {
+        let owned = self.owned();
+        let current = owned.current().revision;
+        match caller.base {
+            Some(base) if base != current => Err(ProjectError::Stale { base, current }),
+            _ => Ok(owned),
+        }
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> Arc<Snapshot> {
         Arc::clone(self.owned().current())
     }
 
+    /// For a person who sees every change as it happens.
     pub fn execute(&self, command: Command) -> Result<Reply, ProjectError> {
+        self.execute_as(Caller::default(), command)
+    }
+
+    pub fn execute_as(&self, caller: Caller, command: Command) -> Result<Reply, ProjectError> {
         match command {
             Command::Set { .. }
             | Command::SetState { .. }
@@ -292,7 +395,9 @@ impl Project {
             | Command::SetWeighting { .. }
             | Command::SetWeight { .. }
             | Command::SetShape { .. }
-            | Command::Restore { .. } => self.change(command).map(Reply::Snapshot),
+            | Command::LoadData { .. }
+            | Command::AddPhase { .. }
+            | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
             Command::Show { revision } => self.owned().at(revision).map(Reply::Snapshot),
             Command::History => Ok(Reply::History(self.owned().history.clone())),
             Command::Calculate { revision } => {
@@ -300,11 +405,10 @@ impl Project {
                 let patterns = hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params)?;
                 Ok(Reply::Calculated { snapshot, patterns })
             }
-            Command::Refine { method } => self.start(job::Task::Refine(method)),
-            Command::Sequence(sequence) => {
-                sequence.check(&self.snapshot())?;
-                self.start(job::Task::Sequence(sequence))
+            Command::Refine { method } => {
+                self.start(caller, job::Task::Refine(method, caller.author))
             }
+            Command::Sequence(sequence) => self.start(caller, job::Task::Sequence(sequence)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
                 let job = Arc::clone(self.owned().job(id)?);
@@ -319,16 +423,47 @@ impl Project {
             }
             Command::Open { path } => {
                 let history = file::read(&path)?;
-                let mut owned = self.owned();
-                owned.changeable()?;
-                owned.history = history;
-                Ok(Reply::Snapshot(Arc::clone(owned.current())))
+                self.replace(caller, history).map(Reply::Snapshot)
             }
         }
     }
 
-    fn start(&self, task: job::Task) -> Result<Reply, ProjectError> {
-        let mut owned = self.owned();
+    /// What [`Command::Open`] does, with a project that is not in a file.
+    pub fn take_over(&self, caller: Caller, other: &Self) -> Result<Arc<Snapshot>, ProjectError> {
+        let history = other.owned().history.clone();
+        self.replace(caller, history)
+    }
+
+    fn replace(
+        &self,
+        caller: Caller,
+        history: Vec<Arc<Snapshot>>,
+    ) -> Result<Arc<Snapshot>, ProjectError> {
+        let mut owned = self.owned_by(caller)?;
+        owned.changeable()?;
+        Ok(owned.replace(history))
+    }
+
+    /// Adds the current state of a project made from the file `from` to this history.
+    pub fn import(
+        &self,
+        caller: Caller,
+        from: PathBuf,
+        other: &Self,
+    ) -> Result<Arc<Snapshot>, ProjectError> {
+        let mut next = (*other.snapshot()).clone();
+        next.author = caller.author;
+        next.origin = Origin::Imported { from };
+        let mut owned = self.owned_by(caller)?;
+        owned.changeable()?;
+        Ok(owned.commit(next))
+    }
+
+    fn start(&self, caller: Caller, task: job::Task) -> Result<Reply, ProjectError> {
+        let mut owned = self.owned_by(caller)?;
+        if let job::Task::Sequence(sequence) = &task {
+            sequence.check(owned.current())?;
+        }
         if let Some(job) = owned.job.iter().find(|job| job.running()) {
             return Err(ProjectError::Busy(job.id()));
         }
@@ -338,25 +473,41 @@ impl Project {
         Ok(Reply::Started(job))
     }
 
-    fn change(&self, command: Command) -> Result<Arc<Snapshot>, ProjectError> {
-        let mut owned = self.owned();
+    /// Every command or, if one is refused, none; each accepted one adds its own snapshot. They
+    /// have to be changes of the current snapshot.
+    pub fn change(
+        &self,
+        caller: Caller,
+        commands: Vec<Command>,
+    ) -> Result<Arc<Snapshot>, ProjectError> {
+        let changes = commands.into_iter().map(Change::read);
+        let changes = changes.collect::<Result<Vec<_>, _>>()?;
+        let mut owned = self.owned_by(caller)?;
         owned.changeable()?;
-        let mut next = match command {
-            Command::Restore { revision } => (*owned.at(Some(revision))?).clone(),
-            _ => {
-                let current = owned.current();
-                changed(current, &command)
-                    .map_err(|error| hrpd_engine::explain(&*current.experiment, error))?
-            }
-        };
-        next.origin = Origin::Changed(command);
-        Ok(owned.commit(next))
+        let mut made: Vec<Snapshot> = Vec::new();
+        for change in changes {
+            let mut next = match change.command {
+                Command::Restore { revision } => (*owned.at(Some(revision))?).clone(),
+                _ => {
+                    let current = made.last().unwrap_or(owned.current());
+                    changed(current, &change)
+                        .map_err(|error| hrpd_engine::explain(&*current.experiment, error))?
+                }
+            };
+            next.author = caller.author;
+            next.origin = Origin::Changed(change.command);
+            made.push(next);
+        }
+        for next in made {
+            owned.commit(next);
+        }
+        Ok(Arc::clone(owned.current()))
     }
 }
 
-fn changed(current: &Snapshot, command: &Command) -> Result<Snapshot, EngineError> {
+fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError> {
     let mut next = current.clone();
-    match command {
+    match &change.command {
         Command::Set { name, value } => {
             if !value.is_finite() {
                 return Err(EngineError::Unsupported(format!("{name}: {value}")));
@@ -411,7 +562,35 @@ fn changed(current: &Snapshot, command: &Command) -> Result<Snapshot, EngineErro
             }
             hrpd_engine::check_ties(&next.params)?;
         }
-        _ => unreachable!("not a change of the current snapshot"),
+        Command::LoadData { pattern, .. } => {
+            let Content::Data(data) = &change.content else {
+                unreachable!("read before");
+            };
+            member(&mut next, pattern)?.setup.data = Arc::clone(data);
+            hrpd_engine::initial_parameters(&*next.experiment)?;
+        }
+        Command::AddPhase { name, .. } => {
+            let Content::Phase(phase) = &change.content else {
+                unreachable!("read before");
+            };
+            for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+                let phases = &mut member.setup.phases;
+                if phases.iter().any(|other| other.name == *name) {
+                    return Err(EngineError::Unsupported(format!(
+                        "there is a phase named {name}"
+                    )));
+                }
+                phases.push((**phase).clone());
+            }
+            for (name, param) in hrpd_engine::initial_parameters(&*next.experiment)? {
+                next.params.entry(name).or_insert(param);
+            }
+        }
+        other => {
+            return Err(EngineError::Unsupported(format!(
+                "{other:?} is not a change of the current snapshot"
+            )));
+        }
     }
     Ok(next)
 }

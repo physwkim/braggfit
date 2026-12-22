@@ -6,11 +6,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use hrpd_engine::{Control, EngineError, Outcome, Params, Status, Step};
 
 use crate::sequence::{FileResult, Sequence};
-use crate::{Method, Project, ProjectError, Reply, Snapshot, refined};
+use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, refined};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Task {
-    Refine(Method),
+    Refine(Method, Author),
     Sequence(Sequence),
 }
 
@@ -95,13 +95,14 @@ impl Job {
 
     fn run(&self, project: &Project) -> End {
         match &self.task {
-            Task::Refine(method) => {
+            Task::Refine(method, author) => {
                 let outcome = match self.fit(*method, &self.snapshot) {
                     Ok(outcome) => outcome,
                     Err(error) => return End::Failed(error.to_string()),
                 };
                 let committed = (outcome.status == Status::Converged).then(|| {
-                    let next = refined(&self.snapshot, *method, &outcome);
+                    let mut next = refined(&self.snapshot, *method, &outcome);
+                    next.author = *author;
                     project.owned().commit(next)
                 });
                 End::Refined {
@@ -139,7 +140,7 @@ impl Job {
     }
 
     pub(crate) fn refines(&self) -> bool {
-        matches!(self.task, Task::Refine(_))
+        matches!(self.task, Task::Refine(..))
     }
 
     #[must_use]
@@ -177,7 +178,7 @@ impl Job {
             step: self.control.step(),
             files: done.files.clone(),
             file_count: match &self.task {
-                Task::Refine(_) => 0,
+                Task::Refine(..) => 0,
                 Task::Sequence(sequence) => sequence.files.len(),
             },
             end: done.end.clone(),

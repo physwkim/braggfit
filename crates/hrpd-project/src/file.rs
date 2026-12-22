@@ -15,10 +15,10 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
-use crate::{Origin, ProjectError, Snapshot};
+use crate::{Author, Command, Origin, ProjectError, Snapshot};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -51,6 +51,9 @@ struct SavedData {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedSnapshot {
+    /// Since version 3; before it only people could change a project.
+    #[serde(default, skip_serializing_if = "by_human")]
+    author: Author,
     origin: Origin,
     /// Position in [`Saved::experiments`].
     experiment: usize,
@@ -94,6 +97,30 @@ struct SavedPhase {
     /// Since version 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shape: Option<PeakShape>,
+}
+
+fn by_human(author: &Author) -> bool {
+    *author == Author::Human
+}
+
+/// The same history with `first` as the first revision.
+pub(crate) fn numbered(history: Vec<Arc<Snapshot>>, first: u64) -> Vec<Arc<Snapshot>> {
+    let Some(old) = history.first().map(|snapshot| snapshot.revision) else {
+        return history;
+    };
+    if old == first {
+        return history;
+    }
+    let moved = |revision: u64| revision.saturating_sub(old).saturating_add(first);
+    let snapshots = history.into_iter().map(|snapshot| {
+        let mut snapshot = Arc::unwrap_or_clone(snapshot);
+        snapshot.revision = moved(snapshot.revision);
+        if let Origin::Changed(Command::Restore { revision }) = &mut snapshot.origin {
+            *revision = moved(*revision);
+        }
+        Arc::new(snapshot)
+    });
+    snapshots.collect()
 }
 
 /// Position of a shared value among those kept so far.
@@ -166,6 +193,7 @@ fn save_member(
 fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
     let (mut data, mut cifs, mut experiments) = (Vec::new(), Vec::new(), Vec::new());
     let snapshots = history.iter().map(|snapshot| SavedSnapshot {
+        author: snapshot.author,
         origin: snapshot.origin.clone(),
         experiment: position(&mut experiments, &snapshot.experiment),
         params: snapshot.params.clone(),
@@ -297,6 +325,7 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
         hrpd_engine::check_ties(&saved.params).map_err(|error| error.to_string())?;
         history.push(Arc::new(Snapshot {
             revision: revision as u64,
+            author: saved.author,
             origin: saved.origin,
             experiment: Arc::clone(experiment),
             params: saved.params,
@@ -321,7 +350,7 @@ pub(crate) fn write(path: &Path, history: &[Arc<Snapshot>]) -> Result<(), Projec
         path: path.display().to_string(),
         reason: format!("not saved: {reason}"),
     };
-    let saved = save(history).map_err(refuse)?;
+    let saved = save(&numbered(history.to_vec(), 0)).map_err(refuse)?;
     let text = serde_json::to_string(&saved).map_err(|error| refuse(error.to_string()))?;
     // JSON has no NaN or infinity, which would only come to light when the file is opened.
     load(&text).map_err(refuse)?;

@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{Anomalous, Formula, Line, Member, State, TermSpec, TextureAxis};
-use hrpd_project::{Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION};
+use hrpd_project::{
+    Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
+};
 
 use common::{project, refine, setup, sqrt};
 
@@ -100,6 +102,26 @@ fn everything() -> Project {
     ] {
         project.execute(command).unwrap();
     }
+    let ai = Caller {
+        author: Author::Ai,
+        base: None,
+    };
+    let general = PathBuf::from("../hrpd-engine/tests/data/general.cif");
+    let commands = vec![
+        Command::LoadData {
+            pattern: "two".into(),
+            path: "../hrpd-cli/tests/data/tiny.xye".into(),
+            min: Some(20.0),
+            max: None,
+        },
+        Command::AddPhase {
+            name: "k".into(),
+            path: general.clone(),
+        },
+    ];
+    project.change(ai, commands).unwrap();
+    let other = Project::new(setup(30)).unwrap();
+    project.import(ai, general, &other).unwrap();
     project
 }
 
