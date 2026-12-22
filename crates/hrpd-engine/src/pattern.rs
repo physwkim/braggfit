@@ -184,10 +184,9 @@ impl Widths {
         let per_degree = 0.5 * 1.0f64.to_radians();
         let variance = u * tan * tan + v * tan + w - floor;
         let lorentzian = x * secant + y * tan;
-        let (gauss, lorentz) = (
-            f64::from(u8::from(variance >= 0.0)),
-            f64::from(u8::from(lorentzian >= 0.0)),
-        );
+        // At the limit itself the slope must stay, or the fit could not leave it again.
+        let slope = |inside: bool| f64::from(u8::from(inside));
+        let (gauss, lorentz) = (slope(variance >= -floor), slope(lorentzian >= -1.0e-9));
         Self {
             variance: variance.max(0.0),
             lorentzian: lorentzian.max(0.0),
@@ -464,7 +463,12 @@ impl<'a> Model<'a> {
         });
         let position =
             (2.0 * sine.asin() - 2.0 * displacement).to_degrees() + params["pattern/zero"].value;
-        (sine < 1.0 && position > 0.0 && position < 180.0).then_some(position)
+        // The Finger-Cox-Jephcoat profile needs the whole axial arc on one side of 0 and 180°.
+        let arc = self.setup.axial.map_or(1.0, |_| {
+            1.0f64.hypot(params["pattern/S_L"].value + params["pattern/H_L"].value)
+        });
+        let inside = position > 0.0 && position < 180.0;
+        (sine < 1.0 && inside && position.to_radians().cos().abs() * arc < 1.0).then_some(position)
     }
 
     fn coordinates(&self, phase: usize, params: &Params) -> Result<Vec<[f64; 3]>, EngineError> {
