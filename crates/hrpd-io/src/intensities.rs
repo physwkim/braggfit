@@ -51,6 +51,10 @@ pub struct Intensities {
     /// Sums of powder lines, multiplicity and Lorentz factor included, or F² of a crystal; `None`
     /// where the format does not say.
     pub powder: Option<bool>,
+    /// Of a powder in a capillary: μR, which the sums still have in them.
+    pub mu_r: Option<f64>,
+    /// Of the beam that the sums of powder lines are of: K in K + (1 - K) cos² 2θ.
+    pub polarization: Option<f64>,
     pub waves: Vec<[f64; 3]>,
     pub observations: Vec<Observation>,
 }
@@ -308,6 +312,15 @@ fn numbers(line: &str) -> Vec<f64> {
     words.map_while(|word| word.parse().ok()).collect()
 }
 
+/// From Cthm and Rpolarz, by which FullProf has 1 - K + K·Cthm·cos² 2θ (manual, eq. 3.26), on a scale
+/// of its own.
+fn monochromatic(values: &[f64]) -> Option<f64> {
+    let [cthm, k] = *values else { return None };
+    let is_part = |v: f64| (0.0..=1.0).contains(&v);
+    let polarization = (1.0 - k) / (1.0 - k + k * cthm);
+    (is_part(cthm) && is_part(k) && is_part(polarization)).then_some(polarization)
+}
+
 fn fullprof(text: &str) -> Result<Intensities, PatternError> {
     let mut lines = (1..).zip(text.lines()).skip(1);
     let mut next = |reason| {
@@ -355,15 +368,20 @@ fn fullprof(text: &str) -> Result<Intensities, PatternError> {
             ));
         }
     };
-    if powder && head[3..].iter().any(|item| *item != 0.0) {
-        return Err(fail(
-            line,
-            "has the polarization or the absorption of the powder, which belong to the instrument \
-             and the specimen: give them there and take them out here",
-        ));
+    let mu_r = head.get(3).copied().filter(|mu_r| powder && *mu_r != 0.0);
+    if mu_r.is_some_and(|mu_r| !(mu_r > 0.0 && mu_r.is_finite())) {
+        return Err(fail(line, "has a μR below zero"));
     }
 
     let mut lines = lines.peekable();
+    let monochromator = lines.next_if(|(_, raw)| powder && raw.split_whitespace().count() == 2);
+    let polarization = match monochromator {
+        Some((line, raw)) => {
+            let own = monochromatic(&numbers(raw));
+            Some(own.ok_or_else(|| fail(line, "is no Cthm and Rpolarz from 0 to 1"))?)
+        }
+        None => None,
+    };
     let mut waves: Vec<[f64; 3]> = Vec::new();
     let count = lines.next_if(|(_, raw)| {
         let words: Vec<&str> = raw.split_whitespace().collect();
@@ -383,15 +401,6 @@ fn fullprof(text: &str) -> Result<Intensities, PatternError> {
                     ));
                 }
             }
-        }
-    } else if let Some((line, raw)) = lines.peek().copied() {
-        // Cthm and Rpolarz.
-        if powder && raw.split_whitespace().count() == 2 {
-            return Err(fail(
-                line,
-                "has the polarization of the beam, which belongs to the instrument: give it there \
-                 and take it out here",
-            ));
         }
     }
     if (real == 4) != !waves.is_empty() {
@@ -449,6 +458,8 @@ fn fullprof(text: &str) -> Result<Intensities, PatternError> {
     Ok(Intensities {
         wavelength: Some(wavelength),
         powder: Some(powder),
+        mu_r,
+        polarization,
         waves,
         observations: sums.finish()?,
     })
@@ -546,6 +557,24 @@ mod tests {
     }
 
     #[test]
+    fn a_powder_brings_its_absorption_and_polarization() {
+        let of = |head: &str| {
+            let line = "   1   0   0    1.00    0.10\n";
+            let text = format!("title\n(3i4,2f8.2)\n{head}\n{line}{line}");
+            let list = Intensities::parse(&text, IntensityFormat::Fullprof).unwrap();
+            (list.mu_r, list.polarization)
+        };
+        assert_eq!(of("1.5 0 2 0.7"), (Some(0.7), None));
+        assert_eq!(of("1.5 0 2 0.0"), (None, None));
+        assert_eq!(of("1.5 0 0 0.7"), (None, None));
+        assert_eq!(of("1.5 0 2\n 1.0 0.5"), (None, Some(0.5)));
+        assert_eq!(of("1.5 0 2\n 0.8 0.0"), (None, Some(1.0)));
+        // 0.5 and 0.4 cos² are 5/9 and 4/9 cos² but for the scale.
+        let (_, own) = of("1.5 0 2\n 0.8 0.5");
+        assert!((own.unwrap() - 5.0 / 9.0).abs() < 1.0e-12);
+    }
+
+    #[test]
     fn what_a_list_cannot_say_is_refused() {
         let of = |format: &str, head: &str| {
             let text = format!("title\n{format}\n{head}\n   1   0   0    1.00    0.10\n");
@@ -555,8 +584,8 @@ mod tests {
         assert!(of("(2i4,2f8.2)", "1.5 0 0").contains("line 2: is not a format of h, k, l"));
         assert!(of("(3i4,2f8.2,2i4)", "1.5 0 0").contains("more than one code"));
         assert!(of("(3i4,2f8.2)", "1.5 2 0").contains("line 3: asks for other data"));
-        assert!(of("(3i4,2f8.2)", "1.5 0 2 0.7").contains("line 3: has the polarization or"));
-        assert!(of("(3i4,2f8.2)", "1.5 0 2\n 0.9 0.5").contains("line 4: has the polarization of"));
+        assert!(of("(3i4,2f8.2)", "1.5 0 2 -0.7").contains("line 3: has a μR below"));
+        assert!(of("(3i4,2f8.2)", "1.5 0 2\n 0.9 1.5").contains("line 4: is no Cthm"));
         assert!(of("(3i4,2f8.2)", "1.5 0 0").contains("fewer than two"));
     }
 

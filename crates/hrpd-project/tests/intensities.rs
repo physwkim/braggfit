@@ -4,10 +4,11 @@ mod common;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use hrpd_engine::{
-    EnergyDispersive, Extinction, ExtinctionModel, IntensityFormat, IntensityList, ListFile,
-    ListKind, Setup, State, Status, Term, TermSpec, Weighting,
+    Capillary, EnergyDispersive, Extinction, ExtinctionModel, IntensityFormat, IntensityList,
+    ListFile, ListKind, Radiation, Setup, State, Status, Term, TermSpec, Weighting,
 };
 use hrpd_project::{Command, End, Method, Project, ProjectError};
 
@@ -172,6 +173,45 @@ fn the_wavelength_is_that_of_the_file_and_a_detector_has_none() {
     *wavelength = Some(0.5);
     project.execute(given).unwrap();
     assert_eq!(own(&project).lines[0].wavelength, 0.5);
+}
+
+#[test]
+fn a_powder_brings_its_polarization_and_the_absorption_of_a_capillary() {
+    let project = project(50);
+    let load = |head: &str| {
+        let lines = "   1   1   1    5.00    1.00\n   1   2   1    5.00    1.00\n";
+        let path = write("powder", &format!("t\n(3i4,2f8.2)\n{head}\n{lines}"));
+        project.execute(Command::LoadIntensityList {
+            pattern: "pattern".into(),
+            path,
+            list: ListFile::new(IntensityFormat::Fullprof),
+            wavelength: None,
+        })
+    };
+    load("0.71 0 2\n 1.0 0.2").unwrap();
+    let polarization = 0.8;
+    assert_eq!(own(&project).radiation, Radiation::XRay { polarization });
+    let said = reason(load("0.71 0 2 0.5"));
+    assert!(said.contains("μR for neutrons"), "{said}");
+
+    let mut own = own(&project);
+    own.radiation = Radiation::Neutron;
+    own.terms.push(Arc::new(Capillary::new(0.9)));
+    let project = Project::new(own).unwrap();
+    let lines = "   1   1   1    5.00    1.00\n   1   2   1    5.00    1.00\n";
+    let path = write(
+        "neutrons",
+        &format!("t\n(3i4,2f8.2)\n0.71 0 2 0.5\n{lines}"),
+    );
+    project
+        .execute(Command::LoadIntensityList {
+            pattern: "pattern".into(),
+            path,
+            list: ListFile::new(IntensityFormat::Fullprof),
+            wavelength: None,
+        })
+        .unwrap();
+    assert_eq!(project.snapshot().params["pattern/muR"].value, 0.5);
 }
 
 #[test]

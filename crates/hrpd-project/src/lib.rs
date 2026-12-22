@@ -1100,6 +1100,14 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 )
             })?;
             let (list, data) = list.take(file, &setup.phases)?;
+            let (radiation, absorption) = ListFile::conditions(file, setup.radiation)?;
+            let setup = &mut member(&mut next, pattern)?.setup;
+            setup.radiation = radiation;
+            if let Some(absorption) = absorption {
+                (setup.terms)
+                    .retain(|term| !matches!(term.spec(), Some(TermSpec::Capillary { .. })));
+                setup.terms.push(absorption.build(&setup.phases)?);
+            }
             let list = TermSpec::Intensities(list);
             set_bank(&mut next, pattern, Arc::new(data), &list)?;
             member(&mut next, pattern)?.setup.lines = vec![Line::sharp(wavelength)];

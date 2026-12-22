@@ -1255,7 +1255,7 @@ impl Input {
         let list = own.data.intensities.as_ref().map(|given| {
             let file = Intensities::read(&directory.join(&own.data.file), given.format)?;
             let (list, data) = given.take(&file, &phases)?;
-            Ok::<_, Error>((list, own.data.cut(data), file.wavelength))
+            Ok::<_, Error>((list, own.data.cut(data), file))
         });
         let list = list.transpose()?;
         // Beside patterns a phase can have what is only for them, and what is only for a crystal.
@@ -1362,18 +1362,32 @@ impl Input {
                 return Err(format!("shapes: no phase is named {name}").into());
             }
         }
-        let (data, lines, radiation) = if let Some((list, data, wavelength)) = list {
-            let lines = match wavelength {
+        let (data, lines, radiation) = if let Some((list, data, file)) = list {
+            let lines = match file.wavelength {
                 Some(wavelength) if !instrument.has_wavelength() => vec![Line::sharp(wavelength)],
                 _ => instrument.lines()?,
             };
             let radiation = match (instrument.radiation, &instrument.polarization) {
                 // The intensities of a crystal are corrected for it.
-                (RadiationEntry::Xray, None) if of_crystal(&list) => {
+                (RadiationEntry::Xray, None)
+                    if of_crystal(&list) || file.polarization.is_some() =>
+                {
                     Radiation::XRay { polarization: 0.5 }
+                }
+                (RadiationEntry::Xray, Some(_)) if file.polarization.is_some() => {
+                    return Err("both the instrument and the list have a polarization".into());
                 }
                 _ => instrument.radiation()?,
             };
+            let (radiation, absorption) = ListFile::conditions(&file, radiation)?;
+            if let Some(absorption) = absorption {
+                let is_capillary =
+                    |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::Capillary { .. }));
+                if terms.iter().any(is_capillary) {
+                    return Err("both the capillary and the list have a mu_r".into());
+                }
+                terms.push(absorption.build(&phases)?);
+            }
             terms.push(TermSpec::Intensities(list).build(&phases)?);
             (data, lines, radiation)
         } else {
@@ -2545,6 +2559,54 @@ mod tests {
         assert_eq!(IntensityList::of(own).unwrap().kind, ListKind::Crystal);
         assert!(matches!(own.weighting, Some(Weighting::Shelx { .. })));
         hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params).unwrap();
+    }
+
+    #[test]
+    fn a_powder_list_brings_its_polarization_and_absorption() {
+        let of = |head: &str, instrument: &str, specimen: &str| {
+            let name = format!("powder-list-{:x}.hkl", head.len() * 100 + instrument.len());
+            let path = std::env::temp_dir().join(format!("{}-{name}", std::process::id()));
+            let line = "   1   1   1    5.00    1.00\n";
+            std::fs::write(&path, format!("t\n(3i4,2f8.2)\n{head}\n{line}{line}")).unwrap();
+            let anomalous = if instrument.contains("neutron") {
+                ""
+            } else {
+                "anomalous = \"none\""
+            };
+            let text = format!(
+                r#"
+                [data]
+                file = {path:?}
+                [data.intensities]
+                format = "fullprof"
+                [instrument]
+                {instrument}
+                {specimen}
+                [[phase]]
+                name = "g"
+                cif = "../../../hrpd-engine/tests/data/general.cif"
+                {anomalous}
+                "#
+            );
+            let input: Input = toml::from_str(&text).unwrap();
+            let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+            let project = input.project(&directory).map_err(|e| e.to_string());
+            std::fs::remove_file(&path).unwrap();
+            project
+        };
+        let given = of("0.71 0 2\n 1.0 0.2", "", "").unwrap();
+        let polarization = 0.8;
+        assert_eq!(
+            given.snapshot().experiment.patterns[0].setup.radiation,
+            Radiation::XRay { polarization }
+        );
+        let twice = of("0.71 0 2\n 1.0 0.2", "polarization = 0.5", "");
+        assert!(twice.err().unwrap().contains("have a polarization"));
+        let neutrons = "radiation = \"neutron\"";
+        let given = of("0.71 0 2 0.5", neutrons, "").unwrap();
+        assert_eq!(given.snapshot().params["pattern/muR"].value, 0.5);
+        let twice = of("0.71 0 2 0.5", neutrons, "[specimen.capillary]\nmu_r = 0.1");
+        assert!(twice.err().unwrap().contains("have a mu_r"));
     }
 
     #[test]

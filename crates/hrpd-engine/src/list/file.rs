@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Component, IntensityList, ListKind, MOST_DOMAINS};
 use crate::model::Phase;
-use crate::{EngineError, unsupported};
+use crate::terms::TermSpec;
+use crate::{EngineError, Radiation, unsupported};
 
 /// How far an index may be from a whole number for a reflection of one domain to be measured
 /// together with that of another.
@@ -52,6 +53,34 @@ impl ListFile {
             half_wavelength: false,
             min_over_sigma: None,
         }
+    }
+
+    /// What the file says of the beam and the specimen: the radiation with its polarization, and the
+    /// μR of a capillary.
+    pub fn conditions(
+        file: &Intensities,
+        radiation: Radiation,
+    ) -> Result<(Radiation, Option<TermSpec>), EngineError> {
+        let is_neutron = radiation == Radiation::Neutron;
+        let radiation = match file.polarization {
+            Some(_) if is_neutron => {
+                return Err(unsupported(
+                    "the file has the polarization of X-rays, and the radiation is of neutrons"
+                        .into(),
+                ));
+            }
+            Some(polarization) => Radiation::XRay { polarization },
+            None => radiation,
+        };
+        if file.mu_r.is_some() && !is_neutron {
+            return Err(unsupported(
+                "the fourth number of the third line is μR for neutrons, and the radiation is of \
+                 X-rays: take it out there and give the absorption of the capillary itself"
+                    .into(),
+            ));
+        }
+        let absorption = file.mu_r.map(|mu_r| TermSpec::Capillary { mu_r });
+        Ok((radiation, absorption))
     }
 
     /// The observations in the order of the file, and their values as the data of a setup.
