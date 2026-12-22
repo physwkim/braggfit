@@ -79,7 +79,7 @@ fn slopes_agree_with_differences() {
 fn both_formats_give_the_same() {
     let json = r#"{"Xx2+": {"j0": [0.5, 20.0, 0.3, 8.0, 0.25, 2.0, -0.05, 0.9],
                             "j2": [1.5, 18.0, 1.0, 6.0, 0.5, 2.0, 0.01, 0.9]},
-                   "Xx": {"j0": [1, 1, 0, 0, 0, 0, 0, 0.9]}}"#;
+                   "Xx": {"j0": [1, 1, 0, 0, 0, 0, 0]}}"#;
     let table = Table::parse(LINES).unwrap();
     assert_eq!(table, Table::parse(json).unwrap());
     for name in ["Xx+2", "XX2", "xx2+"] {

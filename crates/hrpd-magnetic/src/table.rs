@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 /// Radial integrals of ions, from a file that the user supplies: hrpd ships none.
 ///
 /// The file has one integral on a line, `ion n A a B b C c D`, with n = 0, 2, 4 or 6 and a, b, c
-/// in Å²; `#` starts a comment. It may instead be neutronpy's `magnetic_form_factors.json`, an
-/// object of ions with lists `j0`, `j2`, … of A, a, B, b, C, c, D and the error of the fit, which
-/// `scripts/fetch-magnetic-form-factors.sh` downloads.
+/// in Å²; `#` starts a comment. It may instead be neutronpy's `magnetic_form_factors.json`, which
+/// `scripts/fetch-magnetic-form-factors.sh` downloads: an object of ions with lists `j0`, `j2`, …
+/// of A, a, B, b, C, c, D and, for most ions, the error of the fit.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Table(BTreeMap<(Ion, u8), RadialIntegral>);
 
@@ -63,7 +63,7 @@ impl Table {
                 let entry = || Error::Table(format!("{name} of {ion}"));
                 let order = name.strip_prefix('j').and_then(|n| n.parse().ok());
                 let order = order.ok_or_else(entry)?;
-                let [a, b, c, d, e, f, g, _] = values[..] else {
+                let ([a, b, c, d, e, f, g] | [a, b, c, d, e, f, g, _]) = values[..] else {
                     return Err(entry());
                 };
                 table
