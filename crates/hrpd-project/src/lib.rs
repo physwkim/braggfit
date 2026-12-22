@@ -1128,6 +1128,7 @@ fn set_background(
     setup.background_terms = terms;
     setup.background_parts = parts;
     setup.background_filter = filter;
+    next.cuts.allow_filter(&next.experiment, pattern)?;
     renew(next, current, &common)
 }
 

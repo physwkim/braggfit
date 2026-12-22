@@ -48,6 +48,13 @@ impl Cut {
             kept: Arc::new(kept),
         })
     }
+
+    /// Whether points are left out between those that are kept.
+    fn inside(&self) -> bool {
+        let [all, kept] = [&self.all, &self.kept].map(|data| &data.two_theta);
+        let first = all.iter().position(|x| *x == kept[0]);
+        first.is_none_or(|first| !all[first..].starts_with(kept))
+    }
 }
 
 /// By pattern, of those with excluded regions.
@@ -105,7 +112,22 @@ impl Cuts {
         };
         *data = Arc::clone(&cut.kept);
         self.0.insert(pattern.to_owned(), cut);
-        Ok(())
+        self.allow_filter(experiment, pattern)
+    }
+
+    /// The engine would only say that the data are not evenly spaced, not that a region is why.
+    pub fn allow_filter(&self, experiment: &Experiment, pattern: &str) -> Result<(), EngineError> {
+        let mut members = experiment.patterns.iter();
+        let member = members.find(|member| member.name == pattern);
+        let filtered = member.is_some_and(|member| member.setup.background_filter.is_some());
+        match self.0.get(pattern) {
+            Some(cut) if filtered && cut.inside() => Err(EngineError::Unsupported(format!(
+                "{pattern}: the Fourier background filter needs data without a gap, and an \
+                 excluded region lies inside them; turn the filter off, or exclude only at the \
+                 ends of the pattern"
+            ))),
+            _ => Ok(()),
+        }
     }
 }
 

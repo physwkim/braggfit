@@ -227,6 +227,40 @@ fn a_region_that_cannot_be_is_refused() {
 }
 
 #[test]
+fn a_region_inside_the_pattern_and_the_background_filter_refuse_each_other() {
+    let filter = |filter| Command::SetBackground {
+        pattern: PATTERN.into(),
+        terms: 2,
+        parts: Vec::new(),
+        filter,
+    };
+    let refused = |project: &Project, command| {
+        let before = project.snapshot().revision;
+        let error = project.execute(command).unwrap_err().to_string();
+        for part in ["turn the filter off", "exclude only at the ends"] {
+            assert!(error.contains(part), "{error}");
+        }
+        assert_eq!(project.snapshot().revision, before);
+    };
+    let x = setup(50).data.two_theta.clone();
+    let inside = || exclude(vec![[x[500], x[500]]]);
+    let ends = || exclude(vec![[0.0, x[9]], [x[1990], 180.0]]);
+
+    let first = project(50);
+    first.execute(filter(Some(51))).unwrap();
+    refused(&first, inside());
+    first.execute(ends()).unwrap();
+    first.execute(filter(None)).unwrap();
+    first.execute(inside()).unwrap();
+
+    let second = project(50);
+    second.execute(inside()).unwrap();
+    refused(&second, filter(Some(51)));
+    second.execute(ends()).unwrap();
+    second.execute(filter(Some(51))).unwrap();
+}
+
+#[test]
 fn a_sequence_leaves_the_regions_out_of_every_file() {
     let directory = directory("sequence");
     let [marked, removed] = [project(50), project(50)];
