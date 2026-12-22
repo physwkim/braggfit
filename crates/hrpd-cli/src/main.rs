@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, Experiment, Found, Fraction, Outcome, Phase, RFactors, Radiation, State, Status,
-    Texture,
+    Anomalous, Experiment, Found, Fraction, IntensityList, Outcome, Phase, RFactors, Radiation,
+    State, Status, Texture,
 };
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
@@ -264,7 +264,7 @@ fn structures(outcome: &Outcome) {
     }
 }
 
-fn report(method: Method, outcome: &Outcome) {
+fn report(method: Method, project: &Project, outcome: &Outcome) {
     match &outcome.status {
         Status::Converged => println!("status: converged"),
         Status::NotConverged(reason) => println!("status: NOT CONVERGED ({reason})"),
@@ -293,6 +293,17 @@ fn report(method: Method, outcome: &Outcome) {
         for pattern in &outcome.patterns {
             print!("pattern {}: ", pattern.name);
             factors(&pattern.factors);
+        }
+    }
+    for (member, fitted) in (project.snapshot().experiment.patterns.iter()).zip(&outcome.patterns) {
+        if IntensityList::of(&member.setup).is_some() {
+            println!(
+                "list {}: R(F²) {:.3}%  wR(F²) {:.3}%  R(F) {:.3}%",
+                fitted.name,
+                100.0 * fitted.factors.rp,
+                100.0 * fitted.factors.rwp,
+                100.0 * IntensityList::r_of_f(&member.setup.data.intensity, &fitted.calculated)
+            );
         }
     }
     for value in &outcome.values {
@@ -396,7 +407,7 @@ fn stages(
             _ => unreachable!("a refinement that ended"),
         };
         println!("== stage {} of {stages}", stage + 1);
-        report(method, &outcome);
+        report(method, project, &outcome);
         if committed.is_some() && stage + 1 < stages {
             continue;
         }

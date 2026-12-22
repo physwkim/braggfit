@@ -452,6 +452,12 @@ fn an_absent_reflection_of_a_list_is_told() {
 }
 
 #[test]
+fn the_r_factor_on_f_takes_intensities_below_zero_as_zero() {
+    let found = IntensityList::r_of_f(&[100.0, 25.0, -3.0], &[81.0, 36.0, 4.0]);
+    assert!((found - 4.0 / 15.0).abs() < 1.0e-12, "{found}");
+}
+
+#[test]
 fn a_list_is_the_same_after_writing_and_reading() {
     let spec = twinned().terms[0].spec().unwrap();
     let text = serde_json::to_string(&spec).unwrap();

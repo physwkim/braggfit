@@ -96,6 +96,17 @@ impl IntensityList {
         })
     }
 
+    /// Σ|√I - √I_calc| / Σ√I, with 0 for an intensity below zero. R(F²) and wR(F²) of a list are
+    /// the `rp` and `rwp` of its [`crate::RFactors`].
+    #[must_use]
+    pub fn r_of_f(observed: &[f64], calculated: &[f64]) -> f64 {
+        let root = |intensity: &f64| intensity.max(0.0).sqrt();
+        let misfit: f64 = (observed.iter().zip(calculated))
+            .map(|(o, c)| (root(o) - root(c)).abs())
+            .sum();
+        misfit / observed.iter().map(root).sum::<f64>()
+    }
+
     pub(crate) fn check(&self, setup: &Setup) -> Result<(), EngineError> {
         let powder = self.kind == ListKind::Powder;
         let specs: Vec<Option<TermSpec>> = setup.terms.iter().map(|term| term.spec()).collect();
