@@ -339,7 +339,7 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
         let experiment = Experiment {
             patterns: members.collect::<Result<_, _>>()?,
         };
-        let needed = hrpd_engine::initial_parameters(&experiment);
+        let needed = crate::initial(&experiment);
         experiments.push((
             Arc::new(experiment),
             needed.map_err(|error| error.to_string())?,

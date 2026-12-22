@@ -427,9 +427,10 @@ impl Owned {
 }
 
 impl Project {
+    /// Without patterns it is empty and waits for [`Project::import`] or [`Project::take_over`].
     pub fn new(experiment: impl Into<Experiment>) -> Result<Self, ProjectError> {
         let experiment = experiment.into();
-        let params = hrpd_engine::initial_parameters(&experiment)?;
+        let params = initial(&experiment)?;
         Ok(Self::with(vec![Arc::new(Snapshot {
             revision: 0,
             author: Author::default(),
@@ -578,6 +579,10 @@ impl Project {
 
     fn start(&self, caller: Caller, task: job::Task) -> Result<Reply, ProjectError> {
         let mut owned = self.owned_by(caller)?;
+        if owned.current().experiment.patterns.is_empty() {
+            let reason = "the project is empty: there is nothing to refine";
+            return Err(ProjectError::Refused(reason.into()));
+        }
         if let job::Task::Sequence(sequence) = &task {
             sequence.check(owned.current())?;
         }
@@ -836,6 +841,14 @@ fn parameter<'a>(snapshot: &'a mut Snapshot, name: &str) -> Result<&'a mut Param
         (snapshot.params).insert(name.to_owned(), Param { value, state });
     }
     Ok(snapshot.params.get_mut(name).expect("inserted above"))
+}
+
+/// The engine refuses an experiment without patterns, a project may start with one.
+fn initial(experiment: &Experiment) -> Result<Params, EngineError> {
+    match experiment.patterns.is_empty() {
+        true => Ok(Params::new()),
+        false => hrpd_engine::initial_parameters(experiment),
+    }
 }
 
 /// Gives `next` the parameters of its experiment. Those that `common`, what it shares with

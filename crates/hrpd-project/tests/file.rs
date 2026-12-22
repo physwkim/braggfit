@@ -372,3 +372,28 @@ fn a_killed_save_leaves_a_whole_file() {
         Project::open(&path).unwrap();
     }
 }
+
+#[test]
+fn an_empty_project_waits_for_its_model() {
+    let project = Project::new(hrpd_engine::Experiment {
+        patterns: Vec::new(),
+    })
+    .unwrap();
+    let set = Command::Set {
+        name: "scale".into(),
+        value: 1.0,
+    };
+    assert!(project.execute(set).is_err());
+    let refine = Command::Refine {
+        method: hrpd_project::Method::Rietveld,
+    };
+    assert!(project.execute(refine).is_err());
+    let full = everything();
+    let from = "somewhere".into();
+    project.import(Caller::default(), from, &full).unwrap();
+    let path = directory("empty").join("project.json");
+    save(&project, &path).unwrap();
+    let again = Project::open(&path).unwrap();
+    assert_eq!(history(&again).len(), 2);
+    assert_eq!(again.snapshot().params, full.snapshot().params);
+}
