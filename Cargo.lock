@@ -1832,6 +1832,7 @@ name = "hrpd-engine"
 version = "0.1.0"
 dependencies = [
  "hrpd-io",
+ "hrpd-magnetic",
  "phasesmith-core",
  "phasesmith-crystallography",
  "phasesmith-engine",
