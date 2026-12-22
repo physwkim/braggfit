@@ -12,7 +12,7 @@ use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 use super::cone::cones;
 use super::links::{Links, Unit};
 use super::symmetry::shub;
-use super::{Log, Member, Setting, species};
+use super::{Log, Member, Setting, species, table};
 use crate::model::{Atom, Form, Moment, MomentSymmetry, Param, Phase};
 use crate::text::{At, Issue, IssueKind, Number};
 
@@ -946,11 +946,8 @@ pub fn form_factor(setting: &Setting, atom: &Atom, label: &str, log: &mut Log) -
         (setting.pattern.scattering.iter()).find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
     match given.map(|s| (s.line, &s.item.form)) {
         Some((_, Form::Gaussians(values))) => return Some(coefficients(&atom.kind, &values.item)),
-        Some((line, Form::Table(_))) => {
-            let reason = "a magnetic form factor as a table: only three Gaussians and a constant \
-                          can be converted";
-            log.fatal(line, &atom.kind, reason);
-            return None;
+        Some((_, Form::Table(points))) => {
+            return Some(format!("{{ ion = {:?}, {} }}", atom.kind, table(points)));
         }
         Some((_, Form::Tabulated)) | None => {}
     }

@@ -1390,6 +1390,14 @@ fn species(kind: &str) -> Option<String> {
     }
 }
 
+/// Pairs of sin θ/λ and f.
+fn table(points: &[At<[Number; 2]>]) -> String {
+    let points: Vec<_> = (points.iter())
+        .map(|p| format!("[{:?}, {:?}]", p.item[0].get() / 2000.0, p.item[1].get()))
+        .collect();
+    format!("table = [{}]", points.join(", "))
+}
+
 /// f₀ of an atom that does not take it from the tables.
 fn form_factor(form: &Form) -> Option<String> {
     match form {
@@ -1404,12 +1412,7 @@ fn form_factor(form: &Form) -> Option<String> {
                 "{{ gaussians = {{ terms = [{terms}], constant = {constant:?} }} }}"
             ))
         }
-        Form::Table(points) => {
-            let points: Vec<_> = (points.iter())
-                .map(|p| format!("[{:?}, {:?}]", p.item[0].get() / 2000.0, p.item[1].get()))
-                .collect();
-            Some(format!("{{ table = [{}] }}", points.join(", ")))
-        }
+        Form::Table(points) => Some(format!("{{ {} }}", table(points))),
     }
 }
 

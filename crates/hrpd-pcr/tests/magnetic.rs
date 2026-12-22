@@ -1124,7 +1124,12 @@ fn a_form_factor_by_its_coefficients() {
     assert_eq!(first.gaussians, [[1.0, 5.0], [0.0, 0.0], [0.0, 0.0]]);
 
     let table = own("-1", "0.0 1.0\n500.0 0.8\n1000.0 0.4\n-100");
-    assert!(refusal(&table).contains("as a table"));
+    let project = convert(&table, None).unwrap();
+    let given = project.sites()[0]["form_factor"].clone();
+    let read: MagneticFormFactor = given.try_into().unwrap();
+    assert_eq!(read.ion.as_deref(), Some("MFE3"));
+    let points = vec![[0.0, 1.0], [0.25, 0.8], [0.5, 0.4]];
+    assert_eq!(read.curve, MagneticCurve::Table(points));
 }
 
 #[test]
