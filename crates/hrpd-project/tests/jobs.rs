@@ -3,7 +3,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hrpd_engine::Status;
+use hrpd_engine::{Status, Weighting};
 use hrpd_project::{
     Command, End, FileEnd, FileFit, JobStatus, Method, Origin, Project, ProjectError, Reply,
     Sequence, Start,
@@ -274,4 +274,55 @@ fn a_refinement_keeps_its_snapshot_until_it_ends() {
     );
     let missing = project.execute(Command::Restore { revision: 99 });
     assert!(matches!(missing, Err(ProjectError::NoRevision(99))));
+}
+
+#[test]
+fn a_sequence_gets_through_extreme_data() {
+    let project = project(50);
+    let directory = directory("extreme");
+    let measured = Arc::clone(&project.snapshot().experiment.patterns[0].setup.data);
+    let n = measured.two_theta.len();
+    let shapes: [&dyn Fn(usize) -> f64; 9] = [
+        &|_| 0.0,
+        &|_| 5.0,
+        &|_| f64::MAX,
+        &|_| 5e-324,
+        &|i| -((i % 7) as f64) - 1.0,
+        &|i| if i == n / 2 { 1e9 } else { 0.0 },
+        &|i| if i % 2 == 0 { 1e6 } else { -1e6 },
+        &|i| 10_f64.powi((i * 37 % 200) as i32 - 100),
+        &|i| measured.intensity[i],
+    ];
+    let kept: [&dyn Fn(usize) -> bool; 4] =
+        [&|_| true, &|i| i < 2, &|i| i == 0 || i + 1 == n, &|i| {
+            i < n / 4 || i > 3 * n / 4
+        }];
+    let mut files = Vec::new();
+    for shape in shapes {
+        for keep in kept {
+            for sigma in ["", " 1e-200", " 1e200"] {
+                let file = directory.join(format!("{}.xye", files.len()));
+                let line = |i| format!("{} {:e}{sigma}\n", measured.two_theta[i], shape(i));
+                let text: String = (0..n).filter(|i| keep(*i)).map(line).collect();
+                std::fs::write(&file, text).unwrap();
+                files.push(file);
+            }
+        }
+    }
+    for weighting in [Weighting::Sqrt, Weighting::Likelihood] {
+        let set = Command::SetWeighting {
+            pattern: "pattern".into(),
+            weighting,
+        };
+        project.execute(set).unwrap();
+        let status = run(&project, sequence(&files, Start::Initial));
+        assert!(matches!(status.end, Some(End::Sequence { .. })));
+        assert_eq!(status.files.len(), files.len());
+        for result in &status.files {
+            if let FileEnd::Failed(message) = &result.end {
+                let path = result.path.display();
+                assert!(!message.contains("panicked"), "{path}: {message}");
+            }
+        }
+    }
 }

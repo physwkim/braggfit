@@ -84,8 +84,7 @@ impl Job {
         let own = Arc::clone(&job);
         let thread = std::thread::Builder::new().name(format!("job {id}"));
         let work = move || {
-            let end = catch_unwind(AssertUnwindSafe(|| own.run(&project)));
-            let end = end.unwrap_or_else(|_| End::Failed("the calculation panicked".into()));
+            let end = caught(|| Ok(own.run(&project))).unwrap_or_else(End::Failed);
             own.done().end = Some(end);
             own.changed.notify_all();
             project.owned().tell();
@@ -202,4 +201,16 @@ impl Reply {
             _ => None,
         }
     }
+}
+
+/// A panic becomes an error; `work` must leave nothing half done that is used afterwards.
+pub(crate) fn caught<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|panic| {
+        let text = (panic.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| panic.downcast_ref::<&str>().copied());
+        Err(format!(
+            "the calculation panicked: {}",
+            text.unwrap_or("no message")
+        ))
+    })
 }

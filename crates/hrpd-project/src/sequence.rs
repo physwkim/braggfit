@@ -10,7 +10,7 @@ use hrpd_engine::{Control, EngineError, Experiment, Outcome, Params, State, Stat
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
-use crate::job::End;
+use crate::job::{End, caught};
 use crate::{Method, ProjectError, Report, Snapshot, UNEXPLAINED, refined};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -122,8 +122,11 @@ impl Sequence {
                 (Some((position, from)), Start::Last) => (Some(*position), from),
                 _ => (None, snapshot),
             };
-            let result = with_data(from, member, path)
-                .and_then(|from| fit(&from).map(|o| (from, o)).map_err(|e| e.to_string()));
+            let result = caught(|| {
+                let from = with_data(from, member, path)?;
+                let outcome = fit(&from).map_err(|error| error.to_string())?;
+                Ok((from, outcome))
+            });
             let end = match result {
                 Err(reason) => FileEnd::Failed(reason),
                 Ok((_, outcome)) if outcome.status == Status::Cancelled => {
@@ -294,5 +297,58 @@ impl Table {
         }
         fields.push(message);
         self.line(&fields)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::Project;
+
+    #[test]
+    fn a_panic_fails_its_file_only() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/version-12.json");
+        let snapshot = Project::open(&data).unwrap().snapshot();
+        let x = &snapshot.experiment.patterns[0].setup.data.two_theta;
+        let file = std::env::temp_dir().join(format!("hrpd-panic-{}.xy", std::process::id()));
+        let lines: Vec<String> = x.iter().map(|x| format!("{x} 1")).collect();
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        let sequence = Sequence {
+            method: Method::Rietveld,
+            pattern: Some(snapshot.experiment.patterns[0].name.clone()),
+            files: vec![file.clone(); 2],
+            start: Start::Last,
+            table: None,
+        };
+        let messages = RefCell::new(Vec::new());
+        let end = sequence.run(
+            &snapshot,
+            &Control::default(),
+            |_| match messages.borrow().len() {
+                0 => panic!("index {} is out of range", 7),
+                _ => Err(EngineError::NoWeighting),
+            },
+            |result| match result.end {
+                FileEnd::Failed(message) => messages.borrow_mut().push(message),
+                other => panic!("{other:?}"),
+            },
+        );
+        std::fs::remove_file(&file).unwrap();
+        assert!(matches!(
+            end,
+            End::Sequence {
+                cancelled: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            messages.into_inner(),
+            [
+                "the calculation panicked: index 7 is out of range".to_owned(),
+                EngineError::NoWeighting.to_string(),
+            ]
+        );
     }
 }

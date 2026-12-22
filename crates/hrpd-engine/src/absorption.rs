@@ -1,7 +1,7 @@
 //! Absorption in the specimen and what it does to the peaks.
 
 use std::f64::consts::{FRAC_PI_2, PI};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::sampling::gauss_legendre;
 use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
@@ -26,7 +26,8 @@ impl Capillary {
     }
 
     fn table(&self, mu_r: f64) -> Arc<Cylinder> {
-        let mut table = self.table.lock().expect("no panic while it is held");
+        // Replaced as a whole, so a panic of another thread leaves it valid.
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
         match &*table {
             Some(known) if known.mu_r.to_bits() == mu_r.to_bits() => known.clone(),
             _ => table.insert(Arc::new(Cylinder::new(mu_r))).clone(),
