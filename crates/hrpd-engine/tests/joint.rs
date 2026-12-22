@@ -191,6 +191,19 @@ fn a_pattern_can_have_its_own_cell() {
 }
 
 #[test]
+fn a_tie_of_one_pattern_can_read_what_all_share() {
+    let (both, mut params) = exact(XRAY);
+    let mut own = params["g/a"].clone();
+    own.value *= 0.999;
+    params.insert("two/g/a".into(), own);
+    let expected = calculate_all(&both, &params).unwrap();
+    params.get_mut("two/g/a").unwrap().state =
+        State::Tied(Formula::parse("0.999 * {g/a}").unwrap());
+    let tied = calculate_all(&both, &params).unwrap();
+    assert_eq!(tied[1].calculated, expected[1].calculated);
+}
+
+#[test]
 fn le_bail_shares_the_cell() {
     let (mut both, truth) = exact(Radiation::Neutron);
     for member in &mut both.patterns {

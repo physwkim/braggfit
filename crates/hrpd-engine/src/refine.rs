@@ -96,13 +96,18 @@ fn texture_warnings(textures: &[Texture]) -> impl Iterator<Item = String> {
 
 /// The calculated pattern at the given parameter values, without refinement.
 pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineError> {
-    let params = Resolved::new(params)?.params;
-    let model = Model::new(setup)?.with_reflections(&params)?;
-    let result = model.filtered(model.evaluate(&params, &Intensities::Structure, &[])?);
+    calculated(setup, &Resolved::new(params)?.params)
+}
+
+/// `params` with the tied ones calculated: the formulas know them by their names in the whole
+/// experiment, not in one pattern.
+fn calculated(setup: &Setup, params: &Params) -> Result<Calculation, EngineError> {
+    let model = Model::new(setup)?.with_reflections(params)?;
+    let result = model.filtered(model.evaluate(params, &Intensities::Structure, &[])?);
     let mut warnings = model.structure_warnings();
-    warnings.extend(model.displacement_warnings(&params)?);
+    warnings.extend(model.displacement_warnings(params)?);
     warnings.extend(model.range_warnings());
-    warnings.extend(texture_warnings(&model.textures(&params)?));
+    warnings.extend(texture_warnings(&model.textures(params)?));
     Ok(Calculation {
         calculated: result.y,
         background: result.background,
@@ -118,7 +123,7 @@ pub fn calculate_all<'a>(
     let params = Resolved::new(params)?.params;
     let stack = Stack::new(&patterns.into(), &Reflections::Calculated(&params))?;
     (stack.parts.iter())
-        .map(|part| calculate(part.setup, &part.local(&params)?))
+        .map(|part| calculated(part.setup, &part.local(&params)?))
         .collect()
 }
 
