@@ -1806,6 +1806,22 @@ mod tests {
                 ("x/m_2", 0.0),
             ])
         );
+        let [name, other] = ["thompson_cox_hastings", "pearson_vii"].map(|name| {
+            let text = TWO.replacen(
+                "wavelength = 1.2",
+                &format!(
+                    "wavelength = 1.2\naxial = [0.01, 0.02]\n\
+                     shape = {{ name = \"{name}\", asymmetry = [-0.1, 0, 0, 0] }}"
+                ),
+                1,
+            );
+            toml::from_str::<Input>(&text).unwrap().project(&directory)
+        });
+        let params = name.unwrap().snapshot().params.clone();
+        assert_eq!(params["x/asymmetry_1"].value, -0.1);
+        assert_eq!(params["x/S_L"].value, 0.01);
+        let error = other.err().unwrap().to_string();
+        assert!(error.contains("Thompson-Cox-Hastings"), "{error}");
         for (shape, message) in [
             (r#"{ name = "voigt" }"#, "unknown variant `voigt`"),
             (

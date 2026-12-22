@@ -692,6 +692,33 @@ const PEARSON: Case = Case {
     ..LEBAIL_LAB6
 };
 
+/// The axial divergence, with the asymmetry that it leaves over. The slit is held.
+const AXIAL_SKEWED: Case = Case {
+    prepare: |setup| {
+        setup.axial = Some([0.03, 0.02]);
+        setup.shape = Some(PeakShape::Symmetric(
+            Symmetric::ThompsonCoxHastings,
+            Some(Asymmetry {
+                p: [0.0; 4],
+                below: 180.0,
+            }),
+        ));
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 4.1569),
+        ("pattern/W", 0.003),
+        ("pattern/Y", 0.05),
+        ("pattern/zero", 0.031),
+        ("pattern/S_L", 0.035),
+        ("pattern/asymmetry_1", -0.02),
+        ("pattern/asymmetry_4", 0.01),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..LEBAIL_LAB6
+};
+
 /// The satellites are where the main peak has fallen to a third, at 0.17° for 2θ = 60°.
 const TRIPLE: Case = Case {
     prepare: |setup| {
@@ -1285,6 +1312,7 @@ fn own_widths_pulls_are_standard_normal() {
 fn shapes_recover_the_truth() {
     recovers_the_truth(&SHAPES);
     recovers_the_truth(&PEARSON);
+    recovers_the_truth(&AXIAL_SKEWED);
 }
 
 #[test]
@@ -1310,6 +1338,11 @@ fn triple_pseudo_voigt_pulls_are_standard_normal() {
 #[test]
 fn shapes_pulls_are_standard_normal() {
     pulls_are_standard_normal(&SHAPES, [0.448, 0.693, 1.330]);
+}
+
+#[test]
+fn axial_asymmetry_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&AXIAL_SKEWED, [0.432, 0.705, 1.316]);
 }
 
 #[test]

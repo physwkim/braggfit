@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::axial::Axial;
 use crate::model::{Line, Phase, Setup};
-use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
+use crate::shapes::{Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings};
 use crate::{
     Capillary, Distribution, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize,
     Harmonics, HklShift, HklShifts, March, Offset, Plate, Radiation, ResolutionFile, Roughness,
@@ -868,6 +868,8 @@ pub(crate) struct PseudoVoigt {
     pub floor: f64,
     /// Starting values of S/L and H/L.
     pub axial: Option<[f64; 2]>,
+    /// Multiplies the profile that the divergence gives, at the distance from the peak's position.
+    pub asymmetry: Option<Asymmetry>,
 }
 
 /// The Thompson-Cox-Hastings width polynomial has a term linear in the Gaussian FWHM, so that its
@@ -906,13 +908,14 @@ impl Shape for PseudoVoigt {
                 ..Parameter::new(name, default)
             })
         };
-        self.axial.into_iter().flat_map(pair).collect()
+        let skew = self.asymmetry.iter().flat_map(|a| a.parameters("pattern"));
+        self.axial.into_iter().flat_map(pair).chain(skew).collect()
     }
 
     /// Finger, Cox & Jephcoat, eq. (4) at h = S + H. The whole arc must lie on one side of 90°
     /// and between 0 and 180°.
     fn end(&self, position: f64, values: &[f64]) -> Option<f64> {
-        let stretch = 1.0f64.hypot(values.iter().sum());
+        let stretch = 1.0f64.hypot(self.split(values).0.iter().sum());
         let cosine = position.to_radians().cos() * stretch;
         (cosine.abs() < 1.0).then(|| cosine.acos().to_degrees())
     }
@@ -926,6 +929,19 @@ impl Shape for PseudoVoigt {
         .map_err(upstream)
     }
 
+    fn excess(
+        &self,
+        distance: f64,
+        position: f64,
+        widths: &Widths,
+        values: &[f64],
+    ) -> Result<f64, EngineError> {
+        let ([a, b], _, _) = self.skew(position, values);
+        let z = distance / self.fwhm(position, widths, values)?[0];
+        let factor = |z: f64| asymmetry_factor(z, a, b)[0];
+        Ok(factor(z).max(factor(-z)).max(1.0))
+    }
+
     fn warning(&self, span: f64, position: f64) -> Option<String> {
         (span > AXIAL_SPAN).then(|| {
             format!(
@@ -936,14 +952,50 @@ impl Shape for PseudoVoigt {
     }
 
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
+        match self.asymmetry {
+            None => self.profile_by::<5>(x, peaks, values),
+            Some(_) => self.profile_by::<7>(x, peaks, values),
+        }
+    }
+}
+
+impl PseudoVoigt {
+    /// S/L and H/L, and the parameters of the asymmetry.
+    fn split<'a>(&self, values: &'a [f64]) -> ([f64; 2], &'a [f64]) {
+        match (self.axial, values) {
+            (Some(_), &[sample, detector, ref p @ ..]) => ([sample, detector], p),
+            _ => ([0.0; 2], values),
+        }
+    }
+
+    /// The factors of Fa and Fb, their slopes by the position, and those by each parameter.
+    fn skew(&self, position: f64, values: &[f64]) -> ([f64; 2], [f64; 2], [[f64; 2]; 4]) {
+        let (mut of, mut by_position, mut by_own) = ([0.0; 2], [0.0; 2], [[0.0; 2]; 4]);
+        if let Some(asymmetry) = self.asymmetry {
+            let [factors, slopes] = asymmetry.factors(position);
+            for (i, p) in self.split(values).1.iter().enumerate() {
+                of[i % 2] += p * factors[i / 2];
+                by_position[i % 2] += p * slopes[i / 2];
+                by_own[i][i % 2] = factors[i / 2];
+            }
+        }
+        (of, by_position, by_own)
+    }
+
+    /// `N` is 5, or 7 with an asymmetry: slopes by position, S/L, H/L, FWHM, η and the factors of
+    /// Fa and Fb.
+    fn profile_by<const N: usize>(
+        &self,
+        x: &[f64],
+        peaks: &Peaks,
+        values: &[f64],
+    ) -> Result<Profile, EngineError> {
         GridView::new(x).map_err(upstream)?;
-        let heights = match *values {
-            [sample, detector] => [sample, detector],
-            _ => [0.0; 2],
-        };
+        let heights = self.split(values).0;
+        let arcs = 2 * usize::from(self.axial.is_some());
         let own = peaks.broadening.len();
         let rows = own + values.len();
-        let accumulation = accumulate::<5>(x.len(), peaks.intensity, rows, |peak| {
+        let accumulation = accumulate::<N>(x.len(), peaks.intensity, rows, |peak| {
             let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
             let end = (self.end(position, values))
                 .filter(|_| 0.0 < position && position < 180.0 && heights.iter().all(|h| *h >= 0.0))
@@ -959,22 +1011,43 @@ impl Shape for PseudoVoigt {
             };
             let [by_fwhm, by_eta] =
                 by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta]);
+            let chain = |all: [f64; 7]| -> [f64; N] { std::array::from_fn(|i| all[i]) };
             let broadening = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
                 let [by_fwhm, by_eta] = by_widths(slopes[peak]);
-                (row, [0.0, 0.0, 0.0, by_fwhm, by_eta])
+                (row, chain([0.0, 0.0, 0.0, by_fwhm, by_eta, 0.0, 0.0]))
             });
-            let axial = (0..values.len()).map(|i| {
-                let mut chain = [0.0; 5];
-                chain[1 + i] = 1.0;
-                (own + i, chain)
+            let ([a, b], [a_by_position, b_by_position], by_own) = self.skew(position, values);
+            let shape = (0..values.len()).map(|i| {
+                let mut all = [0.0; 7];
+                if i < arcs {
+                    all[1 + i] = 1.0;
+                } else {
+                    all[5..].copy_from_slice(&by_own[i - arcs]);
+                }
+                (own + i, chain(all))
             });
             let points = Axial::new(position, end, heights, fwhm[0], eta[0]).at(x);
+            let points = x.iter().zip(points).map(|(x, point)| {
+                let mut all = [0.0; 8];
+                all[..6].copy_from_slice(&point);
+                if self.asymmetry.is_some() {
+                    let z = (x - position) / fwhm[0];
+                    let [factor, by_z, by_a, by_b] = asymmetry_factor(z, a, b);
+                    all.iter_mut().for_each(|slope| *slope *= factor);
+                    all[1] -= point[0] * by_z / fwhm[0];
+                    all[4] -= point[0] * by_z * z / fwhm[0];
+                    all[6] = point[0] * by_a;
+                    all[7] = point[0] * by_b;
+                }
+                all
+            });
+            let points: Vec<[f64; 8]> = points.collect();
             Ok(Drawn {
                 start: 0,
                 value: points.iter().map(|point| point[0]).collect(),
                 slopes: std::array::from_fn(|i| points.iter().map(|point| point[i + 1]).collect()),
-                by_position: [1.0, 0.0, 0.0, by_fwhm, by_eta],
-                chains: broadening.chain(axial).collect(),
+                by_position: chain([1.0, 0.0, 0.0, by_fwhm, by_eta, a_by_position, b_by_position]),
+                chains: broadening.chain(shape).collect(),
             })
         })?;
         Ok(Profile {
@@ -1153,6 +1226,7 @@ pub(crate) mod tests {
         let shape = PseudoVoigt {
             floor: 1.0e-14,
             axial: None,
+            asymmetry: None,
         };
         let widths = |variance, lorentzian| Widths {
             variance: Effect::constant(variance, 0),

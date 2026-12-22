@@ -103,8 +103,10 @@ height, which is left out here.
 
 All but the split, the triple and the numerical one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
 `asymmetry_4` (Bérar and Baldinozzi 1993; the first is negative for a tail towards low angles), which act below
-`asymmetry_below` (degrees 2θ, 180 without it). `axial` acts on the phases without a shape of their own under an instrument without one, and
-is an error if there are none.
+`asymmetry_below` (degrees 2θ, 180 without it). `axial` goes with `shape = { name = "thompson_cox_hastings", … }`,
+with or without `asymmetry`, or with no `shape`, and acts on the phases that have none of their own; it is an error with
+another shape or if there is no such phase. With both, the asymmetry multiplies the axial profile, whose area then is not
+exactly 1: `axial` and `asymmetry_1` describe nearly the same tail, so refine both only with sharp low-angle peaks.
 
 `march = { direction = [0, 0, 1], r = 0.8 }` under `[[phase]]` adds March-Dollase preferred orientation as
 `<phase>/march`. `direction` is the normal of the planes (h k l), and r describes the distribution of these normals

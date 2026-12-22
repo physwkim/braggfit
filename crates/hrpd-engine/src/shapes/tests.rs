@@ -383,6 +383,7 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
     let engine = PseudoVoigt {
         floor: FLOOR,
         axial: None,
+        asymmetry: None,
     };
     let x = grid(50.0, 0.05, 400);
     let peaks = [[48.0, 100.0], [51.0, 30.0]];
@@ -405,6 +406,67 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
         (shape.fwhm(90.0, &w, &[]).unwrap()[0] - engine.fwhm(90.0, &w, &[]).unwrap()[0]).abs()
             < 1.0e-12
     );
+}
+
+/// Without the divergence that of `Analytic`, with it the product with the skewed factor, and above
+/// `below` nothing.
+#[test]
+fn the_asymmetry_multiplies_the_axial_profile() {
+    let skewed = Asymmetry {
+        p: [-0.04, 0.01, 0.02, -0.005],
+        below: 60.0,
+    };
+    let analytic = Analytic {
+        shape: PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, Some(skewed)),
+        floor: FLOOR,
+        owner: "pattern".into(),
+    };
+    let engine = |axial, asymmetry| PseudoVoigt {
+        floor: FLOOR,
+        axial,
+        asymmetry,
+    };
+    let of = |shape: &dyn Shape, position: f64, values: &[f64]| {
+        let x = grid(position, 0.02, 200);
+        let peaks = [[position, 1.0]];
+        (
+            profile(shape, &x, &peaks, BROADENING, values)
+                .accumulation
+                .y,
+            x,
+        )
+    };
+    let heights = [0.02, 0.03];
+    let all = [&heights[..], &skewed.p[..]].concat();
+    for position in [25.0, 48.0, 70.0] {
+        let (expected, _) = of(&analytic, position, &skewed.p);
+        let (found, _) = of(&engine(None, Some(skewed)), position, &skewed.p);
+        let near = |a: &[f64], b: &[f64]| {
+            let largest = b.iter().copied().fold(0.0, f64::max);
+            assert!(
+                a.iter()
+                    .zip(b)
+                    .all(|(a, b)| (a - b).abs() < 1.0e-9 * largest)
+            );
+        };
+        near(&found, &expected);
+        let (axial, x) = of(&engine(Some(heights), None), position, &heights);
+        let (found, _) = of(&engine(Some(heights), Some(skewed)), position, &all);
+        let w = widths(position, BROADENING);
+        let fwhm = analytic.fwhm(position, &w, &skewed.p).unwrap()[0];
+        let [tan, tan2] = [0.5, 1.0].map(|k| (k * position).to_radians().tan());
+        let expected: Vec<f64> = (x.iter().zip(&axial))
+            .map(|(x, y)| {
+                let z = (x - position) / fwhm;
+                let fa = 2.0 * z * (-z * z).exp();
+                let fb = 2.0 * (2.0 * z * z - 3.0) * fa;
+                let [a, b, c, d] = skewed.p;
+                let on = f64::from(u8::from(position < skewed.below));
+                y * (1.0 + on * ((a * fa + b * fb) / tan + (c * fa + d * fb) / tan2))
+            })
+            .collect();
+        near(&found, &expected);
+    }
 }
 
 /// One more peak than one task sums, and one fewer.

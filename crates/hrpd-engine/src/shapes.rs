@@ -47,7 +47,8 @@ pub enum Symmetric {
 
 /// Multiplies a shape by 1 + (P₁Fa + P₂Fb)/tan θ + (P₃Fa + P₄Fb)/tan 2θ, where Fa = 2z exp(−z²),
 /// Fb = 2(2z² − 3)Fa and z is the distance from the peak in FWHM: Bérar & Baldinozzi, J. Appl.
-/// Cryst. 26 (1993) 128. The area stays 1. A peak that is wider on the low-angle side has P₁ < 0.
+/// Cryst. 26 (1993) 128. The area stays 1, but for a peak that axial divergence has made uneven. A
+/// peak that is wider on the low-angle side has P₁ < 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Asymmetry {
     /// Starting values.
@@ -552,8 +553,13 @@ fn triple(x: f64, quantities: &Five) -> Point {
 }
 
 impl Asymmetry {
+    pub(crate) fn parameters(self, owner: &str) -> impl Iterator<Item = Parameter> {
+        (self.p.into_iter().enumerate())
+            .map(move |(i, p)| Parameter::new(&format!("{owner}/asymmetry_{}", i + 1), p))
+    }
+
     /// The factors of Fa and Fb by the parameters, and their slopes by 2θ over those parameters.
-    fn factors(self, position: f64) -> [[f64; 2]; 2] {
+    pub(crate) fn factors(self, position: f64) -> [[f64; 2]; 2] {
         if position >= self.below {
             return [[0.0; 2]; 2];
         }
@@ -566,19 +572,29 @@ impl Asymmetry {
     }
 }
 
+/// 1 + a Fa + b Fb at z, and its slopes by z, a and b.
+pub(crate) fn asymmetry_factor(z: f64, a: f64, b: f64) -> [f64; 4] {
+    let gauss = (-z * z).exp();
+    let (odd, d_odd) = (2.0 * z * gauss, 2.0 * (1.0 - 2.0 * z * z) * gauss);
+    let (even, d_even) = (2.0 * (2.0 * z * z - 3.0), 8.0 * z);
+    [
+        1.0 + (a + b * even) * odd,
+        (a + b * even) * d_odd + b * d_even * odd,
+        odd,
+        even * odd,
+    ]
+}
+
 /// Multiplies a shape of FWHM `quantities[0]` by 1 + a Fa + b Fb.
 fn skew(point: Point, x: f64, quantities: &Five) -> Point {
     let [fwhm, _, a, b, _] = *quantities;
     let z = x / fwhm;
-    let gauss = (-z * z).exp();
-    let (odd, d_odd) = (2.0 * z * gauss, 2.0 * (1.0 - 2.0 * z * z) * gauss);
-    let (even, d_even) = (2.0 * (2.0 * z * z - 3.0), 8.0 * z);
-    let factor = 1.0 + (a + b * even) * odd;
-    let slope = ((a + b * even) * d_odd + b * d_even * odd) / fwhm;
+    let [factor, by_z, by_a, by_b] = asymmetry_factor(z, a, b);
+    let slope = by_z / fwhm;
     let mut by = point.by.map(|d| d * factor);
     by[0] -= point.value * slope * z;
-    by[2] = point.value * odd;
-    by[3] = point.value * even * odd;
+    by[2] = point.value * by_a;
+    by[3] = point.value * by_b;
     Point {
         value: point.value * factor,
         by_x: point.by_x * factor + point.value * slope,
@@ -922,13 +938,16 @@ pub(crate) fn accumulate<const N: usize>(
 
 impl Shape for Analytic {
     fn parameters(&self) -> Vec<Parameter> {
+        let named = |parameter: &mut Parameter| {
+            parameter.name = format!("{}/{}", self.owner, parameter.name);
+        };
         let mut parameters = match &self.shape {
             PeakShape::Symmetric(symmetric, asymmetry) => {
                 let mut parameters = symmetric.parameters();
-                let p = asymmetry.iter().flat_map(|a| a.p).enumerate();
-                parameters
-                    .extend(p.map(|(i, p)| Parameter::new(&format!("asymmetry_{}", i + 1), p)));
-                parameters
+                let own = asymmetry.iter().flat_map(|a| a.parameters(&self.owner));
+                parameters.iter_mut().for_each(named);
+                parameters.extend(own);
+                return parameters;
             }
             PeakShape::Split(Split {
                 eta,
@@ -960,9 +979,7 @@ impl Shape for Analytic {
             .map(|(name, value)| Parameter::new(name, value))
             .into(),
         };
-        for parameter in &mut parameters {
-            parameter.name = format!("{}/{}", self.owner, parameter.name);
-        }
+        parameters.iter_mut().for_each(named);
         parameters
     }
 

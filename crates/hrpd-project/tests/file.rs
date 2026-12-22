@@ -47,6 +47,8 @@ fn everything() -> Project {
         sites: [(first.phases[0].sites()[0].label.clone(), vec![[-0.5, 1.25]])].into(),
     };
     first.axial = Some([0.01, 0.02]);
+    first.shape =
+        shape(r#"{"name": "thompson_cox_hastings", "asymmetry": [-0.02, 0.0, 0.01, 0.0]}"#);
     first.radius_mm = Some(1000.0);
     first.lines.push(Line {
         weight: 0.5,

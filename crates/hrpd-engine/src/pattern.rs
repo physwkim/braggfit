@@ -21,7 +21,7 @@ use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
 };
 use crate::sampling::{self, Nodes};
-use crate::shapes::{Analytic, PeakShape};
+use crate::shapes::{Analytic, PeakShape, Symmetric};
 use crate::terms::{
     Condition, Effect, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape, Term,
     TermSpec, Terms, Widths,
@@ -302,20 +302,26 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
         })
     };
     let shared = setup.phases.iter().any(|phase| phase.shape.is_none());
-    if setup.axial.is_some() && (setup.shape.is_some() || !shared) {
+    let axial = match &setup.shape {
+        None => Some(None),
+        Some(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, asymmetry)) => Some(*asymmetry),
+        Some(_) => None,
+    };
+    if setup.axial.is_some() && (axial.is_none() || !shared) {
         return Err(EngineError::Unsupported(
-            "the axial divergence belongs to the peak shape a pattern has by default, which no \
-             phase of this one uses"
+            "the axial divergence belongs to a Thompson-Cox-Hastings shape of the pattern, which \
+             no phase of this one uses"
                 .into(),
         ));
     }
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
     if shared {
-        shapes.push(match &setup.shape {
-            Some(shape) => analytic(shape, "pattern"),
-            None => Box::new(PseudoVoigt {
+        shapes.push(match (&setup.shape, axial) {
+            (Some(shape), _) if setup.axial.is_none() => analytic(shape, "pattern"),
+            (_, asymmetry) => Box::new(PseudoVoigt {
                 floor,
                 axial: setup.axial,
+                asymmetry: asymmetry.flatten(),
             }),
         });
     }
@@ -2303,7 +2309,7 @@ mod tests {
 
     use super::*;
     use crate::made::Made;
-    use crate::shapes::{Asymmetry, Split, Symmetric};
+    use crate::shapes::{Asymmetry, Split};
     use crate::{
         Amount, Extinction, ExtinctionModel, Line, Listed, Listing, Sampling, Weighting, calculate,
         initial_parameters,
@@ -2748,6 +2754,9 @@ mod tests {
         }
         let mut beside_the_default = shaped(Sampling::Point, None, &[None, Some(PEARSON)]);
         beside_the_default.axial = Some([0.02, 0.03]);
+        check_setup(&beside_the_default, &Intensities::Structure, true);
+        beside_the_default.shape =
+            Some(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, SKEWED));
         check_setup(&beside_the_default, &Intensities::Structure, true);
     }
 
