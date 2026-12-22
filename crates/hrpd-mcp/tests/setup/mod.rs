@@ -19,7 +19,7 @@ const NOT_REACHED: [(&str, &str); 3] = [
 
 /// Without `..`, so that a new field does not compile until it is written down here. The tests then
 /// fail until a tool and a widget change it, or [`NOT_REACHED`] says why none does.
-fn fields(setup: &Setup) -> Vec<(&'static str, String)> {
+fn fields(setup: &Setup) -> Vec<(String, String)> {
     let Setup {
         data,
         sampling,
@@ -36,7 +36,7 @@ fn fields(setup: &Setup) -> Vec<(&'static str, String)> {
         max_iterations,
         terms,
     } = setup;
-    vec![
+    let fields = [
         ("data", format!("{data:?}")),
         ("sampling", format!("{sampling:?}")),
         ("weighting", format!("{weighting:?}")),
@@ -51,25 +51,15 @@ fn fields(setup: &Setup) -> Vec<(&'static str, String)> {
         ("background_filter", format!("{background_filter:?}")),
         ("max_iterations", format!("{max_iterations:?}")),
         ("terms", format!("{terms:?}")),
-    ]
+    ];
+    fields.map(|(name, value)| (name.to_owned(), value)).into()
 }
 
-/// Written by hand, because `Phase` has private fields: this does not catch a new one.
-fn phase_fields(phase: &Phase) -> Vec<(&'static str, String)> {
-    vec![
-        ("phase name", phase.name.clone()),
-        ("phase cif", phase.cif().to_string()),
-        ("phase structure", format!("{:?}", phase.sites())),
-        ("phase symmetry", format!("{:?}", phase.symmetry())),
-        ("phase anomalous", format!("{:?}", phase.anomalous)),
-        ("phase form_factors", format!("{:?}", phase.form_factors)),
-        ("phase lengths", format!("{:?}", phase.lengths)),
-        ("phase own_widths", format!("{:?}", phase.own_widths)),
-        ("phase particle_um", format!("{:?}", phase.particle_um)),
-        ("phase shape", format!("{:?}", phase.shape)),
-        ("phase intensities", format!("{:?}", phase.intensities)),
-        ("phase magnetic", format!("{:?}", phase.magnetic)),
-    ]
+fn phase_fields(phase: &Phase) -> Vec<(String, String)> {
+    let fields = phase.fields().into_iter();
+    fields
+        .map(|(name, value)| (format!("phase {name}"), value.to_string()))
+        .collect()
 }
 
 /// Checks that the commands in `history` have changed every field of a setup and its phases that
@@ -87,13 +77,13 @@ pub fn assert_every_field_was_changed(history: &[Arc<Snapshot>]) {
                 new.extend(phase_fields(after));
             }
             for (old, new) in old.into_iter().zip(new) {
-                all.insert(old.0);
+                all.insert(old.0.clone());
                 if matches!(pair[1].origin, Origin::Changed(_)) && old.1 != new.1 {
                     changed.insert(old.0);
                 }
             }
         }
     }
-    changed.extend(NOT_REACHED.map(|(field, _)| field));
+    changed.extend(NOT_REACHED.map(|(field, _)| field.to_owned()));
     assert_eq!(changed, all);
 }
