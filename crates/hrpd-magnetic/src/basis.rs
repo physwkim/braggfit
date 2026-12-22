@@ -1,0 +1,146 @@
+use crate::cell::{Cell, dot};
+use crate::operation::{Member, exact, rotate, turn_moment};
+use crate::star::find;
+use crate::{Orbit, Representation, Star};
+use num_complex::Complex64;
+use std::f64::consts::TAU;
+
+/// The amplitude of each atom of an orbit, along unit vectors parallel to a, b and c: the moment
+/// of the atom in the cell at R is the real part of `amplitude·exp(−2πi k·R)`, so the amplitude
+/// is `real + i·imaginary` of a [`crate::Moment`].
+pub type Amplitudes = Vec<[Complex64; 3]>;
+
+/// What is left of a projection may not be less than this, or it is taken as rounding.
+const SMALLEST: f64 = 1.0e-3;
+
+impl Star {
+    /// The basis vectors of a representation on the atoms of an orbit. Each entry is one time
+    /// that the representation occurs, with as many vectors as it has dimensions, and an
+    /// operation g takes vector q to the sum over p of `D(g)[p][q]` times vector p.
+    ///
+    /// All are orthogonal. The largest moment in an entry is 1. Vectors from another source span
+    /// the same space but need not be equal.
+    pub fn basis(&self, orbit: &Orbit, representation: &Representation) -> Vec<Vec<Amplitudes>> {
+        let size = representation.dimension;
+        let images = self.images(orbit, representation);
+        let mut found: Vec<Vec<Amplitudes>> = Vec::new();
+        // The operations take the first atom to every other, so what they make of its moment is
+        // in the span of its projections from every partner.
+        for start in 0..3 * size {
+            let mut unit = [Complex64::ZERO; 3];
+            unit[start / size] = Complex64::ONE;
+            let mut partners: Vec<Amplitudes> = (0..size)
+                .map(|p| {
+                    let entry = p * size + start % size;
+                    self.project(&images, entry, unit, orbit.positions.len())
+                })
+                .collect();
+            for known in &found {
+                let part = product(&self.cell, &known[0], &partners[0])
+                    / product(&self.cell, &known[0], &known[0]);
+                let known = known.iter().flatten().flatten();
+                for (v, known) in partners.iter_mut().flatten().flatten().zip(known) {
+                    *v -= part * known;
+                }
+            }
+            if product(&self.cell, &partners[0], &partners[0]).re > SMALLEST * SMALLEST {
+                found.push(partners);
+            }
+        }
+        found
+            .into_iter()
+            .map(|partners| scaled(&self.cell, partners))
+            .collect()
+    }
+
+    fn images<'a>(&'a self, orbit: &Orbit, representation: &'a Representation) -> Vec<Image<'a>> {
+        let k = exact(self.arms[0].k);
+        let size = representation.dimension as f64;
+        self.little
+            .iter()
+            .map(|member| {
+                let (matrix, first) = representation
+                    .matrices
+                    .iter()
+                    .zip(&self.little_group)
+                    .find(|(_, operation)| operation.rotation == member.rotation)
+                    .expect("the little group has each rotation once");
+                let turned = rotate(&member.rotation, orbit.positions[0]);
+                let moved = std::array::from_fn(|a| turned[a] + member.translation[a]);
+                let (atom, cells) = find(&orbit.positions, moved).expect("the orbit is closed");
+                let shift: [f64; 3] = std::array::from_fn(|a| {
+                    cells[a] - member.translation[a] + first.translation[a]
+                });
+                let weight = member.moment_sign() * size / self.little.len() as f64;
+                Image {
+                    member,
+                    matrix,
+                    atom,
+                    weight: Complex64::from_polar(weight, TAU * dot(k, shift)),
+                }
+            })
+            .collect()
+    }
+
+    /// `unit` on the first atom, projected with the matrix entry [p][q]: its part that
+    /// transforms as partner q, turned into partner p.
+    fn project(
+        &self,
+        images: &[Image],
+        entry: usize,
+        unit: [Complex64; 3],
+        atoms: usize,
+    ) -> Amplitudes {
+        let mut sum = vec![[Complex64::ZERO; 3]; atoms];
+        for image in images {
+            let weight = image.weight * image.matrix[entry].conj();
+            let turned = turn_moment(&image.member.rotation, unit, self.cell.lengths);
+            for (sum, turned) in sum[image.atom].iter_mut().zip(turned) {
+                *sum += weight * turned;
+            }
+        }
+        sum
+    }
+}
+
+/// Where an operation of the little group takes the first atom.
+struct Image<'a> {
+    member: &'a Member,
+    matrix: &'a [Complex64],
+    atom: usize,
+    /// Of the lattice translations in the orbit and, conjugate, in the representation; with the
+    /// sign of an axial vector and the factor of a projection.
+    weight: Complex64,
+}
+
+/// Of one atom, in the crystal's metric.
+fn scalar(cell: &Cell, a: &[Complex64; 3], b: &[Complex64; 3]) -> Complex64 {
+    let cosine = |i: usize, j: usize| cell.metric[i][j] / (cell.lengths[i] * cell.lengths[j]);
+    let row = |i: usize| -> Complex64 { (0..3).map(|j| cosine(i, j) * b[j]).sum() };
+    a.iter().enumerate().map(|(i, a)| a.conj() * row(i)).sum()
+}
+
+fn product(cell: &Cell, a: &Amplitudes, b: &Amplitudes) -> Complex64 {
+    a.iter().zip(b).map(|(a, b)| scalar(cell, a, b)).sum()
+}
+
+/// To a largest moment of one, with the first component of the first vector real and positive.
+fn scaled(cell: &Cell, mut partners: Vec<Amplitudes>) -> Vec<Amplitudes> {
+    let atoms = partners.iter().flatten();
+    let largest = atoms
+        .map(|atom| scalar(cell, atom, atom).re)
+        .fold(0.0, f64::max)
+        .sqrt();
+    let turn = partners[0]
+        .iter()
+        .flatten()
+        .find(|c| c.norm() > SMALLEST * largest)
+        .map_or(Complex64::ONE, |c| c.conj() / c.norm());
+    for component in partners.iter_mut().flatten().flatten() {
+        let value = *component * turn / largest;
+        // Rounding would hide which components are zero.
+        let clean = |x: f64| if x.abs() < 1.0e-12 { 0.0 } else { x };
+        *component = Complex64::new(clean(value.re), clean(value.im));
+    }
+    partners
+}

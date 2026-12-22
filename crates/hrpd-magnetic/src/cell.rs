@@ -2,6 +2,7 @@ use crate::Error;
 
 pub(crate) type Matrix = [[f64; 3]; 3];
 
+#[derive(Clone)]
 pub(crate) struct Cell {
     pub lengths: [f64; 3],
     pub metric: Matrix,

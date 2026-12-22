@@ -9,6 +9,7 @@
 //! parallel to a, b and c. The moment of an atom in the cell at R is the sum over the waves of
 //! `real·cos(2πk·R) + imaginary·sin(2πk·R)`.
 
+mod basis;
 mod cell;
 mod factor;
 mod form_factor;
@@ -19,6 +20,7 @@ mod star;
 mod structure;
 mod table;
 
+pub use basis::Amplitudes;
 pub use factor::LENGTH_PER_MAGNETON;
 pub use form_factor::{FormFactor, RadialIntegral};
 pub use num_complex::Complex64;

@@ -5,12 +5,14 @@ use crate::{Error, Operation};
 
 /// The space group of the crystal without magnetic order; time reversal by itself is understood.
 pub struct SpaceGroup {
+    cell: Cell,
     /// Of the given cell, so with the centring translations; the identity first.
     members: Vec<Member>,
 }
 
 /// The wave vectors that the space group makes of one.
 pub struct Star {
+    pub(crate) cell: Cell,
     /// The given wave vector first.
     pub arms: Vec<Arm>,
     /// The arm equivalent to −k; that and k make one wave of moments.
@@ -19,7 +21,7 @@ pub struct Star {
     /// identity first. Lattice and centring translations are left out.
     pub little_group: Vec<Operation>,
     /// The same with the centring translations.
-    little: Vec<Member>,
+    pub(crate) little: Vec<Member>,
     members: Vec<Member>,
 }
 
@@ -52,7 +54,7 @@ impl SpaceGroup {
             }
         }
         let members = close(operations, &[])?;
-        Ok(Self { members })
+        Ok(Self { cell, members })
     }
 
     /// The components of `k` have to hold their special values to 0.0001: 0.3333 is 1/3, 0.333
@@ -93,6 +95,7 @@ impl SpaceGroup {
         }
         let opposite = arms.iter().position(|arm| equivalent(arm.k, k.map(|c| -c)));
         Star {
+            cell: self.cell.clone(),
             arms,
             opposite,
             little_group,
@@ -161,7 +164,7 @@ fn image(member: &Member, position: [f64; 3]) -> (Operation, [f64; 3]) {
 }
 
 /// The atom at `place` but for a lattice translation, which is returned with it.
-fn find(positions: &[[f64; 3]], place: [f64; 3]) -> Option<(usize, [f64; 3])> {
+pub(crate) fn find(positions: &[[f64; 3]], place: [f64; 3]) -> Option<(usize, [f64; 3])> {
     positions.iter().enumerate().find_map(|(i, known)| {
         let shift: [f64; 3] = std::array::from_fn(|a| place[a] - known[a]);
         let cells = shift.map(f64::round);
