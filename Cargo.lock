@@ -1859,6 +1859,7 @@ dependencies = [
  "hrpd-cli",
  "hrpd-engine",
  "hrpd-io",
+ "hrpd-magnetic",
  "hrpd-mcp",
  "hrpd-pcr",
  "hrpd-project",

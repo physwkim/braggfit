@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::atoms::{Atoms, scattering};
 use super::desk::{Desk, colored, fact, heading, name};
+use super::magnetic::Magnetic;
 use super::{Purpose, Request};
 use crate::cells;
 use crate::model::{self, Background};
@@ -16,6 +17,7 @@ pub struct Model {
     pub phase_name: String,
     pub resolution: Resolution,
     atoms: Atoms,
+    magnetic: Magnetic,
 }
 
 pub struct Resolution {
@@ -33,6 +35,7 @@ impl Default for Model {
                 bank: "0".into(),
             },
             atoms: Atoms::default(),
+            magnetic: Magnetic::default(),
         }
     }
 }
@@ -66,6 +69,8 @@ impl Model {
             });
             part("Rigid bodies").show(ui, |ui| self.atoms.bodies(ui, desk, requests));
             part("Distances and angles").show(ui, |ui| self.atoms.geometry(ui, desk, requests));
+            let magnetic = CollapsingHeader::new("Magnetic representations");
+            magnetic.show(ui, |ui| self.magnetic.show(ui, desk, member));
         });
     }
 

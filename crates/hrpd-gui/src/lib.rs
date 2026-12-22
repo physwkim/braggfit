@@ -3,6 +3,7 @@ pub mod curves;
 pub mod edits;
 pub mod files;
 pub mod forms;
+pub mod magnetic;
 pub mod model;
 pub mod picture;
 pub mod plot;

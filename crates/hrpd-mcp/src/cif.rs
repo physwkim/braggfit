@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use hrpd_engine::Phase;
-use phasesmith_crystallography::{Rational, SpaceGroup};
+use phasesmith_crystallography::{Rational, SymmetryOperation};
 
 use crate::curves::read_cif;
 
@@ -46,7 +46,8 @@ fn tied(named: &[(&str, f64)], esd: impl Fn(&str) -> Option<f64>, least: i32) ->
         .collect()
 }
 
-fn operations(group: &SpaceGroup) -> Vec<String> {
+/// As `x+1/2,-y,z`.
+pub fn operation_text(operation: SymmetryOperation) -> String {
     let fraction = |value: Rational| match value.numerator() {
         0 => String::new(),
         numerator => format!("+{numerator}/{}", value.denominator()),
@@ -66,13 +67,10 @@ fn operations(group: &SpaceGroup) -> Vec<String> {
         }
         text + &fraction(translation)
     };
-    (group.operations().iter())
-        .map(|operation| {
-            let (rotation, translation) = (operation.rotation(), operation.translation());
-            let rows = [0, 1, 2].map(|i| row(rotation[i], translation[i]));
-            rows.join(",")
-        })
-        .collect()
+    let (rotation, translation) = (operation.rotation(), operation.translation());
+    [0, 1, 2]
+        .map(|i| row(rotation[i], translation[i]))
+        .join(",")
 }
 
 fn quoted(text: &str) -> String {
@@ -107,8 +105,8 @@ fn block(
         let _ = writeln!(text, "_space_group_name_H-M_alt {}", quoted(symbol));
     }
     text += "loop_\n_space_group_symop_operation_xyz\n";
-    for operation in operations(phase.space_group()) {
-        let _ = writeln!(text, "'{operation}'");
+    for operation in phase.space_group().operations() {
+        let _ = writeln!(text, "'{}'", operation_text(*operation));
     }
     let sites = phase.sites();
     if !sites.is_empty() {

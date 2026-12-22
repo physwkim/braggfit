@@ -578,3 +578,37 @@ fn frame_time_of_30000_points() {
         }
     }
 }
+
+#[test]
+fn the_representations_of_a_wave_vector_are_listed() {
+    let path = folder("representations").join("p.json");
+    save(&project(800), &path);
+    let (wave, vector) = ("wave vector k magnetic", "basis vector magnetic");
+    for size in SIZES {
+        let mut screen = Screen::opened("", &path, size);
+        let before = screen.session().view().snapshot.revision;
+        screen.click("Model");
+        screen.reach("Magnetic representations");
+        screen.click("Magnetic representations");
+        screen.reach(wave);
+        screen.typed(wave, "0 0");
+        assert!(screen.sees("is not a wave vector"));
+        screen.typed(wave, "0 0 0.31");
+        assert!(screen.sees("(0 0 0.31) (0 0 -0.31)"));
+        screen.typed(wave, "0 0 1/2");
+        assert!(!screen.sees("(0 0 -0.31)") && screen.sees("(0 0 0.5)"));
+        screen.reach(vector);
+        assert!(screen.sees("0.15 0.22 0.31"));
+        screen.picture("representations");
+        screen.click(vector);
+        screen.click("12 of 12");
+        screen.reach(vector);
+        screen.picture("representations-last");
+        // The first representation has 3 vectors with this one, fewer than the choice before.
+        screen.typed(wave, "0 0 0");
+        screen.reach(vector);
+        screen.click(vector);
+        assert!(screen.sees("3 of 3") && !screen.sees("of 12"));
+        assert_eq!(screen.session().view().snapshot.revision, before);
+    }
+}

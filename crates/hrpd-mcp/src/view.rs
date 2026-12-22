@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 pub use crate::bodies::{Centre, Form, Gathered, bodies, body, examples as example_bodies};
 use crate::cif;
-pub use crate::cif::with_esd;
+pub use crate::cif::{operation_text, with_esd};
 use crate::curves::of_outcome;
 pub use crate::curves::{
     Curves, Mark, MarkRow, Region, Scattering, marks, structures, worst_regions,

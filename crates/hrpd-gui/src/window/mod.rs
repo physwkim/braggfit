@@ -4,6 +4,7 @@
 mod atoms;
 pub mod desk;
 pub mod history;
+mod magnetic;
 pub mod model;
 pub mod parameters;
 pub mod result;

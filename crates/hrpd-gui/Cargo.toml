@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 hrpd-engine.workspace = true
 hrpd-project.workspace = true
+hrpd-magnetic.workspace = true
 hrpd-cli = { path = "../hrpd-cli" }
 hrpd-mcp = { path = "../hrpd-mcp" }
 hrpd-pcr = { path = "../hrpd-pcr" }
