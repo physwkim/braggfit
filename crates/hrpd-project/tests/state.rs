@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, BackgroundSpec, EngineError, Experiment, FormFactor, Formula, Interpolation, Listed,
-    Listing, Member, Radiation, ScatteringLength, State, Status, TermSpec, Weighting,
+    Listing, Member, Radiation, Sampling, ScatteringLength, State, Status, TermSpec, Weighting,
 };
 use hrpd_project::{Command, End, Method, Project, Reply};
 
@@ -306,6 +306,71 @@ fn a_new_shape_starts_from_its_values_and_leaves_the_rest() {
     shape(None, "").unwrap();
     let after = project.snapshot().params.clone();
     assert!(after.keys().eq(before.keys()));
+}
+
+#[test]
+fn a_goniometer_radius_brings_the_displacement_and_takes_it_out() {
+    let project = project(50);
+    let radius = |radius_mm| {
+        project.execute(Command::SetRadius {
+            pattern: "pattern".into(),
+            radius_mm,
+        })
+    };
+    let name = "pattern/displacement";
+    let before = project.snapshot().params.clone();
+    radius(Some(217.5)).unwrap();
+    assert_eq!(project.snapshot().params[name].value, 0.0);
+    let set = Command::Set {
+        name: name.into(),
+        value: 0.1,
+    };
+    project.execute(set).unwrap();
+    radius(Some(173.0)).unwrap();
+    let kept = project.snapshot();
+    assert_eq!(kept.params[name].value, 0.1);
+    assert_eq!(kept.experiment.patterns[0].setup.radius_mm, Some(173.0));
+
+    for wrong in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let error = radius(Some(wrong)).unwrap_err().to_string();
+        assert!(error.contains("above 0"), "{error}");
+    }
+    assert!(Arc::ptr_eq(&kept, &project.snapshot()));
+    radius(None).unwrap();
+    assert_eq!(project.snapshot().params, before);
+}
+
+#[test]
+fn the_points_become_means_over_bins_and_back() {
+    let project = project(50);
+    let sampling = |sampling| {
+        project.execute(Command::SetSampling {
+            pattern: "pattern".into(),
+            sampling,
+        })
+    };
+    let calculated = || match project.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    let points = calculated();
+    let params = project.snapshot().params.clone();
+    sampling(Sampling::Bins { width: 0.02 }).unwrap();
+    let kept = project.snapshot();
+    assert_eq!(kept.params, params);
+    assert_ne!(calculated(), points);
+
+    for (width, reason) in [
+        (0.0, "above 0"),
+        (f64::NAN, "above 0"),
+        (0.03, "does not fit points"),
+    ] {
+        let error = sampling(Sampling::Bins { width }).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
+    assert!(Arc::ptr_eq(&kept, &project.snapshot()));
+    sampling(Sampling::Point).unwrap();
+    assert_eq!(calculated(), points);
 }
 
 #[test]

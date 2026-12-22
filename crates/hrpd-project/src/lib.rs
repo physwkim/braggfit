@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hrpd_engine::{
     Amount, Background, BackgroundSpec, Body, Calculation, Covariance, Debye, EngineError,
     Experiment, FormFactor, Found, Fraction, Line, Listing, Measured, Member, Outcome, Param,
-    Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, ScatteringLength, Setup,
-    State, Status, TermSpec, Texture, Value, Weighting,
+    Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
+    ScatteringLength, Setup, State, Status, TermSpec, Texture, Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -222,6 +222,18 @@ pub enum Command {
     SetAxial {
         pattern: String,
         axial: Option<[f64; 2]>,
+    },
+    /// Goniometer radius of a pattern in Bragg-Brentano geometry, which brings in
+    /// `pattern/displacement`, or nothing to take that out. Another radius keeps its value. An
+    /// absorption term has a radius of its own.
+    SetRadius {
+        pattern: String,
+        radius_mm: Option<f64>,
+    },
+    /// Whether the points of a pattern are those of a step scan or means over bins.
+    SetSampling {
+        pattern: String,
+        sampling: Sampling,
     },
     /// Puts these in the place of the terms of a pattern: absorption, texture, size, strain, shifts
     /// by indices and a resolution file. The parameters of a term that was there with the same
@@ -619,6 +631,8 @@ impl Project {
             | Command::SetRadiation { .. }
             | Command::SetShape { .. }
             | Command::SetAxial { .. }
+            | Command::SetRadius { .. }
+            | Command::SetSampling { .. }
             | Command::SetTerms { .. }
             | Command::LoadResolution { .. }
             | Command::SetBackground { .. }
@@ -875,6 +889,29 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             let common = Arc::clone(&next.experiment);
             member(&mut next, pattern)?.setup.axial = *axial;
             renew(&mut next, current, &common)?;
+        }
+        Command::SetRadius { pattern, radius_mm } => {
+            if let Some(radius) = radius_mm
+                && !(radius.is_finite() && *radius > 0.0)
+            {
+                return Err(EngineError::Unsupported(format!(
+                    "a goniometer radius of {radius} mm: it has to be above 0"
+                )));
+            }
+            let common = Arc::clone(&next.experiment);
+            member(&mut next, pattern)?.setup.radius_mm = *radius_mm;
+            renew(&mut next, current, &common)?;
+        }
+        Command::SetSampling { pattern, sampling } => {
+            if let Sampling::Bins { width } = sampling
+                && !(width.is_finite() && *width > 0.0)
+            {
+                return Err(EngineError::Unsupported(format!(
+                    "a bin width of {width}°: it has to be above 0"
+                )));
+            }
+            member(&mut next, pattern)?.setup.sampling = *sampling;
+            hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::SetTerms { pattern, terms } => {
             set_terms(&mut next, current, pattern, terms)?;

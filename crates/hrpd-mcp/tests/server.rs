@@ -1318,6 +1318,22 @@ fn every_command_has_a_tool() {
         let shown = client.call("list_models", json!({})).unwrap();
         assert_eq!(shown["in_use"][1]["axial"], kept);
     }
+    for (radius, sampling, kept) in [
+        (
+            json!({ "mm": 217.5 }),
+            json!({ "bins": { "width": 0.1 } }),
+            json!(217.5),
+        ),
+        (json!("none"), json!("point"), json!(null)),
+    ] {
+        based(
+            "set_model",
+            json!({ "pattern": "second", "radius": radius, "sampling": sampling }),
+        );
+        let shown = client.call("list_models", json!({})).unwrap();
+        assert_eq!(shown["in_use"][1]["radius_mm"], kept);
+        assert_eq!(shown["in_use"][1]["sampling"], sampling);
+    }
     let operations = json!(["x,y,z"]);
     based(
         "set_model",

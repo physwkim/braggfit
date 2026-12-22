@@ -1,5 +1,5 @@
 use egui::{CollapsingHeader, ScrollArea, Ui};
-use hrpd_engine::{Amount, Line, Member, Radiation, Restraint, Weighting};
+use hrpd_engine::{Amount, Line, Member, Radiation, Restraint, Sampling, Weighting};
 use hrpd_mcp::view;
 use hrpd_project::Command;
 use serde_json::{Value, json};
@@ -138,6 +138,28 @@ impl Model {
                 })
             });
         }
+        let shown = setup.radius_mm.map_or_else(String::new, cells::number);
+        desk.line(ui, &key("radius"), "radius (mm)", &shown, |text| {
+            Ok(vec![Command::SetRadius {
+                pattern: pattern(),
+                radius_mm: cells::parse_optional(text)?,
+            }])
+        });
+        let hint = "of a Bragg-Brentano goniometer, brings in the displacement; empty without";
+        ui.label(colored(hint, desk.colors.muted));
+        let shown = match setup.sampling {
+            Sampling::Point => String::new(),
+            Sampling::Bins { width } => cells::number(width),
+        };
+        desk.line(ui, &key("sampling"), "bin width (°)", &shown, |text| {
+            let width = cells::parse_optional(text)?;
+            Ok(vec![Command::SetSampling {
+                pattern: pattern(),
+                sampling: width.map_or(Sampling::Point, |width| Sampling::Bins { width }),
+            }])
+        });
+        let hint = "each point is the mean over a bin that wide; empty for a step scan";
+        ui.label(colored(hint, desk.colors.muted));
         let choices = [Weighting::Sqrt, Weighting::Unit, Weighting::Likelihood];
         let words = choices.map(|w| model::weighting(w).to_owned());
         let now = match (setup.weighting, setup.data.sigma.is_some()) {

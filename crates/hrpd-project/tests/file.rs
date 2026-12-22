@@ -9,7 +9,7 @@ use std::time::Duration;
 use hrpd_engine::{
     Amount, Anomalous, BackgroundSpec, Body, ExtinctionModel, ExtraSize, Formula, HklRule,
     HklShift, Image, Internal, Interpolation, Line, Link, Listed, Listing, Member, Quantity,
-    Radiation, Restraint, SizeShape, State, TermSpec, TextureAxis, Tls, Weighting,
+    Radiation, Restraint, Sampling, SizeShape, State, TermSpec, TextureAxis, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -231,6 +231,14 @@ fn everything() -> Project {
         Command::SetAxial {
             pattern: "one".into(),
             axial: Some([0.1 + 0.2, 0.02]),
+        },
+        Command::SetRadius {
+            pattern: "one".into(),
+            radius_mm: Some(217.5),
+        },
+        Command::SetSampling {
+            pattern: "one".into(),
+            sampling: Sampling::Bins { width: 0.02 },
         },
         Command::SetRadiation {
             pattern: "two".into(),

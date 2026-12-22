@@ -180,6 +180,8 @@ pub fn model(snapshot: &Snapshot) -> Value {
             "radiation": setup.radiation,
             "shape": setup.shape.as_ref().map_or_else(|| json!("default"), |shape| json!(shape)),
             "axial": setup.axial,
+            "radius_mm": setup.radius_mm,
+            "sampling": setup.sampling,
             "sigma_in_data": setup.data.sigma.is_some(),
             "weighting": setup.weighting,
             "weight": member.weight,

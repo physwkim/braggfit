@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation,
+    Amount, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation, Sampling,
     ScatteringLength, State, Weighting,
 };
 use hrpd_pcr::Options;
@@ -140,6 +140,12 @@ struct SetModel {
     /// start. Only with the default shape or thompson_cox_hastings, with asymmetry or without;
     /// "none" goes with a change to another shape.
     axial: Option<AxialName>,
+    /// Goniometer radius of a pattern in Bragg-Brentano geometry: "none", or {"mm": 217.5}, which
+    /// brings in pattern/displacement (mm). The radius in an absorption correction is its own.
+    radius: Option<RadiusName>,
+    /// What a point of the data is: "point" of a step scan, or {"bins": {"width": 0.01}}, the mean
+    /// over a bin that wide (degrees 2θ), no wider than the points are apart.
+    sampling: Option<SamplingName>,
     /// How points without a standard uncertainty are weighted.
     weighting: Option<WeightingName>,
     /// How much the pattern counts among several.
@@ -288,6 +294,20 @@ struct LineName {
 enum AxialName {
     None,
     Start([f64; 2]),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RadiusName {
+    None,
+    Mm(f64),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SamplingName {
+    Point,
+    Bins { width: f64 },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -900,6 +920,8 @@ impl Server {
                 "together": Together::of(&snapshot),
                 "shapes": shapes(),
                 "axial": ["none", { "start": [0.01, 0.01] }],
+                "radius": ["none", { "mm": 217.5 }],
+                "sampling": ["point", { "bins": { "width": 0.01 } }],
                 "corrections": corrections(),
                 "background_parts": background_parts(),
                 "weightings": ["sqrt", "unit", "likelihood"],
@@ -914,7 +936,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, its corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections), resolution file, background, weighting, weight, iteration limit or radiation; the symmetry, fixed intensities, scattering curves or scattering lengths of a phase; restraints and rigid bodies. New parameters start fixed."
+        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections), resolution file, background, weighting, weight, iteration limit or radiation; the symmetry, fixed intensities, scattering curves or scattering lengths of a phase; restraints and rigid bodies. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -961,6 +983,24 @@ impl Server {
             }
             if let Some(AxialName::Start(start)) = asked.axial {
                 commands.push(axial(Some(start)));
+            }
+            if let Some(radius) = asked.radius {
+                commands.push(Command::SetRadius {
+                    pattern: pattern.clone(),
+                    radius_mm: match radius {
+                        RadiusName::None => None,
+                        RadiusName::Mm(radius) => Some(radius),
+                    },
+                });
+            }
+            if let Some(sampling) = asked.sampling {
+                commands.push(Command::SetSampling {
+                    pattern: pattern.clone(),
+                    sampling: match sampling {
+                        SamplingName::Point => Sampling::Point,
+                        SamplingName::Bins { width } => Sampling::Bins { width },
+                    },
+                });
             }
             if let Some(weighting) = asked.weighting {
                 commands.push(Command::SetWeighting {

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use hrpd_engine::{Body, State};
+use hrpd_engine::{Body, Sampling, State};
 use hrpd_mcp::view::{self, Entry, Together};
 use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot};
 use serde_json::Value;
@@ -214,6 +214,14 @@ pub fn describe(origin: &Origin) -> String {
         Command::SetAxial { pattern, axial } => match axial {
             None => format!("no axial divergence in {pattern}"),
             Some([s, h]) => format!("axial divergence of {pattern}: S/L {s}, H/L {h}"),
+        },
+        Command::SetRadius { pattern, radius_mm } => match radius_mm {
+            None => format!("no goniometer radius for {pattern}"),
+            Some(radius) => format!("goniometer radius of {pattern}: {radius} mm"),
+        },
+        Command::SetSampling { pattern, sampling } => match sampling {
+            Sampling::Point => format!("{pattern} is a step scan"),
+            Sampling::Bins { width } => format!("{pattern} is in bins of {width}°"),
         },
         Command::SetExcluded { pattern, regions } => match regions.is_empty() {
             true => format!("nothing excluded from {pattern}"),

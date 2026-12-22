@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use egui_kittest::kittest::Queryable as _;
-use hrpd_engine::{BackgroundSpec, PeakShape, TermSpec};
+use hrpd_engine::{BackgroundSpec, PeakShape, Sampling, TermSpec};
 use hrpd_gui::forms::kind;
 use hrpd_gui::model::{example_name, shape_name};
 use hrpd_gui::session::Session;
@@ -189,6 +189,18 @@ fn every_command_has_a_widget() {
     enters(&mut screen, AXIAL, "");
     chooses(&mut screen, "shape first: shape", "gaussian");
     enters(&mut screen, "polynomial terms first: background terms", "3");
+    let radius = "radius (mm) first: radius";
+    enters(&mut screen, radius, "217.5");
+    let bins = "bin width (°) first: sampling";
+    enters(&mut screen, bins, "0.02");
+    screen.reach(bins);
+    screen.settle();
+    screen.picture("sampling");
+    let setup = &screen.session().view().snapshot.experiment.patterns[0].setup;
+    assert_eq!(setup.radius_mm, Some(217.5));
+    assert_eq!(setup.sampling, Sampling::Bins { width: 0.02 });
+    enters(&mut screen, radius, "");
+    enters(&mut screen, bins, "");
     changes(&mut screen, "correction", |s| {
         s.reach("Add correction");
         s.click("Add correction");
