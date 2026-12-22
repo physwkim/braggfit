@@ -580,11 +580,11 @@ fn a_second_wavelength_with_widths_of_its_own() {
 }
 
 #[test]
-fn excluded_regions_hold_their_low_edge_alone() {
+fn excluded_regions_hold_both_edges() {
     let angles = project(SINGLE).angles();
     assert_eq!((angles[0], angles[angles.len() - 1]), (20.0, 100.0));
     let near = |x: f64| angles.iter().any(|a| (a - x).abs() < 1.0e-6);
-    assert!(near(29.98) && !near(30.0) && !near(31.48) && near(31.5));
+    assert!(near(29.98) && !near(30.0) && !near(31.5) && near(31.52));
 }
 
 #[test]

@@ -455,7 +455,7 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
         let regions = setting.pattern.excluded.iter();
         regions
             .map(|r| r.item.map(Number::get))
-            .any(|[a, b]| (a..b).contains(&x))
+            .any(|[a, b]| (a..=b).contains(&x))
     };
     let mut kept = scan.only(|_, x| !excluded(x));
     let ends = |data: &Data| Some([*data.two_theta.first()?, *data.two_theta.last()?]);
