@@ -1214,6 +1214,7 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     }
     let shown = set(json!({ "corrections": [], "resolution": { "path": "made.irf", "res": 1 } }));
     taken.insert(kind(&shown["in_use"][0]["corrections"][0]));
+    taken.extend(setup::NOT_OFFERED.map(|(kind, _)| kind.to_owned()));
     assert_eq!(taken, variants::<TermSpec>(json!("no such")));
 
     let mut taken = BTreeSet::new();

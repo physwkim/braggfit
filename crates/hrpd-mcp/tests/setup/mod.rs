@@ -10,6 +10,12 @@ use hrpd_project::{Origin, Snapshot};
 /// Fields that neither the tools nor the window change on purpose, each with the reason.
 const NOT_REACHED: [(&str, &str); 0] = [];
 
+/// Kinds of [`hrpd_engine::TermSpec`] that are not offered, each with the reason.
+pub const NOT_OFFERED: [(&str, &str); 1] = [(
+    "magnetic_lines",
+    "needs a phase with a magnetic structure, which no tool or widget makes yet",
+)];
+
 /// Without `..`, so that a new field does not compile until it is written down here. The tests then
 /// fail until a tool and a widget change it, or [`NOT_REACHED`] says why none does.
 fn fields(setup: &Setup) -> Vec<(&'static str, String)> {

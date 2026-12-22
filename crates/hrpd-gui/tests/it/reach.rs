@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::common::{folder, save, two_patterns};
 use crate::screen::{SIZES, Screen};
-use crate::setup::assert_every_field_was_changed;
+use crate::setup::{NOT_OFFERED, assert_every_field_was_changed};
 
 fn commands() -> BTreeSet<String> {
     variants::<Command>(json!("no such"))
@@ -333,6 +333,7 @@ fn every_correction_shape_and_background_has_a_widget() {
             enters(&mut screen, AXIAL, "");
         }
     }
+    reached[0].extend(NOT_OFFERED.map(|(kind, _)| kind.to_owned()));
     assert_eq!(
         reached,
         [
