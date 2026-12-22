@@ -323,6 +323,18 @@ fn snap(value: f64) -> f64 {
     }
 }
 
+/// A wave vector whose components have their special values to within the tolerance, with those.
+pub(crate) fn exact(k: [f64; 3]) -> [f64; 3] {
+    k.map(|c| {
+        let nearest = snap(c);
+        if (c - nearest).abs() < TOLERANCE {
+            nearest
+        } else {
+            c
+        }
+    })
+}
+
 pub(crate) fn is_whole(value: f64) -> bool {
     (value - value.round()).abs() < TOLERANCE
 }

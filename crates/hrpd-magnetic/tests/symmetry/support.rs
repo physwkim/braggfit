@@ -33,3 +33,44 @@ pub fn group(cell: [f64; 6], generators: &[&str]) -> SpaceGroup {
         .collect();
     SpaceGroup::new(cell, &operations).unwrap()
 }
+
+/// Every kind of wave vector: inside the zone and on its boundary, with and without the phases of
+/// screw axes and glide planes, and little groups up to the largest.
+pub fn cases() -> Vec<([f64; 6], &'static [&'static str], [f64; 3])> {
+    let third = 1.0 / 3.0;
+    let mut cases = Vec::new();
+    for k in [
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [0.5; 3],
+        [0.5, 0.0, 1.0],
+        [0.0, 0.0, 0.37],
+        [0.21; 3],
+        [0.1, 0.23, 0.37],
+    ] {
+        cases.push((CUBIC, FD3M, k));
+    }
+    for k in [[0.0; 3], [0.0, 0.0, 1.0], [0.5; 3], [0.5, 0.5, 0.0]] {
+        cases.push((CUBIC, IA3D, k));
+    }
+    for k in [
+        [0.0, 0.0, 0.5],
+        [0.5, 0.0, 0.0],
+        [third, third, 0.0],
+        [third, third, 0.5],
+        [0.0, 0.0, 0.2],
+    ] {
+        cases.push((HEXAGONAL, P3M1, k));
+    }
+    for k in [
+        [0.0; 3],
+        [0.0, 0.5, 0.5],
+        [0.5; 3],
+        [0.5, 0.0, 0.0],
+        [0.0, 0.0, 0.23],
+        [0.5, 0.0, 0.23],
+    ] {
+        cases.push((ORTHORHOMBIC, PNMA, k));
+    }
+    cases
+}

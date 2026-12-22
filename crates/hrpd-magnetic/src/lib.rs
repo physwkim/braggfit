@@ -14,14 +14,17 @@ mod factor;
 mod form_factor;
 mod operation;
 mod reflection;
+mod representation;
 mod star;
 mod structure;
 mod table;
 
 pub use factor::LENGTH_PER_MAGNETON;
 pub use form_factor::{FormFactor, RadialIntegral};
+pub use num_complex::Complex64;
 pub use operation::{Fourth, Operation};
 pub use reflection::{Reflection, Strength};
+pub use representation::Representation;
 pub use star::{Arm, Orbit, SpaceGroup, Star};
 pub use structure::{Atom, Displacement, Model, Moment, Parameter, Part, Structure};
 pub use table::Table;
