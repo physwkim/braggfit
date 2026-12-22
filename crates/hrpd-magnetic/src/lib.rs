@@ -13,8 +13,17 @@
 //! vectors ([`ModeModel`]), which a [`Star`] computes from the space group and the wave vector.
 //!
 //! In a [`ModulatedStructure`] positions, occupancies and moments are waves with harmonics, under
-//! operations of superspace. It gives nuclear and magnetic intensity together, and its waves run
-//! with the position of the atom, not with that of its cell.
+//! operations of superspace. It gives nuclear and magnetic intensity together.
+//!
+//! The two count a wave from different places. For an atom at r in the cell at R:
+//!
+//! | | moment |
+//! |---|---|
+//! | [`Structure`] | `real·cos(2πk·R) + imaginary·sin(2πk·R)` |
+//! | [`ModulatedStructure`] | `cosine·cos(2πk·(R + r)) + sine·sin(2πk·(R + r))` |
+//!
+//! with r the average position, so that they are the same moments where
+//! `real + i·imaginary = (cosine + i·sine)·exp(−2πi k·r)`.
 
 mod basis;
 mod cell;

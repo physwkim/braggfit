@@ -536,15 +536,17 @@ fn a_wave_of_moments_alone_is_that_of_a_plain_structure() {
         }),
         ..general(1.0)
     };
-    let (sine, cosine) = (TAU * dot(k, position)).sin_cos();
+    let turn = Complex64::cis(-TAU * dot(k, position));
+    let turned: [Complex64; 3] =
+        std::array::from_fn(|a| Complex64::new(wave.cosine[a], wave.sine[a]) * turn);
     let plain = Atom {
         position,
         occupancy: atom.occupancy,
         displacement: atom.displacement,
         form_factor: factor(22.0),
         moments: vec![Moment {
-            real: std::array::from_fn(|a| cosine * wave.cosine[a] + sine * wave.sine[a]),
-            imaginary: std::array::from_fn(|a| cosine * wave.sine[a] - sine * wave.cosine[a]),
+            real: turned.map(|m| m.re),
+            imaginary: turned.map(|m| m.im),
         }],
     };
     let plain = Structure::new(Model {
