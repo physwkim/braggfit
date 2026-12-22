@@ -68,7 +68,11 @@ const INDICES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0
 const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
 /// The engine's, for site symmetry.
 const TOLERANCE: f64 = 1.0e-4;
+/// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
+const DEUTERIUM: f64 = 6.671;
 const DEFAULT_RADIUS: f64 = 200.0;
+/// The program's intensities over ours for neutrons at the same scale.
+const NEUTRON: f64 = 0.005;
 
 fn is_active(param: Param) -> bool {
     param.item.value.get() != 0.0 || param.item.is_refined()
@@ -111,6 +115,10 @@ struct Member<'a> {
 impl Setting<'_> {
     fn line(&self) -> usize {
         self.pattern.control.line
+    }
+
+    fn is_neutron(&self) -> bool {
+        [1, 3].contains(&self.pattern.control.item.job)
     }
 }
 
@@ -222,7 +230,7 @@ fn files(
         let Member {
             contribution, name, ..
         } = member;
-        check_phase(member, log);
+        check_phase(&setting, member, log);
         let Some(converted) = structure(&setting, member, lebail, &mut links, log) else {
             continue;
         };
@@ -278,19 +286,9 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
         line,
         item: control,
     } = pattern.control;
-    if ![0, 2].contains(&control.job) {
-        log.fatal(
-            line,
-            "Job",
-            format!("{}: only X-rays, 0 and 2, are supported", control.job),
-        );
-    }
-    if control.npr != 7 {
-        let reason = format!(
-            "{}: only the Thompson-Cox-Hastings function, 7, is supported",
-            control.npr
-        );
-        log.fatal(line, "Npr", reason);
+    if !(0..=3).contains(&control.job) {
+        let reason = format!("{}: only constant wavelengths, 0 to 3", control.job);
+        log.fatal(line, "Job", reason);
     }
     if control.res != 0 {
         log.fatal(
@@ -351,7 +349,7 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
             "the correction for a beam wider than the sample",
         );
     }
-    for scattering in &pattern.scattering {
+    for scattering in pattern.scattering.iter().filter(|_| !setting.is_neutron()) {
         if !matches!(scattering.item.form, Form::Tabulated) {
             let reason = "own form factor; the table of the engine takes its place";
             log.drop(scattering.line, &scattering.item.name, reason);
@@ -484,23 +482,12 @@ fn optics(
     if !split {
         writeln!(toml, "wavelength = {first:?}").ok()?;
     }
-    let (k, monochromator) = (optics.rpolarz.get(), optics.cthm.get());
-    let ilo = pattern.control.item.ilo;
-    let (constant, cosine) = match ilo {
-        0 => (0.5, 0.5 * monochromator),
-        3 => (0.5 * (1.0 - k), 0.5 * k),
-        _ => {
-            let reason = format!("{ilo}: only 0 and 3 are supported");
-            log.fatal(pattern.control.line, "Ilo", reason);
-            return None;
-        }
+    let intensity = if setting.is_neutron() {
+        toml.push_str("radiation = \"neutron\"\n");
+        NEUTRON
+    } else {
+        polarization(setting, toml, log)?
     };
-    if constant < 0.0 || cosine < 0.0 {
-        log.fatal(line, "Cthm Rpolarz", "give a negative polarization factor");
-        return None;
-    }
-    let intensity = constant + cosine;
-    writeln!(toml, "polarization = {:?}", constant / intensity).ok()?;
     axial(setting, toml, links, log);
 
     let shifts = pattern.shifts;
@@ -605,6 +592,30 @@ fn optics(
             log.drop(shifts.sysin.line, "SySin", reason);
         }
     }
+    Some(intensity)
+}
+
+/// `polarization`. Returns by how much the program's intensities exceed ours for it.
+fn polarization(setting: &Setting, toml: &mut String, log: &mut Log) -> Option<f64> {
+    let pattern = setting.pattern;
+    let At { line, item: optics } = pattern.optics;
+    let (k, monochromator) = (optics.rpolarz.get(), optics.cthm.get());
+    let ilo = pattern.control.item.ilo;
+    let (constant, cosine) = match ilo {
+        0 => (0.5, 0.5 * monochromator),
+        3 => (0.5 * (1.0 - k), 0.5 * k),
+        _ => {
+            let reason = format!("{ilo}: only 0 and 3 are supported");
+            log.fatal(pattern.control.line, "Ilo", reason);
+            return None;
+        }
+    };
+    if constant < 0.0 || cosine < 0.0 {
+        log.fatal(line, "Cthm Rpolarz", "give a negative polarization factor");
+        return None;
+    }
+    let intensity = constant + cosine;
+    writeln!(toml, "polarization = {:?}", constant / intensity).ok()?;
     Some(intensity)
 }
 
@@ -772,7 +783,7 @@ fn background(
     }
 }
 
-fn check_phase(member: &Member, log: &mut Log) {
+fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     let Member {
         phase,
         contribution,
@@ -789,12 +800,14 @@ fn check_phase(member: &Member, log: &mut Log) {
             format!("{}: this phase has another peak shape", control.npr),
         );
     }
-    if ![0, 2].contains(&control.jtyp) {
-        log.fatal(
-            line,
-            "Jtyp",
-            format!("{}: this phase is not of X-rays", control.jtyp),
-        );
+    let own: &[i32] = if setting.is_neutron() {
+        &[0, 1, 3]
+    } else {
+        &[0, 2]
+    };
+    if !own.contains(&control.jtyp) {
+        let reason = format!("{}: not the radiation of the pattern", control.jtyp);
+        log.fatal(line, "Jtyp", reason);
     }
     if control.irf != 0 {
         log.drop(
@@ -937,6 +950,9 @@ fn species(kind: &str) -> Option<(String, String)> {
     let letters: String = kind.chars().take_while(char::is_ascii_alphabetic).collect();
     let mut symbol = letters.to_ascii_lowercase();
     symbol.get_mut(..1)?.make_ascii_uppercase();
+    if symbol == "D" {
+        symbol = "H".into();
+    }
     xray_species_metadata(&symbol)?;
     let rest = &kind[letters.len()..];
     let digits: String = rest.chars().filter(char::is_ascii_digit).collect();
@@ -1392,6 +1408,7 @@ fn atoms(
         .starts_with('R')
         && cell.gamma_deg != 120.0;
     let mut anomalous = Vec::new();
+    let mut lengths = Vec::new();
     let mut together = Vec::new();
     let mut tensor_loop = Vec::new();
     for Placed {
@@ -1507,7 +1524,21 @@ fn atoms(
 
         let given = (setting.pattern.scattering.iter())
             .find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
-        if let Some(given) = given {
+        if setting.is_neutron() {
+            match given {
+                Some(given) => {
+                    let length = 10.0 * given.item.dfp.get();
+                    lengths.push(format!("{label} = {length:?}"));
+                }
+                None if atom.kind.eq_ignore_ascii_case("D") => {
+                    lengths.push(format!("{label} = {DEUTERIUM:?}"));
+                }
+                None => {
+                    let reason = "scattering lengths come from the table of the engine";
+                    log.note(setting.pattern.optics.line, "scattering lengths", reason);
+                }
+            }
+        } else if let Some(given) = given {
             let [real, imaginary] = [given.item.dfp, given.item.dfpp].map(Number::get);
             anomalous.push(format!("{label} = [{real:?}, {imaginary:?}]"));
         } else {
@@ -1526,7 +1557,11 @@ fn atoms(
         }
     }
     links.refine_together(together, bov, log);
+    if !lengths.is_empty() {
+        writeln!(toml, "lengths = {{ {} }}", lengths.join(", ")).ok()?;
+    }
     match anomalous.is_empty() {
+        true if setting.is_neutron() => {}
         true => toml.push_str("anomalous = \"table\"\n"),
         false => writeln!(toml, "anomalous = {{ {} }}", anomalous.join(", ")).ok()?,
     }

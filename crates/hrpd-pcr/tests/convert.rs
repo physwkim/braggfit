@@ -479,15 +479,30 @@ fn what_cannot_be_held_is_refused_or_left_out() {
     let p = dropping(&asymmetric);
     assert!(p.notes().contains("line 61: Asy1 to Asy4: left out"));
 
-    let neutrons = with(SINGLE, "   0   7   2   4", "   1   7   2   4");
-    let options = Options {
-        drop_unsupported: true,
-        ..Options::default()
-    };
-    let refused = attempt(&neutrons, &options).err().unwrap();
-    assert!(refused.contains("line 4: Job"), "{refused}");
     let unknown = with(SINGLE, "Zn      ZN  ", "Zn      QQ  ");
     assert!(refusal(&unknown).contains("line 51: Zn: \"QQ\" is not a known kind"));
+}
+
+#[test]
+fn neutrons_have_scattering_lengths_and_no_polarization() {
+    let neutrons = with(SINGLE, "   0   7   2   4", "   1   7   2   4");
+    let p = project(&with(&neutrons, "Zn      ZN  ", "Zn      D   "));
+    let instrument = &p.toml["instrument"];
+    assert_eq!(instrument["radiation"].as_str(), Some("neutron"));
+    assert!(instrument.get("polarization").is_none());
+    let phase = |i: usize| p.toml["phase"].as_array().unwrap()[i].as_table().unwrap();
+    near(phase(0)["lengths"]["Zr"].as_float().unwrap(), -1.86);
+    assert!(!phase(0).contains_key("anomalous"));
+    near(phase(1)["lengths"]["Zn"].as_float().unwrap(), 6.671);
+    assert!(p.file("Hexagonal.cif").contains("\nZn H 0.3"));
+    let xrays = project(SINGLE);
+    let of = |p: &Project| p.value("Cubic/scale");
+    near(of(&p), of(&xrays) * 0.005 / polarized());
+}
+
+/// Polarization factor at 2θ = 0 with the monochromator of the fixture.
+fn polarized() -> f64 {
+    0.5 + 0.5 * 0.8
 }
 
 #[test]
