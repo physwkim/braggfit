@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hrpd_engine::{Line, Phase, Setup, State, Weighting};
+use hrpd_engine::{Line, Phase, Sampling, Setup, State, Weighting};
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
 use serde::Deserialize;
@@ -29,9 +29,25 @@ pub struct Input {
 #[serde(deny_unknown_fields)]
 struct Data {
     file: PathBuf,
+    sampling: SamplingEntry,
     min: Option<f64>,
     max: Option<f64>,
     weighting: Option<String>,
+}
+
+/// `"point"` for a step scan, `{ bin_width = … }` (degrees) for a histogram.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SamplingEntry {
+    Point,
+    #[serde(untagged)]
+    Bins(Bins),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bins {
+    bin_width: f64,
 }
 
 #[derive(Deserialize)]
@@ -163,6 +179,10 @@ impl Input {
         let instrument = &self.instrument;
         let mut project = Project::new(Setup {
             data,
+            sampling: match self.data.sampling {
+                SamplingEntry::Point => Sampling::Point,
+                SamplingEntry::Bins(Bins { bin_width: width }) => Sampling::Bins { width },
+            },
             weighting: None,
             lines: instrument.lines()?,
             // p = 1 leaves the Lorentz factor alone.

@@ -7,7 +7,7 @@ use phasesmith_core::cw::ConstantWavelengthInstrument;
 use phasesmith_core::fcj::FcjGeometry;
 use phasesmith_core::{
     Accumulation, GridView, OwnedCwContributionArrays, OwnedCwContributions, ProfileAccuracy,
-    SupportPolicy, accumulate_cw_contributions_with_accuracy,
+    SupportPolicy, TchShape, TchWidths, accumulate_cw_contributions_with_accuracy,
 };
 use phasesmith_crystallography::{
     IntegratedIntensityCorrectionModel, P1ParameterLayout, PreparedXrayScattering,
@@ -19,7 +19,8 @@ use phasesmith_workflows::{
     cw_lattice_geometry,
 };
 
-use crate::model::{Params, Phase, Setup, State};
+use crate::model::{Line, Params, Phase, Setup, State};
+use crate::sampling::{self, Nodes};
 use crate::{EngineError, upstream};
 
 /// Truncating the Lorentzian tails biases weak high-angle lines, so nothing is cut off.
@@ -101,10 +102,20 @@ pub(crate) struct Evaluation {
     pub reflections: Vec<Column>,
 }
 
+/// How the bins are sampled.
+#[derive(Default)]
+struct Dense {
+    /// Nodes in each marked point; the others have one.
+    count: usize,
+    points: Vec<bool>,
+}
+
 pub(crate) struct Model<'a> {
     setup: &'a Setup,
     phases: Vec<PhaseModel>,
     entries: BTreeMap<String, Entry>,
+    nodes: Nodes,
+    dense: Dense,
 }
 
 pub(crate) const PROFILE: [(&str, f64); 7] = [
@@ -196,6 +207,17 @@ impl Widths {
             lorentzian_row: [lorentz * secant, lorentz * tan],
         }
     }
+
+    /// Of the whole peak, with the emission line's own width.
+    fn fwhm(&self, floor: f64, line: f64) -> Result<f64, EngineError> {
+        let gaussian = (8.0 * std::f64::consts::LN_2 * (self.variance + floor)).sqrt();
+        TchShape::from_component_fwhm(TchWidths {
+            gaussian_fwhm: gaussian,
+            lorentzian_fwhm: self.lorentzian + line,
+        })
+        .map(|shape| shape.total_fwhm)
+        .map_err(upstream)
+    }
 }
 
 struct Peaks {
@@ -215,6 +237,18 @@ struct Peaks {
     d_factor_d_spacing: Vec<f64>,
     d_position_d_spacing: Vec<f64>,
     d_position_d_displacement: Vec<f64>,
+}
+
+/// One line over the angles its axial divergence spreads it.
+struct Arc {
+    low: f64,
+    high: f64,
+    fwhm: f64,
+}
+
+/// Bragg's law differentiated: Δ(2θ) = 2 tan θ Δλ/λ (degrees).
+fn line_width(line: &Line, position: f64) -> f64 {
+    (2.0 * (0.5 * position).to_radians().tan() * line.width / line.wavelength).to_degrees()
 }
 
 struct Structure {
@@ -322,6 +356,8 @@ impl<'a> Model<'a> {
             setup,
             phases,
             entries,
+            nodes: Nodes::default(),
+            dense: Dense::default(),
         })
     }
 
@@ -379,7 +415,7 @@ impl<'a> Model<'a> {
     }
 
     /// Generate every reflection any emission line can bring near the data within the
-    /// lattice bounds.
+    /// lattice bounds, and place the nodes for the peak widths at `params`.
     pub fn with_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
         let x = &self.setup.data.two_theta;
         let low = (x[0] - MARGIN).max(0.5 * x[0]);
@@ -413,6 +449,14 @@ impl<'a> Model<'a> {
             model.first = first;
             first += model.hkl.len();
         }
+        self.check_widths(params)?;
+        self.dense = self.dense(params, 1.0)?;
+        self.nodes = Nodes::new(
+            &self.setup.data.two_theta,
+            self.setup.sampling,
+            self.dense.count,
+            &self.dense.points,
+        )?;
         Ok(self)
     }
 
@@ -452,6 +496,14 @@ impl<'a> Model<'a> {
         self.phases.iter().map(|phase| phase.hkl.len()).sum()
     }
 
+    /// Finger, Cox & Jephcoat, J. Appl. Cryst. 27 (1994) 892, eq. (4) at h = S + H: the axial arc
+    /// of a line at 2θ ends where cos 2φ is this factor times cos 2θ.
+    fn axial_stretch(&self, params: &Params) -> f64 {
+        self.setup.axial.map_or(1.0, |_| {
+            1.0f64.hypot(params["pattern/S_L"].value + params["pattern/H_L"].value)
+        })
+    }
+
     /// Observed 2θ (degrees) of spacing `d`; `None` when Bragg's law has no solution.
     ///
     /// Displacement shifts Bragg-Brentano lines by -2 s cos θ / R: Cline et al., J. Res.
@@ -464,9 +516,7 @@ impl<'a> Model<'a> {
         let position =
             (2.0 * sine.asin() - 2.0 * displacement).to_degrees() + params["pattern/zero"].value;
         // The Finger-Cox-Jephcoat profile needs the whole axial arc on one side of 0 and 180°.
-        let arc = self.setup.axial.map_or(1.0, |_| {
-            1.0f64.hypot(params["pattern/S_L"].value + params["pattern/H_L"].value)
-        });
+        let arc = self.axial_stretch(params);
         let inside = position > 0.0 && position < 180.0;
         (sine < 1.0 && inside && position.to_radians().cos().abs() * arc < 1.0).then_some(position)
     }
@@ -641,15 +691,12 @@ impl<'a> Model<'a> {
                     let shift = self.setup.radius_mm.map_or(0.0, |radius| {
                         params["pattern/displacement"].value / radius * sine
                     });
-                    // Bragg's law differentiated: Δ(2θ) = 2 tan θ Δλ/λ.
                     let theta = (0.5 * position).to_radians();
                     let relative = line.width / line.wavelength;
                     peaks.position.push(position);
                     peaks.intensity.push(scale * factor * strength);
                     peaks.strength.push(strength);
-                    peaks
-                        .width
-                        .push((2.0 * theta.tan() * relative).to_degrees());
+                    peaks.width.push(line_width(line, position));
                     peaks.d_width.push(relative / (theta.cos() * theta.cos()));
                     peaks.owner.push((p, r));
                     peaks.factor.push(factor);
@@ -685,8 +732,70 @@ impl<'a> Model<'a> {
         gaussian.chain(lorentzian).collect()
     }
 
+    /// Smallest FWHM (degrees) over the data, without emission-line width.
+    fn narrowest(&self, params: &Params) -> Result<f64, EngineError> {
+        let (coefficients, floor) = (width_coefficients(params)?, self.variance_floor());
+        let mut narrowest = f64::INFINITY;
+        for (two_theta, ..) in self.width_limits() {
+            let widths = Widths::new(coefficients, two_theta, floor);
+            narrowest = narrowest.min(widths.fwhm(floor, 0.0)?);
+        }
+        Ok(narrowest)
+    }
+
+    /// Several nodes for the points near a line, `margin` FWHM included.
+    fn dense(&self, params: &Params, margin: f64) -> Result<Dense, EngineError> {
+        let sampling = self.setup.sampling;
+        let x = &self.setup.data.two_theta;
+        let mut dense = Dense {
+            count: sampling::count(sampling, self.narrowest(params)?)?,
+            points: vec![false; x.len()],
+        };
+        if dense.count > 1 {
+            for line in self.arcs(params)? {
+                let reach = sampling::reach(sampling, line.fwhm) + margin * line.fwhm;
+                let first = x.partition_point(|&x| x < line.low - reach);
+                let end = x.partition_point(|&x| x <= line.high + reach);
+                dense.points[first..end].fill(true);
+            }
+        }
+        Ok(dense)
+    }
+
+    /// Whether the nodes chosen for earlier parameters still serve at these.
+    pub fn nodes_serve(&self, params: &Params) -> Result<bool, EngineError> {
+        let needed = self.dense(params, 0.0)?;
+        let mut pairs = needed.points.iter().zip(&self.dense.points);
+        Ok(needed.count <= self.dense.count && pairs.all(|(needed, have)| *have || !needed))
+    }
+
+    /// Every line of every reflection.
+    fn arcs(&self, params: &Params) -> Result<Vec<Arc>, EngineError> {
+        let (coefficients, floor) = (width_coefficients(params)?, self.variance_floor());
+        let stretch = self.axial_stretch(params);
+        let mut arcs = Vec::new();
+        for (p, phase) in self.phases.iter().enumerate() {
+            let (d, _) = spacing(phase, &self.lattice_values(p, params)?)?;
+            for line in &self.setup.lines {
+                for &d in &d {
+                    let Some(position) = self.position(line.wavelength, d, params) else {
+                        continue;
+                    };
+                    let end = (position.to_radians().cos() * stretch).acos().to_degrees();
+                    let widths = Widths::new(coefficients, position, floor);
+                    arcs.push(Arc {
+                        low: position.min(end),
+                        high: position.max(end),
+                        fwhm: widths.fwhm(floor, line_width(line, position))?,
+                    });
+                }
+            }
+        }
+        Ok(arcs)
+    }
+
     /// Reject parameters without a positive width; `slack` absorbs rounding at the limit.
-    pub fn check_widths(&self, params: &Params) -> Result<(), EngineError> {
+    fn check_widths(&self, params: &Params) -> Result<(), EngineError> {
         let slack = self.variance_floor();
         for (two_theta, offset, coefficients) in self.width_limits() {
             let mut total = offset + slack;
@@ -712,7 +821,7 @@ impl<'a> Model<'a> {
 
     fn profile(&self, params: &Params, peaks: &Peaks) -> Result<Accumulation, EngineError> {
         let at = |i: usize| value(params, PROFILE[i].0);
-        let coefficients = [at(0)?, at(1)?, at(2)?, at(3)?, at(4)?];
+        let coefficients = width_coefficients(params)?;
         let floor = self.variance_floor();
         let widths: Vec<Widths> = peaks
             .position
@@ -767,7 +876,7 @@ impl<'a> Model<'a> {
             None => None,
         };
         accumulate_cw_contributions_with_accuracy(
-            GridView::new(&self.setup.data.two_theta).map_err(upstream)?,
+            GridView::new(&self.nodes.x).map_err(upstream)?,
             &peaks.position,
             &peaks.intensity,
             ConstantWavelengthInstrument {
@@ -785,19 +894,18 @@ impl<'a> Model<'a> {
             geometry.is_some(),
             execution(),
         )
+        .map(|fine| self.nodes.mean_profile(fine))
         .map_err(upstream)
     }
 
     /// Chebyshev polynomials of the first kind over the measured range.
     fn chebyshev(&self, order: usize) -> Vec<f64> {
-        let x = &self.setup.data.two_theta;
-        let (low, high) = (x[0], x[x.len() - 1]);
-        x.iter()
-            .map(|x| {
-                let t: f64 = (2.0 * x - low - high) / (high - low);
-                (order as f64 * t.clamp(-1.0, 1.0).acos()).cos()
-            })
-            .collect()
+        let [low, high] = self.nodes.range;
+        let values = self.nodes.x.iter().map(|x| {
+            let t: f64 = (2.0 * x - low - high) / (high - low);
+            (order as f64 * t.clamp(-1.0, 1.0).acos()).cos()
+        });
+        self.nodes.mean(values.collect())
     }
 
     /// The pattern at `params` and its derivatives by `wanted`.
@@ -998,6 +1106,14 @@ impl<'a> Model<'a> {
     }
 }
 
+fn width_coefficients(params: &Params) -> Result<[f64; WIDTHS], EngineError> {
+    let mut coefficients = [0.0; WIDTHS];
+    for (coefficient, (name, _)) in coefficients.iter_mut().zip(PROFILE) {
+        *coefficient = value(params, name)?;
+    }
+    Ok(coefficients)
+}
+
 fn value(params: &Params, name: &str) -> Result<f64, EngineError> {
     params
         .get(name)
@@ -1010,10 +1126,15 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::{Line, Weighting, initial_parameters};
+    use crate::{Line, Sampling, Weighting, calculate, initial_parameters};
 
-    fn setup() -> Setup {
-        let two_theta: Vec<f64> = (0..900).map(|i| 12.0 + 0.04 * f64::from(i)).collect();
+    fn setup(sampling: Sampling) -> Setup {
+        let points = if sampling == Sampling::Point {
+            900
+        } else {
+            300
+        };
+        let two_theta: Vec<f64> = (0..points).map(|i| 12.0 + 0.04 * f64::from(i)).collect();
         let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
         let line = |wavelength, weight, width| Line {
             wavelength,
@@ -1026,6 +1147,7 @@ mod tests {
                 two_theta,
                 sigma: None,
             },
+            sampling,
             weighting: Some(Weighting::Sqrt),
             lines: vec![line(1.5406, 1.0, 5.0e-4), line(1.5444, 0.5, 6.0e-4)],
             polarization: 0.55,
@@ -1037,9 +1159,10 @@ mod tests {
         }
     }
 
-    fn check(intensities: &Intensities, structural: bool) {
-        let setup = setup();
+    fn check(sampling: Sampling, intensities: &Intensities, structural: bool) {
+        let setup = setup(sampling);
         let mut params = initial_parameters(&setup).unwrap();
+        params.get_mut("g/scale").unwrap().value = 1.0;
         params.get_mut("pattern/displacement").unwrap().value = 0.1;
         params.get_mut("pattern/W").unwrap().value = 0.01;
         let model = Model::new(&setup)
@@ -1084,13 +1207,95 @@ mod tests {
         assert!(failed.is_empty(), "{failed:?}");
     }
 
+    /// Bins as wide as the data step, which is about half the FWHM.
+    const BINS: Sampling = Sampling::Bins { width: 0.04 };
+
     #[test]
     fn structure_derivatives_match_finite_differences() {
-        check(&Intensities::Structure, true);
+        check(Sampling::Point, &Intensities::Structure, true);
     }
 
     #[test]
     fn extracted_derivatives_match_finite_differences() {
-        check(&Intensities::Extracted(&[]), false);
+        check(Sampling::Point, &Intensities::Extracted(&[]), false);
+    }
+
+    #[test]
+    fn binned_structure_derivatives_match_finite_differences() {
+        check(BINS, &Intensities::Structure, true);
+    }
+
+    #[test]
+    fn binned_extracted_derivatives_match_finite_differences() {
+        check(BINS, &Intensities::Extracted(&[]), false);
+    }
+
+    /// One LaB6 line at a time against the mean of 500 points per bin.
+    #[test]
+    fn binned_profile_is_the_mean_over_the_bin() {
+        const FINE: usize = 500;
+        const FWHM: f64 = 0.01;
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+        let phase = Phase::from_cif("g", &cif).unwrap();
+        let on_grid = |two_theta: Vec<f64>, sampling, axial| Setup {
+            data: hrpd_io::Pattern {
+                intensity: vec![1.0; two_theta.len()],
+                two_theta,
+                sigma: None,
+            },
+            lines: vec![Line::sharp(0.62)],
+            radius_mm: None,
+            axial,
+            phases: vec![phase.clone()],
+            background_terms: 2,
+            ..setup(sampling)
+        };
+        for (center, axial) in [(8.56, None), (8.56, Some([0.002, 0.004])), (50.0, None)] {
+            for lorentzian in [false, true] {
+                for width in [0.3 * FWHM, FWHM, 3.0 * FWHM] {
+                    let bins: Vec<f64> = (-30..30).map(|i| center + width * f64::from(i)).collect();
+                    let fine = bins
+                        .iter()
+                        .flat_map(|x| {
+                            (0..FINE)
+                                .map(move |i| x + width * ((i as f64 + 0.5) / FINE as f64 - 0.5))
+                        })
+                        .collect();
+                    let binned = on_grid(bins, Sampling::Bins { width }, axial);
+                    let fine = on_grid(fine, Sampling::Point, axial);
+                    let mut params: Params = Model::new(&binned)
+                        .unwrap()
+                        .defaults()
+                        .map(|(name, value)| {
+                            let state = State::Fixed;
+                            (name.clone(), crate::Param { value, state })
+                        })
+                        .collect();
+                    // The Gaussian part cannot be below a tenth of the step.
+                    let gaussian = if lorentzian { 0.11 * width } else { FWHM };
+                    let half: f64 = 0.5 * center;
+                    params.get_mut("pattern/W").unwrap().value =
+                        gaussian * gaussian / (8.0 * std::f64::consts::LN_2);
+                    params.get_mut("pattern/X").unwrap().value = if lorentzian {
+                        FWHM * half.to_radians().cos()
+                    } else {
+                        0.0
+                    };
+                    let dense = calculate(&fine, &params).unwrap().calculated;
+                    let height = dense.iter().copied().fold(0.0, f64::max);
+                    let binned = calculate(&binned, &params).unwrap().calculated;
+                    let worst = dense
+                        .as_chunks::<FINE>()
+                        .0
+                        .iter()
+                        .map(|chunk| chunk.iter().sum::<f64>() / FINE as f64)
+                        .zip(&binned)
+                        .map(|(mean, b)| (mean - b).abs() / height)
+                        .fold(0.0, f64::max);
+                    println!("{center} {axial:?} {lorentzian} {width} {worst:.1e}");
+                    assert!(height > 0.0 && worst < 1e-4, "{worst:e}");
+                }
+            }
+        }
     }
 }

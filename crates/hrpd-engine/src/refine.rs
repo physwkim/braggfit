@@ -65,7 +65,6 @@ pub struct Calculation {
 pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineError> {
     let params = apply_ties(params)?;
     let model = Model::new(setup)?.with_reflections(&params)?;
-    model.check_widths(&params)?;
     let result = model.evaluate(&params, &Intensities::Structure, &[])?;
     Ok(Calculation {
         calculated: result.y,
@@ -98,9 +97,32 @@ fn apply_ties(params: &Params) -> Result<Params, EngineError> {
 
 /// Refine the free parameters. The inputs are not modified.
 pub fn rietveld(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome, EngineError> {
-    let params = apply_ties(params)?;
-    let model = Model::new(setup)?.with_reflections(&params)?;
-    refine(setup, &model, &params, None, cancel)
+    settle(
+        &apply_ties(params)?,
+        |params| Model::new(setup)?.with_reflections(params),
+        |model, params| refine(setup, model, params, None, cancel),
+        |_, _| true,
+    )
+}
+
+/// The reflections and the nodes in each bin stay fixed during a fit, so that χ² is smooth. Fit
+/// once more when the result calls for others.
+fn settle<'a>(
+    params: &Params,
+    build: impl Fn(&Params) -> Result<Model<'a>, EngineError>,
+    fit: impl Fn(&Model, &Params) -> Result<Outcome, EngineError>,
+    same: impl Fn(&Model, &Model) -> bool,
+) -> Result<Outcome, EngineError> {
+    let model = build(params)?;
+    let outcome = fit(&model, params)?;
+    if outcome.status != Status::Converged {
+        return Ok(outcome);
+    }
+    let again = build(&outcome.params)?;
+    if same(&model, &again) && model.nodes_serve(&outcome.params)? {
+        return Ok(outcome);
+    }
+    fit(&again, &outcome.params)
 }
 
 /// Le Bail extraction: the intensity of every reflection inside the data is an unknown
@@ -112,13 +134,8 @@ pub fn lebail(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome
     if setup.sigma().is_none() {
         return Err(EngineError::NoWeighting);
     }
-    let mut params = apply_ties(params)?;
-    let observed = |params: &Params| {
-        let mut model = Model::new(setup)?.with_reflections(params)?;
-        model.retain_observed(params)?;
-        Ok::<_, EngineError>(model)
-    };
-    let model = observed(&params)?;
+    let params = apply_ties(params)?;
+    let model = Model::new(setup)?;
     for (name, param) in &params {
         if model.is_structural(name) && !matches!(param.state, State::Fixed) {
             return Err(EngineError::Unsupported(format!(
@@ -126,19 +143,20 @@ pub fn lebail(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome
             )));
         }
     }
-    let start = partition(setup, &model, &params)?;
-    let outcome = refine(setup, &model, &params, Some(start), cancel)?;
-    // A cell that moved can bring other reflections into the data.
-    if outcome.status != Status::Converged {
-        return Ok(outcome);
-    }
-    let again = observed(&outcome.params)?;
-    if again.reflections() == model.reflections() {
-        return Ok(outcome);
-    }
-    params = outcome.params;
-    let start = partition(setup, &again, &params)?;
-    refine(setup, &again, &params, Some(start), cancel)
+    settle(
+        &params,
+        |params| {
+            let mut model = Model::new(setup)?.with_reflections(params)?;
+            model.retain_observed(params)?;
+            Ok(model)
+        },
+        |model, params| {
+            let start = partition(setup, model, params)?;
+            refine(setup, model, params, Some(start), cancel)
+        },
+        // A cell that moved can bring other reflections into the data.
+        |old, new| new.reflections() == old.reflections(),
+    )
 }
 
 /// I_k ← Σ_i (y_i - b_i) I_k φ_ki / Σ_j I_j φ_ji, from equal intensities: exactly overlapped
@@ -210,7 +228,6 @@ fn refine(
     if free.is_empty() && extracted.is_none() {
         return Err(EngineError::Unsupported("no free parameter".into()));
     }
-    model.check_widths(params)?;
     let constraints = model
         .width_limits()
         .into_iter()

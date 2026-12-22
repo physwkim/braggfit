@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{Cancel, EngineError, Line, Phase, Setup, State, Status, Weighting};
+use hrpd_engine::{Cancel, EngineError, Line, Phase, Sampling, Setup, State, Status, Weighting};
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Method, Project};
 
@@ -14,6 +14,7 @@ fn project(max_iterations: usize) -> Project {
             two_theta,
             sigma: None,
         },
+        sampling: Sampling::Point,
         weighting: None,
         lines: vec![Line::sharp(1.0)],
         polarization: 0.5,

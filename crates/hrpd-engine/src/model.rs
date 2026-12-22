@@ -78,6 +78,15 @@ pub enum Weighting {
     Unit,
 }
 
+/// What one data point is a measurement of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sampling {
+    /// The pattern at its 2θ, as in a step scan.
+    Point,
+    /// The mean of the pattern over a bin of this width (degrees) centred at its 2θ.
+    Bins { width: f64 },
+}
+
 /// One Lorentzian component of the source spectrum.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
@@ -102,6 +111,7 @@ impl Line {
 #[derive(Clone, Debug)]
 pub struct Setup {
     pub data: Pattern,
+    pub sampling: Sampling,
     /// Ignored when the data carry σ.
     pub weighting: Option<Weighting>,
     /// Source spectrum, never refined. The first line is the reference: scales, positions

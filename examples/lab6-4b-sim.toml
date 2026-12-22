@@ -3,6 +3,8 @@
 
 [data]
 file = "lab6.xye"
+# mythen-reduce averages the counts over bins as wide as the step.
+sampling = { bin_width = 0.003 }
 # Below the first line there is only background.
 min = 7.0
 

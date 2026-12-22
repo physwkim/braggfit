@@ -21,7 +21,10 @@ export root data work
 
 run() {
     name=$1 method=$2 file=$3 axial=$4
+    # mythen-reduce bins as wide as the step, which only some file names carry.
+    bin=$(grep -o '0\.0[0-9]*' <<<"$file" || echo 0.003)
     sed -e "s|^file = .*|file = \"$data/$file\"|" \
+        -e "s|^sampling = .*|sampling = { bin_width = $bin }|" \
         -e "s|^cif = .*|cif = \"$root/examples/LaB6.cif\"|" \
         "$root/examples/lab6-4b-sim.toml" >"$work/$name.toml"
     [[ $axial == off ]] || sed -i "s|^polarization = .*|&\naxial = [0.0, 0.00525]|" "$work/$name.toml"

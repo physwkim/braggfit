@@ -3,6 +3,7 @@
 
 [data]
 file = "../data/nist660c/100a.xye"
+sampling = "point"
 
 [instrument]
 # cos²(2·26.6°) graphite monochromator: p = 1 / (1 + cos² 2θm).

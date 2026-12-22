@@ -4,10 +4,12 @@ mod fit;
 mod model;
 mod pattern;
 mod refine;
+mod sampling;
 mod stats;
 
 pub use model::{
-    Cancel, Line, Outcome, Param, Params, Phase, Setup, Site, State, Status, Value, Weighting,
+    Cancel, Line, Outcome, Param, Params, Phase, Sampling, Setup, Site, State, Status, Value,
+    Weighting,
 };
 pub use refine::{Calculation, calculate, initial_parameters, lebail, rietveld};
 pub use stats::RFactors;

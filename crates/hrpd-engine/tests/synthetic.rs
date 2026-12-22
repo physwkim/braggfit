@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Cancel, EngineError, Line, Outcome, Params, Phase, Setup, State, Status, Weighting, lebail,
-    rietveld,
+    Cancel, EngineError, Line, Outcome, Params, Phase, Sampling, Setup, State, Status, Weighting,
+    lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -79,6 +79,7 @@ fn blank_setup(cif: &str) -> Setup {
             two_theta,
             sigma: None,
         },
+        sampling: Sampling::Point,
         weighting: Some(Weighting::Sqrt),
         lines: vec![Line::sharp(1.2)],
         polarization: 0.5,

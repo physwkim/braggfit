@@ -12,6 +12,7 @@ fn setup() -> Setup {
             two_theta,
             sigma: None,
         },
+        sampling: Sampling::Point,
         weighting: Some(Weighting::Sqrt),
         lines: vec![Line::sharp(1.0)],
         polarization: 0.5,
