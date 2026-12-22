@@ -11,6 +11,8 @@ $hrpd params   examples/lab6.toml
 $hrpd calc     examples/lab6.toml --out calc.xy --data data.xy
 $hrpd rietveld examples/lab6.toml --calc fit.xy --data used.xy
 $hrpd lebail   examples/lab6-lebail.toml
+$hrpd rietveld examples/lab6.toml --save lab6.json   # a saved project is an input like a .toml
+$hrpd sequence lab6.json run/*.xye --table run.csv   # one model against file after file
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
 scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
 scripts/validate-reference.sh <dir>  # physics terms against independent tables (local data)
@@ -71,10 +73,43 @@ Mixtures print weight fractions. `particle_um = 28.0` under every `[[phase]]` co
 (Brindley 1945). The sizes are never refined and change neither the fit nor any other value, so an assumed one goes
 straight into the fractions. The correction holds for small contrast only; a warning says when it depends on the angle.
 
+Several patterns refine together with a `[[pattern]]` for each in place of `[data]` and `[instrument]`:
+
+```toml
+[[pattern]]
+name = "n"
+weight = 1.0                       # on top of the esds of the data
+background_terms = 6
+[pattern.data]
+file = "neutrons.xye"
+sampling = "point"
+[pattern.instrument]
+wavelength = 1.909
+radiation = "neutron"              # constant wavelength; X-rays without this line
+```
+
+They share the structure and cell of every `[[phase]]`; instrument, zero, background, terms and scales belong to
+each pattern, as `n/zero` and `n/PbSO4/scale`. An entry `"n/PbSO4/a"` in `[parameters]` gives the pattern its own
+value, which can be free, fixed or tied to the shared one: `{ tie = "0.999 * {PbSO4/a}" }`. The esds of unequally
+weighted patterns stay those of the data. Neutron scattering lengths come from
+[periodictable](THIRD-PARTY-NOTICES.md); `lengths = { Li1 = -2.22 }` under `[[phase]]` sets them by atom (fm). For
+neutrons only the absorption by μR or μ that the input gives is corrected.
+
+`hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
+input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
+read, is recorded and the next one starts from the one before. The files are cut to the 2θ range of the input's
+data. The table is CSV and is written file by file.
+
+A saved project is JSON with the data, the CIF texts and the whole history. It has a format version, and one from a
+newer version is refused. Saving replaces the old file only when the new one is complete.
+
+A program on top of `hrpd-project` sends `Command`s, which serde reads and writes, to `Project::execute`. `Refine`
+and `Sequence` start a job with progress and cancel, one at a time; every result names the snapshot it belongs to.
+
 Rebin mythen-reduce data to 0.010° before refining: at 0.003° neighbouring bins of a merged 4B pattern
 correlate by 0.4 and the esds are too small by a factor of about 1.3; at 0.010° the correlation is 0.07.
 
-Exit code 0 is converged, 2 is any other refinement status, 1 is an error. A converged fit also
+Exit code 0 is converged (of a sequence: every file accepted), 2 is any other refinement status, 1 is an error. A converged fit also
 ends with 2 and `NOT A SOLUTION` when the peaks leave more than half of the misfit of the bare
 background: the cell, the zero or the structure is wrong. `unexplained` prints that share.
 
@@ -94,6 +129,8 @@ Known limits:
   corundum within them and puts brucite 0.4 wt% below.
 - Where U, V, W leave no Gaussian width at some angle a refinement can creep: 65 iterations for one PbSO4
   case, which was within 0.02 esd of the end after 13.
+- PbSO4 (Hill 1992) with neutrons: O2 x and O3 y end up to 0.0002 outside the range of the round robin,
+  0.4 to 2 esd, alone and together with the X-rays.
 - Bins wider than three times the narrowest FWHM are refused.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.
