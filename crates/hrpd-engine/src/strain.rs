@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::LN_2;
 
 use phasesmith_crystallography::CellGeometry;
+use serde::{Deserialize, Serialize};
 
 use crate::harmonics::Metric;
 use crate::model::{Phase, unit_cell};
@@ -251,7 +252,7 @@ impl Term for Strain {
         parameters
     }
 
-    fn conditions(&self) -> Vec<Condition> {
+    fn conditions(&self, _values: &[f64]) -> Vec<Condition> {
         let condition = |(hkl, values): &([i32; 3], Vec<f64>)| Condition {
             offset: 0.0,
             terms: self.names().zip(values.iter().copied()).collect(),
@@ -268,49 +269,254 @@ impl Term for Strain {
         if ray.phase != self.phase {
             return None;
         }
-        let (q, q_by_cell) = Metric::new(ray.cell).q_squared(ray.hkl);
-        let theta = (0.5 * ray.two_theta).to_radians();
-        // d(2θ) = tan θ d(1/d²) / (1/d²)
-        let per_q = theta.tan().to_degrees() / q;
         let quartics: Vec<f64> = self.quartics.iter().map(|s| s.value(ray.hkl)).collect();
         let (s, mixing) = values.split_at(quartics.len());
-        let sum = |a: &[f64]| a.iter().zip(&quartics).map(|(a, b)| a * b).sum::<f64>();
-        // Between the directions of the conditions the sum may dip below zero.
-        let spread = UNIT * sum(s) * per_q * per_q;
-        let (total, by_s) = match spread < 0.0 {
-            true => (0.0, 0.0),
-            false => (spread, UNIT * per_q * per_q),
+        let sum: f64 = s.iter().zip(&quartics).map(|(a, b)| a * b).sum();
+        let slopes = quartics.iter().map(|x| UNIT * x).collect();
+        Some(widths(ray, UNIT * sum, slopes, mixing[0]))
+    }
+}
+
+/// Those of a `variance` of 1/d² (Å⁻⁴) with its `slopes` by the parameters before the mixing.
+fn widths(ray: &Ray, variance: f64, mut slopes: Vec<f64>, mixing: f64) -> Widths {
+    let (q, q_by_cell) = Metric::new(ray.cell).q_squared(ray.hkl);
+    let theta = (0.5 * ray.two_theta).to_radians();
+    // d(2θ) = tan θ d(1/d²) / (1/d²)
+    let per_q = theta.tan().to_degrees() / q;
+    let mut total = variance * per_q * per_q;
+    slopes.iter_mut().for_each(|by| *by *= per_q * per_q);
+    // Between the directions of the conditions the variance may dip below zero.
+    if total < 0.0 {
+        total = 0.0;
+        slopes.fill(0.0);
+    }
+    // d(tan θ)/d(2θ) / tan θ, per degree
+    let by_angle = 1.0_f64.to_radians() / (2.0 * theta.sin() * theta.cos());
+    let effect = |value: f64, power: f64, by_total: f64, by_mixing: f64| Effect {
+        value,
+        by_two_theta: power * value * by_angle,
+        by_wavelength: 0.0,
+        by_cell: q_by_cell.map(|by| -power * value * by / q),
+        by_parameters: (slopes.iter().map(|by| by_total * by))
+            .chain([by_mixing])
+            .collect(),
+    };
+    let gaussian = 1.0 - mixing;
+    let fwhm = (8.0 * LN_2 * total).sqrt();
+    // The square root has no slope at zero.
+    let by_total = if total > 0.0 {
+        0.5 * mixing * fwhm / total
+    } else {
+        0.0
+    };
+    Widths {
+        variance: effect(
+            gaussian * gaussian * total,
+            2.0,
+            gaussian * gaussian,
+            -2.0 * gaussian * total,
+        ),
+        lorentzian: effect(mixing * fwhm, 1.0, by_total, fwhm),
+    }
+}
+
+/// One of the quantities whose spread is a [`CorrelatedStrain`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StrainComponent {
+    /// Coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of it:
+    /// `[1, 0, 0, 0, 0, 0]` for the first coefficient of 1/d², `[2/a², 0, 0, 0, 0, 0]` for the
+    /// relative change of a* at right angles.
+    pub form: [f64; 6],
+    /// Standard deviation to start from, in its units.
+    pub start: f64,
+}
+
+impl StrainComponent {
+    fn value(&self, [h, k, l]: [f64; 3]) -> f64 {
+        let products = [h * h, k * k, l * l, k * l, h * l, h * k];
+        self.form.iter().zip(products).map(|(c, x)| c * x).sum()
+    }
+}
+
+/// Spread of the cells by standard deviations and correlations: Rodríguez-Carvajal,
+/// Fernández-Díaz & Martínez, J. Phys. Condens. Matter 3 (1991) 3215. The variance of 1/d² is
+/// Σ Cᵢⱼ σᵢ σⱼ Qᵢ Qⱼ with the forms Qᵢ of the components, σᵢ ≥ 0, -1 ≤ Cᵢⱼ ≤ 1 and Cᵢᵢ = 1. Counted
+/// from 1, `<phase>/strainI` are the σᵢ in units of 10⁻⁴, `<phase>/strainI_J` the Cᵢⱼ, 0 to start
+/// from; `<phase>/strain_mixing` is as in [`Strain`].
+///
+/// Correlations of three or more components can each be within their limits and still ask for a
+/// negative variance; these are refused by the reflections, as for [`Strain`].
+#[derive(Debug)]
+pub struct CorrelatedStrain {
+    spec: TermSpec,
+    phase: usize,
+    name: String,
+    components: Vec<StrainComponent>,
+    mixing: f64,
+    /// The forms over 1/d² where the variance must not be negative.
+    positive: Vec<([i32; 3], Vec<f64>)>,
+}
+
+impl CorrelatedStrain {
+    /// `index` is the position of `phase` in [`crate::Setup::phases`].
+    pub fn new(
+        index: usize,
+        phase: &Phase,
+        components: &[StrainComponent],
+        mixing: f64,
+    ) -> Result<Self, EngineError> {
+        let refuse = |reason: &str| {
+            let text = format!("{}: the correlated strain {reason}", phase.name);
+            Err(EngineError::Unsupported(text))
         };
-        let mixing = mixing[0];
-        // d(tan θ)/d(2θ) / tan θ, per degree
-        let by_angle = 1.0_f64.to_radians() / (2.0 * theta.sin() * theta.cos());
-        let effect = |value: f64, power: f64, by_total: f64, by_mixing: f64| {
-            let by_s = quartics.iter().map(|x| by_total * by_s * x);
-            Effect {
-                value,
-                by_two_theta: power * value * by_angle,
-                by_wavelength: 0.0,
-                by_cell: q_by_cell.map(|by| -power * value * by / q),
-                by_parameters: by_s.chain([by_mixing]).collect(),
+        if components.is_empty() || !(0.0..=1.0).contains(&mixing) {
+            return refuse("needs a component and a mixing between 0 and 1");
+        }
+        for StrainComponent { form, start } in components {
+            if !(form.iter().all(|c| c.is_finite()) && form.iter().any(|c| *c != 0.0)) {
+                return refuse("has a component without a form");
             }
-        };
-        let gaussian = 1.0 - mixing;
-        let fwhm = (8.0 * LN_2 * total).sqrt();
-        // The square root has no slope at zero.
-        let by_total = if total > 0.0 {
-            0.5 * mixing * fwhm / total
-        } else {
-            0.0
-        };
-        Some(Widths {
-            variance: effect(
-                gaussian * gaussian * total,
-                2.0,
-                gaussian * gaussian,
-                -2.0 * gaussian * total,
-            ),
-            lorentzian: effect(mixing * fwhm, 1.0, by_total, fwhm),
+            if !(*start > 0.0 && start.is_finite()) {
+                return refuse("needs starts above 0");
+            }
+        }
+        let forms = |hkl| -> Vec<f64> { components.iter().map(|c| c.value(hkl)).collect() };
+        // Fourth degree has 15 coefficients; a point without a relation among its powers tells
+        // two such polynomials apart.
+        let point = [1.0, std::f64::consts::PI, std::f64::consts::E];
+        let own = forms(point);
+        for rotation in phase.structure.space_group.rotations() {
+            let image: [f64; 3] =
+                std::array::from_fn(|j| (0..3).map(|i| point[i] * f64::from(rotation[i][j])).sum());
+            let turned = forms(image);
+            for (i, j) in pairs(own.len()).chain((0..own.len()).map(|i| (i, i))) {
+                let size = (own[i] * own[j]).abs().max((turned[i] * turned[j]).abs());
+                if (own[i] * own[j] - turned[i] * turned[j]).abs() > 1.0e-6 * size {
+                    return refuse("has forms without the symmetry of the space group");
+                }
+            }
+        }
+        let mut positive = Vec::new();
+        // Two cannot do it within the limits.
+        if components.len() > 2 {
+            let geometry = geometry(phase)?;
+            for hkl in directions(phase)? {
+                let q = geometry.q_squared(hkl);
+                let values = forms(hkl.map(f64::from));
+                positive.push((hkl, values.iter().map(|x| x / q).collect()));
+            }
+        }
+        Ok(Self {
+            spec: TermSpec::CorrelatedStrain {
+                phase: index,
+                components: components.to_vec(),
+                mixing,
+            },
+            phase: index,
+            name: phase.name.clone(),
+            components: components.to_vec(),
+            mixing,
+            positive,
         })
+    }
+
+    fn names(&self) -> Vec<String> {
+        let count = self.components.len();
+        let single = (1..=count).map(|i| format!("{}/strain{i}", self.name));
+        let pair = pairs(count).map(|(i, j)| format!("{}/strain{}_{}", self.name, i + 1, j + 1));
+        single.chain(pair).collect()
+    }
+
+    /// Σ Cᵢⱼ σᵢ σⱼ Qᵢ Qⱼ and its slopes by the σᵢ and Cᵢⱼ.
+    fn variance(&self, forms: &[f64], values: &[f64]) -> (f64, Vec<f64>) {
+        let count = forms.len();
+        let (sigma, correlations) = values.split_at(count);
+        let parts: Vec<f64> = sigma.iter().zip(forms).map(|(s, q)| s * q).collect();
+        let mut total: f64 = parts.iter().map(|x| x * x).sum();
+        let mut slopes: Vec<f64> = parts.iter().zip(forms).map(|(x, q)| 2.0 * q * x).collect();
+        for ((i, j), c) in pairs(count).zip(correlations) {
+            total += 2.0 * c * parts[i] * parts[j];
+            slopes[i] += 2.0 * forms[i] * c * parts[j];
+            slopes[j] += 2.0 * forms[j] * c * parts[i];
+            slopes.push(2.0 * parts[i] * parts[j]);
+        }
+        (total, slopes)
+    }
+}
+
+/// i < j
+fn pairs(count: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..count).flat_map(move |i| (i + 1..count).map(move |j| (i, j)))
+}
+
+impl Term for CorrelatedStrain {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(self.spec.clone())
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let count = self.components.len();
+        let starts = self.components.iter().map(|c| c.start / UNIT.sqrt());
+        let mut parameters: Vec<Parameter> = (self.names().iter().enumerate())
+            .zip(starts.chain(std::iter::repeat(0.0)))
+            .map(|((i, name), start)| Parameter {
+                limits: match i < count {
+                    true => [0.0, f64::INFINITY],
+                    false => [-1.0, 1.0],
+                },
+                ..Parameter::new(name, start)
+            })
+            .collect();
+        parameters.push(Parameter {
+            limits: [0.0, 1.0],
+            ..Parameter::new(&format!("{}/strain_mixing", self.name), self.mixing)
+        });
+        parameters
+    }
+
+    fn conditions(&self, values: &[f64]) -> Vec<Condition> {
+        let names = self.names();
+        let count = self.components.len();
+        let condition = |(hkl, forms): &([i32; 3], Vec<f64>)| {
+            // The variance over S = Σ σᵢ |Qᵢ| has its sign and is of the first degree in σ, so
+            // that its tangent lets all σ go to 0.
+            let size: f64 = values.iter().zip(forms).map(|(s, q)| s * q.abs()).sum();
+            if size <= 0.0 {
+                return None;
+            }
+            let (variance, slopes) = self.variance(forms, &values[..names.len()]);
+            let ratio = variance / size;
+            let mut offset = ratio;
+            let mut terms = Vec::new();
+            for (i, name) in names.iter().enumerate() {
+                let by_size = if i < count { forms[i].abs() } else { 0.0 };
+                let slope = (slopes[i] - ratio * by_size) / size;
+                offset -= slope * values[i];
+                terms.push((name.clone(), slope));
+            }
+            Some(Condition {
+                offset,
+                terms,
+                slack: 1.0e-9 * size,
+                broken: format!(
+                    "{}: the strain variance is negative along {hkl:?} with these correlations",
+                    self.name
+                ),
+            })
+        };
+        self.positive.iter().filter_map(condition).collect()
+    }
+
+    fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
+        if ray.phase != self.phase {
+            return None;
+        }
+        let forms: Vec<f64> = self.components.iter().map(|c| c.value(ray.hkl)).collect();
+        let (mixing, own) = values.split_last()?;
+        let (variance, mut slopes) = self.variance(&forms, own);
+        slopes.iter_mut().for_each(|by| *by *= UNIT);
+        Some(widths(ray, UNIT * variance, slopes, *mixing))
     }
 }
 
@@ -602,8 +808,115 @@ pub(crate) mod tests {
                 };
                 c.terms.iter().map(term).sum::<f64>() >= -c.slack
             };
-            assert_eq!(strain.conditions().iter().all(least), slope);
+            assert_eq!(strain.conditions(&values).iter().all(least), slope);
         }
+    }
+
+    fn component(form: [f64; 6], start: f64) -> StrainComponent {
+        StrainComponent { form, start }
+    }
+
+    /// 2/a² h², 2/b² k² and 2/c² l².
+    fn lengths(phase: &Phase, start: f64) -> Vec<StrainComponent> {
+        let cell = phase.cell();
+        let form = |i: usize| std::array::from_fn(|j| f64::from(i == j) * 2.0 / cell[i].powi(2));
+        (0..3).map(|i| component(form(i), start)).collect()
+    }
+
+    fn correlated(phase: &Phase, components: &[StrainComponent]) -> CorrelatedStrain {
+        CorrelatedStrain::new(0, phase, components, 0.5).unwrap()
+    }
+
+    #[test]
+    fn a_correlated_strain_matches_finite_differences() {
+        let phase = phase("general.cif");
+        let strain = correlated(&phase, &lengths(&phase, 1.0e-3));
+        for mixing in [0.0, 0.3, 1.0] {
+            let values = [9.0, 14.0, 5.0, 0.4, -0.3, 0.2, mixing];
+            let widths = |ray: &Ray, v: &[f64]| strain.widths(ray, v).unwrap();
+            check_at("variance", &RAY, &values, &|r, v| widths(r, v).variance);
+            check_at("lorentzian", &RAY, &values, &|r, v| widths(r, v).lorentzian);
+        }
+    }
+
+    /// S400 = σ₁², S220 = 2 C₁₂ σ₁ σ₂ and so on.
+    #[test]
+    fn a_correlated_strain_is_that_of_its_quartic_form() {
+        let phase = phase("general.cif");
+        let unit = |i: usize| component(std::array::from_fn(|j| f64::from(i == j)), 1.0e-4);
+        let own = correlated(&phase, &[unit(0), unit(1), unit(2)]);
+        let quartic = Strain::new(0, &phase, 1.0e-3, 0.5).unwrap();
+        let ([a, b, c], [ab, ac, bc]) = ([3.0, 2.0, 4.0], [0.5, -0.4, 0.1]);
+        let form = |name: &str| match name.rsplit("/s").next().unwrap() {
+            "400" => a * a,
+            "040" => b * b,
+            "004" => c * c,
+            "220" => 2.0 * ab * a * b,
+            "202" => 2.0 * ac * a * c,
+            "022" => 2.0 * bc * b * c,
+            _ => 0.3,
+        };
+        let names = quartic.parameters();
+        let quartics: Vec<f64> = names.iter().map(|p| form(&p.name)).collect();
+        for hkl in [[1.0, 2.0, 3.0], [2.0, 0.0, 1.0], [0.0, 4.0, 1.0]] {
+            let ray = Ray {
+                hkl,
+                two_theta: 60.0,
+                ..RAY
+            };
+            let x = own.widths(&ray, &[a, b, c, ab, ac, bc, 0.3]).unwrap();
+            let y = quartic.widths(&ray, &quartics).unwrap();
+            assert!((x.variance.value / y.variance.value - 1.0).abs() < 1e-12);
+            assert!((x.lorentzian.value / y.lorentzian.value - 1.0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_correlated_strain_needs_the_symmetry_of_the_group() {
+        let first = component([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 1.0e-3);
+        let allowed = |file: &str, form: [f64; 6]| {
+            CorrelatedStrain::new(0, &phase(file), &[component(form, 1.0e-3)], 0.0).is_ok()
+        };
+        assert!(allowed("general.cif", first.form));
+        // The sign of a form counts only beside another one.
+        let product = component([0.0, 0.0, 0.0, 0.0, 0.0, 1.0], 1.0e-3);
+        assert!(allowed("general.cif", product.form));
+        let both = [first.clone(), product];
+        assert!(CorrelatedStrain::new(0, &phase("general.cif"), &both, 0.0).is_err());
+        assert!(!allowed("wurtzite.cif", first.form));
+        assert!(allowed("wurtzite.cif", [1.0, 1.0, 0.0, 0.0, 0.0, 1.0]));
+        for form in [[0.0; 6], [f64::NAN; 6]] {
+            assert!(!allowed("general.cif", form));
+        }
+        let general = phase("general.cif");
+        for (start, mixing) in [(0.0, 0.0), (-1.0, 0.0), (1.0e-3, 1.1)] {
+            let components = [component(first.form, start)];
+            assert!(CorrelatedStrain::new(0, &general, &components, mixing).is_err());
+        }
+        assert!(CorrelatedStrain::new(0, &general, &[], 0.0).is_err());
+    }
+
+    /// Each correlation is within its limits, but not every three of them go together.
+    #[test]
+    fn correlations_that_do_not_go_together_break_a_condition() {
+        let phase = phase("general.cif");
+        let strain = correlated(&phase, &lengths(&phase, 1.0e-3));
+        let holds = |values: &[f64]| {
+            let names: Vec<String> = strain.parameters().into_iter().map(|p| p.name).collect();
+            strain.conditions(values).iter().all(|c| {
+                let term = |(name, x): &(String, f64)| {
+                    x * values[names.iter().position(|n| n == name).unwrap()]
+                };
+                c.offset + c.terms.iter().map(term).sum::<f64>() >= -c.slack
+            })
+        };
+        assert!(holds(&[9.0, 14.0, 5.0, 0.4, -0.3, 0.2, 0.0]));
+        assert!(!holds(&[9.0, 14.0, 5.0, -0.9, -0.9, -0.9, 0.0]));
+        // Lengths a and b apart, a and c alike; with σ above 0 no direction is below 0.
+        assert!(holds(&[9.0, 14.0, 5.0, -1.0, 1.0, 0.0, 0.0]));
+        assert!(holds(&[0.0, 0.0, 0.0, -0.9, -0.9, -0.9, 0.0]));
+        let two = correlated(&phase, &lengths(&phase, 1.0e-3)[..2]);
+        assert!(two.conditions(&[9.0, 14.0, -1.0, 0.0]).is_empty());
     }
 
     #[test]

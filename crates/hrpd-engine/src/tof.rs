@@ -561,7 +561,7 @@ impl Term for Bank {
     }
 
     /// Positive widths and rates over the data.
-    fn conditions(&self) -> Vec<Condition> {
+    fn conditions(&self, _values: &[f64]) -> Vec<Condition> {
         const INTERVALS: i32 = 8;
         let Some([low, high]) = self.range else {
             return Vec::new();

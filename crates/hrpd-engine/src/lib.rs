@@ -74,7 +74,7 @@ pub use shapes::{Asymmetry, Numerical, PeakShape, Split, Symmetric, Triple};
 pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, Size, SizeShape};
 pub use stats::RFactors;
-pub use strain::Strain;
+pub use strain::{CorrelatedStrain, Strain, StrainComponent};
 pub use symmetry::{
     centring, centring_vectors, inversion, inversion_centre, laue_class, operation,
     parse_operation, space_group,

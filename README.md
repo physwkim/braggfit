@@ -137,6 +137,7 @@ These keys of `[[phase]]` broaden, shift and weigh reflections by their directio
 
 ```toml
 strain = { start = 1e-3, mixing = 0.5 }      # Stephens (1999): PbSO4/s400, …, PbSO4/strain_mixing
+correlated_strain = { components = [{ form = [1, 0, 0, 0, 0, 0], start = 1e-4 }], mixing = 0 }   # PbSO4/strain1
 size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/size_…, PbSO4/size_mixing
 shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
@@ -150,6 +151,14 @@ or `"quadratic"` for a size that depends on the direction, and `extra`, a list o
 form of that degree in h k l. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.
+
+`correlated_strain` takes the place of `strain` where fewer numbers than all of the Stephens coefficients describe the
+strain, or where some are known. The variance of 1/d² is Σ Cᵢⱼ σᵢ σⱼ Qᵢ Qⱼ, and `form` is Q by its coefficients of h², k²,
+l², kl, hl, hk: what 1/d² gains by one unit of the component, `[1, 0, 0, 0, 0, 0]` for the first coefficient of 1/d² and
+`[2/a², 0, 0, 0, 0, 0]`, written as a number, for Δa/a at right angles. `<phase>/strain1`, `strain2`, … are the standard
+deviations σ in units of 10⁻⁴, `<phase>/strain1_2`, … the correlations, 0 to start from. A value of a σ below 0 or of a
+correlation outside -1 to 1 is an error, and a fit stops at these limits. Three correlations may each be within them and
+still give a reflection a negative variance; that is an error too, and a fit stays where the variance is not negative.
 
 `single = [[1, 0, 1], [2, 0, -1]]` gives these reflections and their equivalents parameters of their own:
 `<phase>/variance_1_0_1` (deg², Gaussian) and `<phase>/lorentzian_1_0_1` (FWHM in degrees), which add to the widths and

@@ -330,7 +330,7 @@ impl Term for Size {
     }
 
     /// The extra parts cannot be negative by their limits.
-    fn conditions(&self) -> Vec<Condition> {
+    fn conditions(&self, _values: &[f64]) -> Vec<Condition> {
         let names = || self.parameters.iter().map(|p| p.name.clone());
         let condition = |(hkl, values): &([i32; 3], Vec<f64>)| Condition {
             offset: 0.0,
@@ -783,7 +783,7 @@ mod tests {
                 let sum: f64 = c.terms.iter().zip(&values).map(|((_, x), v)| x * v).sum();
                 sum >= -c.slack
             };
-            assert_eq!(size.conditions().iter().all(least), allowed);
+            assert_eq!(size.conditions(&values).iter().all(least), allowed);
         }
     }
 

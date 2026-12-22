@@ -99,3 +99,78 @@ fn microstructure_and_texture_refine() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].starts_with("g: the orientation distribution"));
 }
+
+/// With σ₁ = σ₂ = σ₃ and all correlations -1/2 the variance of 1/d² is 0 along 1 1 1.
+#[test]
+fn a_correlated_strain_refines_at_the_border_of_its_conditions() {
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
+    let phase = Phase::from_cif("g", &cif).unwrap();
+    let component = |i: usize| StrainComponent {
+        form: std::array::from_fn(|j| f64::from(i == j)),
+        start: 5.0e-5,
+    };
+    let components = [0, 1, 2].map(component);
+    let two_theta: Vec<f64> = (0..2000).map(|i| 15.0 + 0.03 * f64::from(i)).collect();
+    let mut setup = Setup {
+        data: Arc::new(Pattern {
+            intensity: vec![10.0; two_theta.len()],
+            two_theta,
+            sigma: None,
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(1.1)],
+        radiation: Radiation::XRay { polarization: 0.5 },
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        terms: vec![Arc::new(
+            CorrelatedStrain::new(0, &phase, &components, 0.0).unwrap(),
+        )],
+        phases: vec![phase],
+        background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 100,
+    };
+    let names = ["1", "2", "3", "1_2", "1_3", "2_3"].map(|n| format!("g/strain{n}"));
+    let mut truth = initial_parameters(&setup).unwrap();
+    truth.get_mut("pattern/background/0").unwrap().value = 100.0;
+    let mut start = truth.clone();
+    for (i, name) in names.iter().enumerate() {
+        truth.get_mut(name).unwrap().value = if i < 3 { 0.6 } else { -0.5 };
+        let param = start.get_mut(name).unwrap();
+        param.value = [0.4, 0.8, 0.5, 0.2, -0.3, 0.0][i];
+        param.state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    let exact = calculate(&setup, &truth).unwrap().calculated;
+    // Half the runs pull the correlations beyond the border.
+    for sign in [0.0, 1.0, -1.0] {
+        let wave = |(i, y): (usize, &f64)| y + sign * 0.3 * y.sqrt() * (0.7 * i as f64).sin();
+        Arc::make_mut(&mut setup.data).intensity = exact.iter().enumerate().map(wave).collect();
+        let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged, "{sign}");
+        for name in &names {
+            let off = outcome.params[name].value - truth[name].value;
+            println!("{sign} {name} {off:.1e}");
+            assert!(
+                off.abs() < if sign == 0.0 { 1e-3 } else { 0.1 },
+                "{name} {off:e}"
+            );
+        }
+    }
+
+    for (name, value, what) in [
+        ("g/strain1_2", 1.1, "outside -1 to 1"),
+        ("g/strain1", -0.1, "outside 0"),
+        ("g/strain1_2", -0.9, "negative along"),
+    ] {
+        let mut params = truth.clone();
+        params.get_mut(name).unwrap().value = value;
+        let error = calculate(&setup, &params).unwrap_err().to_string();
+        assert!(error.contains(what), "{error}");
+    }
+}

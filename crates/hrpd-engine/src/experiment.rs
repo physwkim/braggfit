@@ -35,6 +35,9 @@ pub struct Experiment {
     pub bodies: Vec<Body>,
 }
 
+/// An offset, and names with their factors.
+pub(crate) type Sum = (f64, Vec<(String, f64)>);
+
 impl From<Setup> for Experiment {
     fn from(setup: Setup) -> Self {
         Self {
@@ -388,11 +391,11 @@ impl<'a> Stack<'a> {
         })
     }
 
-    /// Offset and factors of sums that stay ≥ 0.
-    pub fn conditions(&self) -> Vec<(f64, Vec<(String, f64)>)> {
+    /// Those that stay ≥ 0.
+    pub fn conditions(&self, params: &Params) -> Result<Vec<Sum>, EngineError> {
         let mut found = Vec::new();
         for part in &self.parts {
-            for condition in part.model.conditions() {
+            for condition in part.model.conditions(&part.local(params)?)? {
                 let terms = condition.terms.into_iter().map(|(local, c)| {
                     let mut names = part.names.iter();
                     let name = names
@@ -403,7 +406,7 @@ impl<'a> Stack<'a> {
                 found.push((condition.offset, terms.collect()));
             }
         }
-        found
+        Ok(found)
     }
 
     pub fn same_reflections(&self, other: &Self) -> bool {

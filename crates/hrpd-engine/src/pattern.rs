@@ -2323,8 +2323,12 @@ impl<'a> Model<'a> {
         Ok(turns)
     }
 
-    pub fn conditions(&self) -> Vec<Condition> {
-        self.terms.conditions()
+    pub fn conditions(&self, params: &Params) -> Result<Vec<Condition>, EngineError> {
+        let own = self.terms.parameters.iter();
+        let values = own.map(|parameter| value(params, &parameter.name));
+        Ok(self
+            .terms
+            .conditions(&values.collect::<Result<Vec<_>, _>>()?))
     }
 
     /// Several nodes for the points near a line, `margin` FWHM included.
@@ -2456,7 +2460,7 @@ impl<'a> Model<'a> {
                 )));
             }
         }
-        for condition in self.conditions() {
+        for condition in self.conditions(params)? {
             let mut total = condition.offset + condition.slack;
             for (name, c) in &condition.terms {
                 total += c * value(params, name)?;

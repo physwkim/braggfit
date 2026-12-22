@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::experiment::{Patterns, Reflections, Stack, add};
+use crate::experiment::{Patterns, Reflections, Stack, Sum, add};
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
 use crate::known::resolve;
 use crate::likelihood::Counts;
@@ -436,12 +436,12 @@ fn refine(
     let tied_conditions = tied_limits.iter().flat_map(|(name, [low, high])| {
         [(-low, 1.0), (*high, -1.0)].map(|(offset, sign)| (offset, vec![((*name).clone(), sign)]))
     });
-    let conditions: Vec<(f64, Vec<(String, f64)>)> = (stack.conditions().into_iter())
-        .chain(tied_conditions.filter(|(offset, _)| offset.is_finite()))
+    let tied_conditions: Vec<Sum> = tied_conditions
+        .filter(|(offset, _)| offset.is_finite())
         .collect();
-    let constraints = |now: &Resolved| -> Vec<Constraint> {
-        conditions
-            .iter()
+    let constraints = |now: &Resolved| -> Result<Vec<Constraint>, EngineError> {
+        let conditions = stack.conditions(&now.params)?;
+        let constraints = (conditions.iter().chain(&tied_conditions))
             .filter_map(|(offset, terms)| {
                 let mut offset = *offset;
                 let mut coefficients = vec![0.0; named];
@@ -461,7 +461,8 @@ fn refine(
                 }
                 (!terms.is_empty()).then_some(Constraint { offset, terms })
             })
-            .collect()
+            .collect();
+        Ok(constraints)
     };
     let evaluate = |values: &[f64]| {
         let now = at(values)?;
@@ -486,7 +487,7 @@ fn refine(
         Ok(Point {
             y: all.y,
             columns,
-            constraints: constraints(&now),
+            constraints: constraints(&now)?,
             detail: all.background,
         })
     };

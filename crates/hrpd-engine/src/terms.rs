@@ -14,10 +14,10 @@ use crate::model::{Line, Phase, Setup};
 use crate::shapes::{Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings};
 use crate::tof::{Bank, per_degree};
 use crate::{
-    Capillary, Distribution, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize,
-    Harmonics, HklShift, HklShifts, MagneticLines, March, Offset, Pitschke, Plate, Radiation,
-    ResolutionFile, Roughness, Single, Size, SizeShape, Strain, TextureAxis, TimeOfFlight,
-    upstream,
+    Capillary, CorrelatedStrain, Distribution, EngineError, Extinction, ExtinctionModel,
+    Extinguished, ExtraSize, Harmonics, HklShift, HklShifts, MagneticLines, March, Offset,
+    Pitschke, Plate, Radiation, ResolutionFile, Roughness, Single, Size, SizeShape, Strain,
+    StrainComponent, TextureAxis, TimeOfFlight, upstream,
 };
 
 /// Largest axial span, in FWHM, that the 48 nodes of [`Axial`] integrate to 0.1 % of the height.
@@ -184,6 +184,12 @@ pub enum TermSpec {
         strain: f64,
         mixing: f64,
     },
+    /// [`CorrelatedStrain::new`]
+    CorrelatedStrain {
+        phase: usize,
+        components: Vec<StrainComponent>,
+        mixing: f64,
+    },
     /// [`Size::new`]
     Size {
         phase: usize,
@@ -264,6 +270,14 @@ impl TermSpec {
                 strain,
                 mixing,
             } => Arc::new(Strain::new(index, phase(index)?, strain, mixing)?),
+            Self::CorrelatedStrain {
+                phase: index,
+                ref components,
+                mixing,
+            } => {
+                let strain = CorrelatedStrain::new(index, phase(index)?, components, mixing)?;
+                Arc::new(strain)
+            }
             Self::Size {
                 phase: index,
                 diameter,
@@ -311,7 +325,8 @@ pub trait Term: Debug + Send + Sync {
         None
     }
 
-    fn conditions(&self) -> Vec<Condition> {
+    /// Where they are not linear, those of the tangent at `values`.
+    fn conditions(&self, _values: &[f64]) -> Vec<Condition> {
         Vec::new()
     }
 
@@ -598,9 +613,11 @@ impl Terms {
         effect
     }
 
-    pub fn conditions(&self) -> Vec<Condition> {
+    pub fn conditions(&self, values: &[f64]) -> Vec<Condition> {
         let terms = self.terms.iter();
-        terms.flat_map(|(term, _)| term.conditions()).collect()
+        terms
+            .flat_map(|(term, own)| term.conditions(&values[own.clone()]))
+            .collect()
     }
 
     fn none(&self) -> Effect {
@@ -954,7 +971,7 @@ impl Term for Resolution {
     /// ends suffice. A parabola in t = tan θ is nowhere between a and b below the least of its
     /// values there and U a b + V (a + b) / 2 + W, its middle Bernstein coefficient; its value
     /// where two intervals meet lies between the coefficients of the two.
-    fn conditions(&self) -> Vec<Condition> {
+    fn conditions(&self, _values: &[f64]) -> Vec<Condition> {
         const INTERVALS: usize = 32;
         let [low, high] = self.range;
         let half = |two_theta: f64| (0.5 * two_theta).to_radians();
@@ -1471,7 +1488,7 @@ pub(crate) mod tests {
                 -(u * a + v * b) * condition.terms[2].1
             };
             let w = resolution
-                .conditions()
+                .conditions(&[])
                 .iter()
                 .map(least)
                 .fold(0.0, f64::max);

@@ -3,13 +3,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, EngineError, Experiment,
-    Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment, Image, Internal, Line,
-    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines,
-    MagneticSite, March, Moments, Numerical, Offset, Outcome, Params, PeakShape, Phase, Pitschke,
-    Plate, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, Setup,
-    Single, Split, State, Status, Symmetric, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple,
-    Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain,
+    EngineError, Experiment, Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment,
+    Image, Internal, Line, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticFormFactor, MagneticLines, MagneticSite, March, Moments, Numerical, Offset, Outcome,
+    Params, PeakShape, Phase, Pitschke, Plate, PulseShape, Quantity, RadialTerm, Radiation,
+    Restraint, Roughness, Sampling, Setup, Single, Split, State, Status, StrainComponent,
+    Symmetric, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple, Wavelength, Weighting,
+    initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -573,6 +574,33 @@ const PLATE: Case = Case {
 };
 
 /// q is held: with p it only trades one form of the loss for another.
+const CORRELATED: Case = Case {
+    prepare: |setup| {
+        let phase = &setup.phases[0];
+        let cell = phase.cell();
+        let component = |i: usize| StrainComponent {
+            form: std::array::from_fn(|j| f64::from(i == j) * 2.0 / cell[i].powi(2)),
+            start: 1.5e-3,
+        };
+        let components = [0, 1, 2].map(component);
+        let strain = CorrelatedStrain::new(0, phase, &components, 0.0).unwrap();
+        setup.terms = vec![Arc::new(strain)];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/strain1", 20.0),
+        ("g/strain2", 12.0),
+        ("g/strain3", 15.0),
+        ("g/strain1_2", 0.4),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const ROUGH: Case = Case {
     prepare: |setup| setup.terms = vec![Arc::new(Roughness { p: 0.4, q: 0.1 })],
     truth: &[
@@ -1305,6 +1333,16 @@ fn plate_recovers_the_truth() {
 #[test]
 fn plate_pulls_are_standard_normal() {
     pulls_are_standard_normal(&PLATE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn correlated_strain_recovers_the_truth() {
+    recovers_the_truth(&CORRELATED);
+}
+
+#[test]
+fn correlated_strain_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&CORRELATED, [0.432, 0.705, 1.316]);
 }
 
 #[test]

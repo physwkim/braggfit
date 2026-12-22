@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, Debye, EngineError, Experiment,
-    Extinction, ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts,
-    Image, IncidentSpectrum, Internal, Interpolation, Line, LineWidths, Link, Listing, Magnetic,
-    MagneticLines, March, Measured, Member, Offset, PeakShape, Phase, Pitschke, Plate, Points,
-    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling,
-    ScatteringLength, Setup, Single, Size, SizeShape, State, Strain, Term, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Wavelength, Weighting,
+    Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, CorrelatedStrain, Debye,
+    EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, FormFactor, Formula,
+    Harmonics, HklShift, HklShifts, Image, IncidentSpectrum, Internal, Interpolation, Line,
+    LineWidths, Link, Listing, Magnetic, MagneticLines, March, Measured, Member, Offset, PeakShape,
+    Phase, Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile, Restraint,
+    Roughness, Sampling, ScatteringLength, Setup, Single, Size, SizeShape, State, Strain,
+    StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::magnetic::form_factor;
@@ -808,6 +808,7 @@ struct PhaseFile {
     /// Even degree up to which harmonics describe the preferred orientation.
     texture_order: Option<usize>,
     strain: Option<StrainEntry>,
+    correlated_strain: Option<CorrelatedStrainEntry>,
     size: Option<SizeEntry>,
     /// Shifts by reflection indices.
     #[serde(default)]
@@ -851,6 +852,14 @@ struct IntensitiesEntry {
 struct StrainEntry {
     /// Root mean square Δd/d in every direction to start from.
     start: f64,
+    /// Lorentzian share.
+    mixing: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CorrelatedStrainEntry {
+    components: Vec<StrainComponent>,
     /// Lorentzian share.
     mixing: f64,
 }
@@ -1092,6 +1101,10 @@ impl Input {
             }
             if let Some(StrainEntry { start, mixing }) = entry.strain {
                 terms.push(Arc::new(Strain::new(index, phase, start, mixing)?));
+            }
+            if let Some(CorrelatedStrainEntry { components, mixing }) = &entry.correlated_strain {
+                let strain = CorrelatedStrain::new(index, phase, components, *mixing)?;
+                terms.push(Arc::new(strain));
             }
             if let Some(size) = &entry.size {
                 let SizeEntry {
@@ -2031,6 +2044,20 @@ mod tests {
             },
         ];
         assert_eq!(found, expected);
+        let found = of(
+            "correlated_strain = { components = [{ form = [1, 0, 0, 0, 0, 0], start = 1e-4 }], \
+             mixing = 0 }",
+        );
+        let first = StrainComponent {
+            form: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            start: 1.0e-4,
+        };
+        let expected = TermSpec::CorrelatedStrain {
+            phase: 0,
+            components: vec![first],
+            mixing: 0.0,
+        };
+        assert_eq!(found.unwrap(), [expected]);
         let error = of("texture_order = 4").unwrap_err().to_string();
         assert!(
             error.starts_with("g: texture_order needs [specimen"),

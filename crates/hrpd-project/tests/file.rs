@@ -10,8 +10,8 @@ use hrpd_engine::{
     Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, ExtinctionModel, ExtraSize, Formula,
     FourierMoment, HklRule, HklShift, Image, IncidentSpectrum, Internal, Interpolation, Line, Link,
     Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments, PulseShape,
-    Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape, State, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Weighting,
+    Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape, State, StrainComponent,
+    TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -777,4 +777,42 @@ fn an_empty_project_waits_for_its_model() {
     let again = Project::open(&path).unwrap();
     assert_eq!(history(&again).len(), 2);
     assert_eq!(again.snapshot().params, full.snapshot().params);
+}
+
+#[test]
+fn a_correlated_strain_survives() {
+    let directory = directory("correlated");
+    let project = project(50);
+    let strain = TermSpec::CorrelatedStrain {
+        phase: 0,
+        components: [0, 1, 2]
+            .map(|i| StrainComponent {
+                form: std::array::from_fn(|j| f64::from(i == j) * (0.1 + 0.2)),
+                start: 1.0e-3 / 3.0,
+            })
+            .to_vec(),
+        mixing: 0.25,
+    };
+    project
+        .execute(Command::SetTerms {
+            pattern: "pattern".into(),
+            terms: vec![strain.clone()],
+        })
+        .unwrap();
+    let set = |name: &str, value| {
+        project.execute(Command::Set {
+            name: name.into(),
+            value,
+        })
+    };
+    set("g/strain1_2", -0.7).unwrap();
+    set("g/strain1_3", -0.7).unwrap();
+    let path = directory.join("p.json");
+    save(&project, &path).unwrap();
+    let opened = Project::open(&path).unwrap();
+    let (before, after) = (project.snapshot(), opened.snapshot());
+    let terms = &after.experiment.patterns[0].setup.terms;
+    assert_eq!(terms[0].spec(), Some(strain));
+    assert_eq!(before.params, after.params);
+    assert_eq!(after.params["g/strain1_2"].value, -0.7);
 }

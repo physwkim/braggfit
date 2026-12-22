@@ -123,6 +123,14 @@ fn a_term_gives_back_what_it_was_made_from() {
             strain: 1.0e-3,
             mixing: 0.25,
         },
+        TermSpec::CorrelatedStrain {
+            phase: 0,
+            components: vec![StrainComponent {
+                form: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                start: 1.0e-3,
+            }],
+            mixing: 0.25,
+        },
         TermSpec::Size {
             phase: 0,
             diameter: 500.0,
