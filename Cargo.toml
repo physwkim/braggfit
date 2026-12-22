@@ -1,0 +1,28 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+hrpd-io = { path = "crates/hrpd-io" }
+hrpd-engine = { path = "crates/hrpd-engine" }
+hrpd-project = { path = "crates/hrpd-project" }
+phasesmith-workflows = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
+phasesmith-model = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
+phasesmith-core = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
+phasesmith-engine = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
+phasesmith-execution = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
+phasesmith-io = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
+phasesmith-crystallography = { git = "https://github.com/CPrescher/PhaseSmith", rev = "9cb95c2140b9f3b80ec638218982ae1afdda1b10" }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+clap = { version = "4", features = ["derive"] }
+
+[profile.dev.package."*"]
+opt-level = 3

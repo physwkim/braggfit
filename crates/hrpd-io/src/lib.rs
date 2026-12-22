@@ -1,0 +1,145 @@
+//! Merged powder patterns: 2θ (degrees), intensity and optional standard uncertainty.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub two_theta: Vec<f64>,
+    pub intensity: Vec<f64>,
+    pub sigma: Option<Vec<f64>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PatternError {
+    #[error("cannot read {path}: {source}")]
+    Read {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("line {line}: {reason}")]
+    Line { line: usize, reason: &'static str },
+    #[error("pattern has fewer than two points")]
+    TooShort,
+}
+
+impl Pattern {
+    /// Columns are separated by blanks or commas; lines starting with `#` are comments.
+    pub fn parse(text: &str) -> Result<Self, PatternError> {
+        let mut two_theta: Vec<f64> = Vec::new();
+        let mut intensity = Vec::new();
+        let mut sigma = Vec::new();
+        let mut columns = None;
+        for (index, raw) in text.lines().enumerate() {
+            let line = index + 1;
+            let fail = |reason| PatternError::Line { line, reason };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let values = trimmed
+                .split([' ', '\t', ','])
+                .filter(|field| !field.is_empty())
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| fail("not a number"))?;
+            if !(2..=3).contains(&values.len()) {
+                return Err(fail("expected 2 or 3 columns"));
+            }
+            if *columns.get_or_insert(values.len()) != values.len() {
+                return Err(fail("column count changes"));
+            }
+            if values.iter().any(|value| !value.is_finite()) {
+                return Err(fail("non-finite value"));
+            }
+            if two_theta.last().is_some_and(|last| values[0] <= *last) {
+                return Err(fail("2theta is not strictly increasing"));
+            }
+            two_theta.push(values[0]);
+            intensity.push(values[1]);
+            if let Some(&value) = values.get(2) {
+                if value <= 0.0 {
+                    return Err(fail("sigma must be positive"));
+                }
+                sigma.push(value);
+            }
+        }
+        if two_theta.len() < 2 {
+            return Err(PatternError::TooShort);
+        }
+        Ok(Self {
+            two_theta,
+            intensity,
+            sigma: (!sigma.is_empty()).then_some(sigma),
+        })
+    }
+
+    pub fn read(path: &Path) -> Result<Self, PatternError> {
+        let text = std::fs::read_to_string(path).map_err(|source| PatternError::Read {
+            path: path.display().to_string(),
+            source,
+        })?;
+        Self::parse(&text)
+    }
+
+    /// Keep the points with `min <= 2θ <= max`.
+    #[must_use]
+    pub fn window(&self, min: f64, max: f64) -> Self {
+        let keep: Vec<usize> = (0..self.two_theta.len())
+            .filter(|&i| (min..=max).contains(&self.two_theta[i]))
+            .collect();
+        let pick = |values: &[f64]| keep.iter().map(|&i| values[i]).collect();
+        Self {
+            two_theta: pick(&self.two_theta),
+            intensity: pick(&self.intensity),
+            sigma: self.sigma.as_deref().map(pick),
+        }
+    }
+}
+
+/// Text table with one `#` header line; values round-trip exactly.
+#[must_use]
+pub fn table(header: &[&str], columns: &[&[f64]]) -> String {
+    let mut text = format!("# {}\n", header.join(" "));
+    let rows = columns.first().map_or(0, |column| column.len());
+    for row in 0..rows {
+        for (index, column) in columns.iter().enumerate() {
+            let separator = if index == 0 { "" } else { " " };
+            let _ = write!(text, "{separator}{}", column[row]);
+        }
+        text.push('\n');
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_two_and_three_columns() {
+        let pattern = Pattern::parse("# a\n1,2\n2 3\n").unwrap();
+        assert_eq!(pattern.sigma, None);
+        let pattern = Pattern::parse("1 2 0.5\n2 3 0.6\n").unwrap();
+        assert_eq!(pattern.sigma, Some(vec![0.5, 0.6]));
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        for text in ["1 2\n1 3\n", "1 2\n2 3 1\n", "1 2 0\n", "1 x\n", "1 2\n"] {
+            assert!(Pattern::parse(text).is_err(), "{text:?}");
+        }
+    }
+
+    /// The columns mythen-reduce's `write_xye` prints.
+    #[test]
+    fn reads_a_mythen_reduce_file() {
+        let text = "0.901500 1.2345678e2 3.2500000e0\n\
+                    0.904500 9.8765432e1 2.8000000e0\n\
+                    0.907500 0.0000000e0 1.0000000e-3\n";
+        let pattern = Pattern::parse(text).unwrap();
+        assert_eq!(pattern.two_theta, [0.9015, 0.9045, 0.9075]);
+        assert_eq!(pattern.intensity, [123.45678, 98.765432, 0.0]);
+        assert_eq!(pattern.sigma, Some(vec![3.25, 2.8, 0.001]));
+    }
+}
