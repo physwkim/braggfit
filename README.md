@@ -13,6 +13,8 @@ $hrpd rietveld examples/lab6.toml --calc fit.xy --data used.xy
 $hrpd lebail   examples/lab6-lebail.toml
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
 scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
+scripts/validate-reference.sh <dir>  # physics terms against independent tables (local data)
+python3 -I scripts/validate-public.py <dir> [set …]  # published real patterns (local data)
 ```
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
@@ -76,6 +78,9 @@ Known limits:
 - Esds assume independent bins and are not scaled for correlation.
 - mythen-reduce shifts single lines by about 0.05–0.1 mdeg, depending on where its grid starts. In the
   simulated 4B pattern this moves `a` by about ±1 ppm, over ten times the esd.
+- All phases share one peak shape, so phases that differ in size or strain leave a misfit. Microabsorption is
+  not corrected. In the CPD round robin mixture 2 corundum comes out 1.2 wt% high; which of the
+  two causes it is not established.
 - Bins wider than three times the narrowest FWHM are refused.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.
