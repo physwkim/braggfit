@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, Anomalous, BackgroundSpec, Body, ExtinctionModel, ExtraSize, Formula, FourierMoment,
-    HklRule, HklShift, Image, Internal, Interpolation, Line, Link, Listed, Listing, Magnetic,
-    MagneticAtom, MagneticFormFactor, Member, Moments, Quantity, RadialTerm, Radiation, Restraint,
-    Sampling, SizeShape, State, TermSpec, TextureAxis, Tls, Weighting,
+    Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, ExtinctionModel, ExtraSize, Formula,
+    FourierMoment, HklRule, HklShift, Image, IncidentSpectrum, Internal, Interpolation, Line, Link,
+    Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments, PulseShape,
+    Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape, State, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -570,6 +571,72 @@ fn everything_in_a_project_survives() {
         other => panic!("{other:?}"),
     };
     assert_eq!(calculate(&project), calculate(&opened));
+}
+
+#[test]
+fn a_bank_of_times_survives() {
+    let directory = directory("bank");
+    let mut setup = setup(50);
+    let data = Arc::make_mut(&mut setup.data);
+    for (i, time) in data.two_theta.iter_mut().enumerate() {
+        *time = 5000.0 * 1.0007f64.powi(i32::try_from(i).unwrap());
+    }
+    setup.radiation = Radiation::Neutron;
+    let mut coefficients = [0.0; 12];
+    (coefficients[0], coefficients[1]) = (1.5, 0.1 + 0.2);
+    let bank = |spectrum, absorption, pulse| {
+        TermSpec::TimeOfFlight(TimeOfFlight {
+            relative_bins: Some(7.0e-4),
+            spectrum: Some(spectrum),
+            absorption: Some(absorption),
+            ..TimeOfFlight::new(90.0, 5000.0, pulse)
+        })
+    };
+    let banks = [
+        bank(
+            IncidentSpectrum::Table(vec![[4000.0, 700.0], [30000.0, 1000.0 / 3.0]]),
+            BeamAbsorption::Cylinder {
+                mu_r: 0.2,
+                per_angstrom: 0.3,
+            },
+            PulseShape::BackToBack,
+        ),
+        bank(
+            IncidentSpectrum::Coefficients {
+                range: [4000.0, 30000.0],
+                coefficients,
+            },
+            BeamAbsorption::Exponential { coefficient: 0.1 },
+            PulseShape::Crossover,
+        ),
+    ];
+    setup.terms = vec![banks[0].build(&setup.phases).unwrap()];
+    let project = Project::new(setup).unwrap();
+    let calculate = |project: &Project| match project
+        .execute(Command::Calculate { revision: None })
+        .unwrap()
+    {
+        Reply::Calculated { patterns, .. } => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    let mut earlier = Vec::new();
+    for bank in &banks {
+        project
+            .execute(Command::SetTerms {
+                pattern: "pattern".into(),
+                terms: vec![bank.clone()],
+            })
+            .unwrap();
+        let path = directory.join("p.json");
+        save(&project, &path).unwrap();
+        let opened = Project::open(&path).unwrap();
+        let setup = &opened.snapshot().experiment.patterns[0].setup;
+        assert_eq!(setup.terms[0].spec().as_ref(), Some(bank));
+        let calculated = calculate(&opened);
+        assert_eq!(calculated, calculate(&project));
+        assert_ne!(calculated, earlier);
+        earlier = calculated;
+    }
 }
 
 /// If this fails, what a file holds has changed: raise `VERSION`, keep reading the old ones, and
