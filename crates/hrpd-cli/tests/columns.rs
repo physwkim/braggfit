@@ -1,0 +1,60 @@
+//! The first column of what `hrpd calc` writes is named after the axis of the pattern.
+
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn the_first_column_has_the_name_of_the_axis() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let tiny = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("columns");
+    std::fs::create_dir_all(&folder).unwrap();
+    let times: String = (0..200)
+        .map(|i| format!("{} 100 10\n", 10000 + 20 * i))
+        .collect();
+    std::fs::write(folder.join("times.dat"), times).unwrap();
+    let optics = "wavelength = 1.2\npolarization = 0.5";
+    let bank = "radiation = \"neutron\"\n[instrument.time_of_flight]\ntwo_theta = 90\n\
+                dif_c = 5000\npulse = \"back_to_back\"";
+    let detector = "[instrument.energy_dispersive]\ntwo_theta = 14";
+    let list = "file = \"crystal.hkl\"\nintensities = { format = \"hklf5\", phase = \"g\" }";
+    for (name, input) in [
+        ("two_theta", tiny.clone()),
+        ("energy_kev", tiny.replace(optics, detector)),
+        (
+            "time_us",
+            tiny.replace(optics, bank)
+                .replace("tiny.xye", folder.join("times.dat").to_str().unwrap()),
+        ),
+        (
+            "number",
+            tiny.replace("file = \"tiny.xye\"\nsampling = \"point\"", list)
+                .replace("\npolarization = 0.5", "")
+                .replace("background_terms = 2", "background_terms = 0"),
+        ),
+    ] {
+        let input = input
+            .replace("\"tiny.", &format!("\"{}/tiny.", data.display()))
+            .replace("\"crystal.", &format!("\"{}/crystal.", data.display()))
+            .replace("\"../", &format!("\"{}/../", data.display()));
+        let [file, out, used] =
+            ["toml", "calc", "data"].map(|end| folder.join(format!("{name}.{end}")));
+        std::fs::write(&file, input).unwrap();
+        let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+            .arg("calc")
+            .arg(&file)
+            .arg("--out")
+            .arg(&out)
+            .arg("--data")
+            .arg(&used)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{name}: {error}");
+        for written in [out, used] {
+            let text = std::fs::read_to_string(written).unwrap();
+            let header = text.lines().next().unwrap().trim_start_matches(['#', ' ']);
+            assert!(header.starts_with(name), "{header}");
+        }
+    }
+}

@@ -902,7 +902,7 @@ impl<'a> Model<'a> {
     /// The parameter list alone; [`Model::with_reflections`] makes it calculable.
     pub fn new(setup: &'a Setup) -> Result<Self, EngineError> {
         let lacking = [
-            (setup.data.two_theta.len() < 2, "two points in its 2θ range"),
+            (setup.data.two_theta.len() < 2, "two points in its range"),
             (setup.lines.is_empty(), "a wavelength"),
             (setup.phases.is_empty(), "a phase"),
         ];

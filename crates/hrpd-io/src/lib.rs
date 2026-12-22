@@ -63,7 +63,9 @@ impl Pattern {
                 return Err(fail("non-finite value"));
             }
             if two_theta.last().is_some_and(|last| values[0] <= *last) {
-                return Err(fail("2theta or time is not strictly increasing"));
+                return Err(fail(
+                    "the first column (2theta, time or energy) is not strictly increasing",
+                ));
             }
             if values[1..] == [0.0, 0.0] {
                 if !two_theta.is_empty() {

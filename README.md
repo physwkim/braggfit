@@ -454,7 +454,7 @@ reflection has the f′ and f″ of its own energy; within 0.2 % of an edge they
 
 `hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
-read, is recorded and the next one starts from the one before. The files are cut to the 2θ range of the input's
+read, is recorded and the next one starts from the one before. The files are cut to the range of the input's
 data. The table is CSV and is written file by file.
 
 A saved project is JSON with the data, the CIF texts and the whole history. It has a format version, and one from a

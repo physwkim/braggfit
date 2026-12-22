@@ -107,7 +107,7 @@ fn tried(setup: &Setup, free_names: &[&str]) -> Result<[Result<(), String>; 3], 
 
 #[test]
 fn a_pattern_that_lacks_something_is_an_error_that_says_what() {
-    let points = "a pattern needs at least two points in its 2θ range";
+    let points = "a pattern needs at least two points in its range";
     let full = setup(25.0, 60.0);
     let lines = Setup {
         lines: Vec::new(),

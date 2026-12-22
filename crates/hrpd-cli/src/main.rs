@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, Experiment, Found, Fraction, IntensityList, Outcome, Phase, RFactors, Radiation,
-    State, Status, Texture,
+    Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, Outcome, Phase,
+    RFactors, Radiation, Setup, State, Status, Texture, TimeOfFlight,
 };
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
@@ -156,6 +156,19 @@ fn place(path: &Path, experiment: &Experiment, name: &str) -> PathBuf {
     path.with_file_name(format!("{stem}-{name}{end}"))
 }
 
+/// Name of the first column of a pattern.
+fn axis(setup: &Setup) -> &'static str {
+    if TimeOfFlight::of(setup).is_some() {
+        "time_us"
+    } else if EnergyDispersive::of(setup).is_some() {
+        "energy_kev"
+    } else if IntensityList::of(setup).is_some() {
+        "number"
+    } else {
+        "two_theta"
+    }
+}
+
 fn write_data(path: &Path, experiment: &Experiment) -> Result<(), Error> {
     for member in &experiment.patterns {
         let setup = &member.setup;
@@ -163,7 +176,7 @@ fn write_data(path: &Path, experiment: &Experiment) -> Result<(), Error> {
         let weight: Vec<f64> = sigma.iter().map(|s| 1.0 / (s * s)).collect();
         write(
             &place(path, experiment, &member.name),
-            &["two_theta", "observed", "sigma", "weight"],
+            &[axis(setup), "observed", "sigma", "weight"],
             &[
                 &setup.data.two_theta,
                 &setup.data.intensity,
@@ -189,7 +202,7 @@ fn write_calculated<'a>(
         write(
             &place(path, experiment, &member.name),
             &[
-                "two_theta",
+                axis(&member.setup),
                 "observed",
                 "calculated",
                 "background",
