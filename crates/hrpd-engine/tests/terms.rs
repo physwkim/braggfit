@@ -136,6 +136,10 @@ fn a_term_gives_back_what_it_was_made_from() {
                 HklShift::Form(2),
             ],
         },
+        TermSpec::Single {
+            phase: 0,
+            reflections: vec![[1, 1, 1], [0, 2, 0]],
+        },
         TermSpec::Extinction {
             phase: 0,
             model: ExtinctionModel::Sabine,

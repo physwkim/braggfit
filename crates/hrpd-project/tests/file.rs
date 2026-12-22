@@ -92,6 +92,10 @@ fn everything() -> Project {
             phase: 0,
             shifts: vec![HklShift::Cosine([0, 0, 1]), HklShift::Form(2)],
         },
+        TermSpec::Single {
+            phase: 0,
+            reflections: vec![[1, 1, 1], [0, 2, 0]],
+        },
         TermSpec::Extinction {
             phase: 0,
             model: ExtinctionModel::Empirical,

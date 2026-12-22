@@ -6,8 +6,8 @@ use hrpd_engine::{
     Amount, Anomalous, Asymmetry, Body, Capillary, Control, EngineError, Experiment, Extinction,
     ExtinctionModel, FormFactor, Formula, Image, Internal, Line, Link, Listed, Listing, March,
     Numerical, Offset, Outcome, Params, PeakShape, Phase, Pitschke, Plate, Quantity, Radiation,
-    Restraint, Roughness, Sampling, Setup, Split, State, Status, Symmetric, TextureAxis, Tls,
-    Triple, Wavelength, Weighting, lebail, rietveld,
+    Restraint, Roughness, Sampling, Setup, Single, Split, State, Status, Symmetric, TextureAxis,
+    Tls, Triple, Wavelength, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -520,6 +520,26 @@ const PITSCHKE: Case = Case {
         ("g/Pb1/x", 0.15),
         ("g/Pb1/uiso", 0.012),
         ("pattern/roughness_c", 0.8),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const SINGLE: Case = Case {
+    prepare: |setup| {
+        let single = Single::new(0, &setup.phases[0], &[[0, 2, 0]]).unwrap();
+        setup.terms = vec![Arc::new(single)];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/variance_0_2_0", 0.004),
+        ("g/lorentzian_0_2_0", 0.08),
+        ("g/shift_0_2_0", -0.02),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -1416,6 +1436,16 @@ fn pitschke_roughness_recovers_the_truth() {
 #[test]
 fn pitschke_roughness_pulls_are_standard_normal() {
     pulls_are_standard_normal(&PITSCHKE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn single_reflections_recover_the_truth() {
+    recovers_the_truth(&SINGLE);
+}
+
+#[test]
+fn single_reflections_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&SINGLE, [0.432, 0.705, 1.316]);
 }
 
 #[test]

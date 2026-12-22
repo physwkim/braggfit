@@ -9,8 +9,8 @@ use hrpd_engine::{
     ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image,
     Internal, Interpolation, Line, Link, Listing, March, Measured, Member, Offset, PeakShape,
     Phase, Pitschke, Plate, Points, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
-    Sampling, ScatteringLength, Setup, Size, SizeShape, State, Strain, Term, TextureAxis, Tls,
-    Wavelength, Weighting,
+    Sampling, ScatteringLength, Setup, Single, Size, SizeShape, State, Strain, Term, TextureAxis,
+    Tls, Wavelength, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project, Reply};
@@ -690,6 +690,9 @@ struct PhaseFile {
     /// Shifts by reflection indices.
     #[serde(default)]
     shifts: Vec<HklShift>,
+    /// Miller indices of the reflections with a width and a shift of their own.
+    #[serde(default)]
+    single: Vec<[i32; 3]>,
     extinction: Option<ExtinctionEntry>,
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
@@ -932,6 +935,9 @@ impl Input {
             }
             if !entry.shifts.is_empty() {
                 terms.push(Arc::new(HklShifts::new(index, phase, &entry.shifts)?));
+            }
+            if !entry.single.is_empty() {
+                terms.push(Arc::new(Single::new(index, phase, &entry.single)?));
             }
             if let Some(ExtinctionEntry { model, start }) = entry.extinction {
                 terms.push(Arc::new(Extinction::new(index, phase, model, start)));
@@ -1626,6 +1632,7 @@ mod tests {
                 { rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } },
             ] }
             shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
+            single = [[1, 1, 1]]
             extinction = { model = "empirical", start = 0.1 }
             march = { direction = [0, 0, 1], r = 0.8, axis = "scattering_vector" }
             [specimen.capillary]
@@ -1652,6 +1659,10 @@ mod tests {
             TermSpec::HklShifts {
                 phase: 0,
                 shifts: vec![HklShift::Cosine([0, 0, 1]), HklShift::Form(2)],
+            },
+            TermSpec::Single {
+                phase: 0,
+                reflections: vec![[1, 1, 1]],
             },
             TermSpec::Extinction {
                 phase: 0,

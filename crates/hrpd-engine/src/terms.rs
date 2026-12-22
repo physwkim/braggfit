@@ -15,7 +15,7 @@ use crate::shapes::{Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox
 use crate::{
     Capillary, Distribution, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize,
     Harmonics, HklShift, HklShifts, March, Offset, Pitschke, Plate, Radiation, ResolutionFile,
-    Roughness, Size, SizeShape, Strain, TextureAxis, upstream,
+    Roughness, Single, Size, SizeShape, Strain, TextureAxis, upstream,
 };
 
 /// Largest axial span, in FWHM, that the 48 nodes of [`Axial`] integrate to 0.1 % of the height.
@@ -167,6 +167,11 @@ pub enum TermSpec {
         phase: usize,
         shifts: Vec<HklShift>,
     },
+    /// [`Single::new`]
+    Single {
+        phase: usize,
+        reflections: Vec<[i32; 3]>,
+    },
     /// [`Extinction::new`]
     Extinction {
         phase: usize,
@@ -235,6 +240,10 @@ impl TermSpec {
                 phase: index,
                 ref shifts,
             } => Arc::new(HklShifts::new(index, phase(index)?, shifts)?),
+            Self::Single {
+                phase: index,
+                ref reflections,
+            } => Arc::new(Single::new(index, phase(index)?, reflections)?),
             Self::Extinction {
                 phase: index,
                 model,
@@ -309,7 +318,7 @@ pub trait Term: Debug + Send + Sync {
 }
 
 impl Effect {
-    fn constant(value: f64, parameters: usize) -> Self {
+    pub(crate) fn constant(value: f64, parameters: usize) -> Self {
         Self {
             value,
             by_two_theta: 0.0,

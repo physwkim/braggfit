@@ -2654,7 +2654,7 @@ mod tests {
         data.two_theta.truncate(300);
         data.intensity.truncate(300);
         let phase = &setup.phases[0];
-        let terms: [Arc<dyn crate::Term>; 10] = [
+        let terms: [Arc<dyn crate::Term>; 11] = [
             Arc::new(crate::Extinction::new(
                 0,
                 phase,
@@ -2664,6 +2664,7 @@ mod tests {
             Arc::new(crate::Strain::new(0, phase, 2.0e-3, 0.4).unwrap()),
             Arc::new(crate::Size::new(0, phase, 600.0, 0.6, shape, &extra).unwrap()),
             Arc::new(crate::HklShifts::new(0, phase, &shifts).unwrap()),
+            Arc::new(crate::Single::new(0, phase, &[[1, 1, 1]]).unwrap()),
             Arc::new(crate::Harmonics::new(0, phase, 4, axis).unwrap()),
             Arc::new(crate::March::new(0, phase, [1, 0, 2], axis, 0.6).unwrap()),
             Arc::new(crate::Plate::new(60.0, Some(0.1), setup.radius_mm).unwrap()),
