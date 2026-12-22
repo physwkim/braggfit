@@ -1,0 +1,725 @@
+//! Broadening by the size of the crystallites and shifts by faults, by reflection indices.
+
+use std::f64::consts::{FRAC_2_PI, PI};
+
+use phasesmith_crystallography::CellGeometry;
+
+use crate::harmonics::{Basis, HIGHEST};
+use crate::model::{Phase, unit_cell};
+use crate::strain::{Invariant, Rotation, directions, geometry, invariants};
+use crate::terms::{Condition, Effect, Parameter, Ray, Term, Widths};
+use crate::{EngineError, upstream};
+
+/// 1/D is refined in units of this (Å⁻¹).
+const UNIT: f64 = 1.0e-3;
+
+/// The reflections with n₁h + n₂k + n₃l = n₄n + n₅ for a whole n. Opposite reflections coincide
+/// in a powder, so one of the two is enough.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HklRule {
+    coefficients: [i32; 3],
+    modulus: i32,
+    remainder: i32,
+}
+
+impl HklRule {
+    /// With a `modulus` of 0 the sum has to be equal to `remainder`. `None` if the coefficients
+    /// are all 0.
+    #[must_use]
+    pub fn new(coefficients: [i32; 3], modulus: i32, remainder: i32) -> Option<Self> {
+        (coefficients != [0; 3]).then_some(Self {
+            coefficients,
+            modulus,
+            remainder,
+        })
+    }
+
+    #[must_use]
+    pub fn holds(&self, hkl: [i32; 3]) -> bool {
+        let sum: i128 = (self.coefficients.iter().zip(hkl))
+            .map(|(&n, i)| i128::from(n) * i128::from(i))
+            .sum();
+        [sum, -sum].iter().any(|sum| {
+            let rest = sum - i128::from(self.remainder);
+            match self.modulus {
+                0 => rest == 0,
+                n => rest % i128::from(n) == 0,
+            }
+        })
+    }
+}
+
+fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
+    std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
+}
+
+/// A function of the indices, averaged over the equivalent reflections.
+#[derive(Clone, Debug)]
+enum Selector {
+    /// |cos φ| of the angle to a lattice vector.
+    Cosine([i32; 3]),
+    /// sin φ.
+    Sine([i32; 3]),
+    /// 1 for the reflections that follow it.
+    Rule(HklRule),
+}
+
+impl Selector {
+    fn check(&self, phase: &Phase) -> Result<(), EngineError> {
+        match self {
+            Self::Cosine([0, 0, 0]) | Self::Sine([0, 0, 0]) => {
+                Err(EngineError::Unsupported(format!(
+                    "{}: the axis of a size or a shift cannot be 0 0 0",
+                    phase.name
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn value(&self, hkl: [i32; 3], geometry: &CellGeometry, rotations: &[Rotation]) -> f64 {
+        let square = |axis: [i32; 3], hkl: [i32; 3]| {
+            let axis = axis.map(f64::from);
+            let along: f64 = axis.iter().zip(hkl).map(|(u, h)| u * f64::from(h)).sum();
+            let length: f64 = (geometry.direct_metric.iter().zip(axis))
+                .map(|(row, u)| u * row.iter().zip(axis).map(|(g, v)| g * v).sum::<f64>())
+                .sum();
+            (along * along / (length * geometry.q_squared(hkl))).min(1.0)
+        };
+        let sum: f64 = (rotations.iter())
+            .map(|rotation| {
+                let hkl = image(hkl, rotation);
+                match self {
+                    Self::Cosine(axis) => square(*axis, hkl).sqrt(),
+                    Self::Sine(axis) => (1.0 - square(*axis, hkl)).sqrt(),
+                    Self::Rule(rule) => f64::from(u8::from(rule.holds(hkl))),
+                }
+            })
+            .sum();
+        sum / rotations.len() as f64
+    }
+}
+
+/// How the size depends on the direction of the scattering vector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeShape {
+    /// 1/D as harmonics with the symmetry of the crystal up to this even degree; 0 is one size.
+    /// `<phase>/size_l_m+` and `…-`, of which `size_0_0` is the mean 1/D.
+    Harmonics(usize),
+    /// 1/D = d² Σ a_HKL h^H k^K l^L with H + K + L = 2: `<phase>/size_HKL`. The surface D is an
+    /// ellipsoid only to first order in its anisotropy.
+    Quadratic,
+}
+
+/// Broadening on top of a [`SizeShape`]; 1/D grows by a parameter times a factor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtraSize {
+    /// Factor |cos φ|, φ from this lattice vector, the normal of the plates: `<phase>/size_plate`.
+    Platelet([i32; 3]),
+    /// Factor sin φ, φ from this lattice vector, the length of the needles: `<phase>/size_needle`.
+    Needle([i32; 3]),
+    /// The reflections that follow a rule, as those that faults broaden: `<phase>/size_rule1`, …
+    Rule(HklRule),
+}
+
+#[derive(Debug)]
+enum Shape {
+    Harmonics(Basis),
+    Quadratic(Vec<Invariant>),
+}
+
+impl Shape {
+    fn labels(&self) -> Vec<String> {
+        match self {
+            Self::Harmonics(basis) => basis.labels().map(str::to_owned).collect(),
+            Self::Quadratic(forms) => forms.iter().map(Invariant::label).collect(),
+        }
+    }
+
+    fn values(&self, hkl: [i32; 3], cell: [f64; 6], geometry: &CellGeometry) -> Vec<f64> {
+        match self {
+            Self::Harmonics(basis) => {
+                let functions = basis.at(hkl, cell);
+                functions.iter().map(|f| f.value).collect()
+            }
+            Self::Quadratic(forms) => {
+                let q = geometry.q_squared(hkl);
+                forms.iter().map(|f| f.value(hkl) / q).collect()
+            }
+        }
+    }
+
+    /// The parameters for 1/D = 1 in every direction.
+    fn one(&self, geometry: &CellGeometry) -> Vec<f64> {
+        match self {
+            Self::Harmonics(basis) => (0..basis.labels().count())
+                .map(|i| if i == 0 { 1.0 } else { 0.0 })
+                .collect(),
+            Self::Quadratic(forms) => {
+                let of = |form: &Invariant| {
+                    let index = |i: &usize| form.powers[*i] > 0;
+                    let first = (0..3).find(index).expect("degree 2");
+                    let last = (0..3).rfind(index).expect("degree 2");
+                    let g = geometry.reciprocal_metric[first][last];
+                    if first == last { g } else { 2.0 * g }
+                };
+                forms.iter().map(of).collect()
+            }
+        }
+    }
+}
+
+/// Size broadening that depends on the direction: integral breadth β = λ / (D cos θ), with the
+/// volume-weighted D of Scherrer's equation without a shape constant. The parameters add up to
+/// 1000/D (Å⁻¹). A Lorentzian peak has the breadth ζβ and a Gaussian one (1 - ζ)β; ζ is
+/// `<phase>/size_mixing`.
+#[derive(Debug)]
+pub struct Size {
+    phase: usize,
+    name: String,
+    rotations: Vec<Rotation>,
+    shape: Shape,
+    extra: Vec<Selector>,
+    /// Without the mixing.
+    parameters: Vec<Parameter>,
+    mixing: f64,
+    /// Values of the shape's functions where 1/D must not be negative.
+    positive: Vec<([i32; 3], Vec<f64>)>,
+}
+
+impl Size {
+    /// Starts from the size `diameter` (Å) in every direction and no extra broadening. `index` is
+    /// the position of `phase` in [`crate::Setup::phases`].
+    pub fn new(
+        index: usize,
+        phase: &Phase,
+        diameter: f64,
+        mixing: f64,
+        shape: SizeShape,
+        extra: &[ExtraSize],
+    ) -> Result<Self, EngineError> {
+        let refuse = |what: &str| Err(EngineError::Unsupported(format!("{}: {what}", phase.name)));
+        if !(diameter > 0.0 && diameter.is_finite() && (0.0..=1.0).contains(&mixing)) {
+            return refuse("the size needs a start above 0 and a mixing between 0 and 1");
+        }
+        let geometry = geometry(phase)?;
+        let rotations = phase.structure.space_group.rotations().to_vec();
+        let shape = match shape {
+            SizeShape::Harmonics(order) if order % 2 == 0 && order <= HIGHEST => {
+                Shape::Harmonics(Basis::new(&rotations, phase.cell(), order))
+            }
+            SizeShape::Harmonics(order) => {
+                return refuse(&format!(
+                    "the size needs an even order up to {HIGHEST}, not {order}"
+                ));
+            }
+            SizeShape::Quadratic => Shape::Quadratic(invariants(&rotations, 2)),
+        };
+        let start = shape.one(&geometry);
+        let mut parameters: Vec<Parameter> = (shape.labels().iter().zip(start))
+            .map(|(label, one)| {
+                let name = format!("{}/size_{label}", phase.name);
+                Parameter::new(&name, one / (UNIT * diameter))
+            })
+            .collect();
+        let mut selectors = Vec::new();
+        let mut rules = 0;
+        for part in extra {
+            let (label, selector) = match *part {
+                ExtraSize::Platelet(axis) => ("plate".to_owned(), Selector::Cosine(axis)),
+                ExtraSize::Needle(axis) => ("needle".to_owned(), Selector::Sine(axis)),
+                ExtraSize::Rule(rule) => {
+                    rules += 1;
+                    (format!("rule{rules}"), Selector::Rule(rule))
+                }
+            };
+            selector.check(phase)?;
+            selectors.push(selector);
+            parameters.push(Parameter {
+                limits: [0.0, f64::INFINITY],
+                ..Parameter::new(&format!("{}/size_{label}", phase.name), 0.0)
+            });
+        }
+        let positive = directions(phase)?.into_iter().map(|hkl| {
+            let values = shape.values(hkl, phase.cell(), &geometry);
+            (hkl, values)
+        });
+        Ok(Self {
+            phase: index,
+            name: phase.name.clone(),
+            positive: positive.collect(),
+            rotations,
+            shape,
+            extra: selectors,
+            parameters,
+            mixing,
+        })
+    }
+}
+
+impl Term for Size {
+    fn parameters(&self) -> Vec<Parameter> {
+        let mut parameters = self.parameters.clone();
+        parameters.push(Parameter {
+            limits: [0.0, 1.0],
+            ..Parameter::new(&format!("{}/size_mixing", self.name), self.mixing)
+        });
+        parameters
+    }
+
+    /// The extra parts cannot be negative by their limits.
+    fn conditions(&self) -> Vec<Condition> {
+        let names = || self.parameters.iter().map(|p| p.name.clone());
+        let condition = |(hkl, values): &([i32; 3], Vec<f64>)| Condition {
+            offset: 0.0,
+            terms: names().zip(values.iter().copied()).collect(),
+            slack: 1.0e-9,
+            broken: format!("{}: the size is negative along {hkl:?}", self.name),
+        };
+        self.positive.iter().map(condition).collect()
+    }
+
+    fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
+        if ray.phase != self.phase {
+            return None;
+        }
+        let geometry = unit_cell(ray.cell).geometry();
+        let geometry = geometry.expect("the cell the peaks come from");
+        let mut parts = self.shape.values(ray.hkl, ray.cell, &geometry);
+        let extra = self.extra.iter();
+        parts.extend(extra.map(|part| part.value(ray.hkl, &geometry, &self.rotations)));
+        let (inverse, mixing) = values.split_at(parts.len());
+        let mixing = mixing[0];
+        let sum: f64 = inverse.iter().zip(&parts).map(|(p, f)| p * f).sum();
+        let theta = (0.5 * ray.two_theta).to_radians();
+        let per_sum = (UNIT * ray.line.wavelength / theta.cos()).to_degrees();
+        // Between the directions of the conditions the sum may dip below zero.
+        let (breadth, slope) = match sum < 0.0 {
+            true => (0.0, 0.0),
+            false => (per_sum * sum, per_sum),
+        };
+        // d(1/cos θ)/d(2θ) · cos θ, per degree
+        let by_angle = 0.5 * theta.tan() * 1.0_f64.to_radians();
+        let effect = |value: f64, power: f64, by_breadth: f64, by_mixing: f64| {
+            let by_parts = parts.iter().map(|f| by_breadth * slope * f);
+            Effect {
+                value,
+                by_two_theta: power * value * by_angle,
+                by_parameters: by_parts.chain([by_mixing]).collect(),
+            }
+        };
+        // Variance of a Gaussian over the square of its breadth.
+        const SQUARE: f64 = 0.5 / PI;
+        let gaussian = 1.0 - mixing;
+        Some(Widths {
+            variance: effect(
+                SQUARE * (gaussian * breadth).powi(2),
+                2.0,
+                2.0 * SQUARE * gaussian * gaussian * breadth,
+                -2.0 * SQUARE * gaussian * breadth * breadth,
+            ),
+            lorentzian: effect(
+                FRAC_2_PI * mixing * breadth,
+                1.0,
+                FRAC_2_PI * mixing,
+                FRAC_2_PI * breadth,
+            ),
+        })
+    }
+}
+
+/// A shift of some reflections of a phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HklShift {
+    /// Δ2θ = p |cos φ| (degrees), φ from this lattice vector: `<phase>/shift_cos`.
+    Cosine([i32; 3]),
+    /// Δ2θ = p sin φ (degrees): `<phase>/shift_sin`.
+    Sine([i32; 3]),
+    /// Δ2θ = 0.02 p d² tan θ (degrees) for the reflections that follow a rule:
+    /// `<phase>/shift_rule1`, …
+    Rule(HklRule),
+    /// The same for all, with p = Σ D_HKL h^H k^K l^L of this degree, 2 or 4, as far as the
+    /// symmetry allows it: `<phase>/shift_HKL`.
+    Form(u8),
+}
+
+#[derive(Debug)]
+enum ShiftPart {
+    Angle(Selector),
+    Spacing(Selector),
+    Form(Invariant),
+}
+
+/// Peak shifts by reflection indices. The mean over the equivalent reflections stands for them
+/// all: a powder shows the shift of each, which this does not split.
+#[derive(Debug)]
+pub struct HklShifts {
+    phase: usize,
+    names: Vec<String>,
+    rotations: Vec<Rotation>,
+    parts: Vec<ShiftPart>,
+}
+
+impl HklShifts {
+    /// `index` is the position of `phase` in [`crate::Setup::phases`].
+    pub fn new(index: usize, phase: &Phase, shifts: &[HklShift]) -> Result<Self, EngineError> {
+        unit_cell(phase.cell()).geometry().map_err(upstream)?;
+        let rotations = phase.structure.space_group.rotations().to_vec();
+        let mut names = Vec::new();
+        let mut parts = Vec::new();
+        let mut rules = 0;
+        for shift in shifts {
+            let mut add = |label: &str, part| {
+                names.push(format!("{}/shift_{label}", phase.name));
+                parts.push(part);
+            };
+            match *shift {
+                HklShift::Cosine(axis) => add("cos", ShiftPart::Angle(Selector::Cosine(axis))),
+                HklShift::Sine(axis) => add("sin", ShiftPart::Angle(Selector::Sine(axis))),
+                HklShift::Rule(rule) => {
+                    rules += 1;
+                    let part = ShiftPart::Spacing(Selector::Rule(rule));
+                    add(&format!("rule{rules}"), part);
+                }
+                HklShift::Form(degree @ (2 | 4)) => {
+                    for form in invariants(&rotations, degree) {
+                        add(&form.label(), ShiftPart::Form(form));
+                    }
+                }
+                HklShift::Form(degree) => {
+                    return Err(EngineError::Unsupported(format!(
+                        "{}: a shift needs a form of degree 2 or 4, not {degree}",
+                        phase.name
+                    )));
+                }
+            }
+        }
+        for part in &parts {
+            if let ShiftPart::Angle(selector) = part {
+                selector.check(phase)?;
+            }
+        }
+        Ok(Self {
+            phase: index,
+            names,
+            rotations,
+            parts,
+        })
+    }
+}
+
+impl Term for HklShifts {
+    fn parameters(&self) -> Vec<Parameter> {
+        let names = self.names.iter();
+        names.map(|name| Parameter::new(name, 0.0)).collect()
+    }
+
+    fn shift(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        if ray.phase != self.phase {
+            return None;
+        }
+        let geometry = unit_cell(ray.cell).geometry();
+        let geometry = geometry.expect("the cell the peaks come from");
+        let theta = (0.5 * ray.two_theta).to_radians();
+        let per_d2 = 0.02 / geometry.q_squared(ray.hkl);
+        let by_angle = 0.5 * 1.0_f64.to_radians() / theta.cos().powi(2);
+        let selected = |s: &Selector| s.value(ray.hkl, &geometry, &self.rotations);
+        let mut effect = Effect {
+            value: 0.0,
+            by_two_theta: 0.0,
+            by_parameters: Vec::with_capacity(values.len()),
+        };
+        for (part, p) in self.parts.iter().zip(values) {
+            let (factor, slope) = match part {
+                ShiftPart::Angle(selector) => (selected(selector), 0.0),
+                ShiftPart::Spacing(selector) => {
+                    let f = per_d2 * selected(selector);
+                    (f * theta.tan(), f * by_angle)
+                }
+                ShiftPart::Form(form) => {
+                    let f = per_d2 * form.value(ray.hkl);
+                    (f * theta.tan(), f * by_angle)
+                }
+            };
+            effect.value += p * factor;
+            effect.by_two_theta += p * slope;
+            effect.by_parameters.push(factor);
+        }
+        Some(effect)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::LN_2;
+    use std::path::Path;
+
+    use super::*;
+    use crate::strain::Strain;
+    use crate::strain::tests::laue_classes;
+    use crate::terms::tests::{RAY, check};
+
+    const INDICES: [[i32; 3]; 5] = [[1, 2, 3], [5, -2, 1], [0, 3, -4], [7, 7, 2], [0, 0, 1]];
+    const FAULT: HklRule = HklRule {
+        coefficients: [1, 1, 0],
+        modulus: 2,
+        remainder: 1,
+    };
+
+    fn phase(file: &str) -> Phase {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        Phase::from_cif("g", &data.join(file)).unwrap()
+    }
+
+    fn defaults(term: &dyn Term) -> Vec<f64> {
+        term.parameters().iter().map(|p| p.default).collect()
+    }
+
+    fn all_extra() -> [ExtraSize; 3] {
+        [
+            ExtraSize::Platelet([1, 0, 2]),
+            ExtraSize::Needle([0, 1, 1]),
+            ExtraSize::Rule(FAULT),
+        ]
+    }
+
+    #[test]
+    fn a_rule_selects_its_reflections() {
+        let rule = |n, m, r| HklRule::new(n, m, r).unwrap();
+        for (rule, yes, no) in [
+            (FAULT, [2, 1, 5], [1, 1, 0]),
+            (rule([1, 0, 0], 0, 2), [-2, 1, 0], [1, 1, 0]),
+            (rule([-1, 1, 1], 3, 0), [1, 0, 1], [1, 0, 0]),
+            // -h + k + l = 3n + 1 for 0 0 1, and for the opposite of 0 0 2.
+            (rule([-1, 1, 1], 3, 1), [0, 0, 2], [0, 0, 3]),
+            (rule([1, 1, 0], -2, 1), [0, -1, 0], [0, 0, 1]),
+            (rule([0, 0, 1], 0, 0), [3, 1, 0], [0, 0, 1]),
+        ] {
+            assert!(rule.holds(yes) && !rule.holds(no), "{rule:?}");
+            assert!(rule.holds(yes.map(|i: i32| -i)));
+        }
+        assert_eq!(HklRule::new([0; 3], 2, 1), None);
+        let largest = rule([i32::MAX; 3], i32::MIN, i32::MIN);
+        let _ = largest.holds([i32::MAX; 3]);
+    }
+
+    /// Everything the terms are made of, for every operation of every class.
+    #[test]
+    fn the_parts_are_the_same_for_equivalent_reflections() {
+        for class in laue_classes() {
+            let geometry = unit_cell(class.cell).geometry().unwrap();
+            let shapes = [
+                Shape::Harmonics(Basis::new(&class.rotations, class.cell, 8)),
+                Shape::Quadratic(invariants(&class.rotations, 2)),
+            ];
+            let selectors = [
+                Selector::Cosine([1, 0, 2]),
+                Selector::Sine([0, 1, 1]),
+                Selector::Rule(FAULT),
+            ];
+            let all = |hkl| {
+                let mut all: Vec<f64> = (shapes.iter())
+                    .flat_map(|s| s.values(hkl, class.cell, &geometry))
+                    .collect();
+                let selected = |s: &Selector| s.value(hkl, &geometry, &class.rotations);
+                all.extend(selectors.iter().map(selected));
+                all
+            };
+            for hkl in INDICES {
+                let own = all(hkl);
+                for rotation in &class.rotations {
+                    for (a, b) in own.iter().zip(all(image(hkl, rotation))) {
+                        assert!((a - b).abs() < 1e-12, "{} {hkl:?} {a} {b}", class.name);
+                    }
+                }
+            }
+            for shape in &shapes {
+                let one = shape.one(&geometry);
+                for hkl in INDICES {
+                    let values = shape.values(hkl, class.cell, &geometry);
+                    let sum: f64 = one.iter().zip(values).map(|(a, b)| a * b).sum();
+                    assert!((sum - 1.0).abs() < 1e-12, "{} {hkl:?}", class.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plates_are_thin_along_their_normal_and_needles_across() {
+        let phase = phase("corundum.cif");
+        let part = |extra, hkl| {
+            let size = Size::new(0, &phase, 500.0, 1.0, SizeShape::Harmonics(0), &[extra]).unwrap();
+            let cell = phase.cell();
+            let ray = Ray { hkl, cell, ..RAY };
+            let slopes = size.widths(&ray, &defaults(&size)).unwrap().lorentzian;
+            slopes.by_parameters[1] / slopes.by_parameters[0]
+        };
+        for (hkl, plate, needle) in [([0, 0, 6], 1.0, 0.0), ([1, 1, 0], 0.0, 1.0)] {
+            assert!((part(ExtraSize::Platelet([0, 0, 1]), hkl) - plate).abs() < 1e-12);
+            assert!((part(ExtraSize::Needle([0, 0, 1]), hkl) - needle).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn size_matches_finite_differences() {
+        for (file, cell) in [("general.cif", RAY.cell), ("corundum.cif", [0.0; 6])] {
+            let phase = phase(file);
+            let cell = if cell[0] > 0.0 { cell } else { phase.cell() };
+            for shape in [SizeShape::Harmonics(4), SizeShape::Quadratic] {
+                for mixing in [0.0, 0.3, 1.0] {
+                    let size = Size::new(0, &phase, 200.0, 0.5, shape, &all_extra()).unwrap();
+                    let mut values = defaults(&size);
+                    let count = values.len();
+                    for (i, value) in values.iter_mut().enumerate() {
+                        *value += 0.02 * i as f64;
+                    }
+                    values[count - 1] = mixing;
+                    let widths = |two_theta, v: &[f64]| {
+                        let ray = Ray {
+                            two_theta,
+                            cell,
+                            ..RAY
+                        };
+                        size.widths(&ray, v).unwrap()
+                    };
+                    check("variance", &values, &|t, v| widths(t, v).variance);
+                    check("lorentzian", &values, &|t, v| widths(t, v).lorentzian);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shifts_match_finite_differences() {
+        let kinds = [
+            HklShift::Cosine([1, 0, 2]),
+            HklShift::Sine([0, 1, 1]),
+            HklShift::Rule(FAULT),
+            HklShift::Form(2),
+            HklShift::Form(4),
+        ];
+        let shifts = HklShifts::new(0, &phase("general.cif"), &kinds).unwrap();
+        let values: Vec<f64> = (0..shifts.names.len())
+            .map(|i| 0.02 + 0.01 * i as f64)
+            .collect();
+        check("shift", &values, &|two_theta, v| {
+            shifts.shift(&Ray { two_theta, ..RAY }, v).unwrap()
+        });
+        let none = shifts.shift(&RAY, &vec![0.0; values.len()]).unwrap();
+        assert_eq!(none.value, 0.0);
+        let other = Ray { phase: 1, ..RAY };
+        assert!(shifts.shift(&other, &values).is_none());
+    }
+
+    /// The shift of a form that is a change of the lattice is the shift of the new lattice.
+    #[test]
+    fn a_quadratic_shift_is_a_small_change_of_the_cell() {
+        let phase = phase("fluorite.cif");
+        let shifts = HklShifts::new(0, &phase, &[HklShift::Form(2)]).unwrap();
+        assert_eq!(shifts.names, ["g/shift_200"]);
+        let a = phase.cell()[0];
+        let ray = Ray {
+            hkl: [3, 1, 1],
+            cell: phase.cell(),
+            ..RAY
+        };
+        let bragg = |a: f64| {
+            let d = a / 11.0_f64.sqrt();
+            2.0 * (0.5 * ray.line.wavelength / d).asin().to_degrees()
+        };
+        let two_theta = bragg(a);
+        const CHANGE: f64 = 1.0e-6;
+        let expected = bragg(a * (1.0 - CHANGE)) - two_theta;
+        // Δ(1/d²) = 2·10⁻⁶ / a² · (h² + k² + l²)
+        let p = (2.0 * CHANGE / (a * a)).to_degrees() / 0.02;
+        let found = shifts.shift(&Ray { two_theta, ..ray }, &[p]).unwrap().value;
+        assert!((found / expected - 1.0).abs() < 1e-5, "{found} {expected}");
+    }
+
+    /// Balzar et al., J. Appl. Cryst. 37 (2004) 911, Table 4 for the ESRF data: a volume-weighted
+    /// size of 223 Å with a Gaussian share, by their eqs. (9) and (18) for the breadths, and the
+    /// strain e = 1.5·10⁻⁴.
+    #[test]
+    fn a_cubic_size_is_that_of_the_round_robin() {
+        const SIZE: f64 = 223.0;
+        let phase = phase("fluorite.cif");
+        for shape in [
+            SizeShape::Harmonics(0),
+            SizeShape::Harmonics(6),
+            SizeShape::Quadratic,
+        ] {
+            for mixing in [0.0, 1.0] {
+                let size = Size::new(0, &phase, SIZE, mixing, shape, &[]).unwrap();
+                let values = defaults(&size);
+                for hkl in [[1, 1, 1], [2, 0, 0], [5, 3, 1]] {
+                    let ray = Ray {
+                        hkl,
+                        cell: phase.cell(),
+                        two_theta: 70.0,
+                        ..RAY
+                    };
+                    let widths = size.widths(&ray, &values).unwrap();
+                    let breadth = match mixing > 0.5 {
+                        true => widths.lorentzian.value * PI / 2.0,
+                        false => {
+                            let fwhm = (8.0 * LN_2 * widths.variance.value).sqrt();
+                            fwhm * (PI / LN_2).sqrt() / 2.0
+                        }
+                    };
+                    let expected = ray.line.wavelength / (SIZE * 35.0_f64.to_radians().cos());
+                    assert!((breadth / expected.to_degrees() - 1.0).abs() < 1e-12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_direction_without_size_has_no_width() {
+        let phase = phase("corundum.cif");
+        let size = Size::new(0, &phase, 100.0, 0.5, SizeShape::Quadratic, &[]).unwrap();
+        let names: Vec<String> = size.parameters().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["g/size_200", "g/size_002", "g/size_mixing"]);
+        let ray = Ray {
+            hkl: [0, 0, 6],
+            cell: phase.cell(),
+            two_theta: 60.0,
+            ..RAY
+        };
+        let mut values = defaults(&size);
+        for (along, allowed) in [(0.0, true), (-1.0, false)] {
+            values[1] = along;
+            let widths = size.widths(&ray, &values).unwrap();
+            assert_eq!([widths.variance.value, widths.lorentzian.value], [0.0; 2]);
+            assert_eq!(widths.lorentzian.by_parameters[1] > 0.0, allowed);
+            let least = |c: &Condition| {
+                let sum: f64 = c.terms.iter().zip(&values).map(|((_, x), v)| x * v).sum();
+                sum >= -c.slack
+            };
+            assert_eq!(size.conditions().iter().all(least), allowed);
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_is_refused() {
+        let phase = phase("general.cif");
+        let size = |diameter, mixing, shape, extra: &[ExtraSize]| {
+            Size::new(0, &phase, diameter, mixing, shape, extra).is_err()
+        };
+        let one = SizeShape::Harmonics(0);
+        assert!(size(0.0, 0.5, one, &[]));
+        assert!(size(f64::NAN, 0.5, one, &[]));
+        assert!(size(100.0, 1.5, one, &[]));
+        assert!(size(100.0, 0.5, SizeShape::Harmonics(3), &[]));
+        assert!(size(100.0, 0.5, one, &[ExtraSize::Platelet([0; 3])]));
+        assert!(!size(100.0, 0.5, one, &all_extra()));
+        for shift in [HklShift::Sine([0; 3]), HklShift::Form(3)] {
+            assert!(HklShifts::new(0, &phase, &[shift]).is_err());
+        }
+        let other = Ray { phase: 1, ..RAY };
+        let size = Size::new(0, &phase, 100.0, 0.5, one, &[]).unwrap();
+        assert!(size.widths(&other, &defaults(&size)).is_none());
+        let strain = Strain::new(0, &phase, 1.0e-3, 0.5).unwrap();
+        let names = |term: &dyn Term| term.parameters().into_iter().map(|p| p.name);
+        assert!(names(&size).all(|name| names(&strain).all(|other| other != name)));
+    }
+}

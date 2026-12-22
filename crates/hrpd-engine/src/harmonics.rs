@@ -398,7 +398,7 @@ fn symmetrized(l: usize, matrices: &[Matrix]) -> Vec<Function> {
 }
 
 /// Degree above which the coefficients cannot be told from noise in a powder pattern.
-const HIGHEST: usize = 20;
+pub(crate) const HIGHEST: usize = 20;
 /// Below this a distribution is negative by more than rounding.
 const NEGATIVE: f64 = -1.0e-9;
 
