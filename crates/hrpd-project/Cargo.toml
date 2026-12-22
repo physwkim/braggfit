@@ -1,0 +1,11 @@
+[package]
+name = "hrpd-project"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpd-io.workspace = true
+hrpd-engine.workspace = true
+thiserror.workspace = true
