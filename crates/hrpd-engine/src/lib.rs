@@ -1,5 +1,6 @@
 //! The only crate that talks to PhaseSmith.
 
+mod anomalous;
 mod fit;
 #[cfg(test)]
 #[path = "../tests/made/mod.rs"]
@@ -12,6 +13,7 @@ mod stats;
 mod terms;
 mod tie;
 
+pub use anomalous::Anomalous;
 pub use model::{
     Cancel, Line, Outcome, Param, Params, Phase, Sampling, Setup, Site, State, Status, Value,
     Weighting,

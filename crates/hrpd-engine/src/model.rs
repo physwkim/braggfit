@@ -7,12 +7,13 @@ use phasesmith_crystallography::UnitCell;
 use phasesmith_io::{CifReadLimits, CifStructure, read_cif_file};
 use phasesmith_workflows::CancellationToken;
 
-use crate::{EngineError, Formula, RFactors, Term, upstream};
+use crate::{Anomalous, EngineError, Formula, RFactors, Term, upstream};
 
 #[derive(Clone, Debug)]
 pub struct Phase {
     pub name: String,
     pub(crate) structure: CifStructure,
+    pub anomalous: Anomalous,
 }
 
 impl Phase {
@@ -27,6 +28,7 @@ impl Phase {
         Ok(Self {
             name: name.to_owned(),
             structure: read.structure,
+            anomalous: Anomalous::default(),
         })
     }
 }

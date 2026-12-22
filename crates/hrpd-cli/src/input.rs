@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hrpd_engine::{EngineError, Formula, Line, Phase, Sampling, Setup, State, Weighting};
+use hrpd_engine::{
+    Anomalous, EngineError, Formula, Line, Phase, Sampling, Setup, State, Weighting,
+};
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
 use serde::Deserialize;
@@ -135,6 +137,56 @@ impl Default for Model {
 struct PhaseFile {
     name: String,
     cif: PathBuf,
+    anomalous: Option<AnomalousEntry>,
+}
+
+/// `"table"`, `"none"`, or a table by atom: `{ Pb1 = [f′, f″] }` holds for every emission line,
+/// `{ Pb1 = [[f′, f″], …] }` has one pair per line. Atoms left out come from the built-in table.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AnomalousEntry {
+    Named(AnomalousSource),
+    Sites(BTreeMap<String, Pairs>),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AnomalousSource {
+    Table,
+    None,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Pairs {
+    Every([f64; 2]),
+    ByLine(Vec<[f64; 2]>),
+}
+
+impl PhaseFile {
+    fn read(&self, directory: &Path) -> Result<Phase, EngineError> {
+        let mut phase = Phase::from_cif(&self.name, &directory.join(&self.cif))?;
+        phase.anomalous = match &self.anomalous {
+            None | Some(AnomalousEntry::Named(AnomalousSource::None)) => Anomalous::default(),
+            Some(AnomalousEntry::Named(AnomalousSource::Table)) => Anomalous {
+                table: true,
+                sites: BTreeMap::new(),
+            },
+            Some(AnomalousEntry::Sites(sites)) => Anomalous {
+                table: true,
+                sites: (sites.iter())
+                    .map(|(label, pairs)| {
+                        let pairs = match pairs {
+                            Pairs::Every(pair) => vec![*pair],
+                            Pairs::ByLine(pairs) => pairs.clone(),
+                        };
+                        (label.clone(), pairs)
+                    })
+                    .collect(),
+            },
+        };
+        Ok(phase)
+    }
 }
 
 #[derive(Deserialize)]
@@ -194,7 +246,7 @@ impl Input {
         let phases = self
             .phases
             .iter()
-            .map(|p| Phase::from_cif(&p.name, &directory.join(&p.cif)))
+            .map(|p| p.read(directory))
             .collect::<Result<_, _>>()?;
         let instrument = &self.instrument;
         let mut project = Project::new(Setup {
@@ -378,6 +430,28 @@ mod tests {
                 panic!("{entries} is accepted");
             };
             assert!(error.to_string().starts_with(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn anomalous_scattering_from_the_table_and_by_atom() {
+        let anomalous = |entry: &str| {
+            let project = project(&format!("anomalous = {entry}"))?;
+            Ok::<_, Error>(project.snapshot().setup.phases[0].anomalous.clone())
+        };
+        let table = anomalous("\"table\"").unwrap();
+        assert!(table.table && table.sites.is_empty());
+        assert_eq!(anomalous("\"none\"").unwrap(), Anomalous::default());
+        let mixed = anomalous("{ Pb1 = [-4.0, 8.5] }").unwrap();
+        assert!(mixed.table);
+        assert_eq!(mixed.sites["Pb1"], [[-4.0, 8.5]]);
+        for (entry, message) in [
+            ("{ Pb7 = [-4.0, 8.5] }", "f′ and f″ are given for g/Pb7"),
+            ("{ Pb1 = [[1.0, 2.0], [1.0, 2.0]] }", "g/Pb1 has 2 pairs"),
+            ("{ Pb1 = [1.0, -2.0] }", "g/Pb1 needs a finite"),
+        ] {
+            let error = anomalous(entry).unwrap_err().to_string();
+            assert!(error.starts_with(message), "{error}");
         }
     }
 }

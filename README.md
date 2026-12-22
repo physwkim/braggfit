@@ -34,6 +34,13 @@ pattern that matches it; two matching patterns of equal length are an error. A f
 within its bounds; one that ends on a bound is marked and has no esd. Coordinates and cell
 constants that the space group fixes are not parameters.
 
+`anomalous = "table"` under `[[phase]]` adds f′ and f″ at every emission line, 0.103 to 4.133 Å, from
+[EPDL2025](THIRD-PARTY-NOTICES.md). `anomalous = { Pb1 = [-4.0, 8.5] }` sets single atoms and takes the others
+from the table; without the key both are zero. f′ contains the relativistic correction E_tot/mc²
+(Kissel and Pratt 1990, the "3/5 Cromer-Liberman" value) and not the older 5/3 of it. Published
+tables differ by up to 0.6 electrons for Pb and 0.3 for La even with the same correction. A line within
+1 % or 100 eV of an absorption edge prints a warning, a line on the edge or outside the table is an error.
+
 Rebin mythen-reduce data to 0.010° before refining: at 0.003° neighbouring bins of a merged 4B pattern
 correlate by 0.4 and the esds are too small by a factor of about 1.3; at 0.010° the correlation is 0.07.
 
@@ -46,7 +53,6 @@ Known limits:
 - The axial profile (Finger, Cox and Jephcoat) covers the diffracted beam only. Without Soller slits
   that limit the incident beam, as on the SRM 660c diffractometer, `a` comes out about
   0.00017 Å high; simulation assigns 0.00013 Å of it to the incident beam.
-- The form factors carry no anomalous terms f′ and f″.
 - The axial profile is accurate to 0.1 % of the peak height only while its span at the lowest line is
   below 14 times the FWHM (PhaseSmith integrates it with a fixed 48 points). A refinement
   above that prints a warning.

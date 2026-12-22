@@ -1,0 +1,197 @@
+//! Anomalous scattering f′ and f″ per atom and emission line.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use phasesmith_crystallography::xray_species_metadata;
+
+use crate::{EngineError, Line, Phase};
+
+const HC: f64 = 12_398.419_84;
+/// The table describes free atoms. This near to an edge (eV, or this fraction of its energy) the
+/// chemical state moves the edge and shapes the absorption.
+const NEAR: [f64; 2] = [100.0, 0.01];
+
+/// Where the f′ and f″ (electrons, f″ positive) of a phase come from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Anomalous {
+    /// From the built-in table for every atom that is not in `sites`; otherwise those are zero.
+    pub table: bool,
+    /// `[f′, f″]` by site label: one pair for every emission line, or one per line.
+    pub sites: BTreeMap<String, Vec<[f64; 2]>>,
+}
+
+struct Element {
+    edges: Vec<f64>,
+    /// Energy, f′, f″; one list between two edges.
+    branches: Vec<Vec<[f64; 3]>>,
+}
+
+fn elements() -> &'static BTreeMap<u8, Element> {
+    static TABLE: OnceLock<BTreeMap<u8, Element>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table: BTreeMap<u8, Element> = BTreeMap::new();
+        let number = |text: &str| text.parse::<f64>().expect("a number in the table");
+        let text = include_str!("../data/anomalous.txt");
+        for line in text.lines().filter(|line| !line.starts_with('#')) {
+            if line.contains(',') {
+                let node = |node: &str| {
+                    let mut fields = node.split(',').map(number);
+                    std::array::from_fn(|_| fields.next().expect("three fields"))
+                };
+                let mut last = table.last_entry().expect("an element comes first");
+                let branch = line.split(' ').map(node).collect();
+                last.get_mut().branches.push(branch);
+            } else {
+                let mut fields = line.split(' ');
+                let z = fields.next().and_then(|z| z.parse().ok());
+                let element = Element {
+                    edges: fields.map(number).collect(),
+                    branches: Vec::new(),
+                };
+                table.insert(z.expect("an atomic number"), element);
+            }
+        }
+        table
+    })
+}
+
+/// f′ and f″ and, when it is too near for them to be trusted, the edge (eV).
+fn look_up(species: &str, wavelength: f64) -> Result<([f64; 2], Option<f64>), EngineError> {
+    let energy = HC / wavelength;
+    let error = |reason: String| {
+        EngineError::Unsupported(format!(
+            "no tabulated f′ and f″ of {species} at {wavelength} Å: {reason}; give them in the \
+             project file"
+        ))
+    };
+    let element = xray_species_metadata(species)
+        .and_then(|species| elements().get(&species.atomic_number))
+        .ok_or_else(|| error("the element is not in the table".into()))?;
+    let edge = (element.edges.iter().copied())
+        .min_by(|a, b| (a - energy).abs().total_cmp(&(b - energy).abs()));
+    let ends = |branch: &Vec<[f64; 3]>| [branch[0][0], branch[branch.len() - 1][0]];
+    let branch = (element.branches.iter()).find(|branch| {
+        let [low, high] = ends(branch);
+        (low..=high).contains(&energy)
+    });
+    let Some(branch) = branch else {
+        let low = ends(&element.branches[0])[0];
+        let high = ends(&element.branches[element.branches.len() - 1])[1];
+        return Err(error(match edge {
+            Some(edge) if (low..=high).contains(&energy) => {
+                format!("it lies on the absorption edge at {:.4} Å", HC / edge)
+            }
+            _ => format!("the table covers {:.3} to {:.3} Å", HC / high, HC / low),
+        }));
+    };
+    let i = branch.partition_point(|node| node[0] < energy).max(1);
+    let ([e0, real0, imag0], [e1, real1, imag1]) = (branch[i - 1], branch[i]);
+    let t = (energy / e0).ln() / (e1 / e0).ln();
+    let values = [real0 + t * (real1 - real0), imag0 * (imag1 / imag0).powf(t)];
+    let near = |edge: &f64| (edge - energy).abs() < NEAR[0].max(NEAR[1] * edge);
+    Ok((values, edge.filter(near)))
+}
+
+pub(crate) struct Resolved {
+    /// `[f′, f″]` by emission line and site.
+    pub values: Vec<Vec<[f64; 2]>>,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) fn resolve(phase: &Phase, lines: &[Line]) -> Result<Resolved, EngineError> {
+    let Phase {
+        name,
+        structure,
+        anomalous,
+    } = phase;
+    for (label, pairs) in &anomalous.sites {
+        if !structure.sites.iter().any(|site| site.site_id == *label) {
+            return Err(EngineError::Unsupported(format!(
+                "f′ and f″ are given for {name}/{label}, which is not an atom of the phase"
+            )));
+        }
+        if ![1, lines.len()].contains(&pairs.len()) {
+            return Err(EngineError::Unsupported(format!(
+                "{name}/{label} has {} pairs of f′ and f″ for {} emission lines",
+                pairs.len(),
+                lines.len()
+            )));
+        }
+        if pairs
+            .iter()
+            .any(|[f1, f2]| !f1.is_finite() || !(0.0..f64::INFINITY).contains(f2))
+        {
+            return Err(EngineError::Unsupported(format!(
+                "{name}/{label} needs a finite f′ and an f″ that is not negative"
+            )));
+        }
+    }
+    let mut warnings = Vec::new();
+    let mut values = Vec::new();
+    for (l, line) in lines.iter().enumerate() {
+        let mut own = Vec::new();
+        for site in &structure.sites {
+            own.push(match anomalous.sites.get(&site.site_id) {
+                Some(pairs) => pairs[if pairs.len() == 1 { 0 } else { l }],
+                None if anomalous.table => {
+                    let (pair, edge) = look_up(&site.element_symbol, line.wavelength)?;
+                    if let Some(edge) = edge {
+                        let warning = format!(
+                            "{} Å is close to the absorption edge of {} at {:.4} Å, where the \
+                             tabulated f′ {:.2} and f″ {:.2} cannot be trusted",
+                            line.wavelength,
+                            site.element_symbol,
+                            HC / edge,
+                            pair[0],
+                            pair[1]
+                        );
+                        if !warnings.contains(&warning) {
+                            warnings.push(warning);
+                        }
+                    }
+                    pair
+                }
+                None => [0.0; 2],
+            });
+        }
+        values.push(own);
+    }
+    Ok(Resolved { values, warnings })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The commonly tabulated values of the relativistic theory of Cromer & Liberman, J. Chem.
+    /// Phys. 53 (1970) 1891, with the correction of Kissel & Pratt; not checked in print.
+    #[test]
+    fn values_agree_with_cromer_and_liberman() {
+        for (element, wavelength, real, imaginary) in [
+            ("O", 1.5406, 0.0492, 0.0322),
+            ("Si", 1.5406, 0.2541, 0.3302),
+            ("Fe", 1.5406, -1.1336, 3.1974),
+            ("Fe", 0.7093, 0.3463, 0.8444),
+            ("La", 0.7093, -0.2871, 2.4523),
+            ("Pb", 1.5406, -4.0753, 8.5060),
+            ("Pb", 0.7093, -3.3944, 10.1111),
+        ] {
+            let ([f1, f2], edge) = look_up(element, wavelength).unwrap();
+            println!("{element} {wavelength}: {f1:.4} {real} {f2:.4} {imaginary}");
+            assert!((f1 - real).abs() < 0.02 + 0.03 * real.abs());
+            assert!((f2 - imaginary).abs() < 0.002 + 0.03 * imaginary);
+            assert_eq!(edge, None);
+        }
+    }
+
+    #[test]
+    fn outside_the_table_and_near_an_edge() {
+        let message = |element, wavelength| look_up(element, wavelength).unwrap_err().to_string();
+        assert!(message("Fe", 0.05).contains("the table covers 0.103 to 4.133 Å"));
+        assert!(message("Fe", 5.0).contains("the table covers"));
+        assert!(message("Fe", HC / 7117.0).contains("absorption edge at 1.7421 Å"));
+        assert!(look_up("Fe", HC / 7150.0).unwrap().1.is_some());
+        assert!(look_up("Fe", HC / 7300.0).unwrap().1.is_none());
+    }
+}

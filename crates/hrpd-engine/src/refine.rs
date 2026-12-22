@@ -60,6 +60,8 @@ fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError
 pub struct Calculation {
     pub calculated: Vec<f64>,
     pub background: Vec<f64>,
+    /// Reasons the pattern can be off.
+    pub warnings: Vec<String>,
 }
 
 /// The calculated pattern at the given parameter values, without refinement.
@@ -70,6 +72,7 @@ pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineEr
     Ok(Calculation {
         calculated: result.y,
         background: result.background,
+        warnings: model.scattering_warnings(),
     })
 }
 
@@ -390,6 +393,9 @@ fn refine(
         }
     }
     let mut warnings: Vec<String> = model.shape_warning(refined)?.into_iter().collect();
+    if extracted.is_none() {
+        warnings.extend(model.scattering_warnings());
+    }
     let extracted = &fit.values[named..];
     let zeros = extracted.iter().filter(|&&value| value <= 0.0).count();
     if zeros > 0 {

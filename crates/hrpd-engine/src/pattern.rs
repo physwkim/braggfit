@@ -19,7 +19,7 @@ use crate::terms::{
     Condition, Effect, Factor, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape,
     Terms, Widths,
 };
-use crate::{EngineError, upstream};
+use crate::{EngineError, anomalous, upstream};
 
 /// Free cell lengths stay within this fraction of their value, angles within one degree.
 const LATTICE_RANGE: f64 = 0.01;
@@ -80,6 +80,11 @@ struct PhaseModel {
     lattice_names: Vec<String>,
     sites: Vec<SiteModel>,
     scattering: PreparedXrayScattering,
+    /// f′ and f″ by site, each set once.
+    anomalous: Vec<Vec<[f64; 2]>>,
+    /// Index in `anomalous` for every emission line.
+    set: Vec<usize>,
+    warnings: Vec<String>,
     hkl: Vec<[i32; 3]>,
     multiplicity: Vec<usize>,
     /// Largest value inside the data, for any cell the bounds allow, as a fraction of the
@@ -189,6 +194,8 @@ struct Peaks {
     intensity: Vec<f64>,
     widths: Vec<Widths>,
     shift: Vec<Effect>,
+    /// Index in [`PhaseModel::anomalous`].
+    set: Vec<usize>,
     /// Phase and reflection within it.
     owner: Vec<(usize, usize)>,
     /// The peak area is phase scale × factor × strength, where strength is multiplicity
@@ -216,7 +223,7 @@ struct Structure {
 }
 
 impl PhaseModel {
-    fn new(phase: &Phase) -> Result<Self, EngineError> {
+    fn new(phase: &Phase, lines: &[Line]) -> Result<Self, EngineError> {
         let structure = &phase.structure;
         let lattice = LatticeParameterization::new(structure.space_group.clone(), structure.cell)
             .map_err(upstream)?;
@@ -242,12 +249,25 @@ impl PhaseModel {
             .map(|n| n.trim_end_matches("_angstrom").trim_end_matches("_deg"))
             .map(|n| format!("{}/{n}", phase.name))
             .collect();
+        let anomalous::Resolved { values, warnings } = anomalous::resolve(phase, lines)?;
+        let mut anomalous: Vec<Vec<[f64; 2]>> = Vec::new();
+        let set = values.into_iter().map(|values| {
+            let known = anomalous.iter().position(|other| *other == values);
+            known.unwrap_or_else(|| {
+                anomalous.push(values);
+                anomalous.len() - 1
+            })
+        });
+        let set = set.collect();
         let species = structure.sites.iter().map(|s| &s.element_symbol);
         Ok(Self {
             lattice,
             lattice_names,
             sites,
             scattering: PreparedXrayScattering::new(species).map_err(upstream)?,
+            anomalous,
+            set,
+            warnings,
             hkl: Vec::new(),
             multiplicity: Vec::new(),
             tails: Vec::new(),
@@ -287,7 +307,7 @@ impl<'a> Model<'a> {
         }
         let mut phases = Vec::new();
         for (p, phase) in setup.phases.iter().enumerate() {
-            let model = PhaseModel::new(phase)?;
+            let model = PhaseModel::new(phase, &setup.lines)?;
             let values = model
                 .lattice
                 .values_from_cell(phase.structure.cell)
@@ -578,10 +598,14 @@ impl<'a> Model<'a> {
             let scale = if blank { 1.0 } else { scale.abs() };
             let cell = self.cell(p, params)?;
             let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
-            let strength = self.structure(p, &d, params)?.intensity;
+            let structures = self.structures(p, &d, params)?;
+            let strength = |l: usize| &structures[self.phases[p].set[l]].intensity;
             // Area, FWHM and arc of a line.
-            let draw = |r: usize, ray: Ray| -> Result<Option<(f64, f64, [f64; 2])>, EngineError> {
-                let weight = scale * ray.line.weight / reference.weight * strength[r];
+            let draw = |r: usize,
+                        l: usize,
+                        ray: Ray|
+             -> Result<Option<(f64, f64, [f64; 2])>, EngineError> {
+                let weight = scale * ray.line.weight / reference.weight * strength(l)[r];
                 let area = weight * self.terms.intensity(&ray, &at.terms).effect.value;
                 let Some(placed) = self.place(ray, &at) else {
                     return Ok(None);
@@ -598,9 +622,9 @@ impl<'a> Model<'a> {
             };
             let mut tail = vec![0.0f64; d.len()];
             for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
-                for &line in &self.setup.lines {
+                for (l, &line) in self.setup.lines.iter().enumerate() {
                     if let Some(ray) = self.ray(p, r, cell, line, d[r])
-                        && let Some((area, fwhm, arc)) = draw(r, ray)?
+                        && let Some((area, fwhm, arc)) = draw(r, l, ray)?
                         && start <= arc[0]
                         && arc[1] <= last
                     {
@@ -622,7 +646,7 @@ impl<'a> Model<'a> {
                         }
                     };
                     let ray = self.ray(p, r, cell, line, nearest).expect("has an angle");
-                    if let Some((area, fwhm, arc)) = draw(r, ray)? {
+                    if let Some((area, fwhm, arc)) = draw(r, l, ray)? {
                         let distance = (arc[0] - last).max(start - arc[1]).max(0.0);
                         // A Lorentzian this far from its centre.
                         let height = area * fwhm / (2.0 * std::f64::consts::PI * distance.powi(2));
@@ -631,8 +655,8 @@ impl<'a> Model<'a> {
                 }
             }
             if let Some(&hkl) = self.phases[p].hkl.first() {
-                let top = strength.into_iter().fold(0.0, f64::max);
-                for &line in &self.setup.lines {
+                for (l, &line) in self.setup.lines.iter().enumerate() {
+                    let top = strength(l).iter().copied().fold(0.0, f64::max);
                     let ray = Ray {
                         phase: p,
                         hkl,
@@ -763,15 +787,40 @@ impl<'a> Model<'a> {
         Ok(phases)
     }
 
-    /// |F|² belongs to the reflection, not to the emission line: it is taken once, at 1/(2d).
-    fn structure(&self, p: usize, d: &[f64], params: &Params) -> Result<Structure, EngineError> {
+    /// One per set of f′ and f″. The rest of |F|² belongs to the reflection, not to the emission
+    /// line: f₀ and the displacement factor are taken at 1/(2d).
+    fn structures(
+        &self,
+        p: usize,
+        d: &[f64],
+        params: &Params,
+    ) -> Result<Vec<Structure>, EngineError> {
+        let sets = self.phases[p].anomalous.iter();
+        sets.map(|set| self.structure(p, d, params, set)).collect()
+    }
+
+    fn structure(
+        &self,
+        p: usize,
+        d: &[f64],
+        params: &Params,
+        anomalous: &[[f64; 2]],
+    ) -> Result<Structure, EngineError> {
         let phase = &self.phases[p];
         let cell = phase
             .lattice
             .to_cell(&self.lattice_values(p, params)?)
             .map_err(upstream)?;
         let s: Vec<f64> = d.iter().map(|d| 0.5 / d).collect();
-        let scattering = phase.scattering.evaluate(&s).map_err(upstream)?;
+        let mut scattering = phase.scattering.evaluate(&s).map_err(upstream)?;
+        let rows = (scattering.real.chunks_mut(anomalous.len()))
+            .zip(scattering.imag.chunks_mut(anomalous.len()));
+        for (real, imaginary) in rows {
+            for ((f, g), [f1, f2]) in real.iter_mut().zip(imaginary).zip(anomalous) {
+                *f += f1;
+                *g += f2;
+            }
+        }
         let sites = phase.sites.len();
         let result = calculate_powder_structure_factor_selected_with_context(
             cell,
@@ -807,7 +856,7 @@ impl<'a> Model<'a> {
         &self,
         params: &Params,
         d: &[Vec<f64>],
-        structures: &[Structure],
+        structures: &[Vec<Structure>],
         intensities: &Intensities,
     ) -> Result<Peaks, EngineError> {
         let mut peaks = Peaks::default();
@@ -852,7 +901,7 @@ impl<'a> Model<'a> {
                     }
                     .scaled(weight);
                     let strength = match intensities {
-                        Intensities::Structure => structures[p].intensity[r],
+                        Intensities::Structure => structures[p][self.phases[p].set[l]].intensity[r],
                         Intensities::Extracted(values) => values[self.phases[p].first + r],
                     };
                     peaks
@@ -867,6 +916,7 @@ impl<'a> Model<'a> {
                     peaks.shift.push(shift);
                     peaks.intensity.push(scale * factor.effect.value * strength);
                     peaks.strength.push(strength);
+                    peaks.set.push(self.phases[p].set[l]);
                     peaks.owner.push((p, r));
                     peaks.factor.push(factor);
                 }
@@ -944,6 +994,12 @@ impl<'a> Model<'a> {
         Ok(arcs)
     }
 
+    /// What to say about the scattering factors.
+    pub fn scattering_warnings(&self) -> Vec<String> {
+        let phases = self.phases.iter();
+        phases.flat_map(|phase| phase.warnings.clone()).collect()
+    }
+
     /// What the shape has to say about the line in the data that it spreads the most.
     pub fn shape_warning(&self, params: &Params) -> Result<Option<String>, EngineError> {
         let x = &self.setup.data.two_theta;
@@ -995,7 +1051,7 @@ impl<'a> Model<'a> {
         for (p, phase) in self.phases.iter().enumerate() {
             let (d, derivatives) = spacing(phase, &self.lattice_values(p, params)?)?;
             if matches!(intensities, Intensities::Structure) {
-                structures.push(self.structure(p, &d, params)?);
+                structures.push(self.structures(p, &d, params)?);
             }
             spacings.push(d);
             d_spacings.push(derivatives);
@@ -1052,13 +1108,16 @@ impl<'a> Model<'a> {
             .collect();
 
         // Derivatives of |F|² (times multiplicity) by one structural parameter.
-        let structural = |p: usize, r: usize, slot: Slot| -> f64 {
+        let structural = |peak: usize, p: usize, r: usize, slot: Slot| -> f64 {
             let phase = &self.phases[p];
             let count = phase.hkl.len();
             let layout = P1ParameterLayout {
                 site_count: phase.sites.len(),
             };
-            let row = |parameter: usize| structures[p].derivatives[parameter * count + r];
+            let own = matches!(intensities, Intensities::Structure)
+                .then(|| &structures[p][peaks.set[peak]]);
+            let row =
+                |parameter: usize| own.map_or(0.0, |own| own.derivatives[parameter * count + r]);
             match slot {
                 Slot::Coordinate(_, s, k) => (0..3)
                     .map(|axis| {
@@ -1140,7 +1199,7 @@ impl<'a> Model<'a> {
                             Intensities::Structure => (0..6)
                                 .map(|c| {
                                     lattice_jacobians[p][c * independent + j]
-                                        * structures[p].derivatives[c * count + r]
+                                        * structures[p][peaks.set[peak]].derivatives[c * count + r]
                                 })
                                 .sum(),
                             Intensities::Extracted(_) => 0.0,
@@ -1164,7 +1223,7 @@ impl<'a> Model<'a> {
                         (
                             peaks.scale[p]
                                 * peaks.factor[peak].effect.value
-                                * structural(p, r, slot),
+                                * structural(peak, p, r, slot),
                             0.0,
                         )
                     })
@@ -1258,15 +1317,18 @@ mod tests {
     }
 
     fn check(sampling: Sampling, intensities: &Intensities, structural: bool) {
-        let setup = setup(sampling);
-        let mut params = initial_parameters(&setup).unwrap();
+        check_setup(&setup(sampling), intensities, structural);
+    }
+
+    fn check_setup(setup: &Setup, intensities: &Intensities, structural: bool) {
+        let mut params = initial_parameters(setup).unwrap();
         params.get_mut("g/scale").unwrap().value = 1.0;
         params.get_mut("pattern/displacement").unwrap().value = 0.1;
         params.get_mut("pattern/W").unwrap().value = 0.01;
         params.get_mut("g/made/k").unwrap().value = 0.3;
         params.get_mut("g/made/shift").unwrap().value = 0.02;
         params.get_mut("g/made/s").unwrap().value = 0.01;
-        let model = Model::new(&setup)
+        let model = Model::new(setup)
             .unwrap()
             .with_reflections(&params)
             .unwrap();
@@ -1329,6 +1391,80 @@ mod tests {
     #[test]
     fn binned_extracted_derivatives_match_finite_differences() {
         check(BINS, &Intensities::Extracted(&[]), false);
+    }
+
+    fn scattering(mut setup: Setup) -> Setup {
+        // Far from the real values, so that nothing hides in a small f″.
+        setup.phases[0].anomalous = crate::Anomalous {
+            table: true,
+            sites: [("O1".into(), vec![[1.5, 6.0], [-2.0, 3.0]])].into(),
+        };
+        setup
+    }
+
+    #[test]
+    fn anomalous_derivatives_match_finite_differences() {
+        let setup = scattering(setup(Sampling::Point));
+        check_setup(&setup, &Intensities::Structure, true);
+    }
+
+    /// Half the sum of |F|² of the Friedel mates, atom by atom, for each emission line.
+    #[test]
+    fn anomalous_intensities_match_a_direct_sum() {
+        let setup = scattering(setup(Sampling::Point));
+        let params = initial_parameters(&setup).unwrap();
+        let model = (Model::new(&setup).unwrap())
+            .with_reflections(&params)
+            .unwrap();
+        let phase = &model.phases[0];
+        let (d, _) = spacing(phase, &model.lattice_values(0, &params).unwrap()).unwrap();
+        let structures = model.structures(0, &d, &params).unwrap();
+        assert_eq!(phase.set, [0, 1]);
+        let sites = setup.phases[0].sites();
+        // P 2₁2₁2₁: x,y,z; ½−x,−y,½+z; −x,½+y,½−z; ½+x,½−y,−z.
+        let images = |[x, y, z]: [f64; 3]| {
+            [
+                [x, y, z],
+                [0.5 - x, -y, 0.5 + z],
+                [-x, 0.5 + y, 0.5 - z],
+                [0.5 + x, 0.5 - y, -z],
+            ]
+        };
+        let mut differing = 0;
+        for (r, hkl) in phase.hkl.iter().enumerate() {
+            let s = 0.5 / d[r];
+            let normal = phase.scattering.evaluate(&[s]).unwrap().real;
+            for (l, structure) in structures.iter().enumerate() {
+                let square = |sign: f64| {
+                    let (mut a, mut b) = (0.0, 0.0);
+                    for (i, site) in sites.iter().enumerate() {
+                        let [f1, f2] = phase.anomalous[l][i];
+                        let u = params[&format!("g/{}/uiso", site.label)].value;
+                        let debye = (-8.0 * std::f64::consts::PI.powi(2) * u * s * s).exp();
+                        let weight = site.occupancy * debye;
+                        for image in images(site.xyz) {
+                            let turns: f64 = (hkl.iter().zip(image))
+                                .map(|(&h, x)| f64::from(h) * x)
+                                .sum();
+                            let (sin, cos) = (sign * std::f64::consts::TAU * turns).sin_cos();
+                            let f = normal[i] + f1;
+                            a += weight * (f * cos - f2 * sin);
+                            b += weight * (f * sin + f2 * cos);
+                        }
+                    }
+                    a * a + b * b
+                };
+                let (own, mate) = (square(1.0), square(-1.0));
+                differing += usize::from((own - mate).abs() > 0.01 * own);
+                let expected = phase.multiplicity[r] as f64 * 0.5 * (own + mate);
+                let found = structure.intensity[r];
+                assert!(
+                    (found - expected).abs() < 1e-9 * expected.max(1.0),
+                    "{hkl:?} {found} {expected}"
+                );
+            }
+        }
+        assert!(differing > 10);
     }
 
     /// One LaB6 line at a time against the mean of 500 points per bin.

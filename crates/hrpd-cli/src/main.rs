@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use hrpd_engine::{Cancel, Outcome, Phase, State, Status};
+use hrpd_engine::{Anomalous, Cancel, Outcome, Phase, State, Status};
 use hrpd_project::{Method, Project};
 
 use crate::input::{Error, Input};
@@ -187,8 +187,22 @@ fn report(outcome: &Outcome) {
     }
 }
 
+fn note_missing_anomalous(project: &Project) {
+    for phase in &project.snapshot().setup.phases {
+        if phase.anomalous == Anomalous::default() {
+            println!(
+                "note: {} is calculated without f′ and f″; anomalous = \"table\" in its [[phase]] adds them",
+                phase.name
+            );
+        }
+    }
+}
+
 fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
     let (input, mut project) = open(&args.input)?;
+    if method == Method::Rietveld {
+        note_missing_anomalous(&project);
+    }
     let cancel = Cancel::default();
     let stages = input.stages.len().max(1);
     for stage in 0..stages {
@@ -229,7 +243,11 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Params { input } => parameters(&open(input)?.1),
         Action::Calc { input, out, data } => {
             let project = open(input)?.1;
+            note_missing_anomalous(&project);
             let calculation = project.calculate()?;
+            for warning in &calculation.warnings {
+                println!("warning: {warning}");
+            }
             write_calculated(
                 out,
                 &project,

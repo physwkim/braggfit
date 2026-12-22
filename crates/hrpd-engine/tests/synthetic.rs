@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Cancel, EngineError, Formula, Line, Outcome, Params, Phase, Sampling, Setup, State, Status,
-    Weighting, lebail, rietveld,
+    Anomalous, Cancel, EngineError, Formula, Line, Outcome, Params, Phase, Sampling, Setup, State,
+    Status, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -147,7 +147,8 @@ fn setup_and_start(case: &Case, truth: &[f64], seed: Option<u64>) -> (Setup, Par
 }
 
 fn at_the_truth(case: &Case) -> (Setup, Params) {
-    let setup = blank_setup(case.cif);
+    let mut setup = blank_setup(case.cif);
+    (case.prepare)(&mut setup);
     let mut params = hrpd_engine::initial_parameters(&setup).unwrap();
     for &(name, value) in case.truth {
         params.get_mut(name).unwrap().value = value;
@@ -160,6 +161,7 @@ fn at_the_truth(case: &Case) -> (Setup, Params) {
 
 struct Case {
     cif: &'static str,
+    prepare: fn(&mut Setup),
     truth: &'static [(&'static str, f64)],
     method: fn(&Setup, &Params, &Cancel) -> Result<Outcome, EngineError>,
     pattern: fn(&Setup, &Params) -> Vec<f64>,
@@ -179,6 +181,7 @@ impl Case {
 
 const RIETVELD: Case = Case {
     cif: "tests/data/general.cif",
+    prepare: |_| {},
     truth: &TRUTH,
     method: rietveld,
     pattern: structural_truth,
@@ -197,8 +200,26 @@ const TIED: Case = Case {
     ..RIETVELD
 };
 
+/// Between the two lines f′ of Pb changes by 0.34 electrons and f″ by 1.27.
+const ANOMALOUS: Case = Case {
+    prepare: |setup| {
+        let line = |wavelength, weight| Line {
+            weight,
+            ..Line::sharp(wavelength)
+        };
+        setup.lines = vec![line(1.5406, 1.0), line(1.3922, 0.5)];
+        setup.phases[0].anomalous = Anomalous {
+            table: true,
+            ..Anomalous::default()
+        };
+    },
+    free: |name| name == "g/scale" || name.contains("/Pb1/") || name.starts_with("g/S1/"),
+    ..RIETVELD
+};
+
 const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
+    prepare: |_| {},
     truth: &TRUTH,
     method: lebail,
     pattern: extracted_truth,
@@ -316,7 +337,17 @@ fn lebail_pulls_are_standard_normal() {
     pulls_are_standard_normal(&LEBAIL_LAB6, [0.432, 0.705, 1.316]);
 }
 
-/// |F|² of a reflection does not depend on the wavelength it is measured with.
+#[test]
+fn anomalous_recovers_the_truth() {
+    recovers_the_truth(&ANOMALOUS);
+}
+
+#[test]
+fn anomalous_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&ANOMALOUS, [0.427, 0.708, 1.313]);
+}
+
+/// Without f′ and f″, |F|² of a reflection does not depend on the wavelength.
 #[test]
 fn emission_lines_add_up() {
     let mut setup = blank_setup(RIETVELD.cif);
