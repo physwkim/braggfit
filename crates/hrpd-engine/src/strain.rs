@@ -1,0 +1,601 @@
+//! Strain broadening that depends on the direction in the crystal.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::LN_2;
+
+use phasesmith_crystallography::CellGeometry;
+
+use crate::model::{Phase, unit_cell};
+use crate::terms::{Condition, Effect, Parameter, Ray, Term, Widths};
+use crate::{EngineError, upstream};
+
+pub(crate) type Rotation = [[i32; 3]; 3];
+
+/// S_HKL are refined in units of this (Å⁻⁴).
+const UNIT: f64 = 1.0e-8;
+/// Indices up to this one stand for all directions where a width must not be negative.
+const GRID: i32 = 4;
+
+/// Coefficients of h^H k^K l^L by [H, K, L].
+type Polynomial = BTreeMap<[u8; 3], f64>;
+
+fn product(a: &Polynomial, b: &Polynomial) -> Polynomial {
+    let mut product = Polynomial::new();
+    for (p, x) in a {
+        for (q, y) in b {
+            *product
+                .entry(std::array::from_fn(|i| p[i] + q[i]))
+                .or_default() += x * y;
+        }
+    }
+    product
+}
+
+fn monomials(degree: u8) -> Vec<[u8; 3]> {
+    let mut all: Vec<[u8; 3]> = (0..=degree)
+        .flat_map(|h| (0..=degree - h).map(move |k| [h, k, degree - h - k]))
+        .collect();
+    all.sort_by_key(|&powers| {
+        let mut falling = powers;
+        falling.sort_unstable();
+        falling.reverse();
+        let odd = powers.iter().filter(|&p| p % 2 == 1).count();
+        (odd, std::cmp::Reverse((falling, powers)))
+    });
+    all
+}
+
+/// A polynomial in h, k, l that the symmetry keeps.
+#[derive(Clone, Debug)]
+pub(crate) struct Invariant {
+    /// The monomial whose coefficient is the free one: it is 1 here and 0 in the other invariants.
+    pub powers: [u8; 3],
+    terms: Vec<([u8; 3], f64)>,
+}
+
+impl Invariant {
+    pub fn value(&self, hkl: [i32; 3]) -> f64 {
+        let x = hkl.map(f64::from);
+        let term = |(powers, c): &([u8; 3], f64)| {
+            c * (0..3).map(|i| x[i].powi(powers[i].into())).product::<f64>()
+        };
+        self.terms.iter().map(term).sum()
+    }
+
+    /// The exponents as in S_HKL.
+    pub fn label(&self) -> String {
+        self.powers.iter().map(u8::to_string).collect()
+    }
+}
+
+/// All invariants of one degree: the reduced echelon form of the monomials averaged over the
+/// rotations, which act on the indices from the right.
+pub(crate) fn invariants(rotations: &[Rotation], degree: u8) -> Vec<Invariant> {
+    let monomials = monomials(degree);
+    let mut rows: Vec<Vec<f64>> = Vec::new();
+    for powers in &monomials {
+        let mut sum = Polynomial::new();
+        for rotation in rotations {
+            let mut image = Polynomial::from([([0; 3], 1.0)]);
+            for (j, &power) in powers.iter().enumerate() {
+                let index: Polynomial = (0..3)
+                    .map(|i| {
+                        let mut unit = [0; 3];
+                        unit[i] = 1;
+                        (unit, f64::from(rotation[i][j]))
+                    })
+                    .collect();
+                for _ in 0..power {
+                    image = product(&image, &index);
+                }
+            }
+            for (powers, c) in image {
+                *sum.entry(powers).or_default() += c;
+            }
+        }
+        let coefficient = |m| sum.get(m).copied().unwrap_or(0.0);
+        rows.push(monomials.iter().map(coefficient).collect());
+    }
+    let mut pivots: Vec<usize> = Vec::new();
+    for column in 0..monomials.len() {
+        let done = pivots.len();
+        let size = |row: &Vec<f64>| row[column].abs();
+        let Some(best) =
+            (done..rows.len()).max_by(|&a, &b| size(&rows[a]).total_cmp(&size(&rows[b])))
+        else {
+            break;
+        };
+        if size(&rows[best]) < 1.0e-9 {
+            continue;
+        }
+        rows.swap(done, best);
+        let scale = rows[done][column];
+        for x in &mut rows[done] {
+            *x /= scale;
+        }
+        let pivot = rows[done].clone();
+        for (i, row) in rows.iter_mut().enumerate() {
+            let factor = row[column];
+            if i != done {
+                for (x, p) in row.iter_mut().zip(&pivot) {
+                    *x -= factor * p;
+                }
+            }
+        }
+        pivots.push(column);
+    }
+    (pivots.iter().zip(&rows))
+        .map(|(&pivot, row)| Invariant {
+            powers: monomials[pivot],
+            terms: (monomials.iter().copied().zip(row.iter().copied()))
+                .filter(|(_, c)| c.abs() > 1.0e-9)
+                .collect(),
+        })
+        .collect()
+}
+
+/// One reflection for each family of directions with indices up to [`GRID`].
+pub(crate) fn directions(phase: &Phase) -> Result<Vec<[i32; 3]>, EngineError> {
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    for h in -GRID..=GRID {
+        for k in -GRID..=GRID {
+            for l in -GRID..=GRID {
+                let hkl = [h, k, l];
+                let multiple = (2..=GRID).any(|n| hkl.iter().all(|i| i % n == 0));
+                if multiple || seen.contains(&hkl) {
+                    continue;
+                }
+                let group = &phase.structure.space_group;
+                let family = group.reflection_orbit(hkl, true).map_err(upstream)?;
+                seen.extend(family.iter().flat_map(|&m| [m, m.map(|i| -i)]));
+                found.push(hkl);
+            }
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn geometry(phase: &Phase) -> Result<CellGeometry, EngineError> {
+    let geometry = unit_cell(phase.cell()).geometry();
+    geometry.map_err(upstream)
+}
+
+/// The coefficients of 1/d⁴.
+fn isotropic(quartics: &[Invariant], geometry: &CellGeometry) -> Vec<f64> {
+    let mut square = Polynomial::new();
+    for (i, row) in geometry.reciprocal_metric.iter().enumerate() {
+        for (j, g) in row.iter().enumerate() {
+            let mut powers = [0; 3];
+            powers[i] += 1;
+            powers[j] += 1;
+            *square.entry(powers).or_default() += g;
+        }
+    }
+    let fourth = product(&square, &square);
+    quartics.iter().map(|s| fourth[&s.powers]).collect()
+}
+
+/// Spread of the cells among the crystallites: Stephens, J. Appl. Cryst. 32 (1999) 281. The
+/// variance of 1/d² is Σ S_HKL h^H k^K l^L with H + K + L = 4, without multiplicity factors, and
+/// `<phase>/sHKL` (10⁻⁸ Å⁻⁴) are the coefficients that the symmetry leaves free. Of the width
+/// Γ (FWHM) that belongs to it, ξΓ is Lorentzian and (1 - ξ)Γ Gaussian; ξ is
+/// `<phase>/strain_mixing`.
+#[derive(Debug)]
+pub struct Strain {
+    phase: usize,
+    name: String,
+    quartics: Vec<Invariant>,
+    start: Vec<f64>,
+    mixing: f64,
+    /// Values of the quartics over 1/d⁴ where the variance must not be negative.
+    positive: Vec<([i32; 3], Vec<f64>)>,
+}
+
+impl Strain {
+    /// Starts from the same root-mean-square Δd/d, `strain`, in every direction. `index` is the
+    /// position of `phase` in [`crate::Setup::phases`].
+    pub fn new(index: usize, phase: &Phase, strain: f64, mixing: f64) -> Result<Self, EngineError> {
+        if !(strain > 0.0 && strain.is_finite() && (0.0..=1.0).contains(&mixing)) {
+            return Err(EngineError::Unsupported(format!(
+                "{}: the strain needs a start above 0 and a mixing between 0 and 1",
+                phase.name
+            )));
+        }
+        let quartics = invariants(phase.structure.space_group.rotations(), 4);
+        let geometry = geometry(phase)?;
+        let positive = directions(phase)?.into_iter().map(|hkl| {
+            let q = geometry.q_squared(hkl);
+            let values = quartics.iter().map(|s| s.value(hkl) / (q * q));
+            (hkl, values.collect())
+        });
+        Ok(Self {
+            phase: index,
+            name: phase.name.clone(),
+            positive: positive.collect(),
+            start: (isotropic(&quartics, &geometry).iter())
+                .map(|c| 4.0 * strain * strain / UNIT * c)
+                .collect(),
+            quartics,
+            mixing,
+        })
+    }
+
+    fn names(&self) -> impl Iterator<Item = String> {
+        let quartics = self.quartics.iter();
+        quartics.map(|s| format!("{}/s{}", self.name, s.label()))
+    }
+}
+
+impl Term for Strain {
+    fn parameters(&self) -> Vec<Parameter> {
+        let mut parameters: Vec<Parameter> = (self.names().zip(&self.start))
+            .map(|(name, &start)| Parameter::new(&name, start))
+            .collect();
+        parameters.push(Parameter {
+            limits: [0.0, 1.0],
+            ..Parameter::new(&format!("{}/strain_mixing", self.name), self.mixing)
+        });
+        parameters
+    }
+
+    fn conditions(&self) -> Vec<Condition> {
+        let condition = |(hkl, values): &([i32; 3], Vec<f64>)| Condition {
+            offset: 0.0,
+            terms: self.names().zip(values.iter().copied()).collect(),
+            slack: 1.0e-9,
+            broken: format!(
+                "{}: the strain variance is negative along {hkl:?}",
+                self.name
+            ),
+        };
+        self.positive.iter().map(condition).collect()
+    }
+
+    fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
+        if ray.phase != self.phase {
+            return None;
+        }
+        let q = (unit_cell(ray.cell).geometry())
+            .expect("the cell the peaks come from")
+            .q_squared(ray.hkl);
+        let theta = (0.5 * ray.two_theta).to_radians();
+        // d(2θ) = tan θ d(1/d²) / (1/d²)
+        let per_q = theta.tan().to_degrees() / q;
+        let quartics: Vec<f64> = self.quartics.iter().map(|s| s.value(ray.hkl)).collect();
+        let (s, mixing) = values.split_at(quartics.len());
+        let sum = |a: &[f64]| a.iter().zip(&quartics).map(|(a, b)| a * b).sum::<f64>();
+        // Between the directions of the conditions the sum may dip below zero.
+        let spread = UNIT * sum(s) * per_q * per_q;
+        let (total, by_s) = match spread < 0.0 {
+            true => (0.0, 0.0),
+            false => (spread, UNIT * per_q * per_q),
+        };
+        let mixing = mixing[0];
+        // d(tan θ)/d(2θ) / tan θ, per degree
+        let by_angle = 1.0_f64.to_radians() / (2.0 * theta.sin() * theta.cos());
+        let effect = |value: f64, power: f64, by_total: f64, by_mixing: f64| {
+            let by_s = quartics.iter().map(|x| by_total * by_s * x);
+            Effect {
+                value,
+                by_two_theta: power * value * by_angle,
+                by_parameters: by_s.chain([by_mixing]).collect(),
+            }
+        };
+        let gaussian = 1.0 - mixing;
+        let fwhm = (8.0 * LN_2 * total).sqrt();
+        // The square root has no slope at zero.
+        let by_total = if total > 0.0 {
+            0.5 * mixing * fwhm / total
+        } else {
+            0.0
+        };
+        Some(Widths {
+            variance: effect(
+                gaussian * gaussian * total,
+                2.0,
+                gaussian * gaussian,
+                -2.0 * gaussian * total,
+            ),
+            lorentzian: effect(mixing * fwhm, 1.0, by_total, fwhm),
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::terms::tests::{RAY, check};
+
+    pub(crate) const INVERSION: Rotation = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
+    const TWO_A: Rotation = [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
+    const TWO_B: Rotation = [[-1, 0, 0], [0, 1, 0], [0, 0, -1]];
+    const TWO_C: Rotation = [[-1, 0, 0], [0, -1, 0], [0, 0, 1]];
+    const FOUR: Rotation = [[0, -1, 0], [1, 0, 0], [0, 0, 1]];
+    const THREE: Rotation = [[0, -1, 0], [1, -1, 0], [0, 0, 1]];
+    const THREE_R: Rotation = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
+    const TWO_110: Rotation = [[0, 1, 0], [1, 0, 0], [0, 0, -1]];
+    const TWO_110_BAR: Rotation = [[0, -1, 0], [-1, 0, 0], [0, 0, -1]];
+
+    pub(crate) struct Laue {
+        pub name: &'static str,
+        pub rotations: Vec<Rotation>,
+        pub cell: [f64; 6],
+        pub quartics: usize,
+    }
+
+    fn times(a: &Rotation, b: &Rotation) -> Rotation {
+        std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+    }
+
+    /// Every Laue class, the settings of the axes that change its coefficients, and the number of
+    /// fourth-order ones.
+    pub(crate) fn laue_classes() -> Vec<Laue> {
+        const HEXAGONAL: [f64; 6] = [5.0, 5.0, 7.0, 90.0, 90.0, 120.0];
+        const RHOMBOHEDRAL: [f64; 6] = [5.0, 5.0, 5.0, 70.0, 70.0, 70.0];
+        const TETRAGONAL: [f64; 6] = [5.0, 5.0, 7.0, 90.0, 90.0, 90.0];
+        const CUBIC: [f64; 6] = [5.0, 5.0, 5.0, 90.0, 90.0, 90.0];
+        let class = |name, generators: &[Rotation], cell, order: usize, quartics| {
+            let mut rotations = vec![INVERSION];
+            rotations.extend(generators);
+            let mut i = 0;
+            while i < rotations.len() {
+                for j in 0..rotations.len() {
+                    let next = times(&rotations[i], &rotations[j]);
+                    if !rotations.contains(&next) {
+                        rotations.push(next);
+                    }
+                }
+                i += 1;
+            }
+            assert_eq!(rotations.len(), order, "{name}");
+            Laue {
+                name,
+                rotations,
+                cell,
+                quartics,
+            }
+        };
+        vec![
+            class("-1", &[], [4.0, 5.0, 6.0, 80.0, 100.0, 95.0], 2, 15),
+            class("2/m a", &[TWO_A], [4.0, 5.0, 6.0, 100.0, 90.0, 90.0], 4, 9),
+            class("2/m b", &[TWO_B], [4.0, 5.0, 6.0, 90.0, 100.0, 90.0], 4, 9),
+            class("2/m c", &[TWO_C], [4.0, 5.0, 6.0, 90.0, 90.0, 100.0], 4, 9),
+            class(
+                "mmm",
+                &[TWO_A, TWO_B],
+                [4.0, 5.0, 6.0, 90.0, 90.0, 90.0],
+                8,
+                6,
+            ),
+            class("4/m", &[FOUR], TETRAGONAL, 8, 5),
+            class("4/mmm", &[FOUR, TWO_A], TETRAGONAL, 16, 4),
+            class("-3", &[THREE], HEXAGONAL, 6, 5),
+            class("-3 R", &[THREE_R], RHOMBOHEDRAL, 6, 5),
+            class("-3m1", &[THREE, TWO_110], HEXAGONAL, 12, 4),
+            class("-31m", &[THREE, TWO_110_BAR], HEXAGONAL, 12, 4),
+            class("-3m R", &[THREE_R, TWO_110_BAR], RHOMBOHEDRAL, 12, 4),
+            class("6/m", &[THREE, TWO_C], HEXAGONAL, 12, 3),
+            class("6/mmm", &[THREE, TWO_C, TWO_110], HEXAGONAL, 24, 3),
+            class("m-3", &[TWO_A, TWO_B, THREE_R], CUBIC, 24, 2),
+            class("m-3m", &[FOUR, THREE_R], CUBIC, 48, 2),
+        ]
+    }
+
+    pub(crate) fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
+        std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
+    }
+
+    /// Molien's formula: the mean over the rotations of the character of their action on the
+    /// polynomials of a degree, from the traces of their powers.
+    fn dimension(rotations: &[Rotation], degree: u8) -> usize {
+        let sum: i32 = rotations
+            .iter()
+            .map(|r| {
+                let mut power = *r;
+                let [p1, p2, p3, p4] = std::array::from_fn(|_| {
+                    let trace = power[0][0] + power[1][1] + power[2][2];
+                    power = times(&power, r);
+                    trace
+                });
+                match degree {
+                    2 => (p1 * p1 + p2) / 2,
+                    4 => (p1.pow(4) + 6 * p1 * p1 * p2 + 3 * p2 * p2 + 8 * p1 * p3 + 6 * p4) / 24,
+                    _ => unreachable!(),
+                }
+            })
+            .sum();
+        assert_eq!(sum % rotations.len() as i32, 0);
+        sum as usize / rotations.len()
+    }
+
+    #[test]
+    fn every_laue_class_has_its_number_of_coefficients() {
+        for class in laue_classes() {
+            let labels: Vec<String> = invariants(&class.rotations, 4)
+                .iter()
+                .map(Invariant::label)
+                .collect();
+            println!("{}: {labels:?}", class.name);
+            assert_eq!(labels.len(), class.quartics, "{}", class.name);
+            assert_eq!(
+                labels.len(),
+                dimension(&class.rotations, 4),
+                "{}",
+                class.name
+            );
+            let quadratics = invariants(&class.rotations, 2);
+            assert_eq!(quadratics.len(), dimension(&class.rotations, 2));
+        }
+    }
+
+    #[test]
+    fn the_invariants_are_the_same_for_equivalent_reflections() {
+        for class in laue_classes() {
+            for degree in [2, 4] {
+                for invariant in invariants(&class.rotations, degree) {
+                    for hkl in [[1, 2, 3], [5, -2, 1], [0, 3, -4], [7, 7, 2]] {
+                        let own = invariant.value(hkl);
+                        for rotation in &class.rotations {
+                            let off = invariant.value(image(hkl, rotation)) - own;
+                            assert!(off.abs() <= 1e-12 * own.abs().max(1.0), "{}", class.name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_strain_everywhere_is_allowed_in_every_class() {
+        for class in laue_classes() {
+            let geometry = unit_cell(class.cell).geometry().unwrap();
+            let quartics = invariants(&class.rotations, 4);
+            let start = isotropic(&quartics, &geometry);
+            for hkl in [[1, 2, 3], [5, -2, 1], [0, 3, -4]] {
+                let sum: f64 = (quartics.iter().zip(&start))
+                    .map(|(s, c)| c * s.value(hkl))
+                    .sum();
+                let expected = geometry.q_squared(hkl).powi(2);
+                assert!((sum / expected - 1.0).abs() < 1e-12, "{}", class.name);
+            }
+        }
+    }
+
+    /// (h² + hk + k²)² and (h² + k² + l²)² written out.
+    #[test]
+    fn dependent_coefficients_follow_the_free_ones() {
+        let terms = |name: &str, label: &str| -> Vec<(String, f64)> {
+            let classes = laue_classes();
+            let class = classes.iter().find(|c| c.name == name).unwrap();
+            let all = invariants(&class.rotations, 4);
+            let one = all.iter().find(|i| i.label() == label).unwrap();
+            let named = one.terms.iter();
+            named
+                .map(|(p, c)| (p.iter().map(u8::to_string).collect(), *c))
+                .collect()
+        };
+        let expect = |found: Vec<(String, f64)>, expected: &[(&str, f64)]| {
+            assert_eq!(found.len(), expected.len(), "{found:?}");
+            for (label, c) in expected {
+                let same = |(l, x): &(String, f64)| l == label && (x - c).abs() < 1e-12;
+                assert!(found.iter().any(same), "{label} {found:?}");
+            }
+        };
+        expect(
+            terms("6/mmm", "400"),
+            &[
+                ("400", 1.0),
+                ("040", 1.0),
+                ("220", 3.0),
+                ("310", 2.0),
+                ("130", 2.0),
+            ],
+        );
+        expect(
+            terms("6/mmm", "202"),
+            &[("202", 1.0), ("022", 1.0), ("112", 1.0)],
+        );
+        expect(
+            terms("m-3m", "220"),
+            &[("220", 1.0), ("202", 1.0), ("022", 1.0)],
+        );
+        expect(terms("4/m", "310"), &[("310", 1.0), ("130", -1.0)]);
+    }
+
+    fn phase(file: &str) -> Phase {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        Phase::from_cif("g", &data.join(file)).unwrap()
+    }
+
+    fn defaults(term: &dyn Term) -> Vec<f64> {
+        term.parameters().iter().map(|p| p.default).collect()
+    }
+
+    #[test]
+    fn strain_matches_finite_differences() {
+        let phase = phase("general.cif");
+        for mixing in [0.0, 0.3, 1.0] {
+            let strain = Strain::new(0, &phase, 1.0e-3, 0.5).unwrap();
+            let mut values = defaults(&strain);
+            values[1] *= 1.7;
+            values[3] *= 0.4;
+            *values.last_mut().unwrap() = mixing;
+            let widths = |two_theta, v: &[f64]| {
+                let ray = Ray { two_theta, ..RAY };
+                strain.widths(&ray, v).unwrap()
+            };
+            check("variance", &values, &|t, v| widths(t, v).variance);
+            check("lorentzian", &values, &|t, v| widths(t, v).lorentzian);
+        }
+    }
+
+    /// Balzar et al., J. Appl. Cryst. 37 (2004) 911, eqs. (10), (16) and (17), their Table 4 for
+    /// the ESRF data: a maximum strain e = 1.5·10⁻⁴ is an integral breadth of 4 e tan θ. A cubic
+    /// crystal has it in every direction when S220 = 2 S400.
+    #[test]
+    fn an_isotropic_cubic_strain_is_that_of_the_round_robin() {
+        let phase = phase("fluorite.cif");
+        const E: f64 = 1.5e-4;
+        let cell = phase.cell();
+        let to_rms = |fwhm_over_breadth: f64| 2.0 * E * fwhm_over_breadth / (8.0 * LN_2).sqrt();
+        let gaussian = 2.0 * (LN_2 / std::f64::consts::PI).sqrt();
+        let lorentzian = std::f64::consts::FRAC_2_PI;
+        for (mixing, ratio) in [(0.0, gaussian), (1.0, lorentzian)] {
+            let strain = Strain::new(0, &phase, to_rms(ratio), mixing).unwrap();
+            let values = defaults(&strain);
+            assert_eq!(values.len(), 3);
+            assert!((values[1] / values[0] - 2.0).abs() < 1e-12);
+            for hkl in [[1, 1, 1], [2, 0, 0], [5, 3, 1]] {
+                let ray = Ray {
+                    hkl,
+                    cell,
+                    two_theta: 70.0,
+                    ..RAY
+                };
+                let widths = strain.widths(&ray, &values).unwrap();
+                let breadth = match mixing > 0.5 {
+                    true => widths.lorentzian.value / lorentzian,
+                    false => (8.0 * LN_2 * widths.variance.value).sqrt() / gaussian,
+                };
+                let expected = (4.0 * E * 35.0_f64.to_radians().tan()).to_degrees();
+                assert!((breadth / expected - 1.0).abs() < 1e-12, "{hkl:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_direction_without_strain_has_no_width_and_a_finite_slope() {
+        let strain = Strain::new(0, &phase("general.cif"), 1.0e-3, 0.5).unwrap();
+        let mut values = defaults(&strain);
+        let ray = Ray {
+            two_theta: 60.0,
+            hkl: [1, 0, 0],
+            ..RAY
+        };
+        for (s400, slope) in [(0.0, true), (-1.0, false)] {
+            values[0] = s400;
+            let widths = strain.widths(&ray, &values).unwrap();
+            assert_eq!([widths.variance.value, widths.lorentzian.value], [0.0; 2]);
+            assert_eq!(widths.variance.by_parameters[0] > 0.0, slope);
+            assert_eq!(widths.lorentzian.by_parameters[0], 0.0);
+            let least = |c: &Condition| {
+                let names: Vec<String> = strain.names().collect();
+                let term = |(name, x): &(String, f64)| {
+                    x * values[names.iter().position(|n| n == name).unwrap()]
+                };
+                c.terms.iter().map(term).sum::<f64>() >= -c.slack
+            };
+            assert_eq!(strain.conditions().iter().all(least), slope);
+        }
+    }
+
+    #[test]
+    fn another_phase_is_left_alone() {
+        let strain = Strain::new(1, &phase("general.cif"), 1.0e-3, 0.5).unwrap();
+        assert!(strain.widths(&RAY, &defaults(&strain)).is_none());
+        assert!(Strain::new(0, &phase("general.cif"), 0.0, 0.5).is_err());
+    }
+}
