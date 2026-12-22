@@ -14,6 +14,7 @@ use phasesmith_workflows::{
     cw_lattice_geometry,
 };
 
+use crate::background::{Curve, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::form_factors::form_factor;
 use crate::model::{DEFAULT_U_ISO, Line, Params, Phase, Setup, State, cell_array, unit_cell};
@@ -60,6 +61,8 @@ enum Slot {
     /// Index in [`Model::shapes`] and in its [`Shape::parameters`].
     Shape(usize, usize),
     Background(usize),
+    /// Index in [`Setup::background_parts`] and in the parameters of that part.
+    BackgroundPart(usize, usize),
     Lattice(usize, usize),
     Scale(usize),
     /// Phase, site and allowed direction.
@@ -641,6 +644,18 @@ impl<'a> Model<'a> {
         for i in 0..setup.background_terms {
             add(format!("pattern/background/{i}"), Slot::Background(i), 0.0);
         }
+        for (k, part) in setup.background_parts.iter().enumerate() {
+            for (i, parameter) in part.parameters().into_iter().enumerate() {
+                add(
+                    parameter.name,
+                    Slot::BackgroundPart(k, i),
+                    parameter.default,
+                );
+            }
+        }
+        if let Some(window) = setup.background_filter {
+            evenly_spaced(&setup.data.two_theta, window)?;
+        }
         let mut phases = Vec::new();
         for (p, phase) in setup.phases.iter().enumerate() {
             let model = PhaseModel::new(phase, setup)?;
@@ -829,6 +844,9 @@ impl<'a> Model<'a> {
             }
             Some(Slot::Term(i)) => self.terms.parameters[i].limits,
             Some(Slot::Shape(k, i)) => self.shapes[k].parameters()[i].limits,
+            Some(Slot::BackgroundPart(k, i)) => {
+                self.setup.background_parts[k].parameters()[i].limits
+            }
             // PhaseSmith evaluates no negative ones.
             Some(Slot::Scale(_) | Slot::Occupancy(..) | Slot::UIso(..)) => [0.0, f64::INFINITY],
             _ => [f64::NEG_INFINITY, f64::INFINITY],
@@ -1644,7 +1662,10 @@ impl<'a> Model<'a> {
     /// Reject parameters that a term or a shape does not allow.
     pub fn check_conditions(&self, params: &Params) -> Result<(), EngineError> {
         let shapes = self.shapes.iter().flat_map(|shape| shape.parameters());
-        for Parameter { name, limits, .. } in self.terms.parameters.iter().cloned().chain(shapes) {
+        let parts = self.setup.background_parts.iter();
+        let parts = parts.flat_map(|part| part.parameters());
+        let own = self.terms.parameters.iter().cloned();
+        for Parameter { name, limits, .. } in own.chain(shapes).chain(parts) {
             let value = value(params, &name)?;
             // The fit keeps the others within them, up to rounding.
             if params[&name].state == State::Fixed && !(limits[0]..=limits[1]).contains(&value) {
@@ -1674,6 +1695,94 @@ impl<'a> Model<'a> {
             (order as f64 * t.clamp(-1.0, 1.0).acos()).cos()
         });
         self.nodes.mean(values.collect())
+    }
+
+    fn background_parts(&self, params: &Params) -> Result<Vec<Curve>, EngineError> {
+        let parts = self.background_parts_at(&self.nodes.x, params)?.into_iter();
+        let mean = |fine: Curve| Curve {
+            value: self.nodes.mean(fine.value),
+            by_parameters: (fine.by_parameters.into_iter())
+                .map(|row| self.nodes.mean(row))
+                .collect(),
+        };
+        Ok(parts.map(mean).collect())
+    }
+
+    fn background_parts_at(&self, x: &[f64], params: &Params) -> Result<Vec<Curve>, EngineError> {
+        let parts = self.setup.background_parts.iter().map(|part| {
+            let values = (part.parameters().iter())
+                .map(|parameter| value(params, &parameter.name))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(part.evaluate(x, &values))
+        });
+        parts.collect()
+    }
+
+    /// The data without the parts of the background that are not the polynomial.
+    pub fn above_parts(&self, params: &Params) -> Result<Vec<f64>, EngineError> {
+        let mut rest = self.setup.data.intensity.clone();
+        for curve in self.background_parts_at(&self.setup.data.two_theta, params)? {
+            rest.iter_mut().zip(curve.value).for_each(|(y, b)| *y -= b);
+        }
+        Ok(rest)
+    }
+
+    /// What was given for a part of the data only.
+    pub fn range_warnings(&self) -> Vec<String> {
+        let x = &self.setup.data.two_theta;
+        let (first, last) = (x[0], x[x.len() - 1]);
+        let parts = self.setup.background_parts.iter();
+        parts
+            .filter_map(|part| part.range())
+            .filter(|[low, high]| first < *low || *high < last)
+            .map(|[low, high]| {
+                format!(
+                    "the background is given from {low:.2} to {high:.2}° and the data go from \
+                     {first:.2} to {last:.2}°: it is a guess beyond"
+                )
+            })
+            .collect()
+    }
+
+    /// With the slow waves F(y - c) of what the calculated pattern c leaves of the data y in the
+    /// background. The sum c + F(y - c) follows from the parameters alone, so the fit sees its
+    /// exact derivatives (1 - F) ∂c and nothing has to be kept from cycle to cycle.
+    pub fn filtered(&self, mut own: Evaluation) -> Evaluation {
+        let Some(window) = self.setup.background_filter else {
+            return own;
+        };
+        let rest: Vec<f64> = (self.setup.data.intensity.iter())
+            .zip(&own.y)
+            .map(|(y, c)| y - c)
+            .collect();
+        for (i, slow) in fourier_filter(&rest, window).into_iter().enumerate() {
+            own.y[i] += slow;
+            own.background[i] += slow;
+        }
+        let points = own.y.len();
+        let without = |columns: Vec<Column>| {
+            execution().map_ordered(columns.len(), 2, |i| {
+                let Column { start, values } = &columns[i];
+                let mut whole = vec![0.0; points];
+                whole[*start..start + values.len()].copy_from_slice(values);
+                let slow = fourier_filter(&whole, window);
+                let largest = |values: &[f64]| values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                let before = largest(&whole);
+                whole.iter_mut().zip(slow).for_each(|(v, slow)| *v -= slow);
+                // A constant or a line goes into the background whole. Its rounding would pass
+                // for a derivative.
+                if largest(&whole) < 1.0e-9 * before {
+                    whole.fill(0.0);
+                }
+                Column {
+                    start: 0,
+                    values: whole,
+                }
+            })
+        };
+        own.columns = without(own.columns);
+        own.reflections = without(own.reflections);
+        own
     }
 
     /// The pattern at `params` and its derivatives by `wanted`.
@@ -1790,6 +1899,13 @@ impl<'a> Model<'a> {
                 *b += coefficient * t;
             }
         }
+        let parts = self.background_parts(params)?;
+        for part in &parts {
+            background
+                .iter_mut()
+                .zip(&part.value)
+                .for_each(|(b, v)| *b += v);
+        }
         let mut y = profiles[0].0.y.clone();
         for other in profiles[1..]
             .iter()
@@ -1877,6 +1993,7 @@ impl<'a> Model<'a> {
                 }
                 Slot::Shape(k, i) => global(k, profiles[k].2 + i).to_vec(),
                 Slot::Background(i) => self.chebyshev(i),
+                Slot::BackgroundPart(k, i) => parts[k].by_parameters[i].clone(),
                 Slot::Scale(p) => accumulate(p, &|peak, _, _| {
                     (peaks.factor[peak].value * peaks.strength[peak], 0.0)
                 }),
@@ -1959,6 +2076,26 @@ impl<'a> Model<'a> {
     }
 }
 
+/// Whether a filter with this window can serve these data.
+fn evenly_spaced(two_theta: &[f64], window: usize) -> Result<(), EngineError> {
+    let last = two_theta.len() - 1;
+    let step = (two_theta[last] - two_theta[0]) / last as f64;
+    let off = |(i, x): (usize, &f64)| (x - two_theta[0] - step * i as f64).abs() > 0.1 * step;
+    let refuse = |reason: String| Err(EngineError::Unsupported(reason));
+    if let Some((_, x)) = two_theta.iter().enumerate().find(|&point| off(point)) {
+        return refuse(format!(
+            "the background filter needs evenly spaced data, which these are not at 2θ = {x:.4}°"
+        ));
+    }
+    // A wave has two points or more; a shorter window would leave nothing to fit.
+    if !(3..=last).contains(&window) {
+        return refuse(format!(
+            "the background filter needs a window from 3 to {last} points, not {window}"
+        ));
+    }
+    Ok(())
+}
+
 /// What symmetry leaves of a value that is not a parameter.
 fn governed(name: &str, value: f64, sources: &[String]) -> String {
     match sources.is_empty() {
@@ -2012,6 +2149,8 @@ mod tests {
             shape: None,
             phases: vec![Phase::from_cif("g", &cif).unwrap()],
             background_terms: 3,
+            background_parts: Vec::new(),
+            background_filter: None,
             max_iterations: 1,
             terms: vec![Arc::new(Made)],
         }
@@ -2041,6 +2180,9 @@ mod tests {
         {
             param.value = 0.02 + 0.003 * i as f64;
         }
+        if let Some(debye) = params.get_mut("pattern/background/debye1") {
+            debye.value = 40.0;
+        }
         let model = Model::new(setup)
             .unwrap()
             .with_reflections(&params)
@@ -2057,15 +2199,19 @@ mod tests {
             }
             let wanted = [name.clone()];
             let analytic = model.evaluate(&params, &intensities, &wanted).unwrap();
+            let analytic = model.filtered(analytic);
             // The pattern is linear in the background, and small steps are lost in rounding.
-            let step = match name.starts_with("pattern/background/") {
+            let linear = name.strip_prefix("pattern/background/");
+            let linear = linear.is_some_and(|order| order.parse::<usize>().is_ok());
+            let step = match linear {
                 true => 1.0,
                 false => 1.0e-5 * params[name].value.abs().max(0.1),
             };
             let at = |sign: f64| {
                 let mut moved = params.clone();
                 moved.get_mut(name).unwrap().value += sign * step;
-                model.evaluate(&moved, &intensities, &[]).unwrap().y
+                let moved = model.evaluate(&moved, &intensities, &[]).unwrap();
+                model.filtered(moved).y
             };
             let (up, down) = (at(1.0), at(-1.0));
             let analytic = &analytic.columns[0].values;
@@ -2076,7 +2222,8 @@ mod tests {
                 .map(|(n, a)| (n - a).abs())
                 .fold(0.0, f64::max);
             println!("{name:<24} {:.1e}", worst / largest);
-            if worst.is_nan() || worst > 1.0e-3 * largest {
+            let rounding = 1.0e-13 * up.iter().fold(0.0f64, |m, v| m.max(v.abs())) / step;
+            if worst.is_nan() || worst > 1.0e-3 * largest + rounding {
                 failed.push(name.clone());
             }
         }
@@ -2283,6 +2430,7 @@ mod tests {
         shape: crate::SizeShape,
         intensities: &Intensities,
         structural: bool,
+        filter: Option<usize>,
     ) {
         let axis = crate::TextureAxis::Spindle;
         let rule = crate::HklRule::new([1, 1, 0], 2, 1).unwrap();
@@ -2313,6 +2461,23 @@ mod tests {
             Arc::new(crate::Roughness { p: 0.1, q: 0.2 }),
         ];
         setup.terms.extend(terms);
+        let x = &setup.data.two_theta;
+        let (first, last) = (x[0], x[x.len() - 1]);
+        let at = |i: usize| first + (last - first) * i as f64 / 4.0;
+        let file = hrpd_io::Pattern {
+            two_theta: x.iter().map(|x| x - 0.013).collect(),
+            intensity: x.iter().map(|x| 50.0 + 20.0 * (3.0 * x).sin()).collect(),
+            sigma: None,
+        };
+        let points: Vec<_> = (0..=4)
+            .map(|i| [at(i), 30.0 + 5.0 * (i * i) as f64])
+            .collect();
+        setup.background_parts = vec![
+            Arc::new(crate::Points::new(&points, crate::Interpolation::Spline).unwrap()),
+            Arc::new(crate::Debye::new(1.0, &[2.5]).unwrap()),
+            Arc::new(crate::Measured::new(file).unwrap()),
+        ];
+        setup.background_filter = filter;
         let mut second = setup.phases[0].clone();
         second.name = "h".into();
         second.own_widths = true;
@@ -2324,13 +2489,19 @@ mod tests {
     #[test]
     fn derivatives_with_every_term_match_finite_differences() {
         let shape = crate::SizeShape::Harmonics(4);
-        check_every_term(Sampling::Point, shape, &Intensities::Structure, true);
+        check_every_term(
+            Sampling::Point,
+            shape,
+            &Intensities::Structure,
+            true,
+            Some(80),
+        );
     }
 
     #[test]
     fn extracted_derivatives_with_every_term_match_finite_differences() {
         let shape = crate::SizeShape::Quadratic;
-        check_every_term(BINS, shape, &Intensities::Extracted(&[]), false);
+        check_every_term(BINS, shape, &Intensities::Extracted(&[]), false, None);
     }
 
     const SKEWED: Option<Asymmetry> = Some(Asymmetry {

@@ -25,8 +25,9 @@ pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Param
     let mut params = stack.defaults();
     for part in &stack.parts {
         let mut local = part.local(&params)?;
+        let start = local.clone();
         if let Some(background) = local.get_mut("pattern/background/0") {
-            background.value = percentile(&part.setup.data.intensity, 0.1);
+            background.value = percentile(&part.model.above_parts(&start)?, 0.1);
         }
         estimate_scales(part.setup, &mut local)?;
         for (name, param) in part.global(local) {
@@ -42,12 +43,14 @@ fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError
     if (setup.phases.iter()).any(|phase| phase.structure.sites.is_empty()) {
         return Ok(());
     }
-    let calculation = calculate(setup, params)?;
+    let resolved = Resolved::new(params)?.params;
+    let model = Model::new(setup)?.with_reflections(&resolved)?;
+    let calculation = model.evaluate(&resolved, &Intensities::Structure, &[])?;
     // Any weighting serves for an estimate; the caller's choice is not changed.
     let sigma = setup.sigma();
     let (mut top, mut bottom) = (0.0, 0.0);
     for i in 0..setup.data.intensity.len() {
-        let peak = calculation.calculated[i] - calculation.background[i];
+        let peak = calculation.y[i] - calculation.background[i];
         let weight = sigma.as_ref().map_or(1.0, |s| 1.0 / (s[i] * s[i]));
         top += weight * peak * (setup.data.intensity[i] - calculation.background[i]);
         bottom += weight * peak * peak;
@@ -75,9 +78,10 @@ pub struct Calculation {
 pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineError> {
     let params = Resolved::new(params)?.params;
     let model = Model::new(setup)?.with_reflections(&params)?;
-    let result = model.evaluate(&params, &Intensities::Structure, &[])?;
+    let result = model.filtered(model.evaluate(&params, &Intensities::Structure, &[])?);
     let mut warnings = model.structure_warnings();
     warnings.extend(model.displacement_warnings(&params)?);
+    warnings.extend(model.range_warnings());
     Ok(Calculation {
         calculated: result.y,
         background: result.background,
@@ -444,6 +448,7 @@ fn refine(
         let (model, local) = (&part.model, part.local(refined)?);
         let mut found: Vec<String> = model.shape_warning(&local)?.into_iter().collect();
         found.extend(model.cautions(&local));
+        found.extend(model.range_warnings());
         let mut fractions = Vec::new();
         if extracted.is_none() {
             found.extend(model.structure_warnings());

@@ -27,6 +27,8 @@ fn setup(terms: Vec<Arc<dyn Term>>) -> Setup {
         shape: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
         max_iterations: 100,
         terms,
     }

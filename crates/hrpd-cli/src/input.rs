@@ -497,6 +497,8 @@ impl Input {
             shape: instrument.shape,
             phases,
             background_terms: own.background_terms,
+            background_parts: Vec::new(),
+            background_filter: None,
             max_iterations: self.model.max_iterations,
             terms,
         })

@@ -40,6 +40,8 @@ fn setup(two_theta: Vec<f64>, sampling: Sampling) -> Setup {
         shape: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
         max_iterations: 100,
         terms: Vec::new(),
     }

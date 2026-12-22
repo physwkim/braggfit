@@ -12,7 +12,7 @@ use phasesmith_workflows::CancellationToken;
 use serde::{Deserialize, Serialize};
 
 use crate::displacement;
-use crate::{Anomalous, EngineError, Formula, PeakShape, RFactors, Term, upstream};
+use crate::{Anomalous, Background, EngineError, Formula, PeakShape, RFactors, Term, upstream};
 
 pub(crate) const DEFAULT_U_ISO: f64 = 0.005;
 
@@ -269,6 +269,11 @@ pub struct Setup {
     pub radius_mm: Option<f64>,
     pub phases: Vec<Phase>,
     pub background_terms: usize,
+    /// Added to the polynomial.
+    pub background_parts: Vec<Arc<dyn Background>>,
+    /// Shortest wave of the background, in points, that [`crate::fourier_filter`] takes from what
+    /// the fit leaves. The data have to be evenly spaced.
+    pub background_filter: Option<usize>,
     pub max_iterations: usize,
     /// Effects on the peaks besides those the fields above describe.
     pub terms: Vec<Arc<dyn Term>>,

@@ -355,6 +355,7 @@ impl<'a> Stack<'a> {
             let local = part.local(&now.params)?;
             let own = (part.model.evaluate(&local, &intensities, &wanted))
                 .map_err(|error| part.explain(error))?;
+            let own = part.model.filtered(own);
             for (name, column) in names.into_iter().zip(&own.columns) {
                 for (target, slope) in all.columns.iter_mut().zip(now.slopes(name)) {
                     if slope != 0.0 {

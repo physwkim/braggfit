@@ -27,6 +27,8 @@ fn setup(low: f64, high: f64) -> Setup {
         shape: None,
         phases: vec![cif(low, high, true)],
         background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
         max_iterations: 5,
         terms: Vec::new(),
     }

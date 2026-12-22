@@ -44,6 +44,8 @@ fn microstructure_and_texture_refine() {
         shape: None,
         phases: vec![phase],
         background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
         max_iterations: 100,
         terms,
     };

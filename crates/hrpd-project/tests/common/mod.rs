@@ -32,6 +32,8 @@ pub fn setup(max_iterations: usize) -> Setup {
         shape: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 2,
+        background_parts: Vec::new(),
+        background_filter: None,
         max_iterations,
         terms: Vec::new(),
     };

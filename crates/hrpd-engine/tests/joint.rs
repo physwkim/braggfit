@@ -37,6 +37,8 @@ fn member(name: &str, wavelength: f64, radiation: Radiation) -> Member {
             shape: None,
             phases: vec![Phase::from_cif("g", &cif).unwrap()],
             background_terms: 2,
+            background_parts: Vec::new(),
+            background_filter: None,
             max_iterations: 100,
             terms: Vec::new(),
         },

@@ -303,9 +303,9 @@ impl Background for Measured {
 }
 
 /// `data` at evenly spaced points without its waves shorter than `window` points: a wave of p
-/// points is multiplied by 1 - (window / p)². A straight line stays as it is. Observed minus
-/// calculated, filtered and added to the background, corrects it; the window has to be much longer
-/// than a peak is wide, or the background rises into the peaks.
+/// points is multiplied by 1 - (window / p)². A straight line stays as it is. The window
+/// of [`crate::Setup::background_filter`] has to be much longer than a peak is wide, or the
+/// background rises into the peaks.
 #[must_use]
 pub fn fourier_filter(data: &[f64], window: usize) -> Vec<f64> {
     let count = data.len();

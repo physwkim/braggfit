@@ -224,6 +224,8 @@ mod tests {
             shape: None,
             phases: phases.collect(),
             background_terms: 0,
+            background_parts: Vec::new(),
+            background_filter: None,
             max_iterations: 1,
             terms: Vec::new(),
         }

@@ -154,9 +154,16 @@ fn save_member(
         shape,
         phases,
         background_terms,
+        background_parts,
+        background_filter,
         max_iterations,
         terms,
     } = setup;
+    if !background_parts.is_empty() || background_filter.is_some() {
+        return Err(format!(
+            "{name}: a project file holds a polynomial background alone"
+        ));
+    }
     let terms = terms.iter().map(|term| {
         let spec = term.spec();
         spec.ok_or_else(|| format!("{name}: a project file cannot hold {term:?}"))
@@ -262,6 +269,8 @@ fn load_member(
             terms: terms.map_err(|error| error.to_string())?,
             phases,
             background_terms: saved.background_terms,
+            background_parts: Vec::new(),
+            background_filter: None,
             max_iterations: saved.max_iterations,
         },
     })

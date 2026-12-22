@@ -84,6 +84,8 @@ fn heights(titanium: &str, oxygen: &str, radiation: Radiation) -> ([f64; 2], Vec
         shape: None,
         phases: vec![phase],
         background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
         max_iterations: 1,
         terms: Vec::new(),
     };
