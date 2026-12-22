@@ -133,6 +133,17 @@ const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
 const TOLERANCE: f64 = 1.0e-4;
 /// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
 const DEUTERIUM: f64 = 6.671;
+
+/// Elements known to have published lengths more than 1 % apart; not a complete list.
+fn differing_length(element: &str) -> Option<&'static str> {
+    match element {
+        // Knopf & Waschkowski, Z. Phys. A 357 (1997) 297; Boucherle et al., Acta Cryst. A 41 (1985).
+        "Ho" => Some("Ho: measured as 8.44(3) fm, in the engine, and as 8.01(8) fm"),
+        // The second value is that of Sears, Neutron News 3 (1992) 26.
+        "Nd" => Some("Nd: compiled as 7.87(11) fm, in the engine, and as 7.69(5) fm"),
+        _ => None,
+    }
+}
 const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";
 const RESOLUTION: &str = "resolution.irf";
@@ -2101,8 +2112,14 @@ fn atoms(
                     lengths.push(format!("{label} = {DEUTERIUM:?}"));
                 }
                 None => {
-                    let reason = "scattering lengths come from the table of the engine";
-                    log.note(setting.pattern.optics.line, "scattering lengths", reason);
+                    let line = setting.pattern.optics.line;
+                    let reason = "scattering lengths come from the table of the engine and may \
+                                  differ from those of the program that wrote the control file";
+                    log.note(line, "scattering lengths", reason);
+                    let element = kind.trim_end_matches(|c: char| !c.is_alphabetic());
+                    if let Some(reason) = differing_length(element) {
+                        log.note(line, "scattering lengths", reason);
+                    }
                 }
             }
         } else if let Some(given) = given {

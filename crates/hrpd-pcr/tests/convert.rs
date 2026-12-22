@@ -766,6 +766,17 @@ fn neutrons_have_scattering_lengths_and_no_polarization() {
     near(of(&p), of(&xrays) * 0.005 / polarized());
 }
 
+#[test]
+fn lengths_of_our_table_are_noted_and_the_disputed_ones_named() {
+    let neutrons = with(SINGLE, "   0   7   2   4", "   1   7   2   4");
+    let neutrons = with(&neutrons, "-0.03000   31.0", " 0.00000    0.0");
+    let notes = project(&neutrons).notes();
+    assert!(notes.contains("may differ from those of the program that wrote the control file"));
+    assert!(!notes.contains("measured as"));
+    let holmium = project(&with(&neutrons, "Zn      ZN  ", "Zn      HO  ")).notes();
+    assert!(holmium.contains("Ho: measured as 8.44(3) fm"));
+}
+
 /// Polarization factor at 2θ = 0 with the monochromator of the fixture.
 fn polarized() -> f64 {
     0.5 + 0.5 * 0.8
