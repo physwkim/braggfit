@@ -1,0 +1,244 @@
+mod input;
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand};
+use hrpd_engine::{Cancel, Outcome, Phase, State, Status};
+use hrpd_project::{Method, Project};
+
+use crate::input::{Error, Input};
+
+#[derive(Parser)]
+#[command(
+    name = "hrpd",
+    version,
+    about = "Powder diffraction Rietveld and Le Bail refinement"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Action,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// List parameter names, values and states.
+    Params { input: PathBuf },
+    /// Export the calculated pattern at the input values without refining.
+    Calc {
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Also export the observed data and weights.
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
+    /// Rietveld refinement.
+    Rietveld(Refine),
+    /// Le Bail extraction (single wavelength).
+    Lebail(Refine),
+}
+
+#[derive(Args)]
+struct Refine {
+    input: PathBuf,
+    /// Export the calculated pattern of the last stage.
+    #[arg(long)]
+    calc: Option<PathBuf>,
+    /// Export the observed data and weights used.
+    #[arg(long)]
+    data: Option<PathBuf>,
+}
+
+fn open(path: &Path) -> Result<(Input, Project), Error> {
+    let input = Input::read(path)?;
+    let project = input.project(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    Ok((input, project))
+}
+
+fn write(path: &Path, header: &[&str], columns: &[&[f64]]) -> Result<(), Error> {
+    std::fs::write(path, hrpd_io::table(header, columns))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(())
+}
+
+fn write_data(path: &Path, project: &Project) -> Result<(), Error> {
+    let snapshot = project.snapshot();
+    let setup = &snapshot.setup;
+    let sigma = setup.sigma().ok_or(hrpd_engine::EngineError::NoWeighting)?;
+    let weight: Vec<f64> = sigma.iter().map(|s| 1.0 / (s * s)).collect();
+    write(
+        path,
+        &["two_theta", "observed", "sigma", "weight"],
+        &[
+            &setup.data.two_theta,
+            &setup.data.intensity,
+            &sigma,
+            &weight,
+        ],
+    )
+}
+
+fn write_calculated(
+    path: &Path,
+    project: &Project,
+    calculated: &[f64],
+    background: &[f64],
+) -> Result<(), Error> {
+    let snapshot = project.snapshot();
+    let data = &snapshot.setup.data;
+    let difference: Vec<f64> = data
+        .intensity
+        .iter()
+        .zip(calculated)
+        .map(|(o, c)| o - c)
+        .collect();
+    write(
+        path,
+        &[
+            "two_theta",
+            "observed",
+            "calculated",
+            "background",
+            "difference",
+        ],
+        &[
+            &data.two_theta,
+            &data.intensity,
+            calculated,
+            background,
+            &difference,
+        ],
+    )
+}
+
+fn parameters(project: &Project) {
+    for (name, param) in &project.snapshot().params {
+        let state = match &param.state {
+            State::Fixed => "fixed".to_owned(),
+            State::Free { min, max } => format!("free {min:?} {max:?}"),
+            State::Tied {
+                source,
+                factor,
+                offset,
+            } => format!("= {factor} * {source} + {offset}"),
+        };
+        println!("{name:<28} {:>16.8}  {state}", param.value);
+    }
+}
+
+fn structure(phases: &[Phase]) {
+    for phase in phases {
+        let cell = phase.cell().map(|v| format!("{v:.6}")).join(" ");
+        println!("phase {}: cell {cell}", phase.name);
+        for site in phase.sites() {
+            println!(
+                "  {:<6} {:<3} x {:.6} y {:.6} z {:.6} occ {:.4} uiso {}",
+                site.label,
+                site.element,
+                site.xyz[0],
+                site.xyz[1],
+                site.xyz[2],
+                site.occupancy,
+                site.u_iso
+                    .map_or_else(|| "-".to_owned(), |u| format!("{u:.5}")),
+            );
+        }
+    }
+}
+
+fn report(outcome: &Outcome) {
+    match &outcome.status {
+        Status::Converged => println!("status: converged"),
+        Status::NotConverged(reason) => println!("status: NOT CONVERGED ({reason})"),
+        Status::Cancelled => println!("status: CANCELLED"),
+        Status::OutOfBounds(names) => println!("status: OUT OF BOUNDS ({})", names.join(", ")),
+    }
+    println!("iterations: {}", outcome.iterations);
+    for value in outcome.values.iter().filter(|v| v.at_bound) {
+        println!("at bound: {}", value.name);
+    }
+    for value in &outcome.values {
+        if value.name.ends_with("/uiso") && value.value < 0.0 {
+            println!("negative displacement: {}", value.name);
+        }
+    }
+    for (a, b) in &outcome.unresolved {
+        println!("unresolved correlation: {a} / {b}");
+    }
+    let f = &outcome.factors;
+    println!(
+        "Rp {:.3}%  Rwp {:.3}%  Rexp {:.3}%  chi2 {:.3}  ({} points, {} free)",
+        100.0 * f.rp,
+        100.0 * f.rwp,
+        100.0 * f.rexp,
+        f.chi2,
+        f.points,
+        f.free
+    );
+    for value in &outcome.values {
+        let esd = value
+            .esd
+            .map_or_else(|| "-".to_owned(), |e| format!("{e:.3e}"));
+        println!("{:<28} {:>16.8}  esd {esd}", value.name, value.value);
+    }
+}
+
+fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
+    let (input, mut project) = open(&args.input)?;
+    let cancel = Cancel::default();
+    let stages = input.stages.len().max(1);
+    for stage in 0..stages {
+        if let Some(free) = input.stages.get(stage) {
+            input.free_stage(&mut project, free)?;
+        }
+        let outcome = project.refine(method, &cancel)?;
+        println!("== stage {} of {stages}", stage + 1);
+        report(&outcome);
+        let converged = outcome.status == Status::Converged;
+        if converged && stage + 1 < stages {
+            continue;
+        }
+        structure(&outcome.phases);
+        if let Some(path) = &args.data {
+            write_data(path, &project)?;
+        }
+        if let Some(path) = &args.calc {
+            write_calculated(path, &project, &outcome.calculated, &outcome.background)?;
+        }
+        if !converged {
+            println!("the project keeps the values from before this stage");
+            return Ok(ExitCode::from(2));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run(action: &Action) -> Result<ExitCode, Error> {
+    match action {
+        Action::Params { input } => parameters(&open(input)?.1),
+        Action::Calc { input, out, data } => {
+            let project = open(input)?.1;
+            let calculation = project.calculate()?;
+            write_calculated(
+                out,
+                &project,
+                &calculation.calculated,
+                &calculation.background,
+            )?;
+            if let Some(path) = data {
+                write_data(path, &project)?;
+            }
+        }
+        Action::Rietveld(args) => return refine(Method::Rietveld, args),
+        Action::Lebail(args) => return refine(Method::LeBail, args),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    run(&Cli::parse().command).unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        ExitCode::FAILURE
+    })
+}
