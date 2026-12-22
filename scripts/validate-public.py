@@ -2,7 +2,7 @@
 """Refine public patterns, which are not part of the repository, and compare with published values.
 About one minute for all sets on 32 cores.
 
-  python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd] [ceo2] [ndb4]
+  python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd] [ceo2] [ndb4] [feso4]
 
 Sources, paths below <directory>, and what is allowed, written down before the first run:
 
@@ -46,6 +46,10 @@ ndb4       ndb4-zenodo11297311/data, WISH at ISIS, times of flight, run 48231 at
            together: Nd x within 0.001 and the B coordinates within 0.003 of the single crystal of
            Salamakha et al. (2001) J. Alloys Compd. 316, 4 (COD 1511491), a and c within 0.5 % of it, every
            bank with Rwp of 10 % at most. Each bank alone: coordinates within 0.003 of the joint ones.
+feso4      cod-2216658, 922 merged F² of a crystal, Mo Kα, Weil (2007) Acta Cryst. E63, i192, refined with the
+           weights given there from atoms moved by 0.01 and displacements of 0.012 Å²: every coordinate and
+           displacement within 3 of its published esds, R1 of the reflections above 2σ within 0.005 of the
+           published one. The list is corrected for extinction, whose published value it thus cannot test.
 
 Weights: PBSO4.XRA and cpd-2.prn hold integers whose variance is their mean (1.02 and 1.02 of it),
 so they are raw counts. PBSO4.CWN gives means Y over N counters, N from 1 to 10, so σ = √(Y/N), as Hill
@@ -673,8 +677,65 @@ def ndb4(run):
                   "from the joint fit: " + ", ".join(f"{site} {value:.4f}" for site, value in far.items()) + ", allowed 0.003")
 
 
+def feso4(run):
+    folder = run.source / "cod-2216658"
+    text = (folder / "2216658.cif").read_text()
+    rows = [line.split() for line in (folder / "2216658.hkl").read_text().splitlines()]
+    rows = [row for row in rows if len(row) == 7 and row[6] in "o<x" and re.fullmatch(r"-?\d+", row[0])]
+    data = run.work / "feso4.hkl"
+    data.write_text("".join(" ".join((*row[:3], *row[4:6])) + "\n" for row in rows))
+
+    def loop(label):
+        block = re.search(rf"^loop_\n((?:_\S+\n)*{label}\n(?:_\S+\n)*)((?:[^_l#].*\n)+)", text, re.M)
+        rows = [dict(zip(block[1].split(), row.split())) for row in block[2].splitlines()]
+        return {row[label]: row for row in rows}
+
+    published = {}
+    for label, row in loop("_atom_site_label").items():
+        published |= {f"feso4/{label}/{axis}": row[f"_atom_site_fract_{axis}"] for axis in "xyz"}
+    for label, row in loop("_atom_site_aniso_label").items():
+        published |= {f"feso4/{label}/u{ij}": row[f"_atom_site_aniso_U_{ij}"] for ij in ("11", "22", "33", "12", "13", "23")}
+    # What the symmetry fixes has no esd.
+    esds = {name: re.fullmatch(r"(-?\d+\.(\d+))\((\d+)\)", value) for name, value in published.items()}
+    published = {name: (float(m[1]), int(m[3]) / 10 ** len(m[2])) for name, m in esds.items() if m}
+    start = {}
+    for i, (name, (value, _)) in enumerate(published.items()):
+        kind = name.rsplit("/", 1)[1]
+        start[name] = value + 0.01 * (-1) ** i if kind in "xyz" else 0.012 if kind[1] == kind[2] else 0.0
+    run.fit("feso4", f"""
+[data]
+file = "{data}"
+weighting = {{ shelx = {{ a = 0.0237, b = 0.0945 }} }}
+[data.intensities]
+format = "columns"
+[instrument]
+wavelength = 0.71073
+[[phase]]
+name = "feso4"
+cif = "{folder / "2216658.cif"}"
+anomalous = "table"
+[[stage]]
+free = ["feso4/scale"]
+[[stage]]
+free = ["feso4/*/x", "feso4/*/y", "feso4/*/z"]
+[[stage]]
+free = ["feso4/*/u*"]
+[parameters]
+""" + "".join(f'"{name}" = {{ value = {value:.5f} }}\n' for name, value in start.items()))
+    yield
+    fit = run.converged("feso4")
+    run.check(len(published) == 33 and len(rows) == 922, f"{len(published)} values, {len(rows)} reflections")
+    for name, (value, esd) in published.items():
+        run.within(fit, name, value - 3 * esd, value + 3 * esd)
+    found = [tuple(map(float, line.split()[1:3])) for line in (run.work / "feso4.calc").read_text().splitlines()[1:]]
+    strong = [(math.sqrt(o), math.sqrt(c)) for (o, c), row in zip(found, rows) if o > 2 * float(row[5])]
+    r1 = sum(abs(o - c) for o, c in strong) / sum(o for o, _ in strong)
+    stated = float(re.search(r"_refine_ls_R_factor_gt +(\S+)", text)[1])
+    run.check(abs(r1 - stated) <= 0.005, f"R1 {r1:.4f}, published {stated}, allowed 0.005 apart")
+
+
 def main():
-    sets = {"pbso4": pbso4, "lab6": lab6, "nac": nac, "capillary": capillary, "cpd": cpd, "ceo2": ceo2, "ndb4": ndb4}
+    sets = {"pbso4": pbso4, "lab6": lab6, "nac": nac, "capillary": capillary, "cpd": cpd, "ceo2": ceo2, "ndb4": ndb4, "feso4": feso4}
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("directory", type=pathlib.Path)
     parser.add_argument("--keep", type=pathlib.Path)
