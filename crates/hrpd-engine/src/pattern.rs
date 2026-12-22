@@ -1419,6 +1419,19 @@ mod tests {
     }
 
     #[test]
+    fn texture_derivatives_match_finite_differences() {
+        for axis in [
+            crate::TextureAxis::ScatteringVector,
+            crate::TextureAxis::Spindle,
+        ] {
+            let mut setup = setup(Sampling::Point);
+            let march = crate::March::new(0, &setup.phases[0], [1, 0, 2], axis, 0.6).unwrap();
+            setup.terms.push(Arc::new(march));
+            check_setup(&setup, &Intensities::Structure, true);
+        }
+    }
+
+    #[test]
     fn anomalous_derivatives_match_finite_differences() {
         let setup = scattering(setup(Sampling::Point));
         check_setup(&setup, &Intensities::Structure, true);

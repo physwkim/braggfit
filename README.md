@@ -45,6 +45,11 @@ tables differ by up to 0.6 electrons for Pb and 0.3 for La even with the same co
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
 fixed: over a limited range of angles the scale and the displacement parameters imitate it.
 
+`march = { direction = [0, 0, 1], r = 0.8 }` under `[[phase]]` adds March-Dollase preferred orientation as
+`<phase>/march`. `direction` is the normal of the planes (h k l), and r describes the distribution of these normals
+about the surface normal with `[specimen.plate]`, about the capillary axis with `[specimen.capillary]`. So r < 1
+means platelets lying flat on a plate, while platelets along a capillary wall have r > 1.
+
 Rebin mythen-reduce data to 0.010° before refining: at 0.003° neighbouring bins of a merged 4B pattern
 correlate by 0.4 and the esds are too small by a factor of about 1.3; at 0.010° the correlation is 0.07.
 

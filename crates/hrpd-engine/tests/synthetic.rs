@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Cancel, Capillary, EngineError, Formula, Line, Outcome, Params, Phase, Sampling,
-    Setup, State, Status, Weighting, lebail, rietveld,
+    Anomalous, Cancel, Capillary, EngineError, Formula, Line, March, Outcome, Params, Phase,
+    Sampling, Setup, State, Status, TextureAxis, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -237,6 +237,33 @@ const CAPILLARY: Case = Case {
     ..RIETVELD
 };
 
+fn textured(setup: &mut Setup, axis: TextureAxis) {
+    let march = March::new(0, &setup.phases[0], [0, 1, 1], axis, 1.0).unwrap();
+    setup.terms = vec![Arc::new(march)];
+}
+
+const TEXTURED_PLATE: Case = Case {
+    prepare: |setup| textured(setup, TextureAxis::ScatteringVector),
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/uiso", 0.012),
+        ("g/march", 0.7),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const TEXTURED_CAPILLARY: Case = Case {
+    prepare: |setup| textured(setup, TextureAxis::Spindle),
+    ..TEXTURED_PLATE
+};
+
 const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
@@ -375,6 +402,22 @@ fn capillary_recovers_the_truth() {
 #[test]
 fn capillary_pulls_are_standard_normal() {
     pulls_are_standard_normal(&CAPILLARY, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn march_recovers_the_truth() {
+    recovers_the_truth(&TEXTURED_PLATE);
+    recovers_the_truth(&TEXTURED_CAPILLARY);
+}
+
+#[test]
+fn march_on_a_plate_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&TEXTURED_PLATE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn march_in_a_capillary_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&TEXTURED_CAPILLARY, [0.432, 0.705, 1.316]);
 }
 
 /// Without f′ and f″, |F|² of a reflection does not depend on the wavelength.

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Anomalous, Capillary, EngineError, Formula, Line, Phase, Sampling, Setup, State, Term,
-    Weighting,
+    Anomalous, Capillary, EngineError, Formula, Line, March, Phase, Sampling, Setup, State, Term,
+    TextureAxis, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
@@ -76,14 +76,24 @@ enum Specimen {
         /// Adds `pattern/muR`.
         mu_r: Option<f64>,
     },
+    /// In symmetric reflection.
+    Plate {},
 }
 
 impl Specimen {
+    fn texture_axis(&self) -> TextureAxis {
+        match self {
+            Self::Capillary { .. } => TextureAxis::Spindle,
+            Self::Plate {} => TextureAxis::ScatteringVector,
+        }
+    }
+
     fn terms(&self) -> Vec<Arc<dyn Term>> {
         match *self {
             Self::Capillary { mu_r } => (mu_r.into_iter())
                 .map(|mu_r| Arc::new(Capillary::new(mu_r)) as Arc<dyn Term>)
                 .collect(),
+            Self::Plate {} => Vec::new(),
         }
     }
 }
@@ -161,6 +171,15 @@ struct PhaseFile {
     name: String,
     cif: PathBuf,
     anomalous: Option<AnomalousEntry>,
+    march: Option<MarchEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarchEntry {
+    /// Miller indices of the planes whose normals gather at the texture axis if r < 1.
+    direction: [i32; 3],
+    r: f64,
 }
 
 /// `"table"`, `"none"`, or a table by atom: `{ Pb1 = [f′, f″] }` holds for every emission line,
@@ -270,7 +289,21 @@ impl Input {
             .phases
             .iter()
             .map(|p| p.read(directory))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut terms: Vec<_> = (self.specimen.iter()).flat_map(Specimen::terms).collect();
+        for (index, (entry, phase)) in self.phases.iter().zip(&phases).enumerate() {
+            if let Some(MarchEntry { direction, r }) = entry.march {
+                let Some(specimen) = &self.specimen else {
+                    return Err(format!(
+                        "{}: march needs [specimen.capillary] or [specimen.plate]",
+                        phase.name
+                    )
+                    .into());
+                };
+                let axis = specimen.texture_axis();
+                terms.push(Arc::new(March::new(index, phase, direction, axis, r)?));
+            }
+        }
         let instrument = &self.instrument;
         let mut project = Project::new(Setup {
             data,
@@ -290,7 +323,7 @@ impl Input {
             phases,
             background_terms: self.model.background_terms,
             max_iterations: self.model.max_iterations,
-            terms: (self.specimen.iter()).flat_map(Specimen::terms).collect(),
+            terms,
         })?;
         if let Some(weighting) = &self.data.weighting {
             let weighting = match weighting.as_str() {
@@ -489,5 +522,16 @@ mod tests {
         let given = value("[specimen.capillary]\nmu_r = 0.7");
         assert_eq!(given, Some((0.7, State::Fixed)));
         assert!(project("[specimen.capillary]\nmuR = 0.7").is_err());
+    }
+
+    #[test]
+    fn march_needs_a_geometry() {
+        let march = "march = { direction = [0, 0, 1], r = 0.8 }";
+        for specimen in ["capillary", "plate"] {
+            let project = project(&format!("{march}\n[specimen.{specimen}]")).unwrap();
+            assert_eq!(project.snapshot().params["g/march"].value, 0.8);
+        }
+        let error = project(march).unwrap_err().to_string();
+        assert!(error.starts_with("g: march needs [specimen"), "{error}");
     }
 }
