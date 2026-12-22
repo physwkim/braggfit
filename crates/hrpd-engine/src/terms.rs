@@ -89,6 +89,21 @@ pub struct Factor {
     pub by_cell: [f64; 6],
 }
 
+/// Where in the specimen a line comes from, with exponentially falling weight.
+#[derive(Clone, Debug)]
+pub struct Depth {
+    /// Added to 2θ (degrees) per attenuation length of depth.
+    pub shift: Effect,
+    /// Depth of the specimen in attenuation lengths.
+    pub lengths: Effect,
+}
+
+/// The share of a line that one depth contributes, and where it puts it.
+pub(crate) struct Layer {
+    pub share: Factor,
+    pub shift: Effect,
+}
+
 #[derive(Clone, Debug)]
 pub struct Widths {
     /// Of the Gaussian part (deg²).
@@ -116,6 +131,11 @@ pub trait Term: Debug + Send + Sync {
         None
     }
 
+    /// Spreads the line over the depths of the specimen; at most one term may do so.
+    fn depth(&self, _ray: &Ray, _values: &[f64]) -> Option<Depth> {
+        None
+    }
+
     /// Added to the widths of the other terms.
     fn widths(&self, _ray: &Ray, _values: &[f64]) -> Option<Widths> {
         None
@@ -136,7 +156,55 @@ impl Effect {
         self.by_two_theta += other.by_two_theta;
         let target = &mut self.by_parameters[own.clone()];
         assert_eq!(target.len(), other.by_parameters.len());
-        target.copy_from_slice(&other.by_parameters);
+        for (total, own) in target.iter_mut().zip(&other.by_parameters) {
+            *total += own;
+        }
+    }
+}
+
+impl Depth {
+    /// Attenuation lengths that hold all but e⁻⁹ of the line.
+    const REACH: f64 = 9.0;
+
+    /// Shift of the deepest layer that matters.
+    pub(crate) fn reach(&self) -> f64 {
+        self.shift.value * self.lengths.value.min(Self::REACH)
+    }
+
+    /// Quadrature points that keep the profile within 0.05 % of its height, found numerically for
+    /// attenuation lengths of 0.05 to 8 FWHM and depths from 0.5 attenuation lengths up.
+    pub(crate) fn layers(&self, fwhm: f64) -> f64 {
+        4.0 + 5.0 * self.shift.value.abs() / fwhm * self.lengths.value.min(6.0)
+    }
+
+    /// The quadrature point `x` on (0, 1) with its `weight`. The depth u = -3 ln(1 - V x), with
+    /// V = 1 - exp(-T/3) for T attenuation lengths, leaves the weight exp(-u) du a polynomial in x.
+    pub(crate) fn layer(&self, x: f64, weight: f64) -> Layer {
+        let total = self.lengths.value;
+        let v = -(-total / 3.0).exp_m1();
+        let d_v = (-total / 3.0).exp() / 3.0;
+        let all = -(-total).exp_m1();
+        let left = 1.0 - v * x;
+        let depth = -3.0 * (-v * x).ln_1p();
+        let d_depth = 3.0 * x * d_v / left;
+        let share = 3.0 * v * left * left / all * weight;
+        let d_share = share * (d_v / v - 2.0 * x * d_v / left - (-total).exp() / all);
+        let effect = |value: f64, by_shift: f64, by_total: f64| {
+            let join = |shift: f64, total: f64| by_shift * shift + by_total * total;
+            let parameters = (self.shift.by_parameters.iter()).zip(&self.lengths.by_parameters);
+            Effect {
+                value,
+                by_two_theta: join(self.shift.by_two_theta, self.lengths.by_two_theta),
+                by_parameters: parameters.map(|(&s, &t)| join(s, t)).collect(),
+            }
+        };
+        Layer {
+            share: Factor {
+                effect: effect(share, 0.0, d_share),
+                by_cell: [0.0; 6],
+            },
+            shift: effect(depth * self.shift.value, depth, d_depth * self.shift.value),
+        }
     }
 }
 
@@ -267,6 +335,29 @@ impl Terms {
         total
     }
 
+    pub fn depth(&self, ray: &Ray, values: &[f64]) -> Option<(Depth, Range<usize>)> {
+        let mut found = (self.terms.iter())
+            .filter_map(|(term, own)| Some((term.depth(ray, &values[own.clone()])?, own.clone())));
+        let first = found.next();
+        assert!(
+            found.next().is_none(),
+            "two terms spread the lines in depth"
+        );
+        first
+    }
+
+    /// `factor` and `shift` of one layer of a line.
+    pub fn in_layer(
+        factor: &Factor,
+        shift: &Effect,
+        layer: &Layer,
+        own: &Range<usize>,
+    ) -> (Factor, Effect) {
+        let mut shift = shift.clone();
+        shift.add(&layer.shift, own);
+        (factor.clone().times(&layer.share, own), shift)
+    }
+
     /// The variance is the part above the floor.
     pub fn widths(&self, ray: &Ray, values: &[f64]) -> Widths {
         let mut total = Widths {
@@ -284,7 +375,7 @@ impl Terms {
 }
 
 /// Per degree of 2θ, from per radian of θ.
-const PER_DEGREE: f64 = 0.5 * std::f64::consts::PI / 180.0;
+pub(crate) const PER_DEGREE: f64 = 0.5 * std::f64::consts::PI / 180.0;
 
 /// (p + (1 - p) cos² 2θ) / (sin² θ cos θ), with p = 1/(1 + cos² 2θm) for a diffracted-beam
 /// monochromator: Cline et al., J. Res. NIST 120 (2015) 173, eqs. (5) and (6), normalized.
@@ -638,7 +729,7 @@ pub(crate) mod tests {
             for i in 0..values.len() {
                 let moved = |sign: f64| {
                     let mut values = values.to_vec();
-                    values[i] += sign * 1.0e-3;
+                    values[i] += sign * 1.0e-4;
                     effect(two_theta, &values).value
                 };
                 compare(
@@ -646,7 +737,7 @@ pub(crate) mod tests {
                     at.by_parameters[i],
                     moved(1.0),
                     moved(-1.0),
-                    1.0e-3,
+                    1.0e-4,
                 );
             }
         }

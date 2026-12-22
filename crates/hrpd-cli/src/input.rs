@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Anomalous, Capillary, EngineError, Formula, Line, March, Phase, Sampling, Setup, State, Term,
-    TextureAxis, Weighting,
+    Anomalous, Capillary, EngineError, Formula, Line, March, Phase, Plate, Sampling, Setup, State,
+    Term, TextureAxis, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
@@ -77,24 +77,35 @@ enum Specimen {
         mu_r: Option<f64>,
     },
     /// In symmetric reflection.
-    Plate {},
+    Plate {
+        /// Of the packed powder; adds `pattern/mu`.
+        mu_per_cm: Option<f64>,
+        /// Adds `pattern/thickness`; opaque without it.
+        thickness_mm: Option<f64>,
+    },
 }
 
 impl Specimen {
     fn texture_axis(&self) -> TextureAxis {
         match self {
             Self::Capillary { .. } => TextureAxis::Spindle,
-            Self::Plate {} => TextureAxis::ScatteringVector,
+            Self::Plate { .. } => TextureAxis::ScatteringVector,
         }
     }
 
-    fn terms(&self) -> Vec<Arc<dyn Term>> {
-        match *self {
-            Self::Capillary { mu_r } => (mu_r.into_iter())
-                .map(|mu_r| Arc::new(Capillary::new(mu_r)) as Arc<dyn Term>)
-                .collect(),
-            Self::Plate {} => Vec::new(),
-        }
+    fn term(&self, radius_mm: Option<f64>) -> Result<Option<Arc<dyn Term>>, Error> {
+        Ok(match *self {
+            Self::Capillary { mu_r: Some(mu_r) } => Some(Arc::new(Capillary::new(mu_r))),
+            Self::Plate {
+                mu_per_cm: Some(mu),
+                thickness_mm,
+            } => Some(Arc::new(Plate::new(mu, thickness_mm, radius_mm)?)),
+            Self::Plate {
+                mu_per_cm: None,
+                thickness_mm: Some(_),
+            } => return Err("the thickness of the plate needs its mu_per_cm".into()),
+            _ => None,
+        })
     }
 }
 
@@ -290,7 +301,10 @@ impl Input {
             .iter()
             .map(|p| p.read(directory))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut terms: Vec<_> = (self.specimen.iter()).flat_map(Specimen::terms).collect();
+        let mut terms = Vec::new();
+        if let Some(specimen) = &self.specimen {
+            terms.extend(specimen.term(self.instrument.radius_mm)?);
+        }
         for (index, (entry, phase)) in self.phases.iter().zip(&phases).enumerate() {
             if let Some(MarchEntry { direction, r }) = entry.march {
                 let Some(specimen) = &self.specimen else {
@@ -533,5 +547,23 @@ mod tests {
         }
         let error = project(march).unwrap_err().to_string();
         assert!(error.starts_with("g: march needs [specimen"), "{error}");
+    }
+
+    #[test]
+    fn a_plate_absorbs_when_that_has_an_effect() {
+        let names = |specimen: &str| -> Result<Vec<String>, Error> {
+            let project = project(&format!("[specimen.plate]\n{specimen}"))?;
+            let params = project.snapshot().params.clone();
+            Ok((params.into_keys())
+                .filter(|n| ["pattern/mu", "pattern/thickness"].contains(&n.as_str()))
+                .collect())
+        };
+        assert!(names("").unwrap().is_empty());
+        assert_eq!(
+            names("mu_per_cm = 50.0\nthickness_mm = 0.2").unwrap(),
+            ["pattern/mu", "pattern/thickness"]
+        );
+        assert!(names("mu_per_cm = 50.0").is_err());
+        assert!(names("thickness_mm = 0.2").is_err());
     }
 }

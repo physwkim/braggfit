@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Cancel, Capillary, EngineError, Formula, Line, March, Outcome, Params, Phase,
+    Anomalous, Cancel, Capillary, EngineError, Formula, Line, March, Outcome, Params, Phase, Plate,
     Sampling, Setup, State, Status, TextureAxis, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
@@ -52,6 +52,7 @@ fn start_offset(name: &str) -> f64 {
         "pattern/W" => 0.001,
         "pattern/X" | "pattern/Y" => 0.008,
         "pattern/muR" => 0.3,
+        "pattern/mu" => 5.0,
         "pattern/zero" => -0.02,
         "pattern/background/0" => 10.0,
         "pattern/background/1" => 10.0,
@@ -67,6 +68,7 @@ fn exact_tolerance(name: &str, truth: f64) -> f64 {
         "pattern/X" | "pattern/Y" => 1e-4,
         "pattern/zero" => 1e-5,
         "g/Pb1/uiso" => 1e-4,
+        "pattern/mu" => 1e-4,
         _ if name.starts_with("pattern/background/") => 1e-2,
         _ => 1e-5,
     }
@@ -264,6 +266,29 @@ const TEXTURED_CAPILLARY: Case = Case {
     ..TEXTURED_PLATE
 };
 
+/// Thin, so that both the thickness and the transparency show.
+const PLATE: Case = Case {
+    prepare: |setup| {
+        let data = &mut setup.data;
+        data.two_theta = (0..1500).map(|i| 12.0 + 0.04 * f64::from(i)).collect();
+        data.intensity = vec![0.0; 1500];
+        setup.terms = vec![Arc::new(Plate::new(50.0, Some(0.05), Some(200.0)).unwrap())];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/mu", 50.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
@@ -418,6 +443,16 @@ fn march_on_a_plate_pulls_are_standard_normal() {
 #[test]
 fn march_in_a_capillary_pulls_are_standard_normal() {
     pulls_are_standard_normal(&TEXTURED_CAPILLARY, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn plate_recovers_the_truth() {
+    recovers_the_truth(&PLATE);
+}
+
+#[test]
+fn plate_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&PLATE, [0.432, 0.705, 1.316]);
 }
 
 /// Without f′ and f″, |F|² of a reflection does not depend on the wavelength.

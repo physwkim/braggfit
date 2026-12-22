@@ -8,6 +8,7 @@ mod fit;
 mod made;
 mod model;
 mod pattern;
+mod plate;
 mod refine;
 mod sampling;
 mod stats;
@@ -21,9 +22,10 @@ pub use model::{
     Cancel, Line, Outcome, Param, Params, Phase, Sampling, Setup, Site, State, Status, Value,
     Weighting,
 };
+pub use plate::Plate;
 pub use refine::{Calculation, calculate, explain, initial_parameters, lebail, rietveld};
 pub use stats::RFactors;
-pub use terms::{Condition, Effect, Factor, Parameter, Ray, Term, Widths};
+pub use terms::{Condition, Depth, Effect, Factor, Parameter, Ray, Term, Widths};
 pub use texture::{March, TextureAxis};
 pub use tie::{Formula, check_ties};
 

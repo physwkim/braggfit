@@ -45,6 +45,13 @@ tables differ by up to 0.6 electrons for Pb and 0.3 for La even with the same co
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
 fixed: over a limited range of angles the scale and the displacement parameters imitate it.
 
+`[specimen.plate]` with `mu_per_cm = 50.0` (of the packed powder) and, unless it is opaque, `thickness_mm = 0.2`
+adds `pattern/mu` and `pattern/thickness`: the thin plate's loss of intensity at high angles, and with
+`radius_mm` under `[instrument]` the transparency. That is a shift and an asymmetric broadening, for which every
+line is calculated in layers. A shift alone is wrong by 1 % of the peak height at 100 cm⁻¹, a radius of 217.5 mm
+and a FWHM of 0.11°, by 19 % at 20 cm⁻¹, and by less than 0.1 % only above some 400 cm⁻¹. The plate must hold the whole
+beam at the lowest angle.
+
 `march = { direction = [0, 0, 1], r = 0.8 }` under `[[phase]]` adds March-Dollase preferred orientation as
 `<phase>/march`. `direction` is the normal of the planes (h k l), and r describes the distribution of these normals
 about the surface normal with `[specimen.plate]`, about the capillary axis with `[specimen.capillary]`. So r < 1

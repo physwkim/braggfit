@@ -110,12 +110,14 @@ pub(crate) struct Evaluation {
     pub reflections: Vec<Column>,
 }
 
-/// How the bins are sampled.
+/// How the bins and the depths of the specimen are sampled.
 #[derive(Default)]
 struct Dense {
     /// Nodes in each marked point; the others have one.
     count: usize,
     points: Vec<bool>,
+    /// Layers of every line; 0 when no term spreads them.
+    layers: usize,
 }
 
 pub(crate) struct Model<'a> {
@@ -126,7 +128,12 @@ pub(crate) struct Model<'a> {
     entries: BTreeMap<String, Entry>,
     nodes: Nodes,
     dense: Dense,
+    /// Quadrature points on (0, 1) and weights for [`crate::terms::Depth::layer`].
+    layers: Vec<(f64, f64)>,
 }
+
+/// More layers than this would take minutes.
+const MOST_LAYERS: usize = 500;
 
 const AXES: [&str; 3] = ["x", "y", "z"];
 
@@ -179,6 +186,8 @@ struct Placed {
     ray: Ray,
     shift: Effect,
     position: f64,
+    /// Where the profile shape stops spreading it.
+    end: f64,
 }
 
 /// Variance (deg²) of a Gaussian a tenth of the mean step wide, far below what the data can show.
@@ -213,6 +222,20 @@ struct Arc {
     position: f64,
     end: f64,
     fwhm: f64,
+    /// How far the depth of the specimen takes it further, with its sign.
+    depth: f64,
+    /// Layers that takes.
+    layers: f64,
+}
+
+impl Arc {
+    fn low(&self) -> f64 {
+        self.position.min(self.end) + self.depth.min(0.0)
+    }
+
+    fn high(&self) -> f64 {
+        self.position.max(self.end) + self.depth.max(0.0)
+    }
 }
 
 struct Structure {
@@ -351,6 +374,7 @@ impl<'a> Model<'a> {
             entries,
             nodes: Nodes::default(),
             dense: Dense::default(),
+            layers: Vec::new(),
         })
     }
 
@@ -576,6 +600,9 @@ impl<'a> Model<'a> {
             self.dense.count,
             &self.dense.points,
         )?;
+        let (x, w) = sampling::gauss_legendre(self.dense.layers);
+        let layers = x.iter().zip(w).map(|(x, w)| (0.5 * (1.0 + x), w));
+        self.layers = layers.collect();
         Ok(self)
     }
 
@@ -626,15 +653,8 @@ impl<'a> Model<'a> {
                 let Some(placed) = self.place(ray, &at) else {
                     return Ok(None);
                 };
-                let position = placed.position;
-                let shifted = Ray {
-                    two_theta: position,
-                    ..placed.ray
-                };
-                let fwhm = self.shape.fwhm(&self.terms.widths(&shifted, &at.terms))?;
-                let end = (self.shape.end(position, &at.shape))
-                    .expect("placed where the shape is defined");
-                Ok(Some((area, fwhm, [position.min(end), position.max(end)])))
+                let arc = self.arc(placed, &at)?;
+                Ok(Some((area, arc.fwhm, [arc.low(), arc.high()])))
             };
             let mut tail = vec![0.0f64; d.len()];
             for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
@@ -735,11 +755,38 @@ impl<'a> Model<'a> {
     fn place(&self, ray: Ray, values: &Values) -> Option<Placed> {
         let shift = self.terms.shift(&ray, &values.terms);
         let position = ray.two_theta + shift.value;
-        let inside = position > 0.0 && position < 180.0;
-        (inside && self.shape.end(position, &values.shape).is_some()).then_some(Placed {
+        self.end(position, values).map(|end| Placed {
             ray,
             shift,
             position,
+            end,
+        })
+    }
+
+    /// How far the profile shape spreads a line at `position`; `None` where it is not defined.
+    fn end(&self, position: f64, values: &Values) -> Option<f64> {
+        let inside = position > 0.0 && position < 180.0;
+        inside
+            .then(|| self.shape.end(position, &values.shape))
+            .flatten()
+    }
+
+    fn arc(&self, placed: Placed, values: &Values) -> Result<Arc, EngineError> {
+        let Placed {
+            ray, position, end, ..
+        } = placed;
+        let depth = self.terms.depth(&ray, &values.terms);
+        let shifted = Ray {
+            two_theta: position,
+            ..ray
+        };
+        let fwhm = (self.shape).fwhm(&self.terms.widths(&shifted, &values.terms))?;
+        Ok(Arc {
+            position,
+            end,
+            fwhm,
+            depth: depth.as_ref().map_or(0.0, |(depth, _)| depth.reach()),
+            layers: depth.map_or(0.0, |(depth, _)| depth.layers(fwhm)),
         })
     }
 
@@ -895,11 +942,7 @@ impl<'a> Model<'a> {
                     let Some(placed) = placed else {
                         continue;
                     };
-                    let Placed {
-                        ray,
-                        shift,
-                        position,
-                    } = placed;
+                    let Placed { ray, shift, .. } = placed;
                     let tan = |two_theta: f64| (0.5 * two_theta).to_radians().tan();
                     let factor = match intensities {
                         Intensities::Structure => self.terms.intensity(&ray, &at.terms),
@@ -916,25 +959,39 @@ impl<'a> Model<'a> {
                         }
                     }
                     .scaled(weight);
+                    let layers = match self.terms.depth(&ray, &at.terms) {
+                        None => vec![(factor, shift)],
+                        Some((depth, own)) => (self.layers.iter())
+                            .map(|&(x, w)| {
+                                Terms::in_layer(&factor, &shift, &depth.layer(x, w), &own)
+                            })
+                            .collect(),
+                    };
                     let strength = match intensities {
                         Intensities::Structure => structures[p][self.phases[p].set[l]].intensity[r],
                         Intensities::Extracted(values) => values[self.phases[p].first + r],
                     };
-                    peaks
-                        .d_bragg_d_spacing
-                        .push((-2.0 * tan(ray.two_theta) / d).to_degrees());
-                    let shifted = Ray {
-                        two_theta: position,
-                        ..ray
-                    };
-                    peaks.widths.push(self.terms.widths(&shifted, &at.terms));
-                    peaks.position.push(position);
-                    peaks.shift.push(shift);
-                    peaks.intensity.push(scale * factor.effect.value * strength);
-                    peaks.strength.push(strength);
-                    peaks.set.push(self.phases[p].set[l]);
-                    peaks.owner.push((p, r));
-                    peaks.factor.push(factor);
+                    for (factor, shift) in layers {
+                        let position = ray.two_theta + shift.value;
+                        if self.end(position, &at).is_none() {
+                            continue;
+                        }
+                        peaks
+                            .d_bragg_d_spacing
+                            .push((-2.0 * tan(ray.two_theta) / d).to_degrees());
+                        let shifted = Ray {
+                            two_theta: position,
+                            ..ray
+                        };
+                        peaks.widths.push(self.terms.widths(&shifted, &at.terms));
+                        peaks.position.push(position);
+                        peaks.shift.push(shift);
+                        peaks.intensity.push(scale * factor.effect.value * strength);
+                        peaks.strength.push(strength);
+                        peaks.set.push(self.phases[p].set[l]);
+                        peaks.owner.push((p, r));
+                        peaks.factor.push(factor);
+                    }
                 }
             }
         }
@@ -954,15 +1011,24 @@ impl<'a> Model<'a> {
             .iter()
             .map(|arc| arc.fwhm)
             .fold(f64::INFINITY, f64::min);
+        let layers = arcs.iter().map(|arc| arc.layers).fold(0.0, f64::max);
+        let layers = (layers * (1.0 + 0.25 * margin)).ceil() as usize;
+        if layers > MOST_LAYERS {
+            return Err(EngineError::Unsupported(format!(
+                "the lines come from depths that spread them over many times their width, which \
+                 takes {layers} layers: check pattern/mu, or give the thickness of the specimen"
+            )));
+        }
         let mut dense = Dense {
             count: sampling::count(sampling, narrowest)?,
             points: vec![false; x.len()],
+            layers,
         };
         if dense.count > 1 {
             for line in arcs {
                 let reach = sampling::reach(sampling, line.fwhm) + margin * line.fwhm;
-                let first = x.partition_point(|&x| x < line.position.min(line.end) - reach);
-                let end = x.partition_point(|&x| x <= line.position.max(line.end) + reach);
+                let first = x.partition_point(|&x| x < line.low() - reach);
+                let end = x.partition_point(|&x| x <= line.high() + reach);
                 dense.points[first..end].fill(true);
             }
         }
@@ -973,7 +1039,9 @@ impl<'a> Model<'a> {
     pub fn nodes_serve(&self, params: &Params) -> Result<bool, EngineError> {
         let needed = self.dense(params, 0.0)?;
         let mut pairs = needed.points.iter().zip(&self.dense.points);
-        Ok(needed.count <= self.dense.count && pairs.all(|(needed, have)| *have || !needed))
+        Ok(needed.count <= self.dense.count
+            && needed.layers <= self.dense.layers
+            && pairs.all(|(needed, have)| *have || !needed))
     }
 
     /// Every line of every reflection.
@@ -988,22 +1056,9 @@ impl<'a> Model<'a> {
                     let placed = self
                         .ray(p, r, cell, line, d)
                         .and_then(|ray| self.place(ray, &values));
-                    let Some(Placed { ray, position, .. }) = placed else {
-                        continue;
-                    };
-                    let shifted = Ray {
-                        two_theta: position,
-                        ..ray
-                    };
-                    let widths = self.terms.widths(&shifted, &values.terms);
-                    arcs.push(Arc {
-                        position,
-                        end: self
-                            .shape
-                            .end(position, &values.shape)
-                            .expect("placed where the shape is defined"),
-                        fwhm: self.shape.fwhm(&widths)?,
-                    });
+                    if let Some(placed) = placed {
+                        arcs.push(self.arc(placed, &values)?);
+                    }
                 }
             }
         }
@@ -1029,8 +1084,18 @@ impl<'a> Model<'a> {
         Ok(widest.and_then(|(span, position)| self.shape.warning(span, position)))
     }
 
-    /// Reject parameters that break a condition of a term.
+    /// Reject parameters that a term does not allow.
     pub fn check_conditions(&self, params: &Params) -> Result<(), EngineError> {
+        for Parameter { name, limits, .. } in &self.terms.parameters {
+            let value = value(params, name)?;
+            // The fit keeps the others within them, up to rounding.
+            if params[name].state == State::Fixed && !(limits[0]..=limits[1]).contains(&value) {
+                return Err(EngineError::Unsupported(format!(
+                    "{name} = {value} is outside {} to {}",
+                    limits[0], limits[1]
+                )));
+            }
+        }
         for condition in self.conditions() {
             let mut total = condition.offset + condition.slack;
             for (name, c) in &condition.terms {
@@ -1416,6 +1481,73 @@ mod tests {
             sites: [("O1".into(), vec![[1.5, 6.0], [-2.0, 3.0]])].into(),
         };
         setup
+    }
+
+    /// Against 200 layers. A line at the mean depth instead is wrong below about 200 cm⁻¹.
+    #[test]
+    fn the_layers_of_a_plate_suffice() {
+        for (mu, thickness) in [
+            (400.0, None),
+            (100.0, None),
+            (20.0, None),
+            (20.0, Some(0.1)),
+            (5.0, Some(1.0)),
+        ] {
+            let mut setup = setup(Sampling::Point);
+            setup.data.two_theta = (0..1000).map(|i| 25.0 + 0.01 * f64::from(i)).collect();
+            setup.data.intensity = vec![100.0; 1000];
+            setup.axial = None;
+            setup.lines.truncate(1);
+            let plate = crate::Plate::new(mu, thickness, setup.radius_mm).unwrap();
+            setup.terms = vec![Arc::new(plate)];
+            let mut params = initial_parameters(&setup).unwrap();
+            params.get_mut("pattern/W").unwrap().value = 0.002;
+            let mut model = Model::new(&setup)
+                .unwrap()
+                .with_reflections(&params)
+                .unwrap();
+            let y = |model: &Model| {
+                let made = model.evaluate(&params, &Intensities::Structure, &[]);
+                made.unwrap().y
+            };
+            let found = y(&model);
+            let count = model.layers.len();
+            let (x, w) = sampling::gauss_legendre(200);
+            model.layers = x.iter().zip(w).map(|(x, w)| (0.5 * (1.0 + x), w)).collect();
+            let exact = y(&model);
+            let top = exact.iter().copied().fold(0.0, f64::max);
+            let error = |y: Vec<f64>| {
+                let pairs = y.iter().zip(&exact);
+                pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / top
+            };
+            let error_found = error(found);
+            println!("{mu} {thickness:?}: {count} layers, error {error_found:.1e}");
+            assert!(error_found < 5.0e-4);
+            if thickness.is_none() {
+                let left = (-1.0f64 / 3.0).exp();
+                model.layers = vec![(1.0 - left, 1.0 / (3.0 * left * left))];
+                let error = error(y(&model));
+                println!("at the mean depth, error {error:.1e}");
+                assert!(mu > 100.0 || error > 1.0e-2);
+            }
+        }
+    }
+
+    fn check_plate(thickness: Option<f64>) {
+        let mut setup = setup(Sampling::Point);
+        let plate = crate::Plate::new(200.0, thickness, setup.radius_mm).unwrap();
+        setup.terms.push(Arc::new(plate));
+        check_setup(&setup, &Intensities::Structure, true);
+    }
+
+    #[test]
+    fn opaque_plate_derivatives_match_finite_differences() {
+        check_plate(None);
+    }
+
+    #[test]
+    fn thin_plate_derivatives_match_finite_differences() {
+        check_plate(Some(0.01));
     }
 
     #[test]
