@@ -1971,12 +1971,12 @@ fn atoms(
         if setting.is_neutron() {
             match given {
                 Some(given) => {
-                    let length = 10.0 * given.item.dfp.get();
-                    if given.item.dfpp.get() != 0.0 {
-                        let reason = "the imaginary part of a scattering length";
-                        log.drop(given.line, "DFPP", reason);
-                    }
-                    lengths.push(format!("{label} = {length:?}"));
+                    let [real, imaginary] =
+                        [given.item.dfp, given.item.dfpp].map(|part| 10.0 * part.get());
+                    lengths.push(match imaginary {
+                        0.0 => format!("{label} = {real:?}"),
+                        _ => format!("{label} = [{real:?}, {imaginary:?}]"),
+                    });
                 }
                 None if atom.kind.eq_ignore_ascii_case("D") => {
                     lengths.push(format!("{label} = {DEUTERIUM:?}"));

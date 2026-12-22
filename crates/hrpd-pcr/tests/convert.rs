@@ -706,7 +706,13 @@ fn shifts_of_a_cylinder_are_offsets_from_the_axis() {
 fn neutrons_have_scattering_lengths_and_no_polarization() {
     let neutrons = with(SINGLE, "   0   7   2   4", "   1   7   2   4");
     let neutrons = with(&neutrons, "-0.03000   31.0", " 0.00000    0.0");
-    assert!(refusal(&neutrons).contains("DFPP: the imaginary part"));
+    let absorbing = project(&neutrons);
+    let length = &absorbing.toml["phase"][0]["lengths"]["Zr"];
+    let [real, imaginary] = numbers(length)[..] else {
+        panic!("{length:?}")
+    };
+    near(real, -1.86);
+    near(imaginary, 22.45);
     let neutrons = with(&neutrons, "-0.18600    2.24500", "-0.18600    0.00000");
     let p = project(&with(&neutrons, "Zn      ZN  ", "Zn      D   "));
     let instrument = &p.toml["instrument"];
