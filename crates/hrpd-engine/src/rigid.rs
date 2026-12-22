@@ -82,8 +82,8 @@ pub struct Tls {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Body {
     pub name: String,
-    /// Position in [`crate::Setup::phases`].
-    pub phase: usize,
+    /// Name of the phase.
+    pub phase: String,
     /// Labels, in the order of `internal`; `None` is a point that only helps to define others.
     pub atoms: Vec<Option<String>>,
     pub internal: Internal,
@@ -540,7 +540,6 @@ impl Body {
     /// `along` in the direction z from it, and the atom `beside` at x > 0 in the xz plane.
     pub fn from_atoms(
         name: &str,
-        index: usize,
         phase: &Phase,
         labels: &[&str],
         centre: [f64; 3],
@@ -580,7 +579,7 @@ impl Body {
         };
         Ok(Self {
             name: name.to_owned(),
-            phase: index,
+            phase: phase.name.clone(),
             atoms: labels
                 .iter()
                 .map(|label| Some((*label).to_owned()))
@@ -593,12 +592,8 @@ impl Body {
     }
 
     fn own<'a>(&self, phases: &'a [Phase]) -> Result<&'a Phase, EngineError> {
-        phases.get(self.phase).ok_or_else(|| {
-            unsupported(format!(
-                "rigid body {} of phase {}, which is missing",
-                self.name, self.phase
-            ))
-        })
+        let own = phases.iter().find(|phase| phase.name == self.phase);
+        own.ok_or_else(|| self.refuse(&format!("no phase is named {}", self.phase)))
     }
 
     fn refuse(&self, text: &str) -> EngineError {
@@ -1076,7 +1071,7 @@ mod tests {
 
     fn body(phase: &Phase) -> Body {
         let centre = phase.structure.sites[0].fractional_xyz;
-        Body::from_atoms("m", 0, phase, &LABELS, centre, ["C2", "O1"]).unwrap()
+        Body::from_atoms("m", phase, &LABELS, centre, ["C2", "O1"]).unwrap()
     }
 
     fn forms(body: &Body) -> [Body; 3] {
@@ -1124,8 +1119,7 @@ mod tests {
         for (centre, along) in [("C1", "O1"), ("O1", "C1")] {
             let at = |label: &str| sites.iter().find(|s| s.0 == label).unwrap().1;
             let labels = ["C1", "O1", "N1"];
-            let body =
-                Body::from_atoms("m", 0, &phase, &labels, at(centre), [along, "N1"]).unwrap();
+            let body = Body::from_atoms("m", &phase, &labels, at(centre), [along, "N1"]).unwrap();
             let placed = place(&phase, &body, &params(&phase, &body)).unwrap();
             for (label, xyz) in &sites {
                 for (axis, expected) in ["x", "y", "z"].iter().zip(xyz) {
@@ -1288,7 +1282,7 @@ mod tests {
         );
         let body = Body {
             name: "co3".into(),
-            phase: 0,
+            phase: "p".into(),
             atoms: vec![Some("C1".into()), Some("O1".into())],
             internal: Internal::Spherical(vec![[0.0; 3], [x * 4.99, theta, 0.0]]),
             centre: [0.0, 0.0, 0.25],
@@ -1381,7 +1375,7 @@ mod tests {
             let image: Vector = std::array::from_fn(|i| site[i] + cells[i]);
             let body = Body {
                 name: "m".into(),
-                phase: 0,
+                phase: "p".into(),
                 atoms: vec![Some("O1".into())],
                 internal: Internal::Cartesian(vec![basis.map(|row| inner(row, image))]),
                 centre: [0.0; 3],

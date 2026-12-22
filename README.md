@@ -136,6 +136,26 @@ file lacks; a mixture with such a phase has no weight fractions.
 
 What is known beforehand goes in as further observations, each with its own uncertainty:
 
+A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body
+gives them:
+
+```toml
+[[body]]
+name = "so4"
+atoms = ["S", "O1", "O2", "O3"]
+centre = "S"                    # or [x, y, z]
+along = "O1"                    # z of the body
+beside = "O2"                   # x > 0 in the xz plane
+form = "z_matrix"               # or "spherical", "cartesian"
+tls = { t = [0.01, 0.01, 0.01, 0, 0, 0] }   # with l and s; needs no form
+```
+
+In place of `along` and `beside`, `cartesian`, `spherical` or `z_matrix = [{}, { distance = 1.5 }, { distance = 1.5,
+angle = 109, to = [0] }, { distance = 1.5, angle = 109, torsion = 120, to = [0, 1, 2] }]` and `angles = [θ, φ, χ]` place the
+atoms; an empty label is a point without one. The parameters are `<phase>/<body>/x|y|z|theta|phi|chi`,
+`<phase>/<body>/<atom>/distance|angle|torsion|theta|phi|x|y|z` and `<phase>/<body>/t11…s32`, as far as the symmetry of the
+centre leaves them free.
+
 ```toml
 [[restraint]]
 distance = ["S", "O3"]             # the image of O3 nearest to S at the starting values

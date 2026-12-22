@@ -77,7 +77,6 @@ fn a_body_puts_its_atoms_where_they_were() {
     let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
     let body = Body::from_atoms(
         "body",
-        0,
         &setup.phases[0],
         &labels,
         [0.05, 0.07, 0.03],

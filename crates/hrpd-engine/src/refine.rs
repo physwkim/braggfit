@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::experiment::{Patterns, Reflections, Stack, add};
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
+use crate::known::resolve;
 use crate::likelihood::Counts;
 use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
 use crate::pattern::{Column, Intensities, Model};
@@ -26,7 +27,7 @@ fn percentile(values: &[f64], fraction: f64) -> f64 {
 /// Every parameter, all fixed, with CIF values and an estimated scale.
 pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Params, EngineError> {
     let stack = Stack::new(&patterns.into(), &Reflections::None)?;
-    let mut params = stack.defaults();
+    let mut params = stack.known.resolve(&stack.defaults())?.params;
     for part in &stack.parts {
         let mut local = part.local(&params)?;
         let start = local.clone();
@@ -47,9 +48,8 @@ fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError
     if (setup.phases.iter()).any(|p| p.atoms().is_empty() && p.intensities.is_none()) {
         return Ok(());
     }
-    let resolved = Resolved::new(params)?.params;
-    let model = Model::new(setup)?.with_reflections(&resolved)?;
-    let calculation = model.evaluate(&resolved, &Intensities::Structure, &[])?;
+    let model = Model::new(setup)?.with_reflections(params)?;
+    let calculation = model.evaluate(params, &Intensities::Structure, &[])?;
     // Any weighting serves for an estimate; the caller's choice is not changed.
     let sigma = setup.sigma();
     let (mut top, mut bottom) = (0.0, 0.0);
@@ -120,8 +120,9 @@ pub fn calculate_all<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
 ) -> Result<Vec<Calculation>, EngineError> {
-    let params = Resolved::new(params)?.params;
-    let stack = Stack::new(&patterns.into(), &Reflections::Calculated(&params))?;
+    let patterns = patterns.into();
+    let params = resolve(patterns.clone(), params)?;
+    let stack = Stack::new(&patterns, &Reflections::Calculated(&params))?;
     (stack.parts.iter())
         .map(|part| calculated(part.setup, &part.local(&params)?))
         .collect()
@@ -222,7 +223,7 @@ fn rietveld_once(
     control: &Control,
 ) -> Result<Outcome, EngineError> {
     settle(
-        &Resolved::new(params)?.params,
+        &resolve(patterns.clone(), params)?,
         |params| Stack::new(patterns, &Reflections::Calculated(params)),
         |stack, params| refine(stack, params, None, control),
         |old, new| old.covers(new),
@@ -373,10 +374,7 @@ fn refine(
         sigma.extend(own.iter().map(|sigma| sigma / part.weight.sqrt()));
     }
     let points = observed.len();
-    let restraints = match extracted {
-        Some(_) => &[],
-        None => stack.known.restraints,
-    };
+    let restraints = stack.known.restraints;
     if relative && !restraints.is_empty() {
         return Err(EngineError::Unsupported(
             "unit weights do not say how much a restraint counts against the pattern: give it σ \
@@ -386,6 +384,7 @@ fn refine(
     }
     observed.extend(restraints.iter().map(|restraint| restraint.target));
     sigma.extend(restraints.iter().map(|restraint| restraint.sigma));
+    let Resolved { free, slopes, .. } = stack.known.resolve(params)?;
     let mut unknowns = Vec::new();
     let mut tied_limits = Vec::new();
     for (name, param) in params {
@@ -393,7 +392,7 @@ fn refine(
             return Err(stack.missing(name));
         };
         match param.state {
-            State::Fixed => {}
+            State::Fixed if !slopes.contains_key(name) => {}
             State::Free { min, max } => {
                 low = min.map_or(low, |min| min.max(low));
                 high = max.map_or(high, |max| max.min(high));
@@ -409,10 +408,9 @@ fn refine(
                     degenerate: false,
                 });
             }
-            State::Tied(_) => tied_limits.push((name, [low, high])),
+            State::Fixed | State::Tied(_) => tied_limits.push((name, [low, high])),
         }
     }
-    let Resolved { free, .. } = Resolved::new(params)?;
     if free.is_empty() && extracted.is_none() {
         return Err(EngineError::Unsupported("no free parameter".into()));
     }
@@ -427,7 +425,7 @@ fn refine(
         for (name, value) in free.iter().zip(values) {
             moved.get_mut(name).expect("same keys").value = *value;
         }
-        let mut now = Resolved::new(&moved)?;
+        let mut now = stack.known.resolve(&moved)?;
         for (name, [low, high]) in &tied_limits {
             let value = &mut now.params.get_mut(*name).expect("same keys").value;
             let within = value.clamp(*low, *high);
@@ -550,7 +548,7 @@ fn refine(
     };
     let mut values = Vec::new();
     for (name, param) in params {
-        if param.state == State::Fixed {
+        if param.state == State::Fixed && !now.slopes.contains_key(name) {
             continue;
         }
         let sources: Vec<(usize, f64)> = (now.slopes(name).into_iter().enumerate())
@@ -608,7 +606,7 @@ fn refine(
                             moved.get_mut(name).expect("same keys").value = *value;
                         }
                         moved.get_mut(name).expect("same keys").value += sign * step;
-                        Ok::<_, EngineError>(at(&Resolved::new(&moved)?.params)?.0)
+                        Ok::<_, EngineError>(at(&stack.known.resolve(&moved)?.params)?.0)
                     };
                     let (up, down) = (side(1.0)?, side(-1.0)?);
                     for ((sources, up), down) in sources.iter_mut().zip(&up).zip(&down) {

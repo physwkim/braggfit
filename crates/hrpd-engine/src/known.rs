@@ -1,21 +1,26 @@
-//! What is known of the atoms beside the patterns: restraints, distances and angles.
+//! What is known of the atoms beside the patterns: rigid bodies, restraints, distances and angles.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::experiment::Patterns;
-use crate::model::{Params, Phase};
+use crate::model::{Params, Phase, State};
 use crate::restraints::{Covariance, Estimate, Quantity, Restrained, Restraint, around};
+use crate::rigid::Body;
+use crate::terms::Parameter;
 use crate::tie::Resolved;
 use crate::{EngineError, unsupported};
 
-/// The restraints of an experiment, with the phases of all its patterns.
+/// The bodies and restraints of an experiment, with the phases of all its patterns.
 pub(crate) struct Known<'a> {
     /// Empty if there is nothing to know of them.
     phases: Vec<Phase>,
     pub restraints: &'a [Restraint],
+    bodies: &'a [Body],
+    /// Of the bodies.
+    pub parameters: Vec<Parameter>,
     /// Names of the patterns, if there are several.
     members: Vec<&'a str>,
 }
@@ -42,13 +47,33 @@ impl<'a> Known<'a> {
         let mut known = Self {
             phases: Vec::new(),
             restraints: patterns.restraints,
+            bodies: patterns.bodies,
+            parameters: Vec::new(),
             members: Vec::new(),
         };
-        if !known.restraints.is_empty() {
+        if !known.is_empty() {
             known.include_phases(patterns);
         }
         known.restraints.iter().try_for_each(Restraint::check)?;
+        let mut names = BTreeSet::new();
+        for body in known.bodies {
+            let own = body.parameters(&known.phases)?;
+            if let Some(twice) = own.iter().find(|p| !names.insert(p.name.clone())) {
+                return Err(unsupported(format!("two rigid bodies have {}", twice.name)));
+            }
+            known.parameters.extend(own);
+        }
         Ok(known)
+    }
+
+    /// For an extraction, in which the atoms take no part. The parameters keep their names.
+    pub fn without_atoms(mut self) -> Self {
+        (self.restraints, self.bodies) = (&[], &[]);
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.restraints.is_empty() && self.bodies.is_empty()
     }
 
     fn include_phases(&mut self, patterns: &Patterns<'a>) {
@@ -85,6 +110,65 @@ impl<'a> Known<'a> {
         }
     }
 
+    /// The parameters with tied ones calculated and the atoms of the bodies in their places.
+    pub fn resolve(&self, params: &Params) -> Result<Resolved, EngineError> {
+        Ok(self.place(params)?.0)
+    }
+
+    /// Besides, the parameters that the bodies give, with the name of the body.
+    fn place(&self, params: &Params) -> Result<(Resolved, BTreeMap<String, &str>), EngineError> {
+        let mut now = Resolved::new(params)?;
+        let mut taken: BTreeMap<String, &str> = BTreeMap::new();
+        for body in self.bodies {
+            let shared = self.shared(&now.params);
+            let placed = body.place(&self.phases, &shared.params)?;
+            let refuse = |text: String| unsupported(format!("rigid body {}: {text}", body.name));
+            for (name, atom) in &placed.held {
+                let name = shared.renamed.get(name).unwrap_or(name);
+                if now.slopes(name).iter().any(|slope| *slope != 0.0) {
+                    return Err(refuse(format!(
+                        "{name} would take {atom} off its special position and has to stay fixed"
+                    )));
+                }
+            }
+            let mut found = Vec::new();
+            for (name, estimate) in placed.atoms {
+                let param = params.get(&name).ok_or_else(|| {
+                    refuse(format!(
+                        "no pattern has the {name} it gives: the phase has intensities in place \
+                         of atoms, or every pattern atoms of its own"
+                    ))
+                })?;
+                if let Some(other) = taken.insert(name.clone(), &body.name) {
+                    return Err(refuse(format!("{other} has {name} as well")));
+                }
+                if param.state != State::Fixed {
+                    return Err(refuse(format!("it gives {name}, which has to stay fixed")));
+                }
+                let slopes = now.gradient(&shared.original(estimate.by))?;
+                found.push((name, estimate.value, slopes));
+            }
+            for (name, value, slopes) in found {
+                now.params.get_mut(&name).expect("found above").value = value;
+                if slopes.iter().any(|slope| *slope != 0.0) {
+                    now.slopes.insert(name, slopes);
+                }
+            }
+        }
+        for (name, param) in params {
+            if let State::Tied(formula) = &param.state
+                && let Some(source) = formula.names().into_iter().find(|n| taken.contains_key(*n))
+            {
+                return Err(unsupported(format!(
+                    "{name} is tied to {source}, which rigid body {} gives: tie it to the \
+                     parameters of the body",
+                    taken[source]
+                )));
+            }
+        }
+        Ok((now, taken))
+    }
+
     /// The value with its derivatives by the free parameters.
     fn measure(
         &self,
@@ -115,16 +199,40 @@ impl<'a> Known<'a> {
     }
 }
 
-/// What the restraints say of a structure. An error if one of them has no meaning in it.
+/// The parameters with tied ones calculated and the atoms of rigid bodies in their places.
+pub fn resolve<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+) -> Result<Params, EngineError> {
+    Ok(Known::new(&patterns.into())?.resolve(params)?.params)
+}
+
+/// The parameters that rigid bodies give, with the name of the body.
+pub fn placed<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+) -> Result<BTreeMap<String, String>, EngineError> {
+    let patterns = patterns.into();
+    if patterns.bodies.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let known = Known::new(&patterns)?;
+    let (_, taken) = known.place(params)?;
+    let names = taken.into_iter().map(|(name, body)| (name, body.into()));
+    Ok(names.collect())
+}
+
+/// What the restraints say of a structure. An error if one of them or a rigid body has no meaning
+/// in it.
 pub fn restrained<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
 ) -> Result<Vec<Restrained>, EngineError> {
     let known = Known::new(&patterns.into())?;
-    if known.restraints.is_empty() {
+    if known.is_empty() {
         return Ok(Vec::new());
     }
-    let all = known.restrain(&Resolved::new(params)?)?;
+    let all = known.restrain(&known.resolve(params)?)?;
     Ok(all.into_iter().map(|(restrained, _)| restrained).collect())
 }
 
@@ -151,8 +259,8 @@ pub fn geometry<'a>(
     }
     let patterns = patterns.into();
     let mut known = Known::new(&patterns)?;
+    let now = known.resolve(params)?;
     known.include_phases(&patterns);
-    let now = Resolved::new(params)?;
     let shared = known.shared(&now.params);
     let mut found = Vec::new();
     for phase in (known.phases.iter()).filter(|phase| !phase.atoms().is_empty()) {

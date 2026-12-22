@@ -81,7 +81,7 @@ impl Formula {
         Self::parse(&text)
     }
 
-    fn names(&self) -> Vec<&str> {
+    pub(crate) fn names(&self) -> Vec<&str> {
         fn collect<'a>(node: &'a Node, names: &mut Vec<&'a str>) {
             match node {
                 Node::Number(_) => {}

@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, Anomalous, BackgroundSpec, ExtinctionModel, ExtraSize, Formula, HklRule, HklShift,
-    Image, Interpolation, Line, Listed, Listing, Member, Quantity, Radiation, Restraint, SizeShape,
-    State, TermSpec, TextureAxis, Weighting,
+    Amount, Anomalous, BackgroundSpec, Body, ExtinctionModel, ExtraSize, Formula, HklRule,
+    HklShift, Image, Internal, Interpolation, Line, Link, Listed, Listing, Member, Quantity,
+    Radiation, Restraint, SizeShape, State, TermSpec, TextureAxis, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -141,6 +141,7 @@ fn everything() -> Project {
     let project = Project::new(hrpd_engine::Experiment {
         patterns,
         restraints: Vec::new(),
+        bodies: Vec::new(),
     })
     .unwrap();
     let tie = Formula::parse("g/a")
@@ -186,6 +187,7 @@ fn everything() -> Project {
         .execute(Command::SetSymmetry { phase, operations })
         .unwrap();
     project.execute(restrained()).unwrap();
+    project.execute(rigid()).unwrap();
     let ai = Caller {
         author: Author::Ai,
         base: None,
@@ -207,6 +209,91 @@ fn everything() -> Project {
     let other = Project::new(setup(30)).unwrap();
     project.import(ai, general, &other).unwrap();
     project
+}
+
+/// With every key a body can have in a file.
+fn rigid() -> Command {
+    let body = |name: &str, atoms: [Option<&str>; 2], internal, centre| Body {
+        name: name.into(),
+        phase: "g".into(),
+        atoms: atoms.map(|label| label.map(Into::into)).to_vec(),
+        internal,
+        centre,
+        angles: [30.0, 0.1 + 0.2, 0.0],
+        tls: None,
+    };
+    let links = vec![Link::First, Link::Second { distance: 1.5 }];
+    let bond = [Some("S1"), Some("O1")];
+    let mut first = body("so", bond, Internal::ZMatrix(links), [0.4, 0.1, 0.7]);
+    first.tls = Some(Tls {
+        t: [0.01, 0.01, 0.02, 0.0, 0.0, 0.0],
+        ..Tls::default()
+    });
+    let places = vec![[0.0; 3], [1.0, 1.0, 0.0]];
+    let lead = [None, Some("Pb1")];
+    let second = body("lead", lead, Internal::Cartesian(places), [0.1, 0.2, 0.3]);
+    Command::SetBodies(vec![first, second])
+}
+
+#[test]
+fn a_rigid_body_and_its_fit_survive() {
+    let path = directory("bodies").join("p.json");
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let before = project.snapshot();
+    let phase = &before.experiment.patterns[0].setup.phases[0];
+    let whole = Body::from_atoms("so", phase, &["S1", "O1"], [0.4, 0.1, 0.7], ["O1", "Pb1"]);
+    let lead = Body::from_atoms("lead", phase, &["Pb1"], [0.1, 0.2, 0.3], ["Pb1", "S1"]);
+    let mut bodies = vec![whole.unwrap(), lead.unwrap()];
+    let all = Command::SetBodies(bodies.clone());
+    project.execute(all).unwrap();
+    let value = |name: &str| project.snapshot().params[name].value;
+    let set = |name: &str, value| {
+        let name = name.into();
+        project.execute(Command::Set { name, value })
+    };
+    set("g/so/x", 0.403).unwrap();
+    assert!((value("g/S1/x") - 0.403).abs() < 1e-12);
+
+    let refused = [
+        ("g/S1/x", "is what rigid body so makes it"),
+        ("g/Pb1/y", "is what rigid body lead makes it"),
+    ];
+    for (name, reason) in refused {
+        let error = set(name, 0.3).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
+    let state = State::Free {
+        min: None,
+        max: None,
+    };
+    for name in ["g/so/x", "g/so/z"] {
+        let (name, state) = (name.into(), state.clone());
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    refine(&project, Method::Rietveld);
+    let fitted = project.snapshot();
+    assert!((value("g/so/x") - 0.4).abs() < 1e-5);
+    assert_eq!(value("g/so/x"), value("g/S1/x"));
+
+    save(&project, &path).unwrap();
+    let opened = Project::open(&path).unwrap().snapshot();
+    assert_eq!(opened.experiment.bodies, fitted.experiment.bodies);
+    assert_eq!(opened.params, fitted.params);
+    assert_eq!(opened.fit, fitted.fit);
+
+    // One body as it was keeps its values, the atoms of the other stay, its parameters go.
+    bodies.pop();
+    let lead = value("g/Pb1/x");
+    project.execute(Command::SetBodies(bodies)).unwrap();
+    assert_eq!(value("g/so/x"), fitted.params["g/so/x"].value);
+    assert_eq!(value("g/Pb1/x"), lead);
+    let now = project.snapshot();
+    assert!(!now.params.keys().any(|name| name.starts_with("g/lead/")));
+    project.execute(Command::SetBodies(Vec::new())).unwrap();
+    let now = project.snapshot();
+    assert_eq!(now.params["g/S1/x"], fitted.params["g/S1/x"]);
+    assert!(now.params.keys().eq(before.params.keys()));
 }
 
 fn restrained() -> Command {
@@ -472,6 +559,7 @@ fn a_killed_save_leaves_a_whole_file() {
 fn an_empty_project_waits_for_its_model() {
     let project = Project::new(hrpd_engine::Experiment {
         restraints: Vec::new(),
+        bodies: Vec::new(),
         patterns: Vec::new(),
     })
     .unwrap();

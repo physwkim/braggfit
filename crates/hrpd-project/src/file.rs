@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, BackgroundSpec, Experiment, Line, Listing, Member, Params, PeakShape, Phase,
+    Anomalous, BackgroundSpec, Body, Experiment, Line, Listing, Member, Params, PeakShape, Phase,
     Radiation, Restraint, Sampling, Setup, Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
@@ -39,6 +39,9 @@ struct Saved {
     /// By position in [`Self::experiments`]. Since version 7.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     restraints: BTreeMap<usize, Vec<Restraint>>,
+    /// As the restraints. Since version 7.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bodies: BTreeMap<usize, Vec<Body>>,
     /// In the order of their revisions, from 0.
     history: Vec<SavedSnapshot>,
 }
@@ -232,6 +235,10 @@ fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
         .filter(|(_, experiment)| !experiment.restraints.is_empty())
         .map(|(index, experiment)| (index, experiment.restraints.clone()));
     let restraints = restraints.collect();
+    let bodies = (experiments.iter().enumerate())
+        .filter(|(_, experiment)| !experiment.bodies.is_empty())
+        .map(|(index, experiment)| (index, experiment.bodies.clone()));
+    let bodies = bodies.collect();
     let experiments = experiments.iter().map(|experiment| {
         let members = experiment.patterns.iter();
         members
@@ -251,6 +258,7 @@ fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
         cifs: cifs.iter().map(|text| text.to_string()).collect(),
         experiments,
         restraints,
+        bodies,
         history,
     })
 }
@@ -351,6 +359,7 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
         let experiment = Experiment {
             patterns: members.collect::<Result<_, _>>()?,
             restraints: saved.restraints.remove(&index).unwrap_or_default(),
+            bodies: saved.bodies.remove(&index).unwrap_or_default(),
         };
         let needed = crate::initial(&experiment);
         experiments.push((
@@ -358,7 +367,8 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
             needed.map_err(|error| error.to_string())?,
         ));
     }
-    if let Some(index) = saved.restraints.keys().next() {
+    let mut left = saved.restraints.keys().chain(saved.bodies.keys());
+    if let Some(index) = left.next() {
         return Err(format!("experiment {index} is missing"));
     }
     let mut history = Vec::new();

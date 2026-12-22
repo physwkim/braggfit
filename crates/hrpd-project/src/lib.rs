@@ -11,8 +11,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Background, BackgroundSpec, Calculation, Covariance, EngineError, Experiment, Found,
-    Fraction, Listing, Measured, Member, Outcome, Param, Params, PeakShape, Phase, RFactors,
+    Amount, Background, BackgroundSpec, Body, Calculation, Covariance, EngineError, Experiment,
+    Found, Fraction, Listing, Measured, Member, Outcome, Param, Params, PeakShape, Phase, RFactors,
     Radiation, Restrained, Restraint, Setup, State, Status, TermSpec, Texture, Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
@@ -244,6 +244,9 @@ pub enum Command {
     },
     /// Every restraint, in place of those there are.
     SetRestraints(Vec<Restraint>),
+    /// Every rigid body, in place of those there are. The parameters of one that is new or not as
+    /// it was start with its own numbers; atoms no body has any more stay where they are.
+    SetBodies(Vec<Body>),
     /// Makes an earlier snapshot the current one again; those since then stay in the history.
     Restore {
         revision: u64,
@@ -542,6 +545,7 @@ impl Project {
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
             | Command::SetRestraints(_)
+            | Command::SetBodies(_)
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
             Command::Show { revision } => self.owned().at(revision).map(Reply::Snapshot),
             Command::History => Ok(Reply::History(self.owned().history.clone())),
@@ -855,10 +859,32 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 .restraints
                 .clone_from(restraints);
         }
+        Command::SetBodies(bodies) => {
+            let mut common = (*next.experiment).clone();
+            common.bodies.retain(|body| bodies.contains(body));
+            Arc::make_mut(&mut next.experiment)
+                .bodies
+                .clone_from(bodies);
+            renew(&mut next, current, &common)?;
+        }
         other => {
             return Err(EngineError::Unsupported(format!(
                 "{other:?} is not a change of the current snapshot"
             )));
+        }
+    }
+    let placed = hrpd_engine::placed(&*next.experiment, &next.params)?;
+    if !placed.is_empty() {
+        if let Command::Set { name, .. } = &change.command
+            && let Some(body) = placed.get(name)
+        {
+            return Err(EngineError::Unsupported(format!(
+                "{name} is what rigid body {body} makes it"
+            )));
+        }
+        let mut now = hrpd_engine::resolve(&*next.experiment, &next.params)?;
+        for name in placed.keys() {
+            next.params.extend(now.remove_entry(name));
         }
     }
     // Any change can take away what a restraint is about.

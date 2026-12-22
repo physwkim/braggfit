@@ -45,7 +45,7 @@ pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::form_factor;
 pub use harmonics::{Distribution, Harmonics};
 pub use instrument::ResolutionFile;
-pub use known::{Found, geometry, restrained};
+pub use known::{Found, geometry, placed, resolve, restrained};
 pub use likelihood::{Counts, Maximum};
 pub use model::{
     Control, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,

@@ -5,6 +5,7 @@ use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
 use crate::pattern::{Column, Evaluation, Intensities, Model};
 use crate::restraints::Restraint;
+use crate::rigid::Body;
 use crate::tie::Resolved;
 
 /// One pattern of an [`Experiment`].
@@ -26,6 +27,9 @@ pub struct Experiment {
     /// Observations beside the patterns. A distance or angle in a phase whose every pattern has
     /// its own parameters is that of the first of them. A Le Bail fit has no use for them.
     pub restraints: Vec<Restraint>,
+    /// They give the coordinates of their atoms, which stay fixed parameters. A pattern with
+    /// coordinates of its own keeps these.
+    pub bodies: Vec<Body>,
 }
 
 impl From<Setup> for Experiment {
@@ -37,6 +41,7 @@ impl From<Setup> for Experiment {
                 setup,
             }],
             restraints: Vec::new(),
+            bodies: Vec::new(),
         }
     }
 }
@@ -46,6 +51,7 @@ impl From<Setup> for Experiment {
 pub struct Patterns<'a> {
     members: Vec<(&'a str, f64, &'a Setup)>,
     pub(crate) restraints: &'a [Restraint],
+    pub(crate) bodies: &'a [Body],
 }
 
 impl<'a> From<&'a Setup> for Patterns<'a> {
@@ -53,6 +59,7 @@ impl<'a> From<&'a Setup> for Patterns<'a> {
         Self {
             members: vec![("pattern", 1.0, setup)],
             restraints: &[],
+            bodies: &[],
         }
     }
 }
@@ -63,6 +70,7 @@ impl<'a> From<&'a Experiment> for Patterns<'a> {
         Self {
             members: members.map(|m| (&*m.name, m.weight, &m.setup)).collect(),
             restraints: &experiment.restraints,
+            bodies: &experiment.bodies,
         }
     }
 }
@@ -87,6 +95,7 @@ impl<'a> Patterns<'a> {
                 .map(|(&(name, weight, _), setup)| (name, weight, setup))
                 .collect(),
             restraints: self.restraints,
+            bodies: self.bodies,
         }
     }
 
@@ -251,14 +260,22 @@ impl<'a> Stack<'a> {
             part.model = model?;
             parts.push(part);
         }
-        Ok(Self {
-            parts,
-            known: Known::new(patterns)?,
-        })
+        let known = Known::new(patterns)?;
+        let known = match reflections {
+            Reflections::Observed(_) => known.without_atoms(),
+            Reflections::None | Reflections::Calculated(_) => known,
+        };
+        Ok(Self { parts, known })
     }
 
     pub fn defaults(&self) -> Params {
-        let mut params = Params::new();
+        let bodies = self.known.parameters.iter();
+        let mut params: Params = bodies
+            .map(|own| {
+                let (value, state) = (own.default, State::Fixed);
+                (own.name.clone(), Param { value, state })
+            })
+            .collect();
         for part in &self.parts {
             for ((_, name), (_, value)) in part.names.iter().zip(part.model.defaults()) {
                 let state = State::Fixed;
@@ -294,6 +311,9 @@ impl<'a> Stack<'a> {
 
     /// Why a Le Bail extraction cannot determine a parameter.
     pub fn no_lebail(&self, name: &str) -> Option<String> {
+        if self.known.parameters.iter().any(|own| own.name == name) {
+            return Some(format!("{name} is not a Le Bail parameter"));
+        }
         self.parts.iter().find_map(|part| {
             let reason = part.model.no_lebail(part.local_name(name)?)?;
             Some(part.say(reason))
@@ -302,7 +322,8 @@ impl<'a> Stack<'a> {
 
     /// What the models of all patterns allow; `None` for a name that is not a parameter.
     pub fn limits(&self, name: &str, params: &Params) -> Result<Option<[f64; 2]>, EngineError> {
-        let mut limits = None;
+        let mut bodies = self.known.parameters.iter();
+        let mut limits = bodies.find(|own| own.name == name).map(|own| own.limits);
         for part in &self.parts {
             if let Some(local) = part.local_name(name) {
                 let [low, high] = part.model.limits(local, &part.local(params)?)?;
@@ -386,7 +407,10 @@ impl<'a> Stack<'a> {
             });
             let intensities = own.map_or(Intensities::Structure, Intensities::Extracted);
             let (wanted, names): (Vec<String>, Vec<&String>) = (part.names.iter())
-                .filter(|(_, name)| now.params[name].state != State::Fixed)
+                .filter(|(_, name)| {
+                    // The atoms of a rigid body stay fixed and move with it.
+                    now.params[name].state != State::Fixed || now.slopes.contains_key(name)
+                })
                 .map(|(local, name)| (local.clone(), name))
                 .unzip();
             let local = part.local(&now.params)?;

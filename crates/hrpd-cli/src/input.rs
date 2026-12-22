@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, Capillary, Debye, EngineError, Experiment, Extinction,
-    ExtinctionModel, ExtraSize, Formula, Harmonics, HklShift, HklShifts, Image, Interpolation,
-    Line, Listing, March, Measured, Member, PeakShape, Phase, Plate, Points, Quantity, Radiation,
-    ResolutionFile, Restraint, Roughness, Sampling, Setup, Size, SizeShape, State, Strain, Term,
-    TextureAxis, Weighting,
+    Amount, Anomalous, Background, Body, Capillary, Debye, EngineError, Experiment, Extinction,
+    ExtinctionModel, ExtraSize, Formula, Harmonics, HklShift, HklShifts, Image, Internal,
+    Interpolation, Line, Link, Listing, March, Measured, Member, PeakShape, Phase, Plate, Points,
+    Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, Setup, Size, SizeShape,
+    State, Strain, Term, TextureAxis, Tls, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project, Reply};
@@ -34,10 +34,182 @@ pub struct Input {
     /// By name or pattern; see [`Input::entry`].
     #[serde(default)]
     parameters: BTreeMap<String, Entry>,
+    #[serde(default, rename = "body")]
+    bodies: Vec<BodyEntry>,
     #[serde(default, rename = "restraint")]
     restraints: Vec<RestraintEntry>,
     #[serde(default, rename = "stage")]
     pub stages: Vec<Stage>,
+}
+
+/// A rigid body: the atoms as the CIF has them, in the axes that `centre`, `along` and `beside`
+/// give, or placed by one of `cartesian`, `spherical` and `z_matrix`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BodyEntry {
+    name: String,
+    /// Needed with more than one.
+    phase: Option<String>,
+    /// Labels; an empty one is a point without an atom.
+    atoms: Vec<String>,
+    centre: Centre,
+    along: Option<String>,
+    beside: Option<String>,
+    /// How to write down atoms from the CIF.
+    form: Option<Form>,
+    cartesian: Option<Vec<[f64; 3]>>,
+    spherical: Option<Vec<[f64; 3]>>,
+    z_matrix: Option<Vec<LinkEntry>>,
+    /// θ, φ, χ, with coordinates (degrees).
+    angles: Option<[f64; 3]>,
+    tls: Option<TlsEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Centre {
+    Atom(String),
+    Place([f64; 3]),
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Form {
+    Cartesian,
+    Spherical,
+    ZMatrix,
+}
+
+/// Atoms are numbered from 0. The second is placed by a distance, the third by an angle more and
+/// the others by all.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkEntry {
+    distance: Option<f64>,
+    angle: Option<f64>,
+    torsion: Option<f64>,
+    #[serde(default)]
+    to: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TlsEntry {
+    t: [f64; 6],
+    #[serde(default)]
+    l: [f64; 6],
+    #[serde(default)]
+    s: [f64; 9],
+}
+
+impl BodyEntry {
+    fn read(&self, phases: &[Phase]) -> Result<Body, Error> {
+        let phase = match (&self.phase, phases) {
+            (Some(name), _) => (phases.iter().find(|own| own.name == *name))
+                .ok_or_else(|| format!("no phase is named {name}"))?,
+            (None, [only]) => only,
+            _ => return Err("it needs the phase its atoms belong to".into()),
+        };
+        let centre = match &self.centre {
+            Centre::Place(centre) => *centre,
+            Centre::Atom(label) => (phase.sites().into_iter())
+                .find(|site| site.label == *label)
+                .map(|site| site.xyz)
+                .ok_or_else(|| format!("{} has no atom {label}", phase.name))?,
+        };
+        let given = match (&self.cartesian, &self.spherical, &self.z_matrix) {
+            (None, None, None) => None,
+            (Some(list), None, None) => Some(Internal::Cartesian(list.clone())),
+            (None, Some(list), None) => Some(Internal::Spherical(list.clone())),
+            (None, None, Some(links)) => {
+                let links = links.iter().map(LinkEntry::read);
+                Some(Internal::ZMatrix(links.collect::<Result<_, _>>()?))
+            }
+            _ => return Err("one of cartesian, spherical and z_matrix is enough".into()),
+        };
+        let mut body = match (given, &self.along, &self.beside) {
+            (Some(internal), None, None) if self.form.is_none() => Body {
+                name: self.name.clone(),
+                phase: phase.name.clone(),
+                atoms: (self.atoms.iter())
+                    .map(|label| (!label.is_empty()).then(|| label.clone()))
+                    .collect(),
+                internal,
+                centre,
+                angles: self.angles.unwrap_or_default(),
+                tls: None,
+            },
+            (None, Some(along), Some(beside)) if self.angles.is_none() => {
+                let labels: Vec<&str> = self.atoms.iter().map(String::as_str).collect();
+                let mut body =
+                    Body::from_atoms(&self.name, phase, &labels, centre, [along, beside])?;
+                body.internal = self.form.unwrap_or(Form::Cartesian).of(&body.internal)?;
+                body
+            }
+            _ => {
+                return Err(
+                    "it needs either along and beside, for the atoms of the CIF, or coordinates"
+                        .into(),
+                );
+            }
+        };
+        body.tls = (self.tls.as_ref()).map(|TlsEntry { t, l, s }| Tls {
+            t: *t,
+            l: *l,
+            s: *s,
+        });
+        Ok(body)
+    }
+}
+
+impl Form {
+    fn of(self, places: &Internal) -> Result<Internal, Error> {
+        let made = match self {
+            Self::Cartesian => return Ok(places.clone()),
+            Self::Spherical => places.spherical()?,
+            Self::ZMatrix => places.z_matrix()?,
+        };
+        // A Z-matrix has the axes of its first three atoms.
+        let (own, other) = (places.cartesian()?, made.cartesian()?);
+        let mut pairs = own.as_flattened().iter().zip(other.as_flattened());
+        if pairs.any(|(a, b)| (a - b).abs() > 1e-6) {
+            return Err(
+                "for a Z-matrix the first atom has to be the centre, the second along and the \
+                 third beside"
+                    .into(),
+            );
+        }
+        Ok(made)
+    }
+}
+
+impl LinkEntry {
+    fn read(&self) -> Result<Link, Error> {
+        Ok(
+            match (self.distance, self.angle, self.torsion, &self.to[..]) {
+                (None, None, None, []) => Link::First,
+                (Some(distance), None, None, [] | [0]) => Link::Second { distance },
+                (Some(distance), Some(angle), None, [to]) => Link::Third {
+                    distance,
+                    to: *to,
+                    angle,
+                },
+                (Some(distance), Some(angle), Some(torsion), &[a, b, c]) => Link::Further {
+                    distance,
+                    angle,
+                    torsion,
+                    to: [a, b, c],
+                },
+                _ => {
+                    return Err(
+                        "a line of a Z-matrix is {}, {distance}, {distance, angle, to = [a]} or \
+                         {distance, angle, torsion, to = [a, b, c]}"
+                            .into(),
+                    );
+                }
+            },
+        )
+    }
 }
 
 /// One of `distance`, `angle` and `sum`. An atom is a label with an operation after it, or without
@@ -782,6 +954,11 @@ impl Input {
         let phases = (self.phases.iter())
             .map(|p| p.read(directory))
             .collect::<Result<Vec<_>, _>>()?;
+        let bodies = self.bodies.iter().map(|own| {
+            let body = own.read(&phases);
+            body.map_err(|error| Error::from(format!("rigid body {}: {error}", own.name)))
+        });
+        let bodies = bodies.collect::<Result<Vec<_>, _>>()?;
         let background_terms = self.model.background_terms;
         if self.patterns.is_empty() {
             let (Some(data), Some(instrument)) = (&self.data, &self.instrument) else {
@@ -797,7 +974,10 @@ impl Input {
                 anomalous: None,
                 shapes: None,
             };
-            return Ok(self.setup(&own, &phases, directory)?.into());
+            return Ok(Experiment {
+                bodies,
+                ..self.setup(&own, &phases, directory)?.into()
+            });
         }
         if self.data.is_some()
             || self.instrument.is_some()
@@ -830,6 +1010,7 @@ impl Input {
         Ok(Experiment {
             patterns: members.collect::<Result<_, Error>>()?,
             restraints: Vec::new(),
+            bodies,
         })
     }
 
@@ -852,6 +1033,7 @@ impl Input {
     pub fn project(&self, directory: &Path) -> Result<Project, Error> {
         let project = Project::new(self.experiment(directory)?)?;
         let snapshot = project.snapshot();
+        let placed = hrpd_engine::placed(&*snapshot.experiment, &snapshot.params)?;
         // Entries that give a pattern its own value of a shared parameter.
         let mut separate = Vec::new();
         for pattern in self.parameters.keys() {
@@ -866,6 +1048,10 @@ impl Input {
             let Some(entry) = self.entry(name)? else {
                 continue;
             };
+            // A pattern of names is not meant for what a rigid body gives.
+            if placed.contains_key(name) && !self.parameters.contains_key(name) {
+                continue;
+            }
             if let Some(value) = entry.value {
                 project.execute(Command::Set {
                     name: name.clone(),
@@ -924,10 +1110,12 @@ impl Input {
     pub fn free_stage(&self, project: &Project, stage: &Stage) -> Result<(), Error> {
         for pattern in &stage.free {
             let snapshot = project.snapshot();
+            let placed = hrpd_engine::placed(&*snapshot.experiment, &snapshot.params)?;
             let mut names: Vec<&String> = snapshot
                 .params
                 .keys()
                 .filter(|name| matches(pattern, name))
+                .filter(|name| *name == pattern || !placed.contains_key(*name))
                 .collect();
             if names.is_empty() && hrpd_engine::shared(&*snapshot.experiment, pattern)?.is_some() {
                 names.push(pattern);
@@ -1080,6 +1268,66 @@ mod tests {
         let input: Input = toml::from_str(&input).unwrap();
         let project = input.project(&directory).unwrap();
         assert!(project.snapshot().params.contains_key("g/beta"));
+    }
+
+    #[test]
+    fn a_body_is_made_of_the_atoms_of_the_phase() {
+        let project = |more: &str| {
+            project(&format!(
+                "[[body]]\nname = \"m\"\natoms = [\"S1\", \"O1\", \"Pb1\"]\n{more}"
+            ))
+        };
+        let plain = super::tests::project("").unwrap().snapshot();
+        let axes = r#"centre = "S1"
+            along = "O1"
+            beside = "Pb1"
+            "#;
+        for form in ["cartesian", "spherical", "z_matrix"] {
+            let own = project(&format!("{axes} form = \"{form}\"")).unwrap();
+            let own = own.snapshot();
+            assert_eq!(own.experiment.bodies.len(), 1);
+            for (name, param) in &plain.params {
+                let value = own.params[name].value;
+                assert!((value - param.value).abs() < 1e-9, "{form} {name}");
+            }
+            if form == "z_matrix" {
+                assert!(own.params.contains_key("g/m/Pb1/angle"));
+            }
+        }
+        let given = r#"centre = [0.1, 0.2, 0.3]
+            angles = [90.0, 0.0, 0.0]
+            z_matrix = [{}, {distance = 1.5}, {distance = 2.0, angle = 90, to = [0]}]
+            tls = { t = [0.01, 0.01, 0.01, 0, 0, 0] }
+
+            [parameters]
+            "g/m/z" = { value = 0.4 }
+            "g/*/x" = { refine = true }
+            "#;
+        let own = project(given).unwrap().snapshot();
+        let value = |name: &str| own.params[name].value;
+        assert!((value("g/S1/z") - 0.4).abs() < 1e-12);
+        assert!((value("g/O1/uiso") - 0.01).abs() < 1e-12);
+        // z of the body along a of the crystal.
+        let distance = 1.5 / value("g/a");
+        assert!((value("g/O1/x") - 0.1 - distance).abs() < 1e-9);
+        assert_eq!(own.params["g/S1/x"].state, State::Fixed);
+        assert_ne!(own.params["g/m/x"].state, State::Fixed);
+
+        for (more, message) in [
+            ("centre = \"S1\"", "rigid body m: it needs either along"),
+            ("centre = \"Q\"", "rigid body m: g has no atom Q"),
+            (
+                "centre = [0, 0, 0]\nz_matrix = [{angle = 1}]",
+                "rigid body m: a line of a Z-matrix is",
+            ),
+            (
+                "centre = \"S1\"\nalong = \"Pb1\"\nbeside = \"O1\"\nform = \"z_matrix\"",
+                "rigid body m: for a Z-matrix the first",
+            ),
+        ] {
+            let error = project(more).err().unwrap().to_string();
+            assert!(error.starts_with(message), "{error}");
+        }
     }
 
     #[test]

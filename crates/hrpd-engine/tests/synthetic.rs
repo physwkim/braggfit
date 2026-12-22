@@ -3,10 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Amount, Anomalous, Asymmetry, Capillary, Control, EngineError, Experiment, Extinction,
-    ExtinctionModel, Formula, Image, Line, Listed, Listing, March, Outcome, Params, PeakShape,
-    Phase, Plate, Quantity, Radiation, Restraint, Roughness, Sampling, Setup, Split, State, Status,
-    Symmetric, TextureAxis, Weighting, lebail, rietveld,
+    Amount, Anomalous, Asymmetry, Body, Capillary, Control, EngineError, Experiment, Extinction,
+    ExtinctionModel, Formula, Image, Internal, Line, Link, Listed, Listing, March, Outcome, Params,
+    PeakShape, Phase, Plate, Quantity, Radiation, Restraint, Roughness, Sampling, Setup, Split,
+    State, Status, Symmetric, TextureAxis, Tls, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -66,6 +66,10 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "pattern/zero" => -0.02,
         "pattern/background/0" => 10.0,
         "pattern/background/1" => 10.0,
+        "g/m/theta" | "g/m/phi" | "g/m/chi" | "g/m/O1/angle" => 1.0,
+        "g/m/S1/distance" | "g/m/O1/distance" => 0.02,
+        "g/m/t11" | "g/m/t22" | "g/m/t33" => 0.003,
+        "g/m/l33" => 4.0,
         _ => 0.008,
     }
 }
@@ -84,6 +88,8 @@ fn exact_tolerance(name: &str, truth: f64) -> f64 {
         "pattern/zero" => 1e-5,
         "g/Pb1/uiso" => 1e-4,
         "pattern/mu" => 1e-4,
+        "g/m/theta" | "g/m/phi" | "g/m/chi" | "g/m/O1/angle" => 1e-3,
+        "g/m/l33" => 1e-2,
         _ if name.starts_with("pattern/background/") => 1e-2,
         _ => 1e-5,
     }
@@ -207,6 +213,7 @@ fn at_the_truth(case: &Case) -> (Experiment, Params) {
     let mut setup = blank_setup(case.cif);
     (case.prepare)(&mut setup);
     let mut experiment = Experiment::from(setup);
+    experiment.bodies = (case.bodies)();
     let mut params = hrpd_engine::initial_parameters(&experiment).unwrap();
     for &(name, value) in case.truth {
         params.get_mut(name).unwrap().value = value;
@@ -233,6 +240,7 @@ struct Case {
     truth: &'static [(&'static str, f64)],
     /// With their σ.
     restraints: fn() -> Vec<(Quantity, f64)>,
+    bodies: fn() -> Vec<Body>,
     method: fn(&Experiment, &Params, &Control) -> Result<Outcome, EngineError>,
     pattern: fn(&Experiment, &Params) -> Vec<f64>,
     free: fn(&str) -> bool,
@@ -254,6 +262,7 @@ const RIETVELD: Case = Case {
     prepare: |_| {},
     truth: &TRUTH,
     restraints: Vec::new,
+    bodies: Vec::new,
     method: |experiment, params, cancel| rietveld(experiment, params, cancel),
     pattern: structural_truth,
     free: |_| true,
@@ -673,11 +682,57 @@ const RESTRAINED: Case = Case {
     ..RIETVELD
 };
 
+/// All atoms as one bent molecule, which librates.
+const RIGID: Case = Case {
+    prepare: |setup| setup.phases[0].set_anisotropic(|_| true).unwrap(),
+    truth: &[
+        ("g/scale", 1.0e-4),
+        ("g/a", 6.0021),
+        ("g/m/x", 0.151),
+        ("g/m/y", 0.222),
+        ("g/m/z", 0.313),
+        ("g/m/theta", 50.0),
+        ("g/m/phi", 25.0),
+        ("g/m/chi", 70.0),
+        ("g/m/S1/distance", 2.6),
+        ("g/m/O1/distance", 2.4),
+        ("g/m/O1/angle", 105.0),
+        ("g/m/t11", 0.010),
+        ("g/m/t22", 0.014),
+        ("g/m/t33", 0.012),
+        ("g/m/l33", 30.0),
+        ("pattern/W", 0.003),
+        ("pattern/zero", 0.031),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    bodies: || {
+        let distance = 2.5;
+        let bent = Link::Third {
+            distance,
+            to: 0,
+            angle: 100.0,
+        };
+        let label = |own: &str| Some(own.to_owned());
+        vec![Body {
+            name: "m".into(),
+            phase: "g".into(),
+            atoms: ["Pb1", "S1", "O1"].map(label).to_vec(),
+            internal: Internal::ZMatrix(vec![Link::First, Link::Second { distance }, bent]),
+            centre: [0.15, 0.22, 0.31],
+            angles: [48.0, 24.0, 71.0],
+            tls: Some(Tls::default()),
+        }]
+    },
+    ..RIETVELD
+};
+
 const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
     truth: &TRUTH,
     restraints: Vec::new,
+    bodies: Vec::new,
     method: |experiment, params, cancel| lebail(experiment, params, cancel),
     pattern: extracted_truth,
     free: |name| name.starts_with("pattern/") || matches!(name, "g/a" | "g/b" | "g/c"),
@@ -988,6 +1043,87 @@ fn a_restraint_reaches_through_ties_and_is_checked() {
     experiment.patterns[0].setup.weighting = Some(Weighting::Unit);
     let error = fit(&experiment).unwrap_err().to_string();
     assert!(error.contains("unit weights"), "{error}");
+}
+
+#[test]
+fn a_rigid_body_recovers_the_truth() {
+    recovers_the_truth(&RIGID);
+}
+
+#[test]
+fn rigid_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&RIGID, [0.456, 0.690, 1.335]);
+}
+
+/// The bond is a parameter of the body and, from the coordinates of its atoms, a distance.
+#[test]
+fn atoms_of_a_rigid_body_have_its_errors() {
+    let (experiment, params) = at_the_truth(&RIGID);
+    let truth = structural_truth(&experiment, &params);
+    let (experiment, start) = with_start(&RIGID, &truth, Some(7));
+    let fit = rietveld(&experiment, &start, &Control::default()).unwrap();
+    let covariance = fit.covariance.as_ref().unwrap();
+    let found = hrpd_engine::geometry(&experiment, &fit.params, Some(covariance), 3.0).unwrap();
+    let value = |name: &str| fit.values.iter().find(|v| v.name == name).unwrap();
+    for name in ["g/m/S1/distance", "g/m/O1/distance", "g/m/O1/angle"] {
+        let own = value(name);
+        let same = found.iter().find(|f| (f.value - own.value).abs() < 1e-7);
+        let (esd, expected) = (same.unwrap().esd.unwrap(), own.esd.unwrap());
+        assert!(
+            (esd / expected - 1.0).abs() < 1e-5,
+            "{name} {esd} {expected}"
+        );
+    }
+    // The first atom is the origin.
+    for axis in ["x", "y", "z"] {
+        let [atom, body] = ["g/Pb1", "g/m"].map(|at| value(&format!("{at}/{axis}")));
+        assert!((atom.esd.unwrap() / body.esd.unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(fit.params[&atom.name].state, State::Fixed);
+        assert_eq!(fit.params[&atom.name].value, atom.value);
+    }
+
+    let extracted = lebail(&experiment, &start, &Control::default());
+    let error = extracted.unwrap_err().to_string();
+    assert!(error.contains("g/m/"), "{error}");
+}
+
+#[test]
+fn a_rigid_body_that_makes_no_sense_is_refused() {
+    let (mut experiment, start) = at_the_truth(&RIGID);
+    data(&mut experiment).intensity = structural_truth(&experiment, &start);
+    let fit = |experiment: &Experiment, name: &str, state: State| {
+        let mut start = start.clone();
+        start.get_mut(name).unwrap().state = state;
+        rietveld(experiment, &start, &Control::default())
+    };
+    let free = || State::Free {
+        min: None,
+        max: None,
+    };
+    let tied = |text: &str| State::Tied(Formula::parse(text).unwrap());
+    let mut second = experiment.clone();
+    second.bodies.push(second.bodies[0].clone());
+    let mut other = second.clone();
+    other.bodies[1].name = "n".into();
+    let mut elsewhere = experiment.clone();
+    elsewhere.bodies[0].phase = "h".into();
+    let refused = [
+        (&experiment, "g/S1/x", free(), "has to stay fixed"),
+        (
+            &experiment,
+            "g/a",
+            tied("6 + {g/S1/x}"),
+            "rigid body m gives",
+        ),
+        (&second, "g/a", free(), "two rigid bodies have"),
+        (&elsewhere, "g/a", free(), "no phase is named h"),
+    ];
+    for (experiment, name, state, reason) in refused {
+        let error = fit(experiment, name, state).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
+    let error = hrpd_engine::initial_parameters(&other).unwrap_err();
+    assert!(error.to_string().contains("as well"), "{error}");
 }
 
 #[test]
