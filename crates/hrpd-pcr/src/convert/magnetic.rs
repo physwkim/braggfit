@@ -521,6 +521,11 @@ struct Turned {
     phi: (Param, Unit),
 }
 
+fn within_a_turn(unit: Unit) -> Unit {
+    let shift = unit.shift - 360.0 * (unit.shift / 360.0).round();
+    Unit { shift, ..unit }
+}
+
 fn tidy(value: f64) -> f64 {
     (value * 1.0e9).round() / 1.0e9
 }
@@ -532,7 +537,7 @@ impl Turned {
         axes: &SphericalAxes,
         matrix: [[f64; 3]; 3],
         [size, phi, theta]: [Param; 3],
-        links: &Links,
+        [moves_phi, moves_theta]: [bool; 2],
     ) -> Result<Option<Self>, ()> {
         const NEAR: f64 = 1.0e-6;
         let [phi_value, theta_value] = [phi, theta].map(|p| p.item.value.get());
@@ -542,10 +547,7 @@ impl Turned {
             axes.spherical(matrix.map(|row| dot(row, v)))
         };
         let of = |gain: f64, theta_unit: Unit, phi_unit: Unit| {
-            let phi_unit = Unit {
-                shift: phi_unit.shift - 360.0 * (phi_unit.shift / 360.0).round(),
-                ..phi_unit
-            };
+            let phi_unit = within_a_turn(phi_unit);
             let clean = |unit: Unit| Unit {
                 gain: unit.gain,
                 shift: tidy(unit.shift),
@@ -556,7 +558,6 @@ impl Turned {
                 phi: (phi, clean(phi_unit)),
             }
         };
-        let [moves_phi, moves_theta] = [phi, theta].map(|p| links.can_move(p));
         if !moves_phi && !moves_theta {
             let own = image(theta_value, phi_value);
             let fixed = |shift: f64| Unit { gain: 0.0, shift };
@@ -596,6 +597,15 @@ impl Turned {
         Ok(Some(of(gain, theta_unit, phi_unit)))
     }
 
+    /// The same with `phi` following the phase of a helix, whose own `phi` it is until now.
+    fn turning(self, phase: Param, degrees: f64) -> Self {
+        let (phi, unit) = self.phi;
+        let shift = unit.gain * phi.item.value.get() + unit.shift;
+        let gain = unit.gain * degrees;
+        let phi = (phase, within_a_turn(Unit { gain, shift }));
+        Self { phi, ..self }
+    }
+
     fn write(&self, [size, theta, phi]: [String; 3], links: &mut Links, log: &mut Log) {
         for (name, (param, unit)) in [(size, self.size), (theta, self.theta), (phi, self.phi)] {
             links.set(&name, unit.gain * param.item.value.get() + unit.shift);
@@ -612,6 +622,28 @@ impl Turned {
     }
 }
 
+/// Degrees by which both parts of a moment turn about z with `MagPh`, if they have one size and lie
+/// across z at right angles: S·exp(−2πi MagPh) is then the same helix, turned.
+fn helix(moment: &Moment, links: &Links) -> Option<f64> {
+    let (_, values) = moment.values.split_last()?;
+    let [real, imaginary] = values.as_chunks::<3>().0 else {
+        return None;
+    };
+    let moves = |p: Param| links.can_move(p).then(|| p.item.parameter());
+    let is_fixed = [real, imaginary].iter().all(|given| {
+        let [_, phi, theta] = **given;
+        theta.item.value.get() == 90.0 && !links.can_move(phi) && !links.can_move(theta)
+    });
+    let is_even = real[0].item.value == imaginary[0].item.value
+        && moves(real[0]) == moves(imaginary[0])
+        && (moves(real[0]).is_none()
+            || real[0].item.multiplier() == imaginary[0].item.multiplier());
+    let between = imaginary[1].item.value.get() - real[1].item.value.get();
+    let turn = between.to_radians().sin();
+    let is_helix = moment.spherical && is_fixed && is_even && (turn.abs() - 1.0).abs() < 1.0e-9;
+    is_helix.then(|| 360.0 * turn.signum())
+}
+
 /// The real and the imaginary part of the moments of a site, by image and wave.
 type ByAngles = Vec<Vec<[Option<Turned>; 2]>>;
 
@@ -626,10 +658,13 @@ fn by_angles(
     links: &Links,
 ) -> Option<ByAngles> {
     let (phase, values) = moment.values.split_last()?;
-    if !moment.spherical || links.can_move(*phase) || moves[0].parts[set].len() != 3 {
+    if !moment.spherical || moves[0].parts[set].len() != 3 {
         return None;
     }
-    let turn = cis(-phase.item.value.get());
+    let (turn, helix) = match links.can_move(*phase) {
+        true => (Complex64::ONE, Some(helix(moment, links)?)),
+        false => (cis(-phase.item.value.get()), None),
+    };
     let mut all: ByAngles = (images.texts.iter())
         .map(|_| vectors.iter().map(|_| [None, None]).collect())
         .collect();
@@ -658,8 +693,14 @@ fn by_angles(
                             [v.re, v.im][part]
                         })
                     });
-                    let Some(turned) = Turned::new(axes, matrix, *given, links).ok()? else {
+                    let [_, phi, theta] = given.map(|p| links.can_move(p));
+                    let moving = [phi || helix.is_some(), theta];
+                    let Some(turned) = Turned::new(axes, matrix, *given, moving).ok()? else {
                         continue;
+                    };
+                    let turned = match helix {
+                        Some(degrees) => turned.turning(*phase, degrees),
+                        None => turned,
                     };
                     if own.replace(turned).is_some() {
                         return None;
@@ -1141,7 +1182,10 @@ pub fn magnetic(
     let moves_angle = |of: &Found| {
         let given = of.moment.values.as_chunks::<3>().0.iter();
         let mut angles = given.flat_map(|given| &given[1..]);
-        of.moment.spherical && angles.any(|angle| links.can_move(*angle))
+        let phase = of.moment.values[of.moment.values.len() - 1];
+        of.moment.spherical
+            && (angles.any(|angle| links.can_move(*angle))
+                || links.can_move(phase) && helix(of.moment, links).is_some())
     };
     let is_by_angles = found.iter().any(moves_angle) && found.iter().all(|of| of.angles.is_some());
 

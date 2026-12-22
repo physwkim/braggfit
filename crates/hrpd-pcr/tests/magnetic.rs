@@ -664,6 +664,62 @@ fn angles_refined_with_the_phase_of_the_ion_become_components() {
     assert!(components.entry("Moments/Fe/c1").get("refine").is_some());
 }
 
+/// S·exp(−2πi MagPh) of two equal parts at right angles is the same helix, turned.
+#[test]
+fn the_phase_of_a_helix_turns_it() {
+    let of = |imaginary: [f64; 3], magph: f64| {
+        let codes = [[41.0, 0.0, 0.0], [41.0, 0.0, 0.0]];
+        let atom = coded("Fe", [3.0, 40.0, 90.0], imaginary, magph, codes);
+        let atom = with(&atom, &[("0 0 0 0\n", "0 0 0 21.0\n")]);
+        let text = turning(
+            "120.000000",
+            ["SYMM -x,-y,z+1/2", "MSYM -u,-v,w,0.25"],
+            &atom,
+            -1,
+        );
+        project(&with(&text, &[(VECTOR, &vectors(&[[0.31, 0.0, 0.0]]))]))
+    };
+    let operators = [
+        diagonal("x,y,z", [1.0; 3], 0.0),
+        diagonal("-x,-y,z+1/2", [-1.0, -1.0, 1.0], 0.25),
+    ];
+    for (second, sense) in [(130.0, 1.0), (-50.0, -1.0)] {
+        let imaginary = [3.0, second, 90.0];
+        let parts = [[3.0, 40.0, 90.0], imaginary].map(|of| along_axes(of, 120.0));
+        let project = of(imaginary, 0.15);
+        for h in NODES {
+            let q = plus(h, [0.31, 0.0, 0.0]);
+            same(
+                sum_of_angles(&project, 120.0, 0, q),
+                program(&operators, parts, 0.15, q),
+            );
+        }
+        let entry = project.entry("Moments/Fe/phi");
+        assert!(entry.get("refine").is_some());
+        let (master, factor, _) = project.tie("Moments/Fe/iphi");
+        assert_eq!((master, factor), ("{Moments/Fe/phi}", 1.0));
+        // One turn of the phase is one turn of the moment.
+        let later = of(imaginary, 0.25).value("Moments/Fe/phi") - project.value("Moments/Fe/phi");
+        assert!(
+            (later - sense * 36.0)
+                .rem_euclid(360.0)
+                .min(360.0 - (later - sense * 36.0).rem_euclid(360.0))
+                < 1.0e-7
+        );
+    }
+    // Two sizes are an ellipse, which the phase does not only turn.
+    assert!(
+        of([2.0, 130.0, 90.0], 0.15).toml["phase"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|p| p.get("magnetic"))
+            .unwrap()["moments"]
+            .get("modes")
+            .is_some()
+    );
+}
+
 /// The lattice of the symbol multiplies the sum; translations among the operators are terms of it.
 #[test]
 fn centring_of_the_symbol_and_centring_among_the_operators() {
