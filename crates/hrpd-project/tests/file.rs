@@ -10,10 +10,11 @@ use std::time::Duration;
 use hrpd_engine::{
     Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, EnergyAbsorption, EnergyDispersive,
     ExtinctionModel, ExtraSize, Formula, FourierMoment, Harmonic, HklRule, HklShift, Image,
-    IncidentSpectrum, Internal, Interpolation, Line, Link, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticCurve, MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments,
-    Period, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape,
-    SpecimenShape, State, StrainComponent, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
+    ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member,
+    Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, PulseShape, Quantity, RadialTerm,
+    Radiation, Restraint, Sampling, SizeShape, SpecimenShape, State, StrainComponent, TermSpec,
+    TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -371,6 +372,49 @@ fn everything() -> Project {
             min: None,
             max: Some(22.5),
             detector,
+        })
+        .unwrap();
+    project
+        .execute(Command::Restore { revision: plain })
+        .unwrap();
+    let extinction = TermSpec::Extinction {
+        phase: 0,
+        model: ExtinctionModel::Anisotropic,
+        start: 0.1 + 0.2,
+    };
+    for command in [
+        Command::SetIntensities {
+            pattern: "two".into(),
+            phase: "h".into(),
+            intensities: None,
+        },
+        Command::LoadIntensityList {
+            pattern: "two".into(),
+            path: "tests/data/twins.hkl".into(),
+            list: ListFile {
+                format: IntensityFormat::Hklf5,
+                phase: Some("g".into()),
+                kind: None,
+                twins: Vec::new(),
+            },
+            wavelength: Some(0.71),
+        },
+        Command::SetWeighting {
+            pattern: "two".into(),
+            weighting: Weighting::Shelx {
+                a: 0.1 + 0.2,
+                b: 0.5,
+                f: 1.0 / 3.0,
+            },
+        },
+    ] {
+        project.execute(command).unwrap();
+    }
+    let list = IntensityList::of(&project.snapshot().experiment.patterns[1].setup).unwrap();
+    project
+        .execute(Command::SetTerms {
+            pattern: "two".into(),
+            terms: vec![TermSpec::Intensities(list), extinction],
         })
         .unwrap();
     project.execute(Command::Restore { revision }).unwrap();
