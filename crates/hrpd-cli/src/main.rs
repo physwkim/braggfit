@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
     Anomalous, Experiment, Fraction, Outcome, Phase, RFactors, Radiation, State, Status,
 };
+use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::{
     Command as Request, End, FileEnd, FileResult, JobStatus, Method, Project, Reply, Sequence,
     Start, UNEXPLAINED,
@@ -43,6 +45,28 @@ enum Action {
     Lebail(Refine),
     /// Refine one model against file after file. The stages of the input come first.
     Sequence(Files),
+    /// Serve a project to an AI client by the Model Context Protocol, over stdio or HTTP.
+    Mcp(Serve),
+}
+
+#[derive(Args)]
+struct Serve {
+    /// Project to start with. Without it the client opens one.
+    input: Option<PathBuf>,
+    /// Project folder, where relative paths start and files may be written: by default that of
+    /// the input, or the current one.
+    #[arg(long)]
+    folder: Option<PathBuf>,
+    /// Another folder where files may be written.
+    #[arg(long)]
+    export: Option<PathBuf>,
+    /// Serve at this port of 127.0.0.1 instead of stdio; 0 takes a free one. The access token is
+    /// that of the environment variable HRPD_MCP_TOKEN, or a random one, which is shown.
+    #[arg(long, value_name = "PORT")]
+    http: Option<u16>,
+    /// Web page that may use the HTTP server, such as http://localhost:6274.
+    #[arg(long, requires = "http")]
+    origin: Vec<String>,
 }
 
 #[derive(Args)]
@@ -445,6 +469,30 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
     })
 }
 
+fn serve(args: &Serve) -> Result<ExitCode, Error> {
+    let own = args.input.as_deref().and_then(Path::parent);
+    let own = own.filter(|folder| !folder.as_os_str().is_empty());
+    let folder = (args.folder.as_deref()).or(own).unwrap_or(Path::new("."));
+    let folders = Folders::new(folder, args.export.as_deref())?;
+    let opened = args.input.as_deref().map(hrpd_cli::read).transpose()?;
+    let project = opened.map(|opened| opened.project);
+    let server = Server::new(project, folders, Arc::new(hrpd_cli::read));
+    let Some(port) = args.http else {
+        server.stdio()?;
+        return Ok(ExitCode::SUCCESS);
+    };
+    let given = std::env::var("HRPD_MCP_TOKEN").ok();
+    let random = given.is_none();
+    let token = given.map_or_else(hrpd_mcp::new_token, Ok)?;
+    let http = Http::start(server, port, token, &args.origin)?;
+    eprintln!("MCP server at http://127.0.0.1:{}/", http.port());
+    if random {
+        eprintln!("token: {}", http.token());
+    }
+    http.wait();
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(action: &Action) -> Result<ExitCode, Error> {
     match action {
         Action::Params { input } => parameters(&open(input)?.1),
@@ -471,6 +519,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Rietveld(args) => return refine(Method::Rietveld, args),
         Action::Lebail(args) => return refine(Method::LeBail, args),
         Action::Sequence(args) => return sequence(args),
+        Action::Mcp(args) => return serve(args),
     }
     Ok(ExitCode::SUCCESS)
 }
