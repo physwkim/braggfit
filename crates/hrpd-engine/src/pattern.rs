@@ -545,6 +545,16 @@ fn by_tensor(
 impl<'a> Model<'a> {
     /// The parameter list alone; [`Model::with_reflections`] makes it calculable.
     pub fn new(setup: &'a Setup) -> Result<Self, EngineError> {
+        let lacking = [
+            (setup.data.two_theta.len() < 2, "two points in its 2θ range"),
+            (setup.lines.is_empty(), "a wavelength"),
+            (setup.phases.is_empty(), "a phase"),
+        ];
+        if let Some((_, what)) = lacking.iter().find(|(lacks, _)| *lacks) {
+            return Err(EngineError::Unsupported(format!(
+                "a pattern needs at least {what}"
+            )));
+        }
         let floor = variance_floor(setup);
         let terms = Terms::new(setup, floor);
         let shape: Box<dyn Shape> = Box::new(PseudoVoigt {
@@ -1226,6 +1236,12 @@ impl<'a> Model<'a> {
         d: &[f64],
         params: &Params,
     ) -> Result<Vec<Structure>, EngineError> {
+        if self.phases[p].sites.is_empty() {
+            return Err(EngineError::Unsupported(format!(
+                "{} has no atoms to calculate intensities from; it serves a Le Bail fit alone",
+                self.setup.phases[p].name
+            )));
+        }
         let sets = self.phases[p].anomalous.iter();
         sets.map(|set| self.structure(p, d, params, set)).collect()
     }
