@@ -88,6 +88,7 @@ fn blank_setup(cif: &str) -> Setup {
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 2,
         max_iterations: 200,
+        terms: Vec::new(),
     }
 }
 

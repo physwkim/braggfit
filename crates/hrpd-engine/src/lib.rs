@@ -1,11 +1,15 @@
 //! The only crate that talks to PhaseSmith.
 
 mod fit;
+#[cfg(test)]
+#[path = "../tests/made/mod.rs"]
+mod made;
 mod model;
 mod pattern;
 mod refine;
 mod sampling;
 mod stats;
+mod terms;
 mod tie;
 
 pub use model::{
@@ -14,6 +18,7 @@ pub use model::{
 };
 pub use refine::{Calculation, calculate, explain, initial_parameters, lebail, rietveld};
 pub use stats::RFactors;
+pub use terms::{Condition, Effect, Factor, Parameter, Ray, Term, Widths};
 pub use tie::{Formula, check_ties};
 
 #[derive(Debug, thiserror::Error)]

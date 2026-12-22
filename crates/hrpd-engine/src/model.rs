@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use hrpd_io::Pattern;
+use phasesmith_crystallography::UnitCell;
 use phasesmith_io::{CifReadLimits, CifStructure, read_cif_file};
 use phasesmith_workflows::CancellationToken;
 
-use crate::{EngineError, Formula, RFactors, upstream};
+use crate::{EngineError, Formula, RFactors, Term, upstream};
 
 #[derive(Clone, Debug)]
 pub struct Phase {
@@ -33,15 +35,7 @@ impl Phase {
     /// a, b, c (Å) and α, β, γ (degrees).
     #[must_use]
     pub fn cell(&self) -> [f64; 6] {
-        let c = self.structure.cell;
-        [
-            c.a_angstrom,
-            c.b_angstrom,
-            c.c_angstrom,
-            c.alpha_deg,
-            c.beta_deg,
-            c.gamma_deg,
-        ]
+        cell_array(&self.structure.cell)
     }
 
     #[must_use]
@@ -58,6 +52,17 @@ impl Phase {
             })
             .collect()
     }
+}
+
+pub(crate) fn cell_array(cell: &UnitCell) -> [f64; 6] {
+    [
+        cell.a_angstrom,
+        cell.b_angstrom,
+        cell.c_angstrom,
+        cell.alpha_deg,
+        cell.beta_deg,
+        cell.gamma_deg,
+    ]
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +133,8 @@ pub struct Setup {
     pub phases: Vec<Phase>,
     pub background_terms: usize,
     pub max_iterations: usize,
+    /// Effects on the peaks besides those the fields above describe.
+    pub terms: Vec<Arc<dyn Term>>,
 }
 
 impl Setup {

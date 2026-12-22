@@ -1,0 +1,688 @@
+//! What scales, shifts, broadens and shapes a peak. A new effect is one more [`Term`]; the loop
+//! over the reflections and the least squares know none of them.
+
+use std::f64::consts::LN_2;
+use std::fmt::Debug;
+use std::ops::Range;
+use std::sync::Arc;
+
+use phasesmith_core::cw::ConstantWavelengthInstrument;
+use phasesmith_core::fcj::FcjGeometry;
+use phasesmith_core::{
+    Accumulation, GridView, OwnedCwContributionArrays, OwnedCwContributions, ProfileAccuracy,
+    SupportPolicy, TchShape, TchWidths, accumulate_cw_contributions_with_accuracy,
+};
+
+use crate::model::{Line, Setup};
+use crate::pattern::execution;
+use crate::{EngineError, upstream};
+
+/// Largest axial span, in FWHM, that PhaseSmith's fixed 48-point quadrature of the
+/// Finger-Cox-Jephcoat profile integrates to 0.1 % of the peak height.
+const AXIAL_SPAN: f64 = 14.0;
+/// Truncating the Lorentzian tails biases weak high-angle lines, so nothing is cut off.
+const SUPPORT_FWHM: f64 = 1.0e4;
+const UNLIMITED: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
+
+#[derive(Clone, Debug)]
+pub struct Parameter {
+    /// `pattern/…` or `<phase>/…`
+    pub name: String,
+    pub default: f64,
+    pub limits: [f64; 2],
+}
+
+impl Parameter {
+    fn new(name: &str, default: f64) -> Self {
+        Self {
+            name: name.to_owned(),
+            default,
+            limits: UNLIMITED,
+        }
+    }
+}
+
+/// `offset + Σ coefficient × parameter ≥ 0`, which the refinement keeps.
+#[derive(Clone, Debug)]
+pub struct Condition {
+    pub offset: f64,
+    pub terms: Vec<(String, f64)>,
+    /// How far below 0 rounding may take it.
+    pub slack: f64,
+    /// What is wrong when it does not hold.
+    pub broken: String,
+}
+
+/// One emission line diffracted by one set of planes.
+#[derive(Clone, Debug)]
+pub struct Ray {
+    /// Position in [`Setup::phases`].
+    pub phase: usize,
+    pub hkl: [i32; 3],
+    /// a, b, c (Å) and α, β, γ (degrees).
+    pub cell: [f64; 6],
+    pub line: Line,
+    /// Degrees. The Bragg angle for an intensity or a shift, the shifted angle for a width.
+    pub two_theta: f64,
+}
+
+/// A value and its derivatives.
+#[derive(Clone, Debug)]
+pub struct Effect {
+    pub value: f64,
+    pub by_two_theta: f64,
+    /// In the order of [`Term::parameters`].
+    pub by_parameters: Vec<f64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Factor {
+    pub effect: Effect,
+    /// At constant 2θ.
+    pub by_cell: [f64; 6],
+}
+
+#[derive(Clone, Debug)]
+pub struct Widths {
+    /// Of the Gaussian part (deg²).
+    pub variance: Effect,
+    /// FWHM of the Lorentzian part (degrees).
+    pub lorentzian: Effect,
+}
+
+/// One physical effect on the peaks, with its parameters. `values` are in the order of
+/// `parameters`.
+pub trait Term: Debug + Send + Sync {
+    fn parameters(&self) -> Vec<Parameter>;
+
+    fn conditions(&self) -> Vec<Condition> {
+        Vec::new()
+    }
+
+    /// Multiplies the integrated intensity.
+    fn intensity(&self, _ray: &Ray, _values: &[f64]) -> Option<Factor> {
+        None
+    }
+
+    /// Added to 2θ (degrees).
+    fn shift(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
+        None
+    }
+
+    /// Added to the widths of the other terms.
+    fn widths(&self, _ray: &Ray, _values: &[f64]) -> Option<Widths> {
+        None
+    }
+}
+
+impl Effect {
+    fn constant(value: f64, parameters: usize) -> Self {
+        Self {
+            value,
+            by_two_theta: 0.0,
+            by_parameters: vec![0.0; parameters],
+        }
+    }
+
+    fn add(&mut self, other: &Self, own: &Range<usize>) {
+        self.value += other.value;
+        self.by_two_theta += other.by_two_theta;
+        let target = &mut self.by_parameters[own.clone()];
+        assert_eq!(target.len(), other.by_parameters.len());
+        target.copy_from_slice(&other.by_parameters);
+    }
+}
+
+impl Factor {
+    pub(crate) fn scaled(mut self, by: f64) -> Self {
+        self.effect.value *= by;
+        self.effect.by_two_theta *= by;
+        for v in self
+            .by_cell
+            .iter_mut()
+            .chain(&mut self.effect.by_parameters)
+        {
+            *v *= by;
+        }
+        self
+    }
+
+    /// `other` depends on the parameters in `own`.
+    fn times(mut self, other: &Self, own: &Range<usize>) -> Self {
+        let (a, b) = (self.effect.value, other.effect.value);
+        let join = |x: f64, y: f64| x * b + a * y;
+        self.effect.value = a * b;
+        self.effect.by_two_theta = join(self.effect.by_two_theta, other.effect.by_two_theta);
+        for (x, y) in self.by_cell.iter_mut().zip(other.by_cell) {
+            *x = join(*x, y);
+        }
+        assert_eq!(own.len(), other.effect.by_parameters.len());
+        for x in &mut self.effect.by_parameters {
+            *x *= b;
+        }
+        let own = &mut self.effect.by_parameters[own.clone()];
+        for (x, y) in own.iter_mut().zip(&other.effect.by_parameters) {
+            *x += a * y;
+        }
+        self
+    }
+
+    /// 1 / self
+    fn inverse(mut self) -> Self {
+        let value = 1.0 / self.effect.value;
+        let slope = -value * value;
+        self.effect.value = value;
+        self.effect.by_two_theta *= slope;
+        for v in self
+            .by_cell
+            .iter_mut()
+            .chain(&mut self.effect.by_parameters)
+        {
+            *v *= slope;
+        }
+        self
+    }
+
+    /// Relative to another line of the same planes, whose 2θ changes by `slope` with this one's.
+    pub(crate) fn relative_to(self, mut other: Self, slope: f64) -> Self {
+        other.effect.by_two_theta *= slope;
+        let all = 0..self.effect.by_parameters.len();
+        self.times(&other.inverse(), &all)
+    }
+}
+
+/// The terms of one setup and the parameters of all of them, one after the other.
+pub(crate) struct Terms {
+    terms: Vec<(Arc<dyn Term>, Range<usize>)>,
+    pub parameters: Vec<Parameter>,
+}
+
+impl Terms {
+    pub fn new(setup: &Setup, floor: f64) -> Self {
+        let x = &setup.data.two_theta;
+        let mut terms: Vec<Arc<dyn Term>> = vec![
+            Arc::new(LorentzPolarization(setup.polarization)),
+            Arc::new(Zero),
+            Arc::new(Emission),
+            Arc::new(Resolution {
+                floor,
+                range: [x[0], x[x.len() - 1]],
+            }),
+        ];
+        if let Some(radius_mm) = setup.radius_mm {
+            terms.push(Arc::new(Displacement { radius_mm }));
+        }
+        terms.extend(setup.terms.iter().cloned());
+        let mut parameters = Vec::new();
+        let terms = terms.into_iter().map(|term| {
+            let first = parameters.len();
+            parameters.extend(term.parameters());
+            (term, first..parameters.len())
+        });
+        Self {
+            terms: terms.collect(),
+            parameters,
+        }
+    }
+
+    pub fn conditions(&self) -> Vec<Condition> {
+        let terms = self.terms.iter();
+        terms.flat_map(|(term, _)| term.conditions()).collect()
+    }
+
+    fn none(&self) -> Effect {
+        Effect::constant(0.0, self.parameters.len())
+    }
+
+    pub fn unit(&self) -> Factor {
+        Factor {
+            effect: Effect::constant(1.0, self.parameters.len()),
+            by_cell: [0.0; 6],
+        }
+    }
+
+    pub fn intensity(&self, ray: &Ray, values: &[f64]) -> Factor {
+        self.terms.iter().fold(self.unit(), |total, (term, own)| {
+            match term.intensity(ray, &values[own.clone()]) {
+                Some(factor) => total.times(&factor, own),
+                None => total,
+            }
+        })
+    }
+
+    pub fn shift(&self, ray: &Ray, values: &[f64]) -> Effect {
+        let mut total = self.none();
+        for (term, own) in &self.terms {
+            if let Some(shift) = term.shift(ray, &values[own.clone()]) {
+                total.add(&shift, own);
+            }
+        }
+        total
+    }
+
+    /// The variance is the part above the floor.
+    pub fn widths(&self, ray: &Ray, values: &[f64]) -> Widths {
+        let mut total = Widths {
+            variance: self.none(),
+            lorentzian: self.none(),
+        };
+        for (term, own) in &self.terms {
+            if let Some(widths) = term.widths(ray, &values[own.clone()]) {
+                total.variance.add(&widths.variance, own);
+                total.lorentzian.add(&widths.lorentzian, own);
+            }
+        }
+        total
+    }
+}
+
+/// Per degree of 2θ, from per radian of θ.
+const PER_DEGREE: f64 = 0.5 * std::f64::consts::PI / 180.0;
+
+/// (p + (1 - p) cos² 2θ) / (sin² θ cos θ), with p = 1/(1 + cos² 2θm) for a diffracted-beam
+/// monochromator: Cline et al., J. Res. NIST 120 (2015) 173, eqs. (5) and (6), normalized.
+#[derive(Debug)]
+struct LorentzPolarization(f64);
+
+impl Term for LorentzPolarization {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn intensity(&self, ray: &Ray, _: &[f64]) -> Option<Factor> {
+        let theta = (0.5 * ray.two_theta).to_radians();
+        let (sin, cos) = theta.sin_cos();
+        let polarization = self.0 + (1.0 - self.0) * (2.0 * theta).cos().powi(2);
+        let lorentz = 1.0 / (sin * sin * cos);
+        let d_polarization = -2.0 * (1.0 - self.0) * (4.0 * theta).sin();
+        let d_lorentz = lorentz * (sin / cos - 2.0 * cos / sin);
+        Some(Factor {
+            effect: Effect {
+                value: polarization * lorentz,
+                by_two_theta: (d_polarization * lorentz + polarization * d_lorentz) * PER_DEGREE,
+                by_parameters: Vec::new(),
+            },
+            by_cell: [0.0; 6],
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Zero;
+
+impl Term for Zero {
+    fn parameters(&self) -> Vec<Parameter> {
+        vec![Parameter::new("pattern/zero", 0.0)]
+    }
+
+    fn shift(&self, _: &Ray, values: &[f64]) -> Option<Effect> {
+        Some(Effect {
+            value: values[0],
+            by_two_theta: 0.0,
+            by_parameters: vec![1.0],
+        })
+    }
+}
+
+/// Specimen displacement s of a Bragg-Brentano instrument, -2 s cos θ / R: Cline et al., J. Res.
+/// NIST 120 (2015) 173, Table 1.
+#[derive(Debug)]
+struct Displacement {
+    radius_mm: f64,
+}
+
+impl Term for Displacement {
+    fn parameters(&self) -> Vec<Parameter> {
+        vec![Parameter::new("pattern/displacement", 0.0)]
+    }
+
+    fn shift(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        let (sin, cos) = (0.5 * ray.two_theta).to_radians().sin_cos();
+        let unit = (-2.0 / self.radius_mm).to_degrees();
+        Some(Effect {
+            value: values[0] * unit * cos,
+            by_two_theta: -values[0] * unit * sin * PER_DEGREE,
+            by_parameters: vec![unit * cos],
+        })
+    }
+}
+
+/// Width of the emission line by Bragg's law, Δ(2θ) = 2 tan θ Δλ/λ.
+#[derive(Debug)]
+struct Emission;
+
+impl Term for Emission {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn widths(&self, ray: &Ray, _: &[f64]) -> Option<Widths> {
+        let theta = (0.5 * ray.two_theta).to_radians();
+        let relative = ray.line.width / ray.line.wavelength;
+        Some(Widths {
+            variance: Effect::constant(0.0, 0),
+            lorentzian: Effect {
+                value: (2.0 * theta.tan() * relative).to_degrees(),
+                by_two_theta: relative / theta.cos().powi(2),
+                by_parameters: Vec::new(),
+            },
+        })
+    }
+}
+
+/// Instrument and sample width: Gaussian variance (deg²) U tan² θ + V tan θ + W, Caglioti,
+/// Paoletti & Ricci, Nucl. Instrum. 3 (1958) 223, and Lorentzian FWHM (deg) X / cos θ + Y tan θ,
+/// Thompson, Cox & Hastings, J. Appl. Cryst. 20 (1987) 79. Held at the floor between the angles
+/// of the conditions.
+#[derive(Debug)]
+struct Resolution {
+    floor: f64,
+    /// 2θ of the data.
+    range: [f64; 2],
+}
+
+impl Resolution {
+    const NAMES: [&str; 5] = [
+        "pattern/U",
+        "pattern/V",
+        "pattern/W",
+        "pattern/X",
+        "pattern/Y",
+    ];
+}
+
+impl Term for Resolution {
+    fn parameters(&self) -> Vec<Parameter> {
+        let defaults = [0.0, 0.0, 1.0e-3, 0.01, 0.0];
+        let named = Self::NAMES.iter().zip(defaults);
+        named.map(|(name, v)| Parameter::new(name, v)).collect()
+    }
+
+    /// Positive widths over the data. X / cos θ + Y tan θ has the sign of X + Y sin θ, so its two
+    /// ends suffice.
+    fn conditions(&self) -> Vec<Condition> {
+        const ANGLES: usize = 32;
+        let [low, high] = self.range;
+        let half = |two_theta: f64| (0.5 * two_theta).to_radians();
+        let gaussian = (0..ANGLES).map(|i| {
+            let two_theta = low + (high - low) * i as f64 / (ANGLES - 1) as f64;
+            let tan = half(two_theta).tan();
+            (two_theta, -self.floor, [tan * tan, tan, 1.0, 0.0, 0.0])
+        });
+        let lorentzian = [low, high].map(|t| (t, 0.0, [0.0, 0.0, 0.0, 1.0, half(t).sin()]));
+        let condition = |(two_theta, offset, coefficients): (f64, f64, [f64; 5])| {
+            let terms = Self::NAMES.iter().zip(coefficients);
+            Condition {
+                offset,
+                slack: self.floor,
+                terms: terms.map(|(name, c)| ((*name).to_owned(), c)).collect(),
+                broken: format!(
+                    "U, V, W, X, Y give no positive peak width at 2θ = {two_theta:.2}°"
+                ),
+            }
+        };
+        gaussian.chain(lorentzian).map(condition).collect()
+    }
+
+    fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
+        let &[u, v, w, x, y] = values else {
+            unreachable!("five parameters")
+        };
+        let theta = (0.5 * ray.two_theta).to_radians();
+        let (tan, secant) = (theta.tan(), 1.0 / theta.cos());
+        let variance = u * tan * tan + v * tan + w - self.floor;
+        let lorentzian = x * secant + y * tan;
+        // At the limit itself the slope must stay, or the fit could not leave it again.
+        let slope = |inside: bool| f64::from(u8::from(inside));
+        let gauss = slope(variance >= -self.floor);
+        let lorentz = slope(lorentzian >= -1.0e-9);
+        Some(Widths {
+            variance: Effect {
+                value: variance.max(0.0),
+                by_two_theta: gauss * (2.0 * u * tan + v) * secant * secant * PER_DEGREE,
+                by_parameters: [tan * tan, tan, 1.0, 0.0, 0.0].map(|c| gauss * c).to_vec(),
+            },
+            lorentzian: Effect {
+                value: lorentzian.max(0.0),
+                by_two_theta: lorentz * (x * tan + y * secant) * secant * PER_DEGREE,
+                by_parameters: [0.0, 0.0, 0.0, secant, tan].map(|c| lorentz * c).to_vec(),
+            },
+        })
+    }
+}
+
+/// Every peak as a [`Shape`] needs it.
+pub(crate) struct Peaks<'a> {
+    pub position: &'a [f64],
+    pub intensity: &'a [f64],
+    pub widths: &'a [Widths],
+    /// The parameters that change a width.
+    pub broadening: &'a [usize],
+}
+
+pub(crate) struct Profile {
+    /// Its local derivatives are by intensity and by position.
+    pub accumulation: Accumulation,
+    /// First global row by the broadening parameters, and by the shape's own.
+    pub broadening: usize,
+    pub own: usize,
+}
+
+/// The function that turns the widths and the shape's own parameters into peaks. Unlike the
+/// terms there is one per pattern.
+pub(crate) trait Shape: Send + Sync {
+    fn parameters(&self) -> Vec<Parameter>;
+
+    /// How far (2θ, degrees) the shape spreads a peak from its position; `None` where it is not
+    /// defined.
+    fn end(&self, position: f64, values: &[f64]) -> Option<f64>;
+
+    fn fwhm(&self, widths: &Widths) -> Result<f64, EngineError>;
+
+    /// What to say about a peak spread over `span` FWHM.
+    fn warning(&self, span: f64, position: f64) -> Option<String>;
+
+    fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError>;
+}
+
+/// Thompson-Cox-Hastings pseudo-Voigt, J. Appl. Cryst. 20 (1987) 79, with the axial divergence of
+/// Finger, Cox & Jephcoat, J. Appl. Cryst. 27 (1994) 892.
+pub(crate) struct PseudoVoigt {
+    /// Variance (deg²) every peak has besides its own.
+    pub floor: f64,
+    pub wavelength: f64,
+    /// Starting values of S/L and H/L.
+    pub axial: Option<[f64; 2]>,
+}
+
+impl Shape for PseudoVoigt {
+    fn parameters(&self) -> Vec<Parameter> {
+        let names = ["pattern/S_L", "pattern/H_L"];
+        let pair = |axial: [f64; 2]| {
+            names.iter().zip(axial).map(|(name, default)| Parameter {
+                limits: [0.0, f64::INFINITY],
+                ..Parameter::new(name, default)
+            })
+        };
+        self.axial.into_iter().flat_map(pair).collect()
+    }
+
+    /// Finger, Cox & Jephcoat, eq. (4) at h = S + H. The whole arc must lie on one side of 90°
+    /// and between 0 and 180°.
+    fn end(&self, position: f64, values: &[f64]) -> Option<f64> {
+        let stretch = 1.0f64.hypot(values.iter().sum());
+        let cosine = position.to_radians().cos() * stretch;
+        (cosine.abs() < 1.0).then(|| cosine.acos().to_degrees())
+    }
+
+    fn fwhm(&self, widths: &Widths) -> Result<f64, EngineError> {
+        TchShape::from_component_fwhm(TchWidths {
+            gaussian_fwhm: (8.0 * LN_2 * (widths.variance.value + self.floor)).sqrt(),
+            lorentzian_fwhm: widths.lorentzian.value,
+        })
+        .map(|shape| shape.total_fwhm)
+        .map_err(upstream)
+    }
+
+    fn warning(&self, span: f64, position: f64) -> Option<String> {
+        (span > AXIAL_SPAN).then(|| {
+            format!(
+                "the axial divergence spreads the line at {position:.3}° over {span:.1} FWHM; above \
+                 {AXIAL_SPAN} its calculated profile is off by more than 0.1 % of the peak height"
+            )
+        })
+    }
+
+    fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
+        let (count, rows) = (peaks.position.len(), peaks.broadening.len());
+        let of = |get: &dyn Fn(&Widths) -> f64| peaks.widths.iter().map(get).collect::<Vec<_>>();
+        let by_parameters = |get: &dyn Fn(&Widths) -> &Effect| {
+            let row = |i: &usize| of(&|w| get(w).by_parameters[*i]);
+            peaks.broadening.iter().flat_map(row).collect::<Vec<_>>()
+        };
+        let contributions = OwnedCwContributions::new(
+            count,
+            rows,
+            OwnedCwContributionArrays {
+                gaussian_variance_deg2: of(&|w| w.variance.value),
+                lorentzian_fwhm_deg: of(&|w| w.lorentzian.value),
+                intensity_multiplier: vec![1.0; count],
+                d_gaussian_variance_d_position: of(&|w| w.variance.by_two_theta),
+                d_lorentzian_fwhm_d_position: of(&|w| w.lorentzian.by_two_theta),
+                d_intensity_multiplier_d_position: vec![0.0; count],
+                d_gaussian_variance_d_parameters: by_parameters(&|w| &w.variance),
+                d_lorentzian_fwhm_d_parameters: by_parameters(&|w| &w.lorentzian),
+                d_intensity_multiplier_d_parameters: vec![0.0; rows * count],
+            },
+        )
+        .map_err(upstream)?;
+        let geometry = match *values {
+            [sample, detector] => Some(FcjGeometry {
+                sample_over_radius: sample,
+                detector_over_radius: detector,
+            }),
+            _ => None,
+        };
+        let accumulation = accumulate_cw_contributions_with_accuracy(
+            GridView::new(x).map_err(upstream)?,
+            peaks.position,
+            peaks.intensity,
+            ConstantWavelengthInstrument {
+                wavelength_angstrom: self.wavelength,
+                u_deg2: 0.0,
+                v_deg2: 0.0,
+                w_deg2: self.floor,
+                x_deg: 0.0,
+                y_deg: 0.0,
+            },
+            contributions.as_view(),
+            geometry,
+            SupportPolicy::FwhmMultiple(SUPPORT_FWHM),
+            ProfileAccuracy::default(),
+            geometry.is_some(),
+            execution(),
+        )
+        .map_err(upstream)?;
+        // PhaseSmith's own five widths come first, then the axial pair if any.
+        const INSTRUMENT: usize = 5;
+        Ok(Profile {
+            accumulation,
+            broadening: INSTRUMENT + values.len(),
+            own: INSTRUMENT,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RAY: Ray = Ray {
+        phase: 0,
+        hkl: [1, 2, 3],
+        cell: [4.0, 5.0, 6.0, 90.0, 100.0, 90.0],
+        line: Line {
+            wavelength: 1.5406,
+            weight: 1.0,
+            width: 5.0e-4,
+        },
+        two_theta: 0.0,
+    };
+
+    fn compare(what: &str, analytic: f64, up: f64, down: f64, step: f64) {
+        let numeric = (up - down) / (2.0 * step);
+        let scale = analytic.abs().max(1.0e-9 * up.abs() / step).max(1.0e-12);
+        println!("{what}: {analytic:e} {numeric:e}");
+        assert!((analytic - numeric).abs() < 1.0e-6 * scale, "{what}");
+    }
+
+    fn check(name: &str, values: &[f64], effect: &dyn Fn(f64, &[f64]) -> Effect) {
+        for two_theta in [10.0, 80.0, 150.0] {
+            let at = effect(two_theta, values);
+            assert_eq!(at.by_parameters.len(), values.len());
+            let (up, down) = (two_theta + 1.0e-4, two_theta - 1.0e-4);
+            compare(
+                &format!("{name} by 2θ at {two_theta}"),
+                at.by_two_theta,
+                effect(up, values).value,
+                effect(down, values).value,
+                1.0e-4,
+            );
+            for i in 0..values.len() {
+                let moved = |sign: f64| {
+                    let mut values = values.to_vec();
+                    values[i] += sign * 1.0e-3;
+                    effect(two_theta, &values).value
+                };
+                compare(
+                    &format!("{name} by {i} at {two_theta}"),
+                    at.by_parameters[i],
+                    moved(1.0),
+                    moved(-1.0),
+                    1.0e-3,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_term_matches_finite_differences() {
+        let ray = |two_theta| Ray { two_theta, ..RAY };
+        for p in [0.0, 0.5, 0.8, 1.0] {
+            check("polarization", &[], &|t, v| {
+                LorentzPolarization(p).intensity(&ray(t), v).unwrap().effect
+            });
+        }
+        check("zero", &[0.02], &|t, v| Zero.shift(&ray(t), v).unwrap());
+        let displacement = Displacement { radius_mm: 217.5 };
+        check("displacement", &[0.1], &|t, v| {
+            displacement.shift(&ray(t), v).unwrap()
+        });
+        check("emission", &[], &|t, v| {
+            Emission.widths(&ray(t), v).unwrap().lorentzian
+        });
+        let resolution = Resolution {
+            floor: 1.0e-6,
+            range: [5.0, 160.0],
+        };
+        let values = [0.03, -0.02, 0.05, 0.04, 0.06];
+        check("variance", &values, &|t, v| {
+            resolution.widths(&ray(t), v).unwrap().variance
+        });
+        check("lorentzian", &values, &|t, v| {
+            resolution.widths(&ray(t), v).unwrap().lorentzian
+        });
+    }
+
+    /// Bragg-Brentano geometry, Cline et al., eqs. (5) and (6), at 2θ = 60° by hand.
+    #[test]
+    fn lorentz_polarization_value() {
+        let ray = Ray {
+            two_theta: 60.0,
+            ..RAY
+        };
+        let factor = LorentzPolarization(0.5).intensity(&ray, &[]).unwrap();
+        let expected = 0.625 / (0.25 * 0.75f64.sqrt());
+        assert!((factor.effect.value - expected).abs() < 1e-12);
+    }
+}

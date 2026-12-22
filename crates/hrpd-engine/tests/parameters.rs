@@ -29,6 +29,7 @@ fn exact() -> (Setup, Params) {
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 1,
         max_iterations: 100,
+        terms: Vec::new(),
     };
     let mut truth = initial_parameters(&setup).unwrap();
     truth.get_mut("g/scale").unwrap().value = 0.01;

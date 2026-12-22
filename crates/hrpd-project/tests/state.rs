@@ -25,6 +25,7 @@ fn project(max_iterations: usize) -> Project {
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 2,
         max_iterations,
+        terms: Vec::new(),
     };
     let mut truth = hrpd_engine::initial_parameters(&setup).unwrap();
     truth.get_mut("g/scale").unwrap().value = 2.0;

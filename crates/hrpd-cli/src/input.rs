@@ -215,6 +215,7 @@ impl Input {
             phases,
             background_terms: self.model.background_terms,
             max_iterations: self.model.max_iterations,
+            terms: Vec::new(),
         })?;
         if let Some(weighting) = &self.data.weighting {
             let weighting = match weighting.as_str() {

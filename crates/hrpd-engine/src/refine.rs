@@ -2,7 +2,7 @@
 
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
 use crate::model::{Cancel, Outcome, Param, Params, Setup, State, Status, Value};
-use crate::pattern::{Column, Condition, Evaluation, Intensities, Model};
+use crate::pattern::{Column, Evaluation, Intensities, Model};
 use crate::tie::Resolved;
 use crate::{EngineError, RFactors, Weighting};
 
@@ -265,23 +265,20 @@ fn refine(
             }
             *value = within;
         }
-        model.check_widths(&now.params)?;
+        model.check_conditions(&now.params)?;
         Ok(now)
     };
     let tied_conditions = tied_limits.iter().flat_map(|(name, [low, high])| {
-        [(-low, 1.0), (*high, -1.0)].map(|(offset, sign)| Condition {
-            offset,
-            terms: vec![((*name).clone(), sign)],
-        })
+        [(-low, 1.0), (*high, -1.0)].map(|(offset, sign)| (offset, vec![((*name).clone(), sign)]))
     });
-    let conditions: Vec<Condition> = (model.width_limits().into_iter())
-        .map(|(_, condition)| condition)
-        .chain(tied_conditions.filter(|condition| condition.offset.is_finite()))
+    let conditions: Vec<(f64, Vec<(String, f64)>)> = (model.conditions().into_iter())
+        .map(|condition| (condition.offset, condition.terms))
+        .chain(tied_conditions.filter(|(offset, _)| offset.is_finite()))
         .collect();
     let constraints = |now: &Resolved| -> Vec<Constraint> {
         conditions
             .iter()
-            .filter_map(|Condition { offset, terms }| {
+            .filter_map(|(offset, terms)| {
                 let mut offset = *offset;
                 let mut coefficients = vec![0.0; named];
                 for (name, c) in terms {
@@ -396,7 +393,7 @@ fn refine(
             }
         }
     }
-    let mut warnings: Vec<String> = model.axial_warning(refined)?.into_iter().collect();
+    let mut warnings: Vec<String> = model.shape_warning(refined)?.into_iter().collect();
     let extracted = &fit.values[named..];
     let zeros = extracted.iter().filter(|&&value| value <= 0.0).count();
     if zeros > 0 {

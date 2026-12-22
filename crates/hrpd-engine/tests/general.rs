@@ -21,6 +21,7 @@ fn setup() -> Setup {
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 1,
         max_iterations: 100,
+        terms: Vec::new(),
     }
 }
 

@@ -28,6 +28,7 @@ fn pattern(span: f64, axial: Option<[f64; 2]>) -> (Setup, Params) {
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 1,
         max_iterations: 50,
+        terms: Vec::new(),
     };
     let mut params = initial_parameters(&setup).unwrap();
     let first = 2.0 * (WAVELENGTH / (2.0 * params["g/a"].value)).asin();
