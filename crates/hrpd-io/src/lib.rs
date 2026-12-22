@@ -1,4 +1,4 @@
-//! Merged powder patterns: 2θ (degrees), intensity and optional standard uncertainty; and
+//! Merged powder patterns: 2θ (degrees) or time of flight (µs), intensity and optional standard uncertainty; and
 //! instrument resolution files.
 
 use std::fmt::Write as _;
@@ -29,17 +29,20 @@ pub enum PatternError {
 }
 
 impl Pattern {
-    /// Columns are separated by blanks or commas; lines starting with `#` are comments.
+    /// Columns are separated by blanks or commas; lines starting with `#` are comments, as is the
+    /// first line `XYDATA` of times of flight. Zeros without an uncertainty at either end lie
+    /// outside what was measured and are left out.
     pub fn parse(text: &str) -> Result<Self, PatternError> {
         let mut two_theta: Vec<f64> = Vec::new();
         let mut intensity = Vec::new();
         let mut sigma = Vec::new();
         let mut columns = None;
+        let mut unmeasured = None;
         for (index, raw) in text.lines().enumerate() {
             let line = index + 1;
             let fail = |reason| PatternError::Line { line, reason };
             let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "XYDATA" {
                 continue;
             }
             let values = trimmed
@@ -58,7 +61,17 @@ impl Pattern {
                 return Err(fail("non-finite value"));
             }
             if two_theta.last().is_some_and(|last| values[0] <= *last) {
-                return Err(fail("2theta is not strictly increasing"));
+                return Err(fail("2theta or time is not strictly increasing"));
+            }
+            if values[1..] == [0.0, 0.0] {
+                if !two_theta.is_empty() {
+                    unmeasured.get_or_insert(line);
+                }
+                continue;
+            }
+            if let Some(line) = unmeasured {
+                let reason = "sigma must be positive between measured points";
+                return Err(PatternError::Line { line, reason });
             }
             two_theta.push(values[0]);
             intensity.push(values[1]);
@@ -134,6 +147,15 @@ mod tests {
         for text in ["1 2\n1 3\n", "1 2\n2 3 1\n", "1 2 0\n", "1 x\n", "1 2\n"] {
             assert!(Pattern::parse(text).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn zeros_without_uncertainty_are_left_out_at_the_ends() {
+        let text = "XYDATA\n# made\n1 0 0\n2 0 0\n3 5 1\n4 0 1\n5 6 1\n6 0 0\n7 0 0\n";
+        let pattern = Pattern::parse(text).unwrap();
+        assert_eq!(pattern.two_theta, [3.0, 4.0, 5.0]);
+        let error = Pattern::parse("1 5 1\n2 0 0\n3 6 1\n").unwrap_err();
+        assert!(error.to_string().starts_with("line 2: sigma"), "{error}");
     }
 
     /// The columns mythen-reduce's `write_xye` prints.
