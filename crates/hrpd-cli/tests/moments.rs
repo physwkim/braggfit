@@ -17,8 +17,8 @@ fn output(method: &str, input: &Path) -> String {
     text
 }
 
-#[test]
-fn a_site_without_a_form_factor_is_named_before_the_r_values() {
+/// tiny.toml as a neutron pattern with one atom that has these moments.
+fn input(name: &str, moments: &str) -> std::path::PathBuf {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let text = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
     let cif = data.join("../../../hrpd-engine/tests/data/general.cif");
@@ -38,13 +38,77 @@ waves = [[0, 0, 0.5]]
 name = "m"
 site = "Pb1"
 form_factor = [{ weight = 1, order = 0, gaussians = [[0, 0], [0, 0], [0, 0]], constant = 1 }]
-moments = [{ real = [0, 0, 3] }]
 "#;
-    let input = Path::new(env!("CARGO_TARGET_TMPDIR")).join("moments.toml");
-    std::fs::write(&input, text + magnetic).unwrap();
+    let input = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&input, text + magnetic + "moments = " + moments).unwrap();
+    input
+}
+
+#[test]
+fn a_site_without_a_form_factor_is_named_before_the_r_values() {
+    let input = input("moments.toml", "[{ real = [0, 0, 3] }]");
     let said = "no form factor given for g/Pb1";
     let text = output("rietveld", &input);
     let (before, _) = text.split_once("Rwp").unwrap();
     assert!(before.contains(said), "{text}");
     assert!(!output("lebail", &input).contains(said));
+}
+
+#[test]
+fn a_moment_can_be_given_by_its_size_and_angles() {
+    let run = |name: &str, moments: &str| {
+        let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+            .args(["params", input(name, moments).to_str().unwrap()])
+            .output()
+            .unwrap();
+        let [out, error] = [done.stdout, done.stderr].map(|b| String::from_utf8(b).unwrap());
+        let of = |line: &&str| line.trim_start().starts_with("g/m/");
+        let lines: Vec<String> = (out.lines().filter(of))
+            .map(|line| {
+                line.split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        (lines, error)
+    };
+    let (angles, error) = run(
+        "angles.toml",
+        "[{ real = { size = 3, theta = 60, phi = -30 } }]",
+    );
+    assert_eq!(
+        angles,
+        [
+            "g/m/phi -30.00000000",
+            "g/m/size 3.00000000",
+            "g/m/theta 60.00000000"
+        ],
+        "{error}"
+    );
+    let (same, _) = run("same.toml", "[{ real = [0, 0, 3] }]\nspherical = true");
+    assert_eq!(
+        same,
+        [
+            "g/m/phi 0.00000000",
+            "g/m/size 3.00000000",
+            "g/m/theta 0.00000000"
+        ]
+    );
+    for (moments, reason) in [
+        ("[{ real = { size = 3, phi = 20 } }]", "one along z no phi"),
+        (
+            "[{ real = { size = 0, theta = 20 } }]",
+            "of size 0 has no angles",
+        ),
+        ("[{ real = { size = -1 } }]", "0 or more"),
+        ("[{ real = { size = 1, chi = 2 } }]", "chi"),
+        (
+            "[{ real = { size = 3 }, imaginary = [1, 0, 0] }]",
+            "all its moments",
+        ),
+    ] {
+        let (_, error) = run("refused.toml", moments);
+        assert!(error.contains(reason), "{error}");
+    }
 }

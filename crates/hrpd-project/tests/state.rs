@@ -173,6 +173,7 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
                 real: [x, 0.0, 0.0],
                 imaginary: [0.0; 3],
             }],
+            spherical: false,
         }]),
     };
     let set = |magnetic| Command::SetMagnetic {

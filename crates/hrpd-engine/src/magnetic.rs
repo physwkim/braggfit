@@ -4,7 +4,7 @@
 use std::f64::consts::TAU;
 
 use hrpd_magnetic as magnetic;
-use magnetic::{Complex64, ModeParameter, Operation, Part, SitePart};
+use magnetic::{Complex64, ModeParameter, Operation, Part, SitePart, Spherical, SphericalAxes};
 use serde::{Deserialize, Serialize};
 
 use crate::displacement::{self, Displacement};
@@ -84,6 +84,13 @@ pub struct MagneticAtom {
     pub form_factor: MagneticFormFactor,
     /// One per propagation vector.
     pub moments: Vec<FourierMoment>,
+    /// The parameters are the size and the angles θ and φ of `real` and of `imaginary` in place of
+    /// their components: `size`, `theta` and `phi`, and `isize`, `itheta` and `iphi`. x is along
+    /// a, y in the plane of a and b, z across it; θ is from z and φ from x towards y, in degrees.
+    /// Where the symmetry leaves one axis there is a size alone, negative for a moment against the
+    /// axis, and where it leaves a plane, one angle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spherical: bool,
 }
 
 fn in_place() -> String {
@@ -266,6 +273,127 @@ struct Tied {
     by: Vec<(usize, f64)>,
 }
 
+/// A component of a moment or a coefficient.
+#[derive(Clone, Debug)]
+enum Raw {
+    Tied(Tied),
+    /// Of `MagneticModel::turned`.
+    Turned {
+        name: String,
+        vector: usize,
+        axis: usize,
+    },
+}
+
+impl Raw {
+    fn name(&self) -> &str {
+        match self {
+            Self::Tied(tied) => &tied.name,
+            Self::Turned { name, .. } => name,
+        }
+    }
+}
+
+/// A vector by its size, which is a parameter, and its direction.
+#[derive(Clone, Debug)]
+struct Turned {
+    size: usize,
+    direction: Direction,
+}
+
+#[derive(Clone, Debug)]
+enum Direction {
+    /// Components along unit vectors parallel to a, b, c, of any length.
+    Axis([f64; 3]),
+    Angles {
+        theta: Angle,
+        phi: Angle,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Angle {
+    Own(usize),
+    Symmetry(f64),
+}
+
+/// With the slopes by the parameters and the cell.
+struct Vector {
+    components: [f64; 3],
+    by: Vec<(By, [f64; 3])>,
+    /// Parameters without a slope, which mean nothing here.
+    idle: Vec<usize>,
+}
+
+impl Angle {
+    fn at(self, own: &[f64]) -> f64 {
+        match self {
+            Self::Own(i) => own[i],
+            Self::Symmetry(value) => value,
+        }
+    }
+}
+
+impl Turned {
+    fn at(&self, axes: &SphericalAxes, cell: [f64; 6], own: &[f64]) -> Vector {
+        let size = own[self.size];
+        match &self.direction {
+            Direction::Axis(along) => {
+                let length = length(cell, *along);
+                let unit = along.map(|v| v / length);
+                let by_cell = [(1, 2), (0, 2), (0, 1)].into_iter().enumerate();
+                let by_cell = by_cell.map(|(k, (i, j))| {
+                    let slope = unit[i] * unit[j] * cell[3 + k].to_radians().sin().to_radians();
+                    (By::Cell(3 + k), unit.map(|v| size * v * slope))
+                });
+                Vector {
+                    components: unit.map(|v| size * v),
+                    by: [(By::Own(self.size), unit)]
+                        .into_iter()
+                        .chain(by_cell)
+                        .collect(),
+                    idle: Vec::new(),
+                }
+            }
+            Direction::Angles { theta, phi } => {
+                let moment = Spherical {
+                    size,
+                    theta: theta.at(own),
+                    phi: phi.at(own),
+                };
+                let slopes = axes.slopes(moment);
+                let mut by = vec![(By::Own(self.size), slopes.size)];
+                let mut idle = Vec::new();
+                for (angle, slope) in [(theta, slopes.theta), (phi, slopes.phi)] {
+                    if let Angle::Own(i) = *angle {
+                        match slope {
+                            Some(slope) => by.push((By::Own(i), slope)),
+                            None => idle.push(i),
+                        }
+                    }
+                }
+                by.extend((3..).map(By::Cell).zip(slopes.cell));
+                Vector {
+                    components: axes.components(moment),
+                    by,
+                    idle,
+                }
+            }
+        }
+    }
+}
+
+/// Of components along unit vectors parallel to a, b, c.
+fn length(cell: [f64; 6], v: [f64; 3]) -> f64 {
+    let [ca, cb, cg] = [3, 4, 5].map(|i| cell[i].to_radians().cos());
+    (dot(v, v) + 2.0 * (v[1] * v[2] * ca + v[0] * v[2] * cb + v[0] * v[1] * cg)).sqrt()
+}
+
+/// Without the rounding of a change of axes: a size of 2 is to be read as 2.
+fn tidy(value: f64) -> f64 {
+    (value * 1.0e10).round() / 1.0e10
+}
+
 /// What a site of the phase is at the values of its parameters.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SiteNow {
@@ -292,7 +420,12 @@ pub(crate) struct MagneticModel {
     generators: Vec<Operation>,
     /// Three per propagation vector, then the moment components or coefficients.
     waves: Vec<Tied>,
-    raw: Vec<Tied>,
+    raw: Vec<Raw>,
+    turned: Vec<Turned>,
+    /// Sizes and angles that the symmetry sets.
+    set: Vec<(String, f64)>,
+    /// Of the phase as it was given.
+    cell: [f64; 6],
     carriers: Vec<Carrier>,
     modes: Option<Vec<ModeSite>>,
     pub(crate) warnings: Vec<String>,
@@ -696,6 +829,9 @@ impl MagneticModel {
             generators,
             waves: Vec::new(),
             raw: Vec::new(),
+            turned: Vec::new(),
+            set: Vec::new(),
+            cell: nuclear.cell,
             carriers: Vec::new(),
             modes: None,
             warnings: Vec::new(),
@@ -780,7 +916,7 @@ impl MagneticModel {
         given: &[f64],
         directions: &[(usize, Vec<f64>)],
     ) -> Result<(), EngineError> {
-        let largest = given.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+        kept_by(what, &names, given, directions)?;
         let first = self.own.len();
         for (axis, _) in directions {
             self.own.push(Own {
@@ -795,23 +931,165 @@ impl MagneticModel {
                 .filter(|(_, (_, direction))| direction[i].abs() > 1.0e-7)
                 .map(|(n, (_, direction))| (first + n, direction[i]))
                 .collect();
-            let tied = Tied {
+            self.raw.push(Raw::Tied(Tied {
                 name,
                 reference: 0.0,
                 by,
-            };
-            let made = tied.at(&self.own.iter().map(|own| own.default).collect::<Vec<_>>());
-            // Not of a NaN either.
-            let kept = (made - given[i]).abs() <= ROUNDING * largest;
-            if !kept {
-                return Err(unsupported(format!(
-                    "{what}: {} = {} is against the magnetic symmetry, which leaves {made}",
-                    tied.name, given[i]
-                )));
-            }
-            self.raw.push(tied);
+            }));
         }
         Ok(())
+    }
+
+    /// The same for a real and an imaginary part by their sizes and angles. What the parameters
+    /// mean must follow from the symmetry and the cell alone: the values of a refinement go on
+    /// with a structure that was written down at others.
+    fn add_turned(
+        &mut self,
+        what: &str,
+        names: Vec<String>,
+        given: &[f64],
+        directions: &[(usize, Vec<f64>)],
+        [atom, wave]: [&str; 2],
+    ) -> Result<(), EngineError> {
+        kept_by(what, &names, given, directions)?;
+        let refuse = |reason: &str| {
+            Err(unsupported(format!(
+                "{what}: {reason}; give it by components"
+            )))
+        };
+        let axes = SphericalAxes::new(self.cell).map_err(refusal)?;
+        let part_of = |(_, v): &(usize, Vec<f64>), part: usize| -> [f64; 3] {
+            std::array::from_fn(|i| v[3 * part + i])
+        };
+        let moves = |v: [f64; 3]| v.iter().any(|x| x.abs() > 1.0e-7);
+        if (directions.iter()).any(|d| moves(part_of(d, 0)) && moves(part_of(d, 1))) {
+            return refuse("the symmetry ties its imaginary part to the real one");
+        }
+        let mut names = names.into_iter();
+        for (part, letter) in ["", "i"].into_iter().enumerate() {
+            let named = |last: &str| format!("{atom}/{letter}{last}{wave}");
+            let moment: [f64; 3] = std::array::from_fn(|i| given[3 * part + i]);
+            let ways: Vec<[f64; 3]> = (directions.iter().map(|d| part_of(d, part)))
+                .filter(|v| moves(*v))
+                .collect();
+            let names = names.by_ref().take(3);
+            let mut add = |last: &str, value: f64| {
+                self.own.push(Own {
+                    name: named(last),
+                    default: tidy(value),
+                    kind: Kind::Coefficient,
+                    reach: None,
+                });
+                self.own.len() - 1
+            };
+            let Spherical { size, theta, phi } = axes.spherical(moment);
+            let turned = match ways[..] {
+                [] => {
+                    self.set.push((named("size"), 0.0));
+                    self.raw.extend(names.map(|name| {
+                        Raw::Tied(Tied {
+                            name,
+                            reference: 0.0,
+                            by: Vec::new(),
+                        })
+                    }));
+                    continue;
+                }
+                [along] => {
+                    let sign = if dot(moment, along) < 0.0 { -1.0 } else { 1.0 };
+                    let size = add("size", sign * length(self.cell, moment));
+                    let direction = axes.spherical(along);
+                    self.set.push((named("theta"), tidy(direction.theta)));
+                    self.set.push((named("phi"), tidy(direction.phi)));
+                    Turned {
+                        size,
+                        direction: Direction::Axis(along),
+                    }
+                }
+                [one, two] => {
+                    let [one, two] = [one, two].map(|v| {
+                        let Spherical { theta, phi, .. } = axes.spherical(v);
+                        let ((st, ct), (sp, cp)) =
+                            (theta.to_radians().sin_cos(), phi.to_radians().sin_cos());
+                        [st * cp, st * sp, ct]
+                    });
+                    let normal: [f64; 3] = std::array::from_fn(|i| {
+                        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                        one[j] * two[k] - one[k] * two[j]
+                    });
+                    let normal = normal.map(|v| v / dot(normal, normal).sqrt());
+                    let size = add("size", size);
+                    let direction = if normal[0].hypot(normal[1]) < 1.0e-6 {
+                        self.set.push((named("theta"), 90.0));
+                        Direction::Angles {
+                            theta: Angle::Symmetry(90.0),
+                            phi: Angle::Own(add("phi", phi)),
+                        }
+                    } else if normal[2].abs() < 1.0e-6 {
+                        let across = tidy(normal[0].atan2(-normal[1]).to_degrees());
+                        // One of the two opposite ones, whatever the rounding.
+                        let across = match across {
+                            v if v > 90.0 => v - 180.0,
+                            v if v <= -90.0 => v + 180.0,
+                            v => v,
+                        };
+                        self.set.push((named("phi"), across));
+                        let same = (phi - across).to_radians().cos() >= 0.0;
+                        Direction::Angles {
+                            theta: Angle::Own(add("theta", if same { theta } else { -theta })),
+                            phi: Angle::Symmetry(across),
+                        }
+                    } else {
+                        return refuse(
+                            "the symmetry keeps it in a plane that is neither that of a and b nor \
+                             across it",
+                        );
+                    };
+                    Turned { size, direction }
+                }
+                _ => Turned {
+                    size: add("size", size),
+                    direction: Direction::Angles {
+                        theta: Angle::Own(add("theta", theta)),
+                        phi: Angle::Own(add("phi", phi)),
+                    },
+                },
+            };
+            let vector = self.turned.len();
+            self.turned.push(turned);
+            self.raw
+                .extend(
+                    names
+                        .enumerate()
+                        .map(|(axis, name)| Raw::Turned { name, vector, axis }),
+                );
+        }
+        Ok(())
+    }
+
+    fn vectors(&self, cell: [f64; 6], own: &[f64]) -> Result<Vec<Vector>, EngineError> {
+        if self.turned.is_empty() {
+            return Ok(Vec::new());
+        }
+        let axes = SphericalAxes::new(cell).map_err(refusal)?;
+        Ok((self.turned.iter())
+            .map(|turned| turned.at(&axes, cell, own))
+            .collect())
+    }
+
+    fn raw_at(&self, vectors: &[Vector], own: &[f64]) -> Vec<f64> {
+        let value = |raw: &Raw| match raw {
+            Raw::Tied(tied) => tied.at(own),
+            Raw::Turned { vector, axis, .. } => vectors[*vector].components[*axis],
+        };
+        self.raw.iter().map(value).collect()
+    }
+
+    /// Angles that mean nothing at these values: both of a moment of size 0, φ of one along z.
+    pub(crate) fn idle(&self, cell: [f64; 6], own: &[f64]) -> Result<Vec<&Own>, EngineError> {
+        let vectors = self.vectors(cell, own)?;
+        let idle = vectors.iter().flat_map(|vector| &vector.idle);
+        Ok(idle.map(|&i| &self.own[i]).collect())
     }
 
     fn add_atom(
@@ -864,7 +1142,13 @@ impl MagneticModel {
                 })
                 .collect();
             let given = [moment.real, moment.imaginary].concat();
-            self.add_raw(&what, names, &given, &allowed(rows, 6))?;
+            let directions = allowed(rows, 6);
+            if atom.spherical {
+                let last = [atom.name.as_str(), &suffix(w)];
+                self.add_turned(&what, names, &given, &directions, last)?;
+            } else {
+                self.add_raw(&what, names, &given, &directions)?;
+            }
         }
         Ok(())
     }
@@ -1065,7 +1349,8 @@ impl MagneticModel {
         own: &[f64],
     ) -> Result<Now, EngineError> {
         let waves: Vec<[f64; 3]> = (0..self.wave_count()).map(|w| self.wave(w, own)).collect();
-        let raw: Vec<f64> = self.raw.iter().map(|tied| tied.at(own)).collect();
+        let vectors = self.vectors(cell, own)?;
+        let raw = self.raw_at(&vectors, own);
         let placed = |carrier: &Carrier| {
             let site = sites[carrier.site];
             let image = &carrier.image;
@@ -1076,6 +1361,12 @@ impl MagneticModel {
         };
         let add = |tied: &Tied| -> Vec<(By, f64)> {
             tied.by.iter().map(|&(n, w)| (By::Own(n), w)).collect()
+        };
+        let add_raw = |raw: &Raw| match raw {
+            Raw::Tied(tied) => add(tied),
+            Raw::Turned { vector, axis, .. } => (vectors[*vector].by.iter())
+                .map(|(by, slope)| (*by, slope[*axis]))
+                .collect(),
         };
         let part = |c: usize, part: SitePart| -> Vec<(By, f64)> {
             let carrier = &self.carriers[c];
@@ -1141,8 +1432,8 @@ impl MagneticModel {
                     ModeParameter::Cell(i) => vec![(By::Cell(i), 1.0)],
                     ModeParameter::WaveVector { wave, axis } => add(&self.waves[3 * wave + axis]),
                     ModeParameter::Site { site, part: which } => match which {
-                        SitePart::Real(m) => add(&self.raw[starts[site] + 2 * m]),
-                        SitePart::Imaginary(m) => add(&self.raw[starts[site] + 2 * m + 1]),
+                        SitePart::Real(m) => add_raw(&self.raw[starts[site] + 2 * m]),
+                        SitePart::Imaginary(m) => add_raw(&self.raw[starts[site] + 2 * m + 1]),
                         which => part(site, which),
                     },
                 })
@@ -1184,9 +1475,11 @@ impl MagneticModel {
                 magnetic::Parameter::Cell(i) => vec![(By::Cell(i), 1.0)],
                 magnetic::Parameter::WaveVector { wave, axis } => add(&self.waves[3 * wave + axis]),
                 magnetic::Parameter::Atom { atom, part: which } => match which {
-                    Part::Real { wave, axis } => add(&self.raw[6 * (atom * count + wave) + axis]),
+                    Part::Real { wave, axis } => {
+                        add_raw(&self.raw[6 * (atom * count + wave) + axis])
+                    }
                     Part::Imaginary { wave, axis } => {
-                        add(&self.raw[6 * (atom * count + wave) + 3 + axis])
+                        add_raw(&self.raw[6 * (atom * count + wave) + 3 + axis])
                     }
                     Part::Position(i) => part(atom, SitePart::Position(i)),
                     Part::Occupancy => part(atom, SitePart::Occupancy),
@@ -1201,12 +1494,17 @@ impl MagneticModel {
     }
 
     /// The structure at other values, to be saved.
-    pub(crate) fn refined(&self, spec: &Magnetic, own: &[f64]) -> Magnetic {
+    pub(crate) fn refined(
+        &self,
+        spec: &Magnetic,
+        cell: [f64; 6],
+        own: &[f64],
+    ) -> Result<Magnetic, EngineError> {
         let mut spec = spec.clone();
         for (w, wave) in spec.waves.iter_mut().enumerate() {
             *wave = self.wave(w, own);
         }
-        let mut raw = self.raw.iter().map(|tied| tied.at(own));
+        let mut raw = self.raw_at(&self.vectors(cell, own)?, own).into_iter();
         let mut next = || raw.next().unwrap_or_default();
         match &mut spec.moments {
             Moments::Atoms(atoms) => {
@@ -1222,16 +1520,66 @@ impl MagneticModel {
                 }
             }
         }
-        spec
+        Ok(spec)
     }
 
     /// Value and sources of a quantity that is not a parameter.
     pub(crate) fn absent(&self, name: &str) -> Option<(f64, Vec<&str>)> {
-        let tied = (self.waves.iter().chain(&self.raw)).find(|tied| tied.name == name)?;
+        if let Some((_, value)) = self.set.iter().find(|(set, _)| set == name) {
+            return Some((*value, Vec::new()));
+        }
         let defaults: Vec<f64> = self.own.iter().map(|own| own.default).collect();
-        let sources = tied.by.iter().map(|(n, _)| self.own[*n].name.as_str());
-        Some((tied.at(&defaults), sources.collect()))
+        let named = |i: usize| self.own[i].name.as_str();
+        let tied = |tied: &Tied| {
+            let sources = tied.by.iter().map(|(n, _)| named(*n));
+            Some((tied.at(&defaults), sources.collect()))
+        };
+        if let Some(wave) = self.waves.iter().find(|tied| tied.name == name) {
+            return tied(wave);
+        }
+        match self.raw.iter().find(|raw| raw.name() == name)? {
+            Raw::Tied(own) => tied(own),
+            Raw::Turned { vector, axis, .. } => {
+                let now = self
+                    .vectors(self.cell, &defaults)
+                    .ok()?
+                    .swap_remove(*vector);
+                let mut sources: Vec<usize> = (now.by.iter())
+                    .filter_map(|(by, _)| match by {
+                        By::Own(i) => Some(*i),
+                        _ => None,
+                    })
+                    .collect();
+                sources.extend(now.idle);
+                let sources = sources.into_iter().map(named).collect();
+                Some((now.components[*axis], sources))
+            }
+        }
     }
+}
+
+/// Refuses values that the directions left by the symmetry do not make up.
+fn kept_by(
+    what: &str,
+    names: &[String],
+    given: &[f64],
+    directions: &[(usize, Vec<f64>)],
+) -> Result<(), EngineError> {
+    let largest = given.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+    for (i, name) in names.iter().enumerate() {
+        let made: f64 = (directions.iter())
+            .map(|(axis, direction)| given[*axis] * direction[i])
+            .sum();
+        // Not of a NaN either.
+        let kept = (made - given[i]).abs() <= ROUNDING * largest;
+        if !kept {
+            return Err(unsupported(format!(
+                "{what}: {name} = {} is against the magnetic symmetry, which leaves {made}",
+                given[i]
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl Tied {
@@ -1325,6 +1673,7 @@ mod tests {
                 image: in_place(),
                 form_factor: made_up(),
                 moments: moments.to_vec(),
+                spherical: false,
             }]),
         }
     }
@@ -1472,7 +1821,8 @@ mod tests {
             let mut taken = Vec::new();
             for &i in &free {
                 own[i] = 1.0;
-                let Moments::Atoms(atoms) = model.refined(&spec, &own).moments else {
+                let Moments::Atoms(atoms) = model.refined(&spec, case.0, &own).unwrap().moments
+                else {
                     unreachable!()
                 };
                 own[i] = 0.0;
@@ -1492,6 +1842,96 @@ mod tests {
                 assert_eq!(accepted(case, moment), inside, "case {n}, component {c}");
             }
         }
+    }
+
+    /// Of every case that has them, with the cell bent where it would hide its slopes.
+    #[test]
+    fn components_have_their_slopes_by_size_angles_and_cell() {
+        let names = |spec: &Magnetic, nuclear: &Nuclear| -> Vec<String> {
+            let model = MagneticModel::new(spec, nuclear).unwrap();
+            let own = model.own.iter().filter(|own| own.kind == Kind::Coefficient);
+            own.map(|own| own.name.clone()).collect()
+        };
+        let mut seen = Vec::new();
+        for (n, case) in CASES.iter().enumerate() {
+            let &(cell, group, wave, operations, position, count) = case;
+            let nuclear = nuclear(cell, group, position);
+            let plain = MagneticModel::new(
+                &atoms(&[wave], operations, &[FourierMoment::default()]),
+                &nuclear,
+            )
+            .unwrap();
+            let mut own: Vec<f64> = plain.own.iter().map(|own| own.default).collect();
+            let free = (0..own.len()).filter(|&i| plain.own[i].kind == Kind::Coefficient);
+            for (step, i) in free.enumerate() {
+                own[i] = [1.3, -0.7, 2.1, 0.4, 1.9, -1.1][step];
+            }
+            let mut spec = atoms(&[wave], operations, &[FourierMoment::default()]);
+            spec = plain.refined(&spec, cell, &own).unwrap();
+            let Moments::Atoms(list) = &mut spec.moments else {
+                unreachable!()
+            };
+            let given = list[0].moments[0];
+            list[0].spherical = true;
+            let model = match MagneticModel::new(&spec, &nuclear) {
+                Ok(model) => model,
+                Err(error) => {
+                    let error = error.to_string();
+                    assert!(error.contains("by components"), "case {n}: {error}");
+                    continue;
+                }
+            };
+            let now = names(&spec, &nuclear);
+            assert_eq!(now.len(), count, "case {n}: {now:?}");
+            seen.push((n, now));
+            let own: Vec<f64> = model.own.iter().map(|own| own.default).collect();
+            let Moments::Atoms(back) = model.refined(&spec, cell, &own).unwrap().moments else {
+                unreachable!()
+            };
+            let back = back[0].moments[0];
+            for (a, b) in ([back.real, back.imaginary].concat().iter())
+                .zip([given.real, given.imaginary].concat())
+            {
+                assert!((a - b).abs() < 1.0e-9, "case {n}: {back:?} {given:?}");
+            }
+            let mut bent = cell;
+            for (k, by) in [3.0, -4.0, 5.0].into_iter().enumerate() {
+                bent[3 + k] += by;
+            }
+            let vectors = model.vectors(bent, &own).unwrap();
+            let sources = (0..own.len()).map(By::Own).chain((3..6).map(By::Cell));
+            for by in sources {
+                let at = |step: f64| {
+                    let (mut own, mut cell) = (own.clone(), bent);
+                    match by {
+                        By::Own(i) => own[i] += step,
+                        By::Cell(i) => cell[i] += step,
+                        _ => unreachable!(),
+                    }
+                    model.vectors(cell, &own).unwrap()
+                };
+                let (one, two) = ((at(1.0e-3), at(-1.0e-3)), (at(2.0e-3), at(-2.0e-3)));
+                for (v, vector) in vectors.iter().enumerate() {
+                    let slope = vector.by.iter().find(|(source, _)| *source == by);
+                    let slope = slope.map_or([0.0; 3], |(_, slope)| *slope);
+                    for (i, slope) in slope.into_iter().enumerate() {
+                        let half = |(up, down): &(Vec<Vector>, Vec<Vector>)| {
+                            up[v].components[i] - down[v].components[i]
+                        };
+                        let numeric = (8.0 * half(&one) - half(&two)) / 12.0e-3;
+                        assert!(
+                            (numeric - slope).abs() < 1.0e-9,
+                            "case {n}, vector {v}, component {i}: {numeric} {slope}"
+                        );
+                    }
+                }
+            }
+        }
+        println!("{seen:?}");
+        let has = |wanted: &[&str]| seen.iter().any(|(_, names)| names == wanted);
+        assert!(has(&["Fe/size"]));
+        assert!(has(&["Fe/size", "Fe/phi"]));
+        assert!(has(&["Fe/size", "Fe/theta", "Fe/phi"]));
     }
 
     #[test]
@@ -1591,7 +2031,8 @@ mod tests {
         assert_eq!(names(&tied), ["Fe/c1"]);
         let model = MagneticModel::new(&tied, &nuclear).unwrap();
         assert_eq!(model.absent("Fe/c2"), Some((-1.5, vec!["Fe/c1"])));
-        let Moments::Modes(sites) = model.refined(&tied, &[2.0]).moments else {
+        let Moments::Modes(sites) = model.refined(&tied, model.cell, &[2.0]).unwrap().moments
+        else {
             unreachable!()
         };
         assert_eq!(

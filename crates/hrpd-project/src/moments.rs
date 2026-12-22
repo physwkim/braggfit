@@ -351,6 +351,7 @@ mod tests {
             image: "x,y,z".into(),
             form_factor: given(),
             moments: moments.clone(),
+            spherical: false,
         };
         let magnetic = Magnetic {
             nuclear: true,

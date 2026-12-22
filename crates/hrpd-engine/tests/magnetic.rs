@@ -266,6 +266,7 @@ fn atom(name: &str, site: &str, image: &str, [real, imaginary]: [[f64; 3]; 2]) -
         image: image.into(),
         form_factor: form_factor(),
         moments: vec![FourierMoment { real, imaginary }],
+        spherical: false,
     }
 }
 

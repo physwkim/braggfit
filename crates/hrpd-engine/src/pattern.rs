@@ -34,6 +34,8 @@ use crate::{
     upstream,
 };
 
+/// Part of a pattern below which a slope by a moment is rounding.
+const ROUNDED: f64 = 1.0e-12;
 /// Free cell lengths stay within this fraction of their value, angles within one degree.
 const LATTICE_RANGE: f64 = 0.01;
 const COORDINATE_TOLERANCE: f64 = 1.0e-4;
@@ -1114,6 +1116,19 @@ impl<'a> Model<'a> {
         Ok(self.phases[p].indices(&self.own(p, params)?))
     }
 
+    /// Angles of moments that mean nothing at these values.
+    pub fn idle(&self, params: &Params) -> Result<Vec<String>, EngineError> {
+        let mut found = Vec::new();
+        for (p, phase) in self.phases.iter().enumerate() {
+            if let Some(magnetic) = &phase.magnetic {
+                let idle = magnetic.idle(self.cell(p, params)?, &self.own(p, params)?)?;
+                let names = idle.iter().map(|own| &own.name);
+                found.extend(names.map(|name| format!("{}/{name}", self.setup.phases[p].name)));
+            }
+        }
+        Ok(found)
+    }
+
     /// Furthest (Å⁻¹) the bounds let every propagation vector move, in any cell of `corners`.
     fn wave_reach(
         &self,
@@ -1881,7 +1896,7 @@ impl<'a> Model<'a> {
             let occupancy = self.site_values(p, params, "occ")?;
             let displacements = self.displacements(p, params)?;
             if let (Some(magnetic), Some(spec)) = (&self.phases[p].magnetic, &mut phase.magnetic) {
-                *spec = magnetic.refined(spec, &self.own(p, params)?);
+                *spec = magnetic.refined(spec, self.cell(p, params)?, &self.own(p, params)?)?;
             }
             let cell = phase.structure.cell;
             let atoms = xyz.len();
@@ -2901,16 +2916,30 @@ impl<'a> Model<'a> {
                 Slot::Coordinate(p, ..)
                 | Slot::Occupancy(p, _)
                 | Slot::UIso(p, _)
-                | Slot::UAniso(p, ..)
-                | Slot::Moment(p, _) => accumulate(p, &|peak, p, r| {
-                    (
-                        peaks.scale[p]
-                            * peaks.factor[peak].value
-                            * peaks.gain[peak]
-                            * structural(peak, p, r, slot),
-                        0.0,
-                    )
+                | Slot::UAniso(p, ..) => accumulate(p, &|peak, p, r| {
+                    let factor = peaks.scale[p] * peaks.factor[peak].value * peaks.gain[peak];
+                    (factor * structural(peak, p, r, slot), 0.0)
                 }),
+                Slot::Moment(p, _) => {
+                    let factor =
+                        |peak: usize| peaks.scale[p] * peaks.factor[peak].value * peaks.gain[peak];
+                    let values = accumulate(p, &|peak, p, r| {
+                        (factor(peak) * structural(peak, p, r, slot), 0.0)
+                    });
+                    // An angle that a powder does not tell leaves the rounding of what cancels,
+                    // and the refinement would follow it.
+                    let parts = accumulate(p, &|peak, p, r| {
+                        let whole = peaks.scale[p] * peaks.factor[peak].value;
+                        let slope = factor(peak) * structural(peak, p, r, slot);
+                        (slope.abs() + (whole * peaks.strength[peak]).abs(), 0.0)
+                    });
+                    let largest =
+                        |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                    match largest(&values) > ROUNDED * largest(&parts) {
+                        true => values,
+                        false => vec![0.0; points],
+                    }
+                }
             };
             Column { start: 0, values }
         });
@@ -3880,6 +3909,7 @@ mod tests {
                     },
                 })
                 .collect(),
+            spherical: false,
         };
         crate::Magnetic {
             nuclear,
@@ -3919,6 +3949,48 @@ mod tests {
             check_setup(&setup, &Intensities::Extracted(&[]), false);
             let own = crate::MagneticLines::new(0, &setup.phases[0]).unwrap();
             setup.terms.push(Arc::new(own));
+            check_setup(&setup, &Intensities::Structure, true);
+        }
+    }
+
+    fn by_angles(setup: &mut Setup) {
+        let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
+        let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {
+            unreachable!()
+        };
+        atoms.iter_mut().for_each(|atom| atom.spherical = true);
+    }
+
+    #[test]
+    fn derivatives_by_the_size_and_angles_of_a_moment_match_finite_differences() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/oblique.cif");
+        for (oblique, waves) in [
+            (false, &[[0.0; 3]][..]),
+            (true, &[[0.0; 3]]),
+            (true, &[[0.13, 0.21, 0.0], [0.0, 0.5, 0.0]]),
+        ] {
+            let mut setup = directional(waves, true);
+            if oblique {
+                let magnetic = setup.phases[0].magnetic.take();
+                setup.phases[0] = Phase::from_cif("g", &path).unwrap();
+                setup.phases[0].magnetic = magnetic;
+            }
+            let of = |setup: &Setup| {
+                let params = initial_parameters(setup).unwrap();
+                let model = Model::new(setup).unwrap();
+                let model = model.with_reflections(&params).unwrap();
+                let made = model.evaluate(&params, &Intensities::Structure, &[]);
+                (made.unwrap().y, params)
+            };
+            let (components, _) = of(&setup);
+            by_angles(&mut setup);
+            let (angles, params) = of(&setup);
+            assert!(params.contains_key("g/one/phi") && !params.contains_key("g/one/mx"));
+            assert_eq!(params.contains_key("g/one/itheta"), waves.len() > 1);
+            let largest = components.iter().fold(0.0_f64, |m, v| m.max(*v));
+            for (a, b) in components.iter().zip(&angles) {
+                assert!((a - b).abs() < 1.0e-9 * largest, "{a} {b}");
+            }
             check_setup(&setup, &Intensities::Structure, true);
         }
     }

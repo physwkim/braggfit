@@ -464,6 +464,27 @@ fn refine(
             .collect();
         Ok(constraints)
     };
+    // The unknowns that move such parameters alone, with the first of these.
+    let idle = |now: &Resolved| -> Result<Vec<(usize, String)>, EngineError> {
+        let names = stack.idle(&now.params)?;
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut found: Vec<Option<(usize, String)>> = vec![None; named];
+        let mut moves = vec![false; named];
+        for name in now.params.keys() {
+            for (unknown, slope) in now.slopes(name).into_iter().enumerate() {
+                if slope != 0.0 {
+                    match names.contains(name) {
+                        true => found[unknown] = Some((unknown, name.clone())),
+                        false => moves[unknown] = true,
+                    }
+                }
+            }
+        }
+        let alone = found.into_iter().zip(moves).filter(|(_, moves)| !moves);
+        Ok(alone.filter_map(|(found, _)| found).collect())
+    };
     let evaluate = |values: &[f64]| {
         let now = at(values)?;
         let intensities = extracted.as_ref().map(|_| &values[named..]);
@@ -488,6 +509,10 @@ fn refine(
             y: all.y,
             columns,
             constraints: constraints(&now)?,
+            idle: idle(&now)?
+                .into_iter()
+                .map(|(unknown, _)| unknown)
+                .collect(),
             detail: all.background,
         })
     };
@@ -641,6 +666,13 @@ fn refine(
             background: background.to_vec(),
         });
     }
+    warnings.extend(idle(&now)?.into_iter().map(|(_, name)| {
+        format!(
+            "{name} stays at {}, without an esd: a moment of size 0 has no angles, and one along \
+             the axis that theta is from has no phi",
+            refined[&name].value
+        )
+    }));
     let extracted = &fit.values[named..];
     let zeros = extracted.iter().filter(|&&value| value <= 0.0).count();
     if zeros > 0 {

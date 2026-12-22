@@ -297,6 +297,7 @@ pub fn with_atom(
         image: "x,y,z".into(),
         form_factor: form_factor.unwrap_or_else(constant),
         moments,
+        spherical: false,
     });
     magnetic.moments = Moments::Atoms(atoms);
     Ok(magnetic)
@@ -319,6 +320,7 @@ pub fn as_components(phase: &Phase, magnetic: &Magnetic) -> Result<Magnetic, Str
                 image: image.clone(),
                 form_factor: own.form_factor.clone(),
                 moments: one.moments,
+                spherical: false,
             });
         }
     }

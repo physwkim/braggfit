@@ -209,12 +209,19 @@ moments = [{ real = [0, 0, 3.8], imaginary = [0, 0, 0] }]     # one for each k, 
 ```
 
 The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
-with components along unit vectors parallel to a, b and c. Parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with
-`_2` for the second k) and `<phase>/kx` to `kz`; only those that the operations leave free exist. In place of `atoms`,
-`modes` takes basis vectors: `images`, and `modes = [{ amplitudes = […], real = 1 }]` with [re, im] of three components
-for each image; their coefficients are `<phase>/<name>/c1` and `s1` for the imaginary part. The project file keeps the
-coefficients of the form factor and the name of its ion, not the table. `magnetic_widths = true` under `[[phase]]` adds `<phase>/magnetic_U`,
-`_W`, `_X`, `_Y` and `_shift` for the magnetic lines alone.
+with components along unit vectors parallel to a, b and c. With `real = { size = 3.8, theta = 90, phi = 30 }`, or with
+`spherical = true` beside `moments`, the parameters are the size and the angles in degrees instead:
+`<phase>/<name>/size`, `theta` and `phi`, and `isize`, `itheta` and `iphi` of the imaginary part. x is along a, y in the
+plane of a and b and z across it; θ is from z, φ from x towards y. So a size can be fixed and the angles of two atoms
+tied. Where the operations leave an axis there is a size alone, negative for a moment against it, and where they leave a
+plane one angle. An angle that means nothing, φ of a moment along z or both of a moment of size 0, stays where it is,
+without an esd, and the fit says so; one that the powder does not tell, as φ in a uniaxial crystal, ends the fit as not
+determined by the data. By components, the parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with `_2` for the
+second k) and `<phase>/kx` to `kz`; only those that the operations leave free exist. In place of `atoms`, `modes` takes
+basis vectors: `images`, and `modes = [{ amplitudes = […], real = 1 }]` with [re, im] of three components for each
+image; their coefficients are `<phase>/<name>/c1` and `s1` for the imaginary part. The project file keeps the
+coefficients of the form factor and the name of its ion, not the table. `magnetic_widths = true` under `[[phase]]` adds
+`<phase>/magnetic_U`, `_W`, `_X`, `_Y` and `_shift` for the magnetic lines alone.
 
 A magnetic refinement starts from a nuclear one whose scale, cell and widths have converged. The scale stays free: the
 moment is measured against it. No table of magnetic form factors is shipped, because its licence is not settled;

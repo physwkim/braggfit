@@ -1760,6 +1760,7 @@ fn magnetic(wave: [f64; 3], operations: &[&str], site: &str, moment: [[f64; 3]; 
             image: "x,y,z".into(),
             form_factor: form_factor(),
             moments: vec![FourierMoment { real, imaginary }],
+            spherical: false,
         }]),
     }
 }
@@ -1809,6 +1810,72 @@ const ANTIFERROMAGNET: Case = Case {
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
+    ..RIETVELD
+};
+
+fn by_angles(setup: &mut Setup) {
+    let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
+    let Moments::Atoms(atoms) = &mut magnetic.moments else {
+        unreachable!()
+    };
+    atoms.iter_mut().for_each(|atom| atom.spherical = true);
+}
+
+/// The same crystal with its moment by size and angles.
+const ANGLES: Case = Case {
+    prepare: |setup| {
+        (ANTIFERROMAGNET.prepare)(setup);
+        by_angles(setup);
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/z", 0.31),
+        ("g/O1/y", 0.35),
+        ("g/m/size", 5.4),
+        ("g/m/theta", 42.0),
+        ("g/m/phi", -33.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// Two atoms, one of a size that is known, with their moments in one plane through z.
+const IN_ONE_PLANE: Case = Case {
+    prepare: |setup| {
+        (ANGLES.prepare)(setup);
+        let Moments::Atoms(atoms) = &mut setup.phases[0].magnetic.as_mut().unwrap().moments else {
+            unreachable!()
+        };
+        let mut second = atoms[0].clone();
+        second.name = "n".into();
+        second.site = "O1".into();
+        second.moments[0].real = [-1.5, 1.0, 1.0];
+        atoms.push(second);
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/m/size", 5.4),
+        ("g/m/theta", 42.0),
+        ("g/m/phi", -33.0),
+        ("g/n/size", 2.0),
+        ("g/n/theta", 65.0),
+        ("g/n/phi", 147.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    free: |name| name != "g/m/size" && name != "g/n/phi",
+    ties: &[("g/n/phi", "{g/m/phi} + 180")],
     ..RIETVELD
 };
 
@@ -2037,6 +2104,92 @@ fn symmetry_leaves_the_free_components_of_a_moment() {
 #[test]
 fn antiferromagnet_pulls_are_standard_normal() {
     pulls_are_standard_normal(&ANTIFERROMAGNET, [0.446, 0.696, 1.328]);
+}
+
+#[test]
+fn angles_of_a_moment_recover_the_truth() {
+    recovers_the_truth(&ANGLES);
+}
+
+#[test]
+fn angles_of_a_moment_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&ANGLES, [0.446, 0.696, 1.328]);
+}
+
+#[test]
+fn a_known_size_and_moments_in_one_plane_recover_the_truth() {
+    recovers_the_truth(&IN_ONE_PLANE);
+}
+
+/// φ of a moment along z, and both angles of one of size 0.
+#[test]
+fn an_angle_that_means_nothing_is_held_with_a_warning() {
+    for (size, idle) in [(4.0, &["g/m/phi"][..]), (0.0, &["g/m/theta", "g/m/phi"])] {
+        let mut setup = blank_setup(ANGLES.cif);
+        (ANGLES.prepare)(&mut setup);
+        let mut params = initial_parameters(&setup).unwrap();
+        for (name, value) in [("size", size), ("theta", 0.0), ("phi", 25.0)] {
+            params.get_mut(&format!("g/m/{name}")).unwrap().value = value;
+        }
+        params.get_mut("g/scale").unwrap().value = 0.1;
+        params.get_mut("pattern/background/0").unwrap().value = 50.0;
+        let mut experiment = Experiment::from(setup);
+        let truth = (RIETVELD.pattern)(&experiment, &params);
+        data(&mut experiment).intensity = truth;
+        params.get_mut("g/scale").unwrap().value = 0.11;
+        for name in ["g/scale", "pattern/background/0"].iter().chain(idle) {
+            params.get_mut(*name).unwrap().state = State::Free {
+                min: None,
+                max: None,
+            };
+        }
+        let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
+        assert_eq!(
+            outcome.status,
+            Status::Converged,
+            "{:?}",
+            outcome.unresolved
+        );
+        assert!((fitted(&outcome, "g/scale") - 0.1).abs() < 1.0e-6);
+        for name in idle {
+            assert_eq!(fitted(&outcome, name), params[*name].value);
+            let value = outcome.values.iter().find(|v| v.name == *name).unwrap();
+            assert_eq!(value.esd, None);
+            let told = |warning: &&String| warning.starts_with(&format!("{name} stays at"));
+            assert_eq!(outcome.warnings.iter().filter(told).count(), 1);
+        }
+    }
+}
+
+/// Of a powder of a uniaxial crystal (Shirane, Acta Cryst. 12 (1959) 282).
+#[test]
+fn a_powder_does_not_tell_phi_in_a_uniaxial_crystal() {
+    let mut setup = blank_setup(ON_AN_AXIS.cif);
+    neutrons(&mut setup, &[("Zn1", 5.7), ("O1", 5.8)]);
+    let moment = [[2.0, 0.5, 2.0], [0.0; 3]];
+    setup.phases[0].magnetic = Some(magnetic([0.0; 3], &[], "Zn1", moment));
+    by_angles(&mut setup);
+    let mut params = initial_parameters(&setup).unwrap();
+    params.get_mut("pattern/background/0").unwrap().value = 50.0;
+    let mut experiment = Experiment::from(setup);
+    let truth = (RIETVELD.pattern)(&experiment, &params);
+    data(&mut experiment).intensity = truth;
+    for name in ["g/scale", "g/m/theta", "g/m/phi"] {
+        params.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    params.get_mut("g/scale").unwrap().value *= 1.05;
+    let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
+    assert!(
+        matches!(&outcome.status, Status::NotConverged(why) if why.contains("g/m/phi")),
+        "{:?}",
+        outcome.status
+    );
+    let esd = |name: &str| outcome.values.iter().find(|v| v.name == name).unwrap().esd;
+    assert_eq!(esd("g/m/phi"), None);
+    assert!(esd("g/m/theta").is_some());
 }
 
 #[test]

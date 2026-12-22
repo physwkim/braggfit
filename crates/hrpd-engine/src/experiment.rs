@@ -384,6 +384,19 @@ impl<'a> Stack<'a> {
         Ok(limits)
     }
 
+    /// Parameters that mean nothing at these values.
+    pub fn idle(&self, params: &Params) -> Result<Vec<String>, EngineError> {
+        let mut found = Vec::new();
+        for part in &self.parts {
+            for local in part.model.idle(&part.local(params)?)? {
+                let mut names = part.names.iter();
+                let name = names.find(|(l, _)| *l == local);
+                found.push(name.map_or(local, |(_, name)| name.clone()));
+            }
+        }
+        Ok(found)
+    }
+
     pub fn check_conditions(&self, params: &Params) -> Result<(), EngineError> {
         self.parts.iter().try_for_each(|part| {
             let checked = part.model.check_conditions(&part.local(params)?);

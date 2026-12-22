@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use hrpd_engine::{
@@ -257,7 +258,19 @@ fn everything() -> Project {
         },
         Command::SetTerms {
             pattern: "two".into(),
-            terms: vec![TermSpec::MagneticLines { phase: 0 }],
+            terms: vec![
+                TermSpec::MagneticLines { phase: 0 },
+                TermSpec::CorrelatedStrain {
+                    phase: 0,
+                    components: [0, 1]
+                        .map(|i| StrainComponent {
+                            form: std::array::from_fn(|j| f64::from(i == j)),
+                            start: 1.0e-3 / 3.0,
+                        })
+                        .to_vec(),
+                    mixing: 0.25,
+                },
+            ],
         },
         Command::SetState {
             name: "g/kx".into(),
@@ -317,28 +330,30 @@ fn everything() -> Project {
 }
 
 fn magnetic() -> Magnetic {
+    let atom = |name: &str, site: &str, spherical| MagneticAtom {
+        name: name.into(),
+        site: site.into(),
+        image: "x,y,z".into(),
+        form_factor: MagneticFormFactor {
+            ion: Some("Mn3+".into()),
+            terms: vec![RadialTerm {
+                weight: 1.0,
+                order: 0,
+                gaussians: [[0.4, 12.0], [0.5, 5.0], [0.1 + 0.2, 0.5]],
+                constant: -0.2,
+            }],
+        },
+        moments: vec![FourierMoment {
+            real: [1.0, 0.0, 0.1 + 0.2],
+            imaginary: [0.0, 2.0, 0.0],
+        }],
+        spherical,
+    };
     Magnetic {
         nuclear: true,
         waves: vec![[0.1 + 0.2, 0.0, 0.0]],
         operations: vec!["x1,x2,x3,x4,1".into()],
-        moments: Moments::Atoms(vec![MagneticAtom {
-            name: "m".into(),
-            site: "Pb1".into(),
-            image: "x,y,z".into(),
-            form_factor: MagneticFormFactor {
-                ion: Some("Mn3+".into()),
-                terms: vec![RadialTerm {
-                    weight: 1.0,
-                    order: 0,
-                    gaussians: [[0.4, 12.0], [0.5, 5.0], [0.1 + 0.2, 0.5]],
-                    constant: -0.2,
-                }],
-            },
-            moments: vec![FourierMoment {
-                real: [1.0, 0.0, 0.1 + 0.2],
-                imaginary: [0.0, 2.0, 0.0],
-            }],
-        }]),
+        moments: Moments::Atoms(vec![atom("m", "Pb1", false), atom("n", "O1", true)]),
     }
 }
 
@@ -644,11 +659,11 @@ fn a_bank_of_times_survives() {
 #[test]
 fn a_file_of_every_version_can_still_be_read() {
     let directory = directory("kept");
-    for version in 1..=VERSION {
+    let check = |version: u32| {
         let kept = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("tests/data/version-{version}.json"));
         let opened = Project::open(&kept).unwrap();
-        let again = directory.join("p.json");
+        let again = directory.join(format!("{version}.json"));
         save(&opened, &again).unwrap();
         let [old, new] = [&kept, &again].map(|path| std::fs::read_to_string(path).unwrap());
         let numbered = |number| format!("\"format_version\":{number},");
@@ -656,7 +671,18 @@ fn a_file_of_every_version_can_still_be_read() {
             .trim_end()
             .replacen(&numbered(version), &numbered(VERSION), 1);
         assert!(old == new, "the format has changed since version {version}");
-    }
+    };
+    let next = AtomicU32::new(1);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(4));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let version @ 1..=VERSION = next.fetch_add(1, Ordering::Relaxed) {
+                    check(version);
+                }
+            });
+        }
+    });
 }
 
 #[test]
@@ -777,6 +803,36 @@ fn an_empty_project_waits_for_its_model() {
     let again = Project::open(&path).unwrap();
     assert_eq!(history(&again).len(), 2);
     assert_eq!(again.snapshot().params, full.snapshot().params);
+}
+
+#[test]
+fn the_angles_of_a_moment_survive() {
+    let directory = directory("angles");
+    let mut setup = setup(50);
+    setup.radiation = Radiation::Neutron;
+    setup.phases[0].magnetic = Some(magnetic());
+    let project = Project::new(setup).unwrap();
+    let set = |name: &str, value| {
+        let name = name.into();
+        project.execute(Command::Set { name, value }).unwrap();
+    };
+    // Along the pole the components say nothing of φ.
+    for (name, value) in [("size", 2.5), ("theta", 0.0), ("phi", 100.0 / 3.0)] {
+        set(&format!("g/n/{name}"), value);
+    }
+    project
+        .execute(Command::SetState {
+            name: "g/n/iphi".into(),
+            state: State::Tied(Formula::parse("{g/n/phi} + 90").unwrap()),
+        })
+        .unwrap();
+    let path = directory.join("p.json");
+    save(&project, &path).unwrap();
+    let opened = Project::open(&path).unwrap();
+    let (before, after) = (project.snapshot(), opened.snapshot());
+    assert_eq!(before.params, after.params);
+    assert_eq!(after.params["g/n/phi"].value, 100.0 / 3.0);
+    assert!(!after.params.contains_key("g/n/mx") && after.params.contains_key("g/m/mx"));
 }
 
 #[test]

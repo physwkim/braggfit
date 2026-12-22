@@ -49,6 +49,9 @@ pub(crate) struct Point<T> {
     pub columns: Vec<Column>,
     /// Linearized at this point, where they must hold.
     pub constraints: Vec<Constraint>,
+    /// Unknowns that mean nothing here. Without a slope they stay where they are, and the fit does
+    /// not count as undetermined for it.
+    pub idle: Vec<usize>,
     pub detail: T,
 }
 
@@ -364,7 +367,7 @@ impl Problem<'_> {
             };
             let mut undetermined: Vec<usize> = flat
                 .into_iter()
-                .filter(|&i| !unknowns[i].degenerate)
+                .filter(|i| !unknowns[*i].degenerate && !point.idle.contains(i))
                 .collect();
             let start: Vec<Place> = (quadratic.gradient.iter().zip(&quadratic.room))
                 .map(|(gradient, room)| match room {
@@ -849,6 +852,7 @@ mod tests {
                         y: model(x),
                         columns,
                         constraints: constraints.clone(),
+                        idle: Vec::new(),
                         detail: (),
                     })
                 })
@@ -912,6 +916,7 @@ mod tests {
                         .map(|values| Column { start: 0, values })
                         .collect(),
                     constraints: constraints.to_vec(),
+                    idle: Vec::new(),
                     detail: (),
                 })
             })
@@ -988,6 +993,7 @@ mod tests {
                         values: vec![1.0],
                     }],
                     constraints: Vec::new(),
+                    idle: Vec::new(),
                     detail: (),
                 })
             });

@@ -10,8 +10,9 @@ use hrpd_engine::{
     Harmonics, HklShift, HklShifts, Image, IncidentSpectrum, Internal, Interpolation, Line,
     LineWidths, Link, Listing, Magnetic, MagneticLines, March, Measured, Member, Offset, PeakShape,
     Phase, Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile, Restraint,
-    Roughness, Sampling, ScatteringLength, Setup, Single, Size, SizeShape, State, Strain,
-    StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
+    Roughness, Sampling, ScatteringLength, Setup, Single, Size, SizeShape, Spherical,
+    SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
+    Wavelength, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::magnetic::form_factor;
@@ -980,7 +981,9 @@ impl PhaseFile {
             });
         }
         if let Some(entry) = &self.magnetic {
-            let magnetic = magnetic(entry.clone(), directory);
+            let magnetic = SphericalAxes::new(phase.cell())
+                .map_err(Error::from)
+                .and_then(|axes| magnetic(entry.clone(), directory, &axes));
             phase.magnetic = Some(magnetic.map_err(|error| {
                 EngineError::Unsupported(format!("{}: magnetic: {error}", self.name))
             })?);
@@ -989,7 +992,11 @@ impl PhaseFile {
     }
 }
 
-fn magnetic(mut entry: toml::Table, directory: &Path) -> Result<Magnetic, Error> {
+fn magnetic(
+    mut entry: toml::Table,
+    directory: &Path,
+    axes: &SphericalAxes,
+) -> Result<Magnetic, Error> {
     let moments = entry.get_mut("moments").and_then(|v| v.as_table_mut());
     let atoms = moments.into_iter().flat_map(|kinds| kinds.iter_mut());
     let atoms = atoms
@@ -1003,7 +1010,71 @@ fn magnetic(mut entry: toml::Table, directory: &Path) -> Result<Magnetic, Error>
         let found = form_factor(serde_json::to_value(&*own)?, read)?;
         *own = toml::Value::try_from(found)?;
     }
+    let atoms = entry.get_mut("moments").and_then(|v| v.get_mut("atoms"));
+    for atom in atoms.and_then(|v| v.as_array_mut()).into_iter().flatten() {
+        if let Some(atom) = atom.as_table_mut() {
+            to_components(atom, axes)?;
+        }
+    }
     Ok(entry.try_into()?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SizeAndAngles {
+    size: f64,
+    #[serde(default)]
+    theta: f64,
+    #[serde(default)]
+    phi: f64,
+}
+
+/// An atom with its moments by size and angles is refined by them.
+fn to_components(atom: &mut toml::Table, axes: &SphericalAxes) -> Result<(), Error> {
+    let name = atom.get("name").and_then(|v| v.as_str()).unwrap_or("atom");
+    let name = name.to_owned();
+    let moments = atom.get_mut("moments").and_then(|v| v.as_array_mut());
+    let parts = moments
+        .into_iter()
+        .flatten()
+        .filter_map(|moment| moment.as_table_mut())
+        .flat_map(|moment| moment.iter_mut());
+    let (mut by_angles, mut by_components) = (false, false);
+    for (_, part) in parts {
+        if !part.is_table() {
+            by_components = true;
+            continue;
+        }
+        by_angles = true;
+        let SizeAndAngles { size, theta, phi } = part
+            .clone()
+            .try_into()
+            .map_err(|error| format!("{name}: {error}"))?;
+        // Components do not keep an angle that means nothing.
+        let lost = match size == 0.0 {
+            true => theta != 0.0 || phi != 0.0,
+            false => (theta == 0.0 || theta == 180.0) && phi != 0.0,
+        };
+        if size < 0.0 || !(0.0..=180.0).contains(&theta) {
+            return Err(format!("{name}: a size is 0 or more, and theta from 0 to 180").into());
+        }
+        if lost {
+            return Err(format!(
+                "{name}: a moment of size 0 has no angles and one along z no phi; leave them out \
+                 here, and give their start under [parameters]"
+            )
+            .into());
+        }
+        let components = axes.components(Spherical { size, theta, phi });
+        *part = toml::Value::try_from(components)?;
+    }
+    if by_angles && by_components {
+        return Err(format!("{name}: give all its moments by components or all by angles").into());
+    }
+    if by_angles {
+        atom.insert("spherical".into(), true.into());
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
