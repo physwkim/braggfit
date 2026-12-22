@@ -76,7 +76,10 @@ impl Place {
             let stages = Vec::new();
             Ok(Opened { project, stages })
         };
-        let server = Server::new(project, folders, Arc::new(reader));
+        Self::serving(root, Server::new(project, folders, Arc::new(reader)))
+    }
+
+    fn serving(root: PathBuf, server: Server) -> Self {
         let http = Http::start(server, 0, TOKEN.into(), &[]).unwrap();
         Self { root, http }
     }
@@ -275,8 +278,10 @@ fn the_tools_are_those_of_the_design() {
             "representations",
             "revert",
             "run_sequence",
+            "search",
             "set_model",
             "set_parameters",
+            "take_solution",
         ]
     );
 }
@@ -416,6 +421,18 @@ fn malformed_input_is_an_error_and_the_server_goes_on() {
             json!({ "base_revision": 0, "path": "no.json" }),
         ),
         ("run_sequence", json!({ "base_revision": 0, "files": [] })),
+        ("search", json!({ "base_revision": 0, "phase": "none" })),
+        ("search", json!({ "base_revision": 0, "fixed": ["g/a"] })),
+        (
+            "search",
+            json!({ "base_revision": 0, "limits": { "none": [0, 1] } }),
+        ),
+        (
+            "search",
+            json!({ "base_revision": 0, "contacts": [{ "apart": { "atoms": ["a"] } }] }),
+        ),
+        ("search", json!({ "base_revision": 0, "bodies": [{}] })),
+        ("take_solution", json!({ "base_revision": 0, "job": 99 })),
         ("export", json!({ "kind": "cif", "path": "" })),
         ("export", json!({ "kind": "exe", "path": "x" })),
     ] {
@@ -448,6 +465,7 @@ fn a_change_of_an_old_revision_is_refused_with_the_current_one() {
         ("set_model", json!({ "weighting": "unit" })),
         ("refine", json!({})),
         ("run_sequence", json!({ "files": ["a"] })),
+        ("search", json!({})),
         ("revert", json!({ "revision": base })),
         ("load_data", json!({ "path": "a.xye" })),
         ("import_model", json!({ "path": "a.cif" })),
@@ -2022,6 +2040,167 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     assert!(nearest.fold(f64::MAX, f64::min) < 60.0);
 }
 
+/// Of a crystal, made up.
+fn few() -> String {
+    let lines = (1..5).flat_map(|h| (0..5).map(move |k| (h, k)));
+    let lines = lines.map(|(h, k)| format!("{h:4}{k:4}{:4}{:8.2}{:8.2}\n", 1, 10 + 3 * h * k, 1.0));
+    format!(
+        "made up\n(3i4,2f8.2)\n1.0 0 0\n{}",
+        lines.collect::<String>()
+    )
+}
+
+/// The folder of a project with the example, and its server.
+fn example(name: &str) -> Place {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("hrpd-mcp")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for file in ["search.toml", "search.cif", "search.xy"] {
+        std::fs::copy(examples.join(file), folder.join(file)).unwrap();
+    }
+    let folders = Folders::new(&folder, None).unwrap();
+    let server = Server::new(None, folders, Arc::new(hrpd_cli::read));
+    Place::serving(root, server)
+}
+
+#[test]
+fn the_example_is_solved_and_refined_with_the_tools() {
+    let place = example("search");
+    let client = place.client();
+    let opened = json!({ "path": "search.toml" });
+    let opened = client.call("open_project", opened).unwrap();
+    let mut base = opened["revision"].as_u64().unwrap();
+    let refine = |base: u64, method: &str, changes: &Value| {
+        let base = client.set(base, changes.clone()).unwrap();
+        let asked = json!({ "base_revision": base, "method": method });
+        let job = client.call("refine", asked).unwrap()["job"]
+            .as_u64()
+            .unwrap();
+        let ended = client.until(job, |status| status["state"] != "running");
+        assert_eq!(ended["state"], "converged", "{ended}");
+        let shown = client.call("list_snapshots", json!({})).unwrap();
+        shown["current"].as_u64().unwrap()
+    };
+    for stage in opened["stages"].as_array().unwrap() {
+        base = refine(base, "le_bail", stage);
+    }
+
+    let begin = |search: Value| {
+        let started = client.call("search", search).unwrap();
+        started["job"].as_u64().unwrap()
+    };
+    let apart = json!([{ "apart": { "atoms": ["Pb", "Pb"], "least": 3.5, "sigma": 0.1 } }]);
+    let job = begin(json!({ "base_revision": base, "runs": 2, "contacts": apart }));
+    let early = json!({ "base_revision": base, "job": job });
+    let early = client.raw("take_solution", early).unwrap_err();
+    assert!(early.contains("still running"), "{early}");
+    let ended = client.until(job, |status| status["state"] != "running");
+    assert_eq!(
+        (&ended["state"], &ended["runs_done"], &ended["run_count"]),
+        (&json!("done"), &json!(2), &json!(2)),
+        "{ended}"
+    );
+    assert_eq!(ended["problems"], json!([]));
+    let best = &ended["solutions"][0];
+    assert_eq!((&best["solution"], &best["runs"]), (&json!(1), &json!(2)));
+    assert!(best["spread_angstrom"].as_f64().unwrap() < 0.3);
+    assert_eq!(best["atoms"].as_object().unwrap().len(), 6);
+    assert!(ended["le_bail"]["chi2"].as_f64().unwrap() < 1.5);
+
+    let parameters = || client.call("list_parameters", json!({})).unwrap()["parameters"].clone();
+    let before = parameters();
+    for solution in [0, 2] {
+        let none = json!({ "base_revision": base, "job": job, "solution": solution });
+        let refused = client.raw("take_solution", none).unwrap_err();
+        assert!(refused.contains("no solution"), "{refused}");
+    }
+    let take = |base: u64| {
+        let taken = json!({ "base_revision": base, "job": job, "solution": 1 });
+        client.call("take_solution", taken).unwrap()
+    };
+    let taken = take(base);
+    assert_ne!(parameters(), before);
+    let back = json!({ "base_revision": taken["revision"], "revision": base });
+    let back = client.call("revert", back).unwrap();
+    assert_eq!(parameters(), before);
+    let taken = take(back["revision"].as_u64().unwrap());
+    let fixed = taken["fixed"].as_array().unwrap();
+    assert_eq!(fixed.len(), 9, "{fixed:?}");
+
+    base = taken["revision"].as_u64().unwrap();
+    base = refine(
+        base,
+        "rietveld",
+        &json!([{ "name": "sulfate/scale", "refine": true }]),
+    );
+    let free = fixed
+        .iter()
+        .map(|name| json!({ "name": name, "refine": true }));
+    base = refine(base, "rietveld", &free.collect());
+    let uiso = json!([{ "name": "sulfate/Pb/uiso", "refine": true }]);
+    refine(base, "rietveld", &uiso);
+    let result = client.call("get_result", json!({})).unwrap();
+    assert!(
+        result["factors"]["chi2"].as_f64().unwrap() < 1.1,
+        "{result}"
+    );
+}
+
+#[test]
+fn a_search_that_is_cancelled_or_not_repeated_says_so() {
+    let shared = project(300, 5);
+    let place = Place::new("search-few", Some(shared.clone()));
+    let client = place.client();
+    std::fs::write(place.root.join("project/few.int"), few()).unwrap();
+    let search = |arguments: Value| {
+        let mut asked = json!({ "base_revision": 0, "intensities": "few.int" });
+        let more = arguments.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(more);
+        let started = client.call("search", asked).unwrap();
+        started["job"].as_u64().unwrap()
+    };
+    let ended = |job: u64| client.until(job, |status| status["state"] != "running");
+
+    let one = ended(search(json!({ "runs": 1, "cycles": 1, "temperatures": 2 })));
+    let problems = one["problems"].as_array().unwrap();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.as_str().unwrap().contains("a single run")),
+        "{one}"
+    );
+    assert_eq!(one["intensities"], 20);
+    assert_eq!(one["le_bail"], json!(null));
+
+    let job = search(json!({ "runs": 1_000_000, "cycles": 1, "temperatures": 2 }));
+    let seen = client.until(job, |status| status["runs_done"] != 0);
+    assert_eq!(
+        (&seen["state"], &seen["run_count"]),
+        (&json!("running"), &json!(1_000_000))
+    );
+    assert!(seen["lowest_cost"].as_f64().unwrap() > 0.0);
+    client.call("cancel", json!({ "job": job })).unwrap();
+    let cancelled = ended(job);
+    assert_eq!(cancelled["state"], "cancelled");
+    assert!(!cancelled["solutions"].as_array().unwrap().is_empty());
+
+    let missing = ended(search(json!({ "intensities": "no.int" })));
+    assert_eq!(missing["state"], "failed");
+    let folder = place.root.join("project/no.int");
+    assert!(
+        missing["detail"]
+            .as_str()
+            .unwrap()
+            .contains(folder.to_str().unwrap()),
+        "{missing}"
+    );
+    assert_eq!(shared.snapshot().revision, 0);
+}
+
 #[test]
 fn every_command_has_a_tool() {
     let shared = project(300, 5);
@@ -2212,6 +2391,16 @@ fn every_command_has_a_tool() {
     asked("job", "job_status", job);
     asked("refine", "refine", json!({ "base_revision": base }));
     let _ = shared.job().unwrap().wait();
+    write("few.int", &few());
+    let search = json!({
+        "base_revision": base, "pattern": "first", "intensities": "few.int",
+        "runs": 1, "cycles": 1, "temperatures": 2,
+    });
+    asked("search", "search", search);
+    let job = shared.job().unwrap();
+    let _ = job.wait();
+    let taken = json!({ "base_revision": base, "job": job.id() });
+    asked("take_solution", "take_solution", taken);
     let saved = json!({ "kind": "project", "path": "saved.json" });
     for (command, tool, arguments) in [
         ("show", "list_parameters", json!({ "revision": 0 })),
@@ -2225,7 +2414,5 @@ fn every_command_has_a_tool() {
     let base = shared.snapshot().revision;
     let saved = json!({ "base_revision": base, "path": "saved.json" });
     asked("open", "open_project", saved);
-    // To be taken off here as soon as they have one.
-    let without = ["search", "take_solution"].map(str::to_owned).into();
-    assert_eq!(reached, &commands() - &without);
+    assert_eq!(reached, commands());
 }

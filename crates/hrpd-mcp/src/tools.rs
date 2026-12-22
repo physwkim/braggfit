@@ -22,6 +22,7 @@ use crate::magnetic;
 use crate::modulated;
 use crate::plot::{Figure, draw};
 use crate::restraints;
+use crate::search::{self, Search};
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves, curves_text,
     data_text, example_bodies, example_form_factors, example_restraints,
@@ -519,6 +520,16 @@ enum StartName {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct TakeSolution {
+    base_revision: u64,
+    /// The search.
+    job: u64,
+    /// Its number in the list of job_status; the first, which is the best, if left out.
+    solution: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Export {
     kind: Kind,
     /// Where to write. A relative path starts from the export folder, or from the project folder
@@ -663,6 +674,22 @@ struct Changed {
     /// Each stage as the changes to give to set_parameters before a refinement.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stages: Vec<Vec<Change>>,
+    /// Positions of a solution, which no refinement moves until they are freed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fixed: Vec<String>,
+}
+
+impl Changed {
+    fn of(snapshot: &Snapshot) -> Self {
+        Self {
+            revision: snapshot.revision,
+            notes: Vec::new(),
+            model: model(snapshot),
+            together: Together::of(snapshot),
+            stages: Vec::new(),
+            fixed: Vec::new(),
+        }
+    }
 }
 
 impl Server {
@@ -685,13 +712,7 @@ impl Server {
     fn change(&self, base: u64, command: Command) -> Answer {
         let project = self.project()?;
         let snapshot = project.change(caller(base), vec![command]).map_err(words)?;
-        answer(&Changed {
-            revision: snapshot.revision,
-            notes: Vec::new(),
-            model: model(&snapshot),
-            together: Together::of(&snapshot),
-            stages: Vec::new(),
-        })
+        answer(&Changed::of(&snapshot))
     }
 
     /// Puts `opened` in the place of what is open, by `replace` when there is something.
@@ -745,11 +766,9 @@ impl Server {
         let folders = &self.folders;
         let read = read_pcr(path, beside, &options, folders, &self.reader, place)?;
         answer(&Changed {
-            revision: read.placed.revision,
             notes: read.notes,
-            model: model(&read.placed),
-            together: Together::of(&read.placed),
             stages: open_stages(&read.opened),
+            ..Changed::of(&read.placed)
         })
     }
 
@@ -880,11 +899,8 @@ impl Server {
                 project.take_over(caller, &opened.project)
             })?;
             answer(&Changed {
-                revision: snapshot.revision,
-                notes: Vec::new(),
-                model: model(&snapshot),
-                together: Together::of(&snapshot),
                 stages: open_stages(&opened),
+                ..Changed::of(&snapshot)
             })
         })
         .await
@@ -1396,11 +1412,8 @@ impl Server {
                 false => Vec::new(),
             };
             answer(&Changed {
-                revision: snapshot.revision,
                 notes,
-                model: model(&snapshot),
-                together: Together::of(&snapshot),
-                stages: Vec::new(),
+                ..Changed::of(&snapshot)
             })
         })
         .await
@@ -1421,7 +1434,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, and the files of a sequence."
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search."
     )]
     async fn job_status(
         &self,
@@ -1584,6 +1597,42 @@ impl Server {
     }
 
     #[tool(
+        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; then simulated annealing runs several times from random positions. The project stays as it is: job_status has the solutions, and take_solution puts one into the project."
+    )]
+    async fn search(
+        &self,
+        Parameters(asked): Parameters<Search>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            let search = asked.of(&server.project()?.snapshot(), &server.folders)?;
+            answer(&server.start(base, Command::Search(Box::new(search)))?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, and set the scale to match. One step of the history. The positions stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
+    )]
+    async fn take_solution(
+        &self,
+        Parameters(asked): Parameters<TakeSolution>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let status = job_status(&project, asked.job)?;
+            let solved = search::solution(&status, asked.solution.unwrap_or(1))?;
+            let command = vec![Command::TakeSolution(solved.clone())];
+            let snapshot = (project.change(caller(asked.base_revision), command)).map_err(words)?;
+            answer(&Changed {
+                fixed: search::still_fixed(&snapshot, &solved),
+                ..Changed::of(&snapshot)
+            })
+        })
+        .await
+    }
+
+    #[tool(
         description = "Write a CIF, the data (xye), the calculated curves, a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
@@ -1596,7 +1645,7 @@ impl Server {
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project, set_parameters, refine, job_status until it ends, get_result, plot. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project, set_parameters, refine, job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
 )]
 impl ServerHandler for Server {}
 

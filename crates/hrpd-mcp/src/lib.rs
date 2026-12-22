@@ -21,6 +21,7 @@ mod pcr;
 mod plot;
 pub mod restraints;
 mod result;
+pub mod search;
 mod tools;
 pub mod view;
 

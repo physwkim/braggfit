@@ -27,6 +27,7 @@ use crate::result::text;
 pub use crate::result::{
     Factors, Judged, PatternResult, Refined, number, parse_value, problems, state,
 };
+use crate::search;
 
 pub fn words(error: ProjectError) -> String {
     match error {
@@ -611,6 +612,9 @@ pub fn progress(status: &JobStatus) -> Value {
         value["files_done"] = json!(files.len());
         value["file_count"] = json!(status.file_count);
         value["files"] = json!(files);
+    }
+    if status.run_count > 0 {
+        search::progress(status, &mut value);
     }
     value
 }

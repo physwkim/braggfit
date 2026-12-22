@@ -460,6 +460,10 @@ one to believe; if only one run found the best, the exit code is 2. `--save` tak
 as one step of the history, `nearest` contacts become restraints, and the phase gets the scale that fits. The positions stay fixed until a stage frees them:
 `hrpd rietveld solved.json --stages FILE` takes a TOML file with only `[[stage]]`.
 
+Over MCP `search` starts it and `take_solution` takes a solution over. The stages are not run there: do that with `refine`
+first, else the intensities come from a profile that does not fit. The `[search]` of an input is not read there either;
+give its fields to the tool.
+
 A saved project is JSON with the data, the CIF texts and the whole history. It has a format version, and one from a
 newer version is refused. Saving replaces the old file only when the new one is complete.
 
