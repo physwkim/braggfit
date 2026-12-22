@@ -43,8 +43,15 @@ impl Data {
         let lines: Vec<Numbered> = (1..).zip(text.lines()).collect();
         match ins {
             0 => stepped(&lines, 1),
+            1 => counted(&lines),
+            3 => several_scans(&lines),
             4 | -4 => stepped(&lines, 2),
+            5 => two_axis(&lines),
+            6 => detectors(&lines),
+            7 => triples(&lines),
+            8 => apart(&lines),
             10 => headed_columns(&lines),
+            11 => timed(&lines),
             _ => Err(Issue::new(
                 1,
                 "Ins",
@@ -85,7 +92,7 @@ impl Data {
     pub(crate) fn blank(min: f64, step: f64, max: f64) -> Option<Self> {
         let (first, step, count) = grid(&format!("{min} {step} {max}"))?;
         Some(Self {
-            two_theta: (0..count).map(|i| first + step * i as f64).collect(),
+            two_theta: angles(first, step, count),
             intensity: vec![0.0; count],
             sigma: None,
         })
@@ -103,6 +110,225 @@ impl Data {
             sigma: self.sigma.as_ref().map(pick),
         }
     }
+}
+
+fn angles(first: f64, step: f64, count: usize) -> Vec<f64> {
+    (0..count).map(|i| first + step * i as f64).collect()
+}
+
+/// A number in a field of fixed columns, where a blank is zero and digits without a point have
+/// `decimals` behind it.
+fn field(line: &Numbered, from: usize, width: usize, decimals: i32) -> Result<f64, Issue> {
+    let (number, text) = *line;
+    let end = text.len().min(from + width);
+    let word = text.get(from.min(end)..end).unwrap_or("?").trim();
+    if word.is_empty() {
+        return Ok(0.0);
+    }
+    let value = word.parse().ok().filter(|v: &f64| v.is_finite());
+    let Some(value) = value else {
+        let reason = format!("{word:?} in column {} is not a number", from + 1);
+        return Err(Issue::new(number, "field", reason));
+    };
+    let is_whole = !word.contains(['.', 'e', 'E']);
+    Ok(value / if is_whole { 10_f64.powi(decimals) } else { 1.0 })
+}
+
+fn line<'a, 'b>(lines: &'b [Numbered<'a>], index: usize) -> Result<&'b Numbered<'a>, Issue> {
+    (lines.get(index)).ok_or_else(|| Issue::new(lines.len(), "header", "the file ends in it"))
+}
+
+/// First angle, step and number of points in the line of this index.
+fn grid_in(lines: &[Numbered], index: usize) -> Result<(f64, f64, usize), Issue> {
+    let (number, text) = *line(lines, index)?;
+    grid(text).ok_or_else(|| Issue::new(number, "header", "not first angle, step and last angle"))
+}
+
+/// Pairs of two values in fields of these widths, to the end of the lines or up to a second value
+/// of −1000.
+fn pairs(lines: &[Numbered], widths: [usize; 2]) -> Result<Vec<[f64; 2]>, Issue> {
+    let width = widths[0] + widths[1];
+    let mut found = Vec::new();
+    for line in lines {
+        for i in 0..line.1.trim_end().len().div_ceil(width) {
+            let first = field(line, i * width, widths[0], 0)?;
+            let second = field(line, i * width + widths[0], widths[1], 0)?;
+            if (second + 1000.0).abs() < 1.0e-3 {
+                return Ok(found);
+            }
+            found.push([first, second]);
+        }
+    }
+    Ok(found)
+}
+
+fn enough<T>(found: &mut Vec<T>, count: usize, header: usize) -> Result<(), Issue> {
+    if found.len() < count {
+        let reason = format!("{} values follow where it announces {count}", found.len());
+        return Err(Issue::new(header, "header", reason));
+    }
+    found.truncate(count);
+    Ok(())
+}
+
+/// Means of several detectors: their number and the intensity, whose variance is
+/// `norm`·intensity/number.
+fn averaged(first: f64, step: f64, means: &[[f64; 2]], norm: f64) -> Data {
+    let intensity = |[_, y]: [f64; 2]| if y <= 1.0e-5 { 1.0 } else { y };
+    let sigma = |[n, y]: [f64; 2]| (norm * intensity([n, y]) / n.max(1.0)).sqrt();
+    Data {
+        two_theta: angles(first, step, means.len()),
+        intensity: means.iter().copied().map(intensity).collect(),
+        sigma: Some(means.iter().copied().map(sigma).collect()),
+    }
+}
+
+/// `Ins` = 1: `Ti step Tf` and ten pairs of detectors and intensity a line.
+fn counted(lines: &[Numbered]) -> Result<Data, Issue> {
+    let (first, step, count) = grid_in(lines, 0)?;
+    let mut means = pairs(&lines[1..], [2, 6])?;
+    enough(&mut means, count, 1)?;
+    Ok(averaged(first, step, &means, 1.0))
+}
+
+/// `Ins` = 3: the first angle and the step stand in the fourth line, the number of points in the
+/// fifth.
+fn several_scans(lines: &[Numbered]) -> Result<Data, Issue> {
+    let scan = line(lines, 3)?;
+    let (first, step) = (field(scan, 23, 8, 3)?, field(scan, 23 + 6 * 9, 8, 3)?);
+    let count = field(line(lines, 4)?, 0, 4, 0)?;
+    if step <= 0.0 || count < 1.0 {
+        return Err(Issue::new(4, "header", "no step or no points"));
+    }
+    let mut means = pairs(&lines[5..], [2, 6])?;
+    enough(&mut means, count as usize, 5)?;
+    Ok(averaged(first, step, &means, 1.0))
+}
+
+/// `Ins` = 6: the step in the second line, the first angle in the third and in the fourth the
+/// monitor counts the intensities are for and were measured with.
+fn detectors(lines: &[Numbered]) -> Result<Data, Issue> {
+    let step = field(line(lines, 1)?, 16, 8, 3)?;
+    let first = field(line(lines, 2)?, 0, 8, 3)?;
+    let monitors = line(lines, 3)?;
+    let (now, measured) = (field(monitors, 0, 8, 0)?, field(monitors, 8, 8, 0)?);
+    if step <= 0.0 {
+        return Err(Issue::new(2, "header", "no step in columns 17 to 24"));
+    }
+    let norm = if measured < 1.0 { 1.0 } else { now / measured };
+    let means = pairs(&lines[4..], [2, 6])?;
+    Ok(averaged(first, step, &means, norm))
+}
+
+/// Numbers that go on over lines.
+fn listed(lines: &[Numbered], count: usize, header: usize) -> Result<(Vec<f64>, usize), Issue> {
+    let mut found = Vec::new();
+    let mut used = 0;
+    for (number, text) in lines {
+        if found.len() >= count {
+            break;
+        }
+        let words = text.split([' ', '\t', ',']).filter(|w| !w.is_empty());
+        let read = numbers(text);
+        if read.len() < words.count() {
+            let reason = format!("{text:?} is not all numbers");
+            return Err(Issue::new(*number, "intensity", reason));
+        }
+        found.extend(read);
+        used += 1;
+    }
+    enough(&mut found, count, header)?;
+    Ok((found, used))
+}
+
+/// The program takes a variance of 1 where there is none.
+fn uncertainty(variance: f64) -> f64 {
+    if variance < 1.0e-6 {
+        1.0
+    } else {
+        variance.sqrt()
+    }
+}
+
+/// `Ins` = 5: after three lines of text a line of counts and monitors, `Ti step Tf`, all
+/// intensities and perhaps all uncertainties.
+fn two_axis(lines: &[Numbered]) -> Result<Data, Issue> {
+    let (number, text) = *line(lines, 3)?;
+    let [_, _, _, has_sigma, monitors @ ..] = &numbers(text)[..] else {
+        return Err(Issue::new(number, "header", "fewer than four numbers"));
+    };
+    let (first, step, count) = grid_in(lines, 4)?;
+    let (intensity, used) = listed(&lines[5..], count, 5)?;
+    let sigma = if *has_sigma == 0.0 {
+        let norm = match monitors {
+            [a, b, ..] if *a > 1.0 && *b > 1.0 => a / b,
+            _ => 1.0,
+        };
+        intensity.iter().map(|y| uncertainty(y * norm)).collect()
+    } else {
+        let (sigma, _) = listed(&lines[5 + used..], count, 5)?;
+        sigma.into_iter().map(|s| uncertainty(s * s)).collect()
+    };
+    Ok(Data {
+        two_theta: angles(first, step, count),
+        intensity,
+        sigma: Some(sigma),
+    })
+}
+
+/// `Ins` = 7: the number of points, and five points of angle, intensity and uncertainty a line, of
+/// which the program halves the variance.
+fn triples(lines: &[Numbered]) -> Result<Data, Issue> {
+    let count = field(line(lines, 0)?, 0, 5, 0)? as usize;
+    let mut points = Vec::new();
+    for line in &lines[1..] {
+        for from in (0..line.1.trim_end().len()).step_by(23) {
+            points.push([
+                field(line, from, 7, 2)?,
+                field(line, from + 8, 8, 1)?,
+                field(line, from + 17, 5, 1)?,
+            ]);
+        }
+    }
+    enough(&mut points, count, 1)?;
+    if let Some(i) = (1..count).find(|&i| points[i][0] <= points[i - 1][0]) {
+        let reason = format!("{} does not come after {}", points[i][0], points[i - 1][0]);
+        return Err(Issue::new(2 + i / 5, "2θ", reason));
+    }
+    Ok(Data {
+        two_theta: points.iter().map(|p| p[0]).collect(),
+        intensity: points.iter().map(|p| p[1]).collect(),
+        sigma: Some((points.iter().map(|p| uncertainty(0.5 * p[2] * p[2]))).collect()),
+    })
+}
+
+/// `Ins` = 8: after two lines of text `Ti step Tf`, all intensities and all uncertainties.
+fn apart(lines: &[Numbered]) -> Result<Data, Issue> {
+    let (first, step, count) = grid_in(lines, 2)?;
+    let (intensity, used) = listed(&lines[3..], count, 3)?;
+    let (sigma, _) = listed(&lines[3 + used..], count, 3)?;
+    Ok(Data {
+        two_theta: angles(first, step, count),
+        intensity,
+        sigma: Some(sigma.into_iter().map(|s| uncertainty(s * s)).collect()),
+    })
+}
+
+/// `Ins` = 11: after four lines of text `Ti step Tf` and five pairs of time and intensity a line;
+/// the intensities are taken to the mean time.
+fn timed(lines: &[Numbered]) -> Result<Data, Issue> {
+    let (first, step, count) = grid_in(lines, 4)?;
+    let mut points = pairs(&lines[5..], [6, 10])?;
+    enough(&mut points, count, 5)?;
+    if points.iter().any(|[time, _]| *time < 1.0e-6) {
+        return Err(Issue::new(5, "time", "a point was measured for no time"));
+    }
+    let mean = points.iter().map(|p| p[0]).sum::<f64>() / count as f64;
+    Ok(Data {
+        two_theta: angles(first, step, count),
+        intensity: points.iter().map(|[time, y]| y * mean / time).collect(),
+        sigma: None,
+    })
 }
 
 /// `Ti step Tf` and then the intensities, or with `rows` = 2 rows of ten intensities and rows of
@@ -144,7 +370,7 @@ fn stepped(lines: &[Numbered], rows: usize) -> Result<Data, Issue> {
     }
     let sigma = (rows == 2).then(|| columns.pop().expect("two columns"));
     Ok(Data {
-        two_theta: (0..count).map(|i| first + step * i as f64).collect(),
+        two_theta: angles(first, step, count),
         intensity: columns.pop().expect("one column"),
         sigma,
     })

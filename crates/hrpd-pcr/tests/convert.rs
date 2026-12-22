@@ -814,5 +814,71 @@ fn data_formats() {
     assert_eq!(data.sigma, Some(vec![5.0, 6.0]));
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "0.9 6.0 0.6"), 10).is_err());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "1.1 6.0"), 10).is_err());
-    assert!(Data::parse(xy, 6).unwrap_err().to_string().contains("Ins"));
+    assert!(Data::parse(xy, 9).unwrap_err().to_string().contains("Ins"));
+}
+
+/// Angles, intensities and variances.
+fn scan(text: &str, ins: i32) -> [Vec<f64>; 3] {
+    let data = Data::parse(text, ins).unwrap_or_else(|e| panic!("{ins}: {e}"));
+    let round = |v: f64| (v * 1.0e6).round() / 1.0e6;
+    let sigma = data.sigma.unwrap_or_default();
+    [
+        data.two_theta.into_iter().map(round).collect(),
+        data.intensity,
+        sigma.into_iter().map(|s| round(s * s)).collect(),
+    ]
+}
+
+#[test]
+fn scans_with_a_number_of_detectors() {
+    let points = " 2   100 4   200 0     0 1    50\n 1  1000\n";
+    let expected = [
+        vec![5.0, 5.1, 5.2, 5.3, 5.4],
+        vec![100.0, 200.0, 1.0, 50.0, 1000.0],
+        vec![50.0, 50.0, 1.0, 50.0, 1000.0],
+    ];
+    assert_eq!(scan(&format!("5.0 0.1 5.4\n{points}"), 1), expected);
+    let header = format!(
+        "  1\ndate\n  1\n{:13}{:9} {:8.3} {:8.3} {:8.3} {:8.3} {:8.3} {:8.3} {:8.3}\n   5\n",
+        1000, 300, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1
+    );
+    assert_eq!(scan(&format!("{header}{points}"), 3), expected);
+    let end = " 0 -1000\n";
+    let header = "title\n       1       0   0.100       1\n   5.000\n   2000.   1000.\n";
+    let [x, y, variance] = scan(&format!("{header}{points}{end}"), 6);
+    assert_eq!([x, y], expected[..2]);
+    assert_eq!(variance, [100.0, 100.0, 2.0, 100.0, 2000.0]);
+}
+
+#[test]
+fn scans_with_their_uncertainties_apart() {
+    let x = vec![5.0, 5.1, 5.2, 5.3];
+    let y = vec![10.0, 20.0, 30.0, 40.0];
+    let grid = "5.0 0.1 5.3 1000.0, \"sample\"\n";
+    let values = "   10.0    20.0    30.0\n   40.0\n";
+    let sigma = "    3.0     4.0     0.0     6.0\n";
+    let variance = vec![9.0, 16.0, 1.0, 36.0];
+    let expected = [x.clone(), y.clone(), variance];
+    assert_eq!(scan(&format!("a\nb\n{grid}{values}{sigma}"), 8), expected);
+    let axis = |kind: &str| format!("a\nb\nc\n4 300.0 0.0 {kind}\n{grid}{values}{sigma}");
+    assert_eq!(scan(&axis("1 0.0 0.0"), 5), expected);
+    let scaled = vec![20.0, 40.0, 60.0, 80.0];
+    assert_eq!(scan(&axis("0 200.0 100.0"), 5), [x, y, scaled]);
+    let short = format!("a\nb\n{grid}{values}");
+    assert!(Data::parse(&short, 8).is_err());
+}
+
+#[test]
+fn scans_in_triples_and_with_times() {
+    let text = "    4  300. text\n   5.00     10.0   2.0   5.10     20.0   4.0   5.25     30.0   6.0\n   5.30     40.0   8.0\n";
+    let expected = [
+        vec![5.0, 5.1, 5.25, 5.3],
+        vec![10.0, 20.0, 30.0, 40.0],
+        vec![2.0, 8.0, 18.0, 32.0],
+    ];
+    assert_eq!(scan(text, 7), expected);
+    let text = "a\nb\nc\nd\n5.0 0.1 5.3\n     1       100     3       600\n     2       200     2       100\n";
+    let [_, y, variance] = scan(text, 11);
+    assert_eq!(y, [200.0, 400.0, 200.0, 100.0]);
+    assert!(variance.is_empty());
 }
