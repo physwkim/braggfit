@@ -12,6 +12,60 @@ pub struct Observed {
     pub two_theta: Vec<f64>,
     pub observed: Vec<f64>,
     pub calculated: Option<Calculated>,
+    pub excluded: Excluded,
+}
+
+/// What is in the data and not in the fit.
+#[derive(Clone, Debug, Default)]
+pub struct Excluded {
+    pub two_theta: Vec<f64>,
+    pub observed: Vec<f64>,
+    /// In order and apart from each other.
+    pub regions: Vec<[f64; 2]>,
+}
+
+impl Excluded {
+    fn of(snapshot: &Snapshot, pattern: &str) -> Self {
+        let regions = joined(snapshot.excluded(pattern));
+        let Some(all) = snapshot.measured(pattern) else {
+            return Self::default();
+        };
+        let ranges = regions
+            .iter()
+            .map(|[low, high]| window(&all.two_theta, *low, *high));
+        let points: Vec<usize> = ranges.flatten().collect();
+        Self {
+            two_theta: points.iter().map(|i| all.two_theta[*i]).collect(),
+            observed: points.iter().map(|i| all.intensity[*i]).collect(),
+            regions,
+        }
+    }
+
+    pub fn holds(&self, two_theta: f64) -> bool {
+        let mut regions = self.regions.iter();
+        regions.any(|[low, high]| (*low..=*high).contains(&two_theta))
+    }
+}
+
+/// The same angles by regions that do not touch.
+fn joined(regions: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut sorted = regions.to_vec();
+    sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    for [low, high] in sorted {
+        match out.last_mut() {
+            Some(last) if low <= last[1] => last[1] = last[1].max(high),
+            _ => out.push([low, high]),
+        }
+    }
+    out
+}
+
+/// What a drag from one angle to another marks, in steps finer than those of any data here.
+pub fn marked(from: f64, to: f64) -> Option<[f64; 2]> {
+    let round = |angle: f64| (angle * 1e4).round() / 1e4;
+    let (low, high) = (round(from.min(to)), round(from.max(to)));
+    (low < high).then_some([low, high])
 }
 
 #[derive(Clone, Debug)]
@@ -29,13 +83,13 @@ impl Observed {
             two_theta: data.two_theta.clone(),
             observed: data.intensity.clone(),
             calculated: None,
+            excluded: Excluded::of(snapshot, pattern),
         })
     }
-}
 
-impl From<&Curves> for Observed {
-    fn from(curves: &Curves) -> Self {
+    pub fn with(curves: &Curves, snapshot: &Snapshot, pattern: &str) -> Self {
         Self {
+            excluded: Excluded::of(snapshot, pattern),
             two_theta: curves.two_theta.clone(),
             observed: curves.observed.clone(),
             calculated: Some(Calculated {
@@ -50,8 +104,19 @@ impl From<&Curves> for Observed {
 /// A step this many times those beside it is a region without data.
 const GAP: f64 = 5.0;
 
-/// Where a region is left out between two points: the index of the point after it.
-pub fn gaps(two_theta: &[f64]) -> Vec<usize> {
+/// Where a line between two points would cross angles without data or an excluded region: the
+/// index of the point after it.
+pub fn breaks(two_theta: &[f64], regions: &[[f64; 2]]) -> Vec<usize> {
+    let mut all = gaps(two_theta);
+    let after = |[low, _]: &[f64; 2]| two_theta.partition_point(|angle| angle < low);
+    let inside = 1..two_theta.len();
+    all.extend(regions.iter().map(after).filter(|i| inside.contains(i)));
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+fn gaps(two_theta: &[f64]) -> Vec<usize> {
     let step = |i: usize| {
         two_theta
             .get(i + 1)
@@ -69,14 +134,14 @@ pub fn gaps(two_theta: &[f64]) -> Vec<usize> {
     steps.filter(missing).map(|i| i + 1).collect()
 }
 
-/// `values` with a break before each of `gaps`.
-pub fn broken(values: &[f64], gaps: &[usize]) -> Vec<f64> {
-    let mut out = Vec::with_capacity(values.len() + gaps.len());
+/// `values` with a break before each of `breaks`.
+pub fn broken(values: &[f64], breaks: &[usize]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(values.len() + breaks.len());
     let mut from = 0;
-    for &gap in gaps {
-        out.extend(&values[from..gap]);
+    for &at in breaks {
+        out.extend(&values[from..at]);
         out.push(f64::NAN);
-        from = gap;
+        from = at;
     }
     out.extend(&values[from..]);
     out
@@ -148,7 +213,11 @@ pub fn read(data: &Observed, rows: &Rows, wavelength: f64, two_theta: f64) -> St
     if let Some(d) = d_spacing(two_theta, wavelength) {
         text += &format!("   d {d:.5} Å");
     }
-    let angles = &data.two_theta;
+    let excluded = data.excluded.holds(two_theta) && !data.excluded.two_theta.is_empty();
+    let (angles, observed) = match excluded {
+        true => (&data.excluded.two_theta, &data.excluded.observed),
+        false => (&data.two_theta, &data.observed),
+    };
     let after = angles.partition_point(|angle| *angle < two_theta);
     let index = match after {
         0 => 0,
@@ -156,9 +225,11 @@ pub fn read(data: &Observed, rows: &Rows, wavelength: f64, two_theta: f64) -> St
         i if two_theta - angles[i - 1] < angles[i] - two_theta => i - 1,
         i => i,
     };
-    if let Some(observed) = data.observed.get(index) {
+    if let Some(observed) = observed.get(index) {
         text += &format!("   observed {observed:.1}");
-        if let Some(curves) = &data.calculated {
+        if excluded {
+            text += " (excluded)";
+        } else if let Some(curves) = &data.calculated {
             text += &format!("   calculated {:.1}", curves.calculated[index]);
         }
     }
@@ -185,6 +256,54 @@ mod tests {
         let cut = broken(&[1.0, 2.0, 3.0], &[1]);
         assert!(cut[1].is_nan());
         assert_eq!([cut[0], cut[2], cut[3]], [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_line_does_not_cross_an_excluded_region() {
+        let angles = [1.0, 2.0, 5.0, 6.0, 7.0];
+        assert_eq!(breaks(&angles, &[]), [0; 0]);
+        assert_eq!(breaks(&angles, &[[3.0, 4.0]]), [2]);
+        assert_eq!(breaks(&angles, &[[6.2, 6.4], [0.0, 0.5], [8.0, 9.0]]), [4]);
+        assert_eq!(breaks(&angles, &[[3.0, 3.1], [4.0, 4.1]]), [2]);
+    }
+
+    #[test]
+    fn regions_that_touch_are_drawn_as_one() {
+        let regions = [[5.0, 6.0], [1.0, 4.0], [2.0, 3.0], [4.0, 4.5]];
+        assert_eq!(joined(&regions), [[1.0, 4.5], [5.0, 6.0]]);
+        assert!(joined(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_drag_marks_the_same_region_in_either_direction() {
+        assert_eq!(marked(20.12344, 21.0), Some([20.1234, 21.0]));
+        assert_eq!(marked(21.0, 20.12344), Some([20.1234, 21.0]));
+        assert_eq!(marked(20.0, 20.00001), None);
+    }
+
+    #[test]
+    fn the_cursor_reads_an_excluded_point_as_such() {
+        let data = Observed {
+            two_theta: vec![1.0, 4.0],
+            observed: vec![10.0, 40.0],
+            calculated: Some(Calculated {
+                calculated: vec![11.0, 41.0],
+                background: vec![0.0; 2],
+                difference: vec![-1.0; 2],
+            }),
+            excluded: Excluded {
+                two_theta: vec![2.0, 3.0],
+                observed: vec![20.0, 30.0],
+                regions: vec![[1.5, 3.5]],
+            },
+        };
+        let read = |angle| read(&data, &Vec::new(), 1.0, angle);
+        assert!(
+            read(2.9).ends_with("observed 30.0 (excluded)"),
+            "{}",
+            read(2.9)
+        );
+        assert!(read(3.6).ends_with("observed 40.0   calculated 41.0"));
     }
 
     #[test]

@@ -162,10 +162,15 @@ pub fn model(snapshot: &Snapshot) -> Value {
             }
             shown
         });
+        let measured = snapshot
+            .measured(&member.name)
+            .map_or(0, |d| d.two_theta.len());
         json!({
             "name": member.name,
             "points": two_theta.len(),
             "two_theta": [two_theta.first(), two_theta.last()],
+            "excluded": snapshot.excluded(&member.name),
+            "points_excluded": measured - two_theta.len(),
             "wavelengths": setup.lines.iter().map(|line| line.wavelength).collect::<Vec<_>>(),
             "radiation": setup.radiation,
             "shape": setup.shape.as_ref().map_or_else(|| json!("default"), |shape| json!(shape)),
@@ -526,7 +531,8 @@ pub fn compare(from: &Snapshot, to: &Snapshot) -> Value {
     let (before, after) = (model(from), model(to));
     let data = |snapshot: &Snapshot| -> Vec<Arc<hrpd_io::Pattern>> {
         let patterns = snapshot.experiment.patterns.iter();
-        patterns.map(|m| Arc::clone(&m.setup.data)).collect()
+        let measured = patterns.filter_map(|m| snapshot.measured(&m.name));
+        measured.map(Arc::clone).collect()
     };
     let mut value = json!({
         "from": Entry::new(from),
@@ -554,10 +560,8 @@ pub fn mark_rows(
     pattern: &str,
     range: [f64; 2],
 ) -> Result<Vec<(String, Vec<Mark>)>, String> {
-    let at = Snapshot {
-        params: params.clone(),
-        ..Snapshot::clone(snapshot)
-    };
+    let mut at = Snapshot::clone(snapshot);
+    at.params.clone_from(params);
     let mut rows = Vec::new();
     let mut members = snapshot.experiment.patterns.iter();
     let member = members.find(|member| member.name == pattern);

@@ -701,6 +701,47 @@ fn the_iteration_limit_and_the_radiation_are_set() {
 }
 
 #[test]
+fn excluded_points_are_in_no_curve_and_come_back() {
+    let shared = project(200, 20);
+    let place = Place::new("excluded", Some(shared.clone()));
+    let client = place.client();
+    let ask = |regions: Value| {
+        let base = shared.snapshot().revision;
+        client.call(
+            "set_model",
+            json!({ "base_revision": base, "excluded": regions }),
+        )
+    };
+    let start = shared.snapshot();
+    let x = &start.measured("pattern").unwrap().two_theta;
+    let regions = json!([[x[10], x[19]], [x[15], x[29]]]);
+    let model = ask(regions.clone()).unwrap()["model"][0].clone();
+    assert_eq!(model["excluded"], regions);
+    assert_eq!(model["points"], 180);
+    assert_eq!(model["points_excluded"], 20);
+    let marked = shared.snapshot().revision;
+    let written = json!({ "kind": "curves", "path": "curves.csv" });
+    client.call("export", written).unwrap();
+    let text = std::fs::read_to_string(place.root.join("project/curves.csv")).unwrap();
+    let points = text
+        .lines()
+        .filter(|line| line.starts_with(char::is_numeric));
+    assert_eq!(points.count(), 180);
+
+    let arguments = json!({ "from": start.revision, "to": marked });
+    let compared = client.call("compare", arguments).unwrap();
+    assert_eq!(compared["data_changed"], false);
+    assert_eq!(compared["model"]["to"][0]["excluded"], regions);
+
+    assert!(ask(json!([[30.0, 20.0]])).unwrap_err().contains("reversed"));
+    assert!(ask(json!([[0.0, 180.0]])).unwrap_err().contains("no data"));
+    assert_eq!(shared.snapshot().revision, marked);
+    let model = ask(json!([])).unwrap()["model"][0].clone();
+    assert_eq!(model["points"], 200);
+    assert_eq!(model["points_excluded"], 0);
+}
+
+#[test]
 fn a_job_of_another_caller_is_the_last_result() {
     let shared = project(1500, 1);
     let place = Place::new("other", Some(shared.clone()));
@@ -1116,6 +1157,7 @@ fn every_command_has_a_tool() {
             "weight": 2.0,
             "max_iterations": 3,
             "radiation": { "x_ray": { "polarization": 0.9 } },
+            "excluded": [[12.0, 12.5]],
             "corrections": [],
             "resolution": { "path": "made.irf", "res": 1 },
             "background": { "terms": 1 },

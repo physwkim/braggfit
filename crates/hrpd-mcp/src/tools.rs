@@ -139,6 +139,10 @@ struct SetModel {
     /// Iterations after which a refinement gives up. Of several patterns the largest counts.
     max_iterations: Option<usize>,
     radiation: Option<RadiationName>,
+    /// Replaces all excluded regions of the pattern: [low, high] in 2θ (degrees), both limits
+    /// excluded too. Their points stay in the project and count nowhere: not in a fit, its
+    /// agreement factors, a plot or an exported file. An empty list brings them back.
+    excluded: Option<Vec<[f64; 2]>>,
     /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts); write
     /// out those that stay, as list_models shows them. `phase` in one is the position in the
     /// phases of the pattern, from 0.
@@ -940,6 +944,12 @@ impl Server {
                         RadiationName::Neutron => Radiation::Neutron,
                         RadiationName::XRay { polarization } => Radiation::XRay { polarization },
                     },
+                });
+            }
+            if let Some(regions) = asked.excluded {
+                commands.push(Command::SetExcluded {
+                    pattern: pattern.clone(),
+                    regions,
                 });
             }
             let snapshot = project.snapshot();

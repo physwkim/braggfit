@@ -2,6 +2,7 @@
 //! which [`Project::execute`] carries out; each change adds an immutable [`Snapshot`] to the
 //! history.
 
+mod cut;
 mod file;
 mod job;
 mod sequence;
@@ -20,6 +21,8 @@ use hrpd_engine::{
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
 
+use cut::Cuts;
+
 pub use file::VERSION;
 pub use job::{End, Job, JobStatus};
 pub use sequence::{FileEnd, FileFit, FileResult, Sequence, Start};
@@ -35,10 +38,38 @@ pub struct Snapshot {
     pub revision: u64,
     pub author: Author,
     pub origin: Origin,
+    /// What the engine is given: the data here are without the points of [`Self::excluded`].
     pub experiment: Arc<Experiment>,
+    /// Private, so that the regions and the data in [`Self::experiment`] cannot disagree.
+    cuts: Arc<Cuts>,
     pub params: Params,
     /// Of the fit that ended at these values. The next change drops it.
     pub fit: Option<Arc<Fit>>,
+}
+
+impl Snapshot {
+    /// The 2θ regions left out of a pattern, both edges included in what is left out.
+    #[must_use]
+    pub fn excluded(&self, pattern: &str) -> &[[f64; 2]] {
+        self.cuts.regions(pattern)
+    }
+
+    /// The data of a pattern with the points that are left out.
+    #[must_use]
+    pub fn measured(&self, pattern: &str) -> Option<&Arc<Pattern>> {
+        self.cuts.all(&self.experiment, pattern)
+    }
+
+    /// The only way to give a pattern other data or regions.
+    fn observe(
+        &mut self,
+        pattern: &str,
+        all: Arc<Pattern>,
+        regions: Vec<[f64; 2]>,
+    ) -> Result<(), EngineError> {
+        let experiment = Arc::make_mut(&mut self.experiment);
+        Arc::make_mut(&mut self.cuts).set(experiment, pattern, all, regions)
+    }
 }
 
 /// What a fit says beside its [`Report`]. Since version 7 of the project file.
@@ -211,12 +242,19 @@ pub enum Command {
         pattern: String,
         path: PathBuf,
     },
-    /// Puts the data of a file in the place of those of a pattern, cut to a 2θ range.
+    /// Puts the data of a file in the place of those of a pattern, cut to a 2θ range. The excluded
+    /// regions stay.
     LoadData {
         pattern: String,
         path: PathBuf,
         min: Option<f64>,
         max: Option<f64>,
+    },
+    /// Leaves the points in these 2θ regions out of a pattern, `low <= 2θ <= high`, in place of the
+    /// regions given before. The project keeps the points. Regions may overlap.
+    SetExcluded {
+        pattern: String,
+        regions: Vec<[f64; 2]>,
     },
     /// Adds the structure of a CIF to every pattern, with the starting values of a new phase.
     AddPhase {
@@ -466,13 +504,28 @@ impl Owned {
 impl Project {
     /// Without patterns it is empty and waits for [`Project::import`] or [`Project::take_over`].
     pub fn new(experiment: impl Into<Experiment>) -> Result<Self, ProjectError> {
-        let experiment = experiment.into();
+        Self::excluding(experiment, BTreeMap::new())
+    }
+
+    /// As [`Self::new`], with excluded regions by pattern from the start, see
+    /// [`Command::SetExcluded`]: the starting values are those of the points that are left.
+    pub fn excluding(
+        experiment: impl Into<Experiment>,
+        regions: BTreeMap<String, Vec<[f64; 2]>>,
+    ) -> Result<Self, ProjectError> {
+        let mut experiment = experiment.into();
+        let mut cuts = Cuts::default();
+        for (pattern, regions) in regions {
+            let all = Arc::clone(cut::data(&mut experiment, &pattern)?);
+            cuts.set(&mut experiment, &pattern, all, regions)?;
+        }
         let params = initial(&experiment)?;
         Ok(Self::with(vec![Arc::new(Snapshot {
             revision: 0,
             author: Author::default(),
             origin: Origin::Start,
             experiment: Arc::new(experiment),
+            cuts: Arc::new(cuts),
             params,
             fit: None,
         })]))
@@ -549,6 +602,7 @@ impl Project {
             | Command::SetBackground { .. }
             | Command::LoadBackground { .. }
             | Command::LoadData { .. }
+            | Command::SetExcluded { .. }
             | Command::AddPhase { .. }
             | Command::SetSymmetry { .. }
             | Command::SetIntensities { .. }
@@ -802,7 +856,16 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             let Content::Data(data) = &change.content else {
                 unreachable!("read before");
             };
-            member(&mut next, pattern)?.setup.data = Arc::clone(data);
+            next.observe(
+                pattern,
+                Arc::clone(data),
+                current.excluded(pattern).to_vec(),
+            )?;
+            hrpd_engine::initial_parameters(&*next.experiment)?;
+        }
+        Command::SetExcluded { pattern, regions } => {
+            let all = Arc::clone(cut::known(current.measured(pattern), pattern)?);
+            next.observe(pattern, all, regions.clone())?;
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::AddPhase { name, .. } => {

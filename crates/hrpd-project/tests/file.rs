@@ -206,6 +206,10 @@ fn everything() -> Project {
             radiation: Radiation::XRay { polarization: 0.9 },
         },
         Command::Restore { revision: 1 },
+        Command::SetExcluded {
+            pattern: "two".into(),
+            regions: vec![[25.0, 26.0], [25.5, 27.0]],
+        },
     ] {
         project.execute(command).unwrap();
     }

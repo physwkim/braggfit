@@ -350,6 +350,9 @@ struct Data {
     sampling: SamplingEntry,
     min: Option<f64>,
     max: Option<f64>,
+    /// 2θ regions left out of the fit, `low <= 2θ <= high`.
+    #[serde(default)]
+    excluded: Vec<[f64; 2]>,
     weighting: Option<String>,
 }
 
@@ -1039,7 +1042,15 @@ impl Input {
     }
 
     pub fn project(&self, directory: &Path) -> Result<Project, Error> {
-        let project = Project::new(self.experiment(directory)?)?;
+        let experiment = self.experiment(directory)?;
+        let own = self
+            .data
+            .iter()
+            .chain(self.patterns.iter().map(|p| &p.data));
+        let excluded = (experiment.patterns.iter().zip(own))
+            .map(|(member, data)| (member.name.clone(), data.excluded.clone()));
+        let excluded = excluded.collect();
+        let project = Project::excluding(experiment, excluded)?;
         let snapshot = project.snapshot();
         let placed = hrpd_engine::placed(&*snapshot.experiment, &snapshot.params)?;
         // Entries that give a pattern its own value of a shared parameter.
@@ -1168,6 +1179,23 @@ mod tests {
             input.free_stage(&project, stage)?;
         }
         Ok(project)
+    }
+
+    #[test]
+    fn excluded_regions_leave_their_points_out() {
+        let of = |regions: &str| {
+            let entry = format!("file = \"tiny.xye\"\nexcluded = {regions}");
+            project_with("", |text| text.replace("file = \"tiny.xye\"", &entry))
+        };
+        let whole = project("").unwrap().snapshot();
+        let all = whole.measured("pattern").unwrap();
+        let x = &all.two_theta;
+        let project = of(&format!("[[{}, {}]]", x[3], x[5])).unwrap().snapshot();
+        assert_eq!(project.measured("pattern"), Some(all));
+        let used = &project.experiment.patterns[0].setup.data.two_theta;
+        assert_eq!(**used, [&x[..3], &x[6..]].concat());
+        assert!(of("[[21.0, 20.0]]").is_err());
+        assert!(of("[[0.0, 180.0]]").is_err());
     }
 
     #[test]

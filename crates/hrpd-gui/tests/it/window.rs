@@ -289,6 +289,90 @@ fn a_model_is_changed_by_its_fields() {
     });
 }
 
+/// Presses at one place in the curves and lets go at another, after `during`.
+fn drag(screen: &mut Screen, [from, to]: [egui::Pos2; 2], during: impl FnOnce(&mut Screen)) {
+    screen.harness.hover_at(from);
+    screen.harness.step();
+    screen.harness.drag_at(from);
+    screen.harness.step();
+    for part in [0.3, 0.7, 1.0] {
+        screen.harness.hover_at(from.lerp(to, part));
+        screen.harness.step();
+    }
+    during(screen);
+    screen.harness.drop_at(to);
+    screen.harness.run_steps(3);
+}
+
+/// The angle that the window gives for a place in the curves.
+fn angle(screen: &mut Screen, at: egui::Pos2) -> f64 {
+    screen.harness.hover_at(at);
+    screen.harness.run_steps(3);
+    let readout = &screen.harness.state().plot.readout;
+    let angle = readout.strip_prefix("2θ ").and_then(|t| t.split_once('°'));
+    angle.unwrap().0.parse().unwrap()
+}
+
+#[test]
+fn a_region_is_marked_in_the_curves_and_edited_in_the_model() {
+    let mut screen = open(&input(&folder("regions")));
+    let name = "pattern";
+    let regions = |s: &Screen| s.session().view().snapshot.excluded(name).to_vec();
+    let revision = |s: &Screen| s.session().view().snapshot.revision;
+    let range = |s: &Screen| s.harness.state().plot.range();
+    let places = [egui::pos2(500.0, 300.0), egui::pos2(400.0, 250.0)];
+    let [high, low] = places.map(|at| angle(&mut screen, at));
+    let (start, whole) = (revision(&screen), range(&screen));
+
+    screen.click("exclude");
+    drag(&mut screen, places, |s| {
+        s.harness.key_press(egui::Key::Escape);
+        s.harness.run_steps(2);
+    });
+    screen.settle();
+    assert_eq!(revision(&screen), start);
+
+    drag(&mut screen, places, |s| s.picture("marking"));
+    screen.until("region", |s| !regions(s).is_empty());
+    screen.settle();
+    assert_eq!(range(&screen), whole);
+    let marked = regions(&screen);
+    assert!((marked[0][0] - low).abs() < 2e-3, "{marked:?} {low}");
+    assert!((marked[0][1] - high).abs() < 2e-3, "{marked:?} {high}");
+    let snapshot = std::sync::Arc::clone(&screen.session().view().snapshot);
+    let used = &snapshot.experiment.patterns[0].setup.data.two_theta;
+    assert!(
+        !used
+            .iter()
+            .any(|x| (marked[0][0]..=marked[0][1]).contains(x))
+    );
+    assert!(screen.sees("excluded points"));
+    angle(&mut screen, places[0].lerp(places[1], 0.5));
+    let readout = &screen.harness.state().plot.readout;
+    assert!(readout.contains("(excluded)"), "{readout}");
+
+    screen.click("exclude");
+    drag(&mut screen, places, |_| ());
+    screen.settle();
+    assert_eq!(regions(&screen), marked);
+    assert_ne!(range(&screen), whole);
+
+    screen.click("Model");
+    let field = "pattern: excluded 1";
+    screen.reach(field);
+    screen.enter(field, "31 to 30");
+    screen.until("refusal", |s| s.sees("reversed"));
+    assert_eq!(regions(&screen), marked);
+    screen.enter(field, "30 to 31");
+    screen.until("edit", |s| regions(s) == [[30.0, 31.0]]);
+    screen.enter("exclude pattern: excluded", "30.5 to 32");
+    screen.until("second", |s| regions(s) == [[30.0, 31.0], [30.5, 32.0]]);
+    screen.settle();
+    screen.reach("Remove excluded region 1");
+    screen.click("Remove excluded region 1");
+    screen.until("removal", |s| regions(s) == [[30.5, 32.0]]);
+}
+
 #[test]
 fn a_sequence_gives_a_table_and_a_trend() {
     let folder = folder("sequence");

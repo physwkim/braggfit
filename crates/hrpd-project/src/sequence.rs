@@ -169,15 +169,17 @@ impl Sequence {
 fn with_data(from: &Snapshot, member: usize, path: &Path) -> Result<Snapshot, String> {
     let read = Pattern::read(path).map_err(|error| error.to_string())?;
     let mut next = from.clone();
-    let setup = &mut Arc::make_mut(&mut next.experiment).patterns[member].setup;
-    let x = &setup.data.two_theta;
+    let pattern = &from.experiment.patterns[member].name;
+    let x = &from.measured(pattern).expect("a pattern of it").two_theta;
     // Half a step more, so that a grid moved by less than that keeps its number of points.
     let (first, last) = (0.5 * (x[1] - x[0]), 0.5 * (x[x.len() - 1] - x[x.len() - 2]));
     let data = read.window(x[0] - first, x[x.len() - 1] + last);
     if data.two_theta.len() < 2 {
         return Err("no data in the 2θ range of the pattern".into());
     }
-    setup.data = Arc::new(data);
+    let regions = from.excluded(pattern).to_vec();
+    next.observe(pattern, Arc::new(data), regions)
+        .map_err(|error| error.to_string())?;
     Ok(next)
 }
 

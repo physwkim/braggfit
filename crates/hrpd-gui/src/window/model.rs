@@ -81,7 +81,7 @@ impl Model {
         let angles = &setup.data.two_theta;
         if let (Some(first), Some(last)) = (angles.first(), angles.last()) {
             let text = format!("{} points, 2θ {first} to {last}°", angles.len());
-            fact(ui, desk.colors, "data", &text);
+            fact(ui, desk.colors, "data in use", &text);
         }
         ui.horizontal(|ui| {
             super::desk::caption(ui, desk.colors, "");
@@ -100,6 +100,7 @@ impl Model {
             let response = ui.add(edit);
             name(ui.ctx(), response.id, "range of new data");
         });
+        excluded(ui, desk, member);
         let lines: Vec<String> = setup
             .lines
             .iter()
@@ -405,6 +406,55 @@ impl Model {
             }
         });
     }
+}
+
+fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
+    let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+    let regions = snapshot.excluded(&member.name);
+    let set = |regions| {
+        vec![Command::SetExcluded {
+            pattern: member.name.clone(),
+            regions,
+        }]
+    };
+    let key = format!("{}: excluded", member.name);
+    for (index, [low, high]) in regions.iter().enumerate() {
+        let number = index + 1;
+        let key = format!("{key} {number}");
+        ui.horizontal(|ui| {
+            super::desk::caption(
+                ui,
+                desk.colors,
+                if index == 0 { "excluded (°)" } else { "" },
+            );
+            let shown = format!("{low} to {high}");
+            desk.edit(ui, &key, &key, &shown, 150.0, |text| {
+                let mut changed = regions.to_vec();
+                changed[index] = model::region(text)?;
+                Ok(set(changed))
+            });
+            let remove = ui.button("Remove");
+            let label = format!("Remove excluded region {number}");
+            name(ui.ctx(), remove.id, &label);
+            if remove.clicked() {
+                desk.change(set(model::without(regions, index)));
+            }
+        });
+        desk.reason(ui, &key);
+    }
+    desk.line(ui, &key, "exclude", "", |text| {
+        let mut more = regions.to_vec();
+        more.push(model::region(text)?);
+        Ok(set(more))
+    });
+    let measured = snapshot.measured(&member.name);
+    let left_out =
+        measured.map_or(0, |all| all.two_theta.len()) - member.setup.data.two_theta.len();
+    let text = match regions.is_empty() {
+        true => "as 20 to 21.5, or press exclude above the curves and drag".to_owned(),
+        false => format!("{left_out} points are excluded and count nowhere"),
+    };
+    ui.label(colored(text, desk.colors.muted));
 }
 
 fn restraints(ui: &mut Ui, desk: &mut Desk<'_>, all: &[Restraint]) {

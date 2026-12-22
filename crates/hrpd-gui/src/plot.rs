@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{
+    Align2, Color32, FontId, Key, PointerButton, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
+};
 use rsplot::{
     CurveSpec, ItemHandle, LineStyle, Margins, Plot1D, PlotInteractionMode, PlotResponse, Symbol,
     YAxis,
@@ -17,6 +19,9 @@ pub struct Colors {
     pub grid: Color32,
     pub surface: Color32,
     pub observed: Color32,
+    /// Points that count nowhere, and the regions they are in.
+    pub excluded: Color32,
+    pub shade: Color32,
     pub calculated: Color32,
     pub background: Color32,
     pub difference: Color32,
@@ -37,6 +42,8 @@ pub fn colors(dark: bool) -> Colors {
         grid: pick(0xe4e4e4, 0x333333),
         surface: pick(0xffffff, 0x191919),
         observed: pick(0x257de0, 0x338ced),
+        excluded: pick(0xa3c6f1, 0x33608f),
+        shade: pick(0x666666, 0x9c9c9c).gamma_multiply(0.15),
         calculated: pick(0xf47230, 0xe76624),
         background: pick(0x00b894, 0x00a888),
         difference: pick(0x666666, 0x9c9c9c),
@@ -92,6 +99,16 @@ struct Uploaded {
     dark: bool,
 }
 
+/// What dragging in the curves does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Drag {
+    #[default]
+    Zoom,
+    Move,
+    /// Marks a region to leave out.
+    Exclude,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Series {
     Observed,
@@ -104,8 +121,8 @@ pub struct PatternPlot {
     lower: Plot1D,
     shown: Option<Arc<Shown>>,
     data: Observed,
-    /// Points before which data are left out.
-    gaps: Vec<usize>,
+    /// Points before which the lines are interrupted.
+    breaks: Vec<usize>,
     uploaded: Option<Uploaded>,
     curves: Vec<(Series, ItemHandle)>,
     pub scale: Scale,
@@ -115,8 +132,11 @@ pub struct PatternPlot {
     x: (f64, f64),
     next: Option<(f64, f64)>,
     pub visible: [bool; 3],
-    /// Dragging moves the curves instead of zooming.
-    pub pan: bool,
+    pub drag: Drag,
+    /// Where the drag that marks a region began.
+    from: Option<f64>,
+    /// A region of [`Self::pattern`] that was marked, until it is taken.
+    pub marked: Option<[f64; 2]>,
     cursor: Option<f64>,
     pub readout: String,
 }
@@ -133,7 +153,7 @@ impl PatternPlot {
             lower,
             shown: None,
             data: Observed::default(),
-            gaps: Vec::new(),
+            breaks: Vec::new(),
             uploaded: None,
             curves: Vec::new(),
             scale: Scale::default(),
@@ -142,7 +162,9 @@ impl PatternPlot {
             x: (0.0, 1.0),
             next: None,
             visible: [true; 3],
-            pan: false,
+            drag: Drag::default(),
+            from: None,
+            marked: None,
             cursor: None,
             readout: String::new(),
         }
@@ -153,9 +175,11 @@ impl PatternPlot {
     }
 
     pub fn whole(&mut self) {
-        let angles = &self.data.two_theta;
-        if let (Some(first), Some(last)) = (angles.first(), angles.last()) {
-            self.zoom(*first, *last);
+        let ends = [&self.data.two_theta, &self.data.excluded.two_theta]
+            .map(|angles| angles.first().copied().zip(angles.last().copied()));
+        let ends = ends.into_iter().flatten();
+        if let Some((first, last)) = ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) {
+            self.zoom(first, last);
         }
     }
 
@@ -222,10 +246,10 @@ impl PatternPlot {
             return;
         };
         self.data = match shown.curves.as_ref().ok().and_then(|c| c.get(self.pattern)) {
-            Some(curves) => curves.into(),
+            Some(curves) => Observed::with(curves, &shown.snapshot, &member.name),
             None => Observed::of(&shown.snapshot, &member.name).unwrap_or_default(),
         };
-        self.gaps = picture::gaps(&self.data.two_theta);
+        self.breaks = picture::breaks(&self.data.two_theta, &self.data.excluded.regions);
         // Kept until here so that no later calculation gets its address.
         self.shown = Some(Arc::clone(shown));
         paint(&mut self.main, colors);
@@ -233,19 +257,29 @@ impl PatternPlot {
         self.main.clear();
         self.lower.clear();
         self.curves.clear();
-        let x = picture::broken(&self.data.two_theta, &self.gaps);
+        let x = picture::broken(&self.data.two_theta, &self.breaks);
         let scale = self.scale;
         let drawn = |values: &[f64]| {
             let values: Vec<f64> = values.iter().map(|v| scale.apply(*v)).collect();
-            picture::broken(&values, &self.gaps)
+            picture::broken(&values, &self.breaks)
         };
+        let excluded = &self.data.excluded;
+        let left_out: Vec<f64> = excluded.observed.iter().map(|v| scale.apply(*v)).collect();
         let observed = drawn(&self.data.observed);
-        let mut spec = CurveSpec::new(&x, &observed, colors.observed);
-        spec.line_style = LineStyle::None;
-        spec.symbol = Some(Symbol::Circle);
-        spec.symbol_size = 3.0;
-        self.curves
-            .push((Series::Observed, self.main.add_curve_spec(spec)));
+        for (x, y, color) in [
+            (&excluded.two_theta, &left_out, colors.excluded),
+            (&x, &observed, colors.observed),
+        ] {
+            if x.is_empty() {
+                continue;
+            }
+            let mut spec = CurveSpec::new(x, y, color);
+            spec.line_style = LineStyle::None;
+            spec.symbol = Some(Symbol::Circle);
+            spec.symbol_size = 3.0;
+            self.curves
+                .push((Series::Observed, self.main.add_curve_spec(spec)));
+        }
         if let Some(curves) = &self.data.calculated {
             for (series, values, color, width) in [
                 (
@@ -266,7 +300,7 @@ impl PatternPlot {
                 spec.line_width = width;
                 self.curves.push((series, self.main.add_curve_spec(spec)));
             }
-            let difference = picture::broken(&self.difference(), &self.gaps);
+            let difference = picture::broken(&self.difference(), &self.breaks);
             let mut spec = CurveSpec::new(&x, &difference, colors.difference);
             spec.line_width = 1.0;
             self.lower.add_curve_spec(spec);
@@ -281,7 +315,8 @@ impl PatternPlot {
             Scale::SquareRoot => "√obs − √calc",
         };
         self.lower.set_graph_y_label(label, YAxis::Left);
-        let framed = Some((member.name.clone(), self.data.two_theta.len()));
+        let points = self.data.two_theta.len() + self.data.excluded.two_theta.len();
+        let framed = Some((member.name.clone(), points));
         if self.framed != framed {
             self.framed = framed;
             self.whole();
@@ -300,9 +335,10 @@ impl PatternPlot {
         let Some(member) = shown.snapshot.experiment.patterns.get(self.pattern) else {
             return;
         };
-        let mode = match self.pan {
-            true => PlotInteractionMode::Pan,
-            false => PlotInteractionMode::Zoom,
+        let mode = match self.drag {
+            Drag::Zoom => PlotInteractionMode::Zoom,
+            Drag::Move => PlotInteractionMode::Pan,
+            Drag::Exclude => PlotInteractionMode::Draw,
         };
         self.main.set_interaction_mode(mode);
         self.lower.set_interaction_mode(mode);
@@ -338,16 +374,23 @@ impl PatternPlot {
         let strip = Rect::from_x_y_ranges(area.x_range(), rect.y_range());
         let to_x = |angle: f64| main.transform.data_to_pixel(angle, 0.0).x;
         let parts = [area, strip, below.transform.area];
-        for gap in &self.gaps {
-            let angles = &self.data.two_theta;
-            let (from, to) = (to_x(angles[gap - 1]), to_x(angles[*gap]));
+        let shade = |low: f64, high: f64, color: Color32| {
+            let (from, to) = (to_x(low), to_x(high));
+            // One excluded point has no width.
+            let wider = ((2.0 - (to - from)) / 2.0).max(0.0);
             for part in parts {
-                let shade = Rect::from_x_y_ranges(from..=to, part.y_range()).intersect(part);
+                let shade = Rect::from_x_y_ranges(from - wider..=to + wider, part.y_range());
+                let shade = shade.intersect(part);
                 if shade.is_positive() {
-                    let color = colors.muted.gamma_multiply(0.15);
                     ui.painter().rect_filled(shade, 0.0, color);
                 }
             }
+        };
+        for [low, high] in &self.data.excluded.regions {
+            shade(*low, *high, colors.shade);
+        }
+        if let Some([low, high]) = self.mark(ui, &[&main, &below]) {
+            shade(low, high, colors.shade);
         }
         for (row, (phase, marks)) in marks.iter().enumerate() {
             let top = strip.top() + 3.0 + pitch * row as f32;
@@ -403,6 +446,31 @@ impl PatternPlot {
                 Rect::from_min_size(area.min + vec2(12.0, 8.0), vec2(area.width() - 24.0, 40.0));
             ui.put(at, egui::Label::new(text).wrap());
         }
+    }
+
+    /// The region between the start of a drag and the pointer; when the drag ends it is
+    /// [`Self::marked`], and Escape forgets it.
+    fn mark(&mut self, ui: &Ui, plots: &[&PlotResponse]) -> Option<[f64; 2]> {
+        if self.drag != Drag::Exclude || ui.input(|input| input.key_pressed(Key::Escape)) {
+            self.from = None;
+            return None;
+        }
+        let pointer = ui.input(|input| input.pointer.clone());
+        let [main, ..] = plots else { return None };
+        let angle = |at: egui::Pos2| main.transform.pixel_to_data(at).0;
+        if plots
+            .iter()
+            .any(|plot| plot.response.drag_started_by(PointerButton::Primary))
+        {
+            self.from = pointer.press_origin().map(angle);
+        }
+        let to = pointer.interact_pos().map(angle)?;
+        let region = picture::marked(self.from?, to);
+        if !pointer.primary_down() {
+            self.from = None;
+            self.marked = region;
+        }
+        region
     }
 
     /// Both plots show the same angles: those of the one that was moved.

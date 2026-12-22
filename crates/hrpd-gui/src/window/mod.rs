@@ -22,7 +22,7 @@ use hrpd_project::{Command, Method};
 use crate::edits::Edits;
 use crate::files::{self, Chooser, Question};
 use crate::picture::Scale;
-use crate::plot::{Colors, PatternPlot, colors, shorten};
+use crate::plot::{Colors, Drag, PatternPlot, colors, shorten};
 use crate::session::{Action, Export, Pcr, Place, Session, Shown, Source, Subject, View};
 use crate::{cells, summary, table};
 use desk::{Desk, colored, name};
@@ -119,7 +119,7 @@ pub struct App {
     chooser: Chooser,
     picked: Receiver<Picked>,
     picks: Sender<Picked>,
-    plot: PatternPlot,
+    pub plot: PatternPlot,
     pub tab: Tab,
     edits: Edits,
     parameters: parameters::Parameters,
@@ -599,6 +599,19 @@ impl App {
                 }
                 ui.toggle_value(visible, word);
             }
+            if !shown
+                .snapshot
+                .excluded(&patterns[self.plot.pattern].name)
+                .is_empty()
+            {
+                let size = egui::vec2(16.0, ui.spacing().interact_size.y);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let square = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(14.0));
+                ui.painter().rect_filled(square, 0.0, colors.shade);
+                ui.painter()
+                    .circle_filled(square.center(), 3.0, colors.excluded);
+                ui.label("excluded points");
+            }
             ui.separator();
             let mut root = self.plot.scale == Scale::SquareRoot;
             if ui.toggle_value(&mut root, "√ scale").changed() {
@@ -607,8 +620,31 @@ impl App {
                     false => Scale::Linear,
                 };
             }
-            ui.toggle_value(&mut self.plot.pan, "move")
-                .on_hover_text("Dragging moves the curves; otherwise it zooms");
+            // What is marked has to be marked in what is changed.
+            let present = shown.wanted.source == Source::Current;
+            if !present && self.plot.drag == Drag::Exclude {
+                self.plot.drag = Drag::Zoom;
+            }
+            for (drag, word, about) in [
+                (
+                    Drag::Move,
+                    "move",
+                    "Dragging moves the curves; otherwise it zooms",
+                ),
+                (
+                    Drag::Exclude,
+                    "exclude",
+                    "Dragging marks a region whose points count nowhere",
+                ),
+            ] {
+                let mut on = self.plot.drag == drag;
+                let toggle = egui::Button::selectable(on, word);
+                let toggle = ui.add_enabled(present || drag != Drag::Exclude, toggle);
+                if toggle.on_hover_text(about).clicked() {
+                    on = !on;
+                    self.plot.drag = if on { drag } else { Drag::Zoom };
+                }
+            }
             if ui.button("Whole pattern").clicked() {
                 self.plot.whole();
             }
@@ -648,6 +684,16 @@ impl App {
             ui.add(egui::Label::new(text).truncate());
         });
         self.plot.show(ui, shown);
+        if let Some(region) = self.plot.marked.take() {
+            let snapshot = &view.snapshot;
+            let pattern = patterns[self.plot.pattern].name.clone();
+            let mut regions = snapshot.excluded(&pattern).to_vec();
+            regions.push(region);
+            let commands = vec![Command::SetExcluded { pattern, regions }];
+            let action = Action::Change(commands);
+            self.session
+                .send(action, snapshot.revision, Subject::Window);
+        }
     }
 
     fn side(&mut self, ui: &mut Ui, view: &View, place: &Place, shown: Option<&Arc<Shown>>) {

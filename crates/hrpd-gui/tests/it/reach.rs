@@ -167,6 +167,7 @@ fn every_command_has_a_widget() {
     enters(&mut screen, "weight first: weight", "2");
     enters(&mut screen, "most iterations first: iterations", "3");
     enters(&mut screen, "polarization first: polarization", "0.9");
+    enters(&mut screen, "exclude first: excluded", "20 to 21");
     chooses(
         &mut screen,
         "weighting first: weighting",

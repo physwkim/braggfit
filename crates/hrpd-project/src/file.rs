@@ -15,10 +15,11 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
+use crate::cut::Cuts;
 use crate::{Author, Command, Fit, Origin, ProjectError, Snapshot};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -76,6 +77,9 @@ struct SavedMember {
     weight: f64,
     /// Position in [`Saved::data`].
     data: usize,
+    /// Regions whose points are in the data and not in the fit. Since version 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    excluded: Vec<[f64; 2]>,
     sampling: Sampling,
     weighting: Option<Weighting>,
     lines: Vec<Line>,
@@ -158,6 +162,8 @@ fn position<T: ?Sized>(kept: &mut Vec<Arc<T>>, value: &Arc<T>) -> usize {
 
 fn save_member(
     member: &Member,
+    excluded: &[[f64; 2]],
+    all: &Arc<Pattern>,
     data: &mut Vec<Arc<Pattern>>,
     cifs: &mut Vec<Arc<str>>,
 ) -> Result<SavedMember, String> {
@@ -168,7 +174,8 @@ fn save_member(
     } = member;
     // Without `..`, so that a new field cannot be left out of the file unnoticed.
     let Setup {
-        data: own,
+        // `all` without the excluded points, which are left out again when the file is opened.
+        data: _,
         sampling,
         weighting,
         lines,
@@ -208,7 +215,8 @@ fn save_member(
     Ok(SavedMember {
         name: name.clone(),
         weight: *weight,
-        data: position(data, own),
+        data: position(data, all),
+        excluded: excluded.to_vec(),
         sampling: *sampling,
         weighting: *weighting,
         lines: lines.clone(),
@@ -226,15 +234,27 @@ fn save_member(
 }
 
 fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
-    let (mut data, mut cifs, mut experiments) = (Vec::new(), Vec::new(), Vec::new());
-    let snapshots = history.iter().map(|snapshot| SavedSnapshot {
-        author: snapshot.author,
-        origin: snapshot.origin.clone(),
-        experiment: position(&mut experiments, &snapshot.experiment),
-        params: snapshot.params.clone(),
-        fit: snapshot.fit.as_deref().cloned(),
+    let (mut data, mut cifs) = (Vec::new(), Vec::new());
+    let mut kept: Vec<&Snapshot> = Vec::new();
+    let snapshots = history.iter().map(|snapshot| {
+        let same = |other: &&Snapshot| {
+            Arc::ptr_eq(&other.experiment, &snapshot.experiment)
+                && Arc::ptr_eq(&other.cuts, &snapshot.cuts)
+        };
+        let experiment = kept.iter().position(same).unwrap_or_else(|| {
+            kept.push(snapshot);
+            kept.len() - 1
+        });
+        SavedSnapshot {
+            author: snapshot.author,
+            origin: snapshot.origin.clone(),
+            experiment,
+            params: snapshot.params.clone(),
+            fit: snapshot.fit.as_deref().cloned(),
+        }
     });
     let history = snapshots.collect();
+    let experiments: Vec<&Experiment> = kept.iter().map(|s| &*s.experiment).collect();
     let restraints = (experiments.iter().enumerate())
         .filter(|(_, experiment)| !experiment.restraints.is_empty())
         .map(|(index, experiment)| (index, experiment.restraints.clone()));
@@ -243,10 +263,14 @@ fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
         .filter(|(_, experiment)| !experiment.bodies.is_empty())
         .map(|(index, experiment)| (index, experiment.bodies.clone()));
     let bodies = bodies.collect();
-    let experiments = experiments.iter().map(|experiment| {
-        let members = experiment.patterns.iter();
+    let experiments = kept.iter().map(|snapshot| {
+        let members = snapshot.experiment.patterns.iter();
         members
-            .map(|member| save_member(member, &mut data, &mut cifs))
+            .map(|member| {
+                let excluded = snapshot.excluded(&member.name);
+                let all = snapshot.measured(&member.name).expect("a pattern of it");
+                save_member(member, excluded, all, &mut data, &mut cifs)
+            })
             .collect::<Result<Vec<_>, _>>()
     });
     let experiments = experiments.collect::<Result<_, _>>()?;
@@ -359,16 +383,27 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
     let data = data.collect::<Result<Vec<_>, _>>()?;
     let cifs: Vec<Arc<str>> = saved.cifs.into_iter().map(Into::into).collect();
     let mut experiments = Vec::new();
+    let mut made = Vec::new();
     for (index, members) in saved.experiments.into_iter().enumerate() {
+        let excluded = members.iter().filter(|member| !member.excluded.is_empty());
+        let excluded = excluded.map(|member| (member.name.clone(), member.excluded.clone()));
+        let excluded: Vec<_> = excluded.collect();
         let members = members.into_iter().map(|m| load_member(m, &data, &cifs));
-        let experiment = Experiment {
+        let mut experiment = Experiment {
             patterns: members.collect::<Result<_, _>>()?,
             restraints: saved.restraints.remove(&index).unwrap_or_default(),
             bodies: saved.bodies.remove(&index).unwrap_or_default(),
         };
+        let mut cuts = Cuts::default();
+        for (pattern, regions) in excluded {
+            let all = crate::cut::data(&mut experiment, &pattern).cloned();
+            all.and_then(|all| cuts.set_again(&mut experiment, &pattern, all, regions, &mut made))
+                .map_err(|error| error.to_string())?;
+        }
         let needed = crate::initial(&experiment);
         experiments.push((
             Arc::new(experiment),
+            Arc::new(cuts),
             needed.map_err(|error| error.to_string())?,
         ));
     }
@@ -378,7 +413,7 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
     }
     let mut history = Vec::new();
     for (revision, saved) in saved.history.into_iter().enumerate() {
-        let (experiment, needed) = at(&experiments, saved.experiment, "experiment")?;
+        let (experiment, cuts, needed) = at(&experiments, saved.experiment, "experiment")?;
         if let Some(name) = needed.keys().find(|name| !saved.params.contains_key(*name)) {
             return Err(format!("revision {revision} has no {name}"));
         }
@@ -390,6 +425,7 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
             author: saved.author,
             origin: saved.origin,
             experiment: Arc::clone(experiment),
+            cuts: Arc::clone(cuts),
             params: saved.params,
             fit: saved.fit.map(Arc::new),
         }));

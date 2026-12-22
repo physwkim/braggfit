@@ -33,6 +33,9 @@ from the calculated pattern and repeats the fit until they agree, which finds th
 √y pulls a fit of few counts per point below the data. It also accepts data with a σ column, whose σ²/y is taken
 as the size of one count. The output then has the deviance.
 
+`excluded = [[20.0, 21.5], [35.2, 35.6]]` under `[data]` leaves out the points of these 2θ regions, both limits
+included. They stay in the project, count nowhere, and come back when the region is taken out.
+
 `hrpd params` lists every parameter by name. In `[parameters]` each one is fixed, free or tied:
 
 ```toml

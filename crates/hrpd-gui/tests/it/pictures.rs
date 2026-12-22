@@ -58,6 +58,26 @@ fn every_panel_with_two_patterns() {
 }
 
 #[test]
+fn excluded_regions() {
+    let folder = folder("excluded");
+    let path = folder.join("p.json");
+    let project = project(3000);
+    let pattern = project.snapshot().experiment.patterns[0].name.clone();
+    let regions = vec![[21.0, 25.0], [24.0, 30.5], [40.0, 40.0]];
+    let command = Command::SetExcluded { pattern, regions };
+    project.execute(command).unwrap();
+    save(&project, &path);
+    for size in SIZES {
+        let mut screen = Screen::opened("excluded", &path, size);
+        screen.click("Model");
+        screen.picture("excluded");
+        screen.harness.state_mut().plot.zoom(20.0, 32.0);
+        screen.harness.run_steps(3);
+        screen.picture("excluded-close");
+    }
+}
+
+#[test]
 fn a_long_parameter_list() {
     let path = folder("long").join("long.json");
     save(&many_phases(500, 40), &path);

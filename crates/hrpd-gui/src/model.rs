@@ -77,7 +77,7 @@ pub fn added(list: &[Value], example: &Value) -> Vec<Value> {
     list
 }
 
-pub fn without(list: &[Value], index: usize) -> Vec<Value> {
+pub fn without<T: Clone>(list: &[T], index: usize) -> Vec<T> {
     let mut list = list.to_vec();
     list.remove(index);
     list
@@ -193,6 +193,14 @@ pub fn range(text: &str) -> Result<[Option<f64>; 2], String> {
     Ok([end(min)?, end(max)?])
 }
 
+/// An excluded region; whether it can be is for the project to say.
+pub fn region(text: &str) -> Result<[f64; 2], String> {
+    match range(text)? {
+        [Some(low), Some(high)] => Ok([low, high]),
+        _ => Err("a region has two limits, as in 20 to 21.5".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +211,9 @@ mod tests {
         assert_eq!(range("10 to 120"), Ok([Some(10.0), Some(120.0)]));
         assert_eq!(range("10"), Ok([Some(10.0), None]));
         assert!(range("ten").is_err());
+        assert_eq!(region("20 to 21.5"), Ok([20.0, 21.5]));
+        assert!(region("20").is_err());
+        assert!(region("").is_err());
     }
 
     #[test]

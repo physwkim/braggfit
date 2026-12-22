@@ -206,6 +206,14 @@ pub fn describe(origin: &Origin) -> String {
         Command::LoadData { pattern, path, .. } => {
             format!("data of {pattern} from {}", path.display())
         }
+        Command::SetExcluded { pattern, regions } => match regions.is_empty() {
+            true => format!("nothing excluded from {pattern}"),
+            false => {
+                let regions = regions.iter().map(|[low, high]| format!("{low} to {high}"));
+                let regions = regions.collect::<Vec<_>>().join(", ");
+                format!("excluded from {pattern}: {regions}")
+            }
+        },
         Command::LoadBackground { pattern, path } => {
             format!("background of {pattern} from {}", path.display())
         }
