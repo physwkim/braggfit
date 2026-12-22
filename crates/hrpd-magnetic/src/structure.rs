@@ -5,7 +5,7 @@ use num_complex::Complex64;
 use std::f64::consts::TAU;
 
 /// Two positions this near in every coordinate are one site; 0.3333 is on x = 1/3.
-const SAME_SITE: f64 = 1.0e-3;
+pub(crate) const SAME_SITE: f64 = 1.0e-3;
 /// Of the largest component; 0.577 is 1/√3.
 const FORBIDDEN: f64 = 2.0e-3;
 
@@ -157,7 +157,7 @@ fn parameters(model: &Model) -> Vec<Parameter> {
     list
 }
 
-fn fits(operation: &Operation, cell: &Cell) -> bool {
+pub(crate) fn fits(operation: &Operation, cell: &Cell) -> bool {
     let turned = cell.metric.map(|row| turn(row, &operation.rotation));
     let columns = matrix(|i, j| turned[j][i]);
     let both = columns.map(|row| turn(row, &operation.rotation));

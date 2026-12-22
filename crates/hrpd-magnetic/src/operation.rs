@@ -221,7 +221,7 @@ impl Member {
     }
 
     /// `self` after `first`.
-    fn after(&self, first: &Self) -> Self {
+    pub fn after(&self, first: &Self) -> Self {
         let [r, s] = [&self.rotation, &first.rotation];
         let moved = rotate(r, first.translation);
         let actions = self
@@ -323,7 +323,7 @@ fn snap(value: f64) -> f64 {
     }
 }
 
-fn is_whole(value: f64) -> bool {
+pub(crate) fn is_whole(value: f64) -> bool {
     (value - value.round()).abs() < TOLERANCE
 }
 

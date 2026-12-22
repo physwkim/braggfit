@@ -14,6 +14,7 @@ mod factor;
 mod form_factor;
 mod operation;
 mod reflection;
+mod star;
 mod structure;
 mod table;
 
@@ -21,6 +22,7 @@ pub use factor::LENGTH_PER_MAGNETON;
 pub use form_factor::{FormFactor, RadialIntegral};
 pub use operation::{Fourth, Operation};
 pub use reflection::{Reflection, Strength};
+pub use star::{Arm, Orbit, SpaceGroup, Star};
 pub use structure::{Atom, Displacement, Model, Moment, Parameter, Part, Structure};
 pub use table::Table;
 
@@ -47,6 +49,8 @@ pub enum Error {
     Unclosed,
     #[error("operation {operation} does not fit the cell")]
     Metric { operation: usize },
+    #[error("operation {operation} is not one of a space group without time reversal")]
+    Paramagnetic { operation: usize },
     #[error("wave vectors {0} and {1} are the same or opposite; give one wave")]
     RepeatedWave(usize, usize),
     #[error("atom {atom} has {found} moments for {expected} waves")]
