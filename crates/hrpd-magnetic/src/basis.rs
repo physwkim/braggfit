@@ -1,7 +1,7 @@
 use crate::cell::{Cell, dot};
-use crate::operation::{Member, exact, rotate, turn_moment};
+use crate::operation::{Member, determinant, exact, rotate, turn_moment};
 use crate::star::find;
-use crate::{Orbit, Representation, Star};
+use crate::{Operation, Orbit, Representation, Star};
 use num_complex::Complex64;
 use std::f64::consts::TAU;
 
@@ -101,6 +101,42 @@ impl Star {
         }
         sum
     }
+
+    /// The atoms and amplitudes that an operation of the space group makes of those of an orbit.
+    /// The atoms are not brought back into the first cell.
+    ///
+    /// The operation of an arm gives the basis vectors of that arm. An operation that takes k to
+    /// −k gives amplitudes for −k, and their complex conjugates are the same moments with k: from
+    /// an operation of determinant −1 that is the domain of the other chirality.
+    pub fn image(
+        &self,
+        operation: &Operation,
+        orbit: &Orbit,
+        amplitudes: &Amplitudes,
+    ) -> (Orbit, Amplitudes) {
+        let r = &operation.rotation;
+        let product = |first: &Operation| Operation {
+            rotation: std::array::from_fn(|i| {
+                std::array::from_fn(|j| (0..3).map(|m| r[i][m] * first.rotation[m][j]).sum())
+            }),
+            translation: moved(operation, first.translation),
+            reverses_time: false,
+            extra: Vec::new(),
+        };
+        let sign = f64::from(determinant(r));
+        let turned = |&amplitude: &[Complex64; 3]| {
+            turn_moment(r, amplitude, self.cell.lengths).map(|c| sign * c)
+        };
+        let orbit = Orbit {
+            images: orbit.images.iter().map(product).collect(),
+            positions: orbit
+                .positions
+                .iter()
+                .map(|&x| moved(operation, x))
+                .collect(),
+        };
+        (orbit, amplitudes.iter().map(turned).collect())
+    }
 }
 
 /// Where an operation of the little group takes the first atom.
@@ -143,4 +179,9 @@ fn scaled(cell: &Cell, mut partners: Vec<Amplitudes>) -> Vec<Amplitudes> {
         *component = Complex64::new(clean(value.re), clean(value.im));
     }
     partners
+}
+
+fn moved(operation: &Operation, x: [f64; 3]) -> [f64; 3] {
+    let turned = rotate(&operation.rotation, x);
+    std::array::from_fn(|a| turned[a] + operation.translation[a])
 }

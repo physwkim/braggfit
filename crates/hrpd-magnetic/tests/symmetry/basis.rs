@@ -1,4 +1,4 @@
-use crate::support::{CUBIC, FD3M, HEXAGONAL, ORTHORHOMBIC, P3M1, PNMA, cases, group};
+use crate::support::{C2C, CUBIC, FD3M, HEXAGONAL, ORTHORHOMBIC, P3M1, PNMA, cases, group};
 use hrpd_magnetic::{Amplitudes, Complex64, Operation, Orbit, Star};
 use std::f64::consts::TAU;
 
@@ -377,4 +377,56 @@ fn a_published_table_for_one_of_four_arms() {
     let found = triangle.compare(&star, &groups);
     let times: Vec<usize> = found.iter().map(|f| f.1).collect();
     assert_eq!(times, [2, 1, 3]);
+}
+
+/// Ca3CuNi2(PO4)4, C2/c with two arms: arXiv:0709.2250. The text gives the sites of the first
+/// primitive cell and says that Ni and Cu of an arm are parallel there, those of the other arm
+/// turned about b. This fixes every sign. Table III says the same if its Ni21 is read at
+/// −z + 3/2 (−z + 3/4 is not in the group) and its Ni22 at x, in the cell of the caption.
+///
+/// The table has moments along a, b and c. Ours are perpendicular and mix a with c, so the test
+/// is how the moment of every atom follows from that of the first.
+#[test]
+fn both_arms_of_ca3cuni2po44() {
+    let cell = [17.7, 4.8, 17.8, 90.0, 123.8, 90.0];
+    let star = group(cell, C2C).star([0.5, 0.5, 0.0]);
+    let twofold = Operation::parse("-x,y,-z+1/2").unwrap();
+    let k = star.arms[0].k;
+    let other = [-0.5, 0.5, 0.0];
+    let odd = star.representations().into_iter().find(|r| {
+        let centre = star
+            .little_group
+            .iter()
+            .position(|o| o.rotation[0][0] == -1);
+        r.characters()[centre.unwrap()].re < 0.0
+    });
+    let odd = odd.unwrap();
+
+    let [x, y, z] = [0.62065, 0.53530, 0.96795];
+    let nickel = (
+        vec![[x, y, z], [-x, 1.0 - y, 1.0 - z]],
+        vec![[-x, y, 1.5 - z], [x, 1.0 - y, z - 0.5]],
+    );
+    let copper = (vec![[0.0, 0.5, 0.0]], vec![[0.0, 0.5, 0.5]]);
+    for (own, turned) in [nickel, copper] {
+        let orbit = &star.orbits(own[0])[0];
+        let copies = star.basis(orbit, &odd);
+        assert_eq!(copies.len(), 3);
+        for copy in &copies {
+            let same = |orbit: &Orbit, amplitudes: &Amplitudes, k, at, expected: [Complex64; 3]| {
+                let (atom, phase) = place(orbit, k, at);
+                for (found, expected) in amplitudes[atom].iter().zip(expected) {
+                    assert!((found * phase - expected).norm() < PUBLISHED, "{at:?}");
+                }
+            };
+            let first = copy[0][0];
+            for &at in &own {
+                same(orbit, &copy[0], k, at, first);
+            }
+            let (moved, image) = star.image(&twofold, orbit, &copy[0]);
+            for &at in &turned {
+                same(&moved, &image, other, at, [-first[0], first[1], -first[2]]);
+            }
+        }
+    }
 }
