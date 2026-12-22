@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, BackgroundSpec, EngineError, Experiment, FormFactor, Formula, Interpolation, Listed,
-    Listing, Member, State, Status, TermSpec, Weighting,
+    Listing, Member, Radiation, ScatteringLength, State, Status, TermSpec, Weighting,
 };
 use hrpd_project::{Command, End, Method, Project, Reply};
 
@@ -111,6 +111,42 @@ fn an_atom_takes_a_given_form_factor_and_that_of_the_table_back() {
         pattern: "pattern".into(),
         phase: "g".into(),
         form_factors: BTreeMap::new(),
+    };
+    project.execute(none).unwrap();
+    assert_eq!(calculated(), before);
+}
+
+#[test]
+fn a_nucleus_takes_a_given_length_and_that_of_the_table_back() {
+    let set = |label: &str, length: ScatteringLength| Command::SetScatteringLengths {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        lengths: [(label.to_owned(), length)].into(),
+    };
+    let project = project(50);
+    let refused = project.execute(set("Pb1", 5.0.into())).unwrap_err();
+    assert!(refused.to_string().contains("for neutrons"), "{refused}");
+    let neutrons = Command::SetRadiation {
+        pattern: "pattern".into(),
+        radiation: Radiation::Neutron,
+    };
+    project.execute(neutrons).unwrap();
+    let calculated = || match project.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    let before = calculated();
+    let refused = project.execute(set("Q", 1.0.into())).unwrap_err();
+    assert!(refused.to_string().contains("g/Q"), "{refused}");
+    project.execute(set("Pb1", 5.0.into())).unwrap();
+    let real = calculated();
+    assert_ne!(real, before);
+    project.execute(set("Pb1", [5.0, 3.0].into())).unwrap();
+    assert_ne!(calculated(), real);
+    let none = Command::SetScatteringLengths {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        lengths: BTreeMap::new(),
     };
     project.execute(none).unwrap();
     assert_eq!(calculated(), before);

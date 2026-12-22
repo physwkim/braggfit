@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hrpd_engine::{
     Amount, Background, BackgroundSpec, Body, Calculation, Covariance, Debye, EngineError,
     Experiment, FormFactor, Found, Fraction, Line, Listing, Measured, Member, Outcome, Param,
-    Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Setup, State, Status,
-    TermSpec, Texture, Value, Weighting,
+    Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, ScatteringLength, Setup,
+    State, Status, TermSpec, Texture, Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -295,6 +295,13 @@ pub enum Command {
         pattern: String,
         phase: String,
         form_factors: BTreeMap<String, FormFactor>,
+    },
+    /// Neutron scattering lengths by atom of a phase of a pattern, in place of those given before;
+    /// the atoms left out have those of the built-in table.
+    SetScatteringLengths {
+        pattern: String,
+        phase: String,
+        lengths: BTreeMap<String, ScatteringLength>,
     },
     /// Every restraint, in place of those there are.
     SetRestraints(Vec<Restraint>),
@@ -616,6 +623,7 @@ impl Project {
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
             | Command::SetFormFactors { .. }
+            | Command::SetScatteringLengths { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
@@ -980,6 +988,20 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             phase_mut(setup, phase)?
                 .form_factors
                 .clone_from(form_factors);
+            let common = Arc::clone(&next.experiment);
+            renew(&mut next, current, &common)?;
+        }
+        Command::SetScatteringLengths {
+            pattern,
+            phase,
+            lengths,
+        } => {
+            let setup = &mut member(&mut next, pattern)?.setup;
+            if setup.radiation != Radiation::Neutron {
+                let reason = format!("{phase}: scattering lengths are for neutrons");
+                return Err(EngineError::Unsupported(reason));
+            }
+            phase_mut(setup, phase)?.lengths.clone_from(lengths);
             let common = Arc::clone(&next.experiment);
             renew(&mut next, current, &common)?;
         }
