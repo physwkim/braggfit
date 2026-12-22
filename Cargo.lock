@@ -1935,6 +1935,7 @@ dependencies = [
  "hrpd-engine",
  "hrpd-io",
  "hrpd-magnetic",
+ "hrpd-search",
  "phasesmith-crystallography",
  "phasesmith-io",
  "serde",

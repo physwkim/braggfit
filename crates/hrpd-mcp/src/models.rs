@@ -2,7 +2,7 @@
 //! and that short form, given back, stands for what is loaded.
 
 use hrpd_engine::{BackgroundSpec, TermSpec};
-use hrpd_project::Command;
+use hrpd_project::{Command, Solved};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -128,6 +128,13 @@ pub fn brief_command(command: &Command) -> Value {
         }
         Command::SetRestraints(restraints) => {
             shown["set_restraints"] = restraints.iter().map(restraints::text).collect();
+        }
+        Command::TakeSolution(Solved {
+            restraints: Some(restraints),
+            ..
+        }) => {
+            shown["take_solution"]["restraints"] =
+                restraints.iter().map(restraints::text).collect();
         }
         _ => {}
     }

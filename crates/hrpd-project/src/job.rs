@@ -4,7 +4,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{Control, EngineError, Outcome, Params, Status, Step};
+use hrpd_search::Run;
 
+use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Sequence};
 use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, refined};
 
@@ -12,6 +14,7 @@ use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, refined};
 pub(crate) enum Task {
     Refine(Method, Author),
     Sequence(Sequence),
+    Search(Box<Search>),
 }
 
 /// Clones of the [`Arc`] outlive the project's own reference to it.
@@ -29,6 +32,7 @@ pub struct Job {
 #[derive(Debug, Default)]
 struct Done {
     files: Vec<Arc<FileResult>>,
+    runs: Vec<Run>,
     end: Option<End>,
 }
 
@@ -47,6 +51,12 @@ pub enum End {
         /// Why the table ends early.
         table: Option<String>,
     },
+    /// Each candidate has what [`crate::Command::TakeSolution`] takes.
+    Search {
+        /// Then `found` has only the runs that were done.
+        cancelled: bool,
+        found: Arc<Found>,
+    },
     Failed(String),
 }
 
@@ -60,8 +70,12 @@ pub struct JobStatus {
     pub step: Option<Step>,
     /// Of a sequence, those done so far.
     pub files: Vec<Arc<FileResult>>,
-    /// How many files the sequence has; 0 for a refinement.
+    /// How many files the sequence has; 0 for any other job.
     pub file_count: usize,
+    /// Of a search, those done so far, as they ended.
+    pub runs: Vec<Run>,
+    /// How many runs the search has; 0 for any other job.
+    pub run_count: usize,
     /// `None` while it runs.
     pub end: Option<End>,
 }
@@ -121,6 +135,25 @@ impl Job {
                     project.owned().tell();
                 },
             ),
+            Task::Search(search) => {
+                let found = search.run(
+                    &self.snapshot,
+                    &self.control,
+                    |snapshot| self.fit(Method::LeBail, snapshot),
+                    &|run| {
+                        self.done().runs.push(run.clone());
+                        self.changed.notify_all();
+                        project.owned().tell();
+                    },
+                );
+                match found {
+                    Ok((cancelled, found)) => End::Search {
+                        cancelled,
+                        found: Arc::new(found),
+                    },
+                    Err(reason) => End::Failed(reason),
+                }
+            }
         }
     }
 
@@ -159,10 +192,11 @@ impl Job {
         self.report(&self.done())
     }
 
-    /// Returns when more than `seen` files are done or the job has ended.
+    /// Returns when more than `seen` files or runs are done or the job has ended.
     #[must_use]
     pub fn wait_beyond(&self, seen: usize) -> JobStatus {
-        let news = |done: &mut Done| done.end.is_none() && done.files.len() <= seen;
+        let news =
+            |done: &mut Done| done.end.is_none() && done.files.len().max(done.runs.len()) <= seen;
         let done = self.changed.wait_while(self.done(), news);
         self.report(&done.unwrap_or_else(PoisonError::into_inner))
     }
@@ -179,13 +213,19 @@ impl Job {
             method: match &self.task {
                 Task::Refine(method, _) => *method,
                 Task::Sequence(sequence) => sequence.method,
+                Task::Search(_) => Method::LeBail,
             },
             snapshot: Arc::clone(&self.snapshot),
             step: self.control.step(),
             files: done.files.clone(),
             file_count: match &self.task {
-                Task::Refine(..) => 0,
                 Task::Sequence(sequence) => sequence.files.len(),
+                Task::Refine(..) | Task::Search(_) => 0,
+            },
+            runs: done.runs.clone(),
+            run_count: match &self.task {
+                Task::Search(search) => search.options.runs,
+                Task::Refine(..) | Task::Sequence(_) => 0,
             },
             end: done.end.clone(),
         }

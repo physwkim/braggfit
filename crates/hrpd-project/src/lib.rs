@@ -9,6 +9,7 @@ mod job;
 pub mod magnetic;
 pub mod moments;
 pub mod numbers;
+pub mod search;
 mod sequence;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +32,7 @@ use cut::Cuts;
 pub use file::VERSION;
 pub use job::{End, Job, JobStatus};
 pub use moments::read_cif;
+pub use search::{Search, Solved};
 pub use sequence::{FileEnd, FileFit, FileResult, Sequence, Start};
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
@@ -404,6 +406,9 @@ pub enum Command {
     /// Every rigid body, in place of those there are. The parameters of one that is new or not as
     /// it was start with its own numbers; atoms no body has any more stay where they are.
     SetBodies(Vec<Body>),
+    /// Puts the atoms where a [`Command::Search`] found them, with its rigid bodies and its contacts
+    /// as restraints, in one step. The states of the parameters stay.
+    TakeSolution(Solved),
     /// Makes an earlier snapshot the current one again; those since then stay in the history.
     Restore {
         revision: u64,
@@ -430,6 +435,8 @@ pub enum Command {
     },
     /// Starts a job that leaves the project as it is.
     Sequence(Sequence),
+    /// Starts a job that leaves the project as it is.
+    Search(Box<Search>),
     Job {
         id: u64,
     },
@@ -732,6 +739,7 @@ impl Project {
             | Command::SetParticles { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
+            | Command::TakeSolution(_)
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
             Command::Show { revision } => self.owned().at(revision).map(Reply::Snapshot),
             Command::History => Ok(Reply::History(self.owned().history.clone())),
@@ -758,6 +766,7 @@ impl Project {
                 self.start(caller, job::Task::Refine(method, caller.author))
             }
             Command::Sequence(sequence) => self.start(caller, job::Task::Sequence(sequence)),
+            Command::Search(search) => self.start(caller, job::Task::Search(search)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
                 let job = Arc::clone(self.owned().job(id)?);
@@ -814,8 +823,10 @@ impl Project {
             let reason = "the project is empty: there is nothing to refine";
             return Err(ProjectError::Refused(reason.into()));
         }
-        if let job::Task::Sequence(sequence) = &task {
-            sequence.check(owned.current())?;
+        match &task {
+            job::Task::Refine(..) => {}
+            job::Task::Sequence(sequence) => sequence.check(owned.current())?,
+            job::Task::Search(search) => search.check(owned.current())?,
         }
         if let Some(job) = owned.job.iter().find(|job| job.running()) {
             return Err(ProjectError::Busy(job.id()));
@@ -1218,13 +1229,9 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 .clone_from(restraints);
         }
         Command::SetBodies(bodies) => {
-            let mut common = (*next.experiment).clone();
-            common.bodies.retain(|body| bodies.contains(body));
-            Arc::make_mut(&mut next.experiment)
-                .bodies
-                .clone_from(bodies);
-            renew(&mut next, current, &common)?;
+            set_bodies(&mut next, current, bodies)?;
         }
+        Command::TakeSolution(solved) => take_solution(&mut next, current, solved)?,
         other => {
             return Err(EngineError::Unsupported(format!(
                 "{other:?} is not a change of the current snapshot"
@@ -1248,6 +1255,44 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
     // Any change can take away what a restraint is about.
     hrpd_engine::restrained(&*next.experiment, &next.params)?;
     Ok(next)
+}
+
+fn set_bodies(next: &mut Snapshot, current: &Snapshot, bodies: &[Body]) -> Result<(), EngineError> {
+    let mut common = (*next.experiment).clone();
+    common.bodies.retain(|body| bodies.contains(body));
+    Arc::make_mut(&mut next.experiment).bodies = bodies.to_vec();
+    renew(next, current, &common)
+}
+
+fn take_solution(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    solved: &Solved,
+) -> Result<(), EngineError> {
+    if let Some(bodies) = &solved.bodies {
+        set_bodies(next, current, bodies)?;
+    }
+    let placed = hrpd_engine::placed(&*next.experiment, &next.params)?;
+    for (name, value) in &solved.values {
+        let refuse = |reason: String| Err(EngineError::Unsupported(format!("{name} {reason}")));
+        if !value.is_finite() {
+            return refuse(format!("cannot be {value}"));
+        }
+        if let Some(body) = placed.get(name) {
+            return refuse(format!("is what rigid body {body} makes it"));
+        }
+        let param = parameter(next, name)?;
+        if let State::Tied(formula) = &param.state {
+            return refuse(format!("is tied to {formula}"));
+        }
+        param.value = *value;
+    }
+    if let Some(restraints) = &solved.restraints {
+        Arc::make_mut(&mut next.experiment)
+            .restraints
+            .clone_from(restraints);
+    }
+    Ok(())
 }
 
 /// The snapshot with the values of a fit that started from it.

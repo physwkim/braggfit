@@ -244,6 +244,7 @@ pub fn composed(command: &Command) -> bool {
             | Command::SetParticles { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
+            | Command::TakeSolution(_)
     )
 }
 

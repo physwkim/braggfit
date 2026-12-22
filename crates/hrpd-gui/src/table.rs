@@ -322,6 +322,9 @@ pub fn describe(origin: &Origin) -> String {
                 format!("waves of {phase} with k = {k}")
             }
         },
+        Command::TakeSolution(solved) => {
+            format!("solution of a search: {} values", solved.values.len())
+        }
         Command::Restore { revision } => format!("back to {revision}"),
         other => match view::brief_command(other) {
             Value::Object(named) => named

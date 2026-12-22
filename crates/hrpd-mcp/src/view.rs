@@ -361,6 +361,7 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         None => Err(format!("job {id} is still running: see job_status")),
         Some(End::Failed(reason)) => Err(format!("job {id} failed: {reason}")),
         Some(End::Sequence { .. }) => Err(format!("job {id} is a sequence: see job_status")),
+        Some(End::Search { .. }) => Err(format!("job {id} is a search: see job_status")),
         Some(End::Refined { outcome, committed }) => {
             let curves = of_outcome(&status.snapshot.experiment, outcome);
             let mut judged = Judged::new(&Report::from(&**outcome));
@@ -436,8 +437,9 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
         // One that made no snapshot is the last word on the snapshot it started from.
         if let Some(status) = project.job().map(|job| job.status())
             && status.snapshot.revision == current.revision
-            && !matches!(status.end, Some(End::Sequence { .. }))
+            && !matches!(status.end, Some(End::Sequence { .. } | End::Search { .. }))
             && status.file_count == 0
+            && status.run_count == 0
         {
             return of_job(&status);
         }
@@ -585,6 +587,9 @@ pub fn progress(status: &JobStatus) -> Value {
                 json!("no snapshot was made: see get_result"),
             ),
         },
+        Some(End::Search { cancelled, .. }) => {
+            (if *cancelled { "cancelled" } else { "done" }, Value::Null)
+        }
         Some(End::Sequence { cancelled, table }) => (
             if *cancelled { "cancelled" } else { "done" },
             json!(
