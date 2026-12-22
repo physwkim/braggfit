@@ -264,14 +264,13 @@ impl Member {
             })
     }
 
-    /// The amplitude at the new point but for the delay.
-    pub fn moment(&self, i: usize, amplitude: [Complex64; 3]) -> [Complex64; 3] {
+    /// The amplitude at the new point but for the delay; components along unit vectors of a cell
+    /// with these edges.
+    pub fn moment(&self, i: usize, amplitude: [Complex64; 3], lengths: [f64; 3]) -> [Complex64; 3] {
         let conjugate = self.actions[i].sign < 0;
         let given = amplitude.map(|c| if conjugate { c.conj() } else { c });
-        self.rotation.map(|row| {
-            let turned: Complex64 = (0..3).map(|a| f64::from(row[a]) * given[a]).sum();
-            self.moment_sign() * turned
-        })
+        let sign = self.moment_sign();
+        turn_moment(&self.rotation, given, lengths).map(|c| sign * c)
     }
 
     /// ±1: the sign the moment takes besides the rotation.
@@ -339,6 +338,19 @@ pub(crate) fn is_self_opposite(k: [f64; 3]) -> bool {
 
 pub(crate) fn rotate(r: &Rotation, v: [f64; 3]) -> [f64; 3] {
     r.map(|row| dot(row.map(f64::from), v))
+}
+
+/// Components along unit vectors: an operation may mix axes of different lengths.
+pub(crate) fn turn_moment(
+    r: &Rotation,
+    moment: [Complex64; 3],
+    lengths: [f64; 3],
+) -> [Complex64; 3] {
+    std::array::from_fn(|i| {
+        (0..3)
+            .map(|j| f64::from(r[i][j]) * lengths[i] / lengths[j] * moment[j])
+            .sum()
+    })
 }
 
 /// v·R, as indices turn.

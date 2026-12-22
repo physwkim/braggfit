@@ -113,7 +113,9 @@ impl Structure {
         let damping = self.damping(atom, turned, square);
         let unit = share * damping.value * Complex64::cis(TAU * turns);
         let scattered = factor * unit;
-        let moment = member.moment(wave, amplitude(&atom.moments[wave], k));
+        let lengths = self.cell.lengths;
+        let given = amplitude(&atom.moments[wave], k);
+        let moment = member.moment(wave, given, lengths);
         let full = atom.occupancy * scattered;
         add(total, full, &moment);
 
@@ -138,6 +140,12 @@ impl Structure {
             let change = atom.occupancy * 0.25 * slope * square_by[i] * unit
                 + full * Complex64::new(damped, phase);
             add(&mut total_by[i], change, &moment);
+            if let Parameter::Cell(edge @ 0..3) = *parameter {
+                // lengths[i]/lengths[j] in the turned moment.
+                let before = member.moment(wave, along(edge, given[edge]), lengths);
+                add(&mut total_by[i], -full / lengths[edge], &before);
+                total_by[i][edge] += full / lengths[edge] * moment[edge];
+            }
         }
         for &(i, part) in own {
             let target = &mut total_by[i];
@@ -151,14 +159,14 @@ impl Structure {
                     add(
                         target,
                         full,
-                        &member.moment(wave, along(axis, Complex64::ONE)),
+                        &member.moment(wave, along(axis, Complex64::ONE), lengths),
                     );
                 }
                 Part::Imaginary { wave: w, axis } if w == wave => {
                     add(
                         target,
                         full,
-                        &member.moment(wave, along(axis, Complex64::I)),
+                        &member.moment(wave, along(axis, Complex64::I), lengths),
                     );
                 }
                 Part::Real { .. } | Part::Imaginary { .. } => {}

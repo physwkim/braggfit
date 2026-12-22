@@ -107,7 +107,7 @@ impl Structure {
         let members = close(&model.operations, &model.waves)?;
         let mut shares = Vec::with_capacity(model.atoms.len());
         for (number, atom) in model.atoms.iter().enumerate() {
-            shares.push(share(number, atom, &members, &model.waves)?);
+            shares.push(share(number, atom, &members, &model.waves, cell.lengths)?);
         }
         let parameters = parameters(&model);
         Ok(Self {
@@ -168,7 +168,13 @@ fn fits(operation: &Operation, cell: &Cell) -> bool {
     })
 }
 
-fn share(number: usize, atom: &Atom, members: &[Member], waves: &[[f64; 3]]) -> Result<f64, Error> {
+fn share(
+    number: usize,
+    atom: &Atom,
+    members: &[Member],
+    waves: &[[f64; 3]],
+    lengths: [f64; 3],
+) -> Result<f64, Error> {
     if atom.moments.len() != waves.len() {
         return Err(Error::Moments {
             atom: number,
@@ -193,7 +199,7 @@ fn share(number: usize, atom: &Atom, members: &[Member], waves: &[[f64; 3]]) -> 
         for (member, cells) in &keepers {
             let along: f64 = (0..3).map(|a| k[a] * cells[a]).sum();
             let phase = Complex64::cis(TAU * (along - member.delay(wave, *k)));
-            let image = member.moment(wave, given);
+            let image = member.moment(wave, given, lengths);
             for a in 0..3 {
                 kept[a] += share * phase * image[a];
             }

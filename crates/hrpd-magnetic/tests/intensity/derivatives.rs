@@ -1,4 +1,4 @@
-use crate::support::factor;
+use crate::support::{factor, halved};
 use hrpd_magnetic::{Atom, Displacement, Model, Moment, Operation, Parameter, Part, Structure};
 
 /// Of the derivative, or of the intensity for a unit change where that is larger.
@@ -119,4 +119,10 @@ fn every_parameter_in_a_group_with_antitranslations() {
     let operations = ["-y,x-y,z+1/3", "x,y,z+1/2,-1", "-x,-y,-z"];
     let still = |p| !matches!(p, Parameter::WaveVector { .. });
     check(&model(cell, &operations, &[[0.0; 3]]), 1.2, still);
+}
+
+#[test]
+fn every_parameter_where_an_axis_mixes_edges_of_different_lengths() {
+    let still = |p| !matches!(p, Parameter::WaveVector { .. });
+    check(&model(halved(), &["x+y,-y,-z"], &[[0.0; 3]]), 1.2, still);
 }

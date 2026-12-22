@@ -1,4 +1,4 @@
-use crate::support::{M, Op, V, assert_same, factor, lines, powder};
+use crate::support::{M, Op, V, assert_same, factor, halved, lines, powder};
 use hrpd_magnetic::{Atom, Displacement, Model, Moment, Operation, Structure};
 
 const ONE: M = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -153,6 +153,16 @@ fn a_hexagonal_screw_axis() {
         op("-x+y,-x,z+2/3", THREE_BACK, [0.0, 0.0, 2.0 * third], 1.0),
     ];
     check(HEXAGONAL, &group, [0.0; 3], [1; 3], 1.2);
+}
+
+#[test]
+fn an_axis_that_mixes_edges_of_different_lengths() {
+    let along = [[1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+    let group = [
+        op("x,y,z", ONE, [0.0; 3], 1.0),
+        op("x+y,-y,-z", along, [0.0; 3], 1.0),
+    ];
+    check(halved(), &group, [0.0; 3], [1; 3], 1.2);
 }
 
 #[test]

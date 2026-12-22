@@ -46,6 +46,20 @@ pub fn combine(axes: &M, v: V) -> V {
     std::array::from_fn(|c| (0..3).map(|i| v[i] * axes[i][c]).sum())
 }
 
+/// The primitive cell a, (a + b)/2, c of a C-centred cell with edges 5.3, 8 and 6.2: the twofold
+/// axis along a mixes two axes of different lengths.
+pub fn halved() -> [f64; 6] {
+    let side = 2.65_f64.hypot(4.0);
+    [
+        5.3,
+        side,
+        6.2,
+        90.0,
+        90.0,
+        (2.65 / side).acos().to_degrees(),
+    ]
+}
+
 /// Written out in full for the tests: a point goes to `rotation`·x + `translation`, x₄ to
 /// `index`·x + `sign`·x₄ + `shift` with x₄ = k·x, the moment to ±det·rotation·m.
 #[derive(Clone, Copy)]
