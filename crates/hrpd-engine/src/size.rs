@@ -3,11 +3,12 @@
 use std::f64::consts::{FRAC_2_PI, PI};
 
 use phasesmith_crystallography::CellGeometry;
+use serde::{Deserialize, Serialize};
 
 use crate::harmonics::{Basis, HIGHEST, Metric};
 use crate::model::{Phase, unit_cell};
 use crate::strain::{Invariant, Rotation, directions, geometry, invariants};
-use crate::terms::{Condition, Effect, Parameter, Ray, Term, Widths};
+use crate::terms::{Condition, Effect, Parameter, Ray, Term, TermSpec, Widths};
 use crate::{EngineError, upstream};
 
 /// 1/D is refined in units of this (Å⁻¹).
@@ -15,11 +16,31 @@ const UNIT: f64 = 1.0e-3;
 
 /// The reflections with n₁h + n₂k + n₃l = n₄n + n₅ for a whole n. Opposite reflections coincide
 /// in a powder, so one of the two is enough.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "WrittenRule")]
 pub struct HklRule {
     coefficients: [i32; 3],
     modulus: i32,
     remainder: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenRule {
+    coefficients: [i32; 3],
+    #[serde(default)]
+    modulus: i32,
+    #[serde(default)]
+    remainder: i32,
+}
+
+impl TryFrom<WrittenRule> for HklRule {
+    type Error = &'static str;
+
+    fn try_from(written: WrittenRule) -> Result<Self, Self::Error> {
+        Self::new(written.coefficients, written.modulus, written.remainder)
+            .ok_or("the coefficients of a rule cannot be all 0")
+    }
 }
 
 impl HklRule {
@@ -122,7 +143,8 @@ impl Selector {
 }
 
 /// How the size depends on the direction of the scattering vector.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SizeShape {
     /// 1/D as harmonics with the symmetry of the crystal up to this even degree; 0 is one size.
     /// `<phase>/size_l_m+` and `…-`, of which `size_0_0` is the mean 1/D.
@@ -133,7 +155,8 @@ pub enum SizeShape {
 }
 
 /// Broadening on top of a [`SizeShape`]; 1/D grows by a parameter times a factor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExtraSize {
     /// Factor |cos φ|, φ from this lattice vector, the normal of the plates: `<phase>/size_plate`.
     Platelet([i32; 3]),
@@ -200,6 +223,7 @@ impl Shape {
 /// `<phase>/size_mixing`.
 #[derive(Debug)]
 pub struct Size {
+    spec: TermSpec,
     phase: usize,
     name: String,
     rotations: Vec<Rotation>,
@@ -227,6 +251,13 @@ impl Size {
         if !(diameter > 0.0 && diameter.is_finite() && (0.0..=1.0).contains(&mixing)) {
             return refuse("the size needs a start above 0 and a mixing between 0 and 1");
         }
+        let spec = TermSpec::Size {
+            phase: index,
+            diameter,
+            mixing,
+            shape,
+            extra: extra.to_vec(),
+        };
         let geometry = geometry(phase)?;
         let rotations = phase.structure.space_group.rotations().to_vec();
         let shape = match shape {
@@ -270,6 +301,7 @@ impl Size {
             (hkl, values.iter().map(|v| v.0).collect())
         });
         Ok(Self {
+            spec,
             phase: index,
             name: phase.name.clone(),
             positive: positive.collect(),
@@ -283,6 +315,10 @@ impl Size {
 }
 
 impl Term for Size {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(self.spec.clone())
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         let mut parameters = self.parameters.clone();
         parameters.push(Parameter {
@@ -358,7 +394,8 @@ impl Term for Size {
 }
 
 /// A shift of some reflections of a phase.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HklShift {
     /// Δ2θ = p |cos φ| (degrees), φ from this lattice vector: `<phase>/shift_cos`.
     Cosine([i32; 3]),
@@ -383,6 +420,7 @@ enum ShiftPart {
 /// all: a powder shows the shift of each, which this does not split.
 #[derive(Debug)]
 pub struct HklShifts {
+    spec: TermSpec,
     phase: usize,
     names: Vec<String>,
     rotations: Vec<Rotation>,
@@ -429,6 +467,10 @@ impl HklShifts {
             }
         }
         Ok(Self {
+            spec: TermSpec::HklShifts {
+                phase: index,
+                shifts: shifts.to_vec(),
+            },
             phase: index,
             names,
             rotations,
@@ -438,6 +480,10 @@ impl HklShifts {
 }
 
 impl Term for HklShifts {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(self.spec.clone())
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         let names = self.names.iter();
         names.map(|name| Parameter::new(name, 0.0)).collect()

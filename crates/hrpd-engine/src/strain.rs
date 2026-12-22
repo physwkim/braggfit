@@ -7,7 +7,7 @@ use phasesmith_crystallography::CellGeometry;
 
 use crate::harmonics::Metric;
 use crate::model::{Phase, unit_cell};
-use crate::terms::{Condition, Effect, Parameter, Ray, Term, Widths};
+use crate::terms::{Condition, Effect, Parameter, Ray, Term, TermSpec, Widths};
 use crate::{EngineError, upstream};
 
 pub(crate) type Rotation = [[i32; 3]; 3];
@@ -184,6 +184,7 @@ fn isotropic(quartics: &[Invariant], geometry: &CellGeometry) -> Vec<f64> {
 /// `<phase>/strain_mixing`.
 #[derive(Debug)]
 pub struct Strain {
+    spec: TermSpec,
     phase: usize,
     name: String,
     quartics: Vec<Invariant>,
@@ -212,6 +213,11 @@ impl Strain {
         });
         Ok(Self {
             phase: index,
+            spec: TermSpec::Strain {
+                phase: index,
+                strain,
+                mixing,
+            },
             name: phase.name.clone(),
             positive: positive.collect(),
             start: (isotropic(&quartics, &geometry).iter())
@@ -229,6 +235,10 @@ impl Strain {
 }
 
 impl Term for Strain {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(self.spec.clone())
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         let mut parameters: Vec<Parameter> = (self.names().zip(&self.start))
             .map(|(name, &start)| Parameter::new(&name, start))

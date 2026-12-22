@@ -2,8 +2,10 @@
 
 use std::f64::consts::PI;
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use hrpd_io::Pattern;
+use serde::{Deserialize, Serialize};
 
 use crate::EngineError;
 use crate::terms::Parameter;
@@ -16,9 +18,58 @@ pub struct Curve {
     pub by_parameters: Vec<Vec<f64>>,
 }
 
+/// How to make a [`Background`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum BackgroundSpec {
+    /// [`Points::new`]
+    Points {
+        points: Vec<[f64; 2]>,
+        interpolation: Interpolation,
+    },
+    /// [`Debye::new`]
+    Debye {
+        wavelength: f64,
+        distances: Vec<f64>,
+    },
+    /// [`Measured::new`]
+    Measured {
+        two_theta: Vec<f64>,
+        intensity: Vec<f64>,
+    },
+}
+
+impl BackgroundSpec {
+    pub fn build(&self) -> Result<Arc<dyn Background>, EngineError> {
+        Ok(match self {
+            Self::Points {
+                points,
+                interpolation,
+            } => Arc::new(Points::new(points, *interpolation)?),
+            Self::Debye {
+                wavelength,
+                distances,
+            } => Arc::new(Debye::new(*wavelength, distances)?),
+            Self::Measured {
+                two_theta,
+                intensity,
+            } => Arc::new(Measured::new(Pattern {
+                two_theta: two_theta.clone(),
+                intensity: intensity.clone(),
+                sigma: None,
+            })?),
+        })
+    }
+}
+
 /// One part of the background. `values` are in the order of `parameters`.
 pub trait Background: Debug + Send + Sync {
     fn parameters(&self) -> Vec<Parameter>;
+
+    /// What a project file keeps of it; a project with a part that has none cannot be saved.
+    fn spec(&self) -> Option<BackgroundSpec> {
+        None
+    }
 
     /// At these 2θ (degrees).
     fn evaluate(&self, two_theta: &[f64], values: &[f64]) -> Curve;
@@ -43,7 +94,8 @@ fn interval(knots: &[f64], x: f64) -> usize {
     after.clamp(1, knots.len() - 1) - 1
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Interpolation {
     Linear,
     /// Cubic spline without curvature at its two ends.
@@ -56,6 +108,7 @@ pub enum Interpolation {
 pub struct Points {
     two_theta: Vec<f64>,
     heights: Vec<f64>,
+    interpolation: Interpolation,
     /// Second derivative at every point, by the height of each: `curvatures[height][point]`.
     curvatures: Option<Vec<Vec<f64>>>,
 }
@@ -77,6 +130,7 @@ impl Points {
         Ok(Self {
             two_theta,
             heights,
+            interpolation,
             curvatures,
         })
     }
@@ -102,6 +156,14 @@ fn curvature(x: &[f64], y: &[f64]) -> Vec<f64> {
 }
 
 impl Background for Points {
+    fn spec(&self) -> Option<BackgroundSpec> {
+        let points = self.two_theta.iter().zip(&self.heights);
+        Some(BackgroundSpec::Points {
+            points: points.map(|(&x, &y)| [x, y]).collect(),
+            interpolation: self.interpolation,
+        })
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         let heights = self.heights.iter().enumerate();
         heights
@@ -189,6 +251,13 @@ fn sinc(x: f64) -> (f64, f64) {
 }
 
 impl Background for Debye {
+    fn spec(&self) -> Option<BackgroundSpec> {
+        Some(BackgroundSpec::Debye {
+            wavelength: self.wavelength,
+            distances: self.distances.clone(),
+        })
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         let pair = |(i, &r): (usize, &f64)| {
             let name = |what| format!("pattern/background/{what}{}", i + 1);
@@ -263,6 +332,13 @@ impl Measured {
 }
 
 impl Background for Measured {
+    fn spec(&self) -> Option<BackgroundSpec> {
+        Some(BackgroundSpec::Measured {
+            two_theta: self.data.two_theta.clone(),
+            intensity: self.data.intensity.clone(),
+        })
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         let parameter = |name: &str, default, limit: f64| Parameter {
             limits: [-limit, limit],

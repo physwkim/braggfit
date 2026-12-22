@@ -103,9 +103,47 @@ fn a_term_gives_back_what_it_was_made_from() {
             axis: TextureAxis::ScatteringVector,
             r: 0.8,
         },
+        TermSpec::Harmonics {
+            phase: 0,
+            order: 4,
+            axis: TextureAxis::Spindle,
+        },
+        TermSpec::Strain {
+            phase: 0,
+            strain: 1.0e-3,
+            mixing: 0.25,
+        },
+        TermSpec::Size {
+            phase: 0,
+            diameter: 500.0,
+            mixing: 0.75,
+            shape: SizeShape::Harmonics(2),
+            extra: vec![
+                ExtraSize::Platelet([0, 0, 1]),
+                ExtraSize::Needle([1, 0, 0]),
+                ExtraSize::Rule(HklRule::new([1, 1, 0], 2, 1).unwrap()),
+            ],
+        },
+        TermSpec::HklShifts {
+            phase: 0,
+            shifts: vec![
+                HklShift::Cosine([0, 0, 1]),
+                HklShift::Sine([0, 1, 0]),
+                HklShift::Rule(HklRule::new([0, 0, 1], 0, 2).unwrap()),
+                HklShift::Form(2),
+            ],
+        },
+        TermSpec::ResolutionFile {
+            text: "One line\n0.02 -0.01 0.01 0.01 0.02 0\n0.02 -0.01 0.01 0.01 0.02 0\n".into(),
+            res: 1,
+            bank: 0,
+            wavelengths: Some([1.0, 1.1]),
+        },
     ] {
         let term = spec.build(&phases).unwrap();
-        assert_eq!(term.spec(), Some(spec));
+        assert_eq!(term.spec().as_ref(), Some(&spec));
+        let text = serde_json::to_string(&spec).unwrap();
+        assert_eq!(serde_json::from_str::<TermSpec>(&text).unwrap(), spec);
     }
     let missing = TermSpec::March {
         phase: 1,
@@ -114,4 +152,32 @@ fn a_term_gives_back_what_it_was_made_from() {
         r: 1.0,
     };
     assert!(missing.build(&phases).is_err());
+}
+
+#[test]
+fn a_background_gives_back_what_it_was_made_from() {
+    for spec in [
+        BackgroundSpec::Points {
+            points: vec![[10.0, 3.0], [20.0, 5.0], [40.0, 2.0]],
+            interpolation: Interpolation::Spline,
+        },
+        BackgroundSpec::Debye {
+            wavelength: 1.0,
+            distances: vec![1.6, 2.6],
+        },
+        BackgroundSpec::Measured {
+            two_theta: vec![10.0, 20.0],
+            intensity: vec![1.0, 2.0],
+        },
+    ] {
+        assert_eq!(spec.build().unwrap().spec(), Some(spec));
+    }
+}
+
+#[test]
+fn a_written_rule_needs_coefficients() {
+    let read = |text| serde_json::from_str::<HklRule>(text);
+    let rule = read(r#"{"coefficients": [1, -1, 0], "modulus": 3}"#).unwrap();
+    assert_eq!(Some(rule), HklRule::new([1, -1, 0], 3, 0));
+    assert!(read(r#"{"coefficients": [0, 0, 0], "modulus": 3}"#).is_err());
 }

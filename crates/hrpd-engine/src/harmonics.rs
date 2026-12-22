@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Phase, unit_cell};
 use crate::sampling::gauss_legendre;
 use crate::strain::Rotation;
-use crate::terms::{Effect, Parameter, Ray, Term};
+use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
 use crate::texture::TextureAxis;
 use crate::{EngineError, upstream};
 
@@ -464,6 +464,7 @@ impl Distribution {
 /// 30 (1997) 517. `<phase>/texture_l_m+` and `…-` are the C_lm.
 #[derive(Debug)]
 pub struct Harmonics {
+    spec: TermSpec,
     phase: usize,
     names: Vec<String>,
     basis: Basis,
@@ -491,6 +492,11 @@ impl Harmonics {
         basis.functions.retain(|f| f.l > 0);
         Ok(Self {
             phase: index,
+            spec: TermSpec::Harmonics {
+                phase: index,
+                order,
+                axis,
+            },
             names: (basis.labels())
                 .map(|label| format!("{}/texture_{label}", phase.name))
                 .collect(),
@@ -533,6 +539,10 @@ fn along(axis: TextureAxis, l: usize) -> f64 {
 }
 
 impl Term for Harmonics {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(self.spec.clone())
+    }
+
     fn texture(&self, values: &[f64]) -> Option<(usize, Distribution)> {
         Some((self.phase, self.describe(values)))
     }

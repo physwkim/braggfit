@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Line, Phase, Setup};
 use crate::pattern::execution;
 use crate::{
-    Capillary, Distribution, EngineError, March, Plate, Radiation, Roughness, TextureAxis, upstream,
+    Capillary, Distribution, EngineError, ExtraSize, Harmonics, HklShift, HklShifts, March, Plate,
+    Radiation, ResolutionFile, Roughness, Size, SizeShape, Strain, TextureAxis, upstream,
 };
 
 /// Largest axial span, in FWHM, that PhaseSmith's fixed 48-point quadrature of the
@@ -134,10 +135,49 @@ pub enum TermSpec {
         axis: TextureAxis,
         r: f64,
     },
+    Harmonics {
+        phase: usize,
+        order: usize,
+        axis: TextureAxis,
+    },
+    /// [`Strain::new`]
+    Strain {
+        phase: usize,
+        strain: f64,
+        mixing: f64,
+    },
+    /// [`Size::new`]
+    Size {
+        phase: usize,
+        /// Å
+        diameter: f64,
+        mixing: f64,
+        shape: SizeShape,
+        #[serde(default)]
+        extra: Vec<ExtraSize>,
+    },
+    HklShifts {
+        phase: usize,
+        shifts: Vec<HklShift>,
+    },
+    /// [`ResolutionFile::new`]
+    ResolutionFile {
+        text: String,
+        res: i32,
+        #[serde(default)]
+        bank: usize,
+        wavelengths: Option<[f64; 2]>,
+    },
 }
 
 impl TermSpec {
     pub fn build(&self, phases: &[Phase]) -> Result<Arc<dyn Term>, EngineError> {
+        let phase = |index: usize| {
+            let phase = phases.get(index);
+            phase.ok_or_else(|| {
+                EngineError::Unsupported(format!("a term is for phase {index}, which is missing"))
+            })
+        };
         Ok(match *self {
             Self::Capillary { mu_r } => Arc::new(Capillary::new(mu_r)),
             Self::Plate {
@@ -152,11 +192,39 @@ impl TermSpec {
                 axis,
                 r,
             } => {
-                let phase = phases.get(index).ok_or_else(|| {
-                    EngineError::Unsupported(format!("texture of phase {index}, which is missing"))
-                })?;
-                Arc::new(March::new(index, phase, direction, axis, r)?)
+                let march = March::new(index, phase(index)?, direction, axis, r)?;
+                Arc::new(march)
             }
+            Self::Harmonics {
+                phase: index,
+                order,
+                axis,
+            } => Arc::new(Harmonics::new(index, phase(index)?, order, axis)?),
+            Self::Strain {
+                phase: index,
+                strain,
+                mixing,
+            } => Arc::new(Strain::new(index, phase(index)?, strain, mixing)?),
+            Self::Size {
+                phase: index,
+                diameter,
+                mixing,
+                shape,
+                ref extra,
+            } => {
+                let size = Size::new(index, phase(index)?, diameter, mixing, shape, extra)?;
+                Arc::new(size)
+            }
+            Self::HklShifts {
+                phase: index,
+                ref shifts,
+            } => Arc::new(HklShifts::new(index, phase(index)?, shifts)?),
+            Self::ResolutionFile {
+                ref text,
+                res,
+                bank,
+                wavelengths,
+            } => Arc::new(ResolutionFile::new(text, res, bank, wavelengths)?),
         })
     }
 }

@@ -5,7 +5,7 @@ use std::f64::consts::LN_2;
 use hrpd_io::{Bank, Form, Irf, Resolution};
 
 use crate::EngineError;
-use crate::terms::{Effect, Parameter, Ray, Term, Widths};
+use crate::terms::{Effect, Parameter, Ray, Term, TermSpec, Widths};
 
 /// Half the step (degrees) of the slope by 2θ.
 const STEP: f64 = 1.0e-4;
@@ -14,6 +14,7 @@ const STEP: f64 = 1.0e-4;
 /// has no parameters.
 #[derive(Debug)]
 pub struct ResolutionFile {
+    spec: TermSpec,
     bank: Bank,
     /// Where the constants of the second line begin to hold, if they differ from the first ones.
     /// The lines of an emission profile go with the nearer of the two.
@@ -33,7 +34,7 @@ impl ResolutionFile {
     pub fn new(
         text: &str,
         res: i32,
-        bank: usize,
+        number: usize,
         wavelengths: Option<[f64; 2]>,
     ) -> Result<Self, EngineError> {
         let refuse =
@@ -41,8 +42,11 @@ impl ResolutionFile {
         let form = Form::from_res(res).ok_or_else(|| refuse(format!("Res = {res} is unknown")))?;
         let irf = Irf::parse(text, form).map_err(|error| refuse(error.to_string()))?;
         let count = irf.banks.len();
-        let bank = (irf.banks.into_iter().nth(bank))
-            .ok_or_else(|| refuse(format!("bank {bank} is missing, there are {count} from 0")))?;
+        let bank = (irf.banks.into_iter().nth(number)).ok_or_else(|| {
+            refuse(format!(
+                "bank {number} is missing, there are {count} from 0"
+            ))
+        })?;
         let border = match &bank.resolution {
             Resolution::Law(..) if bank.scans_energy => {
                 return Err(refuse("it is for a scan of the energy".into()));
@@ -68,7 +72,16 @@ impl ResolutionFile {
             }
             _ => None,
         };
-        Ok(Self { bank, border })
+        Ok(Self {
+            spec: TermSpec::ResolutionFile {
+                text: text.to_owned(),
+                res,
+                bank: number,
+                wavelengths,
+            },
+            bank,
+            border,
+        })
     }
 
     /// Squared Gaussian and Lorentzian FWHM; a table keeps its end values beyond its ends.
@@ -93,6 +106,10 @@ impl ResolutionFile {
 }
 
 impl Term for ResolutionFile {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(self.spec.clone())
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         Vec::new()
     }

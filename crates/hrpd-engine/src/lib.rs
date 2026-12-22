@@ -29,7 +29,9 @@ mod tie;
 
 pub use absorption::Capillary;
 pub use anomalous::Anomalous;
-pub use background::{Background, Curve, Debye, Interpolation, Measured, Points, fourier_filter};
+pub use background::{
+    Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
+};
 pub use experiment::{Experiment, Member, Patterns};
 pub use form_factors::form_factor;
 pub use harmonics::{Distribution, Harmonics};
