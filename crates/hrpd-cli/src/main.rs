@@ -8,6 +8,7 @@ use hrpd_engine::{
     Texture,
 };
 use hrpd_mcp::{Folders, Http, Server};
+use hrpd_project::moments::problems_of;
 use hrpd_project::{
     Command as Request, End, FileEnd, FileResult, JobStatus, Method, Project, Reply, Sequence,
     Start, UNEXPLAINED,
@@ -263,7 +264,7 @@ fn structures(outcome: &Outcome) {
     }
 }
 
-fn report(outcome: &Outcome) {
+fn report(method: Method, outcome: &Outcome) {
     match &outcome.status {
         Status::Converged => println!("status: converged"),
         Status::NotConverged(reason) => println!("status: NOT CONVERGED ({reason})"),
@@ -278,6 +279,11 @@ fn report(outcome: &Outcome) {
     }
     for warning in &outcome.warnings {
         println!("warning: {warning}");
+    }
+    if method == Method::Rietveld {
+        for problem in problems_of(outcome) {
+            println!("warning: {problem}");
+        }
     }
     factors(&outcome.factors);
     if let Some(deviance) = outcome.deviance {
@@ -390,7 +396,7 @@ fn stages(
             _ => unreachable!("a refinement that ended"),
         };
         println!("== stage {} of {stages}", stage + 1);
-        report(&outcome);
+        report(method, &outcome);
         if committed.is_some() && stage + 1 < stages {
             continue;
         }

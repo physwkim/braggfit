@@ -219,11 +219,11 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
   folder that the server was given. Then `set_parameters` with `"refine": true`, `refine` and `get_result`.
 
-The tab Result and `get_result` name before the R values a site without a form factor, a moment that is zero within its
-esd, one above that of the free ion by more than its esd, and coefficients correlated by more than 0.9. The free ion has g·J for 4f and 5f and 2S for 3d
-by Hund's rules, with the element and charge of the table's ion that the form factor is of, or else those in the CIF;
-without a charge, or for another ion, nothing is compared. Files of a
-sequence and the command line do not have these checks.
+The tab Result, `get_result` and `hrpd rietveld` name before the R values a site without a form factor, a moment that is
+zero within its esd, one above that of the free ion by more than its esd, and coefficients correlated by more than 0.9.
+The free ion has g·J for 4f and 5f and 2S for 3d by Hund's rules, with the element and charge of the table's ion that the
+form factor is of, or else those in the CIF; without a charge, or for another ion, nothing is compared. The files of a
+sequence do not have these checks.
 
 - For moments in a phase of their own (`nuclear = false`), tie cell and scale to the nuclear phase; with a cell n times as
   large, its scale is that of the nuclear phase / n². Such a phase has no weight fraction and is not in X-ray patterns.
