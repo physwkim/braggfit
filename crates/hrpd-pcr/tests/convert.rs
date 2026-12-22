@@ -1377,6 +1377,25 @@ fn two_readings_at_one_angle() {
 }
 
 #[test]
+fn a_bank_of_channels_is_divided_by_their_widths() {
+    let text = "title\n# made up\nBANK 1 4 4 RALF FXYE\n100 4 2\n102 8 4\n106 6 2\n107 1 1\n";
+    let data = Data::parse(text, 14).unwrap();
+    assert_eq!(data.two_theta, [100.0, 102.0, 106.0]);
+    assert_eq!(data.intensity, [2000.0, 2000.0, 6000.0]);
+    assert_eq!(data.sigma, Some(vec![1000.0, 1000.0, 2000.0]));
+
+    let plain = text.replace(" RALF", "").replace("made up", "fac_y 10");
+    let data = Data::parse(&plain, 14).unwrap();
+    assert_eq!(data.intensity, [40.0, 80.0, 60.0, 10.0]);
+
+    let refused = |text: &str| Data::parse(text, 14).unwrap_err().to_string();
+    assert!(refused("title\n100 4 2\n").contains("BANK"));
+    assert!(refused(&format!("{text}BANK 2 4 4\n1 2 3\n")).contains("several banks"));
+    assert!(refused(&text.replace("made up", "fac_y none")).contains("fac_y"));
+    assert!(refused(&text.replace("106", "102")).contains("twice"));
+}
+
+#[test]
 fn layer_command_is_said_to_spoil_the_comparison() {
     let convert = |command: &str| {
         let text = with(
