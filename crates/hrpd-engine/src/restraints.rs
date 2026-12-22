@@ -1,0 +1,858 @@
+//! Distances and angles between atoms, their uncertainties, and what is known of them beforehand.
+
+use std::collections::BTreeMap;
+
+use phasesmith_crystallography::SymmetryOperation;
+use phasesmith_workflows::{LatticeParameterization, SiteCoordinateModel};
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Params, Phase, unit_cell};
+use crate::tie::Resolved;
+use crate::{EngineError, upstream};
+
+const COORDINATE_TOLERANCE: f64 = 1.0e-4;
+/// Atoms closer than this (Å) are the same one.
+const COINCIDENT: f64 = 1.0e-3;
+
+type Vector = [f64; 3];
+type Matrix = [[f64; 3]; 3];
+
+fn unsupported(text: String) -> EngineError {
+    EngineError::Unsupported(text)
+}
+
+/// An atom of the list or one of its images, at `rotation · x + translation`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Image {
+    pub label: String,
+    pub rotation: [[i32; 3]; 3],
+    /// In fractions of the cell, whole cells included.
+    pub translation: [f64; 3],
+}
+
+impl Image {
+    /// The atom where the list has it.
+    #[must_use]
+    pub fn new(label: &str) -> Self {
+        Self::moved(label, &SymmetryOperation::identity(), [0; 3])
+    }
+
+    #[must_use]
+    pub fn moved(label: &str, operation: &SymmetryOperation, cells: [i32; 3]) -> Self {
+        let translation = operation.translation();
+        Self {
+            label: label.to_owned(),
+            rotation: operation.rotation(),
+            translation: std::array::from_fn(|i| translation[i].as_f64() + f64::from(cells[i])),
+        }
+    }
+
+    fn place(&self, xyz: Vector) -> Vector {
+        std::array::from_fn(|i| {
+            let turned = (0..3).map(|k| f64::from(self.rotation[i][k]) * xyz[k]);
+            turned.sum::<f64>() + self.translation[i]
+        })
+    }
+}
+
+/// `phase` is the position in [`crate::Setup::phases`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quantity {
+    /// Å
+    Distance { phase: usize, atoms: [Image; 2] },
+    /// At the second atom, degrees.
+    Angle { phase: usize, atoms: [Image; 3] },
+    /// Σ factor × parameter
+    Sum(Vec<(f64, String)>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Restraint {
+    pub quantity: Quantity,
+    pub target: f64,
+    pub sigma: f64,
+}
+
+/// A value with its derivatives by the parameters it is made of, tied ones among them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Estimate {
+    pub value: f64,
+    pub by: BTreeMap<String, f64>,
+}
+
+struct Atom {
+    xyz: Vector,
+    /// Parameters that move it, with the direction each moves it in.
+    moves: Vec<(String, Vector)>,
+}
+
+/// The atoms and the metric of one phase at given parameters.
+struct Frame<'a> {
+    phase: &'a Phase,
+    atoms: Vec<Atom>,
+    metric: Matrix,
+    /// The metric by each lattice parameter.
+    strains: Vec<(String, Matrix)>,
+}
+
+fn value(params: &Params, name: &str) -> Result<f64, EngineError> {
+    let param = params.get(name);
+    param
+        .map(|param| param.value)
+        .ok_or_else(|| EngineError::UnknownParameter(name.to_owned()))
+}
+
+/// Reduced echelon form of the row-major N × n `basis`: each direction with the component that
+/// is its parameter, as the model of the pattern names them.
+fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])> {
+    let count = basis.len() / N;
+    let mut columns: Vec<[f64; N]> = (0..count)
+        .map(|k| std::array::from_fn(|axis| basis[axis * count + k]))
+        .collect();
+    let mut axes = Vec::new();
+    for axis in 0..N {
+        let done = axes.len();
+        let Some(pivot) = (done..count).find(|&k| columns[k][axis].abs() > 1.0e-9) else {
+            continue;
+        };
+        columns.swap(done, pivot);
+        let direction = columns[done].map(|v| v / columns[done][axis]);
+        for column in &mut columns {
+            let factor = column[axis];
+            *column = std::array::from_fn(|i| column[i] - factor * direction[i]);
+        }
+        columns[done] = direction;
+        axes.push(axis);
+    }
+    axes.into_iter().zip(columns).collect()
+}
+
+/// a, b, c, α, β, γ (degrees) → the metric and its derivatives by each.
+fn metric(cell: [f64; 6]) -> (Matrix, [Matrix; 6]) {
+    let cosine = |i: usize, j: usize| match i + j {
+        _ if i == j => (1.0, None),
+        sum => {
+            let angle = 6 - sum;
+            (cell[angle].to_radians().cos(), Some(angle))
+        }
+    };
+    let mut by = [[[0.0; 3]; 3]; 6];
+    let mut metric = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            let (cos, angle) = cosine(i, j);
+            metric[i][j] = cell[i] * cell[j] * cos;
+            by[i][i][j] += cell[j] * cos;
+            by[j][i][j] += cell[i] * cos;
+            if let Some(angle) = angle {
+                let sin = cell[angle].to_radians().sin();
+                by[angle][i][j] = -cell[i] * cell[j] * sin * 1f64.to_radians();
+            }
+        }
+    }
+    (metric, by)
+}
+
+fn times(m: &Matrix, v: Vector) -> Vector {
+    m.map(|row| row.iter().zip(v).map(|(m, v)| m * v).sum())
+}
+
+fn dot(a: Vector, b: Vector) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn minus(a: Vector, b: Vector) -> Vector {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+impl<'a> Frame<'a> {
+    fn new(phase: &'a Phase, params: &Params) -> Result<Self, EngineError> {
+        let structure = &phase.structure;
+        let lattice = LatticeParameterization::new(structure.space_group.clone(), structure.cell)
+            .map_err(upstream)?;
+        let names: Vec<String> = (lattice.parameter_names().iter())
+            .map(|name| name.trim_end_matches("_angstrom").trim_end_matches("_deg"))
+            .map(|name| format!("{}/{name}", phase.name))
+            .collect();
+        let values = (names.iter())
+            .map(|name| value(params, name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let cell = lattice.to_cell(&values).map_err(upstream)?;
+        cell.geometry().map_err(upstream)?;
+        let jacobian = lattice.cell_jacobian(&values).map_err(upstream)?;
+        let (metric, by_cell) = metric(crate::model::cell_array(&cell));
+        let count = names.len();
+        let strains = (names.into_iter().enumerate())
+            .map(|(k, name)| {
+                let mut sum = [[0.0; 3]; 3];
+                for (p, by) in by_cell.iter().enumerate() {
+                    for (sum, by) in sum.as_flattened_mut().iter_mut().zip(by.as_flattened()) {
+                        *sum += jacobian[p * count + k] * by;
+                    }
+                }
+                (name, sum)
+            })
+            .collect();
+        let atoms = (structure.sites.iter())
+            .map(|site| {
+                let model = SiteCoordinateModel::new(
+                    &structure.space_group,
+                    site.fractional_xyz,
+                    COORDINATE_TOLERANCE,
+                )
+                .map_err(upstream)?;
+                let label = site.site_id.replace('/', "_");
+                let mut xyz = site.fractional_xyz;
+                let mut moves = Vec::new();
+                for (axis, direction) in directions::<3>(model.basis()) {
+                    let name = format!("{}/{label}/{}", phase.name, ["x", "y", "z"][axis]);
+                    let step = value(params, &name)? - site.fractional_xyz[axis];
+                    for (x, d) in xyz.iter_mut().zip(direction) {
+                        *x += step * d;
+                    }
+                    moves.push((name, direction));
+                }
+                Ok(Atom { xyz, moves })
+            })
+            .collect::<Result<_, EngineError>>()?;
+        Ok(Self {
+            phase,
+            atoms,
+            metric,
+            strains,
+        })
+    }
+
+    fn atom(&self, image: &Image) -> Result<&Atom, EngineError> {
+        let sites = &self.phase.structure.sites;
+        let found = sites.iter().position(|site| site.site_id == image.label);
+        found
+            .map(|i| &self.atoms[i])
+            .ok_or_else(|| unsupported(format!("{} has no atom {}", self.phase.name, image.label)))
+    }
+
+    /// Chains the derivatives by the places of `images` and by the metric.
+    fn chain(
+        &self,
+        images: &[Image],
+        by_place: &[Vector],
+        by_metric: &Matrix,
+    ) -> Result<BTreeMap<String, f64>, EngineError> {
+        let mut by = BTreeMap::new();
+        for (image, by_place) in images.iter().zip(by_place) {
+            let rotation = image.rotation.map(|row| row.map(f64::from));
+            for (name, direction) in &self.atom(image)?.moves {
+                let slope = dot(*by_place, times(&rotation, *direction));
+                *by.entry(name.clone()).or_insert(0.0) += slope;
+            }
+        }
+        for (name, strain) in &self.strains {
+            let slope = (strain.as_flattened().iter())
+                .zip(by_metric.as_flattened())
+                .map(|(s, m)| s * m)
+                .sum();
+            by.insert(name.clone(), slope);
+        }
+        Ok(by)
+    }
+
+    fn distance(&self, atoms: &[Image; 2]) -> Result<Estimate, EngineError> {
+        let [from, to] = [&atoms[0], &atoms[1]].map(|image| {
+            let atom = self.atom(image)?;
+            Ok::<_, EngineError>(image.place(atom.xyz))
+        });
+        let along = minus(to?, from?);
+        let lowered = times(&self.metric, along);
+        let length = self.length(atoms, along)?;
+        let unit = lowered.map(|v| v / length);
+        let by_metric = along.map(|a| along.map(|b| 0.5 * a * b / length));
+        Ok(Estimate {
+            value: length,
+            by: self.chain(atoms, &[unit.map(|v| -v), unit], &by_metric)?,
+        })
+    }
+
+    fn length(&self, atoms: &[Image], along: Vector) -> Result<f64, EngineError> {
+        let length = dot(along, times(&self.metric, along)).max(0.0).sqrt();
+        if length < COINCIDENT {
+            let labels: Vec<_> = atoms.iter().map(|image| image.label.as_str()).collect();
+            return Err(unsupported(format!(
+                "{} {}: two of the atoms are in the same place",
+                self.phase.name,
+                labels.join(" – ")
+            )));
+        }
+        Ok(length)
+    }
+
+    fn angle(&self, atoms: &[Image; 3]) -> Result<Estimate, EngineError> {
+        let mut places = [[0.0; 3]; 3];
+        for (place, image) in places.iter_mut().zip(atoms) {
+            *place = image.place(self.atom(image)?.xyz);
+        }
+        let u = minus(places[0], places[1]);
+        let v = minus(places[2], places[1]);
+        let (length_u, length_v) = (self.length(atoms, u)?, self.length(atoms, v)?);
+        let (gu, gv) = (times(&self.metric, u), times(&self.metric, v));
+        let cos = (dot(u, gv) / (length_u * length_v)).clamp(-1.0, 1.0);
+        let sin = (1.0 - cos * cos).sqrt();
+        // An angle of 180° is a maximum with a cusp: symmetry holds it there, or it has no slope.
+        let scale = if sin < 1.0e-7 { 0.0 } else { -1.0 / sin }.to_degrees();
+        let (uu, vv, uv) = (length_u.powi(2), length_v.powi(2), length_u * length_v);
+        let by_u = std::array::from_fn(|i| scale * (gv[i] / uv - cos * gu[i] / uu));
+        let by_v = std::array::from_fn(|i| scale * (gu[i] / uv - cos * gv[i] / vv));
+        let by_metric = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let own = u[i] * u[j] / uu + v[i] * v[j] / vv;
+                scale * (u[i] * v[j] / uv - 0.5 * cos * own)
+            })
+        });
+        let centre: Vector = std::array::from_fn(|i| -by_u[i] - by_v[i]);
+        Ok(Estimate {
+            value: cos.acos().to_degrees(),
+            by: self.chain(atoms, &[by_u, centre, by_v], &by_metric)?,
+        })
+    }
+
+    /// Images of the atoms within `reach` (Å) of the listed atom `centre`, nearest first.
+    fn neighbours(&self, centre: usize, reach: f64) -> Result<Vec<(f64, Image)>, EngineError> {
+        let structure = &self.phase.structure;
+        let origin = self.atoms[centre].xyz;
+        let values: Vec<f64> = (0..3).map(|i| self.metric[i][i].sqrt()).collect();
+        let angle = |i: usize, j: usize| {
+            let cos = self.metric[i][j] / (values[i] * values[j]);
+            cos.acos().to_degrees()
+        };
+        let cell = [
+            values[0],
+            values[1],
+            values[2],
+            angle(1, 2),
+            angle(0, 2),
+            angle(0, 1),
+        ];
+        let geometry = unit_cell(cell).geometry().map_err(upstream)?;
+        let spans: Vector =
+            std::array::from_fn(|i| reach * geometry.reciprocal_metric[i][i].sqrt());
+        let mut operations = structure.space_group.operations().to_vec();
+        // An atom on a special position is best called by the plainest of its operations.
+        operations.sort_by_key(|own| *own != SymmetryOperation::identity());
+        let mut found: Vec<(f64, Image)> = Vec::new();
+        let mut places: Vec<Vector> = Vec::new();
+        for (site, atom) in structure.sites.iter().zip(&self.atoms) {
+            let first = found.len();
+            for operation in &operations {
+                let image = Image::moved(&site.site_id, operation, [0; 3]);
+                let base = minus(image.place(atom.xyz), origin);
+                let range = |i: usize| {
+                    let lowest = (-spans[i] - base[i]).ceil() as i32;
+                    lowest..=(spans[i] - base[i]).floor() as i32
+                };
+                for (a, b, c) in range(0)
+                    .flat_map(|a| range(1).flat_map(move |b| range(2).map(move |c| (a, b, c))))
+                {
+                    let cells = [a, b, c];
+                    let along = std::array::from_fn(|i| base[i] + f64::from(cells[i]));
+                    let size = |v: Vector| dot(v, times(&self.metric, v)).max(0.0).sqrt();
+                    let length = size(along);
+                    let known = |place: &Vector| size(minus(along, *place)) < COINCIDENT;
+                    if (COINCIDENT..=reach).contains(&length) && !places[first..].iter().any(known)
+                    {
+                        places.push(along);
+                        found.push((length, Image::moved(&site.site_id, operation, cells)));
+                    }
+                }
+            }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(found)
+    }
+}
+
+impl Quantity {
+    /// The tied parameters of `params` take the values their formulas give.
+    pub fn measure(&self, phases: &[Phase], params: &Params) -> Result<Estimate, EngineError> {
+        self.at(phases, &Resolved::new(params)?.params)
+    }
+
+    fn at(&self, phases: &[Phase], params: &Params) -> Result<Estimate, EngineError> {
+        let frame = |index: usize| {
+            let phase = phases
+                .get(index)
+                .ok_or_else(|| unsupported(format!("no phase {index}")))?;
+            Frame::new(phase, params)
+        };
+        match self {
+            Self::Distance { phase, atoms } => frame(*phase)?.distance(atoms),
+            Self::Angle { phase, atoms } => frame(*phase)?.angle(atoms),
+            Self::Sum(terms) => {
+                let mut sum = Estimate {
+                    value: 0.0,
+                    by: BTreeMap::new(),
+                };
+                for (factor, name) in terms {
+                    sum.value += factor * value(params, name)?;
+                    *sum.by.entry(name.clone()).or_insert(0.0) += factor;
+                }
+                Ok(sum)
+            }
+        }
+    }
+}
+
+/// The distances (Å) up to `reach` from every atom of the list. A pair of listed atoms comes
+/// twice, once from each.
+pub fn distances(
+    phases: &[Phase],
+    phase: usize,
+    params: &Params,
+    reach: f64,
+) -> Result<Vec<Quantity>, EngineError> {
+    around(phases, phase, params, reach, |centre, neighbours, found| {
+        found.extend(neighbours.iter().map(|other| Quantity::Distance {
+            phase,
+            atoms: [centre.clone(), other.clone()],
+        }));
+    })
+}
+
+/// The angles at every atom of the list between two atoms up to `reach` (Å) from it.
+pub fn angles(
+    phases: &[Phase],
+    phase: usize,
+    params: &Params,
+    reach: f64,
+) -> Result<Vec<Quantity>, EngineError> {
+    around(phases, phase, params, reach, |centre, neighbours, found| {
+        for (i, one) in neighbours.iter().enumerate() {
+            found.extend(neighbours[i + 1..].iter().map(|other| Quantity::Angle {
+                phase,
+                atoms: [one.clone(), centre.clone(), other.clone()],
+            }));
+        }
+    })
+}
+
+fn around(
+    phases: &[Phase],
+    phase: usize,
+    params: &Params,
+    reach: f64,
+    add: impl Fn(&Image, &[Image], &mut Vec<Quantity>),
+) -> Result<Vec<Quantity>, EngineError> {
+    let own = phases
+        .get(phase)
+        .ok_or_else(|| unsupported(format!("no phase {phase}")))?;
+    let frame = Frame::new(own, &Resolved::new(params)?.params)?;
+    let mut found = Vec::new();
+    for (i, site) in own.structure.sites.iter().enumerate() {
+        let neighbours: Vec<Image> = (frame.neighbours(i, reach)?.into_iter())
+            .map(|(_, image)| image)
+            .collect();
+        add(&Image::new(&site.site_id), &neighbours, &mut found);
+    }
+    Ok(found)
+}
+
+/// Variances and covariances of the free parameters, scaled as their esds are.
+#[derive(Clone, Debug)]
+pub struct Covariance {
+    names: Vec<String>,
+    /// Row-major.
+    matrix: Vec<f64>,
+}
+
+impl Covariance {
+    pub fn new(names: Vec<String>, matrix: Vec<f64>) -> Result<Self, EngineError> {
+        if matrix.len() != names.len() * names.len() {
+            return Err(unsupported(format!(
+                "{} covariances of {} parameters",
+                matrix.len(),
+                names.len()
+            )));
+        }
+        Ok(Self { names, matrix })
+    }
+
+    /// Standard uncertainty of `estimate`. A free parameter that is not among the names counts
+    /// as known exactly, and so do the fixed ones; the tied ones follow the free ones. An angle
+    /// of 180° gets 0: to first order nothing changes it.
+    pub fn esd(&self, estimate: &Estimate, params: &Params) -> Result<f64, EngineError> {
+        let resolved = Resolved::new(params)?;
+        let by_free = gradient(estimate, &resolved)?;
+        let slopes: Vec<f64> = (self.names.iter())
+            .map(|name| {
+                let place = resolved.free.iter().position(|free| free == name);
+                place.map_or(0.0, |i| by_free[i])
+            })
+            .collect();
+        let rows = self.matrix.chunks(self.names.len().max(1));
+        let variance: f64 = (rows.zip(&slopes))
+            .map(|(row, a)| a * row.iter().zip(&slopes).map(|(c, b)| c * b).sum::<f64>())
+            .sum();
+        Ok(variance.max(0.0).sqrt())
+    }
+}
+
+/// By the free parameters, in the order of `resolved.free`.
+fn gradient(estimate: &Estimate, resolved: &Resolved) -> Result<Vec<f64>, EngineError> {
+    let mut sum = vec![0.0; resolved.free.len()];
+    for (name, slope) in &estimate.by {
+        if !resolved.params.contains_key(name) {
+            return Err(EngineError::UnknownParameter(name.clone()));
+        }
+        for (sum, by_free) in sum.iter_mut().zip(resolved.slopes(name)) {
+            *sum += slope * by_free;
+        }
+    }
+    Ok(sum)
+}
+
+/// One restraint at given parameters: an observation `target` ± `sigma` calculated as `value`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Restrained {
+    pub value: f64,
+    pub target: f64,
+    pub sigma: f64,
+    /// By the free parameters, in the order of their names.
+    pub by_free: Vec<f64>,
+}
+
+impl Restrained {
+    /// Its part of χ².
+    #[must_use]
+    pub fn chi2(&self) -> f64 {
+        ((self.value - self.target) / self.sigma).powi(2)
+    }
+}
+
+/// The restraints as observations; the sum of their [`Restrained::chi2`] is the part of χ² that
+/// is not the profile's.
+pub fn restrain(
+    phases: &[Phase],
+    restraints: &[Restraint],
+    params: &Params,
+) -> Result<Vec<Restrained>, EngineError> {
+    let resolved = Resolved::new(params)?;
+    (restraints.iter())
+        .map(|restraint| {
+            let Restraint {
+                quantity,
+                target,
+                sigma,
+            } = restraint;
+            if !target.is_finite() || !(sigma.is_finite() && *sigma > 0.0) {
+                return Err(unsupported(format!("a restraint to {target} ± {sigma}")));
+            }
+            let estimate = quantity.at(phases, &resolved.params)?;
+            Ok(Restrained {
+                value: estimate.value,
+                target: *target,
+                sigma: *sigma,
+                by_free: gradient(&estimate, &resolved)?,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Formula, Param, State};
+
+    const FREE: State = State::Free {
+        min: None,
+        max: None,
+    };
+
+    fn phase(file: &str) -> Phase {
+        let path = format!("{}/tests/data/{file}.cif", env!("CARGO_MANIFEST_DIR"));
+        Phase::from_cif("p", path.as_ref()).unwrap()
+    }
+
+    /// Lattice parameters and coordinates as the model of the pattern has them, all free.
+    fn params(phase: &Phase) -> Params {
+        let structure = &phase.structure;
+        let lattice =
+            LatticeParameterization::new(structure.space_group.clone(), structure.cell).unwrap();
+        let values = lattice.values_from_cell(structure.cell).unwrap();
+        let mut list = Vec::new();
+        for (name, value) in lattice.parameter_names().iter().zip(values) {
+            let name = name.trim_end_matches("_angstrom").trim_end_matches("_deg");
+            list.push((format!("p/{name}"), value));
+        }
+        for site in &structure.sites {
+            let xyz = site.fractional_xyz;
+            let model = SiteCoordinateModel::new(&structure.space_group, xyz, 1.0e-4).unwrap();
+            for (axis, _) in directions::<3>(model.basis()) {
+                let name = format!("p/{}/{}", site.site_id, ["x", "y", "z"][axis]);
+                list.push((name, xyz[axis]));
+            }
+            list.push((format!("p/{}/occ", site.site_id), site.occupancy));
+        }
+        (list.into_iter())
+            .map(|(name, value)| (name, Param { value, state: FREE }))
+            .collect()
+    }
+
+    fn estimate(phase: &Phase, quantity: &Quantity, params: &Params) -> f64 {
+        quantity
+            .measure(std::slice::from_ref(phase), params)
+            .unwrap()
+            .value
+    }
+
+    fn all(phase: &Phase, params: &Params, reach: f64) -> [Vec<Quantity>; 2] {
+        let phases = std::slice::from_ref(phase);
+        [
+            distances(phases, 0, params, reach).unwrap(),
+            angles(phases, 0, params, reach).unwrap(),
+        ]
+    }
+
+    #[test]
+    fn fluorite_has_cubes_and_tetrahedra() {
+        let phase = phase("fluorite");
+        let params = params(&phase);
+        let a = phase.cell()[0];
+        let bond = a * 3f64.sqrt() / 4.0;
+        let [bonds, corners] = all(&phase, &params, bond + 0.01);
+        assert_eq!(bonds.len(), 8 + 4);
+        for quantity in &bonds {
+            assert!((estimate(&phase, quantity, &params) - bond).abs() < 1.0e-12);
+        }
+        assert_eq!(corners.len(), 28 + 6);
+        let tetrahedral = (-1.0f64 / 3.0).acos().to_degrees();
+        let cube = [180.0 - tetrahedral, tetrahedral, 180.0];
+        for (i, quantity) in corners.iter().enumerate() {
+            let angle = estimate(&phase, quantity, &params);
+            let allowed = if i < 28 { &cube[..] } else { &cube[1..2] };
+            let near = allowed.iter().any(|a| (angle - a).abs() < 1.0e-5);
+            assert!(near, "{angle}");
+        }
+    }
+
+    #[test]
+    fn distances_agree_with_orthogonal_axes() {
+        for file in ["oblique", "corundum", "wurtzite", "general"] {
+            let phase = phase(file);
+            let params = params(&phase);
+            let basis = phase.structure.cell.geometry().unwrap().direct_basis;
+            // Every image in a block of cells large enough for the reach.
+            let reach = 4.0;
+            let group = &phase.structure.space_group;
+            let listed: Vec<Vector> = (phase.structure.sites.iter())
+                .map(|site| site.fractional_xyz)
+                .collect();
+            let images = group.expand_sites(&listed, 1.0e-4).unwrap().fractional_xyz;
+            let mut expected = Vec::new();
+            for centre in &listed {
+                for image in &images {
+                    for n in 0..343 {
+                        let cells = [n % 7 - 3, n / 7 % 7 - 3, n / 49 - 3].map(f64::from);
+                        let along = std::array::from_fn(|i| image[i] + cells[i] - centre[i]);
+                        let place = times(&basis, along);
+                        let length = dot(place, place).sqrt();
+                        if (0.01..reach).contains(&length) {
+                            expected.push(length);
+                        }
+                    }
+                }
+            }
+            let [bonds, _] = all(&phase, &params, reach);
+            let mut found: Vec<f64> = (bonds.iter())
+                .map(|quantity| estimate(&phase, quantity, &params))
+                .collect();
+            expected.sort_by(f64::total_cmp);
+            found.sort_by(f64::total_cmp);
+            assert_eq!(found.len(), expected.len(), "{file}");
+            for (a, b) in found.iter().zip(&expected) {
+                // 0.333333 of the file is the third the symmetry asks for only so far.
+                assert!((a - b).abs() < 1.0e-5, "{file}: {a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn derivatives_are_those_of_finite_differences() {
+        for file in ["oblique", "corundum", "wurtzite", "general", "fluorite"] {
+            let phase = phase(file);
+            let params = params(&phase);
+            let [mut list, corners] = all(&phase, &params, 3.2);
+            list.extend(corners.into_iter().step_by(7));
+            list.push(Quantity::Sum(
+                (params.keys().enumerate())
+                    .map(|(i, name)| (i as f64 - 1.5, name.clone()))
+                    .collect(),
+            ));
+            for quantity in &list {
+                let own = quantity
+                    .measure(std::slice::from_ref(&phase), &params)
+                    .unwrap();
+                if own.value > 179.99 {
+                    continue;
+                }
+                for name in params.keys() {
+                    let at = |step: f64| {
+                        let mut moved = params.clone();
+                        moved.get_mut(name).unwrap().value += step;
+                        estimate(&phase, quantity, &moved)
+                    };
+                    let step = 1.0e-4;
+                    let numeric = (8.0 * (at(step) - at(-step)) - at(2.0 * step) + at(-2.0 * step))
+                        / (12.0 * step);
+                    let slope = own.by.get(name).copied().unwrap_or(0.0);
+                    assert!(
+                        (slope - numeric).abs() <= 1.0e-6 * numeric.abs().max(1.0e-2),
+                        "{file} {quantity:?} by {name}: {slope} {numeric}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Normally distributed numbers from a fixed seed: Marsaglia's xorshift and Box & Muller.
+    struct Normal(u64);
+
+    impl Normal {
+        fn uniform(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        fn next(&mut self) -> f64 {
+            let radius = (-2.0 * (1.0 - self.uniform()).ln()).sqrt();
+            radius * (std::f64::consts::TAU * self.uniform()).cos()
+        }
+    }
+
+    #[test]
+    fn esds_are_those_of_a_monte_carlo() {
+        for file in ["oblique", "corundum", "general"] {
+            let phase = phase(file);
+            let mut params = params(&phase);
+            if file == "general" {
+                // A tied coordinate moves with the free one it follows.
+                params.get_mut("p/O1/x").unwrap().state =
+                    State::Tied(Formula::parse("0.75 - {p/Pb1/x}").unwrap());
+            }
+            let free = Resolved::new(&params).unwrap().free;
+            let count = free.len();
+            let mut normal = Normal(20_260_722);
+            // Correlated: the covariance is that of `factor` times independent numbers.
+            let factor: Vec<Vec<f64>> = (free.iter())
+                .map(|name| {
+                    let size = if name.matches('/').count() == 1 {
+                        2.0e-3
+                    } else {
+                        3.0e-4
+                    };
+                    (0..count).map(|_| size * normal.next() / 3.0).collect()
+                })
+                .collect();
+            let matrix = (0..count * count)
+                .map(|n| {
+                    let (a, b) = (&factor[n / count], &factor[n % count]);
+                    a.iter().zip(b).map(|(a, b)| a * b).sum()
+                })
+                .collect();
+            let covariance = Covariance::new(free.clone(), matrix).unwrap();
+            let [bonds, corners] = all(&phase, &params, 4.0);
+            let list: Vec<_> = (bonds.into_iter().step_by(3))
+                .chain(corners.into_iter().step_by(9))
+                .filter(|quantity| estimate(&phase, quantity, &params) < 170.0)
+                .take(8)
+                .collect();
+            assert!(list.len() >= 4, "{file}");
+            let phases = std::slice::from_ref(&phase);
+            let trials = 12_000;
+            let mut sums = vec![[0.0; 2]; list.len()];
+            let start: Vec<f64> = (list.iter())
+                .map(|quantity| estimate(&phase, quantity, &params))
+                .collect();
+            for _ in 0..trials {
+                let draws: Vec<f64> = (0..count).map(|_| normal.next()).collect();
+                let mut moved = params.clone();
+                for (name, row) in free.iter().zip(&factor) {
+                    let step: f64 = row.iter().zip(&draws).map(|(a, b)| a * b).sum();
+                    moved.get_mut(name).unwrap().value += step;
+                }
+                let moved = Resolved::new(&moved).unwrap().params;
+                for ((quantity, sums), start) in list.iter().zip(&mut sums).zip(&start) {
+                    let off = quantity.at(phases, &moved).unwrap().value - start;
+                    sums[0] += off;
+                    sums[1] += off * off;
+                }
+            }
+            for (quantity, [mean, square]) in list.iter().zip(sums) {
+                let trials = f64::from(trials);
+                let sampled = (square / trials - (mean / trials).powi(2)).sqrt();
+                let own = quantity.measure(phases, &params).unwrap();
+                let esd = covariance.esd(&own, &params).unwrap();
+                assert!(
+                    (esd / sampled - 1.0).abs() < 0.03,
+                    "{file} {quantity:?}: {esd} {sampled}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_restraint_is_an_observation() {
+        let phase = phase("general");
+        let mut params = params(&phase);
+        params.get_mut("p/S1/occ").unwrap().state =
+            State::Tied(Formula::parse("1.5 - {p/O1/occ}").unwrap());
+        params.get_mut("p/a").unwrap().state = State::Fixed;
+        let restraints = [
+            Restraint {
+                quantity: Quantity::Sum(vec![(1.0, "p/S1/occ".into()), (3.0, "p/O1/occ".into())]),
+                target: 3.0,
+                sigma: 0.25,
+            },
+            Restraint {
+                quantity: Quantity::Distance {
+                    phase: 0,
+                    atoms: [Image::new("Pb1"), Image::new("S1")],
+                },
+                target: 2.0,
+                sigma: 0.01,
+            },
+        ];
+        let phases = [phase];
+        let rows = restrain(&phases, &restraints, &params).unwrap();
+        let free = Resolved::new(&params).unwrap().free;
+        // S1/occ follows to 0.5, and the sum by O1/occ is -1 + 3.
+        assert!((rows[0].value - 3.5).abs() < 1.0e-14);
+        assert!((rows[0].chi2() - 4.0).abs() < 1.0e-12);
+        for (name, slope) in free.iter().zip(&rows[0].by_free) {
+            let expected = if name == "p/O1/occ" { 2.0 } else { 0.0 };
+            assert!((slope - expected).abs() < 1.0e-14, "{name}");
+        }
+        assert_eq!(rows[1].by_free.len(), free.len());
+        assert!(!free.contains(&"p/a".to_owned()));
+        let refused = |restraint: Restraint| restrain(&phases, &[restraint], &params).is_err();
+        let distance = |atoms: [Image; 2]| Quantity::Distance { phase: 0, atoms };
+        let with = |quantity, sigma| Restraint {
+            quantity,
+            target: 1.0,
+            sigma,
+        };
+        assert!(refused(with(restraints[1].quantity.clone(), 0.0)));
+        assert!(refused(with(
+            distance([Image::new("S1"), Image::new("S1")]),
+            0.1
+        )));
+        assert!(refused(with(
+            distance([Image::new("S1"), Image::new("S2")]),
+            0.1
+        )));
+        assert!(refused(with(
+            Quantity::Sum(vec![(1.0, "p/no".into())]),
+            0.1
+        )));
+    }
+}
