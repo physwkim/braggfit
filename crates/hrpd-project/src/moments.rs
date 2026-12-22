@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
 use hrpd_engine::{
-    Covariance, FourierMoment, Magnetic, MagneticFormFactor, Moments, Outcome, Params, Phase, Value,
+    Covariance, FourierMoment, Magnetic, MagneticFormFactor, Moments, Outcome, Params, Phase,
+    SphericalAxes, Value,
 };
 use phasesmith_crystallography::xray_species_metadata;
 use phasesmith_io::{CifReadLimits, CifStructure, parse_cif_text};
@@ -67,7 +68,10 @@ fn check(
             let esd = |last: &String| esds.get(full(last).as_str()).copied();
             names.extend(entry.numbers.iter().map(full));
             let known = |last| Some((params.get(&full(last))?.value, esd(last)));
-            let known: Vec<_> = entry.numbers.iter().filter_map(known).collect();
+            let sizes_alone = (entry.numbers.iter().enumerate())
+                .filter(|(place, _)| !entry.spherical || place % 3 == 0)
+                .map(|(_, last)| last);
+            let known: Vec<_> = sizes_alone.filter_map(known).collect();
             // The engine itself warns of atoms that were given no moment.
             if known.iter().any(|(_, esd)| esd.is_some())
                 && (known.iter()).all(|(value, esd)| value.abs() <= esd.unwrap_or(0.0))
@@ -84,8 +88,7 @@ fn check(
             let mut variance = 0.0;
             for (place, last) in entry.numbers.iter().enumerate() {
                 if let Some(esd) = esd(last) {
-                    let mut moved = own.clone();
-                    *numbers(&mut moved, index)[place] += esd;
+                    let moved = moved(phase, own, index, place, esd)?;
                     variance += (largest(phase, &moved)?[index] - sizes[index]).powi(2);
                 }
             }
@@ -120,8 +123,10 @@ struct Entry<'a> {
     name: &'a str,
     site: &'a str,
     form_factor: &'a MagneticFormFactor,
-    /// The last part of the names that its parameters have, in the order of [`numbers`].
+    /// The last part of the names that its parameters have, in the order that [`moved`] counts.
     numbers: Vec<String>,
+    /// Of every three of the numbers, one is a size and two are angles.
+    spherical: bool,
 }
 
 fn entries(magnetic: &Magnetic) -> Vec<Entry<'_>> {
@@ -132,13 +137,17 @@ fn entries(magnetic: &Magnetic) -> Vec<Entry<'_>> {
                     0 => String::new(),
                     _ => format!("_{}", wave + 1),
                 });
-                let six = ["mx", "my", "mz", "ix", "iy", "iz"];
+                let six = match atom.spherical {
+                    true => ["size", "theta", "phi", "isize", "itheta", "iphi"],
+                    false => ["mx", "my", "mz", "ix", "iy", "iz"],
+                };
                 let of_wave = |wave: String| six.map(|name| format!("{name}{wave}"));
                 Entry {
                     name: &atom.name,
                     site: &atom.site,
                     form_factor: &atom.form_factor,
                     numbers: waves.flat_map(of_wave).collect(),
+                    spherical: atom.spherical,
                 }
             })
             .collect(),
@@ -150,20 +159,45 @@ fn entries(magnetic: &Magnetic) -> Vec<Entry<'_>> {
                 numbers: (1..=site.modes.len())
                     .flat_map(|n| [format!("c{n}"), format!("s{n}")])
                     .collect(),
+                spherical: false,
             })
             .collect(),
     }
 }
 
-fn numbers(magnetic: &mut Magnetic, entry: usize) -> Vec<&mut f64> {
-    match &mut magnetic.moments {
-        Moments::Atoms(atoms) => (atoms[entry].moments.iter_mut())
-            .flat_map(|moment| moment.real.iter_mut().chain(&mut moment.imaginary))
-            .collect(),
-        Moments::Modes(sites) => (sites[entry].modes.iter_mut())
-            .flat_map(|mode| [&mut mode.real, &mut mode.imaginary])
-            .collect(),
+/// With the number at `place` of an entry changed by `by`. A size that symmetry makes negative
+/// changes the other way, as an angle beside it does, which is the same for an esd.
+fn moved(
+    phase: &Phase,
+    magnetic: &Magnetic,
+    entry: usize,
+    place: usize,
+    by: f64,
+) -> Result<Magnetic, String> {
+    let mut made = magnetic.clone();
+    match &mut made.moments {
+        Moments::Atoms(atoms) => {
+            let atom = &mut atoms[entry];
+            let moment = &mut atom.moments[place / 6];
+            let part = match place % 6 < 3 {
+                true => &mut moment.real,
+                false => &mut moment.imaginary,
+            };
+            if atom.spherical {
+                let axes = SphericalAxes::new(phase.cell()).map_err(|error| error.to_string())?;
+                let mut turned = axes.spherical(*part);
+                *[&mut turned.size, &mut turned.theta, &mut turned.phi][place % 3] += by;
+                *part = axes.components(turned);
+            } else {
+                part[place % 3] += by;
+            }
+        }
+        Moments::Modes(sites) => {
+            let mode = &mut sites[entry].modes[place / 2];
+            *[&mut mode.real, &mut mode.imaginary][place % 2] += by;
+        }
     }
+    Ok(made)
 }
 
 /// The largest moment that an atom of each entry has in any cell, all waves together.
@@ -428,6 +462,62 @@ mod tests {
                 assert!(found[0].contains("Mn3+ has 4 μB (2S"), "{found:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_moment_by_size_and_angles_is_judged_by_its_size() {
+        let by_angles = |waves: Vec<[f64; 3]>, moments: Vec<FourierMoment>| {
+            let mut phase = phase(waves, &[moments]);
+            if let Some(Moments::Atoms(atoms)) = phase.magnetic.as_mut().map(|own| &mut own.moments)
+            {
+                atoms[0].spherical = true;
+            }
+            phase
+        };
+        let zero = "moment is zero within its esd: g/Mn";
+        // The angles are far from zero, whatever the size; the esd is that of the size alone,
+        // as a turn does not change it.
+        for (size, esd, wanted) in [
+            (0.2, 0.3, Some(zero)),
+            (-0.2, 0.3, Some(zero)),
+            (0.31, 0.3, None),
+            (4.2, 0.21, None),
+            (4.2, 0.12, Some("g/Mn reaches 4.20(12) μB, Mn3+ has 4 μB")),
+            (-4.2, 0.12, Some("g/Mn reaches 4.20(12) μB, Mn3+ has 4 μB")),
+        ] {
+            let phase = by_angles(vec![[0.0; 3]], vec![real([0.6 * size, 0.0, 0.8 * size])]);
+            let (params, values) = refined(&[
+                ("g/Mn/size", size, esd),
+                ("g/Mn/theta", 36.87, 2.0),
+                ("g/Mn/phi", 0.0, 3.0),
+            ]);
+            let found = problems(&[phase], &params, &values, None);
+            assert_eq!(found.len(), usize::from(wanted.is_some()), "{found:?}");
+            assert!(
+                found.iter().all(|one| one.contains(wanted.unwrap())),
+                "{found:?}"
+            );
+        }
+
+        // With a second wave along z, an angle of the first does change the largest moment, by
+        // 0.1 · 3·3/√18; so does the size of each, by 0.1/√2.
+        let waves = vec![[0.0; 3], [0.0, 0.0, 0.5]];
+        let phase = by_angles(waves, vec![real([3.0, 0.0, 0.0]), real([0.0, 0.0, 3.0])]);
+        let angle = 0.1_f64.to_degrees();
+        for (name, value, esd, shown) in [
+            ("g/Mn/theta", 90.0, angle, "4.2(2)"),
+            ("g/Mn/size", 3.0, 0.1, "4.24(7)"),
+            ("g/Mn/size_2", 3.0, 0.1, "4.24(7)"),
+        ] {
+            let (params, values) = refined(&[(name, value, esd)]);
+            let found = problems(std::slice::from_ref(&phase), &params, &values, None);
+            assert!(found[0].contains(shown), "{name}: {found:?}");
+        }
+        let (params, values) = refined(&[("g/Mn/size", 0.1, 0.2), ("g/Mn/size_2", 0.3, 0.2)]);
+        let found = problems(std::slice::from_ref(&phase), &params, &values, None);
+        assert!(!found.iter().any(|one| one == zero), "{found:?}");
+        let (params, values) = refined(&[("g/Mn/size", 0.1, 0.2), ("g/Mn/size_2", 0.1, 0.2)]);
+        assert_eq!(problems(&[phase], &params, &values, None), [zero]);
     }
 
     #[test]
