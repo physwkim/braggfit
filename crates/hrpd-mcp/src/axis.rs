@@ -2,8 +2,8 @@
 //! a detector that tells them apart.
 
 use hrpd_engine::{
-    Bank, EnergyDetector, EnergyDispersive, HklShift, Line, Params, Ray, Setup, Term, TermSpec,
-    TimeOfFlight,
+    Bank, EnergyDetector, EnergyDispersive, HklShift, Line, Params, Ray, RayKind, Setup, Term,
+    TermSpec, TimeOfFlight,
 };
 use serde::Serialize;
 
@@ -213,7 +213,7 @@ impl Places {
                 let ray = Ray {
                     phase: 0,
                     hkl: [0.0; 3],
-                    magnetic: false,
+                    kind: RayKind::default(),
                     cell: [1.0, 1.0, 1.0, 90.0, 90.0, 90.0],
                     line: Line::sharp(2.0 * d * (0.5 * two_theta).to_radians().sin()),
                     source: 0,

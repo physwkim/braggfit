@@ -77,7 +77,7 @@ pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restrain
 pub use rigid::{Body, Internal, Link, Placed, Tls};
 pub use shapes::{Asymmetry, Numerical, PeakShape, Split, Symmetric, Triple};
 pub use single::{MagneticLines, Single};
-pub use size::{ExtraSize, HklRule, HklShift, HklShifts, Size, SizeShape};
+pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
 pub use stats::RFactors;
 pub use strain::{CorrelatedStrain, Strain, StrainComponent};
 pub use symmetry::{
@@ -85,7 +85,8 @@ pub use symmetry::{
     parse_operation, space_group,
 };
 pub use terms::{
-    Condition, Depth, Effect, LineWidths, Parameter, Ray, Tails, Term, TermSpec, Wavelength, Widths,
+    Condition, Depth, Effect, LineWidths, Parameter, Ray, RayKind, Tails, Term, TermSpec,
+    Wavelength, Widths,
 };
 pub use texture::{March, TextureAxis};
 pub use tie::{Formula, check_ties};

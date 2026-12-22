@@ -10,9 +10,10 @@ use hrpd_engine::{
     ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
     Internal, Interpolation, Line, LineWidths, Link, Listing, Magnetic, MagneticLines, March,
     Measured, Member, Modulated, Offset, PeakShape, Phase, Pitschke, Plate, Points, PulseShape,
-    Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, ScatteringLength, Setup,
-    Single, Size, SizeShape, SpecimenShape, Spherical, SphericalAxes, State, Strain,
-    StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
+    Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
+    ScatteringLength, Setup, Single, Size, SizeShape, SpecimenShape, Spherical, SphericalAxes,
+    State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength,
+    Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::magnetic::form_factor;
@@ -888,6 +889,9 @@ struct PhaseFile {
     /// Parameters of the widths and the shift of the magnetic lines alone.
     #[serde(default)]
     magnetic_widths: bool,
+    /// A Lorentzian width of the satellites alone, by harmonic.
+    #[serde(default)]
+    satellite_widths: bool,
 }
 
 /// A file with two title lines, then h, k, l, multiplicity and value.
@@ -1307,6 +1311,11 @@ impl Input {
                     }
                     phase.lengths = entry.lengths.clone().unwrap_or_default();
                 }
+            }
+            // X-rays have no lines of a magnetic structure that neutrons share the phase with.
+            let without = entry.magnetic.is_some() && phase.magnetic.is_none();
+            if entry.satellite_widths && !without {
+                terms.push(Arc::new(SatelliteSize::new(index, phase)?));
             }
         }
         for name in own.anomalous.into_iter().flat_map(BTreeMap::keys) {
@@ -2031,7 +2040,7 @@ mod tests {
         let from_table = "{ table = \"made_up_ions.txt\", ion = \"MX2\", c2 = 0.5 }";
         let atoms = |form_factor: &str| {
             format!(
-                "magnetic_widths = true\n[phase.magnetic]\nwaves = [[0.5, 0, 0]]\n\
+                "magnetic_widths = true\nsatellite_widths = true\n[phase.magnetic]\nwaves = [[0.5, 0, 0]]\n\
                  [[phase.magnetic.moments.atoms]]\nname = \"m\"\nsite = \"Pb1\"\n\
                  form_factor = {form_factor}\nmoments = [{{ real = [0, 0, 3] }}]"
             )
@@ -2051,6 +2060,7 @@ mod tests {
         assert_eq!((terms[1].weight, terms[1].gaussians[0]), (0.5, [1.5, 18.0]));
         assert_eq!(snapshot.params["g/m/mz"].value, 3.0);
         assert!(snapshot.params.contains_key("g/magnetic_X"));
+        assert!(snapshot.params.contains_key("g/satellite_size1"));
 
         let far = "{ ion = \"Mn3+\", table = [[0, 1], [0.5, 0.4], [2, 0.02]] }";
         assert!(project(neutron, &atoms(far)).is_ok());
@@ -2077,6 +2087,11 @@ mod tests {
                 neutron,
                 "magnetic_widths = true".into(),
                 "g: widths of magnetic lines without",
+            ),
+            (
+                neutron,
+                "satellite_widths = true".into(),
+                "g: a width of satellites without satellites",
             ),
             (neutron, atoms(&unknown), "g: magnetic: "),
             (

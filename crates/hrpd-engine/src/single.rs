@@ -118,7 +118,7 @@ impl MagneticLines {
     }
 
     fn is_for(&self, ray: &Ray) -> bool {
-        ray.magnetic && ray.phase == self.phase
+        ray.kind.magnetic && ray.phase == self.phase
     }
 }
 
@@ -238,7 +238,10 @@ mod tests {
         let values = [0.03, 0.01, 0.2, 0.15, 0.04];
         assert!(term.widths(&RAY, &values).is_none() && term.shift(&RAY, &values).is_none());
         let at = |two_theta| Ray {
-            magnetic: true,
+            kind: crate::RayKind {
+                magnetic: true,
+                satellite: None,
+            },
             two_theta,
             ..RAY
         };

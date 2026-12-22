@@ -17,8 +17,8 @@ use crate::tof::Bank;
 use crate::{
     Capillary, CorrelatedStrain, Distribution, EnergyDispersive, EngineError, Extinction,
     ExtinctionModel, Extinguished, ExtraSize, Harmonics, HklShift, HklShifts, MagneticLines, March,
-    Offset, Pitschke, Plate, PulseShape, Radiation, ResolutionFile, Roughness, Single, Size,
-    SizeShape, Strain, StrainComponent, TextureAxis, TimeOfFlight, upstream,
+    Offset, Pitschke, Plate, PulseShape, Radiation, ResolutionFile, Roughness, SatelliteSize,
+    Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TimeOfFlight, upstream,
 };
 
 /// Largest axial span, in FWHM, that the 48 nodes of [`Axial`] integrate to 0.1 % of the height.
@@ -61,6 +61,15 @@ pub struct Condition {
     pub broken: String,
 }
 
+/// What can give reflections of one phase widths of their own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RayKind {
+    pub magnetic: bool,
+    /// From 1: the harmonic of a modulated structure, or the place of k among the waves of a
+    /// magnetic one. `None` for the reflections of the average structure.
+    pub satellite: Option<usize>,
+}
+
 /// One emission line diffracted by one set of planes.
 #[derive(Clone, Debug)]
 pub struct Ray {
@@ -68,7 +77,7 @@ pub struct Ray {
     pub phase: usize,
     /// Not whole for a satellite.
     pub hkl: [f64; 3],
-    pub magnetic: bool,
+    pub kind: RayKind,
     /// a, b, c (Å) and α, β, γ (degrees).
     pub cell: [f64; 6],
     pub line: Line,
@@ -214,6 +223,10 @@ pub enum TermSpec {
     MagneticLines {
         phase: usize,
     },
+    /// [`SatelliteSize::new`]
+    SatelliteSize {
+        phase: usize,
+    },
     /// [`Extinction::new`]
     Extinction {
         phase: usize,
@@ -301,6 +314,9 @@ impl TermSpec {
             } => Arc::new(Single::new(index, phase(index)?, reflections)?),
             Self::MagneticLines { phase: index } => {
                 Arc::new(MagneticLines::new(index, phase(index)?)?)
+            }
+            Self::SatelliteSize { phase: index } => {
+                Arc::new(SatelliteSize::new(index, phase(index)?)?)
             }
             Self::Extinction {
                 phase: index,
@@ -1380,7 +1396,10 @@ pub(crate) mod tests {
     pub(crate) const RAY: Ray = Ray {
         phase: 0,
         hkl: [1.0, 2.0, 3.0],
-        magnetic: false,
+        kind: RayKind {
+            magnetic: false,
+            satellite: None,
+        },
         cell: [4.0, 5.0, 6.0, 90.0, 100.0, 90.0],
         line: Line {
             wavelength: 1.5406,

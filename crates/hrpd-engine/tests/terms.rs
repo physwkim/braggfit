@@ -86,7 +86,7 @@ fn a_term_gives_back_what_it_was_made_from() {
     let mut phases = setup(Vec::new()).phases;
     phases[0].magnetic = Some(Magnetic {
         nuclear: true,
-        waves: Vec::new(),
+        waves: vec![[0.0; 3]],
         operations: Vec::new(),
         moments: Moments::Atoms(Vec::new()),
     });
@@ -156,6 +156,7 @@ fn a_term_gives_back_what_it_was_made_from() {
             reflections: vec![[1, 1, 1], [0, 2, 0]],
         },
         TermSpec::MagneticLines { phase: 0 },
+        TermSpec::SatelliteSize { phase: 0 },
         TermSpec::Extinction {
             phase: 0,
             model: ExtinctionModel::Sabine,

@@ -1,6 +1,6 @@
 //! Transmission of a capillary of the μR given, at the 2θ (degrees) on standard input.
 
-use hrpd_engine::{Capillary, Line, Ray, Term};
+use hrpd_engine::{Capillary, Line, Ray, RayKind, Term};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mu_r: f64 = std::env::args()
@@ -12,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ray = Ray {
             phase: 0,
             hkl: [1.0, 0.0, 0.0],
-            magnetic: false,
+            kind: RayKind::default(),
             cell: [5.0, 5.0, 5.0, 90.0, 90.0, 90.0],
             line: Line::sharp(1.0),
             source: 0,

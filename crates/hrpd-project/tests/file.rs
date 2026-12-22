@@ -262,6 +262,7 @@ fn everything() -> Project {
             pattern: "two".into(),
             terms: vec![
                 TermSpec::MagneticLines { phase: 0 },
+                TermSpec::SatelliteSize { phase: 0 },
                 TermSpec::CorrelatedStrain {
                     phase: 0,
                     components: [0, 1]

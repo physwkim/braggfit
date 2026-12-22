@@ -230,7 +230,9 @@ second k) and `<phase>/kx` to `kz`; only those that the operations leave free ex
 basis vectors: `images`, and `modes = [{ amplitudes = […], real = 1 }]` with [re, im] of three components for each
 image; their coefficients are `<phase>/<name>/c1` and `s1` for the imaginary part. The project file keeps the
 coefficients of the form factor and the name of its ion, not the table. `magnetic_widths = true` under `[[phase]]` adds
-`<phase>/magnetic_U`, `_W`, `_X`, `_Y` and `_shift` for the magnetic lines alone.
+`<phase>/magnetic_U`, `_W`, `_X`, `_Y` and `_shift` for the magnetic lines alone. `satellite_widths = true`, also with
+`[phase.modulated]`, adds `<phase>/satellite_size1`, `…2`: 1000/D (Å⁻¹) of the length D over which a wave keeps its
+phase, one for each k or for each harmonic, which broadens the satellites alone.
 
 A magnetic refinement starts from a nuclear one whose scale, cell and widths have converged. The scale stays free: the
 moment is measured against it. No table of magnetic form factors is shipped, because its licence is not settled;

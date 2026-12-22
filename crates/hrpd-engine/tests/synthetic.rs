@@ -9,9 +9,9 @@ use hrpd_engine::{
     Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines, MagneticSite, March,
     Modulated, ModulatedAtom, ModulatedMoment, Moments, Numerical, Offset, Outcome, Params,
     PeakShape, Period, Phase, Pitschke, Plate, PulseShape, Quantity, RadialTerm, Radiation,
-    Restraint, Roughness, Sampling, Setup, Single, SpecimenShape, Split, State, Status,
-    StrainComponent, Symmetric, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple, Wavelength,
-    Weighting, initial_parameters, lebail, rietveld,
+    Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, Split, State,
+    Status, StrainComponent, Symmetric, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple,
+    Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -101,6 +101,7 @@ fn exact_tolerance(name: &str, truth: f64) -> f64 {
         "pattern/m_1" => 1e-3,
         "pattern/satellite_above" | "pattern/satellite_below" => 1e-4,
         "h/X" | "h/Y" => 1e-4,
+        "g/satellite_size1" => 1e-3,
         "g/a" | "g/b" | "g/c" => 1e-6,
         "pattern/U" | "pattern/V" | "pattern/W" => 1e-5,
         "pattern/X" | "pattern/Y" => 1e-4,
@@ -2127,6 +2128,57 @@ const MODULATED: Case = Case {
     ..RIETVELD
 };
 
+fn short_ranged(setup: &mut Setup) {
+    let term = SatelliteSize::new(0, &setup.phases[0]).unwrap();
+    setup.terms.push(Arc::new(term));
+}
+
+/// A helix that keeps its phase over 500 Å.
+const SHORT_HELIX: Case = Case {
+    prepare: |setup| {
+        (HELIX.prepare)(setup);
+        short_ranged(setup);
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 4.1563),
+        ("g/kz", 0.2312),
+        ("g/La/uiso", 0.0045),
+        ("g/B/x", 0.198),
+        ("g/m/mx", 4.0),
+        ("g/satellite_size1", 2.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..HELIX
+};
+
+const SHORT_WAVE: Case = Case {
+    prepare: |setup| {
+        (MODULATED.prepare)(setup);
+        short_ranged(setup);
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/kz", 0.3112),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/x_c1", 0.01),
+        ("g/Pb1/x_s1", 0.02),
+        ("g/Pb1/mx_c1", 3.0),
+        ("g/Pb1/my_s1", -2.0),
+        ("g/satellite_size1", 2.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..MODULATED
+};
+
 /// Occupancy and position of one atom along the same wave.
 const MODULATED_XRAY: Case = Case {
     prepare: |setup| {
@@ -2261,6 +2313,12 @@ fn helix_recovers_the_truth() {
 #[test]
 fn modulated_neutrons_recovers_the_truth() {
     recovers_the_truth(&MODULATED);
+}
+
+#[test]
+fn widths_of_satellites_recover_the_truth() {
+    recovers_the_truth(&SHORT_HELIX);
+    recovers_the_truth(&SHORT_WAVE);
 }
 
 #[test]
@@ -2410,6 +2468,16 @@ fn helix_pulls_are_standard_normal() {
 #[test]
 fn modulated_neutron_pulls_are_standard_normal() {
     pulls_are_standard_normal(&MODULATED, [0.446, 0.696, 1.328]);
+}
+
+#[test]
+fn widths_of_magnetic_satellites_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&SHORT_HELIX, [0.435, 0.703, 1.319]);
+}
+
+#[test]
+fn widths_of_modulated_satellites_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&SHORT_WAVE, [0.448, 0.694, 1.330]);
 }
 
 #[test]

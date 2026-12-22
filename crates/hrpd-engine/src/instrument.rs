@@ -172,7 +172,7 @@ mod tests {
         Ray {
             phase: 0,
             hkl: [1.0, 0.0, 0.0],
-            magnetic: false,
+            kind: crate::RayKind::default(),
             cell: [4.0, 4.0, 4.0, 90.0, 90.0, 90.0],
             line: Line::sharp(wavelength),
             source: 0,

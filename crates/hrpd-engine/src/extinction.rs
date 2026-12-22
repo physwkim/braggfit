@@ -201,7 +201,7 @@ mod tests {
         Ray {
             phase: 1,
             hkl: [1.0, 0.0, 2.0],
-            magnetic: false,
+            kind: crate::RayKind::default(),
             cell: [5.0, 6.0, 7.0, 82.0, 97.0, 108.0],
             line: Line {
                 wavelength: 1.3,

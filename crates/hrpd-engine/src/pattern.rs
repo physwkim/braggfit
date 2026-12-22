@@ -30,7 +30,7 @@ use crate::sampling::{self, Bins, Nodes};
 use crate::shapes::{Analytic, PeakShape, Symmetric};
 use crate::terms::{
     Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
-    PseudoVoigt, Ray, Shape, Tails, Term, TermSpec, Terms, Widths,
+    PseudoVoigt, Ray, RayKind, Shape, Tails, Term, TermSpec, Terms, Widths,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
@@ -1498,7 +1498,7 @@ impl<'a> Model<'a> {
         let cell = self.cell(p, params)?;
         let line = self.lines(params)?[0];
         let observed = |(r, &d): (usize, &f64)| {
-            self.ray(p, (indices[r], self.is_magnetic(p, r)), cell, (0, line), d)
+            self.ray(p, (indices[r], self.kind(p, r)), cell, (0, line), d)
                 .and_then(|ray| self.place(ray, &values))
                 .is_some_and(|t| inside.contains(&t.position))
         };
@@ -1604,8 +1604,7 @@ impl<'a> Model<'a> {
             let mut far = vec![f64::INFINITY; d.len()];
             for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
                 for (l, &line) in lines.iter().enumerate() {
-                    let ray_at =
-                        |d| self.ray(p, (indices[r], self.is_magnetic(p, r)), cell, (l, line), d);
+                    let ray_at = |d| self.ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d);
                     if let Some(ray) = ray_at(d[r])
                         && let Some((area, arc)) = draw(r, l, &ray)?
                         && start <= arc.low()
@@ -1645,24 +1644,27 @@ impl<'a> Model<'a> {
                 }
             }
             // One of each kind, which can have their own widths.
-            for first in [0, self.phases[p].hkl.len()] {
-                if first >= indices.len() {
+            let mut kinds = Vec::new();
+            for first in 0..indices.len() {
+                let kind = self.kind(p, first);
+                if kinds.contains(&kind) {
                     continue;
                 }
+                kinds.push(kind);
                 for (l, &line) in edge.iter().enumerate() {
                     let top = strength(l).iter().copied().fold(0.0, f64::max);
                     let ray = |hkl| Ray {
                         phase: p,
                         hkl,
-                        magnetic: self.is_magnetic(p, first),
+                        kind,
                         cell,
                         line,
                         source: l,
                         two_theta: high,
                     };
                     // What narrows one reflection at its own angle can be too much at this one.
-                    let mut same = (indices.iter().enumerate())
-                        .filter(|(r, _)| self.is_magnetic(p, *r) == self.is_magnetic(p, first));
+                    let mut same =
+                        (indices.iter().enumerate()).filter(|(r, _)| self.kind(p, *r) == kind);
                     let hkl = (same.find(|(_, hkl)| self.fwhm(&ray(**hkl), &at).is_ok()))
                         .map_or(indices[first], |(_, &hkl)| hkl);
                     let ray = ray(hkl);
@@ -1717,17 +1719,20 @@ impl<'a> Model<'a> {
         Ok(cell_array(&cell.map_err(upstream)?))
     }
 
-    /// A reflection of phase `p` at its Bragg angle; `None` when Bragg's law has no solution.
-    /// Of a phase, whether reflection `r` is a magnetic one.
-    fn is_magnetic(&self, p: usize, r: usize) -> bool {
+    /// Of reflection `r` of phase `p`.
+    fn kind(&self, p: usize, r: usize) -> RayKind {
         let phase = &self.phases[p];
-        r >= phase.hkl.len() && phase.waves.as_ref().is_some_and(Waves::is_magnetic)
+        match (&phase.waves, r.checked_sub(phase.hkl.len())) {
+            (Some(waves), Some(own)) => waves.kind(&phase.satellites[own]),
+            _ => RayKind::default(),
+        }
     }
 
+    /// A reflection of phase `p` at its Bragg angle; `None` when Bragg's law has no solution.
     fn ray(
         &self,
         p: usize,
-        (hkl, magnetic): ([f64; 3], bool),
+        (hkl, kind): ([f64; 3], RayKind),
         cell: [f64; 6],
         (source, line): (usize, Line),
         d: f64,
@@ -1736,7 +1741,7 @@ impl<'a> Model<'a> {
             return Some(Ray {
                 phase: p,
                 hkl,
-                magnetic,
+                kind,
                 cell,
                 line: Line {
                     wavelength: bank.wavelength(d),
@@ -1750,7 +1755,7 @@ impl<'a> Model<'a> {
         (sine < 1.0).then(|| Ray {
             phase: p,
             hkl,
-            magnetic,
+            kind,
             cell,
             line,
             source,
@@ -2316,7 +2321,7 @@ impl<'a> Model<'a> {
                 let weight = line.weight / reference.weight;
                 for (r, &d) in spacings.iter().enumerate() {
                     let placed = self
-                        .ray(p, (indices[r], self.is_magnetic(p, r)), cell, (l, line), d)
+                        .ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d)
                         .and_then(|ray| self.place(ray, &at));
                     let Some(placed) = placed else {
                         continue;
@@ -2328,13 +2333,9 @@ impl<'a> Model<'a> {
                         // What is given is the reference line's own area, whatever the terms are.
                         true if l == 0 => self.terms.unit(),
                         true => {
-                            let Some(own) = self.ray(
-                                p,
-                                (indices[r], self.is_magnetic(p, r)),
-                                cell,
-                                (0, reference),
-                                d,
-                            ) else {
+                            let Some(own) =
+                                self.ray(p, (indices[r], self.kind(p, r)), cell, (0, reference), d)
+                            else {
                                 continue;
                             };
                             let slope = tan(own.two_theta) / tan(ray.two_theta);
@@ -2430,7 +2431,7 @@ impl<'a> Model<'a> {
             let own = match areas && !given {
                 true => {
                     let d = square(0.0).sqrt().recip();
-                    self.ray(p, (ray.hkl, ray.magnetic), ray.cell, (0, reference), d)
+                    self.ray(p, (ray.hkl, ray.kind), ray.cell, (0, reference), d)
                 }
                 false => None,
             };
@@ -2545,7 +2546,7 @@ impl<'a> Model<'a> {
             for (l, &line) in lines.iter().enumerate() {
                 for (r, (&d, &hkl)) in d.iter().zip(&indices).enumerate() {
                     let placed = self
-                        .ray(p, (hkl, self.is_magnetic(p, r)), cell, (l, line), d)
+                        .ray(p, (hkl, self.kind(p, r)), cell, (l, line), d)
                         .and_then(|ray| self.place(ray, &values));
                     if let Some(placed) = placed {
                         arcs.push(self.arc(placed, &values)?);
@@ -3224,6 +3225,11 @@ mod tests {
             .enumerate()
         {
             param.value = 0.02 + 0.003 * i as f64;
+        }
+        for (name, param) in &mut params {
+            if name.contains("/satellite_size") {
+                param.value = 2.0;
+            }
         }
         if let Some(debye) = params.get_mut("pattern/background/debye1") {
             debye.value = 40.0;
@@ -4044,35 +4050,55 @@ mod tests {
     fn a_window_holds_the_tails_from_outside() {
         for m in [0.6, 0.8, 1.0, 5.0] {
             let shape = PeakShape::Symmetric(Symmetric::PearsonVii { m: [m, 0.0, 0.0] }, None);
-            let mut wide = shaped(Sampling::Point, Some(shape), &[None]);
-            let data = Arc::make_mut(&mut wide.data);
-            data.two_theta = (0..3500).map(|i| 5.0 + 0.04 * f64::from(i)).collect();
-            data.intensity = vec![100.0; 3500];
-            let mut narrow = wide.clone();
-            let inside = 675..775;
-            let data = Arc::make_mut(&mut narrow.data);
-            data.two_theta = data.two_theta[inside.clone()].to_vec();
-            data.intensity = data.intensity[inside.clone()].to_vec();
-            let params = started(&wide);
-            let model = |setup| {
-                (Model::new(setup).unwrap())
-                    .with_reflections(&params)
-                    .unwrap()
-            };
-            let y = |model: &Model| {
-                let made = model.evaluate(&params, &Intensities::Structure, &[]);
-                made.unwrap().y
-            };
-            let (all, some) = (model(&wide), model(&narrow));
-            let (whole, own) = (y(&all), y(&some));
-            let top = own.iter().copied().fold(0.0, f64::max);
-            let pairs = whole[inside].iter().zip(&own);
-            let worst = pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / top;
-            let [have, of] = [&some, &all].map(Model::reflection_count);
-            println!("m {m}: {have} of {of} reflections, {worst:.1e} off");
+            let (left, worst) = window(shaped(Sampling::Point, Some(shape), &[None]), &[]);
             // Each of the two lines of a reflection left out is below the limit.
-            assert!(worst < 2.0 * TAIL * (of - have + 1) as f64);
+            assert!(worst < 2.0 * TAIL * (left + 1) as f64);
         }
+    }
+
+    #[test]
+    fn a_window_holds_the_tails_of_broad_satellites() {
+        let mut setup = modulated(Radiation::Neutron);
+        setup.lines = vec![Line::sharp(3.0)];
+        let term = crate::SatelliteSize::new(0, &setup.phases[0]).unwrap();
+        setup.terms.push(Arc::new(term));
+        // Without the kinds of their own, half of the reflections are left out and 1e-3 is missing.
+        let (_, worst) = window(setup, &[("g/satellite_size1", 40.0)]);
+        assert!(worst < 2.0 * TAIL, "{worst:e}");
+    }
+
+    /// How many reflections a window leaves out, and how far it is from the same part of a whole
+    /// pattern, relative to its highest point.
+    fn window(mut wide: Setup, values: &[(&str, f64)]) -> (usize, f64) {
+        let data = Arc::make_mut(&mut wide.data);
+        data.two_theta = (0..3500).map(|i| 5.0 + 0.04 * f64::from(i)).collect();
+        data.intensity = vec![100.0; 3500];
+        let mut narrow = wide.clone();
+        let inside = 675..775;
+        let data = Arc::make_mut(&mut narrow.data);
+        data.two_theta = data.two_theta[inside.clone()].to_vec();
+        data.intensity = data.intensity[inside.clone()].to_vec();
+        let mut params = started(&wide);
+        for &(name, value) in values {
+            params.get_mut(name).unwrap().value = value;
+        }
+        let model = |setup| {
+            (Model::new(setup).unwrap())
+                .with_reflections(&params)
+                .unwrap()
+        };
+        let y = |model: &Model| {
+            let made = model.evaluate(&params, &Intensities::Structure, &[]);
+            made.unwrap().y
+        };
+        let (all, some) = (model(&wide), model(&narrow));
+        let (whole, own) = (y(&all), y(&some));
+        let top = own.iter().copied().fold(0.0, f64::max);
+        let pairs = whole[inside].iter().zip(&own);
+        let worst = pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / top;
+        let [have, of] = [&some, &all].map(Model::reflection_count);
+        println!("{have} of {of} reflections, {worst:.1e} off");
+        (of - have, worst)
     }
 
     /// Which reflections beside the data count must not follow from where the numbers start.
@@ -4296,6 +4322,8 @@ mod tests {
             check_setup(&setup, &Intensities::Extracted(&[]), false);
             let own = crate::MagneticLines::new(0, &setup.phases[0]).unwrap();
             setup.terms.push(Arc::new(own));
+            let satellites = crate::SatelliteSize::new(0, &setup.phases[0]).unwrap();
+            setup.terms.push(Arc::new(satellites));
             check_setup(&setup, &Intensities::Structure, true);
         }
     }
@@ -4402,6 +4430,10 @@ mod tests {
                 ..setup.lines[0]
             };
             setup.lines.push(second);
+            check_setup(&setup, &Intensities::Structure, true);
+            check_setup(&setup, &Intensities::Extracted(&[]), false);
+            let satellites = crate::SatelliteSize::new(0, &setup.phases[0]).unwrap();
+            setup.terms.push(Arc::new(satellites));
             check_setup(&setup, &Intensities::Structure, true);
             check_setup(&setup, &Intensities::Extracted(&[]), false);
         }
@@ -4529,7 +4561,10 @@ mod tests {
                     .map(|&hkl| Ray {
                         phase: 0,
                         hkl,
-                        magnetic: true,
+                        kind: RayKind {
+                            magnetic: true,
+                            satellite: None,
+                        },
                         cell: model.cell(0, &params).unwrap(),
                         line: setup.lines[0],
                         source: 0,

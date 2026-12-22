@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use hrpd_engine::{Capillary, Line, March, Phase, Plate, Ray, Term, TextureAxis};
+use hrpd_engine::{Capillary, Line, March, Phase, Plate, Ray, RayKind, Term, TextureAxis};
 
 const LIMIT: f64 = 1.0e-3;
 
@@ -54,7 +54,7 @@ fn ray(two_theta: f64) -> Ray {
     Ray {
         phase: 0,
         hkl: [1.0, 0.0, 0.0],
-        magnetic: false,
+        kind: RayKind::default(),
         cell: [5.0, 5.0, 5.0, 90.0, 90.0, 90.0],
         line: Line::sharp(1.54),
         source: 0,

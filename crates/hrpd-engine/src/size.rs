@@ -395,6 +395,67 @@ impl Term for Size {
     }
 }
 
+/// Lorentzian broadening of the satellites alone, for a modulation or a magnetic order that keeps
+/// its phase over a distance D shorter than the crystallites: FWHM = (2/π) λ / (D cos θ), as LorSiz
+/// with size model 8 in the FullProf manual. The parameters are 1000/D (Å⁻¹),
+/// `<phase>/satellite_size1` for [`crate::RayKind::satellite`] = 1 and so on.
+#[derive(Debug)]
+pub struct SatelliteSize {
+    phase: usize,
+    names: Vec<String>,
+}
+
+impl SatelliteSize {
+    /// `index` is the position of `phase` in [`crate::Setup::phases`].
+    pub fn new(index: usize, phase: &Phase) -> Result<Self, EngineError> {
+        let count = match (&phase.magnetic, &phase.modulated) {
+            (_, Some(modulated)) => modulated.harmonics(),
+            (Some(magnetic), None) => magnetic.waves.len(),
+            (None, None) => 0,
+        };
+        if count == 0 {
+            return Err(EngineError::Unsupported(format!(
+                "{}: a width of satellites without satellites",
+                phase.name
+            )));
+        }
+        let name = |n| format!("{}/satellite_size{n}", phase.name);
+        Ok(Self {
+            phase: index,
+            names: (1..=count).map(name).collect(),
+        })
+    }
+}
+
+impl Term for SatelliteSize {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::SatelliteSize { phase: self.phase })
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let parameter = |name: &String| Parameter {
+            limits: [0.0, f64::INFINITY],
+            ..Parameter::new(name, 0.0)
+        };
+        self.names.iter().map(parameter).collect()
+    }
+
+    fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
+        let own = ray.kind.satellite.filter(|_| ray.phase == self.phase)? - 1;
+        let theta = (0.5 * ray.two_theta).to_radians();
+        let by_own = FRAC_2_PI * (UNIT * ray.line.wavelength / theta.cos()).to_degrees();
+        let value = by_own * values[own];
+        let mut lorentzian = Effect::constant(value, values.len());
+        lorentzian.by_two_theta = value * 0.5 * theta.tan() * 1.0_f64.to_radians();
+        lorentzian.by_wavelength = value;
+        lorentzian.by_parameters[own] = by_own;
+        Some(Widths {
+            variance: Effect::constant(0.0, values.len()),
+            lorentzian,
+        })
+    }
+}
+
 /// A shift of some reflections of a phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -565,6 +626,53 @@ mod tests {
 
     fn defaults(term: &dyn Term) -> Vec<f64> {
         term.parameters().iter().map(|p| p.default).collect()
+    }
+
+    #[test]
+    fn a_width_of_satellites_is_that_of_a_lorentzian_size() {
+        let mut phase = phase("general.cif");
+        assert!(SatelliteSize::new(0, &phase).is_err());
+        let wave = |period, wave| crate::Modulated {
+            operations: Vec::new(),
+            wave,
+            period,
+            atoms: Vec::new(),
+        };
+        let count = |modulated: crate::Modulated| modulated.harmonics();
+        let commensurate = crate::Period::Commensurate { phase: 0.0 };
+        assert_eq!(count(wave(commensurate, [0.0, 0.5, 0.0])), 1);
+        assert_eq!(count(wave(commensurate, [0.0, 0.3333, 0.25])), 6);
+        assert_eq!(count(wave(commensurate, [0.0, 0.0, 0.4])), 2);
+        let two = crate::Period::Incommensurate { order: 2 };
+        phase.modulated = Some(wave(two, [0.0, 0.0, 0.31]));
+        let term = SatelliteSize::new(0, &phase).unwrap();
+        let values = [0.0, 2.0];
+        let of = |satellite| Ray {
+            kind: crate::RayKind {
+                magnetic: false,
+                satellite,
+            },
+            two_theta: 60.0,
+            ..RAY
+        };
+        assert!(term.widths(&of(None), &values).is_none());
+        let first = term.widths(&of(Some(1)), &values).unwrap();
+        assert_eq!(first.lorentzian.value, 0.0);
+        let second = term.widths(&of(Some(2)), &values).unwrap();
+        let size = Size::new(0, &phase, 500.0, 1.0, SizeShape::Harmonics(0), &[]).unwrap();
+        let same = size.widths(&of(None), &defaults(&size)).unwrap();
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1.0e-12 * b.abs(), "{a} {b}");
+        near(second.lorentzian.value, same.lorentzian.value);
+        near(second.lorentzian.by_two_theta, same.lorentzian.by_two_theta);
+        near(
+            second.lorentzian.by_wavelength,
+            same.lorentzian.by_wavelength,
+        );
+        near(
+            second.lorentzian.by_parameters[1],
+            second.lorentzian.value / 2.0,
+        );
+        assert_eq!(second.lorentzian.by_parameters[0], 0.0);
     }
 
     fn all_extra() -> [ExtraSize; 3] {

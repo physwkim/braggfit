@@ -9,7 +9,7 @@ use crate::magnetic::{
     AXES, Built, By, MagneticFormFactor, MagneticModel, Now, Nuclear, Own, SiteNow, Tied, allowed,
     cells, determinant, from_integer, moved, of_crate, refusal, tie, wave_ties,
 };
-use crate::{EngineError, Phase, unsupported};
+use crate::{EngineError, Phase, RayKind, unsupported};
 
 /// Harmonics of one atom.
 const MOST: usize = 12;
@@ -93,6 +93,30 @@ impl Modulated {
             still
         };
         still(self) == still(other)
+    }
+
+    /// Largest order of a satellite. Those of a commensurate structure have the lowest of the
+    /// orders that fall on their place, which is at most half the period of the wave.
+    pub(crate) fn harmonics(&self) -> usize {
+        match self.period {
+            Period::Incommensurate { order } => order as usize,
+            Period::Commensurate { .. } => {
+                // With the tolerances by which hrpd-magnetic finds the fractions.
+                let wave = self.wave.map(|c| {
+                    let nearest = (24.0 * c).round() / 24.0;
+                    if (c - nearest).abs() < 5.0e-4 {
+                        nearest
+                    } else {
+                        c
+                    }
+                });
+                let is_period = |n: &usize| {
+                    let n = *n as f64;
+                    (wave.iter()).all(|c| ((c * n).round() / n - c).abs() < 1.0e-6)
+                };
+                (1..=1000).find(is_period).map_or(0, |period| period / 2)
+            }
+        }
     }
 
     /// At the cell and atoms of `phase`, for neutrons: with the moments.
@@ -680,6 +704,17 @@ impl Waves {
         match self {
             Self::Magnetic(magnetic) => &magnetic.own,
             Self::Modulated(modulated) => &modulated.own,
+        }
+    }
+
+    pub(crate) fn kind(&self, satellite: &Satellite) -> RayKind {
+        let number = match self {
+            Self::Magnetic(_) => satellite.wave + 1,
+            Self::Modulated(_) => satellite.order.unsigned_abs() as usize,
+        };
+        RayKind {
+            magnetic: self.is_magnetic(),
+            satellite: (number > 0).then_some(number),
         }
     }
 
