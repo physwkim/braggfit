@@ -588,6 +588,17 @@ fn excluded_regions_hold_both_edges() {
 }
 
 #[test]
+fn a_correction_below_a_negative_angle_is_none() {
+    let start = "     20.0000   0.020000   100.0000   0.000   0.000";
+    let text = with(
+        SINGLE,
+        start,
+        "    -20.0000   0.020000   100.0000   0.000   0.000",
+    );
+    assert!(!project(&text).notes().contains("Sent0"));
+}
+
+#[test]
 fn the_choice_of_origin_with_a_centre() {
     let text = with(SINGLE, "F m -3 m    ", "F d -3 m    ");
     let text = with(&text, "0.01500", "0.00000");

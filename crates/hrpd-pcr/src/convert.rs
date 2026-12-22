@@ -405,7 +405,7 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
         log.drop(param.line, "P0 Cp Tau", "this model of microabsorption");
     }
     let range = pattern.range;
-    if range.item.sent0.get() > range.item.min.get() {
+    if range.item.sent0.get() > range.item.min.get().max(0.0) {
         log.drop(
             range.line,
             "Sent0",
