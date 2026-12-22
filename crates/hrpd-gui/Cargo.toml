@@ -1,0 +1,43 @@
+[package]
+name = "hrpd-gui"
+version.workspace = true
+edition.workspace = true
+# egui and rsplot need more than the rest of the workspace.
+rust-version = "1.95"
+license.workspace = true
+
+[dependencies]
+hrpd-engine.workspace = true
+hrpd-project.workspace = true
+hrpd-cli = { path = "../hrpd-cli" }
+hrpd-mcp = { path = "../hrpd-mcp" }
+hrpd-pcr = { path = "../hrpd-pcr" }
+clap.workspace = true
+serde_json.workspace = true
+# Without x11 and wayland winit finds no window system on Linux.
+eframe = { version = "0.38.1", default-features = false, features = [
+    "wgpu",
+    "default_fonts",
+    "x11",
+    "wayland",
+    "clipboard",
+    # File names in Korean.
+    "system_fonts",
+] }
+egui = "0.38.1"
+egui-wgpu = { version = "0.38.1", default-features = false }
+egui_extras = { version = "0.38.1", default-features = false }
+rsplot = "0.9.0"
+rfd = "0.17"
+pollster = "0.4"
+
+[dev-dependencies]
+hrpd-io.workspace = true
+serde.workspace = true
+egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
+egui_system_font_provider = "0.38.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[bin]]
+name = "hrpd-gui"
+path = "src/main.rs"

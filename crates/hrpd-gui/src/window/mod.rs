@@ -1,0 +1,948 @@
+//! The window. Panels read the last view of the project and send commands; what they have to
+//! work out is in the modules next to this one.
+
+pub mod desk;
+pub mod history;
+pub mod model;
+pub mod parameters;
+pub mod result;
+pub mod sequence;
+pub mod server;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use egui::{Align, Button, Key, Layout, Modifiers, Ui, ViewportCommand};
+use hrpd_engine::Amount;
+use hrpd_mcp::Reader;
+use hrpd_project::{Command, Method};
+
+use crate::edits::Edits;
+use crate::files::{self, Chooser, Question};
+use crate::picture::Scale;
+use crate::plot::{Colors, PatternPlot, colors, shorten};
+use crate::session::{Action, Export, Pcr, Place, Session, Shown, Source, Subject, View};
+use crate::{cells, summary, table};
+use desk::{Desk, colored, name};
+
+/// What files are asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Purpose {
+    Open,
+    SaveAs,
+    Export(Export),
+    Pcr,
+    PcrData,
+    SequenceFiles,
+    SequenceTable,
+    Data {
+        pattern: String,
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    Resolution {
+        pattern: String,
+        res: i32,
+        bank: usize,
+    },
+    Background {
+        pattern: String,
+    },
+    /// Without a name it gets that of the file.
+    Phase {
+        name: String,
+    },
+    Intensities {
+        pattern: String,
+        phase: String,
+        amount: Amount,
+    },
+}
+
+/// What a panel wants of the window.
+pub enum Request {
+    Files(Purpose),
+    Refuse(String),
+    /// Shows the parameters that match.
+    Parameters(String),
+}
+
+struct Picked {
+    purpose: Purpose,
+    /// What the person saw when they asked.
+    base: u64,
+    paths: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Parameters,
+    Model,
+    Result,
+    History,
+    Sequence,
+    Ai,
+}
+
+const TABS: [(Tab, &str); 6] = [
+    (Tab::Parameters, "Parameters"),
+    (Tab::Model, "Model"),
+    (Tab::Result, "Result"),
+    (Tab::History, "History"),
+    (Tab::Sequence, "Sequence"),
+    (Tab::Ai, "AI"),
+];
+
+/// What would lose the project that is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaving {
+    Close,
+    Open,
+}
+
+#[derive(Default)]
+struct PcrForm {
+    path: PathBuf,
+    data: Option<PathBuf>,
+    pattern: String,
+    radius: String,
+    drop_unsupported: bool,
+    reason: Option<String>,
+    sent: bool,
+}
+
+pub struct App {
+    pub session: Session,
+    chooser: Chooser,
+    picked: Receiver<Picked>,
+    picks: Sender<Picked>,
+    plot: PatternPlot,
+    pub tab: Tab,
+    edits: Edits,
+    parameters: parameters::Parameters,
+    model: model::Model,
+    history: history::History,
+    sequence: sequence::Sequence,
+    server: server::Server,
+    method: Method,
+    /// What the last action came to: whether it failed, and the words.
+    notice: Option<(bool, String)>,
+    notes: Vec<String>,
+    pcr: Option<PcrForm>,
+    /// Waits until what was sent is done, as that may change the project.
+    wish: Option<Leaving>,
+    /// Asks what to do with changes that no file holds.
+    asking: Option<Leaving>,
+    /// Goes on once the project is saved.
+    after_save: Option<Leaving>,
+    closing: bool,
+}
+
+pub fn method_choice(ui: &mut Ui, id: &str, method: &mut Method) {
+    let combo = egui::ComboBox::from_id_salt(id).width(80.0);
+    let combo = combo.selected_text(table::method(*method));
+    let response = combo.show_ui(ui, |ui| {
+        for choice in [Method::Rietveld, Method::LeBail] {
+            ui.selectable_value(method, choice, table::method(choice));
+        }
+    });
+    name(ui.ctx(), response.response.id, id);
+}
+
+impl App {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        input: Option<PathBuf>,
+        folder: PathBuf,
+        reader: Reader,
+        chooser: Chooser,
+    ) -> Result<Self, String> {
+        let render = cc.wgpu_render_state.as_ref();
+        let render = render.ok_or("the window has no graphics device")?;
+        let ctx = cc.egui_ctx.clone();
+        let session = Session::start(folder, reader, move || ctx.request_repaint())?;
+        if let Some(input) = input {
+            session.send(Action::Open(input), 0, Subject::Window);
+        }
+        let (picks, picked) = channel();
+        Ok(Self {
+            session,
+            chooser,
+            picked,
+            picks,
+            plot: PatternPlot::new(render),
+            tab: Tab::default(),
+            edits: Edits::default(),
+            parameters: parameters::Parameters::default(),
+            model: model::Model::default(),
+            history: history::History::default(),
+            sequence: sequence::Sequence::new(render),
+            server: server::Server::default(),
+            method: Method::Rietveld,
+            notice: None,
+            notes: Vec::new(),
+            pcr: None,
+            wish: None,
+            asking: None,
+            after_save: None,
+            closing: false,
+        })
+    }
+
+    /// The angles in sight.
+    pub fn range(&self) -> (f64, f64) {
+        self.plot.range()
+    }
+
+    pub fn look_at(&mut self, from: f64, to: f64) {
+        self.plot.zoom(from, to);
+    }
+
+    /// Whether nothing more is asked before the window closes.
+    pub fn closing(&self) -> bool {
+        self.closing
+    }
+
+    fn send(&self, action: Action) {
+        let base = self.session.view().snapshot.revision;
+        self.session.send(action, base, Subject::Window);
+    }
+
+    fn ask(&self, ctx: &egui::Context, purpose: Purpose) {
+        let place = self.session.place();
+        let question = question(&purpose, &place);
+        let base = self.session.view().snapshot.revision;
+        let wait = (self.chooser)(question);
+        let (picks, ctx) = (self.picks.clone(), ctx.clone());
+        let thread = std::thread::Builder::new().name("files".into());
+        // Nobody waits for a dialog that is still open when the window closes.
+        let _ = thread.spawn(move || {
+            let picked = Picked {
+                purpose,
+                base,
+                paths: wait(),
+            };
+            let _ = picks.send(picked);
+            ctx.request_repaint();
+        });
+    }
+
+    fn take(&mut self, picked: Picked) {
+        let Picked {
+            purpose,
+            base,
+            paths,
+        } = picked;
+        let Some(path) = paths.first().cloned() else {
+            self.after_save = None;
+            return;
+        };
+        let change = |command| Action::Change(vec![command]);
+        let action = match purpose {
+            Purpose::Open => Action::Open(path),
+            Purpose::SaveAs => match files::as_json(path) {
+                Ok(path) => Action::Save(path),
+                Err(reason) => {
+                    self.after_save = None;
+                    self.notice = Some((true, reason));
+                    return;
+                }
+            },
+            Purpose::Export(export) => Action::Export(export, path),
+            Purpose::Pcr => {
+                self.pcr = Some(PcrForm {
+                    path,
+                    ..PcrForm::default()
+                });
+                return;
+            }
+            Purpose::PcrData => {
+                if let Some(form) = &mut self.pcr {
+                    form.data = Some(path);
+                }
+                return;
+            }
+            Purpose::SequenceFiles => {
+                self.sequence.files = paths;
+                return;
+            }
+            Purpose::SequenceTable => {
+                self.sequence.table = Some(path);
+                return;
+            }
+            Purpose::Data { pattern, min, max } => change(Command::LoadData {
+                pattern,
+                path,
+                min,
+                max,
+            }),
+            Purpose::Resolution { pattern, res, bank } => change(Command::LoadResolution {
+                pattern,
+                path,
+                res,
+                bank,
+                wavelengths: None,
+            }),
+            Purpose::Background { pattern } => change(Command::LoadBackground { pattern, path }),
+            Purpose::Phase { name } => {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                let name = match name.is_empty() {
+                    true => stem.replace(['/', ' '], "_"),
+                    false => name,
+                };
+                change(Command::AddPhase { name, path })
+            }
+            Purpose::Intensities {
+                pattern,
+                phase,
+                amount,
+            } => change(Command::LoadIntensities {
+                pattern,
+                phase,
+                path,
+                amount,
+            }),
+        };
+        self.session.send(action, base, Subject::Window);
+    }
+
+    fn answers(&mut self) {
+        for answer in self.session.answers() {
+            let failed = answer.result.is_err();
+            match (answer.subject, answer.result) {
+                (Subject::Field(edit), Ok(_)) => self.edits.accept(&edit.key),
+                (Subject::Field(edit), Err(reason)) => {
+                    self.notice = Some((true, format!("{}: {reason}", edit.key)));
+                    self.edits.refuse(edit, reason);
+                }
+                (Subject::Form, Err(reason)) => {
+                    if let Some(form) = &mut self.pcr {
+                        form.reason = Some(reason);
+                        form.sent = false;
+                    }
+                }
+                (Subject::Form | Subject::Window, Ok(done)) => {
+                    if done.opened {
+                        self.edits.clear();
+                        self.notes.clear();
+                        self.history = history::History::default();
+                        self.session.show(Source::Current);
+                    }
+                    if !done.notes.is_empty() {
+                        self.notes = done.notes;
+                    }
+                    self.pcr = self.pcr.take().filter(|form| !form.sent);
+                    self.notice = done.words.map(|words| (false, words));
+                }
+                (Subject::Window, Err(reason)) => self.notice = Some((true, reason)),
+            }
+            if failed {
+                self.after_save = None;
+            }
+        }
+    }
+
+    fn save(&mut self, ctx: &egui::Context) {
+        match files::project_file(self.session.place().file.as_deref()) {
+            Some(path) => self.send(Action::Save(path)),
+            None => self.ask(ctx, Purpose::SaveAs),
+        }
+    }
+
+    fn leave(&mut self, ctx: &egui::Context, leaving: Leaving) {
+        match leaving {
+            Leaving::Close => {
+                self.closing = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Leaving::Open => self.ask(ctx, Purpose::Open),
+        }
+    }
+
+    /// Closing and opening ask first when something would be lost.
+    fn consider(&mut self, ctx: &egui::Context) {
+        if self.session.pending() {
+            return;
+        }
+        let Some(leaving) = self.wish.take() else {
+            return;
+        };
+        let running = self.session.view().running().is_some();
+        match self.session.unsaved() || (leaving == Leaving::Close && running) {
+            true => self.asking = Some(leaving),
+            false => self.leave(ctx, leaving),
+        }
+    }
+
+    fn requests(&mut self, ctx: &egui::Context, requests: Vec<Request>) {
+        for request in requests {
+            match request {
+                Request::Files(purpose) => self.ask(ctx, purpose),
+                Request::Refuse(reason) => self.notice = Some((true, reason)),
+                Request::Parameters(filter) => {
+                    self.parameters.filter = filter;
+                    self.parameters.only = table::Only::All;
+                    self.tab = Tab::Parameters;
+                }
+            }
+        }
+    }
+
+    fn bar(&mut self, ui: &mut Ui, view: &View, place: &Place, colors: &Colors) {
+        let ctx = ui.ctx().clone();
+        let patterns = &view.snapshot.experiment.patterns;
+        let some = !patterns.is_empty();
+        let running = view.running();
+        ui.horizontal(|ui| {
+            if ui.button("Open…").clicked() {
+                self.wish = Some(Leaving::Open);
+                ctx.request_repaint();
+            }
+            if ui.add_enabled(some, Button::new("Save")).clicked() {
+                self.save(&ctx);
+            }
+            if ui.add_enabled(some, Button::new("Save as…")).clicked() {
+                self.ask(&ctx, Purpose::SaveAs);
+            }
+            ui.menu_button("Import", |ui| {
+                if ui.button("FullProf PCR…").clicked() {
+                    self.ask(&ctx, Purpose::Pcr);
+                }
+                if ui
+                    .add_enabled(some, Button::new("CIF as a phase…"))
+                    .clicked()
+                {
+                    self.ask(
+                        &ctx,
+                        Purpose::Phase {
+                            name: String::new(),
+                        },
+                    );
+                }
+            });
+            ui.add_enabled_ui(some, |ui| {
+                ui.menu_button("Export", |ui| {
+                    if ui.button("Report…").clicked() {
+                        self.ask(&ctx, Purpose::Export(Export::Report));
+                    }
+                    for member in patterns {
+                        let pattern = &member.name;
+                        ui.separator();
+                        let curves = Export::Curves {
+                            pattern: pattern.clone(),
+                        };
+                        let data = Export::Data {
+                            pattern: pattern.clone(),
+                        };
+                        if ui.button(format!("Curves of {pattern}…")).clicked() {
+                            self.ask(&ctx, Purpose::Export(curves));
+                        }
+                        if ui.button(format!("Data of {pattern}…")).clicked() {
+                            self.ask(&ctx, Purpose::Export(data));
+                        }
+                        for phase in &member.setup.phases {
+                            let text = format!("CIF of {} in {pattern}…", phase.name);
+                            if ui.button(text).clicked() {
+                                let structure = Export::Structure {
+                                    pattern: pattern.clone(),
+                                    phase: phase.name.clone(),
+                                };
+                                self.ask(&ctx, Purpose::Export(structure));
+                            }
+                        }
+                    }
+                });
+            });
+            ui.separator();
+            method_choice(ui, "method", &mut self.method);
+            let ready = some && running.is_none();
+            if ui.add_enabled(ready, Button::new("Refine")).clicked() {
+                self.send(Action::Refine(self.method));
+            }
+            if !place.stages.is_empty() && view.at(place.opened).is_some() {
+                ui.add_enabled_ui(ready, |ui| {
+                    ui.menu_button("Steps", |ui| {
+                        ui.label("Frees what the input file says and refines");
+                        for (index, stage) in place.stages.iter().enumerate() {
+                            let text = format!("{}: {}", index + 1, summary::stage(stage));
+                            if ui.button(text).clicked() {
+                                self.send(Action::Stage(stage.clone(), self.method));
+                            }
+                        }
+                    });
+                });
+            }
+            if let Some(job) = running {
+                if ui.button("Cancel").clicked() {
+                    self.session.cancel();
+                }
+                ui.spinner();
+                ui.label(summary::progress(job));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (text, color) = match &place.server {
+                    None => ("AI: off".to_owned(), colors.muted),
+                    Some(serving) => (format!("AI: port {}", serving.port), colors.good),
+                };
+                if ui.link(colored(text, color)).clicked() {
+                    self.tab = Tab::Ai;
+                }
+                let file = place.file.as_ref().and_then(|file| file.file_name());
+                let file = file.map(|file| file.to_string_lossy()).unwrap_or_default();
+                let mark = if self.session.unsaved() {
+                    " (not saved)"
+                } else {
+                    ""
+                };
+                ui.add(egui::Label::new(format!("{file}{mark}")).truncate());
+            });
+        });
+    }
+
+    /// Problems come before the R values.
+    fn state(&mut self, ui: &mut Ui, shown: Option<&Shown>, colors: &Colors) {
+        let judged = shown.and_then(|shown| shown.judged.as_ref());
+        let summary = summary::summary(judged);
+        ui.horizontal(|ui| {
+            if let Some(problem) = &summary.problem {
+                let text = colored(format!("⚠ {}", shorten(problem, 110)), colors.critical);
+                if ui.link(text).on_hover_text(problem).clicked() {
+                    self.tab = Tab::Result;
+                }
+            }
+            if let Some(good) = summary.good {
+                ui.label(colored(format!("✔ {good}"), colors.good));
+            }
+            match summary.values {
+                Some(values) => ui.label(values),
+                None if summary.problem.is_none() => {
+                    ui.label(colored("not refined yet", colors.muted))
+                }
+                None => ui.label(""),
+            };
+        });
+        if let Some((failed, words)) = self.notice.clone() {
+            ui.horizontal(|ui| {
+                let close = ui.button("×");
+                name(ui.ctx(), close.id, "Dismiss");
+                if close.clicked() {
+                    self.notice = None;
+                }
+                let text = match failed {
+                    true => colored(format!("⚠ {words}"), colors.critical),
+                    false => colored(words, colors.muted),
+                };
+                ui.add(egui::Label::new(text).wrap());
+            });
+        }
+        if !self.notes.is_empty() {
+            ui.horizontal(|ui| {
+                ui.strong("Notes of the import");
+                if ui.button("Close the notes").clicked() {
+                    self.notes.clear();
+                }
+            });
+            let scroll = egui::ScrollArea::vertical().max_height(110.0);
+            scroll.show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                for note in &self.notes {
+                    ui.label(format!("• {note}"));
+                }
+            });
+        }
+    }
+
+    fn curves(&mut self, ui: &mut Ui, view: &View, shown: Option<&Arc<Shown>>, colors: &Colors) {
+        let Some(shown) = shown else {
+            ui.centered_and_justified(|ui| ui.spinner());
+            return;
+        };
+        let patterns = &shown.snapshot.experiment.patterns;
+        if patterns.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.label("Open an input file or a project, or import a FullProf PCR file.");
+            });
+            return;
+        }
+        self.plot.pattern = self.plot.pattern.min(patterns.len() - 1);
+        ui.horizontal_wrapped(|ui| {
+            if patterns.len() > 1 {
+                let combo = egui::ComboBox::from_id_salt("pattern").width(60.0);
+                let combo = combo.selected_text(&patterns[self.plot.pattern].name);
+                let response = combo.show_ui(ui, |ui| {
+                    for (index, member) in patterns.iter().enumerate() {
+                        ui.selectable_value(&mut self.plot.pattern, index, &member.name);
+                    }
+                });
+                name(ui.ctx(), response.response.id, "pattern");
+            }
+            let series = [
+                ("observed", colors.observed),
+                ("calculated", colors.calculated),
+                ("background", colors.background),
+            ];
+            for (visible, (word, color)) in self.plot.visible.iter_mut().zip(series) {
+                let size = egui::vec2(12.0, ui.spacing().interact_size.y);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let painter = ui.painter();
+                match word {
+                    "observed" => {
+                        painter.circle_filled(rect.center(), 3.0, color);
+                    }
+                    _ => {
+                        let line = egui::Stroke::new(2.0, color);
+                        painter.hline(rect.x_range(), rect.center().y, line);
+                    }
+                }
+                ui.toggle_value(visible, word);
+            }
+            ui.separator();
+            let mut root = self.plot.scale == Scale::SquareRoot;
+            if ui.toggle_value(&mut root, "√ scale").changed() {
+                self.plot.scale = match root {
+                    true => Scale::SquareRoot,
+                    false => Scale::Linear,
+                };
+            }
+            ui.toggle_value(&mut self.plot.pan, "move")
+                .on_hover_text("Dragging moves the curves; otherwise it zooms");
+            if ui.button("Whole pattern").clicked() {
+                self.plot.whole();
+            }
+            if ui.button("Fit height").clicked() {
+                self.plot.fit_height();
+            }
+        });
+        ui.horizontal(|ui| {
+            let wanted = self.session.wanted();
+            let source = match shown.wanted.source {
+                Source::Current => None,
+                Source::Revision(revision) => Some(format!("Snapshot {revision}")),
+                Source::Fit => Some("The last refinement".into()),
+            };
+            if let Some(source) = source {
+                ui.label(colored(
+                    format!("⚠ {source}, not the present model"),
+                    colors.warning,
+                ));
+                if ui.button("Show the present model").clicked() {
+                    self.session.show(Source::Current);
+                }
+            } else if view.job.as_ref().is_some_and(rejected) {
+                let text = "Show the refinement that was not kept";
+                if ui.button(text).clicked() {
+                    self.session.show(Source::Fit);
+                }
+            }
+            if wanted != shown.wanted {
+                ui.spinner();
+                ui.label("calculating");
+            }
+            let text = match self.plot.readout.as_str() {
+                "" => " ",
+                text => text,
+            };
+            ui.add(egui::Label::new(text).truncate());
+        });
+        self.plot.show(ui, shown);
+    }
+
+    fn side(&mut self, ui: &mut Ui, view: &View, place: &Place, shown: Option<&Arc<Shown>>) {
+        ui.horizontal(|ui| {
+            for (tab, text) in TABS {
+                ui.selectable_value(&mut self.tab, tab, text);
+            }
+        });
+        ui.separator();
+        let colors = colors(ui.visuals().dark_mode);
+        let mut desk = Desk {
+            session: &self.session,
+            edits: &mut self.edits,
+            view,
+            colors: &colors,
+        };
+        let mut requests = Vec::new();
+        match self.tab {
+            Tab::Parameters => self.parameters.show(ui, &mut desk, place),
+            Tab::Model => {
+                self.model
+                    .show(ui, &mut desk, self.plot.pattern, &mut requests);
+            }
+            Tab::Result => {
+                let wanted = result::show(ui, &desk, shown.map(|shown| &**shown));
+                if let Some((pattern, from, to)) = wanted {
+                    let patterns = &view.snapshot.experiment.patterns;
+                    if let Some(index) = patterns.iter().position(|m| m.name == pattern) {
+                        self.plot.go_to(index, from, to);
+                    }
+                }
+            }
+            Tab::History => self.history.show(ui, &desk),
+            Tab::Sequence => self.sequence.show(ui, &desk, &mut requests),
+            Tab::Ai => self.server.show(ui, &desk, place),
+        }
+        self.requests(&ui.ctx().clone(), requests);
+    }
+
+    fn import(&mut self, ctx: &egui::Context, colors: &Colors) {
+        let Some(mut form) = self.pcr.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut data = false;
+        let modal = egui::Modal::new(egui::Id::unique("pcr")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.heading("Import a FullProf PCR file");
+            ui.label(form.path.display().to_string());
+            egui::Grid::new("pcr form")
+                .num_columns(2)
+                .spacing([10.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Data file");
+                    ui.horizontal(|ui| {
+                        data = ui.button("Choose data…").clicked();
+                        let file = form.data.as_ref().and_then(|path| path.file_name());
+                        let file = file.map(|file| file.to_string_lossy().into_owned());
+                        ui.label(file.unwrap_or("the one named like the PCR file".into()));
+                    });
+                    ui.end_row();
+                    for (label, hint, text) in [
+                        ("Pattern number", "all", &mut form.pattern),
+                        ("Radius (mm)", "not given", &mut form.radius),
+                    ] {
+                        ui.label(label);
+                        let edit = egui::TextEdit::singleline(text).hint_text(hint);
+                        let response = ui.add(edit.desired_width(100.0));
+                        name(ui.ctx(), response.id, label);
+                        ui.end_row();
+                    }
+                });
+            ui.checkbox(
+                &mut form.drop_unsupported,
+                "Leave out what is not supported, and say so in the notes",
+            );
+            if let Some(reason) = &form.reason {
+                ui.label(colored(format!("⚠ {reason}"), colors.critical));
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!form.sent, Button::new("Import file"))
+                    .clicked()
+                {
+                    match options(&form) {
+                        Ok(options) => {
+                            form.sent = true;
+                            form.reason = None;
+                            let action = Action::Pcr(Pcr {
+                                path: form.path.clone(),
+                                data: form.data.clone(),
+                                options,
+                            });
+                            let base = self.session.view().snapshot.revision;
+                            self.session.send(action, base, Subject::Form);
+                        }
+                        Err(reason) => form.reason = Some(reason),
+                    }
+                }
+                if ui.button("Do not import").clicked() {
+                    open = false;
+                }
+            });
+        });
+        if open && !modal.should_close() {
+            self.pcr = Some(form);
+        }
+        if data {
+            self.ask(ctx, Purpose::PcrData);
+        }
+    }
+
+    fn question(&mut self, ctx: &egui::Context) {
+        let Some(leaving) = self.asking else {
+            return;
+        };
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(match leaving {
+                Leaving::Close => "Close hrpd?",
+                Leaving::Open => "Open another project?",
+            });
+            if self.session.view().running().is_some() {
+                ui.label("A refinement is running. It is cancelled and its result is lost.");
+            }
+            if self.session.unsaved() {
+                ui.label("Changes since the last save are lost unless you save them.");
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let unsaved = self.session.unsaved();
+                if unsaved && ui.button("Save first").clicked() {
+                    answer = Some(true);
+                }
+                let text = match unsaved {
+                    true => "Do not save",
+                    false => "Go on",
+                };
+                if ui.button(text).clicked() {
+                    answer = Some(false);
+                }
+                if ui.button("Stay here").clicked() {
+                    self.asking = None;
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                self.asking = None;
+                self.after_save = Some(leaving);
+                self.save(ctx);
+            }
+            Some(false) => {
+                self.asking = None;
+                self.leave(ctx, leaving);
+            }
+            None if modal.should_close() => self.asking = None,
+            None => {}
+        }
+    }
+}
+
+fn rejected(job: &hrpd_project::JobStatus) -> bool {
+    use hrpd_project::End::Refined;
+    matches!(
+        &job.end,
+        Some(Refined {
+            committed: None,
+            ..
+        })
+    )
+}
+
+fn options(form: &PcrForm) -> Result<hrpd_pcr::Options, String> {
+    let pattern = match form.pattern.trim() {
+        "" => None,
+        text => Some(cells::parse_whole(text)?),
+    };
+    let radius_mm = match form.radius.trim() {
+        "" => None,
+        text => Some(cells::parse_value(text)?),
+    };
+    Ok(hrpd_pcr::Options {
+        pattern,
+        radius_mm,
+        drop_unsupported: form.drop_unsupported,
+    })
+}
+
+fn question(purpose: &Purpose, place: &Place) -> Question {
+    let opened = place.file.as_deref();
+    let new = |rest: &str| Some(files::new_name(opened, rest));
+    let ask = |title, new| Question {
+        title,
+        folder: place.folder.clone(),
+        new,
+        ..Question::default()
+    };
+    match purpose {
+        Purpose::Open => Question {
+            kinds: vec![
+                ("project or input file", &["json", "toml"]),
+                ("any file", &["*"]),
+            ],
+            ..ask("Open a project", None)
+        },
+        Purpose::SaveAs => Question {
+            kinds: vec![("project", &["json"])],
+            ..ask("Save the project", new(".json"))
+        },
+        Purpose::Export(Export::Report) => ask("Export the report", new("-report.txt")),
+        Purpose::Export(Export::Curves { pattern }) => {
+            ask("Export the curves", new(&format!("-{pattern}-curves.txt")))
+        }
+        Purpose::Export(Export::Data { pattern }) => {
+            ask("Export the data", new(&format!("-{pattern}.xye")))
+        }
+        Purpose::Export(Export::Structure { phase, .. }) => {
+            ask("Export the structure", new(&format!("-{phase}.cif")))
+        }
+        Purpose::Pcr => Question {
+            kinds: vec![("FullProf PCR", &["pcr", "PCR"]), ("any file", &["*"])],
+            ..ask("Import a FullProf PCR file", None)
+        },
+        Purpose::Phase { .. } => Question {
+            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            ..ask("Add a phase", None)
+        },
+        Purpose::PcrData | Purpose::Data { .. } => ask("Choose the data", None),
+        Purpose::SequenceFiles => Question {
+            many: true,
+            ..ask("Choose the files of the sequence", None)
+        },
+        Purpose::SequenceTable => ask("Write the results to", new("-sequence.csv")),
+        Purpose::Resolution { .. } => ask("Choose the resolution file", None),
+        Purpose::Background { .. } => ask("Choose the measured background", None),
+        Purpose::Intensities { .. } => ask("Choose the list of intensities", None),
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.answers();
+        while let Ok(picked) = self.picked.try_recv() {
+            self.take(picked);
+        }
+        if ctx.input(|input| input.viewport().close_requested()) && !self.closing {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.wish = Some(Leaving::Close);
+        }
+        if let Some(leaving) = self.after_save
+            && !self.session.unsaved()
+        {
+            self.after_save = None;
+            self.leave(&ctx, leaving);
+        }
+        let view = self.session.view();
+        let place = self.session.place();
+        let shown = self.session.shown();
+        let colors = colors(ui.visuals().dark_mode);
+        let some = !view.snapshot.experiment.patterns.is_empty();
+        if some && ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::S)) {
+            self.save(&ctx);
+        }
+
+        egui::Panel::top("bar").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.bar(ui, &view, &place, &colors);
+            self.state(ui, shown.as_deref(), &colors);
+            ui.add_space(2.0);
+        });
+        let side = egui::Panel::right("side");
+        side.default_size(580.0).min_size(420.0).show(ui, |ui| {
+            ui.add_space(4.0);
+            self.side(ui, &view, &place, shown.as_ref());
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.curves(ui, &view, shown.as_ref(), &colors);
+        });
+        self.import(&ctx, &colors);
+        self.question(&ctx);
+
+        let focused = ctx.memory(|memory| memory.focused());
+        if let Some(key) = self.edits.typing()
+            && focused != Some(desk::field_id(key))
+        {
+            self.edits.leave();
+        }
+        self.edits.settle();
+        // After the fields, as one of them may have sent a change in this frame.
+        self.consider(&ctx);
+    }
+
+    fn on_exit(&mut self) {
+        self.session.close();
+    }
+}

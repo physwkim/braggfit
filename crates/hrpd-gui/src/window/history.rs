@@ -1,0 +1,136 @@
+use egui::accesskit::Role;
+use egui::{Align, ComboBox, Grid, Layout, Ui, WidgetInfo};
+use egui_extras::{Column, TableBuilder};
+use hrpd_project::Command;
+
+use super::desk::{Desk, colored, name};
+use crate::session::Source;
+use crate::table;
+
+#[derive(Default)]
+pub struct History {
+    /// `None` for the current one.
+    pub chosen: Option<u64>,
+    /// `None` for the one before `chosen`.
+    pub against: Option<u64>,
+}
+
+impl History {
+    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        let current = desk.view.snapshot.revision;
+        let known = |revision: &u64| desk.view.at(*revision).is_some();
+        self.chosen = self.chosen.filter(known);
+        self.against = self.against.filter(known);
+        let chosen = self.chosen.unwrap_or(current);
+        let height = (ui.available_height() * 0.5).max(120.0);
+        TableBuilder::new(ui)
+            .id_salt("history")
+            .striped(true)
+            .sense(egui::Sense::click())
+            .max_scroll_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink(false)
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .column(Column::exact(34.0))
+            .column(Column::exact(54.0))
+            .column(Column::remainder().clip(true))
+            .column(Column::exact(58.0))
+            .column(Column::exact(58.0))
+            .header(20.0, |mut header| {
+                for text in ["", "by", "what", "Rwp %", "χ²"] {
+                    header.col(|ui| {
+                        ui.label(colored(text, desk.colors.muted));
+                    });
+                }
+            })
+            .body(|body| {
+                let lines = &desk.view.lines;
+                body.rows(20.0, lines.len(), |mut row| {
+                    // The latest is on top.
+                    let line = &lines[lines.len() - 1 - row.index()];
+                    row.set_selected(line.revision == chosen);
+                    let number = |value: Option<f64>| {
+                        value.map_or_else(String::new, |value| format!("{value:.2}"))
+                    };
+                    let cells = [
+                        line.revision.to_string(),
+                        table::author(line.author).into(),
+                        line.what.clone(),
+                        number(line.rwp_percent),
+                        number(line.chi2),
+                    ];
+                    for text in cells {
+                        row.col(|ui| {
+                            let label = egui::Label::new(&text).truncate().selectable(false);
+                            ui.add(label);
+                        });
+                    }
+                    let response = row.response();
+                    response.widget_info(|| {
+                        let label = format!("snapshot {}", line.revision);
+                        let selected = line.revision == chosen;
+                        WidgetInfo::selected(Role::Row, true, selected, label)
+                    });
+                    if response.on_hover_text(&line.what).clicked() {
+                        self.chosen = (line.revision != current).then_some(line.revision);
+                    }
+                });
+            });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.strong(format!("Snapshot {chosen}"));
+            if ui.button("Show its curves").clicked() {
+                let source = match chosen == current {
+                    true => Source::Current,
+                    false => Source::Revision(chosen),
+                };
+                desk.session.show(source);
+            }
+            let back = egui::Button::new("Go back to it");
+            if ui.add_enabled(chosen != current, back).clicked() {
+                desk.change(vec![Command::Restore { revision: chosen }]);
+                self.chosen = None;
+            }
+        });
+        let before = desk.view.lines.iter().map(|line| line.revision);
+        let before = before.take_while(|revision| *revision < chosen).last();
+        let against = self.against.or(before).unwrap_or(chosen);
+        ui.horizontal(|ui| {
+            ui.label("Changes since");
+            let combo = ComboBox::from_id_salt("against").width(70.0);
+            let response = combo.selected_text(against.to_string()).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.against, None, "the one before");
+                for line in &desk.view.lines {
+                    let text = line.revision.to_string();
+                    ui.selectable_value(&mut self.against, Some(line.revision), text);
+                }
+            });
+            name(ui.ctx(), response.response.id, "compare with");
+        });
+        let (Some(from), Some(to)) = (desk.view.at(against), desk.view.at(chosen)) else {
+            return;
+        };
+        let differences = table::differences(from, to);
+        if differences.is_empty() {
+            ui.label(colored("no difference", desk.colors.muted));
+            return;
+        }
+        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            Grid::new("differences")
+                .striped(true)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    for text in ["".into(), format!("in {against}"), format!("in {chosen}")] {
+                        ui.label(colored(text, desk.colors.muted));
+                    }
+                    ui.end_row();
+                    for change in differences {
+                        ui.label(change.name);
+                        ui.label(change.before);
+                        ui.label(change.after);
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+}

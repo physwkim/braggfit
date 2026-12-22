@@ -1,0 +1,193 @@
+//! Corrections, shapes and background parts as fields, whatever they hold.
+
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leaf {
+    /// As in [`Value::pointer`].
+    pub pointer: String,
+    pub label: String,
+    pub value: Value,
+}
+
+fn plain(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().all(|item| match item {
+            Value::Array(inner) => inner
+                .iter()
+                .all(|value| !value.is_array() && !value.is_object()),
+            Value::Object(_) => false,
+            _ => true,
+        }),
+        Value::Object(_) => false,
+        _ => true,
+    }
+}
+
+/// What can be typed in one field each: single values, lists and lists of lists.
+pub fn leaves(value: &Value) -> Vec<Leaf> {
+    fn collect(value: &Value, pointer: String, label: String, all: &mut Vec<Leaf>) {
+        let mut inner = |name: &str, value: &Value| {
+            let key = name.replace('~', "~0").replace('/', "~1");
+            let shown = name.replace('_', " ");
+            let label = match label.is_empty() {
+                true => shown,
+                false => format!("{label} {shown}"),
+            };
+            collect(value, format!("{pointer}/{key}"), label, all);
+        };
+        match value {
+            Value::Object(fields) => fields.iter().for_each(|(name, value)| inner(name, value)),
+            Value::Array(items) if !plain(value) => {
+                let items = items.iter().enumerate();
+                items.for_each(|(index, value)| inner(&index.to_string(), value));
+            }
+            _ => all.push(Leaf {
+                pointer,
+                label,
+                value: value.clone(),
+            }),
+        }
+    }
+    let mut all = Vec::new();
+    collect(value, String::new(), String::new(), &mut all);
+    all
+}
+
+pub fn show(value: &Value) -> String {
+    let join = |items: &[Value], by: &str| {
+        let items: Vec<String> = items.iter().map(show).collect();
+        items.join(by)
+    };
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) if items.iter().any(Value::is_array) => join(items, "; "),
+        Value::Array(items) => join(items, " "),
+        other => other.to_string(),
+    }
+}
+
+/// The value that `text` stands for in the place of `now`.
+pub fn read(text: &str, now: &Value) -> Result<Value, String> {
+    let text = text.trim();
+    if text.starts_with(['[', '{']) {
+        return serde_json::from_str(text).map_err(|error| error.to_string());
+    }
+    let list = |text: &str, like: &Value| -> Result<Value, String> {
+        let words = text.split([' ', ',']).filter(|word| !word.is_empty());
+        words.map(|word| read(word, like)).collect()
+    };
+    match now {
+        Value::Array(rows) if rows.iter().any(Value::is_array) => {
+            let like = rows[0].get(0).cloned().unwrap_or(json!(0.0));
+            let rows = text.split(';').filter(|row| !row.trim().is_empty());
+            rows.map(|row| list(row, &like)).collect()
+        }
+        Value::Array(items) => list(text, items.first().unwrap_or(&json!(0.0))),
+        Value::Null if text.is_empty() => Ok(Value::Null),
+        // A number that need not be there.
+        Value::Null => Ok(number(text).unwrap_or_else(|_| json!(text))),
+        Value::Number(number) if number.is_f64() => match text.is_empty() {
+            true => Ok(Value::Null),
+            false => crate::cells::parse_value(text).map(|value| json!(value)),
+        },
+        Value::Number(_) => number(text),
+        Value::Bool(_) => match text {
+            "true" | "yes" => Ok(json!(true)),
+            "false" | "no" => Ok(json!(false)),
+            _ => Err(format!("“{text}” is neither yes nor no")),
+        },
+        _ => Ok(json!(text.replace(' ', "_"))),
+    }
+}
+
+fn number(text: &str) -> Result<Value, String> {
+    match text.parse::<i64>() {
+        Ok(whole) => Ok(json!(whole)),
+        Err(_) => crate::cells::parse_value(text).map(|value| json!(value)),
+    }
+}
+
+/// `whole` with another value at one place.
+pub fn with(whole: &Value, pointer: &str, value: Value) -> Value {
+    let mut whole = whole.clone();
+    if let Some(place) = whole.pointer_mut(pointer) {
+        *place = value;
+    }
+    whole
+}
+
+/// The kind of a correction or a background part: its only key.
+pub fn kind(spec: &Value) -> &str {
+    let mut keys = spec
+        .as_object()
+        .into_iter()
+        .flat_map(|fields| fields.keys());
+    keys.next().map_or("unknown", String::as_str)
+}
+
+/// The words that a field takes, where they are few.
+pub fn choices(label: &str) -> &'static [&'static str] {
+    match label {
+        "axis" => &["scattering_vector", "spindle"],
+        "interpolation" => &["linear", "spline"],
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hrpd_engine::{BackgroundSpec, PeakShape, TermSpec};
+    use hrpd_mcp::view;
+    use serde::de::DeserializeOwned;
+
+    use super::*;
+
+    fn round<T: DeserializeOwned>(example: &Value) {
+        for leaf in leaves(example) {
+            let typed = read(&show(&leaf.value), &leaf.value).unwrap();
+            let again = with(example, &leaf.pointer, typed);
+            assert_eq!(&again, example, "{}", leaf.label);
+        }
+        serde_json::from_value::<T>(example.clone()).unwrap_or_else(|e| panic!("{example}: {e}"));
+    }
+
+    #[test]
+    fn every_example_survives_its_fields() {
+        view::corrections().iter().for_each(round::<TermSpec>);
+        view::background_parts()
+            .iter()
+            .for_each(round::<BackgroundSpec>);
+        view::shapes().iter().for_each(round::<PeakShape>);
+    }
+
+    #[test]
+    fn the_choices_are_those_of_the_engine() {
+        let examples = view::corrections()
+            .into_iter()
+            .chain(view::background_parts());
+        for example in examples {
+            for leaf in leaves(&example) {
+                let name = leaf.pointer.rsplit('/').next().unwrap();
+                for choice in choices(name) {
+                    let changed = with(&example, &leaf.pointer, json!(choice));
+                    let term = serde_json::from_value::<TermSpec>(changed.clone()).is_ok();
+                    let part = serde_json::from_value::<BackgroundSpec>(changed).is_ok();
+                    assert!(term || part, "{name} {choice}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lists_are_typed_with_spaces_and_semicolons() {
+        assert_eq!(read("0, 0 1", &json!([1, 0, 0])), Ok(json!([0, 0, 1])));
+        assert_eq!(
+            read("1 2; 3 4.5;", &json!([[1.0, 2.0]])),
+            Ok(json!([[1.0, 2.0], [3.0, 4.5]]))
+        );
+        assert_eq!(read("", &json!(null)), Ok(json!(null)));
+        assert!(read("a b", &json!([1, 2])).is_err());
+    }
+}

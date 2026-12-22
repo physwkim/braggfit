@@ -1,0 +1,373 @@
+//! The rows of the parameter table and of the history.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use hrpd_engine::{Restraint, State};
+use hrpd_mcp::view::{self, Entry};
+use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot};
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub name: String,
+    pub value: f64,
+    pub state: State,
+    /// Of the last refinement, if the value is still the one it gave.
+    pub esd: Option<f64>,
+    pub at_bound: bool,
+    /// The parameters that the last refinement could not tell from this one.
+    pub correlated: Vec<String>,
+}
+
+impl Row {
+    pub fn remarks(&self) -> Vec<String> {
+        let mut remarks = Vec::new();
+        if self.at_bound {
+            remarks.push("at its limit".to_owned());
+        }
+        if !self.correlated.is_empty() {
+            remarks.push(format!("correlated with {}", self.correlated.join(", ")));
+        }
+        remarks
+    }
+}
+
+fn last_report(history: &[Arc<Snapshot>]) -> Option<&Report> {
+    history.iter().rev().find_map(|s| match &s.origin {
+        Origin::Refined { report, .. } => Some(report),
+        _ => None,
+    })
+}
+
+/// The parameters of the last snapshot.
+pub fn rows(history: &[Arc<Snapshot>]) -> Vec<Row> {
+    let Some(current) = history.last() else {
+        return Vec::new();
+    };
+    let report = last_report(history);
+    let values = report.map_or(&[][..], |report| &report.values);
+    let values: BTreeMap<&str, _> = values.iter().map(|v| (v.name.as_str(), v)).collect();
+    let still = |name: &str| {
+        let given = values.get(name)?;
+        (current.params.get(name)?.value == given.value).then_some(*given)
+    };
+    let mut correlated: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (a, b) in report.map_or(&[][..], |report| &report.unresolved) {
+        if still(a).is_some() && still(b).is_some() {
+            correlated.entry(a).or_default().push(b.clone());
+            correlated.entry(b).or_default().push(a.clone());
+        }
+    }
+    current
+        .params
+        .iter()
+        .map(|(name, param)| {
+            let free = matches!(param.state, State::Free { .. });
+            let given = still(name).filter(|_| !matches!(param.state, State::Fixed));
+            let on_limit = match param.state {
+                State::Free { min, max } => Some(param.value) == min || Some(param.value) == max,
+                _ => false,
+            };
+            Row {
+                name: name.clone(),
+                value: param.value,
+                state: param.state.clone(),
+                esd: given.and_then(|value| value.esd),
+                at_bound: on_limit || (free && given.is_some_and(|value| value.at_bound)),
+                correlated: match free {
+                    true => correlated.remove(name.as_str()).unwrap_or_default(),
+                    false => Vec::new(),
+                },
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Only {
+    #[default]
+    All,
+    Free,
+    Remarked,
+}
+
+/// Positions of the rows whose name has `text` in it, or fits it where it has a `*`.
+pub fn filter(rows: &[Row], text: &str, only: Only) -> Vec<usize> {
+    let text = text.trim();
+    let named = |name: &str| match text.contains('*') {
+        true => view::matches(text, name),
+        false => name.to_lowercase().contains(&text.to_lowercase()),
+    };
+    let wanted = |row: &Row| match only {
+        Only::All => true,
+        Only::Free => matches!(row.state, State::Free { .. }),
+        Only::Remarked => row.at_bound || !row.correlated.is_empty(),
+    };
+    let found = rows.iter().enumerate();
+    let found = found.filter(|(_, row)| named(&row.name) && wanted(row));
+    found.map(|(index, _)| index).collect()
+}
+
+/// The limits that a parameter had when it was last free, or that its stage gives it.
+pub fn freed(history: &[Arc<Snapshot>], stages: &[Vec<(String, State)>], name: &str) -> State {
+    let before = history.iter().rev().find_map(|s| {
+        let state = &s.params.get(name)?.state;
+        matches!(state, State::Free { .. }).then(|| state.clone())
+    });
+    let staged = || {
+        let mut all = stages.iter().flatten();
+        let found =
+            all.find(|(staged, state)| staged == name && matches!(state, State::Free { .. }));
+        found.map(|(_, state)| state.clone())
+    };
+    before.or_else(staged).unwrap_or(State::Free {
+        min: None,
+        max: None,
+    })
+}
+
+/// Phases with more than one pattern: the names that give each pattern its own value.
+pub fn own_names(snapshot: &Snapshot, name: &str) -> Vec<String> {
+    let patterns = &snapshot.experiment.patterns;
+    let Some((phase, _)) = name.split_once('/').filter(|_| patterns.len() > 1) else {
+        return Vec::new();
+    };
+    let has = patterns.iter().filter(|member| {
+        let phases = &member.setup.phases;
+        member.name != phase && phases.iter().any(|p| p.name == phase)
+    });
+    let names = has.map(|member| format!("{}/{name}", member.name));
+    names
+        .filter(|own| !snapshot.params.contains_key(own))
+        .collect()
+}
+
+/// Whether `name` is the own value of a pattern of something the others share.
+pub fn is_own(snapshot: &Snapshot, name: &str) -> bool {
+    snapshot.params.contains_key(name)
+        && hrpd_engine::shared(&*snapshot.experiment, name).is_ok_and(|shared| shared.is_some())
+}
+
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub revision: u64,
+    pub author: Author,
+    pub what: String,
+    pub rwp_percent: Option<f64>,
+    pub chi2: Option<f64>,
+}
+
+pub fn line(snapshot: &Snapshot) -> Line {
+    let entry = Entry::new(snapshot);
+    Line {
+        revision: entry.revision,
+        author: entry.author,
+        what: describe(&snapshot.origin),
+        rwp_percent: entry.rwp_percent,
+        chi2: entry.chi2,
+    }
+}
+
+pub fn author(author: Author) -> &'static str {
+    match author {
+        Author::Human => "human",
+        Author::Ai => "AI",
+    }
+}
+
+pub fn method(method: Method) -> &'static str {
+    match method {
+        Method::Rietveld => "Rietveld",
+        Method::LeBail => "Le Bail",
+    }
+}
+
+/// One line on what made a snapshot.
+pub fn describe(origin: &Origin) -> String {
+    let command = match origin {
+        Origin::Start => return "start".into(),
+        Origin::Refined { method: by, .. } => return format!("{} refinement", method(*by)),
+        Origin::Imported { from } => return format!("imported {}", from.display()),
+        Origin::Changed(command) => command,
+    };
+    match command {
+        Command::Set { name, value } => format!("{name} = {value}"),
+        Command::SetState { name, state } => match state {
+            State::Tied(formula) => format!("{name} tied = {formula}"),
+            _ => format!("{name} {}", view::state(state)),
+        },
+        Command::Share { name } => format!("{name} shared again"),
+        Command::SetWeight { pattern, weight } => format!("weight of {pattern} = {weight}"),
+        Command::SetMaxIterations {
+            pattern,
+            max_iterations,
+        } => format!("{pattern}: at most {max_iterations} iterations"),
+        Command::LoadData { pattern, path, .. } => {
+            format!("data of {pattern} from {}", path.display())
+        }
+        Command::LoadBackground { pattern, path } => {
+            format!("background of {pattern} from {}", path.display())
+        }
+        Command::LoadResolution { pattern, path, .. } => {
+            format!("resolution of {pattern} from {}", path.display())
+        }
+        Command::AddPhase { name, path } => format!("phase {name} from {}", path.display()),
+        Command::SetRestraints(restraints) => match restraints.len() {
+            0 => "no restraints".into(),
+            1 => format!("restraint {}", crate::restraints::text(&restraints[0])),
+            count => format!("{count} restraints"),
+        },
+        Command::Restore { revision } => format!("back to {revision}"),
+        other => match view::brief_command(other) {
+            Value::Object(named) => named
+                .iter()
+                .map(|(name, content)| format!("{} {}", name.replace('_', " "), short(content)))
+                .collect(),
+            value => short(&value),
+        },
+    }
+}
+
+/// JSON without its quotes and braces.
+pub fn short(value: &Value) -> String {
+    match value {
+        Value::Null => "none".into(),
+        Value::String(text) => text.replace('_', " "),
+        Value::Array(items) if items.is_empty() => "none".into(),
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(short).collect();
+            items.join(", ")
+        }
+        Value::Object(fields) => {
+            let field = |(name, value): (&String, &Value)| {
+                format!("{} {}", name.replace('_', " "), short(value))
+            };
+            let fields: Vec<String> = fields.iter().map(field).collect();
+            fields.join("; ")
+        }
+        other => other.to_string(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Difference {
+    pub name: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// What differs between two snapshots: parameters first, then the model.
+pub fn differences(from: &Snapshot, to: &Snapshot) -> Vec<Difference> {
+    let compared = view::compare(from, to);
+    let side = |side: &Value| match (side["value"].as_f64(), side["state"].as_str()) {
+        (Some(value), Some(state)) => format!("{}, {state}", crate::cells::number(value)),
+        _ => "–".into(),
+    };
+    let parameters = compared["parameters"].as_array().into_iter().flatten();
+    let mut all: Vec<Difference> = parameters
+        .map(|change| Difference {
+            name: change["name"].as_str().unwrap_or_default().into(),
+            before: side(&change["from"]),
+            after: side(&change["to"]),
+        })
+        .collect();
+    if compared["data_changed"] == true {
+        all.push(Difference {
+            name: "data".into(),
+            before: "–".into(),
+            after: "other data".into(),
+        });
+    }
+    if let Some(model) = compared.get("model") {
+        fields("", &model["from"], &model["to"], &mut all);
+    }
+    all
+}
+
+fn fields(path: &str, from: &Value, to: &Value, all: &mut Vec<Difference>) {
+    if from == to {
+        return;
+    }
+    let at = |name: &str| match path.is_empty() {
+        true => name.to_owned(),
+        false => format!("{path}/{name}"),
+    };
+    match (from, to) {
+        (Value::Object(a), Value::Object(b)) => {
+            let names: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+            for name in names {
+                fields(&at(name), &from[name], &to[name], all);
+            }
+        }
+        (Value::Array(_), Value::Array(_)) if path == "restraints" => {
+            let texts = |value: &Value| {
+                let all: Vec<Restraint> = serde_json::from_value(value.clone()).unwrap_or_default();
+                let texts: Vec<String> = all.iter().map(crate::restraints::text).collect();
+                match texts.is_empty() {
+                    true => "none".into(),
+                    false => texts.join("; "),
+                }
+            };
+            all.push(Difference {
+                name: path.into(),
+                before: texts(from),
+                after: texts(to),
+            });
+        }
+        // The patterns and their phases.
+        (Value::Array(a), Value::Array(b))
+            if a.len() == b.len() && a.iter().all(|item| item["name"].is_string()) =>
+        {
+            for (a, b) in a.iter().zip(b) {
+                fields(&at(a["name"].as_str().unwrap_or_default()), a, b, all);
+            }
+        }
+        _ => all.push(Difference {
+            name: path.replace('_', " "),
+            before: short(from),
+            after: short(to),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, state: State, at_bound: bool) -> Row {
+        Row {
+            name: name.into(),
+            value: 1.0,
+            state,
+            esd: None,
+            at_bound,
+            correlated: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_filter_takes_a_part_of_the_name_or_a_pattern() {
+        let free = State::Free {
+            min: None,
+            max: None,
+        };
+        let rows = [
+            row("LaB6/a", State::Fixed, false),
+            row("LaB6/B/x", free.clone(), true),
+            row("pattern/U", free, false),
+        ];
+        assert_eq!(filter(&rows, "", Only::All), [0, 1, 2]);
+        assert_eq!(filter(&rows, " lab6 ", Only::All), [0, 1]);
+        assert_eq!(filter(&rows, "*/U", Only::All), [2]);
+        assert_eq!(filter(&rows, "LaB6", Only::Free), [1]);
+        assert_eq!(filter(&rows, "", Only::Remarked), [1]);
+        assert_eq!(rows[1].remarks(), ["at its limit"]);
+    }
+
+    #[test]
+    fn json_is_told_in_words() {
+        let value = serde_json::json!({ "peak_shape": ["a_b", null, 2], "none": [] });
+        assert_eq!(short(&value), "none none; peak shape a b, none, 2");
+    }
+}

@@ -1,0 +1,207 @@
+//! The whole window, drawn without a display.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use egui::Key;
+use egui_kittest::kittest::Queryable as _;
+use egui_kittest::{Harness, Node};
+use egui_wgpu::{WgpuSetup, WgpuSetupCreateNew, wgpu};
+use hrpd_gui::session::Session;
+use hrpd_gui::window::App;
+
+use crate::common::folder;
+
+pub const SIZES: [[f32; 2]; 2] = [[1280.0, 800.0], [1920.0, 1080.0]];
+
+/// A graphics card; without this egui_kittest draws with the processor where it can.
+pub fn card() -> WgpuSetup {
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.native_adapter_selector = Some(Arc::new(|adapters, _| {
+        let mut cards = adapters.iter().filter(|adapter| {
+            let info = adapter.get_info();
+            info.device_type == wgpu::DeviceType::DiscreteGpu
+        });
+        let card = cards.next().ok_or("there is no graphics card")?;
+        println!("drawn by {}", card.get_info().name);
+        Ok(card.clone())
+    }));
+    WgpuSetup::CreateNew(setup)
+}
+
+pub struct Screen {
+    pub harness: Harness<'static, App>,
+    /// Given in turn to whoever asks for files.
+    pub picks: Arc<Mutex<Vec<Vec<PathBuf>>>>,
+}
+
+impl Screen {
+    pub fn new(name: &str, input: Option<&Path>) -> Self {
+        Self::sized(name, input, SIZES[0])
+    }
+
+    pub fn sized(name: &str, input: Option<&Path>, size: [f32; 2]) -> Self {
+        Self::drawn_by(egui_kittest::wgpu::default_wgpu_setup(), name, input, size)
+    }
+
+    pub fn drawn_by(setup: WgpuSetup, name: &str, input: Option<&Path>, size: [f32; 2]) -> Self {
+        let folder = match input {
+            Some(input) => input.parent().unwrap().to_owned(),
+            None => folder(name),
+        };
+        let picks = Arc::new(Mutex::new(Vec::<Vec<PathBuf>>::new()));
+        let chooser = {
+            let picks = Arc::clone(&picks);
+            Box::new(move |_| {
+                let mut picks = picks.lock().unwrap();
+                let paths = match picks.is_empty() {
+                    true => Vec::new(),
+                    false => picks.remove(0),
+                };
+                Box::new(move || paths) as hrpd_gui::files::Pending
+            })
+        };
+        let (input, home) = (input.map(Path::to_owned), folder);
+        let mut harness = Harness::builder()
+            .with_size(size)
+            .with_max_steps(400)
+            .with_theme(match size == SIZES[0] {
+                true => egui::Theme::Light,
+                false => egui::Theme::Dark,
+            })
+            .wgpu_setup(setup)
+            .build_eframe(move |cc| {
+                let reader = Arc::new(hrpd_cli::read);
+                App::new(cc, input, home, reader, chooser).unwrap()
+            });
+        harness.step();
+        Self { harness, picks }
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.harness.state().session
+    }
+
+    #[track_caller]
+    pub fn until(&mut self, what: &str, mut check: impl FnMut(&Self) -> bool) {
+        let start = Instant::now();
+        loop {
+            self.harness.step();
+            if check(self) {
+                // The state may have come after this frame was drawn.
+                self.harness.step();
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(60) {
+                self.picture("late");
+                panic!("no {what}, see the picture \"late\"");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Nothing runs and the curves are those of the present model.
+    pub fn settle(&mut self) {
+        self.until("rest", |screen| {
+            let session = screen.session();
+            let wanted = session.wanted();
+            session.view().running().is_none()
+                && wanted.revision == session.view().snapshot.revision
+                && session.shown().is_some_and(|shown| shown.wanted == wanted)
+        });
+        for _ in 0..4 {
+            self.harness.step();
+        }
+    }
+
+    pub fn opened(name: &str, input: &Path, size: [f32; 2]) -> Self {
+        Self::sized(name, Some(input), size).ready()
+    }
+
+    pub fn ready(self) -> Self {
+        let mut screen = self;
+        screen.until("model", |s| !s.session().view().rows.is_empty());
+        screen.settle();
+        screen
+    }
+
+    pub fn sees(&self, text: &str) -> bool {
+        self.harness
+            .query_all_by_label_contains(text)
+            .next()
+            .is_some()
+    }
+
+    #[track_caller]
+    pub fn click(&mut self, label: &str) {
+        self.harness.get_by_label(label).click();
+        self.harness.step();
+        self.harness.step();
+    }
+
+    /// The only one whose name has `part` in it.
+    #[track_caller]
+    pub fn click_part(&mut self, part: &str) {
+        self.harness.get_by_label_contains(part).click();
+        self.harness.run_steps(2);
+    }
+
+    pub fn reach(&mut self, label: &str) {
+        self.harness.get_by_label(label).scroll_to_me();
+        self.harness.run_steps(20);
+    }
+
+    /// The answer to the next question for a file.
+    pub fn pick(&mut self, path: &Path) {
+        self.picks.lock().unwrap().push(vec![path.to_owned()]);
+    }
+
+    pub fn close_button(&mut self) {
+        let root = egui::ViewportId::ROOT;
+        let input = self.harness.input_mut();
+        let window = input.viewports.get_mut(&root).unwrap();
+        window.events.push(egui::ViewportEvent::Close);
+        self.harness.step();
+        let input = self.harness.input_mut();
+        input.viewports.get_mut(&root).unwrap().events.clear();
+        self.harness.step();
+    }
+
+    /// Whether the last frame let the window go.
+    pub fn closes(&self) -> bool {
+        self.harness.state().closing()
+    }
+
+    pub fn node<'a>(&'a self, label: &'a str) -> Node<'a> {
+        self.harness.get_by_label(label)
+    }
+
+    /// Types into a field in the place of what it has.
+    pub fn enter(&mut self, field: &str, text: &str) {
+        self.typed(field, text);
+        self.harness.key_press(Key::Enter);
+        self.harness.step();
+        self.harness.step();
+    }
+
+    pub fn typed(&mut self, field: &str, text: &str) {
+        self.harness.get_by_label(field).click();
+        self.harness.step();
+        self.harness.step();
+        self.harness
+            .key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        self.harness.get_by_label(field).type_text(text);
+        self.harness.step();
+        self.harness.step();
+    }
+
+    pub fn picture(&mut self, name: &str) {
+        let image = self.harness.render().unwrap();
+        let size = (image.width(), image.height());
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hrpd-gui/pictures");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(format!("{name}-{}x{}.png", size.0, size.1));
+        image.save(path).unwrap();
+    }
+}

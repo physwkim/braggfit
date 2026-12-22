@@ -1,0 +1,731 @@
+//! The project behind the window. The window sends actions and reads the last [`View`]; every
+//! command, file and calculation runs on a thread of its own.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use hrpd_engine::{Experiment, Member, Params, State};
+use hrpd_mcp::view::{self, Judged};
+use hrpd_mcp::{Folders, Http, Reader, Server};
+use hrpd_project::{
+    Caller, Command, Job, JobStatus, Method, Project, ProjectError, Reply, Sequence, Snapshot,
+};
+
+use crate::edits::Edit;
+use crate::picture::Rows;
+use crate::table::{self, Line, Row};
+
+/// How often a running job is looked at.
+const POLL: Duration = Duration::from_millis(100);
+
+pub enum Action {
+    /// All of them or none.
+    Change(Vec<Command>),
+    /// Commands that hold parts of the model as they were in the snapshot `of`.
+    Replace {
+        commands: Vec<Command>,
+        of: u64,
+    },
+    Refine(Method),
+    /// Frees parameters and refines.
+    Stage(Vec<(String, State)>, Method),
+    Sequence(Sequence),
+    Open(PathBuf),
+    Save(PathBuf),
+    Pcr(Pcr),
+    Export(Export, PathBuf),
+    Serve(u16),
+    StopServing,
+}
+
+pub struct Pcr {
+    pub path: PathBuf,
+    pub data: Option<PathBuf>,
+    pub options: hrpd_pcr::Options,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Export {
+    Report,
+    Curves { pattern: String },
+    Data { pattern: String },
+    Structure { pattern: String, phase: String },
+}
+
+/// Where an answer is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Subject {
+    Field(Edit),
+    /// The form that is open.
+    Form,
+    Window,
+}
+
+#[derive(Clone, Debug)]
+pub struct Answer {
+    pub subject: Subject,
+    pub result: Result<Done, String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Done {
+    pub words: Option<String>,
+    /// Of an import, by line.
+    pub notes: Vec<String>,
+    pub opened: bool,
+}
+
+/// What the watcher last saw of the project.
+pub struct View {
+    pub snapshot: Arc<Snapshot>,
+    pub history: Vec<Arc<Snapshot>>,
+    pub lines: Vec<Line>,
+    pub rows: Vec<Row>,
+    pub job: Option<JobStatus>,
+    handle: Option<Arc<Job>>,
+}
+
+impl View {
+    pub fn running(&self) -> Option<&JobStatus> {
+        self.job.as_ref().filter(|job| job.end.is_none())
+    }
+
+    pub fn at(&self, revision: u64) -> Option<&Arc<Snapshot>> {
+        self.history.iter().find(|s| s.revision == revision)
+    }
+}
+
+/// Which curves are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    Current,
+    Revision(u64),
+    /// The last refinement, whether or not it converged.
+    Fit,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    pub source: Source,
+    pub revision: u64,
+    /// The last job that ended.
+    pub ended: Option<u64>,
+}
+
+pub struct Shown {
+    pub wanted: Wanted,
+    pub snapshot: Arc<Snapshot>,
+    pub curves: Result<Vec<view::Curves>, String>,
+    /// By pattern.
+    pub marks: Vec<(String, Result<Rows, String>)>,
+    /// The last refinement; `None` before the first.
+    pub judged: Option<Result<Judged, String>>,
+}
+
+/// Where the project is kept and who else may reach it.
+#[derive(Clone, Debug, Default)]
+pub struct Place {
+    pub file: Option<PathBuf>,
+    pub folder: PathBuf,
+    pub saved: Option<u64>,
+    pub stages: Vec<Vec<(String, State)>>,
+    /// The snapshot that the stages were read with.
+    pub opened: u64,
+    pub server: Option<Serving>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Serving {
+    pub port: u16,
+    pub token: String,
+}
+
+struct Shared {
+    view: Mutex<Arc<View>>,
+    /// Held from the look at the project until `view` has it, so that no older look follows.
+    looking: Mutex<()>,
+    /// Requests without an answer.
+    pending: AtomicUsize,
+    shown: Mutex<Option<Arc<Shown>>>,
+    place: Mutex<Arc<Place>>,
+    answers: Mutex<Vec<Answer>>,
+    wanted: Mutex<Option<Wanted>>,
+    /// `wanted` changed, or there is nothing more to calculate (`None`).
+    asked: Condvar,
+    /// What still waits for the worker is dropped.
+    closing: AtomicBool,
+    repaint: Box<dyn Fn() + Send + Sync>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn want(&self, change: impl FnOnce(&mut Wanted)) {
+        if let Some(wanted) = &mut *locked(&self.wanted) {
+            change(wanted);
+        }
+        self.asked.notify_all();
+    }
+
+    /// Returns whether a job runs.
+    fn refresh(&self, project: &Project) -> bool {
+        let looking = locked(&self.looking);
+        let before = Arc::clone(&locked(&self.view));
+        let view = look(project, Some(&before));
+        let running = view.running().is_some();
+        let revision = view.snapshot.revision;
+        let ended = view.job.as_ref().filter(|job| job.end.is_some());
+        let ended = ended.map(|job| job.id);
+        *locked(&self.view) = Arc::new(view);
+        self.want(|wanted| {
+            wanted.revision = revision;
+            wanted.ended = ended;
+        });
+        drop(looking);
+        (self.repaint)();
+        running
+    }
+
+    fn answer(&self, answer: Answer) {
+        locked(&self.answers).push(answer);
+        self.pending.fetch_sub(1, Ordering::SeqCst);
+        (self.repaint)();
+    }
+}
+
+enum Wake {
+    Changed,
+    Stop,
+}
+
+struct Request {
+    action: Action,
+    base: u64,
+    subject: Subject,
+}
+
+pub struct Session {
+    /// `None` once closed.
+    project: Option<Project>,
+    shared: Arc<Shared>,
+    requests: Option<Sender<Request>>,
+    wake: Sender<Wake>,
+    /// The worker is the last.
+    threads: Vec<JoinHandle<()>>,
+}
+
+pub fn empty() -> Result<Project, ProjectError> {
+    Project::new(Experiment {
+        patterns: Vec::new(),
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+}
+
+impl Session {
+    /// `folder` is where files are looked for until a project is opened. `repaint` is called when
+    /// there is something new to show.
+    pub fn start(
+        folder: PathBuf,
+        reader: Reader,
+        repaint: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let project = empty().map_err(|error| error.to_string())?;
+        let changes = project.changes();
+        let place = Place {
+            folder,
+            ..Place::default()
+        };
+        let shared = Arc::new(Shared {
+            view: Mutex::new(Arc::new(look(&project, None))),
+            looking: Mutex::default(),
+            pending: AtomicUsize::new(0),
+            shown: Mutex::default(),
+            place: Mutex::new(Arc::new(place)),
+            answers: Mutex::default(),
+            wanted: Mutex::new(Some(Wanted::default())),
+            asked: Condvar::new(),
+            closing: AtomicBool::new(false),
+            repaint: Box::new(repaint),
+        });
+        let (wake, woken) = channel();
+        let (requests, asked) = channel();
+        let mut threads = Vec::new();
+        let mut spawn = |name: &str, work: Box<dyn FnOnce() + Send>| {
+            let thread = std::thread::Builder::new().name(name.into());
+            let thread = thread.spawn(work).map_err(|error| error.to_string())?;
+            threads.push(thread);
+            Ok::<_, String>(())
+        };
+        {
+            // Ends with the project, so nothing waits for it.
+            let wake = wake.clone();
+            let forward = move || {
+                for () in changes {
+                    if wake.send(Wake::Changed).is_err() {
+                        break;
+                    }
+                }
+            };
+            let thread = std::thread::Builder::new().name("changes".into());
+            thread.spawn(forward).map_err(|error| error.to_string())?;
+        }
+        {
+            let (project, shared) = (project.clone(), Arc::clone(&shared));
+            spawn("watch", Box::new(move || watch(&project, &shared, &woken)))?;
+        }
+        {
+            let (project, shared) = (project.clone(), Arc::clone(&shared));
+            spawn("calculate", Box::new(move || calculate(&project, &shared)))?;
+        }
+        {
+            let worker = Worker {
+                project: project.clone(),
+                shared: Arc::clone(&shared),
+                reader,
+                own: BTreeSet::new(),
+                http: None,
+            };
+            spawn("work", Box::new(move || worker.run(&asked)))?;
+        }
+        Ok(Self {
+            project: Some(project),
+            shared,
+            requests: Some(requests),
+            wake,
+            threads,
+        })
+    }
+
+    pub fn view(&self) -> Arc<View> {
+        Arc::clone(&locked(&self.shared.view))
+    }
+
+    /// `None` until the first calculation ends.
+    pub fn shown(&self) -> Option<Arc<Shown>> {
+        locked(&self.shared.shown).clone()
+    }
+
+    pub fn place(&self) -> Arc<Place> {
+        Arc::clone(&locked(&self.shared.place))
+    }
+
+    pub fn answers(&self) -> Vec<Answer> {
+        std::mem::take(&mut locked(&self.shared.answers))
+    }
+
+    pub fn wanted(&self) -> Wanted {
+        locked(&self.shared.wanted).unwrap_or_default()
+    }
+
+    pub fn show(&self, source: Source) {
+        self.shared.want(|wanted| wanted.source = source);
+    }
+
+    /// `base` is the revision that the person saw when they decided this.
+    pub fn send(&self, action: Action, base: u64, subject: Subject) {
+        let request = Request {
+            action,
+            base,
+            subject,
+        };
+        if let Some(requests) = &self.requests {
+            self.shared.pending.fetch_add(1, Ordering::SeqCst);
+            // The worker only ends with this session.
+            let _ = requests.send(request);
+        }
+    }
+
+    pub fn cancel(&self) {
+        if let Some(job) = &self.view().handle {
+            job.cancel();
+        }
+    }
+
+    /// Whether something that was sent has not been done yet.
+    pub fn pending(&self) -> bool {
+        self.shared.pending.load(Ordering::SeqCst) > 0
+    }
+
+    /// Whether there is something that no file holds.
+    pub fn unsaved(&self) -> bool {
+        let view = self.view();
+        let started = view.snapshot.experiment.patterns.is_empty() && view.history.len() == 1;
+        !started && self.place().saved != Some(view.snapshot.revision)
+    }
+
+    /// Cancels what runs and waits until every thread is done.
+    pub fn close(&mut self) {
+        let Some(project) = self.project.take() else {
+            return;
+        };
+        self.shared.closing.store(true, Ordering::Relaxed);
+        self.requests = None;
+        let cancelled = project.job().inspect(|job| job.cancel());
+        // The server ends with the worker; after that nobody can start another job.
+        if let Some(worker) = self.threads.pop() {
+            let _ = worker.join();
+        }
+        for job in cancelled.into_iter().chain(project.job()) {
+            job.cancel();
+            let _ = job.wait();
+        }
+        *locked(&self.shared.wanted) = None;
+        self.shared.asked.notify_all();
+        let _ = self.wake.send(Wake::Stop);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn look(project: &Project, before: Option<&View>) -> View {
+    let history = match project.execute(Command::History) {
+        Ok(Reply::History(history)) => history,
+        _ => unreachable!("the history is always there"),
+    };
+    let snapshot = Arc::clone(history.last().expect("a project has a snapshot"));
+    let same = before.filter(|before| {
+        before.history.len() == history.len() && Arc::ptr_eq(&before.snapshot, &snapshot)
+    });
+    let (lines, rows) = match same {
+        Some(before) => (before.lines.clone(), before.rows.clone()),
+        None => (
+            history.iter().map(|s| table::line(s)).collect(),
+            table::rows(&history),
+        ),
+    };
+    let handle = project.job();
+    View {
+        snapshot,
+        lines,
+        rows,
+        history,
+        job: handle.as_ref().map(|job| job.status()),
+        handle,
+    }
+}
+
+fn watch(project: &Project, shared: &Shared, woken: &Receiver<Wake>) {
+    loop {
+        let next = match shared.refresh(project) {
+            true => woken.recv_timeout(POLL),
+            false => woken.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match next {
+            Ok(Wake::Changed) => {
+                // One look is enough for all that has come meanwhile.
+                while let Ok(more) = woken.try_recv() {
+                    if let Wake::Stop = more {
+                        return;
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+fn calculate(project: &Project, shared: &Shared) {
+    let mut done = None;
+    loop {
+        let wanted = {
+            let mut now = locked(&shared.wanted);
+            loop {
+                match *now {
+                    None => return,
+                    Some(wanted) if done != Some(wanted) => break wanted,
+                    Some(_) => {
+                        now = shared
+                            .asked
+                            .wait(now)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                }
+            }
+        };
+        let shown = draw(project, wanted);
+        *locked(&shared.shown) = Some(Arc::new(shown));
+        done = Some(wanted);
+        (shared.repaint)();
+    }
+}
+
+fn draw(project: &Project, wanted: Wanted) -> Shown {
+    let found = match view::found(project, None, None) {
+        Err(_) if wanted.ended.is_none() && !refined(project) => None,
+        found => Some(found),
+    };
+    if wanted.source == Source::Fit
+        && let Some(Ok(found)) = found
+    {
+        return Shown {
+            wanted,
+            marks: marks(&found.snapshot, &found.params),
+            snapshot: found.snapshot,
+            curves: Ok(found.curves),
+            judged: Some(Ok(found.judged)),
+        };
+    }
+    let revision = match wanted.source {
+        Source::Revision(revision) => Some(revision),
+        Source::Current | Source::Fit => None,
+    };
+    let snapshot = view::shown(project, revision).unwrap_or_else(|_| project.snapshot());
+    Shown {
+        wanted,
+        curves: view::curves(project, &snapshot),
+        marks: marks(&snapshot, &snapshot.params),
+        judged: found.map(|found| found.map(|found| found.judged)),
+        snapshot,
+    }
+}
+
+fn marks(snapshot: &Snapshot, params: &Params) -> Vec<(String, Result<Rows, String>)> {
+    let of = |member: &Member| {
+        let angles = &member.setup.data.two_theta;
+        let end = |angle: Option<&f64>| angle.copied().unwrap_or_default();
+        let range = [end(angles.first()), end(angles.last())];
+        let mut rows = view::mark_rows(snapshot, params, &member.name, range)?;
+        for (_, marks) in &mut rows {
+            marks.sort_by(|a, b| a.two_theta.total_cmp(&b.two_theta));
+        }
+        Ok(rows)
+    };
+    let members = snapshot.experiment.patterns.iter();
+    members.map(|m| (m.name.clone(), of(m))).collect()
+}
+
+fn refined(project: &Project) -> bool {
+    let refined = |s: &Arc<Snapshot>| matches!(s.origin, hrpd_project::Origin::Refined { .. });
+    view::history(project).is_ok_and(|history| history.iter().any(refined))
+}
+
+struct Worker {
+    project: Project,
+    shared: Arc<Shared>,
+    reader: Reader,
+    /// The snapshots that this window made.
+    own: BTreeSet<u64>,
+    http: Option<Http>,
+}
+
+/// Said to a person who has the window in front of them.
+fn words(error: ProjectError) -> String {
+    match error {
+        ProjectError::Stale { current, .. } => format!(
+            "not applied: someone else changed the project meanwhile (snapshot {current}). \
+             Look at the values it has now and enter this again"
+        ),
+        ProjectError::Busy(_) => {
+            "not applied: a refinement is running. Cancel it or wait for its end".into()
+        }
+        other => other.to_string(),
+    }
+}
+
+impl Worker {
+    fn run(mut self, asked: &Receiver<Request>) {
+        for request in asked {
+            if self.shared.closing.load(Ordering::Relaxed) {
+                break;
+            }
+            let result = self.act(request.action, request.base);
+            // Whoever has the answer sees what it did.
+            self.shared.refresh(&self.project);
+            self.shared.answer(Answer {
+                subject: request.subject,
+                result,
+            });
+        }
+    }
+
+    /// The own changes since `shown` do not make it out of date.
+    fn caller(&self, shown: u64) -> Caller {
+        self.caller_until(shown, u64::MAX)
+    }
+
+    fn caller_until(&self, shown: u64, last: u64) -> Caller {
+        let mut base = shown;
+        while base < last && self.own.contains(&(base + 1)) {
+            base += 1;
+        }
+        Caller {
+            base: Some(base),
+            ..Caller::default()
+        }
+    }
+
+    fn change(&mut self, commands: Vec<Command>, caller: Caller) -> Result<(), String> {
+        let count = commands.len() as u64;
+        let changed = self.project.change(caller, commands);
+        let last = changed.map_err(words)?.revision;
+        self.own.extend(last + 1 - count..=last);
+        Ok(())
+    }
+
+    fn start(&self, command: Command, base: u64) -> Result<Done, String> {
+        let started = self.project.execute_as(self.caller(base), command);
+        started.map(|_| Done::default()).map_err(words)
+    }
+
+    fn act(&mut self, action: Action, base: u64) -> Result<Done, String> {
+        match action {
+            Action::Change(commands) => self.change(commands, self.caller(base))?,
+            Action::Replace { commands, of } => {
+                self.change(commands, self.caller_until(base, of))?;
+            }
+            Action::Refine(method) => return self.start(Command::Refine { method }, base),
+            Action::Stage(states, method) => {
+                let states = states.into_iter();
+                let free = states.map(|(name, state)| Command::SetState { name, state });
+                self.change(free.collect(), self.caller(base))?;
+                return self.start(Command::Refine { method }, base);
+            }
+            Action::Sequence(sequence) => return self.start(Command::Sequence(sequence), base),
+            Action::Open(path) => return self.open(&path, base),
+            Action::Save(path) => {
+                let saved = self.project.execute(Command::Save { path: path.clone() });
+                if let Reply::Saved(snapshot) = saved.map_err(words)? {
+                    self.place(|place| {
+                        place.saved = Some(snapshot.revision);
+                        place.file = Some(path.clone());
+                    });
+                }
+                return Ok(said(format!("saved {}", path.display())));
+            }
+            Action::Pcr(pcr) => return self.pcr(pcr, base),
+            Action::Export(export, path) => {
+                let text = self.exported(&export)?;
+                std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+                return Ok(said(format!("wrote {}", path.display())));
+            }
+            Action::Serve(port) => {
+                self.serve(port, hrpd_mcp::new_token().map_err(|e| e.to_string())?)?
+            }
+            Action::StopServing => {
+                self.http = None;
+                self.place(|place| place.server = None);
+            }
+        }
+        Ok(Done::default())
+    }
+
+    fn place(&self, change: impl FnOnce(&mut Place)) {
+        let mut place = locked(&self.shared.place);
+        change(Arc::make_mut(&mut place));
+        drop(place);
+        (self.shared.repaint)();
+    }
+
+    fn folder(&self) -> PathBuf {
+        locked(&self.shared.place).folder.clone()
+    }
+
+    fn open(&mut self, path: &Path, base: u64) -> Result<Done, String> {
+        let opened = (self.reader)(path)?;
+        let taken = self.project.take_over(self.caller(base), &opened.project);
+        let revision = taken.map_err(words)?.revision;
+        self.own.clear();
+        let folder = match path.parent() {
+            Some(folder) if !folder.as_os_str().is_empty() => folder.to_owned(),
+            _ => PathBuf::from("."),
+        };
+        let moved = folder != self.folder();
+        self.place(|place| {
+            place.file = Some(path.to_owned());
+            place.folder = folder;
+            place.saved = Some(revision);
+            place.stages = opened.stages;
+            place.opened = revision;
+        });
+        // The folders of a server are those it was started with.
+        if moved && let Some(http) = self.http.take() {
+            let (port, token) = (http.port(), http.token().to_owned());
+            drop(http);
+            self.place(|place| place.server = None);
+            self.serve(port, token)?;
+        }
+        Ok(Done {
+            opened: true,
+            ..said(format!("opened {}", path.display()))
+        })
+    }
+
+    fn pcr(&mut self, asked: Pcr, base: u64) -> Result<Done, String> {
+        let folders = Folders::new(&self.folder(), None)?;
+        let caller = self.caller(base);
+        let converted = hrpd_mcp::read_pcr(
+            &asked.path,
+            asked.data.as_deref(),
+            &asked.options,
+            &folders,
+            &self.reader,
+            |opened| {
+                let from = asked.path.clone();
+                let placed = self.project.import(caller, from, &opened.project);
+                placed.map_err(words)
+            },
+        )?;
+        self.own.insert(converted.placed.revision);
+        self.place(|place| {
+            place.stages = converted.opened.stages;
+            place.opened = converted.placed.revision;
+        });
+        Ok(Done {
+            notes: converted.notes,
+            ..said(format!("imported {}", asked.path.display()))
+        })
+    }
+
+    fn exported(&self, export: &Export) -> Result<String, String> {
+        let snapshot = self.project.snapshot();
+        match export {
+            Export::Report => view::report_text(&self.project, None),
+            Export::Curves { pattern } => {
+                view::curves_text(&self.project, &snapshot, Some(pattern))
+            }
+            Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
+            Export::Structure { pattern, phase } => {
+                view::structure(&snapshot, Some(pattern), Some(phase))
+            }
+        }
+    }
+
+    fn serve(&mut self, port: u16, token: String) -> Result<(), String> {
+        self.http = None;
+        let folders = Folders::new(&self.folder(), None)?;
+        let project = Some(self.project.clone());
+        let server = Server::new(project, folders, Arc::clone(&self.reader));
+        let http = Http::start(server, port, token, &[]).map_err(|error| error.to_string())?;
+        let serving = Serving {
+            port: http.port(),
+            token: http.token().to_owned(),
+        };
+        self.http = Some(http);
+        self.place(|place| place.server = Some(serving));
+        Ok(())
+    }
+}
+
+fn said(words: String) -> Done {
+    Done {
+        words: Some(words),
+        ..Done::default()
+    }
+}

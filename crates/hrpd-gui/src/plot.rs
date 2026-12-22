@@ -1,0 +1,444 @@
+//! The pattern: curves, reflection marks and the difference, one above the other.
+
+use std::sync::Arc;
+
+use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use rsplot::{
+    CurveSpec, ItemHandle, LineStyle, Margins, Plot1D, PlotInteractionMode, PlotResponse, Symbol,
+    YAxis,
+};
+
+use crate::picture::{self, Observed, Scale};
+use crate::session::Shown;
+
+pub struct Colors {
+    pub ink: Color32,
+    pub muted: Color32,
+    pub grid: Color32,
+    pub surface: Color32,
+    pub observed: Color32,
+    pub calculated: Color32,
+    pub background: Color32,
+    pub difference: Color32,
+    pub good: Color32,
+    pub warning: Color32,
+    pub critical: Color32,
+}
+
+pub fn colors(dark: bool) -> Colors {
+    let hex = |rgb: u32| {
+        let [_, r, g, b] = rgb.to_be_bytes();
+        Color32::from_rgb(r, g, b)
+    };
+    let pick = |light: u32, night: u32| hex(if dark { night } else { light });
+    Colors {
+        ink: pick(0x191919, 0xefefef),
+        muted: pick(0x666666, 0x9c9c9c),
+        grid: pick(0xe4e4e4, 0x333333),
+        surface: pick(0xffffff, 0x191919),
+        observed: pick(0x257de0, 0x338ced),
+        calculated: pick(0xf47230, 0xe76624),
+        background: pick(0x00b894, 0x00a888),
+        difference: pick(0x666666, 0x9c9c9c),
+        // As words on the surface, so darker than the marks of the palette.
+        good: pick(0x0a7a1b, 0x0aac23),
+        warning: pick(0x8a5a00, 0xfbb315),
+        critical: pick(0xc4262a, 0xf0686a),
+    }
+}
+
+/// Room for the numbers of the axes, in points.
+const LEFT: f32 = 76.0;
+const RIGHT: f32 = 14.0;
+// With the power of ten above the axis.
+const TOP: f32 = 28.0;
+const BOTTOM: f32 = 40.0;
+const MARKS: f32 = 16.0;
+
+/// The height for the marks of each phase; many phases leave room for the curves.
+fn mark_height(phases: usize, height: f32) -> f32 {
+    MARKS.min(0.3 * height / phases.max(1) as f32)
+}
+
+pub fn fit_margins(plot: &mut Plot1D, size: egui::Vec2, bottom: f32) {
+    plot.set_axes_margins(Margins {
+        left: LEFT / size.x.max(1.0),
+        right: RIGHT / size.x.max(1.0),
+        top: TOP / size.y.max(1.0),
+        bottom: bottom / size.y.max(1.0),
+    });
+}
+
+pub fn new_plot(render: &egui_wgpu::RenderState, id: u64) -> Plot1D {
+    let mut plot = Plot1D::new(render, id);
+    plot.set_position_visible(false);
+    plot.set_auto_reset_zoom(false);
+    plot.set_active_curve_handling(false);
+    plot.set_interaction_mode(PlotInteractionMode::Zoom);
+    plot
+}
+
+pub fn paint(plot: &mut Plot1D, colors: &Colors) {
+    plot.set_foreground_colors(colors.muted, colors.grid);
+    plot.set_background_colors(colors.surface, colors.surface);
+}
+
+/// Every choice that changes what the graphics card holds.
+#[derive(Clone, Copy, PartialEq)]
+struct Uploaded {
+    shown: usize,
+    pattern: usize,
+    scale: Scale,
+    dark: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Series {
+    Observed,
+    Calculated,
+    Background,
+}
+
+pub struct PatternPlot {
+    main: Plot1D,
+    lower: Plot1D,
+    shown: Option<Arc<Shown>>,
+    data: Observed,
+    /// Points before which data are left out.
+    gaps: Vec<usize>,
+    uploaded: Option<Uploaded>,
+    curves: Vec<(Series, ItemHandle)>,
+    pub scale: Scale,
+    pub pattern: usize,
+    /// Name and length of the pattern whose ranges are kept.
+    framed: Option<(String, usize)>,
+    x: (f64, f64),
+    next: Option<(f64, f64)>,
+    pub visible: [bool; 3],
+    /// Dragging moves the curves instead of zooming.
+    pub pan: bool,
+    cursor: Option<f64>,
+    pub readout: String,
+}
+
+impl PatternPlot {
+    pub fn new(render: &egui_wgpu::RenderState) -> Self {
+        let mut main = new_plot(render, 1);
+        let mut lower = new_plot(render, 2);
+        lower.set_graph_x_label("2θ (°)");
+        lower.set_graph_y_label("obs − calc", YAxis::Left);
+        main.set_graph_x_label("");
+        Self {
+            main,
+            lower,
+            shown: None,
+            data: Observed::default(),
+            gaps: Vec::new(),
+            uploaded: None,
+            curves: Vec::new(),
+            scale: Scale::default(),
+            pattern: 0,
+            framed: None,
+            x: (0.0, 1.0),
+            next: None,
+            visible: [true; 3],
+            pan: false,
+            cursor: None,
+            readout: String::new(),
+        }
+    }
+
+    pub fn range(&self) -> (f64, f64) {
+        self.x
+    }
+
+    pub fn whole(&mut self) {
+        let angles = &self.data.two_theta;
+        if let (Some(first), Some(last)) = (angles.first(), angles.last()) {
+            self.zoom(*first, *last);
+        }
+    }
+
+    pub fn zoom(&mut self, from: f64, to: f64) {
+        let margin = ((to - from) * 0.01).max(1e-3);
+        self.x = (from - margin, to + margin);
+        self.main.set_graph_x_limits(self.x.0, self.x.1);
+        self.lower.set_graph_x_limits(self.x.0, self.x.1);
+        self.fit_height();
+    }
+
+    /// Of the pattern that is drawn next.
+    pub fn go_to(&mut self, pattern: usize, from: f64, to: f64) {
+        self.pattern = pattern;
+        self.next = Some((from, to));
+    }
+
+    /// Makes the curves in the visible range fill the height.
+    pub fn fit_height(&mut self) {
+        let window = picture::window(&self.data.two_theta, self.x.0, self.x.1);
+        let mut values: Vec<f64> = self.data.observed[window.clone()].to_vec();
+        if let Some(curves) = &self.data.calculated {
+            values.extend(&curves.calculated[window.clone()]);
+            values.extend(&curves.background[window.clone()]);
+        }
+        let scaled: Vec<f64> = values.iter().map(|v| self.scale.apply(*v)).collect();
+        if let Some((low, high)) = picture::span(&scaled) {
+            self.main.set_graph_y_limits(low, high, YAxis::Left);
+        }
+        if let Some((low, high)) = picture::span(&self.difference()[window]) {
+            let far = high.abs().max(low.abs());
+            self.lower.set_graph_y_limits(-far, far, YAxis::Left);
+        }
+    }
+
+    /// Of the curves as they are drawn, so that it is their distance on either scale.
+    fn difference(&self) -> Vec<f64> {
+        match &self.data.calculated {
+            None => vec![0.0; self.data.observed.len()],
+            Some(curves) => match self.scale {
+                Scale::Linear => curves.difference.clone(),
+                scale => {
+                    let pairs = self.data.observed.iter().zip(&curves.calculated);
+                    pairs
+                        .map(|(o, c)| scale.apply(*o) - scale.apply(*c))
+                        .collect()
+                }
+            },
+        }
+    }
+
+    fn upload(&mut self, shown: &Arc<Shown>, colors: &Colors, dark: bool) {
+        let wanted = Uploaded {
+            shown: Arc::as_ptr(shown) as usize,
+            pattern: self.pattern,
+            scale: self.scale,
+            dark,
+        };
+        let before = self.uploaded.replace(wanted);
+        if before == Some(wanted) {
+            return;
+        }
+        let Some(member) = shown.snapshot.experiment.patterns.get(self.pattern) else {
+            return;
+        };
+        self.data = match shown.curves.as_ref().ok().and_then(|c| c.get(self.pattern)) {
+            Some(curves) => curves.into(),
+            None => Observed::of(&shown.snapshot, &member.name).unwrap_or_default(),
+        };
+        self.gaps = picture::gaps(&self.data.two_theta);
+        // Kept until here so that no later calculation gets its address.
+        self.shown = Some(Arc::clone(shown));
+        paint(&mut self.main, colors);
+        paint(&mut self.lower, colors);
+        self.main.clear();
+        self.lower.clear();
+        self.curves.clear();
+        let x = picture::broken(&self.data.two_theta, &self.gaps);
+        let scale = self.scale;
+        let drawn = |values: &[f64]| {
+            let values: Vec<f64> = values.iter().map(|v| scale.apply(*v)).collect();
+            picture::broken(&values, &self.gaps)
+        };
+        let observed = drawn(&self.data.observed);
+        let mut spec = CurveSpec::new(&x, &observed, colors.observed);
+        spec.line_style = LineStyle::None;
+        spec.symbol = Some(Symbol::Circle);
+        spec.symbol_size = 3.0;
+        self.curves
+            .push((Series::Observed, self.main.add_curve_spec(spec)));
+        if let Some(curves) = &self.data.calculated {
+            for (series, values, color, width) in [
+                (
+                    Series::Background,
+                    &curves.background,
+                    colors.background,
+                    1.5,
+                ),
+                (
+                    Series::Calculated,
+                    &curves.calculated,
+                    colors.calculated,
+                    1.5,
+                ),
+            ] {
+                let values = drawn(values);
+                let mut spec = CurveSpec::new(&x, &values, color);
+                spec.line_width = width;
+                self.curves.push((series, self.main.add_curve_spec(spec)));
+            }
+            let difference = picture::broken(&self.difference(), &self.gaps);
+            let mut spec = CurveSpec::new(&x, &difference, colors.difference);
+            spec.line_width = 1.0;
+            self.lower.add_curve_spec(spec);
+        }
+        let label = match self.scale {
+            Scale::Linear => "intensity",
+            Scale::SquareRoot => "√ intensity",
+        };
+        self.main.set_graph_y_label(label, YAxis::Left);
+        let label = match self.scale {
+            Scale::Linear => "obs − calc",
+            Scale::SquareRoot => "√obs − √calc",
+        };
+        self.lower.set_graph_y_label(label, YAxis::Left);
+        let framed = Some((member.name.clone(), self.data.two_theta.len()));
+        if self.framed != framed {
+            self.framed = framed;
+            self.whole();
+        } else if before.is_none_or(|before| before.scale != self.scale) {
+            self.fit_height();
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, shown: &Arc<Shown>) {
+        let dark = ui.visuals().dark_mode;
+        let colors = colors(dark);
+        self.upload(shown, &colors, dark);
+        if let Some((from, to)) = self.next.take() {
+            self.zoom(from, to);
+        }
+        let Some(member) = shown.snapshot.experiment.patterns.get(self.pattern) else {
+            return;
+        };
+        let mode = match self.pan {
+            true => PlotInteractionMode::Pan,
+            false => PlotInteractionMode::Zoom,
+        };
+        self.main.set_interaction_mode(mode);
+        self.lower.set_interaction_mode(mode);
+        for (series, handle) in &self.curves {
+            let visible = self.visible[*series as usize];
+            self.main.set_item_visible(*handle, visible);
+        }
+        let none = Vec::new();
+        let marks = shown.marks.get(self.pattern);
+        let marks = marks
+            .and_then(|(_, rows)| rows.as_ref().ok())
+            .unwrap_or(&none);
+        let size = ui.available_size();
+        let pitch = mark_height(marks.len(), size.y);
+        let strip = pitch * marks.len() as f32 + 6.0;
+        let lower = ((size.y - strip) * 0.26).max(90.0);
+        let upper = (size.y - strip - lower).max(80.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+
+        let main = part(ui, vec2(size.x, upper), |ui| {
+            fit_margins(&mut self.main, vec2(size.x, upper), 22.0);
+            self.main.show(ui)
+        });
+        let (rect, _) = ui.allocate_exact_size(vec2(size.x, strip), Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, colors.surface);
+        let below = part(ui, vec2(size.x, lower), |ui| {
+            fit_margins(&mut self.lower, vec2(size.x, lower), BOTTOM);
+            self.lower.show(ui)
+        });
+        self.join();
+
+        let area = main.transform.area;
+        let strip = Rect::from_x_y_ranges(area.x_range(), rect.y_range());
+        let to_x = |angle: f64| main.transform.data_to_pixel(angle, 0.0).x;
+        let parts = [area, strip, below.transform.area];
+        for gap in &self.gaps {
+            let angles = &self.data.two_theta;
+            let (from, to) = (to_x(angles[gap - 1]), to_x(angles[*gap]));
+            for part in parts {
+                let shade = Rect::from_x_y_ranges(from..=to, part.y_range()).intersect(part);
+                if shade.is_positive() {
+                    let color = colors.muted.gamma_multiply(0.15);
+                    ui.painter().rect_filled(shade, 0.0, color);
+                }
+            }
+        }
+        for (row, (phase, marks)) in marks.iter().enumerate() {
+            let top = strip.top() + 3.0 + pitch * row as f32;
+            let painter = ui.painter().with_clip_rect(strip.expand2(vec2(1.0, 0.0)));
+            let first = marks.partition_point(|mark| mark.two_theta < self.x.0);
+            let last = marks.partition_point(|mark| mark.two_theta <= self.x.1);
+            let mut before = f32::NEG_INFINITY;
+            for mark in &marks[first..last.max(first)] {
+                let x = to_x(mark.two_theta);
+                // Marks closer than this are one line.
+                if x - before >= 0.5 {
+                    let line = Stroke::new(1.0, colors.ink);
+                    painter.vline(x, top + 0.13 * pitch..=top + 0.81 * pitch, line);
+                    before = x;
+                }
+            }
+            // Names only where they do not cover each other.
+            if row % (12.0 / pitch).ceil() as usize != 0 {
+                continue;
+            }
+            let at = pos2(strip.left() - 6.0, top + pitch / 2.0);
+            let name = shorten(phase, 11);
+            let font = FontId::proportional(11.0);
+            ui.painter()
+                .text(at, Align2::RIGHT_CENTER, name, font, colors.muted);
+        }
+
+        let zero = below.transform.data_to_pixel(0.0, 0.0).y;
+        if below.transform.area.y_range().contains(zero) {
+            let line = Stroke::new(1.0, colors.muted.gamma_multiply(0.5));
+            ui.painter()
+                .hline(below.transform.area.x_range(), zero, line);
+        }
+
+        self.cursor = [&main, &below].iter().find_map(|plot| {
+            let at = plot.response.hover_pos()?;
+            let inside = plot.transform.area.contains(at);
+            inside.then(|| plot.transform.pixel_to_data(at).0)
+        });
+        if let Some(angle) = self.cursor {
+            let line = Stroke::new(1.0, colors.muted.gamma_multiply(0.7));
+            for part in parts {
+                ui.painter().vline(to_x(angle), part.y_range(), line);
+            }
+            let wavelength = member.setup.wavelength();
+            self.readout = picture::read(&self.data, marks, wavelength, angle);
+        } else {
+            self.readout.clear();
+        }
+        if let Err(reason) = &shown.curves {
+            let text = RichText::new(reason).color(colors.critical);
+            let at =
+                Rect::from_min_size(area.min + vec2(12.0, 8.0), vec2(area.width() - 24.0, 40.0));
+            ui.put(at, egui::Label::new(text).wrap());
+        }
+    }
+
+    /// Both plots show the same angles: those of the one that was moved.
+    fn join(&mut self) {
+        let (main, lower) = (self.main.x_limits(), self.lower.x_limits());
+        if main != self.x {
+            self.x = main;
+            self.lower.set_graph_x_limits(main.0, main.1);
+        } else if lower != self.x {
+            self.x = lower;
+            self.main.set_graph_x_limits(lower.0, lower.1);
+        }
+    }
+}
+
+fn part(ui: &mut Ui, size: egui::Vec2, draw: impl FnOnce(&mut Ui) -> PlotResponse) -> PlotResponse {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    draw(&mut inner)
+}
+
+pub fn shorten(text: &str, most: usize) -> String {
+    match text.chars().count() > most {
+        true => text.chars().take(most - 1).chain(['…']).collect(),
+        false => text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_marks_of_many_phases_leave_room_for_the_curves() {
+        assert_eq!(mark_height(0, 700.0), MARKS);
+        assert_eq!(mark_height(2, 700.0), MARKS);
+        assert!(40.0 * mark_height(40, 700.0) <= 211.0);
+    }
+}

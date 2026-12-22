@@ -1,0 +1,470 @@
+//! Work done through the widgets.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use eframe::App as _;
+use egui_kittest::kittest::Queryable as _;
+use hrpd_gui::session::{Action, Session, Subject};
+use hrpd_gui::window::Tab;
+use hrpd_project::{Author, End, Origin};
+use serde_json::json;
+
+use crate::common::{Client, anonymous, by_command_line, folder, input, project, save, until};
+use crate::screen::{SIZES, Screen, card};
+
+fn open(input: &Path) -> Screen {
+    Screen::opened("", input, SIZES[0])
+}
+
+fn save_as(screen: &mut Screen, path: &Path) {
+    screen.pick(path);
+    screen.click("Save as…");
+    screen.until("file", |s| !s.session().unsaved());
+}
+
+/// Every step of the input file by the menu.
+fn steps(screen: &mut Screen) {
+    let count = screen.session().place().stages.len();
+    for step in 1..=count {
+        let before = screen.session().view().snapshot.revision;
+        screen.click("Steps");
+        screen.click_part(&format!("{step}: "));
+        screen.until("refinement", |s| {
+            let view = s.session().view();
+            let refined = matches!(view.snapshot.origin, Origin::Refined { .. });
+            refined && view.snapshot.revision > before && view.running().is_none()
+        });
+    }
+}
+
+fn by_client(input: &Path, saved: &str) {
+    let folder = input.parent().unwrap().to_owned();
+    let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
+    session.send(Action::Serve(0), 0, Subject::Window);
+    let serving = until("server", || session.place().server.clone());
+    let client = Client::new(&serving);
+    let opened = client.call("open_project", json!({ "path": input, "base_revision": 0 }));
+    let opened = opened.unwrap();
+    let mut revision = opened["revision"].clone();
+    for stage in opened["stages"].as_array().unwrap() {
+        let set = json!({ "base_revision": revision, "changes": stage });
+        let base = client.call("set_parameters", set).unwrap()["revision"].clone();
+        let job = client.call("refine", json!({ "base_revision": base }));
+        let job = job.unwrap()["job"].clone();
+        until("refinement", || {
+            let status = client.call("job_status", json!({ "job": job })).unwrap();
+            (status["state"] != "running").then_some(())
+        });
+        revision = client.call("get_result", json!({})).unwrap()["revision"].clone();
+    }
+    // A server only writes over its own files, and an earlier run was another one.
+    let _ = std::fs::remove_file(input.with_file_name(saved));
+    let saved = json!({ "kind": "project", "path": saved });
+    client.call("export", saved).unwrap();
+}
+
+fn all_three_agree(input: &Path, folder: &Path) -> Screen {
+    let mut screen = open(input);
+    steps(&mut screen);
+    save_as(&mut screen, &folder.join("gui.json"));
+    by_command_line(input, &folder.join("cli.json"));
+    by_client(input, "mcp.json");
+    let by_gui = anonymous(&folder.join("gui.json"));
+    let by_cli = anonymous(&folder.join("cli.json"));
+    let by_mcp = anonymous(&input.with_file_name("mcp.json"));
+    assert!(by_gui == by_cli, "command line, in {}", folder.display());
+    assert!(by_gui == by_mcp, "client, in {}", folder.display());
+    screen
+}
+
+#[test]
+fn window_command_line_and_client_make_the_same_snapshots() {
+    let folder = folder("same");
+    let mut screen = all_three_agree(&input(&folder), &folder);
+    screen.settle();
+    assert!(screen.sees("converged"));
+    // The start, five parameters freed one by one and two refinements.
+    assert_eq!(screen.session().view().lines.len(), 7);
+}
+
+#[test]
+#[ignore = "needs an input file with real data in HRPD_GUI_SESSION, in a folder to write to"]
+fn a_session_on_real_data() {
+    let input = std::env::var("HRPD_GUI_SESSION").unwrap();
+    let input = Path::new(&input);
+    let folder = input.parent().unwrap();
+    let mut screen = all_three_agree(input, folder);
+    screen.settle();
+    for (tab, name) in [
+        (Tab::Parameters, "parameters"),
+        (Tab::Result, "result"),
+        (Tab::History, "history"),
+        (Tab::Model, "model"),
+    ] {
+        screen.harness.state_mut().tab = tab;
+        screen.harness.run_steps(3);
+        screen.picture(&format!("real-{name}"));
+    }
+}
+
+#[test]
+fn a_change_by_a_client_appears_without_input() {
+    let path = folder("appears").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.click("AI");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    screen.settle();
+    screen.picture("ai-on");
+    screen.click("Parameters");
+    screen.settle();
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&wakes);
+    let ctx = screen.harness.ctx.clone();
+    ctx.set_request_repaint_callback(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let base = screen.session().view().snapshot.revision;
+    let change = json!({ "base_revision": base, "changes": [{ "name": "g/a", "value": 7.25 }] });
+    client.call("set_parameters", change).unwrap();
+    // Nobody draws until the window is asked to.
+    until("wish to be drawn", || {
+        let seen = screen.session().view().snapshot.author == Author::Ai;
+        (seen && wakes.load(Ordering::SeqCst) > 0).then_some(())
+    });
+    screen.harness.step();
+    let value = screen.node("g/a value").value();
+    assert_eq!(value.as_deref(), Some("7.25"));
+    screen.click("History");
+    assert!(screen.sees("AI"));
+}
+
+#[test]
+fn of_two_changes_on_one_base_the_later_is_told() {
+    let path = folder("later").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.click("AI");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    screen.click("Parameters");
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let change = |base: u64, value: f64| {
+        let changes = json!([{ "name": "g/a", "value": value }]);
+        let change = json!({ "base_revision": base, "changes": changes });
+        client.call("set_parameters", change)
+    };
+
+    // The client is first: what was being typed is refused and kept.
+    screen.typed("g/a value", "7.1");
+    let base = screen.session().view().snapshot.revision;
+    change(base, 7.2).unwrap();
+    screen.until("change", |s| s.session().view().snapshot.revision > base);
+    screen.harness.key_press(egui::Key::Enter);
+    screen.until("refusal", |s| s.sees("someone else changed"));
+    assert_eq!(screen.session().view().snapshot.params["g/a"].value, 7.2);
+    let value = screen.node("g/a value").value();
+    assert_eq!(value.as_deref(), Some("7.1"));
+    screen.settle();
+    screen.picture("conflict");
+
+    // The window is first.
+    let base = screen.session().view().snapshot.revision;
+    screen.enter("g/a value", "7.3");
+    screen.until("change", |s| s.session().view().snapshot.revision > base);
+    let refused = change(base, 7.4).unwrap_err();
+    assert!(!refused.is_empty());
+    assert_eq!(screen.session().view().snapshot.params["g/a"].value, 7.3);
+}
+
+#[test]
+fn closing_during_a_fit_asks_and_ends_it() {
+    let path = folder("closing-window").join("p.json");
+    save(&project(40_000), &path);
+    let mut screen = open(&path);
+    screen.click("Refine shown");
+    screen.until("change", |s| {
+        s.session().view().snapshot.params["g/a"].state != hrpd_engine::State::Fixed
+    });
+    screen.click("Refine");
+    screen.until("fit", |s| s.session().view().running().is_some());
+    screen.close_button();
+    screen.until("question", |s| s.sees("A refinement is running"));
+    screen.picture("closing");
+    screen.click("Do not save");
+    assert!(screen.closes());
+    let start = Instant::now();
+    screen.harness.state_mut().on_exit();
+    let taken = start.elapsed();
+    assert!(taken < Duration::from_secs(20), "{taken:?}");
+    let job = screen.session().view().job.clone().unwrap();
+    if let Some(End::Failed(reason)) = job.end {
+        panic!("{reason}");
+    }
+}
+
+#[test]
+fn closing_right_after_a_change_asks() {
+    let path = folder("right-after").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.typed("g/a value", "7.5");
+    screen.harness.key_press(egui::Key::Enter);
+    screen.close_button();
+    screen.until("question", |s| s.sees("Changes since the last save"));
+    assert!(!screen.closes());
+    screen.click("Save first");
+    screen.until("end", Screen::closes);
+    let (_, saved) = hrpd_cli::open(&path).unwrap();
+    assert_eq!(saved.snapshot().params["g/a"].value, 7.5);
+}
+
+#[test]
+fn closing_without_changes_does_not_ask() {
+    let mut screen = Screen::new("quiet", None);
+    screen.close_button();
+    screen.until("end", Screen::closes);
+    assert!(!screen.sees("Close hrpd?"));
+}
+
+#[test]
+fn a_saved_project_comes_back_and_an_older_snapshot_too() {
+    let folder = folder("back");
+    let mut screen = open(&input(&folder));
+    let before = screen.session().view().snapshot.params["g/scale"].value;
+    screen.enter("g/scale value", "3.5");
+    screen.until("change", |s| {
+        s.session().view().snapshot.params["g/scale"].value == 3.5
+    });
+    assert!(screen.sees("(not saved)"));
+    save_as(&mut screen, &folder.join("own.json"));
+
+    screen.pick(&folder.join("own.json"));
+    screen.click("Open…");
+    screen.until("project", |s| s.sees("opened"));
+    screen.settle();
+    screen.click("History");
+    let first = screen.session().view().lines[0].revision;
+    screen.click(&format!("snapshot {first}"));
+    screen.click("Show its curves");
+    screen.until("curves", |s| s.sees("not the present model"));
+    screen.picture("older");
+    screen.click("Go back to it");
+    screen.until("change", |s| {
+        s.session().view().snapshot.params["g/scale"].value == before
+    });
+    assert_eq!(screen.session().view().lines.len(), 3);
+}
+
+#[test]
+fn a_model_is_changed_by_its_fields() {
+    let mut screen = open(&input(&folder("fields")));
+    screen.click("Model");
+    let edits = [
+        ("most iterations pattern: iterations", "7"),
+        ("polynomial terms pattern: background terms", "4"),
+        ("add restraint", "sum: 1 g/scale = 2 ± 0.5"),
+    ];
+    for (field, text) in edits {
+        let before = screen.session().view().snapshot.revision;
+        screen.reach(field);
+        screen.enter(field, text);
+        screen.until(field, |s| s.session().view().snapshot.revision > before);
+    }
+    screen.reach("Remove restraint 1");
+    screen.settle();
+    screen.picture("restraint");
+    let snapshot = std::sync::Arc::clone(&screen.session().view().snapshot);
+    let setup = &snapshot.experiment.patterns[0].setup;
+    assert_eq!((setup.max_iterations, setup.background_terms), (7, 4));
+    assert_eq!(snapshot.experiment.restraints.len(), 1);
+    screen.click("Remove restraint 1");
+    screen.until("removal", |s| {
+        s.session().view().snapshot.experiment.restraints.is_empty()
+    });
+}
+
+#[test]
+fn a_sequence_gives_a_table_and_a_trend() {
+    let folder = folder("sequence");
+    let mut screen = open(&input(&folder));
+    steps(&mut screen);
+    let text = std::fs::read_to_string(folder.join("data.xye")).unwrap();
+    for (name, factor) in [("a", 1.0), ("b", 1.1), ("c", 1.2)] {
+        let line = |line: &str| {
+            let v: Vec<f64> = line.split(' ').map(|v| v.parse().unwrap()).collect();
+            format!("{} {} {}\n", v[0], factor * v[1], v[2])
+        };
+        let lines: String = text.lines().map(line).collect();
+        std::fs::write(folder.join(format!("{name}.xye")), lines).unwrap();
+    }
+    screen.click("Sequence");
+    let mut files: Vec<_> = ["a", "b", "none", "c"]
+        .iter()
+        .map(|name| folder.join(format!("{name}.xye")))
+        .collect();
+    screen
+        .picks
+        .lock()
+        .unwrap()
+        .push(std::mem::take(&mut files));
+    screen.click("Choose files…");
+    screen.until("files", |s| s.sees("4 chosen"));
+    let table = folder.join("table.csv");
+    screen.pick(&table);
+    screen.click("Write to…");
+    screen.until("table", |s| s.sees("table.csv"));
+    let before = screen.session().view().snapshot.revision;
+    screen.click("Refine all files");
+    screen.until("sequence", |s| {
+        let view = s.session().view();
+        matches!(
+            view.job.as_ref().and_then(|job| job.end.as_ref()),
+            Some(End::Sequence { .. })
+        )
+    });
+    assert!(screen.sees("4 of 4 files, 3 accepted"));
+    screen.click("parameter to plot");
+    let shown = screen
+        .harness
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "g/scale");
+    shown.last().unwrap().click();
+    screen.harness.run_steps(3);
+    screen.settle();
+    screen.picture("sequence");
+    assert_eq!(screen.session().view().snapshot.revision, before);
+    let lines = std::fs::read_to_string(table).unwrap();
+    assert!(lines.contains("c.xye"), "{lines}");
+}
+
+#[test]
+fn files_come_in_and_go_out() {
+    let folder = folder("files");
+    let mut screen = open(&input(&folder));
+    screen.click("Export");
+    screen.pick(&folder.join("out.txt"));
+    screen.click("Report…");
+    screen.until("refusal", |s| s.sees("nothing was refined yet"));
+    steps(&mut screen);
+    for (item, file) in [
+        ("Report…", "out.txt"),
+        ("Curves of pattern…", "curves.txt"),
+        ("Data of pattern…", "out.xye"),
+        ("CIF of g in pattern…", "out.cif"),
+    ] {
+        let path = folder.join(file);
+        screen.pick(&path);
+        screen.click("Export");
+        screen.click(item);
+        screen.until(file, |s| s.sees(file));
+        assert!(path.metadata().unwrap().len() > 100, "{file}");
+    }
+    screen.pick(&folder.join("g.cif"));
+    screen.click("Model");
+    screen.reach("Add from CIF…");
+    screen.click("Add from CIF…");
+    screen.until("phase", |s| {
+        let snapshot = &s.session().view().snapshot;
+        snapshot.experiment.patterns[0].setup.phases.len() == 2
+    });
+}
+
+#[test]
+fn a_pcr_file_is_imported_with_its_notes() {
+    let folder = folder("가루 회절");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = source.join("../hrpd-pcr/tests/data/two-phases.pcr");
+    // A beam wider than the sample below 30° is not supported.
+    let text = std::fs::read_to_string(source).unwrap();
+    let wide = text.replace("100.0000   0.000   0.000", "100.0000   0.000  30.000");
+    assert_ne!(text, wide);
+    std::fs::write(folder.join("model.pcr"), wide).unwrap();
+    let counts = "100 ".repeat(6001);
+    std::fs::write(folder.join("some.dat"), format!("10 0.02 130\n{counts}\n")).unwrap();
+    let mut screen = Screen::new("pcr-window", None);
+    // As eframe does it.
+    let fonts = egui_system_font_provider::SystemFontProvider::new();
+    screen.harness.ctx.add_font_provider(Arc::new(fonts));
+    screen.pick(&folder.join("model.pcr"));
+    screen.click("Import");
+    screen.click("FullProf PCR…");
+    screen.until("form", |s| s.sees("Import a FullProf PCR file"));
+    screen.pick(&folder.join("some.dat"));
+    screen.click("Choose data…");
+    screen.until("data", |s| s.sees("some.dat"));
+    screen.click("Import file");
+    screen.until("refusal", |s| s.sees("a beam wider than the sample"));
+    assert!(screen.session().view().rows.is_empty());
+    // The form takes its place again now that it is higher.
+    screen.harness.run_steps(4);
+    screen.picture("import-refused");
+    screen.click("Leave out what is not supported, and say so in the notes");
+    screen.click("Import file");
+    screen.until("import", |s| s.sees("Notes of the import"));
+    screen.settle();
+    screen.picture("import-notes");
+    assert!(!screen.session().view().rows.is_empty());
+}
+
+#[test]
+fn a_command_with_a_calculation_does_not_hold_the_window() {
+    let path = folder("fluid").join("p.json");
+    save(&project(30_000), &path);
+    let mut screen = open(&path);
+    screen.click("Refine shown");
+    screen.click("Refine");
+    screen.until("fit", |s| s.session().view().running().is_some());
+    let mut longest = Duration::ZERO;
+    let end = Instant::now() + Duration::from_secs(5);
+    while screen.session().view().running().is_some() && Instant::now() < end {
+        let start = Instant::now();
+        screen.harness.step();
+        longest = longest.max(start.elapsed());
+    }
+    screen.click("Cancel");
+    screen.until("end", |s| s.session().view().running().is_none());
+    assert!(longest < Duration::from_secs(1), "{longest:?}");
+}
+
+/// Every frame shows another range, which is the most that zooming and moving ask for.
+#[test]
+#[ignore = "measures; run it alone and in release"]
+fn frame_time_of_30000_points() {
+    let folder = folder("frames");
+    // Reading the picture back costs the same for few points.
+    for (points, size) in [300, 30_000]
+        .into_iter()
+        .flat_map(|n| SIZES.map(|size| (n, size)))
+    {
+        let path = folder.join(format!("{points}.json"));
+        save(&project(points), &path);
+        let mut screen = Screen::drawn_by(card(), "", Some(&path), size).ready();
+        let mut measure = |draw: bool| {
+            let mut times: Vec<f64> = (0..120)
+                .map(|i| {
+                    let from = 10.0 + 0.1 * f64::from(i);
+                    screen.harness.state_mut().look_at(from, from + 60.0);
+                    let start = Instant::now();
+                    screen.harness.step();
+                    if draw {
+                        screen.harness.render().unwrap();
+                    }
+                    1e3 * start.elapsed().as_secs_f64()
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            (times[60], times[118])
+        };
+        for (what, draw) in [("without", false), ("with", true)] {
+            let (median, late) = measure(draw);
+            println!(
+                "{points} points, {size:?}, {what} drawing: {median:.2} ms, 99% below {late:.2} ms"
+            );
+        }
+    }
+}
