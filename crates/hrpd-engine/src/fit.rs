@@ -36,6 +36,8 @@ pub(crate) struct Unknown {
 pub(crate) struct Constraint {
     pub offset: f64,
     pub terms: Vec<(usize, f64)>,
+    /// What is wrong below 0.
+    pub broken: String,
 }
 
 impl Constraint {
@@ -66,6 +68,14 @@ pub(crate) enum End {
     Cancelled,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Hold {
+    Low,
+    High,
+    /// Of [`Point::constraints`].
+    Constraint(usize),
+}
+
 pub(crate) struct Fit<T> {
     pub values: Vec<f64>,
     pub point: Point<T>,
@@ -75,8 +85,8 @@ pub(crate) struct Fit<T> {
     pub covariance: Vec<f64>,
     /// Unknowns not held at a limit.
     pub active: Vec<usize>,
-    /// Unknowns held by a limit or a constraint.
-    pub held: Vec<usize>,
+    /// Unknowns that a limit or a constraint holds where they are.
+    pub held: Vec<(usize, Hold)>,
 }
 
 /// ½ sᵀAs - gᵀs over normalized unknowns: A has a unit diagonal, before `ridge`.
@@ -328,24 +338,41 @@ impl Problem<'_> {
             let scale: Vec<f64> = order.iter().map(|&i| diagonal(i).sqrt()).collect();
             let quadratic =
                 self.quadratic(&normal, unknowns, &constraints, &values, &order, &scale);
+            let unit = if self.relative {
+                normal.chi2 / freedom
+            } else {
+                1.0
+            };
             let finish = |end: End, newton: Option<&Minimum>, covariance, values, point| {
-                let rows = newton.map_or(&[][..], |m| &m.binding).iter();
-                let sources = rows.map(|&k| quadratic.rows[k].source);
-                let mut held: Vec<usize> = sources
-                    .flat_map(|source| match source {
-                        Source::Constraint(k) => constraints[k].terms.iter().map(|t| t.0).collect(),
-                        Source::Low(a) | Source::High(a) => vec![order[a]],
-                    })
-                    .collect();
+                // A fit that stops on the way has not come to all that holds at its minimum.
+                let there =
+                    |far: f64| end == End::Converged || far.abs() <= 10.0 * DISTANCE * unit.sqrt();
+                let mut held: Vec<(usize, Hold)> = Vec::new();
                 if let Some(minimum) = newton {
-                    held.extend(
-                        (0..order.len())
-                            .filter(|&a| minimum.places[a] != Place::Free)
-                            .map(|a| order[a]),
-                    );
+                    for row in minimum.binding.iter().map(|&k| &quadratic.rows[k]) {
+                        let length = dot(&row.coefficients, &row.coefficients).sqrt();
+                        if !there(row.slack / length) {
+                            continue;
+                        }
+                        match row.source {
+                            Source::Constraint(k) => {
+                                let terms = constraints[k].terms.iter();
+                                held.extend(terms.map(|t| (t.0, Hold::Constraint(k))));
+                            }
+                            Source::Low(a) => held.push((order[a], Hold::Low)),
+                            Source::High(a) => held.push((order[a], Hold::High)),
+                        }
+                    }
+                    for (a, place) in minimum.places.iter().enumerate() {
+                        let ([low, high], unknown) = (quadratic.room[a], order[a]);
+                        match place {
+                            Place::Low if there(low) => held.push((unknown, Hold::Low)),
+                            Place::High if there(high) => held.push((unknown, Hold::High)),
+                            _ => {}
+                        }
+                    }
                 }
-                held.sort_unstable();
-                held.dedup();
+                held.sort_by_key(|(unknown, _)| *unknown);
                 Fit {
                     values,
                     point,
@@ -385,11 +412,6 @@ impl Problem<'_> {
             };
             let newton = newton.as_ref();
             let distance = newton.map_or(f64::INFINITY, |m| quadratic.gain(&m.step).max(0.0));
-            let unit = if self.relative {
-                normal.chi2 / freedom
-            } else {
-                1.0
-            };
             // Twice the decrease of the quadratic form to its minimum is, without limits,
             // gᵀA⁻¹g: the squared distance to the minimum in units of σ, a bound on the shift/σ
             // of every single unknown. The second term is the rounding error of χ² itself.
@@ -829,6 +851,7 @@ mod tests {
                     Constraint {
                         offset: 0.1 * (1.0 + around(1.0)) - total,
                         terms,
+                        broken: String::new(),
                     }
                 })
                 .collect();
@@ -938,13 +961,14 @@ mod tests {
         let row = Constraint {
             offset: 1.0,
             terms: vec![(0, 0.1), (1, -1.0)],
+            broken: String::new(),
         };
         let at_limit = overshooting(Some([0.1, 1.0]), 1.0, &[]);
         let on_row = overshooting(Some([0.0, 1.0]), f64::INFINITY, &[row]);
         assert_eq!(at_limit.values[1], 1.0);
-        assert_eq!(at_limit.held, [1]);
+        assert_eq!(at_limit.held, [(1, Hold::High)]);
         assert!((on_row.values[1] - 1.0 - 0.1 * on_row.values[0]).abs() < 1.0e-6);
-        assert_eq!(on_row.held, [0, 1]);
+        assert_eq!(on_row.held, [0, 1].map(|i| (i, Hold::Constraint(0))));
         for fit in [at_limit, on_row] {
             assert_eq!(fit.end, End::Converged);
             assert!(fit.iterations < 30, "{}", fit.iterations);

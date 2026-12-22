@@ -62,7 +62,7 @@ A PCR file with moments needs the table of magnetic form factors (see below): "C
 `*` stands for any text. A parameter takes the entry under its own name, else the one under the longest
 pattern that matches it; two matching patterns of equal length are an error. A formula has numbers,
 `{names}`, `+ - * /` and parentheses, and its parameters may themselves be tied. A free parameter must start
-within its bounds; one that ends on a bound is marked and has no esd. Coordinates and cell
+within its bounds; one that ends on a bound is marked with that bound or condition and has no esd. Coordinates and cell
 constants that the space group fixes are not parameters.
 
 A refined `uiso` stops at zero unless its own `min` is below zero, as in `"g/O2/uiso" = { min = -0.02 }`; what is tied

@@ -567,6 +567,9 @@ pub struct Value {
     pub value: f64,
     pub esd: Option<f64>,
     pub at_bound: bool,
+    /// The limits and conditions that keep it there; empty in projects saved without them.
+    #[serde(default)]
+    pub held_by: Vec<String>,
 }
 
 /// Weight fraction of a phase in a mixture whose phases are all crystalline and all in the model.

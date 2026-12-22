@@ -272,7 +272,8 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
     }
     println!("iterations: {}", outcome.iterations);
     for value in outcome.values.iter().filter(|v| v.at_bound) {
-        println!("at bound: {}", value.name);
+        let held_by = value.held_by.join("; ");
+        println!("at bound: {} = {:.8}: {held_by}", value.name, value.value);
     }
     for (a, b) in &outcome.unresolved {
         println!("unresolved correlation: {a} / {b}");

@@ -3,14 +3,15 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::experiment::{Patterns, Reflections, Stack, Sum, add};
-use crate::fit::{Constraint, End, Point, Problem, Unknown};
+use crate::experiment::{Patterns, Reflections, Stack, add};
+use crate::fit::{Constraint, End, Hold, Point, Problem, Unknown};
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
 use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
 use crate::pattern::{Column, Intensities, Model};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
+use crate::terms::Condition;
 use crate::tie::Resolved;
 use crate::{EngineError, RFactors, Weighting};
 
@@ -543,18 +544,27 @@ fn refine(
         Ok(now)
     };
     let tied_conditions = tied_limits.iter().flat_map(|(name, [low, high])| {
-        [(-low, 1.0), (*high, -1.0)].map(|(offset, sign)| (offset, vec![((*name).clone(), sign)]))
+        let ends = [
+            (-low, 1.0, format!("{name} is below {low}")),
+            (*high, -1.0, format!("{name} is above {high}")),
+        ];
+        ends.map(|(offset, sign, broken)| Condition {
+            offset,
+            terms: vec![((*name).clone(), sign)],
+            slack: 0.0,
+            broken,
+        })
     });
-    let tied_conditions: Vec<Sum> = tied_conditions
-        .filter(|(offset, _)| offset.is_finite())
+    let tied_conditions: Vec<Condition> = tied_conditions
+        .filter(|condition| condition.offset.is_finite())
         .collect();
     let constraints = |now: &Resolved| -> Result<Vec<Constraint>, EngineError> {
         let conditions = stack.conditions(&now.params)?;
         let constraints = (conditions.iter().chain(&tied_conditions))
-            .filter_map(|(offset, terms)| {
-                let mut offset = *offset;
+            .filter_map(|condition| {
+                let mut offset = condition.offset;
                 let mut coefficients = vec![0.0; named];
-                for (name, c) in terms {
+                for (name, c) in &condition.terms {
                     offset += c * now.params[name].value;
                     for (total, slope) in coefficients.iter_mut().zip(now.slopes(name)) {
                         *total += c * slope;
@@ -568,7 +578,11 @@ fn refine(
                 for &(i, c) in &terms {
                     offset -= c * now.params[&free[i]].value;
                 }
-                (!terms.is_empty()).then_some(Constraint { offset, terms })
+                (!terms.is_empty()).then(|| Constraint {
+                    offset,
+                    terms,
+                    broken: condition.broken.clone(),
+                })
             })
             .collect();
         Ok(constraints)
@@ -670,9 +684,33 @@ fn refine(
             .sum();
         (!known.is_empty()).then(|| (unit * total.max(0.0)).sqrt())
     };
-    let at_limit = |unknown: usize| {
-        let [low, high] = unknowns[unknown].limits;
-        fit.held.contains(&unknown) || fit.values[unknown] <= low || fit.values[unknown] >= high
+    let holds = |unknown: usize| {
+        let ([low, high], value) = (unknowns[unknown].limits, fit.values[unknown]);
+        let mut holds: Vec<Hold> = (fit.held.iter())
+            .filter(|(held, _)| *held == unknown)
+            .map(|(_, hold)| *hold)
+            .collect();
+        for (there, end) in [(value <= low, Hold::Low), (value >= high, Hold::High)] {
+            if there && !holds.contains(&end) {
+                holds.push(end);
+            }
+        }
+        holds
+    };
+    let told = |unknown: usize, hold: Hold| {
+        let ([low, high], name) = (unknowns[unknown].limits, &free[unknown]);
+        match hold {
+            Hold::Low => format!("the lower limit {low} of {name}"),
+            Hold::High => format!("the upper limit {high} of {name}"),
+            Hold::Constraint(k) => {
+                let Constraint { terms, broken, .. } = &fit.point.constraints[k];
+                let names: Vec<&str> = terms.iter().map(|(i, _)| free[*i].as_str()).collect();
+                format!(
+                    "the condition on {}: a step further, {broken}",
+                    names.join(" and ")
+                )
+            }
+        }
     };
     let mut values = Vec::new();
     for (name, param) in params {
@@ -682,11 +720,22 @@ fn refine(
         let sources: Vec<(usize, f64)> = (now.slopes(name).into_iter().enumerate())
             .filter(|(_, slope)| *slope != 0.0)
             .collect();
+        let bounds: Vec<(usize, Vec<Hold>)> = sources.iter().map(|&(i, _)| (i, holds(i))).collect();
+        let at_bound = !bounds.is_empty() && bounds.iter().all(|(_, holds)| !holds.is_empty());
+        let mut held_by: Vec<String> = Vec::new();
+        for (unknown, holds) in bounds.into_iter().filter(|_| at_bound) {
+            for text in holds.into_iter().map(|hold| told(unknown, hold)) {
+                if !held_by.contains(&text) {
+                    held_by.push(text);
+                }
+            }
+        }
         values.push(Value {
             name: name.clone(),
             value: refined[name].value,
             esd: esd(&sources),
-            at_bound: !sources.is_empty() && sources.iter().all(|&(i, _)| at_limit(i)),
+            at_bound,
+            held_by,
         });
     }
     let mut unresolved = Vec::new();
@@ -812,9 +861,15 @@ fn refine(
         End::Converged => Status::Converged,
         End::Cancelled => Status::Cancelled,
         End::Iterations => Status::NotConverged("max_iterations".into()),
-        End::Stalled(distance) => Status::NotConverged(format!(
-            "no step lowers χ², predicted minimum {distance:.2} esd away"
-        )),
+        End::Stalled(distance) => {
+            let distance = match distance < 0.01 {
+                true => "less than 0.01".to_owned(),
+                false => format!("{distance:.2}"),
+            };
+            Status::NotConverged(format!(
+                "no step lowers χ², predicted minimum {distance} esd away"
+            ))
+        }
         End::Undetermined(unknowns) => {
             let names: Vec<&str> = unknowns
                 .iter()
