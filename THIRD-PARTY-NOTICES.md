@@ -24,3 +24,12 @@ Modified: f″ was computed from the tabulated photoelectric cross sections and 
 library's own form factors are not used. The material comes as is,
 without warranties of any kind, as Section 5 of the licence sets out. Neither the author nor LLNL
 endorses this program.
+
+## X-ray form factors: Waasmaier and Kirfel, from XrayDB
+
+The form factors f₀ of atoms and ions are those of D. Waasmaier and A. Kirfel, *Acta Cryst.* A51 (1995)
+416–431, <https://doi.org/10.1107/S0108767394013292>, for sin θ/λ up to 6 Å⁻¹. They are compiled into
+PhaseSmith from `data_sources/waasmaeir_kirfel.dat` of XrayDB, <https://github.com/xraypy/XrayDB>. Its
+licence file states: "To the extent possible, and unless otherwise stated, the database files, data
+sources, and documentation files here are placed in the public domain, using the Creative Commons 1.0
+Universal (CC0 1.0) Public Domain Dedication below."
