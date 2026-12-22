@@ -45,6 +45,9 @@ from the table; without the key both are zero. f′ contains the relativistic co
 tables differ by up to 0.6 electrons for Pb and 0.3 for La even with the same correction. A line within
 1 % or 100 eV of an absorption edge prints a warning, a line on the edge or outside the table is an error.
 
+The X-ray form factor is that of the ion a CIF names (`Pb2+`, `O2-`). An ion that is not in the table counts as the
+neutral atom, with a warning. Neutrons see the nucleus alone. A CIF without atoms serves `hrpd lebail` only.
+
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
 fixed: over a limited range of angles the scale and the displacement parameters imitate it.
