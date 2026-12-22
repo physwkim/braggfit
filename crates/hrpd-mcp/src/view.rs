@@ -459,7 +459,9 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
         };
         let mut judged = Judged::new(report);
         let mut phases = (snapshot.experiment.patterns.iter()).flat_map(|m| &m.setup.phases);
-        if *method == Method::Rietveld && phases.any(|phase| phase.magnetic.is_some()) {
+        if *method == Method::Rietveld
+            && phases.any(|phase| phase.magnetic.is_some() || phase.modulated.is_some())
+        {
             let covariance = (snapshot.fit.as_ref()).and_then(|fit| fit.covariance.as_ref());
             match structures(snapshot) {
                 Ok(all) => {

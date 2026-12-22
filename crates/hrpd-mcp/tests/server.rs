@@ -1276,8 +1276,8 @@ fn commands() -> BTreeSet<String> {
     variants::<Command>(json!("no such"))
 }
 
-#[test]
-fn a_fit_result_names_what_speaks_against_its_moments() {
+/// Refines the scale with `model` on an Mn3+, and expects this before the R values.
+fn a_result_says(model: &Value, expected: &str) {
     let mut setup = (project(600, 5).snapshot().experiment.patterns[0].setup).clone();
     let cif = setup.phases[0].cif().replace("Pb1 Pb ", "Pb1 Mn3+ ");
     setup.phases = vec![Phase::from_cif_text("g", cif.into()).unwrap()];
@@ -1286,13 +1286,8 @@ fn a_fit_result_names_what_speaks_against_its_moments() {
     let place = Place::new("moments", Some(shared.clone()));
     let client = place.client();
     std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
-    let atom = json!({
-        "name": "Mn", "site": "Pb1",
-        "form_factor": { "table": "ions.txt", "ion": "MX2" },
-        "moments": [{ "real": [0.0, 0.0, 8.0] }],
-    });
-    let magnetic = json!({ "waves": [[0.0, 0.0, 0.5]], "moments": { "atoms": [atom] } });
-    let asked = json!({ "base_revision": 0, "magnetic": magnetic });
+    let mut asked = model.clone();
+    asked["base_revision"] = json!(0);
     client.call("set_model", asked).unwrap();
     let free = json!([{ "name": "g/scale", "refine": true }]);
     let base = shared.snapshot().revision;
@@ -1308,9 +1303,44 @@ fn a_fit_result_names_what_speaks_against_its_moments() {
             text.find(what)
                 .unwrap_or_else(|| panic!("{what}: {text}, {status}"))
         };
-        let above = place("moment above that of the free ion: g/Mn reaches 8 μB, Mn3+ has 4 μB");
-        assert!(above < place("rwp"), "{text}");
+        assert!(place(expected) < place("rwp"), "{text}");
     }
+}
+
+#[test]
+fn a_fit_result_names_what_speaks_against_its_moments() {
+    let atom = json!({
+        "name": "Mn", "site": "Pb1",
+        "form_factor": { "table": "ions.txt", "ion": "MX2" },
+        "moments": [{ "real": [0.0, 0.0, 8.0] }],
+    });
+    let magnetic = json!({ "waves": [[0.0, 0.0, 0.5]], "moments": { "atoms": [atom] } });
+    a_result_says(
+        &json!({ "magnetic": magnetic }),
+        "moment above that of the free ion: g/Mn reaches 8 μB, Mn3+ has 4 μB",
+    );
+}
+
+#[test]
+fn a_fit_result_names_what_speaks_against_moments_in_waves() {
+    let mut waves = waves_of_one();
+    waves["period"] = json!({ "incommensurate": { "order": 1 } });
+    let atom = waves["atoms"][0].as_object_mut().unwrap();
+    atom.retain(|key, _| key == "site" || key == "moment");
+    atom["moment"]["waves"][0]["cosine"] = json!([5.5, 0.0, 0.0]);
+    a_result_says(
+        &json!({ "modulated": waves }),
+        "moment above that of the free ion: g/Pb1 reaches 5.5 μB, Mn3+ has 4 μB",
+    );
+    waves["atoms"][0]["moment"]["waves"][0]["cosine"] = json!([0.0, 0.0, 0.0]);
+    a_result_says(&json!({ "modulated": waves }), "g/Pb1 has no moment");
+    let moment = &mut waves["atoms"][0]["moment"];
+    moment["form_factor"] = json!(hrpd_project::magnetic::constant());
+    moment["waves"][0]["cosine"] = json!([3.0, 0.0, 0.0]);
+    a_result_says(
+        &json!({ "modulated": waves }),
+        "no form factor given for g/Pb1",
+    );
 }
 
 #[test]

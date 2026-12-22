@@ -2,23 +2,27 @@
 
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 use hrpd_engine::{
-    Covariance, FourierMoment, Magnetic, MagneticFormFactor, Moments, Outcome, Params, Phase,
-    SphericalAxes, Value,
+    Control, Covariance, EngineError, Experiment, FourierMoment, Harmonic, Line, Magnetic,
+    MagneticFormFactor, Modulated, ModulatedMoment, Moments, Outcome, Params, Period, Phase,
+    Radiation, Sampling, Setup, State, Value, Weighting, initial_parameters, rietveld,
 };
+use hrpd_io::Pattern;
+use hrpd_magnetic::Operation;
 use phasesmith_crystallography::xray_species_metadata;
 use phasesmith_io::{CifReadLimits, CifStructure, parse_cif_text};
 use serde::Deserialize;
 
-use crate::magnetic::{Moment, constant, moments, size};
+use crate::magnetic::{Moment, constant, moments, site, size};
 use crate::numbers::{number, with_esd};
 
 /// Correlation from which on the esds of two coefficients say little about either.
 const STRONG: f64 = 0.9;
 
 /// What speaks against the moments of a Rietveld refinement, a line for each. Nothing without a
-/// magnetic phase.
+/// magnetic phase or one whose waves have moments.
 #[must_use]
 pub fn problems_of(outcome: &Outcome) -> Vec<String> {
     let phases = outcome.patterns.iter().flat_map(|fitted| &fitted.phases);
@@ -51,12 +55,19 @@ fn check(
     let mut found = Vec::new();
     let mut names: Vec<String> = Vec::new();
     for phase in phases {
-        let Some(own) = &phase.magnetic else {
+        let entries = entries(phase);
+        if entries.is_empty() {
             continue;
-        };
-        let sizes = largest(phase, own)?;
-        for (index, entry) in entries(own).iter().enumerate() {
+        }
+        let sizes = largest(phase)?;
+        for (index, entry) in entries.iter().enumerate() {
             let what = format!("{}/{}", phase.name, entry.name);
+            let full = |last: &String| format!("{what}/{last}");
+            let seen = |last| params.contains_key(&full(last));
+            // X-rays alone give a wave of moments no parameters.
+            if phase.modulated.is_some() && !entry.numbers.iter().any(seen) {
+                continue;
+            }
             if *entry.form_factor == constant() {
                 found.push(format!(
                     "no form factor given for {}/{}: it is 1 at every angle, which falsifies the \
@@ -64,7 +75,6 @@ fn check(
                     phase.name, entry.site
                 ));
             }
-            let full = |last: &String| format!("{what}/{last}");
             let esd = |last: &String| esds.get(full(last).as_str()).copied();
             names.extend(entry.numbers.iter().map(full));
             let known = |last| Some((params.get(&full(last))?.value, esd(last)));
@@ -72,7 +82,11 @@ fn check(
                 .filter(|(place, _)| !entry.spherical || place % 3 == 0)
                 .map(|(_, last)| last);
             let known: Vec<_> = sizes_alone.filter_map(known).collect();
-            // The engine itself warns of atoms that were given no moment.
+            // The engine itself warns of atoms that were given no moment, but not in waves.
+            if phase.modulated.is_some() && known.iter().all(|&(value, _)| value == 0.0) {
+                found.push(format!("{what} has no moment: all its coefficients are 0"));
+                continue;
+            }
             if known.iter().any(|(_, esd)| esd.is_some())
                 && (known.iter()).all(|(value, esd)| value.abs() <= esd.unwrap_or(0.0))
             {
@@ -86,10 +100,10 @@ fn check(
                 continue;
             }
             let mut variance = 0.0;
-            for (place, last) in entry.numbers.iter().enumerate() {
+            for last in &entry.numbers {
                 if let Some(esd) = esd(last) {
-                    let moved = moved(phase, own, index, place, esd)?;
-                    variance += (largest(phase, &moved)?[index] - sizes[index]).powi(2);
+                    let moved = moved(phase, &full(last), esd)?;
+                    variance += (largest(&moved)?[index] - sizes[index]).powi(2);
                 }
             }
             let esd = variance.sqrt();
@@ -123,13 +137,18 @@ struct Entry<'a> {
     name: &'a str,
     site: &'a str,
     form_factor: &'a MagneticFormFactor,
-    /// The last part of the names that its parameters have, in the order that [`moved`] counts.
+    /// The last part of the names that its parameters have.
     numbers: Vec<String>,
     /// Of every three of the numbers, one is a size and two are angles.
     spherical: bool,
 }
 
-fn entries(magnetic: &Magnetic) -> Vec<Entry<'_>> {
+fn entries(phase: &Phase) -> Vec<Entry<'_>> {
+    let magnetic = match (&phase.magnetic, &phase.modulated) {
+        (Some(magnetic), _) => magnetic,
+        (None, Some(modulated)) => return with_moments(modulated).map(of_waves).collect(),
+        (None, None) => return Vec::new(),
+    };
     match &magnetic.moments {
         Moments::Atoms(atoms) => (atoms.iter())
             .map(|atom| {
@@ -165,43 +184,150 @@ fn entries(magnetic: &Magnetic) -> Vec<Entry<'_>> {
     }
 }
 
-/// With the number at `place` of an entry changed by `by`. A size that symmetry makes negative
-/// changes the other way, as an angle beside it does, which is the same for an esd.
-fn moved(
-    phase: &Phase,
-    magnetic: &Magnetic,
-    entry: usize,
-    place: usize,
-    by: f64,
-) -> Result<Magnetic, String> {
-    let mut made = magnetic.clone();
-    match &mut made.moments {
-        Moments::Atoms(atoms) => {
-            let atom = &mut atoms[entry];
-            let moment = &mut atom.moments[place / 6];
-            let part = match place % 6 < 3 {
-                true => &mut moment.real,
-                false => &mut moment.imaginary,
-            };
-            if atom.spherical {
-                let axes = SphericalAxes::new(phase.cell()).map_err(|error| error.to_string())?;
-                let mut turned = axes.spherical(*part);
-                *[&mut turned.size, &mut turned.theta, &mut turned.phi][place % 3] += by;
-                *part = axes.components(turned);
-            } else {
-                part[place % 3] += by;
-            }
-        }
-        Moments::Modes(sites) => {
-            let mode = &mut sites[entry].modes[place / 2];
-            *[&mut mode.real, &mut mode.imaginary][place % 2] += by;
-        }
-    }
-    Ok(made)
+fn with_moments(modulated: &Modulated) -> impl Iterator<Item = (&str, &ModulatedMoment)> {
+    (modulated.atoms.iter()).filter_map(|atom| Some((atom.site.as_str(), atom.moment.as_ref()?)))
 }
 
-/// The largest moment that an atom of each entry has in any cell, all waves together.
-fn largest(phase: &Phase, magnetic: &Magnetic) -> Result<Vec<f64>, String> {
+fn of_waves<'a>((site, moment): (&'a str, &'a ModulatedMoment)) -> Entry<'a> {
+    let waves = (1..=moment.waves.len()).flat_map(|n| [format!("_c{n}"), format!("_s{n}")]);
+    let numbers = std::iter::once(String::new())
+        .chain(waves)
+        .flat_map(|wave| ["mx", "my", "mz"].map(|name| format!("{name}{wave}")));
+    Entry {
+        name: site,
+        site,
+        form_factor: &moment.form_factor,
+        numbers: numbers.collect(),
+        spherical: false,
+    }
+}
+
+/// With a parameter changed by `by`, and all that symmetry ties to it. Only the engine knows that,
+/// and it says so at the end of a fit: this is one of the phase alone, cancelled before its first
+/// step.
+fn moved(phase: &Phase, name: &str, by: f64) -> Result<Phase, String> {
+    let words = |error: EngineError| error.to_string();
+    let setup = Setup {
+        data: Arc::new(Pattern {
+            two_theta: vec![10.0, 11.0, 12.0],
+            intensity: vec![1.0; 3],
+            sigma: Some(vec![1.0; 3]),
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(1.0)],
+        radiation: Radiation::Neutron,
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![phase.clone()],
+        background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 1,
+        terms: Vec::new(),
+    };
+    let mut params = initial_parameters(&setup).map_err(words)?;
+    for param in params.values_mut() {
+        if let State::Free { .. } = param.state {
+            param.state = State::Fixed;
+        }
+    }
+    params
+        .get_mut(name)
+        .ok_or_else(|| format!("no parameter {name}"))?
+        .value += by;
+    let background = params.get_mut("pattern/background/0");
+    background.ok_or("no background")?.state = State::Free {
+        min: None,
+        max: None,
+    };
+    let control = Control::default();
+    control.cancel();
+    let outcome = rietveld(&Experiment::from(setup), &params, &control).map_err(words)?;
+    let mut phases = (outcome.patterns.into_iter()).flat_map(|fitted| fitted.phases);
+    phases.next().ok_or_else(|| "no phase".into())
+}
+
+/// The largest moment that an atom of each entry has anywhere in the crystal, all waves together.
+fn largest(phase: &Phase) -> Result<Vec<f64>, String> {
+    match (&phase.magnetic, &phase.modulated) {
+        (Some(magnetic), _) => largest_of_cells(phase, magnetic),
+        (None, Some(modulated)) => largest_of_waves(phase, modulated),
+        (None, None) => Ok(Vec::new()),
+    }
+}
+
+fn largest_of_waves(phase: &Phase, modulated: &Modulated) -> Result<Vec<f64>, String> {
+    /// Of a period; at the fifth harmonic the largest is missed by a part in 10⁴ at most.
+    const STEPS: u32 = 1440;
+    let all = with_moments(modulated).map(|(label, moment)| {
+        let places: Vec<f64> = match modulated.period {
+            Period::Incommensurate { .. } => (0..STEPS)
+                .map(|step| f64::from(step) / f64::from(STEPS))
+                .collect(),
+            Period::Commensurate { phase: start } => {
+                let at = site(phase, label)?.xyz;
+                let from: f64 = (0..3).map(|i| modulated.wave[i] * at[i]).sum();
+                let starts = sections(modulated, start)?;
+                starts.iter().map(|start| from + start).collect()
+            }
+        };
+        let there = |x4: f64| {
+            let mut total = moment.mean;
+            for (Harmonic { cosine, sine }, n) in moment.waves.iter().zip(1_u32..) {
+                let (sin, cos) = (TAU * f64::from(n) * x4).sin_cos();
+                for axis in 0..3 {
+                    total[axis] += cosine[axis] * cos + sine[axis] * sin;
+                }
+            }
+            let total = FourierMoment {
+                real: total,
+                ..FourierMoment::default()
+            };
+            size(phase.cell(), &total, [0.0; 3])
+        };
+        Ok(places.into_iter().map(there).fold(0.0, f64::max))
+    });
+    all.collect()
+}
+
+/// The values of x₄ − k·r in a commensurate structure, for all atoms of an orbit as seen from the
+/// one that is given: `phase` + j/N in the cells, and what the operations make of it.
+fn sections(modulated: &Modulated, phase: f64) -> Result<Vec<f64>, String> {
+    const LONGEST_PERIOD: u32 = 1000;
+    let k = modulated.wave;
+    let whole = |value: f64, within: f64| (value - value.round()).abs() < within;
+    let count = (1..=LONGEST_PERIOD)
+        .find(|n| k.iter().all(|c| whole(c * f64::from(*n), 1.0e-3)))
+        .ok_or("the wave vector is no fraction")?;
+    let mut operations = Vec::new();
+    for text in &modulated.operations {
+        operations.push(Operation::parse(text).map_err(|error| error.to_string())?);
+    }
+    let mut found = vec![phase];
+    let mut next = 0;
+    while let Some(start) = found.get(next).copied() {
+        next += 1;
+        for operation in &operations {
+            let along: f64 = (0..3).map(|i| k[i] * operation.translation[i]).sum();
+            for fourth in &operation.extra {
+                let made = f64::from(fourth.sign) * (start + along - fourth.translation);
+                let same = |other: &f64| whole((made - other) * f64::from(count), 1.0e-3);
+                if !found.iter().any(same) {
+                    found.push(made);
+                }
+            }
+        }
+        if found.len() > 1000 {
+            return Err("the operations do not close".into());
+        }
+    }
+    let cells = |start: f64| (0..count).map(move |j| start + f64::from(j) / f64::from(count));
+    Ok(found.into_iter().flat_map(cells).collect())
+}
+
+fn largest_of_cells(phase: &Phase, magnetic: &Magnetic) -> Result<Vec<f64>, String> {
     /// Along an axis that a wave runs along. It is whole periods for the common fractions.
     const CELLS: u32 = 24;
     let cell = phase.cell();
@@ -565,11 +691,149 @@ mod tests {
             ),
         ] {
             let phase = phase(waves, &[moments]);
-            let found = largest(&phase, phase.magnetic.as_ref().unwrap()).unwrap();
+            let found = largest(&phase).unwrap();
             assert!((found[0] - size).abs() < 1.0e-9, "{found:?}");
             let found = problems(&[phase], &Params::new(), &[], None);
             assert_eq!(found.len(), usize::from(size > 4.0));
         }
+    }
+
+    fn harmonic(cosine: [f64; 3], sine: [f64; 3]) -> Harmonic {
+        Harmonic { cosine, sine }
+    }
+
+    /// One Mn3+ at x, y, z = 0.15, 0.22, 0.31.
+    fn waving(period: Period, k: f64, operations: &[&str], mean: f64, waves: &[Harmonic]) -> Phase {
+        let cif = phase(vec![[0.0; 3]], &[])
+            .cif()
+            .replace("P 21 21 21", "P 1");
+        let mut phase = Phase::from_cif_text("g", cif.into()).unwrap();
+        phase.modulated = Some(Modulated {
+            operations: operations.iter().map(|&text| text.to_owned()).collect(),
+            wave: [0.0, 0.0, k],
+            period,
+            atoms: vec![hrpd_engine::ModulatedAtom {
+                site: "Mn1".into(),
+                occupancy: Vec::new(),
+                position: Vec::new(),
+                moment: Some(ModulatedMoment {
+                    form_factor: given(),
+                    mean: [mean, 0.0, 0.0],
+                    waves: waves.to_vec(),
+                }),
+            }],
+        });
+        phase
+    }
+
+    #[test]
+    fn the_largest_moment_along_a_wave_counts() {
+        let endless = Period::Incommensurate { order: 1 };
+        let sine = harmonic([3.0, 0.0, 0.0], [0.0; 3]);
+        let helix = harmonic([3.0, 0.0, 0.0], [0.0, 3.0, 0.0]);
+        // k·r of the atom is 0.31 k; a period of two cells has the moments ± 3 cos(2π (0.155 + φ)).
+        let halved = |phase: f64| 3.0 * (TAU * (0.155 + phase)).cos().abs();
+        let halves = |phase| Period::Commensurate { phase };
+        for (period, k, mean, waves, size) in [
+            (endless, 0.31, 0.0, vec![sine], 3.0),
+            (endless, 0.31, 2.0, vec![sine], 5.0),
+            (endless, 0.31, 0.0, vec![helix], 3.0),
+            // cos + cos of twice the angle are both largest at 0.
+            (endless, 0.31, 0.0, vec![sine, sine], 6.0),
+            (halves(0.0), 0.5, 0.0, vec![sine], halved(0.0)),
+            (halves(-0.155), 0.5, 0.0, vec![sine], 3.0),
+            (halves(-0.155), 0.5, 2.0, vec![sine], 5.0),
+        ] {
+            let phase = waving(period, k, &[], mean, &waves);
+            let found = largest(&phase).unwrap()[0];
+            assert!((found - size).abs() < 1.0e-4, "{found} {size}");
+        }
+    }
+
+    #[test]
+    fn operations_bring_other_phases_to_a_commensurate_atom() {
+        let period = Period::Commensurate { phase: 0.1 };
+        let modulated = |operations: &[&str], k| {
+            let phase = waving(period, k, operations, 0.0, &[]);
+            let mut found = sections(phase.modulated.as_ref().unwrap(), 0.1).unwrap();
+            found.iter_mut().for_each(|x4| *x4 = x4.rem_euclid(1.0));
+            found.sort_by(f64::total_cmp);
+            found
+        };
+        let near = |found: Vec<f64>, wanted: &[f64]| {
+            let same = found
+                .iter()
+                .zip(wanted)
+                .all(|(a, b)| (a - b).abs() < 1.0e-9);
+            assert!(found.len() == wanted.len() && same, "{found:?}");
+        };
+        near(modulated(&[], 0.5), &[0.1, 0.6]);
+        near(
+            modulated(&["-x1,-x2,-x3,-x4,1"], 0.5),
+            &[0.1, 0.4, 0.6, 0.9],
+        );
+        // Half a cell along k is a quarter of the period, and x₄ goes with it.
+        near(modulated(&["x1,x2,x3+1/2,x4+1/4,1"], 0.5), &[0.1, 0.6]);
+        near(
+            modulated(&["x1,x2,x3+1/2,x4,1"], 0.5),
+            &[0.1, 0.35, 0.6, 0.85],
+        );
+    }
+
+    #[test]
+    fn waves_of_moments_are_checked_like_other_moments() {
+        let endless = Period::Incommensurate { order: 1 };
+        let sine = |by| harmonic([by, 0.0, 0.0], [0.0; 3]);
+        let check = |phase: &Phase, given: &[(&str, f64, f64)]| {
+            let (params, values) = refined(given);
+            problems(std::slice::from_ref(phase), &params, &values, None)
+        };
+        let own = |mean, wave| waving(endless, 0.31, &[], mean, &[sine(wave)]);
+        let both = |mean, wave| [("g/Mn1/mx", mean, 0.3), ("g/Mn1/mx_c1", wave, 0.4)];
+        // Mn3+ has 4 μB. The mean and the wave add up, and so do the squares of their esds.
+        assert_eq!(
+            check(&own(2.0, 3.0), &both(2.0, 3.0)),
+            [
+                "moment above that of the free ion: g/Mn1 reaches 5.0(5) μB, Mn3+ has 4 μB (2S; an \
+              orbital moment would add to it)"
+            ]
+        );
+        assert!(check(&own(2.0, 2.2), &both(2.0, 2.2)).is_empty());
+        let zero = ["moment is zero within its esd: g/Mn1"];
+        assert_eq!(check(&own(0.2, 0.3), &both(0.2, 0.3)), zero);
+        assert!(check(&own(0.2, 0.5), &both(0.2, 0.5)).is_empty());
+        let mut none = own(0.0, 0.0);
+        let found = check(&none, &[("g/Mn1/mx", 0.0, 0.0)]);
+        assert!(
+            found.len() == 1 && found[0].contains("no moment"),
+            "{found:?}"
+        );
+        // X-rays, for which there is no such parameter.
+        assert!(check(&none, &[]).is_empty());
+        let moment = (none.modulated.as_mut().unwrap().atoms[0].moment.as_mut()).unwrap();
+        moment.form_factor = constant();
+        let found = check(&none, &both(3.0, 0.0));
+        assert!(
+            found[0].starts_with("no form factor given for g/Mn1"),
+            "{found:?}"
+        );
+    }
+
+    /// Along [110] of a tetragonal cell m_y follows m_x, so that the moment grows by √2 of it.
+    #[test]
+    fn what_symmetry_ties_counts_in_the_esd_of_a_moment() {
+        let cif = "data_a\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 7\n\
+                   _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+                   _symmetry_space_group_name_H-M 'P 4 2 2'\nloop_\n_atom_site_label\n\
+                   _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+                   _atom_site_fract_z\n_atom_site_occupancy\nMn1 Mn3+ 0.2 0.2 0 1\n";
+        let mut phase = Phase::from_cif_text("g", cif.into()).unwrap();
+        let mut magnetic = self::phase(vec![[0.0; 3]], &[vec![real([3.0, 3.0, 0.0])]]).magnetic;
+        magnetic.as_mut().unwrap().operations = vec!["y,x,-z,1".into()];
+        phase.magnetic = magnetic;
+        let (params, values) = refined(&[("g/Mn/mx", 3.0, 0.1)]);
+        let found = problems(&[phase], &params, &values, None);
+        assert!(found[0].contains("reaches 4.24(14)"), "{found:?}");
     }
 
     #[test]

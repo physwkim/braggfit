@@ -265,6 +265,7 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
 
 The tab Result, `get_result` and `hrpd rietveld` name before the R values a site without a form factor, a moment that is
 zero within its esd, one above that of the free ion by more than its esd, and coefficients correlated by more than 0.9.
+For moments in waves the largest along the wave counts, or the largest that occurs if the wave is commensurate.
 The free ion has g·J for 4f and 5f and 2S for 3d by Hund's rules, with the element and charge of the table's ion that the
 form factor is of, or else those in the CIF; without a charge, or for another ion, nothing is compared. The files of a
 sequence do not have these checks.
