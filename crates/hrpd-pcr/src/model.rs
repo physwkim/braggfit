@@ -367,6 +367,7 @@ pub struct Phase {
     pub bonds: Vec<At<String>>,
     pub space_group: At<String>,
     pub symmetry: Option<Symmetry>,
+    pub group: Option<MagneticGroup>,
     /// Of a magnetic phase without operators of its own: 1 or −1 for each operator of the space
     /// group, −1 with time reversal.
     pub time_reversal: Option<At<String>>,
@@ -388,6 +389,22 @@ pub struct Symmetry {
     pub operators: Vec<At<String>>,
     /// Of a magnetic phase.
     pub moments: Option<MomentSymmetry>,
+}
+
+/// A magnetic space group, Isy 2 with Jbt 10 or -10. The manual says nothing of it; this is after
+/// the program's list of changes and the files that it writes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MagneticGroup {
+    /// `Transform to standard: …` and `Parent Space Group: …`, which the program uses only where
+    /// the operators are missing.
+    pub settings: Vec<At<String>>,
+    /// `Cen`: 2 with the inversion at the origin in addition to the operators.
+    pub cen: At<i32>,
+    pub centring: Vec<At<[Number; 3]>>,
+    /// The anti-centring vectors, translations with time reversal.
+    pub reversing: Vec<At<[Number; 3]>>,
+    /// Such as `2 -x,y+1/2,-z,-1`, with -1 for time reversal.
+    pub operators: Vec<At<String>>,
 }
 
 /// What a phase of Jbt 7 or -7 has besides those of the other kinds. The manual says nothing of it;

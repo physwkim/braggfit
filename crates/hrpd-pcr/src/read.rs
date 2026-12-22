@@ -795,13 +795,23 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         Vec::new()
     };
 
+    let is_group = control.isy == 2 && control.jbt.abs() == 10;
     let space_group = if control.jbt.abs() == 7 {
         let (line, words) = lines.mixed("superspace group", 1)?;
         line.at(words[0].to_owned())
+    } else if is_group {
+        let line = lines.line("magnetic space group")?;
+        let end = line.text.find(['<', '!', '#']).unwrap_or(line.text.len());
+        line.at(line.text[..end].trim().to_owned())
     } else {
         space_group(lines)?
     };
-    let symmetry = if control.isy == 0 || control.jbt.abs() == 7 {
+    let group = if is_group {
+        Some(magnetic_group(lines)?)
+    } else {
+        None
+    };
+    let symmetry = if control.isy == 0 || control.jbt.abs() == 7 || is_group {
         None
     } else {
         Some(symmetry(lines, &control)?)
@@ -811,7 +821,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     } else {
         None
     };
-    let time_reversal = if symmetry.is_none() && control.jbt.abs() == 10 {
+    let time_reversal = if control.isy == 0 && control.jbt.abs() == 10 {
         Some(text(lines, "time reversal of the operators")?)
     } else {
         None
@@ -877,6 +887,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         bonds,
         space_group,
         symmetry,
+        group,
         time_reversal,
         superspace,
         atoms,
@@ -965,12 +976,50 @@ fn space_group(lines: &mut Lines) -> Result<At<String>> {
     Ok(line.at(symbol))
 }
 
-fn symmetry(lines: &mut Lines, control: &PhaseControl) -> Result<Symmetry> {
-    if let Some(line) = lines.peek().filter(|l| l.first_word() == "TRANSFORM") {
-        let reason = "a magnetic space group with its transformations and anti-centring vectors is \
-                      not supported; give the operators with Isy -1";
+fn magnetic_group(lines: &mut Lines) -> Result<MagneticGroup> {
+    let mut settings = Vec::new();
+    while (lines.peek()).is_some_and(|l| ["TRANSFORM", "PARENT"].contains(&&*l.first_word())) {
+        settings.push(text(lines, "setting of the magnetic space group")?);
+    }
+    if let Some(line) = lines.peek()
+        && line.first_word().parse::<f64>().is_err()
+    {
+        let reason = "a magnetic space group without its operators, which the program takes from a \
+                      table of its own; a file that it has written has them";
         return Err(Issue::new(line.number, "Isy", reason));
     }
+    let names = ["Nsym", "Cen", "N_Clat", "N_Ant"];
+    let header = integers(lines, "line of Nsym", &names)?;
+    let line = header.line;
+    let mut counts = [0; 4];
+    for ((count, value), name) in counts.iter_mut().zip(&header.item).zip(names) {
+        *count = usize::try_from(*value)
+            .map_err(|_| Issue::new(line, name, format!("{value} is not a number of lines")))?;
+    }
+    let [operators, _, centring, reversing] = counts;
+    let mut vectors = |count| {
+        repeat(count, || {
+            let read = lines.numbers("centring vector", &["x", "y", "z"], 0)?;
+            Ok(At {
+                line: read.line,
+                item: [read.item[0], read.item[1], read.item[2]],
+            })
+        })
+    };
+    let (centring, reversing) = (vectors(centring)?, vectors(reversing)?);
+    Ok(MagneticGroup {
+        settings,
+        cen: At {
+            line,
+            item: header.item[1],
+        },
+        centring,
+        reversing,
+        operators: repeat(operators, || text(lines, "symmetry operator"))?,
+    })
+}
+
+fn symmetry(lines: &mut Lines, control: &PhaseControl) -> Result<Symmetry> {
     let of_functions = control.isy == -2;
     let names: &[&str] = if of_functions {
         &["Nsym", "Cen", "Laue", "Ireps", "N_Bas"]

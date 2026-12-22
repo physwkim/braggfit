@@ -10,6 +10,7 @@ mod magnetic;
 mod peaks;
 mod restraints;
 mod rigid;
+mod shubnikov;
 mod superspace;
 mod symmetry;
 
@@ -312,6 +313,8 @@ fn files(
         };
         log.note(pcr.control.line, "NPATT", reason);
     }
+    let listed = shubnikov::listed(pcr, log);
+    let pcr = listed.as_ref().unwrap_or(pcr);
     let apart = images::apart(pcr, log);
     let pcr = apart.as_ref().unwrap_or(pcr);
     let scopes: Vec<String> = match chosen.len() {

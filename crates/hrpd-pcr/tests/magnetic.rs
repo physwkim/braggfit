@@ -1187,10 +1187,86 @@ fn what_has_no_counterpart_is_refused() {
         let reason = reasons(&[(HEADER, &control(jbt, -1, 1, 1))]);
         assert!(reason.contains("Jbt"), "{reason}");
     }
-    let transform = "Transform to standard: a,b,c;0,0,0\n   2   1   1   1\n";
-    let reason = reasons(&[
-        (HEADER, &control(10, 2, 0, 1)),
-        ("   2   1   1   1\n", transform),
-    ]);
-    assert!(reason.contains("anti-centring"), "{reason}");
+}
+
+const GROUP: &str = "P_a2_1/c  number:14.80     <--Magnetic Space group symbol
+Transform to standard: a,b,c;0,0,0
+Parent Space Group: P2_1/c  IT_number: 14
+Transform from Parent: 2a,b,c;0,0,0
+! Nsym Cen N_Clat N_Ant
+  2 1 1 2
+! Centring vectors
+  0.5 0.5 0.0
+! Anti-Centring vectors
+  0.0 0.0 0.5
+  0.5 0.5 0.5
+! Symmetry operators
+ 1 x,y,z,+1
+ 2 -x,-y,-z,-1
+";
+
+fn of_group(lines: &str) -> String {
+    let (start, _) = lines.split_once('\n').unwrap();
+    let known = mixed("1 1", "").replace(
+        "P 1 21 1                 <--Space group symbol\n 1 1\n",
+        lines,
+    );
+    assert!(known.contains(start));
+    known.replace(" 10   0  0   0", " 10   0  2   0")
+}
+
+/// The operators, once with each translation; those with time reversal turn the moment round.
+#[test]
+fn centring_and_anti_centring_of_a_magnetic_space_group() {
+    let text = of_group(GROUP);
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+
+    let project = project(&text);
+    let signs = [1.0, -1.0].map(|sign| [sign; 3]);
+    let operators = [
+        ("x,y,z", 0),
+        ("x+1/2,y+1/2,z", 0),
+        ("x,y,z+1/2", 1),
+        ("x+1/2,y+1/2,z+1/2", 1),
+        ("-x,-y,-z", 1),
+        ("-x+1/2,-y+1/2,-z", 1),
+        ("-x,-y,-z+1/2", 0),
+        ("-x+1/2,-y+1/2,-z+1/2", 0),
+    ];
+    let operators = operators.map(|(position, sign)| diagonal(position, signs[sign], 0.0));
+    let moment = [[2.0, 0.0, 1.0], [0.0; 3]];
+    for h in NODES.into_iter().chain([[1.0, 1.0, 1.0], [2.0, 0.0, 1.0]]) {
+        same(project.sum(0, h), program(&operators, moment, 0.0, h));
+    }
+    assert!(project.sum(0, [1.0, 1.0, 1.0])[0].norm() > 0.1);
+}
+
+/// Unlike with SYMM and MSYM, where the program sums over half of them.
+#[test]
+fn an_inversion_beside_the_operators_of_a_magnetic_space_group() {
+    let listed = GROUP
+        .replace(
+            "-x,-y,-z,-1",
+            "-x,y+1/2,-z,+1\n 3 -x,-y,-z,+1\n 4 x,-y+1/2,z,+1",
+        )
+        .replace("  2 1 1 2", "  4 1 1 2");
+    let short = GROUP
+        .replace("-x,-y,-z,-1", "-x,y+1/2,-z,+1")
+        .replace("  2 1 1 2", "  2 2 1 2");
+    let [listed, short] = [listed, short].map(|lines| project(&of_group(&lines)));
+    for h in NODES {
+        same(short.sum(0, h), listed.sum(0, h));
+    }
+    let scale = "Nuclei/scale";
+    assert!((short.value(scale) / listed.value(scale) - 1.0).abs() < 1.0e-12);
+}
+
+#[test]
+fn a_magnetic_space_group_without_its_operators_is_refused() {
+    let (head, _) = GROUP.split_once("! Nsym").unwrap();
+    let reason = Pcr::parse(&of_group(head)).unwrap_err().to_string();
+    assert!(reason.contains("without its operators"), "{reason}");
+    let reason = refusal(&of_group(&GROUP.replace("-x,-y,-z,-1", "-x,-y,-z")));
+    assert!(reason.contains("1 or -1"), "{reason}");
 }

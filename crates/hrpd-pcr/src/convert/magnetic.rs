@@ -19,7 +19,7 @@ use crate::text::{At, Issue, IssueKind, Number};
 pub const TABLE: &str = "magnetic_form_factors.json";
 const SCRIPT: &str = "scripts/fetch-magnetic-form-factors.sh";
 
-type Rotation = [[i32; 3]; 3];
+pub type Rotation = [[i32; 3]; 3];
 type Vector = [Complex64; 3];
 
 /// A symmetry operator with the translation as it is written, and what it makes of each part a
@@ -201,7 +201,7 @@ fn is_self_opposite(k: [f64; 3]) -> bool {
     k.iter().all(|v| is_whole(2.0 * v, 1.0e-4))
 }
 
-fn determinant(r: &Rotation) -> i32 {
+pub fn determinant(r: &Rotation) -> i32 {
     r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
         - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
         + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0])
