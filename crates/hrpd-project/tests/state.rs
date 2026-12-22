@@ -219,6 +219,22 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
     assert_eq!(project.snapshot().params["g/m/mx"].value, 2.5);
     project.execute(set(Some(magnetic(3.5)))).unwrap();
     assert_eq!(project.snapshot().params["g/m/mx"].value, 3.5);
+    // Whether it is refined stays, as far as the range holds the new number.
+    let range = |min| State::Free {
+        min: Some(min),
+        max: None,
+    };
+    for (min, kept) in [(3.0, range(3.0)), (3.2, State::Fixed)] {
+        project
+            .execute(Command::SetState {
+                name: "g/m/mx".into(),
+                state: range(min),
+            })
+            .unwrap();
+        project.execute(set(Some(magnetic(3.1)))).unwrap();
+        assert_eq!(project.snapshot().params["g/m/mx"].state, kept);
+        project.execute(set(Some(magnetic(3.5)))).unwrap();
+    }
 
     let lines = |terms| Command::SetTerms {
         pattern: "n".into(),

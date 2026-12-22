@@ -1297,7 +1297,35 @@ fn set_magnetic(
             setup.terms = terms.collect::<Result<_, _>>()?;
         }
     }
-    renew(next, current, &common)
+    renew(next, current, &common)?;
+    if magnetic.is_some() {
+        keep_states(next, current);
+    }
+    Ok(())
+}
+
+/// What started anew under the same name is refined or tied again as it was, where that is allowed.
+fn keep_states(next: &mut Snapshot, current: &Snapshot) {
+    let mut tied = next.params.clone();
+    for (name, was) in &current.params {
+        let (Some(param), Some(with_ties)) = (next.params.get_mut(name), tied.get_mut(name)) else {
+            continue;
+        };
+        let value = param.value;
+        match was.state {
+            State::Free { min, max }
+                if min.is_none_or(|min| min <= value) && max.is_none_or(|max| value <= max) =>
+            {
+                param.state = was.state.clone();
+                with_ties.state = was.state.clone();
+            }
+            State::Tied(_) => with_ties.state = was.state.clone(),
+            _ => {}
+        }
+    }
+    if hrpd_engine::check_ties(&tied).is_ok() {
+        next.params = tied;
+    }
 }
 
 fn set_background(
