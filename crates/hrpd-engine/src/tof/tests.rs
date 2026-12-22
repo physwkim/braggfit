@@ -164,3 +164,39 @@ fn a_time_leads_back_to_its_spacing() {
         }
     }
 }
+
+/// A point that crosses the end of a line moves χ² by a step, at which a fit stops.
+#[test]
+fn a_line_ends_below_the_rounding_error() {
+    let constant = |value| Effect::constant(value, 0);
+    for shape in PULSES {
+        let position = [20000.0];
+        let widths = [Widths {
+            variance: constant(100.0),
+            lorentzian: constant(0.0),
+        }];
+        let tails = [Tails {
+            rise: constant(0.05),
+            fall: constant(0.02),
+            share: constant(0.4),
+        }];
+        let peaks = Peaks {
+            position: &position,
+            intensity: &[1.0],
+            widths: &widths,
+            tails: &tails,
+            broadening: &[],
+        };
+        let x: Vec<f64> = (0..10000).map(|i| 15000.0 + f64::from(i)).collect();
+        let pulsed = Pulsed { floor: 0.0, shape };
+        let y = pulsed.profile(&x, &peaks, &[]).unwrap().accumulation.y;
+        let height = y.iter().copied().fold(0.0, f64::max);
+        let mut drawn = y.iter().copied().filter(|&y| y != 0.0);
+        let ends = [drawn.next().unwrap(), drawn.next_back().unwrap()];
+        assert!(y.contains(&0.0));
+        assert!(
+            ends.iter().all(|end| end.abs() < 1.0e-13 * height),
+            "{shape:?} {ends:?}"
+        );
+    }
+}

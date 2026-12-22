@@ -787,10 +787,12 @@ impl Shape for Pulsed {
             let [fwhm, eta] =
                 thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
             let rates = [&tails.rise, &tails.fall, &tails.share].map(|part| part.value);
-            // Without a Lorentzian part nothing is left beyond the exponentials.
+            // Without a Lorentzian part nothing is left beyond the exponentials. They end below the
+            // rounding error, at e⁻³⁶: a point that crosses a step in the profile stops a fit.
             let support = match (eta[0] == 0.0, self.shape.span(tails)) {
                 (true, Some([low, high])) => {
-                    let reach = 3.0 * fwhm[0];
+                    let (low, high) = (3.0 * low, 3.0 * high);
+                    let reach = 4.0 * fwhm[0];
                     let first = x.partition_point(|&x| x < position + low - reach);
                     first
                         ..x.partition_point(|&x| x <= position + high + reach)
