@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Refine the simulated 4B LaB6 patterns and compare with their truth, then compare the scatter of
-# ten repeats with the reported esds.
+# ten repeats with the reported esds and with those of one sequence over the ten files.
 #   scripts/validate-4b-sim.sh <directory with lab6*.xye and repeats/>
 #
 # Allowed deviations from the truth, derived before the first run:
@@ -11,6 +11,9 @@
 # The offsets are the model's: the simulation has f′, f″ (x 0.000002, La 0.000036, B 0.000027) and
 # takes f0 from the XOP table, not Waasmaier & Kirfel's (x 0.0001, La 0.00016, B 0.00062). The
 # widths are 3σ of the counting noise and 0.6 % of flat-field noise per channel.
+#
+# A sequence ends at the minimum that each file has alone: every value within 0.01 esd and every
+# esd within 1 %, also set before the first run.
 set -euo pipefail
 data=$(cd "${1:?directory of the simulated patterns}" && pwd)
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -32,7 +35,8 @@ run() {
         sed -i -e '/^\[\[stage\]\]$/{N;/uiso/d}' -e 's|"LaB6/scale", ||' "$work/$name.toml"
     code=0
     start=$(date +%s.%N)
-    "$root/target/release/hrpd" "$method" "$work/$name.toml" >"$work/$name.log" 2>&1 || code=$?
+    "$root/target/release/hrpd" "$method" "$work/$name.toml" --save "$work/$name.json" \
+        >"$work/$name.log" 2>&1 || code=$?
     echo "exit $code $(awk "BEGIN { print $(date +%s.%N) - $start }")" >>"$work/$name.log"
 }
 export -f run
@@ -101,4 +105,47 @@ for step in 0.003 0.010; do
             printf "  rms over all parameters  %.2f   (%d repeats, %d not converged)\n", sqrt(all / n), files, bad
         }' "$work"/rep-$step-*.log | sed "1i step $step"
 done
+
+echo "sequence over the ten repeats against each alone"
+for step in 0.003 0.010; do
+    for start in last initial; do
+        "$root/target/release/hrpd" sequence "$work/rep-$step-01.toml" "$data"/repeats/rep??-$step.xye \
+            --start $start --table "$work/$step-$start.csv" >"$work/$step-$start.log" 2>&1 &
+    done
+done
+wait
+python3 -I - "$work" <<'END' || failed=1
+import csv, json, sys
+
+bad = False
+for step in "0.003", "0.010":
+    alone = []
+    for i in range(1, 11):
+        with open(f"{sys.argv[1]}/rep-{step}-{i:02}.json") as file:
+            alone.append(json.load(file)["history"][-1]["origin"]["refined"]["report"]["values"])
+    for start in "last", "initial":
+        with open(f"{sys.argv[1]}/{step}-{start}.csv", newline="") as file:
+            rows = list(csv.DictReader(file))
+        shift = ratio = count = 0
+        for row, values in zip(rows, alone, strict=True):
+            if row["result"] != "accepted":
+                print(f"  {row['file']}: {row['result']} {row['message']}")
+                bad = True
+                continue
+            for value in values:
+                if value["esd"] is None:
+                    continue
+                own, esd = float(row[value["name"]]), float(row[value["name"] + " esd"])
+                shift = max(shift, abs(own - value["value"]) / value["esd"])
+                ratio = max(ratio, abs(esd / value["esd"] - 1))
+                count += 1
+        ok = count > 0 and shift <= 0.01 and ratio <= 0.01
+        bad |= not ok
+        iterations = sum(int(row["iterations"] or 0) for row in rows)
+        print(
+            f"  step {step}, from {start:<8} {count} values, largest shift {shift:.2g} esd, "
+            f"esds within {100 * ratio:.2g} %, {iterations} iterations: {'pass' if ok else 'FAIL'}"
+        )
+sys.exit(bad)
+END
 exit $failed
