@@ -1,0 +1,300 @@
+use crate::cell::{apply, dot, form, matrix};
+use crate::operation::{Member, is_self_opposite, turn};
+use crate::reflection::vector;
+use crate::structure::amplitude;
+use crate::{Atom, Displacement, Parameter, Part, Reflection, Strength, Structure};
+use num_complex::Complex64;
+use std::f64::consts::{PI, TAU};
+
+/// Scattering length of one Bohr magneton, γr₀/2, in fm.
+pub const LENGTH_PER_MAGNETON: f64 = 1.913_042_73 * 2.817_940_320_5 / 2.0;
+
+const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
+
+type Moments = [Complex64; 3];
+
+impl Structure {
+    pub fn evaluate(&self, reflection: &Reflection) -> Strength {
+        let wave = reflection.wave;
+        let k = self.model.waves[wave];
+        let q = vector(reflection.hkl, k);
+        let square = self.cell.inverse_square(q);
+        let square_by: Vec<f64> = self
+            .parameters()
+            .iter()
+            .map(|parameter| match *parameter {
+                Parameter::Cell(i) => form(&self.cell.reciprocal_derivatives[i], q),
+                Parameter::WaveVector { wave: w, axis } if w == wave => {
+                    2.0 * apply(&self.cell.reciprocal, q)[axis]
+                }
+                _ => 0.0,
+            })
+            .collect();
+        let (total, total_by) = self.sum(wave, q, square, &square_by);
+        let (perpendicular, perpendicular_by) =
+            self.perpendicular(wave, q, square, &square_by, &total, &total_by);
+
+        // −k has half of a wave whose opposite is another reflection.
+        let half = if is_self_opposite(k) { 1.0 } else { 0.5 };
+        let scale = f64::from(reflection.multiplicity) * (half * LENGTH_PER_MAGNETON).powi(2);
+        let spacing = square.sqrt().recip();
+        Strength {
+            spacing,
+            spacing_by: square_by
+                .iter()
+                .map(|by| -0.5 * by * spacing / square)
+                .collect(),
+            intensity: scale * perpendicular,
+            intensity_by: perpendicular_by.iter().map(|by| scale * by).collect(),
+        }
+    }
+
+    /// The sum of the moments of the cell with their phases, and its derivatives.
+    fn sum(
+        &self,
+        wave: usize,
+        q: [f64; 3],
+        square: f64,
+        square_by: &[f64],
+    ) -> (Moments, Vec<Moments>) {
+        let mut total = [Complex64::ZERO; 3];
+        let mut total_by = vec![[Complex64::ZERO; 3]; square_by.len()];
+        for (number, atom) in self.model.atoms.iter().enumerate() {
+            let own: Vec<(usize, Part)> = self
+                .parameters()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, parameter)| match *parameter {
+                    Parameter::Atom { atom, part } if atom == number => Some((i, part)),
+                    _ => None,
+                })
+                .collect();
+            for member in &self.members {
+                self.add_image(
+                    &Image {
+                        atom,
+                        member,
+                        share: self.shares[number],
+                        wave,
+                        q,
+                        square,
+                    },
+                    &own,
+                    square_by,
+                    &mut total,
+                    &mut total_by,
+                );
+            }
+        }
+        (total, total_by)
+    }
+
+    fn add_image(
+        &self,
+        image: &Image,
+        own: &[(usize, Part)],
+        square_by: &[f64],
+        total: &mut Moments,
+        total_by: &mut [Moments],
+    ) {
+        let &Image {
+            atom,
+            member,
+            share,
+            wave,
+            q,
+            square,
+        } = image;
+        let k = self.model.waves[wave];
+        let action = member.actions[wave];
+        let turned = turn(q, &member.rotation);
+        let turns = dot(turned, atom.position) + dot(q, member.translation) - member.delay(wave, k);
+        let (factor, slope) = atom.form_factor.at(0.25 * square);
+        let damping = self.damping(atom, turned, square);
+        let unit = share * damping.value * Complex64::cis(TAU * turns);
+        let scattered = factor * unit;
+        let moment = member.moment(wave, amplitude(&atom.moments[wave], k));
+        let full = atom.occupancy * scattered;
+        add(total, full, &moment);
+
+        for (i, parameter) in self.parameters().iter().enumerate() {
+            let phase = match *parameter {
+                Parameter::Cell(_) => 0.0,
+                Parameter::WaveVector { wave: w, axis } if w == wave => {
+                    let along: f64 = (0..3)
+                        .map(|a| f64::from(member.rotation[axis][a]) * atom.position[a])
+                        .sum();
+                    TAU * (along + member.translation[axis] - action.along[axis])
+                }
+                _ => continue,
+            };
+            let damped = match *parameter {
+                Parameter::Cell(p) => damping.by_reciprocal(&self.cell.reciprocal_derivatives[p]),
+                Parameter::WaveVector { axis, .. } => {
+                    damping.by_index(member.rotation[axis].map(f64::from))
+                }
+                Parameter::Atom { .. } => 0.0,
+            };
+            let change = atom.occupancy * 0.25 * slope * square_by[i] * unit
+                + full * Complex64::new(damped, phase);
+            add(&mut total_by[i], change, &moment);
+        }
+        for &(i, part) in own {
+            let target = &mut total_by[i];
+            match part {
+                Part::Position(a) => {
+                    add(target, full * Complex64::new(0.0, TAU * turned[a]), &moment)
+                }
+                Part::Occupancy => add(target, scattered, &moment),
+                Part::Displacement(c) => add(target, damping.by_component[c] * full, &moment),
+                Part::Real { wave: w, axis } if w == wave => {
+                    add(
+                        target,
+                        full,
+                        &member.moment(wave, along(axis, Complex64::ONE)),
+                    );
+                }
+                Part::Imaginary { wave: w, axis } if w == wave => {
+                    add(
+                        target,
+                        full,
+                        &member.moment(wave, along(axis, Complex64::I)),
+                    );
+                }
+                Part::Real { .. } | Part::Imaginary { .. } => {}
+            }
+        }
+    }
+
+    fn damping(&self, atom: &Atom, h: [f64; 3], square: f64) -> Damping {
+        let two = -2.0 * PI * PI;
+        let edges: [f64; 3] = std::array::from_fn(|a| self.cell.reciprocal[a][a].sqrt());
+        // The exponent is form(tensor, h) in both cases.
+        let (tensor, by_component, stretch) = match atom.displacement {
+            Displacement::Isotropic(u) => (
+                self.cell.reciprocal.map(|row| row.map(|g| two * u * g)),
+                [two * square, 0.0, 0.0, 0.0, 0.0, 0.0],
+                Stretch::Metric(two * u),
+            ),
+            Displacement::Anisotropic(u) => {
+                let mut full = [[0.0; 3]; 3];
+                for (c, (i, j)) in PAIRS.into_iter().enumerate() {
+                    full[i][j] = u[c];
+                    full[j][i] = u[c];
+                }
+                let by_component = PAIRS.map(|(i, j)| {
+                    let twice = if i == j { 1.0 } else { 2.0 };
+                    two * twice * h[i] * h[j] * edges[i] * edges[j]
+                });
+                let tensor = matrix(|i, j| two * full[i][j] * edges[i] * edges[j]);
+                (tensor, by_component, Stretch::Edges)
+            }
+        };
+        Damping {
+            value: form(&tensor, h).exp(),
+            h,
+            gradient: apply(&tensor, h).map(|g| 2.0 * g),
+            by_component,
+            stretch,
+            edges,
+        }
+    }
+
+    /// |F⊥|² for F in components along unit vectors: F·F* − |q·F|²/q².
+    fn perpendicular(
+        &self,
+        wave: usize,
+        q: [f64; 3],
+        square: f64,
+        square_by: &[f64],
+        total: &Moments,
+        total_by: &[Moments],
+    ) -> (f64, Vec<f64>) {
+        let cell = &self.cell;
+        let lengths = cell.lengths;
+        let cosines = matrix(|i, j| cell.metric[i][j] / (lengths[i] * lengths[j]));
+        let across: Moments =
+            std::array::from_fn(|i| (0..3).map(|j| cosines[i][j] * total[j]).sum());
+        let weights: [f64; 3] = std::array::from_fn(|a| q[a] / lengths[a]);
+        let project =
+            |moments: &Moments| -> Complex64 { (0..3).map(|a| weights[a] * moments[a]).sum() };
+        let along = project(total);
+        let whole: f64 = (0..3).map(|a| (total[a].conj() * across[a]).re).sum();
+        let value = whole - along.norm_sqr() / square;
+        let by = self.parameters().iter().zip(total_by).zip(square_by);
+        let by = by.map(|((parameter, change), square_change)| {
+            let turned: f64 = (0..3).map(|a| (across[a].conj() * change[a]).re).sum();
+            let mut along_change = project(change);
+            let mut stretched = 0.0;
+            match *parameter {
+                Parameter::Cell(p @ 0..3) => along_change -= weights[p] / lengths[p] * total[p],
+                Parameter::Cell(p) => {
+                    let (i, j) = PAIRS[p];
+                    let sine = cell.metric_derivatives[p][i][j] / (lengths[i] * lengths[j]);
+                    stretched = 2.0 * sine * (total[i].conj() * total[j]).re;
+                }
+                Parameter::WaveVector { wave: w, axis } if w == wave => {
+                    along_change += total[axis] / lengths[axis];
+                }
+                _ => {}
+            }
+            2.0 * turned + stretched - 2.0 * (along.conj() * along_change).re / square
+                + along.norm_sqr() * square_change / (square * square)
+        });
+        (value, by.collect())
+    }
+}
+
+struct Image<'a> {
+    atom: &'a Atom,
+    member: &'a Member,
+    share: f64,
+    wave: usize,
+    q: [f64; 3],
+    square: f64,
+}
+
+enum Stretch {
+    /// The tensor is this times the reciprocal metric.
+    Metric(f64),
+    /// The tensor goes with the reciprocal edges.
+    Edges,
+}
+
+/// The displacement factor, and derivatives of its logarithm.
+struct Damping {
+    value: f64,
+    h: [f64; 3],
+    gradient: [f64; 3],
+    by_component: [f64; 6],
+    stretch: Stretch,
+    edges: [f64; 3],
+}
+
+impl Damping {
+    fn by_index(&self, change: [f64; 3]) -> f64 {
+        dot(self.gradient, change)
+    }
+
+    fn by_reciprocal(&self, change: &[[f64; 3]; 3]) -> f64 {
+        match self.stretch {
+            Stretch::Metric(factor) => factor * form(change, self.h),
+            Stretch::Edges => (0..3)
+                .map(|a| {
+                    let relative = change[a][a] / (2.0 * self.edges[a] * self.edges[a]);
+                    self.gradient[a] * self.h[a] * relative
+                })
+                .sum(),
+        }
+    }
+}
+
+fn along(axis: usize, value: Complex64) -> Moments {
+    std::array::from_fn(|a| if a == axis { value } else { Complex64::ZERO })
+}
+
+fn add(target: &mut Moments, factor: Complex64, moment: &Moments) {
+    for a in 0..3 {
+        target[a] += factor * moment[a];
+    }
+}

@@ -83,6 +83,8 @@ pub struct Structure {
     pub(crate) model: Model,
     pub(crate) cell: Cell,
     pub(crate) members: Vec<Member>,
+    /// For each atom, one over the number of members that keep its site.
+    pub(crate) shares: Vec<f64>,
     parameters: Vec<Parameter>,
 }
 
@@ -103,14 +105,16 @@ impl Structure {
             }
         }
         let members = close(&model.operations, &model.waves)?;
+        let mut shares = Vec::with_capacity(model.atoms.len());
         for (number, atom) in model.atoms.iter().enumerate() {
-            share(number, atom, &members, &model.waves)?;
+            shares.push(share(number, atom, &members, &model.waves)?);
         }
         let parameters = parameters(&model);
         Ok(Self {
             model,
             cell,
             members,
+            shares,
             parameters,
         })
     }

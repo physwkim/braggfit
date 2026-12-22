@@ -6,6 +6,9 @@ pub(crate) struct Cell {
     pub lengths: [f64; 3],
     pub metric: Matrix,
     pub reciprocal: Matrix,
+    /// By a, b, c (Å) and α, β, γ (degrees).
+    pub metric_derivatives: [Matrix; 6],
+    pub reciprocal_derivatives: [Matrix; 6],
 }
 
 impl Cell {
@@ -32,10 +35,28 @@ impl Cell {
             return Err(refuse());
         }
         let reciprocal = matrix(|i, j| cofactor(&metric, j, i) / determinant);
+        let metric_derivatives = std::array::from_fn(|p| {
+            matrix(|i, j| {
+                if p < 3 {
+                    let count = f64::from(u8::from(i == p) + u8::from(j == p));
+                    count * metric[i][j] / lengths[p]
+                } else if i != j && opposite(i, j) == p - 3 {
+                    -lengths[i] * lengths[j] * angles[p - 3].sin() * 1.0f64.to_radians()
+                } else {
+                    0.0
+                }
+            })
+        });
+        let reciprocal_derivatives = metric_derivatives.map(|d: Matrix| {
+            let product = multiply(&multiply(&reciprocal, &d), &reciprocal);
+            matrix(|i, j| -product[i][j])
+        });
         Ok(Self {
             lengths,
             metric,
             reciprocal,
+            metric_derivatives,
+            reciprocal_derivatives,
         })
     }
 
@@ -47,6 +68,10 @@ impl Cell {
 
 pub(crate) fn matrix(entry: impl Fn(usize, usize) -> f64) -> Matrix {
     std::array::from_fn(|i| std::array::from_fn(|j| entry(i, j)))
+}
+
+pub(crate) fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+    matrix(|i, j| (0..3).map(|m| a[i][m] * b[m][j]).sum())
 }
 
 /// v·M·v.

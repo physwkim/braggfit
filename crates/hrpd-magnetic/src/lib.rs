@@ -10,12 +10,14 @@
 //! `real·cos(2πk·R) + imaginary·sin(2πk·R)`.
 
 mod cell;
+mod factor;
 mod form_factor;
 mod operation;
 mod reflection;
 mod structure;
 mod table;
 
+pub use factor::LENGTH_PER_MAGNETON;
 pub use form_factor::{FormFactor, RadialIntegral};
 pub use operation::{Fourth, Operation};
 pub use reflection::{Reflection, Strength};
