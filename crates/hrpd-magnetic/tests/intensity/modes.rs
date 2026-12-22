@@ -63,6 +63,7 @@ fn block(cell: [f64; 6], k: V, size: [i32; 3], x: V, moment: impl Fn(f64) -> V) 
 }
 
 /// The moment 1.7 across `axis` turned about it, by Rodrigues' formula in Cartesian axes.
+/// Both hands give one powder pattern here, so the moments are compared as well.
 #[test]
 fn helices_of_both_hands_and_a_cycloid() {
     let k = [1.0 / 7.0, 0.0, 0.4];
@@ -103,6 +104,18 @@ fn helices_of_both_hands_and_a_cycloid() {
                 )],
             };
             let structure = ModeStructure::new(model).unwrap();
+            let wave = structure.atoms().atoms[0].moments[0];
+            let edges = own.map(|edge| dot(edge, edge).sqrt());
+            for turns in [0.0, 0.1, 0.37] {
+                let (sine, cosine) = (TAU * turns).sin_cos();
+                let parts = std::array::from_fn(|a| {
+                    (wave.real[a] * cosine + wave.imaginary[a] * sine) / edges[a]
+                });
+                let found = combine(&own, parts);
+                for (found, expected) in found.iter().zip(turned(turns)) {
+                    assert!((found - expected).abs() < 1.0e-12);
+                }
+            }
             assert_same(&mode_lines(&structure, 1.9), &expected);
         }
     }
@@ -237,7 +250,9 @@ fn domains_of_both_chiralities_and_of_every_arm_give_one_powder() {
     }
 
     let mut opposite = image(&parse(&["-x,-y,-z"])[0]);
-    for (_, amplitudes) in &mut opposite {
+    for ((_, amplitudes), (_, given)) in opposite.iter_mut().zip(&atoms) {
+        // An inversion does not turn a moment.
+        assert_eq!(amplitudes, given);
         amplitudes[0] = amplitudes[0].map(|c| c.conj());
         assert!(chirality(k, amplitudes[0]) < 0.0);
     }
