@@ -52,14 +52,14 @@ feso4      cod-2216658, 922 merged F² of a crystal, Mo Kα, Weil (2007) Acta Cr
            published one. The list is corrected for extinction, whose published value it thus cannot test.
 nacl       sxtal-xray-nacl-cod2108652, 1714 F² of a crystal, not merged, Mo Kα, Tsirelson & Stash (2020) Acta
            Cryst. B76, with the weights given there from displacements of 0.012 Å²: both displacements within 3
-           of their published esds, R(F) and wR(F²) within 0.005 of the published 0.0152 and 0.0347. This list
+           of their published esds, R(F) and wR(F²) within 0.003 of the published 0.0152 and 0.0347. This list
            too is corrected for extinction. With the correction undone by the published coefficient, 0.210(5),
            and the F²calc of the list, the refinement has to give the same, and that coefficient within 3 esds.
            So this tests our expression against theirs, not the coefficient against raw data.
 ba2coge2o7 sxtal-neutron-ba2coge2o7-cod2300614, 552 F² of a crystal, neutrons of 0.793 Å, Sazonov et al. (2016)
            J. Appl. Cryst. 49, 556, with the weights and scattering lengths given there, from atoms moved by 0.01
            and displacements of 0.012 Å²: 33 coordinates and displacements within 3 of their published esds,
-           R(F) and wR(F²) within 0.005 of the published 0.0164 and 0.0420. The F²calc of this list are those of
+           R(F) and wR(F²) within 0.003 of the published 0.0164 and 0.0420. The F²calc of this list are those of
            the published structure without extinction, so it is refined without; the paper used 551 of the 552.
 
 Weights: PBSO4.XRA and cpd-2.prn hold integers whose variance is their mean (1.02 and 1.02 of it),
@@ -67,7 +67,7 @@ so they are raw counts. PBSO4.CWN gives means Y over N counters, N from 1 to 10,
 has it; the scatter in quiet stretches is 0.56 of that variance on average. The 11-BM files have esds. The capillary files hold processed intensities
 without esds and get the square root of the uncorrected intensity, times the correction.
 
-Changed after the first run: the capillary weights, which were one and so differed between a
+Changed after the first run: the limits on R of nacl and ba2coge2o7, from 0.005 to 0.003; the capillary weights, which were one and so differed between a
 corrected and an uncorrected file; a displacement factor put into the capillary patterns, as
 refined values ended at zero. The CaF2 of
 nac was to be 5 to 15 wt% ("about 10 %" in the tutorial, which also refines neutron patterns); its
@@ -735,8 +735,8 @@ def judge_list(run, name, values, expected):
     return fit
 
 
-def close(run, what, found, stated):
-    run.check(abs(found - stated) <= 0.005, f"{what} {found:.4f}, published {stated}, allowed 0.005 apart")
+def close(run, what, found, stated, apart=0.003):
+    run.check(abs(found - stated) <= apart, f"{what} {found:.4f}, published {stated}, allowed {apart} apart")
 
 
 def feso4(run):
@@ -769,7 +769,7 @@ free = ["feso4/*/u*"]
     found = [tuple(map(float, line.split()[1:3])) for line in (run.work / "feso4.calc").read_text().splitlines()[1:]]
     strong = [(math.sqrt(o), math.sqrt(c)) for (o, c), row in zip(found, rows) if o > 2 * float(row[5])]
     r1 = sum(abs(o - c) for o, c in strong) / sum(o for o, _ in strong)
-    close(run, "R1", r1, float(re.search(r"_refine_ls_R_factor_gt +(\S+)", text)[1]))
+    close(run, "R1", r1, float(re.search(r"_refine_ls_R_factor_gt +(\S+)", text)[1]), 0.005)
 
 
 def nacl(run):
