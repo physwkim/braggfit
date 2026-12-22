@@ -1371,7 +1371,7 @@ fn form_factor(form: &Form) -> Option<String> {
         }
         Form::Table(points) => {
             let points: Vec<_> = (points.iter())
-                .map(|p| format!("[{:?}, {:?}]", p.item[0].get(), p.item[1].get()))
+                .map(|p| format!("[{:?}, {:?}]", p.item[0].get() / 2000.0, p.item[1].get()))
                 .collect();
             Some(format!("{{ table = [{}] }}", points.join(", ")))
         }

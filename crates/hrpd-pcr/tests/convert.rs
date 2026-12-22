@@ -638,8 +638,8 @@ fn an_atom_can_have_a_form_factor_of_its_own() {
     assert!(p.notes().contains("taken for Zr"));
     assert!(refusal(&named).contains("\"ZRX\" is not a known kind"));
 
-    // A count of tables below 0 asks for pairs of sinθ/λ and f, up to −100.
-    let pairs = "zrx    -0.18600    2.24500   0\n 0.0 40.0\n 1.0 10.0\n 2.0 5.0\n -100\n";
+    // A count of tables below 0 asks for pairs of 2000 sinθ/λ and f, up to −100.
+    let pairs = "zrx    -0.18600    2.24500   0\n 0.0 40.0\n 2000.0 10.0\n 4000.0 5.0\n -100\n";
     let table = with(&named, given, pairs);
     let control = "   0   7   2   4   1   1   1 ";
     let p = project(&with(&table, control, "   0   7   2   4   1  -1   1 "));

@@ -587,7 +587,7 @@ fn scattering(lines: &mut Lines, head: &Head) -> Result<At<Scattering>> {
     } else {
         let mut table = Vec::new();
         loop {
-            let read = lines.numbers("form factor", &["sin/lambda", "f"], 1)?;
+            let read = lines.numbers("form factor", &["2000 sin/lambda", "f"], 1)?;
             if read.item.first().is_some_and(|s| s.get() == -100.0) {
                 break;
             }

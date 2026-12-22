@@ -319,7 +319,7 @@ pub enum Form {
     Tabulated,
     /// Coefficients of Gaussians and a constant.
     Gaussians(At<Vec<Number>>),
-    /// f by sinθ/λ.
+    /// f by 2000 sinθ/λ, where the manual has sinθ/λ.
     Table(Vec<At<[Number; 2]>>),
 }
 
