@@ -337,11 +337,10 @@ fn emission_lines_add_up() {
         ..second
     };
     let both = pattern(vec![first, weighted]);
+    // Each pattern leaves out its own far tails, those below half of 1e-4 of its highest point.
+    let left_out = 0.5e-4 * both.iter().copied().fold(0.0, f64::max);
     for ((a, c), sum) in alone.iter().zip(&companion).zip(&both) {
-        assert!(
-            (a + 0.5 * c - sum).abs() <= 1e-9 * sum.abs(),
-            "{a} {c} {sum}"
-        );
+        assert!((a + 0.5 * c - sum).abs() <= left_out, "{a} {c} {sum}");
     }
 }
 

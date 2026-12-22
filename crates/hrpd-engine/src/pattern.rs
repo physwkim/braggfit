@@ -25,8 +25,12 @@ use crate::{EngineError, upstream};
 const LATTICE_RANGE: f64 = 0.01;
 const COORDINATE_TOLERANCE: f64 = 1.0e-4;
 const DEFAULT_U_ISO: f64 = 0.005;
-/// Reflections this far outside the data (degrees) still contribute their tails.
-const MARGIN: f64 = 1.0;
+/// Generation starts here (2θ, degrees); every reflection below it lies beyond any real cell.
+const LOWEST: f64 = 0.01;
+const HIGHEST: f64 = 179.0;
+/// A reflection outside the data belongs to the model when its tail reaches this fraction of the
+/// highest calculated point inside them.
+const TAIL: f64 = 1.0e-4;
 
 pub(crate) fn execution() -> &'static ExecutionContext {
     static CONTEXT: OnceLock<ExecutionContext> = OnceLock::new();
@@ -78,6 +82,9 @@ struct PhaseModel {
     scattering: PreparedXrayScattering,
     hkl: Vec<[i32; 3]>,
     multiplicity: Vec<usize>,
+    /// Largest value inside the data, for any cell the bounds allow, as a fraction of the
+    /// highest calculated point; infinite for a reflection that can lie inside them.
+    tails: Vec<f64>,
     /// Position of this phase's first reflection among those of all phases.
     first: usize,
 }
@@ -117,10 +124,6 @@ pub(crate) struct Model<'a> {
 }
 
 const AXES: [&str; 3] = ["x", "y", "z"];
-
-fn half_sine(two_theta: f64) -> f64 {
-    (0.5 * two_theta).to_radians().sin()
-}
 
 /// Reduced echelon form of PhaseSmith's row-major `3 × n` basis.
 fn directions(basis: &[f64]) -> Vec<(usize, [f64; 3])> {
@@ -247,6 +250,7 @@ impl PhaseModel {
             scattering: PreparedXrayScattering::new(species).map_err(upstream)?,
             hkl: Vec::new(),
             multiplicity: Vec::new(),
+            tails: Vec::new(),
             first: 0,
         })
     }
@@ -434,17 +438,10 @@ impl<'a> Model<'a> {
         LatticeBounds::new(&current, lower, upper).map_err(upstream)
     }
 
-    /// Generate every reflection any emission line can bring near the data within the
-    /// lattice bounds, and place the nodes for the peak widths at `params`.
-    pub fn with_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
-        let x = &self.setup.data.two_theta;
-        let low = (x[0] - MARGIN).max(0.5 * x[0]);
-        let high = (x[x.len() - 1] + MARGIN).min(179.0);
+    /// Every reflection any emission line can bring below 2θ = `high` within the lattice bounds.
+    fn generate(&mut self, params: &Params, high: f64) -> Result<(), EngineError> {
         let wavelengths = self.setup.lines.iter().map(|l| l.wavelength);
-        let shortest = wavelengths.clone().fold(f64::INFINITY, f64::min);
-        let longest = wavelengths.fold(0.0, f64::max);
-        let low = 2.0 * (half_sine(low) * shortest / longest).asin().to_degrees();
-        let mut first = 0;
+        let shortest = wavelengths.fold(f64::INFINITY, f64::min);
         for p in 0..self.phases.len() {
             let bounds = self.lattice_bounds(p, params)?;
             let values = self.lattice_values(p, params)?;
@@ -456,7 +453,7 @@ impl<'a> Model<'a> {
                 current,
                 bounds,
                 shortest,
-                [low, high],
+                [LOWEST, high],
                 1.0,
                 true,
                 2_000_000,
@@ -466,10 +463,76 @@ impl<'a> Model<'a> {
             .map_err(upstream)?;
             model.hkl = generated.hkl;
             model.multiplicity = generated.multiplicity;
-            model.first = first;
-            first += model.hkl.len();
+            model.tails = vec![f64::INFINITY; model.hkl.len()];
         }
+        Ok(())
+    }
+
+    /// Keep the marked reflections, one list per phase.
+    fn retain(&mut self, keep: &[Vec<bool>]) {
+        let mut first = 0;
+        for (phase, keep) in self.phases.iter_mut().zip(keep) {
+            fn only<T>(values: &mut Vec<T>, keep: &[bool]) {
+                let mut flags = keep.iter();
+                values.retain(|_| *flags.next().expect("same length"));
+            }
+            only(&mut phase.hkl, keep);
+            only(&mut phase.multiplicity, keep);
+            only(&mut phase.tails, keep);
+            phase.first = first;
+            first += phase.hkl.len();
+        }
+    }
+
+    /// The reflections the structure puts into the data, tails from outside included, and the
+    /// nodes for the peak widths at `params`.
+    pub fn with_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
         self.check_conditions(params)?;
+        let x = &self.setup.data.two_theta;
+        let last = x[x.len() - 1];
+        let mut margin = 1.0;
+        loop {
+            let high = (last + margin).min(HIGHEST);
+            self.generate(params, high)?;
+            let reach = self.set_tails(params, high)?;
+            if reach <= margin || high >= HIGHEST {
+                break;
+            }
+            margin = (2.0 * margin).max(reach);
+        }
+        // Half the limit, so that a small change of the parameters calls for no new reflection.
+        let keep: Vec<_> = (self.phases.iter())
+            .map(|phase| phase.tails.iter().map(|&t| t >= 0.5 * TAIL).collect())
+            .collect();
+        self.retain(&keep);
+        self.with_nodes(params)
+    }
+
+    /// The reflections whose reference line lies inside the data, the ones whose intensity the
+    /// data can determine, and the nodes.
+    pub fn with_observed_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
+        self.check_conditions(params)?;
+        let x = &self.setup.data.two_theta;
+        let inside = x[0]..=x[x.len() - 1];
+        // The shift between a line's Bragg angle and its place stays below a degree.
+        self.generate(params, (inside.end() + 1.0).min(HIGHEST))?;
+        let values = self.values(params)?;
+        let mut keep = Vec::new();
+        for p in 0..self.phases.len() {
+            let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
+            let cell = self.cell(p, params)?;
+            let observed = |(r, &d): (usize, &f64)| {
+                self.ray(p, r, cell, self.setup.lines[0], d)
+                    .and_then(|ray| self.place(ray, &values))
+                    .is_some_and(|t| inside.contains(&t.position))
+            };
+            keep.push(d.iter().enumerate().map(observed).collect());
+        }
+        self.retain(&keep);
+        self.with_nodes(params)
+    }
+
+    fn with_nodes(mut self, params: &Params) -> Result<Self, EngineError> {
         self.dense = self.dense(params, 1.0)?;
         self.nodes = Nodes::new(
             &self.setup.data.two_theta,
@@ -480,33 +543,124 @@ impl<'a> Model<'a> {
         Ok(self)
     }
 
-    /// Keep only the reflections whose reference line lies inside the data, the ones whose
-    /// intensity the data can determine.
-    pub fn retain_observed(&mut self, params: &Params) -> Result<(), EngineError> {
-        let x = &self.setup.data.two_theta;
-        let values = self.values(params)?;
-        let mut first = 0;
-        for p in 0..self.phases.len() {
-            let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
-            let cell = self.cell(p, params)?;
-            let keep: Vec<bool> = (0..d.len())
-                .map(|r| {
-                    self.ray(p, r, cell, self.setup.lines[0], d[r])
-                        .and_then(|ray| self.place(ray, &values))
-                        .is_some_and(|t| t.position >= x[0] && t.position <= x[x.len() - 1])
-                })
+    /// Shortest and longest d-spacing of every reflection over the corners of the lattice bounds.
+    fn spacing_ranges(&self, p: usize, params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
+        let bounds = self.lattice_bounds(p, params)?;
+        let (lower, upper) = (bounds.lower(), bounds.upper());
+        let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
+        let mut ranges: Vec<[f64; 2]> = d.into_iter().map(|d| [d, d]).collect();
+        for corner in 0..1usize << lower.len() {
+            let values: Vec<f64> = (0..lower.len())
+                .map(|j| [lower[j], upper[j]][corner >> j & 1])
                 .collect();
-            let model = &mut self.phases[p];
-            let mut flags = keep.iter();
-            model.hkl.retain(|_| *flags.next().expect("same length"));
-            let mut flags = keep.iter();
-            model
-                .multiplicity
-                .retain(|_| *flags.next().expect("same length"));
-            model.first = first;
-            first += model.hkl.len();
+            let (d, _) = spacing(&self.phases[p], &values)?;
+            for (range, d) in ranges.iter_mut().zip(d) {
+                *range = [range[0].min(d), range[1].max(d)];
+            }
         }
-        Ok(())
+        Ok(ranges)
+    }
+
+    /// Set [`PhaseModel::tails`]. Returns how far (degrees) above the data the strongest
+    /// reflection would still reach the limit, its width and factor taken at 2θ = `high`.
+    fn set_tails(&mut self, params: &Params, high: f64) -> Result<f64, EngineError> {
+        let x = &self.setup.data.two_theta;
+        let (start, last) = (x[0], x[x.len() - 1]);
+        let at = self.values(params)?;
+        let reference = self.setup.lines[0];
+        let scales = (self.setup.phases.iter())
+            .map(|phase| value(params, &format!("{}/scale", phase.name)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let blank = scales.iter().all(|&scale| scale == 0.0);
+        let (mut highest, mut strongest) = (0.0f64, 0.0f64);
+        let mut tails = Vec::new();
+        for (p, scale) in scales.into_iter().enumerate() {
+            let scale = if blank { 1.0 } else { scale.abs() };
+            let cell = self.cell(p, params)?;
+            let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
+            let strength = self.structure(p, &d, params)?.intensity;
+            // Area, FWHM and arc of a line.
+            let draw = |r: usize, ray: Ray| -> Result<Option<(f64, f64, [f64; 2])>, EngineError> {
+                let weight = scale * ray.line.weight / reference.weight * strength[r];
+                let area = weight * self.terms.intensity(&ray, &at.terms).effect.value;
+                let Some(placed) = self.place(ray, &at) else {
+                    return Ok(None);
+                };
+                let position = placed.position;
+                let shifted = Ray {
+                    two_theta: position,
+                    ..placed.ray
+                };
+                let fwhm = self.shape.fwhm(&self.terms.widths(&shifted, &at.terms))?;
+                let end = (self.shape.end(position, &at.shape))
+                    .expect("placed where the shape is defined");
+                Ok(Some((area, fwhm, [position.min(end), position.max(end)])))
+            };
+            let mut tail = vec![0.0f64; d.len()];
+            for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
+                for &line in &self.setup.lines {
+                    if let Some(ray) = self.ray(p, r, cell, line, d[r])
+                        && let Some((area, fwhm, arc)) = draw(r, ray)?
+                        && start <= arc[0]
+                        && arc[1] <= last
+                    {
+                        // No mixture of a Gaussian and a Lorentzian is lower.
+                        let width = fwhm + arc[1] - arc[0];
+                        highest = highest.max(2.0 * area / (std::f64::consts::PI * width));
+                    }
+                    let angle = |d| self.ray(p, r, cell, line, d).map(|ray| ray.two_theta);
+                    // Where the line is nearest to the data. Beyond 180° it does not exist.
+                    let Some(lowest) = angle(long) else {
+                        continue;
+                    };
+                    let nearest = match angle(short) {
+                        _ if lowest > last => long,
+                        Some(top) if top < start => short,
+                        _ => {
+                            tail[r] = f64::INFINITY;
+                            continue;
+                        }
+                    };
+                    let ray = self.ray(p, r, cell, line, nearest).expect("has an angle");
+                    if let Some((area, fwhm, arc)) = draw(r, ray)? {
+                        let distance = (arc[0] - last).max(start - arc[1]).max(0.0);
+                        // A Lorentzian this far from its centre.
+                        let height = area * fwhm / (2.0 * std::f64::consts::PI * distance.powi(2));
+                        tail[r] = tail[r].max(height);
+                    }
+                }
+            }
+            if let Some(&hkl) = self.phases[p].hkl.first() {
+                let top = strength.into_iter().fold(0.0, f64::max);
+                for &line in &self.setup.lines {
+                    let ray = Ray {
+                        phase: p,
+                        hkl,
+                        cell,
+                        line,
+                        two_theta: high,
+                    };
+                    let fwhm = self.shape.fwhm(&self.terms.widths(&ray, &at.terms))?;
+                    let factor = self.terms.intensity(&ray, &at.terms).effect.value;
+                    let weight = scale * line.weight / reference.weight;
+                    strongest = strongest.max(weight * top * factor * fwhm);
+                }
+            }
+            tails.push(tail);
+        }
+        for (phase, tail) in self.phases.iter_mut().zip(tails) {
+            phase.tails = tail.into_iter().map(|height| height / highest).collect();
+        }
+        Ok((strongest / (std::f64::consts::PI * TAIL * highest)).sqrt())
+    }
+
+    /// Whether this model holds every reflection that `other` finds above the limit.
+    pub fn covers(&self, other: &Self) -> bool {
+        self.phases.iter().zip(&other.phases).all(|(own, other)| {
+            let own: std::collections::HashSet<_> = own.hkl.iter().collect();
+            let mut found = other.hkl.iter().zip(&other.tails);
+            found.all(|(hkl, &tail)| tail < TAIL || own.contains(hkl))
+        })
     }
 
     /// Miller indices per phase.

@@ -89,7 +89,7 @@ pub fn rietveld(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outco
         &Resolved::new(params)?.params,
         |params| Model::new(setup)?.with_reflections(params),
         |model, params| refine(setup, model, params, None, cancel),
-        |_, _| true,
+        |old, new| old.covers(new),
     )
 }
 
@@ -148,11 +148,7 @@ pub fn lebail(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome
     }
     settle(
         &params,
-        |params| {
-            let mut model = Model::new(setup)?.with_reflections(params)?;
-            model.retain_observed(params)?;
-            Ok(model)
-        },
+        |params| Model::new(setup)?.with_observed_reflections(params),
         |model, params| {
             let start = partition(setup, model, params)?;
             refine(setup, model, params, Some(start), cancel)

@@ -49,3 +49,46 @@ fn one_coordinate_stays_fixed_while_the_others_refine() {
     assert!((value("g/Pb1/x") - truth["g/Pb1/x"].value).abs() < 1e-6);
     assert!((value("g/Pb1/z") - truth["g/Pb1/z"].value).abs() < 1e-6);
 }
+
+/// Within the lattice bounds a line of this cell reaches 2θ = 180°, where its area has no limit
+/// and its tail would lie over all of the data.
+#[test]
+fn a_line_near_180_degrees_does_not_disturb_the_cell() {
+    let mut setup = setup();
+    let mut truth = initial_parameters(&setup).unwrap();
+    truth.get_mut("g/a").unwrap().value = 6.0;
+    truth.get_mut("g/scale").unwrap().value = 1.0;
+    truth.get_mut("pattern/background/0").unwrap().value = 20.0;
+    let pattern = |a: f64| {
+        let mut params = truth.clone();
+        params.get_mut("g/a").unwrap().value = a;
+        calculate(&setup, &params).unwrap().calculated
+    };
+    let height = pattern(6.0).into_iter().fold(0.0, f64::max);
+    // The point furthest from any peak follows the cell smoothly.
+    let quiet = |a: f64| pattern(a).into_iter().fold(f64::INFINITY, f64::min);
+    let values: Vec<f64> = (-50..=50)
+        .map(|i| quiet(6.0 + 1e-4 * f64::from(i)))
+        .collect();
+    let jump = values
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f64::max);
+    println!("jump {:.1e} of {height:.1}", jump / height);
+    assert!(jump < 1e-4 * height);
+
+    setup.data.intensity = pattern(6.0);
+    let mut start = truth.clone();
+    for (name, by) in [("g/a", 0.004), ("g/scale", 0.05)] {
+        let param = start.get_mut(name).unwrap();
+        param.value += by;
+        param.state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    let outcome = rietveld(&setup, &start, &Cancel::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    let off = outcome.params["g/a"].value - 6.0;
+    assert!(off.abs() < 1e-7, "{off:e}");
+}
