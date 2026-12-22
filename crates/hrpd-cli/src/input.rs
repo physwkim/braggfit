@@ -8,9 +8,9 @@ use hrpd_engine::{
     Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, CorrelatedStrain, Debye,
     EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, FormFactor, Formula,
     Harmonics, HklShift, HklShifts, Image, IncidentSpectrum, Internal, Interpolation, Line,
-    LineWidths, Link, Listing, Magnetic, MagneticLines, March, Measured, Member, Offset, PeakShape,
-    Phase, Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile, Restraint,
-    Roughness, Sampling, ScatteringLength, Setup, Single, Size, SizeShape, Spherical,
+    LineWidths, Link, Listing, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
+    PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile,
+    Restraint, Roughness, Sampling, ScatteringLength, Setup, Single, Size, SizeShape, Spherical,
     SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
     Wavelength, Weighting,
 };
@@ -835,6 +835,8 @@ struct PhaseFile {
     intensities: Option<IntensitiesEntry>,
     /// For neutrons: a [`Magnetic`], whose form factors are as [`form_factor`] takes them.
     magnetic: Option<toml::Table>,
+    /// A [`Modulated`], whose form factors are as [`form_factor`] takes them.
+    modulated: Option<toml::Table>,
     /// Parameters of the widths and the shift of the magnetic lines alone.
     #[serde(default)]
     magnetic_widths: bool,
@@ -988,8 +990,41 @@ impl PhaseFile {
                 EngineError::Unsupported(format!("{}: magnetic: {error}", self.name))
             })?);
         }
+        if let Some(entry) = &self.modulated {
+            let modulated = modulated(entry.clone(), directory);
+            phase.modulated = Some(modulated.map_err(|error| {
+                EngineError::Unsupported(format!("{}: modulated: {error}", self.name))
+            })?);
+        }
         Ok(phase)
     }
+
+    fn has_wave_moments(&self) -> bool {
+        let atoms = self.modulated.as_ref().and_then(|own| own.get("atoms"));
+        let mut atoms = atoms.and_then(|v| v.as_array()).into_iter().flatten();
+        atoms.any(|atom| atom.get("moment").is_some())
+    }
+}
+
+fn read_form_factor(own: &mut toml::Value, directory: &Path) -> Result<(), Error> {
+    let read = |path: &str| {
+        let path = directory.join(path);
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let found = form_factor(serde_json::to_value(&*own)?, read)?;
+    *own = toml::Value::try_from(found)?;
+    Ok(())
+}
+
+fn modulated(mut entry: toml::Table, directory: &Path) -> Result<Modulated, Error> {
+    let atoms = entry.get_mut("atoms").and_then(|v| v.as_array_mut());
+    for atom in atoms.into_iter().flatten() {
+        let moment = atom.get_mut("moment");
+        if let Some(own) = moment.and_then(|moment| moment.get_mut("form_factor")) {
+            read_form_factor(own, directory)?;
+        }
+    }
+    Ok(entry.try_into()?)
 }
 
 fn magnetic(
@@ -1003,12 +1038,7 @@ fn magnetic(
         .filter_map(|(_, atoms)| atoms.as_array_mut())
         .flatten();
     for own in atoms.filter_map(|atom| atom.get_mut("form_factor")) {
-        let read = |path: &str| {
-            let path = directory.join(path);
-            std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
-        };
-        let found = form_factor(serde_json::to_value(&*own)?, read)?;
-        *own = toml::Value::try_from(found)?;
+        read_form_factor(own, directory)?;
     }
     let atoms = entry.get_mut("moments").and_then(|v| v.get_mut("atoms"));
     for atom in atoms.and_then(|v| v.as_array_mut()).into_iter().flatten() {
@@ -1338,6 +1368,8 @@ impl Input {
                 ("lengths", "neutrons")
             } else if phase.magnetic.is_some() && !has(RadiationEntry::Neutron) {
                 ("magnetic", "neutrons")
+            } else if phase.has_wave_moments() && !has(RadiationEntry::Neutron) {
+                ("the moment of modulated", "neutrons")
             } else if phase.magnetic_widths && !has(RadiationEntry::Neutron) {
                 ("magnetic_widths", "neutrons")
             } else if phase.anomalous.is_some() && !has(RadiationEntry::Xray) {
@@ -2289,6 +2321,55 @@ mod tests {
         let expected = [vec![("g", false)], vec![("g", true), ("h", true)]];
         assert_eq!(seen.collect::<Vec<_>>(), expected);
         assert!(snapshot.params.contains_key("h/m/mz"));
+    }
+
+    #[test]
+    fn waves_of_a_phase_are_in_every_pattern() {
+        let modulated = r#"
+            [phase.modulated]
+            operations = ["-x1,1/2+x2,1/2-x3,-x4,1", "1/2+x1,1/2-x2,-x3,-x4,1"]
+            wave = [0, 0, 0.31]
+            period = { incommensurate = { order = 1 } }
+            [[phase.modulated.atoms]]
+            site = "Pb1"
+            occupancy = [[0.1, 0]]
+            position = [{ cosine = [0.01, 0, 0], sine = [0, 0.02, 0] }]
+            "#;
+        let moment = r#"
+            [phase.modulated.atoms.moment]
+            form_factor = { table = "made_up_ions.txt", ion = "MX2", c2 = 0.5 }
+            waves = [{ cosine = [3, 0, 0] }]
+            "#;
+        let with = format!("{modulated}{moment}");
+        let project = two(&with).unwrap();
+        let snapshot = project.snapshot();
+        for member in &snapshot.experiment.patterns {
+            let own = member.setup.phases[0].modulated.as_ref().unwrap();
+            let form_factor = &own.atoms[0].moment.as_ref().unwrap().form_factor;
+            assert_eq!(form_factor.ion.as_deref(), Some("MX2"));
+            assert_eq!(form_factor.terms.len(), 2);
+        }
+        let value = |name: &str| snapshot.params[name].value;
+        let names = ["g/kz", "g/Pb1/occ_c1", "g/Pb1/y_s1", "g/Pb1/mx_c1"];
+        assert_eq!(names.map(value), [0.31, 0.1, 0.02, 3.0]);
+
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let alone = |phase: &str| {
+            let input: Input = toml::from_str(&format!("{text}\n{phase}")).unwrap();
+            input.project(&directory)
+        };
+        assert!(alone(modulated).is_ok());
+        for (phase, message) in [
+            (with.as_str(), "g: the moment of modulated is for neutrons"),
+            (
+                &modulated.replace("wave =", "waves ="),
+                "g: modulated: unknown field `waves`",
+            ),
+        ] {
+            let error = alone(phase).err().unwrap().to_string();
+            assert!(error.starts_with(message), "{error}");
+        }
     }
 
     #[test]

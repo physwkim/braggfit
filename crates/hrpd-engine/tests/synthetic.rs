@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain,
     EngineError, Experiment, Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment,
-    Image, Internal, Line, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticFormFactor, MagneticLines, MagneticSite, March, Moments, Numerical, Offset, Outcome,
-    Params, PeakShape, Phase, Pitschke, Plate, PulseShape, Quantity, RadialTerm, Radiation,
-    Restraint, Roughness, Sampling, Setup, Single, Split, State, Status, StrainComponent,
-    Symmetric, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple, Wavelength, Weighting,
-    initial_parameters, lebail, rietveld,
+    Harmonic, Image, Internal, Line, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated, ModulatedAtom,
+    ModulatedMoment, Moments, Numerical, Offset, Outcome, Params, PeakShape, Period, Phase,
+    Pitschke, Plate, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling,
+    Setup, Single, Split, State, Status, StrainComponent, Symmetric, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -77,6 +77,7 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "g/m/theta" | "g/m/phi" | "g/m/chi" | "g/m/O1/angle" => 1.0,
         "g/kz" => 0.002,
         "g/m/mx" | "g/m/my" | "g/m/mz" | "h/m/mx" | "g/m/c1" | "g/m/c2" => 0.2,
+        "g/Pb1/mx_c1" | "g/Pb1/my_s1" => 0.2,
         "g/m/S1/distance" | "g/m/O1/distance" => 0.02,
         "g/m/t11" | "g/m/t22" | "g/m/t33" => 0.003,
         "g/m/l33" => 4.0,
@@ -1970,6 +1971,88 @@ const HELIX: Case = Case {
     ..RIETVELD
 };
 
+/// With satellites of the first order and few enough reflections for 64 fits.
+fn wavy(setup: &mut Setup, occupancy: [f64; 2], position: Harmonic, moment: Option<Harmonic>) {
+    setup.lines = vec![Line::sharp(2.0)];
+    let operations = ["-x1,x2+1/2,-x3+1/2,-x4,1", "x1+1/2,-x2+1/2,-x3,-x4,1"];
+    setup.phases[0].modulated = Some(Modulated {
+        operations: operations.map(String::from).to_vec(),
+        wave: [0.0, 0.0, 0.31],
+        period: Period::Incommensurate { order: 1 },
+        atoms: vec![ModulatedAtom {
+            site: "Pb1".into(),
+            occupancy: vec![occupancy],
+            position: vec![position],
+            moment: moment.map(|wave| ModulatedMoment {
+                form_factor: form_factor(),
+                mean: [0.0; 3],
+                waves: vec![wave],
+            }),
+        }],
+    });
+}
+
+/// Position and moment of one atom along the same wave.
+const MODULATED: Case = Case {
+    prepare: |setup| {
+        neutrons(setup, &[("Pb1", 9.4), ("S1", 2.8), ("O1", 5.8)]);
+        let position = Harmonic {
+            cosine: [0.01, 0.0, 0.0],
+            sine: [0.02, 0.0, 0.0],
+        };
+        let moment = Harmonic {
+            cosine: [3.0, 0.0, 0.0],
+            sine: [0.0, -2.0, 0.0],
+        };
+        wavy(setup, [0.0; 2], position, Some(moment));
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/kz", 0.3112),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/x_c1", 0.01),
+        ("g/Pb1/x_s1", 0.02),
+        ("g/Pb1/mx_c1", 3.0),
+        ("g/Pb1/my_s1", -2.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// Occupancy and position of one atom along the same wave.
+const MODULATED_XRAY: Case = Case {
+    prepare: |setup| {
+        let position = Harmonic {
+            cosine: [0.0; 3],
+            sine: [0.0, 0.02, 0.01],
+        };
+        wavy(setup, [0.1, 0.05], position, None);
+    },
+    truth: &[
+        ("g/scale", 1.0e-4),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/kz", 0.3112),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/z", 0.31),
+        ("g/Pb1/occ_c1", 0.1),
+        ("g/Pb1/occ_s1", 0.05),
+        ("g/Pb1/y_s1", 0.02),
+        ("g/Pb1/z_s1", 0.01),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// Coefficients of basis vectors on the four images of a general position.
 const MODES: Case = Case {
     prepare: |setup| {
@@ -2071,6 +2154,16 @@ fn widths_of_magnetic_lines_recovers_the_truth() {
 #[test]
 fn helix_recovers_the_truth() {
     recovers_the_truth(&HELIX);
+}
+
+#[test]
+fn modulated_neutrons_recovers_the_truth() {
+    recovers_the_truth(&MODULATED);
+}
+
+#[test]
+fn modulated_xrays_recovers_the_truth() {
+    recovers_the_truth(&MODULATED_XRAY);
 }
 
 #[test]
@@ -2210,6 +2303,16 @@ fn widths_of_magnetic_lines_pulls_are_standard_normal() {
 #[test]
 fn helix_pulls_are_standard_normal() {
     pulls_are_standard_normal(&HELIX, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn modulated_neutron_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&MODULATED, [0.446, 0.696, 1.328]);
+}
+
+#[test]
+fn modulated_xray_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&MODULATED_XRAY, [0.446, 0.696, 1.328]);
 }
 
 #[test]

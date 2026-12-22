@@ -8,6 +8,7 @@ use magnetic::{Complex64, ModeParameter, Operation, Part, SitePart, Spherical, S
 use serde::{Deserialize, Serialize};
 
 use crate::displacement::{self, Displacement};
+use crate::modulated::Satellite;
 use crate::{EngineError, unsupported};
 
 /// Two positions are the same within this part of an axis, as in `hrpd_magnetic`.
@@ -212,7 +213,7 @@ impl MagneticFormFactor {
         })
     }
 
-    fn prepared(&self) -> Result<magnetic::FormFactor, EngineError> {
+    pub(crate) fn prepared(&self) -> Result<magnetic::FormFactor, EngineError> {
         let finite = |t: &RadialTerm| {
             let numbers = t.gaussians.as_flattened().iter();
             (numbers.chain([&t.weight, &t.constant])).all(|v| v.is_finite())
@@ -235,7 +236,7 @@ impl MagneticFormFactor {
     }
 }
 
-fn refusal(error: magnetic::Error) -> EngineError {
+pub(crate) fn refusal(error: magnetic::Error) -> EngineError {
     unsupported(format!("magnetic structure: {error}"))
 }
 
@@ -266,11 +267,11 @@ struct Carrier {
 
 /// A quantity of the structure as a sum of parameters.
 #[derive(Clone, Debug)]
-struct Tied {
-    name: String,
-    reference: f64,
+pub(crate) struct Tied {
+    pub(crate) name: String,
+    pub(crate) reference: f64,
     /// Parameter and weight.
-    by: Vec<(usize, f64)>,
+    pub(crate) by: Vec<(usize, f64)>,
 }
 
 /// A component of a moment or a coefficient.
@@ -419,7 +420,7 @@ pub(crate) struct MagneticModel {
     pub(crate) own: Vec<Own>,
     generators: Vec<Operation>,
     /// Three per propagation vector, then the moment components or coefficients.
-    waves: Vec<Tied>,
+    pub(crate) waves: Vec<Tied>,
     raw: Vec<Raw>,
     turned: Vec<Turned>,
     /// Sizes and angles that the symmetry sets.
@@ -437,34 +438,80 @@ struct ModeSite {
     modes: Vec<(usize, magnetic::Amplitudes)>,
 }
 
-enum Built {
+pub(crate) enum Built {
     Atoms(magnetic::Structure),
     Modes(magnetic::ModeStructure),
+    Modulated(Box<magnetic::ModulatedStructure>),
 }
 
 /// The structure at some values of the parameters.
 pub(crate) struct Now {
-    built: Built,
+    pub(crate) built: Built,
     /// Of every derivative of `hrpd_magnetic`, what it adds to.
-    targets: Vec<Vec<(By, f64)>>,
+    pub(crate) targets: Vec<Vec<(By, f64)>>,
 }
 
 impl Now {
-    pub(crate) fn reflections(
-        &self,
-        smallest: f64,
-    ) -> Result<Vec<magnetic::Reflection>, EngineError> {
+    pub(crate) fn reflections(&self, smallest: f64) -> Result<Vec<Satellite>, EngineError> {
+        let first = |found: Vec<magnetic::Reflection>| {
+            let satellites = found.into_iter().map(|r| Satellite {
+                hkl: r.hkl,
+                wave: r.wave,
+                order: 1,
+                spacing: r.spacing,
+                multiplicity: r.multiplicity,
+            });
+            satellites.collect()
+        };
         match &self.built {
-            Built::Atoms(built) => built.reflections(smallest),
-            Built::Modes(built) => built.reflections(smallest),
+            Built::Atoms(built) => built.reflections(smallest).map(first),
+            Built::Modes(built) => built.reflections(smallest).map(first),
+            Built::Modulated(built) => built.reflections(smallest).map(|found| {
+                let satellites = found.into_iter().map(|r| Satellite {
+                    hkl: r.hkl,
+                    wave: 0,
+                    order: r.order,
+                    spacing: r.spacing,
+                    multiplicity: r.multiplicity,
+                });
+                satellites.collect()
+            }),
         }
         .map_err(refusal)
     }
 
-    pub(crate) fn evaluate(&self, reflection: &magnetic::Reflection) -> magnetic::Strength {
+    /// `lengths` gives the scattering length of a site of a modulated structure and its slope by
+    /// (sin θ/λ)².
+    pub(crate) fn evaluate(
+        &self,
+        satellite: &Satellite,
+        lengths: impl Fn(usize, f64) -> (Complex64, Complex64),
+    ) -> magnetic::Strength {
+        let Satellite {
+            hkl,
+            wave,
+            order,
+            spacing,
+            multiplicity,
+        } = *satellite;
+        let reflection = magnetic::Reflection {
+            wave,
+            hkl,
+            spacing,
+            multiplicity,
+        };
         match &self.built {
-            Built::Atoms(built) => built.evaluate(reflection),
-            Built::Modes(built) => built.evaluate(reflection),
+            Built::Atoms(built) => built.evaluate(&reflection),
+            Built::Modes(built) => built.evaluate(&reflection),
+            Built::Modulated(built) => {
+                let satellite = magnetic::Satellite {
+                    hkl,
+                    order,
+                    spacing,
+                    multiplicity,
+                };
+                built.evaluate(&satellite, lengths)
+            }
         }
     }
 
@@ -494,7 +541,7 @@ struct Action {
     constant: f64,
 }
 
-fn from_integer(value: f64) -> f64 {
+pub(crate) fn from_integer(value: f64) -> f64 {
     (value - value.round()).abs()
 }
 
@@ -511,7 +558,7 @@ fn turned(k: [f64; 3], rotation: &[[i32; 3]; 3]) -> [f64; 3] {
     std::array::from_fn(|j| (0..3).map(|i| k[i] * f64::from(rotation[i][j])).sum())
 }
 
-fn moved(rotation: &[[i32; 3]; 3], translation: [f64; 3], x: [f64; 3]) -> [f64; 3] {
+pub(crate) fn moved(rotation: &[[i32; 3]; 3], translation: [f64; 3], x: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| {
         translation[i]
             + (0..3)
@@ -525,12 +572,12 @@ fn self_opposite(k: [f64; 3]) -> bool {
 }
 
 /// Whole cells between two positions of the same atom.
-fn cells(from: [f64; 3], to: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn cells(from: [f64; 3], to: [f64; 3]) -> Option<[f64; 3]> {
     let apart: [f64; 3] = std::array::from_fn(|i| from[i] - to[i]);
     (apart.iter().all(|&v| from_integer(v) < TOLERANCE)).then(|| apart.map(f64::round))
 }
 
-fn determinant(r: &[[i32; 3]; 3]) -> i32 {
+pub(crate) fn determinant(r: &[[i32; 3]; 3]) -> i32 {
     r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
         - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
         + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0])
@@ -698,7 +745,7 @@ fn echelon(mut vectors: Vec<Vec<f64>>) -> Vec<(usize, Vec<f64>)> {
 }
 
 /// The vectors every one of the rows is orthogonal to, as [`echelon`] writes them.
-fn allowed(rows: Vec<Vec<f64>>, width: usize) -> Vec<(usize, Vec<f64>)> {
+pub(crate) fn allowed(rows: Vec<Vec<f64>>, width: usize) -> Vec<(usize, Vec<f64>)> {
     let bound = echelon(rows);
     let free = (0..width).filter(|c| bound.iter().all(|(pivot, _)| pivot != c));
     let basis = free
@@ -721,7 +768,7 @@ fn suffix(wave: usize) -> String {
     }
 }
 
-const AXES: [&str; 3] = ["x", "y", "z"];
+pub(crate) const AXES: [&str; 3] = ["x", "y", "z"];
 
 /// What [`MagneticModel`] needs of the phase.
 pub(crate) struct Nuclear<'a> {
@@ -870,41 +917,11 @@ impl MagneticModel {
     /// k can move where every operation keeps it or turns it into −k.
     fn add_waves(&mut self, waves: &[[f64; 3]], rotations: &[[[i32; 3]; 3]]) {
         for (w, &k) in waves.iter().enumerate() {
-            let mut directions = Vec::new();
-            if !self_opposite(k) {
-                let rows = rotations.iter().filter_map(|r| Some((r, kept(k, r)?)));
-                let rows = rows.flat_map(|(r, sign)| {
-                    (0..3).map(move |j| {
-                        let keeps = |i: usize| f64::from(sign * r[i][j] - i32::from(i == j));
-                        (0..3).map(keeps).collect::<Vec<f64>>()
-                    })
-                });
-                directions = allowed(rows.collect(), 3);
-            }
-            let away = (k.iter().map(|v| from_integer(2.0 * v) / 2.0)).fold(0.0, f64::max);
-            let first = self.own.len();
-            for (axis, _) in &directions {
-                self.own.push(Own {
-                    name: format!("k{}{}", AXES[*axis], suffix(w)),
-                    default: k[*axis],
-                    kind: Kind::Wave,
-                    reach: Some(REACH.min(0.9 * away)),
-                });
-            }
-            for i in 0..3 {
-                let by: Vec<_> = (directions.iter().enumerate())
-                    .filter(|(_, (_, direction))| direction[i].abs() > 1.0e-9)
-                    .map(|(n, (_, direction))| (first + n, direction[i]))
-                    .collect();
-                self.waves.push(Tied {
-                    name: format!("k{}{}", AXES[i], suffix(w)),
-                    reference: k[i]
-                        - (by.iter())
-                            .map(|&(n, weight)| weight * self.own[n].default)
-                            .sum::<f64>(),
-                    by,
-                });
-            }
+            let turns = rotations.iter().filter_map(|r| Some((*r, kept(k, r)?)));
+            let turns = turns.collect();
+            let still = self_opposite(k);
+            let tied = wave_ties(&mut self.own, k, turns, still, &suffix(w));
+            self.waves.extend(tied);
         }
     }
 
@@ -916,27 +933,8 @@ impl MagneticModel {
         given: &[f64],
         directions: &[(usize, Vec<f64>)],
     ) -> Result<(), EngineError> {
-        kept_by(what, &names, given, directions)?;
-        let first = self.own.len();
-        for (axis, _) in directions {
-            self.own.push(Own {
-                name: names[*axis].clone(),
-                default: given[*axis],
-                kind: Kind::Coefficient,
-                reach: None,
-            });
-        }
-        for (i, name) in names.into_iter().enumerate() {
-            let by: Vec<_> = (directions.iter().enumerate())
-                .filter(|(_, (_, direction))| direction[i].abs() > 1.0e-7)
-                .map(|(n, (_, direction))| (first + n, direction[i]))
-                .collect();
-            self.raw.push(Raw::Tied(Tied {
-                name,
-                reference: 0.0,
-                by,
-            }));
-        }
+        let tied = tie(&mut self.own, what, names, given, directions)?;
+        self.raw.extend(tied.into_iter().map(Raw::Tied));
         Ok(())
     }
 
@@ -1324,21 +1322,11 @@ impl MagneticModel {
         Ok(())
     }
 
-    pub(crate) fn wave(&self, wave: usize, own: &[f64]) -> [f64; 3] {
+    fn wave(&self, wave: usize, own: &[f64]) -> [f64; 3] {
         std::array::from_fn(|i| self.waves[3 * wave + i].at(own))
     }
 
-    /// Derivative of a propagation vector by a parameter.
-    pub(crate) fn wave_by(&self, wave: usize, own: usize) -> [f64; 3] {
-        std::array::from_fn(|i| {
-            let by = &self.waves[3 * wave + i].by;
-            by.iter()
-                .find(|(n, _)| *n == own)
-                .map_or(0.0, |(_, weight)| *weight)
-        })
-    }
-
-    pub(crate) fn wave_count(&self) -> usize {
+    fn wave_count(&self) -> usize {
         self.waves.len() / 3
     }
 
@@ -1559,6 +1547,75 @@ impl MagneticModel {
 }
 
 /// Refuses values that the directions left by the symmetry do not make up.
+/// A wave vector by what may move of it: along the directions that every rotation, given with its
+/// sign, keeps or turns around, or not at all where it is `still`.
+pub(crate) fn wave_ties(
+    own: &mut Vec<Own>,
+    k: [f64; 3],
+    turns: Vec<([[i32; 3]; 3], i32)>,
+    still: bool,
+    suffix: &str,
+) -> Vec<Tied> {
+    let mut directions = Vec::new();
+    if !still {
+        let rows = turns.iter().flat_map(|(r, sign)| {
+            (0..3).map(move |j| {
+                let keeps = |i: usize| f64::from(sign * r[i][j] - i32::from(i == j));
+                (0..3).map(keeps).collect::<Vec<f64>>()
+            })
+        });
+        directions = allowed(rows.collect(), 3);
+    }
+    let away = (k.iter().map(|v| from_integer(2.0 * v) / 2.0)).fold(0.0, f64::max);
+    let first = own.len();
+    own.extend(directions.iter().map(|(axis, _)| Own {
+        name: format!("k{}{suffix}", AXES[*axis]),
+        default: k[*axis],
+        kind: Kind::Wave,
+        reach: Some(REACH.min(0.9 * away)),
+    }));
+    let component = |i: usize| {
+        let by: Vec<_> = (directions.iter().enumerate())
+            .filter(|(_, (_, direction))| direction[i].abs() > 1.0e-9)
+            .map(|(n, (_, direction))| (first + n, direction[i]))
+            .collect();
+        let moving = by.iter().map(|&(n, weight)| weight * own[n].default);
+        Tied {
+            name: format!("k{}{suffix}", AXES[i]),
+            reference: k[i] - moving.sum::<f64>(),
+            by,
+        }
+    };
+    (0..3).map(component).collect()
+}
+
+/// Ties values, which are 0 at 0 of every parameter, to the directions they can take.
+pub(crate) fn tie(
+    own: &mut Vec<Own>,
+    what: &str,
+    names: Vec<String>,
+    given: &[f64],
+    directions: &[(usize, Vec<f64>)],
+) -> Result<Vec<Tied>, EngineError> {
+    kept_by(what, &names, given, directions)?;
+    let first = own.len();
+    own.extend(directions.iter().map(|(axis, _)| Own {
+        name: names[*axis].clone(),
+        default: given[*axis],
+        kind: Kind::Coefficient,
+        reach: None,
+    }));
+    let tied = names.into_iter().enumerate().map(|(i, name)| Tied {
+        name,
+        reference: 0.0,
+        by: (directions.iter().enumerate())
+            .filter(|(_, (_, direction))| direction[i].abs() > 1.0e-7)
+            .map(|(n, (_, direction))| (first + n, direction[i]))
+            .collect(),
+    });
+    Ok(tied.collect())
+}
+
 fn kept_by(
     what: &str,
     names: &[String],
@@ -1574,7 +1631,7 @@ fn kept_by(
         let kept = (made - given[i]).abs() <= ROUNDING * largest;
         if !kept {
             return Err(unsupported(format!(
-                "{what}: {name} = {} is against the magnetic symmetry, which leaves {made}",
+                "{what}: {name} = {} is against the symmetry, which leaves {made}",
                 given[i]
             )));
         }
@@ -1583,7 +1640,7 @@ fn kept_by(
 }
 
 impl Tied {
-    fn at(&self, own: &[f64]) -> f64 {
+    pub(crate) fn at(&self, own: &[f64]) -> f64 {
         self.reference + self.by.iter().map(|&(n, w)| w * own[n]).sum::<f64>()
     }
 }
@@ -1595,7 +1652,7 @@ fn one(c: usize) -> [Complex64; 3] {
     unit
 }
 
-fn of_crate(displacement: Displacement) -> magnetic::Displacement {
+pub(crate) fn of_crate(displacement: Displacement) -> magnetic::Displacement {
     match displacement {
         Displacement::Isotropic(u) => magnetic::Displacement::Isotropic(u),
         Displacement::Anisotropic(u) => magnetic::Displacement::Anisotropic(u),

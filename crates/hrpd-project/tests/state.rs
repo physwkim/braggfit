@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, Anomalous, BackgroundSpec, EngineError, Experiment, FormFactor, Formula, FourierMoment,
-    Interpolation, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments,
-    RadialTerm, Radiation, Sampling, ScatteringLength, State, Status, TermSpec, Weighting,
+    Harmonic, Interpolation, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, Member,
+    Modulated, ModulatedAtom, Moments, Period, RadialTerm, Radiation, Sampling, ScatteringLength,
+    State, Status, TermSpec, Weighting,
 };
 use hrpd_project::{Command, End, Method, Project, Reply};
 
@@ -888,4 +889,97 @@ fn files_give_a_resolution_and_a_background() {
     assert_eq!(names, [("0", 3.0), ("point1", 1.0), ("point2", 2.0)]);
     let state = &project.snapshot().params["pattern/background/0"].state;
     assert_eq!(*state, constant.state);
+}
+
+#[test]
+fn waves_of_a_phase_go_to_every_pattern_that_has_it() {
+    let modulated = |size: f64| Modulated {
+        operations: ["-x1,1/2+x2,1/2-x3,-x4,1", "1/2+x1,1/2-x2,-x3,-x4,1"]
+            .map(Into::into)
+            .to_vec(),
+        wave: [0.0, 0.0, 0.31],
+        period: Period::Incommensurate { order: 1 },
+        atoms: vec![ModulatedAtom {
+            site: "Pb1".into(),
+            occupancy: Vec::new(),
+            position: vec![Harmonic {
+                cosine: [0.0; 3],
+                sine: [size, 0.0, 0.0],
+            }],
+            moment: None,
+        }],
+    };
+    let set = |modulated| Command::SetModulated {
+        phase: "g".into(),
+        modulated,
+    };
+    let patterns = [
+        ("n", Radiation::Neutron),
+        ("x", Radiation::XRay { polarization: 0.5 }),
+    ];
+    let patterns = patterns.map(|(name, radiation)| {
+        let mut setup = setup(50);
+        setup.radiation = radiation;
+        Member {
+            name: name.into(),
+            weight: 1.0,
+            setup,
+        }
+    });
+    let project = Project::new(Experiment {
+        patterns: patterns.into(),
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+    .unwrap();
+    let calculated = || match project.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns,
+        other => panic!("{other:?}"),
+    };
+    let before = calculated();
+    project.execute(set(Some(modulated(0.05)))).unwrap();
+    let with = calculated();
+    assert!((0..2).all(|i| before[i].calculated != with[i].calculated));
+
+    let name = "g/Pb1/x_s1";
+    let command = Command::Set {
+        name: name.into(),
+        value: 0.04,
+    };
+    project.execute(command).unwrap();
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    let command = Command::SetState {
+        name: name.into(),
+        state: free.clone(),
+    };
+    project.execute(command).unwrap();
+    // The same again changes nothing; another one starts with its own numbers.
+    for (size, value) in [(0.05, 0.04), (0.03, 0.03)] {
+        project.execute(set(Some(modulated(size)))).unwrap();
+        let param = project.snapshot().params[name].clone();
+        assert_eq!((param.value, param.state), (value, free.clone()));
+    }
+
+    let kept = project.snapshot();
+    let mut unknown = modulated(0.03);
+    unknown.atoms[0].site = "Pb2".into();
+    let nowhere = Command::SetModulated {
+        phase: "q".into(),
+        modulated: None,
+    };
+    for (command, why) in [
+        (set(Some(unknown)), "Pb2"),
+        (nowhere, "no phase is named q"),
+    ] {
+        let refused = project.execute(command).unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+        assert!(Arc::ptr_eq(&kept, &project.snapshot()));
+    }
+    project.execute(set(None)).unwrap();
+    let now = calculated();
+    assert!((0..2).all(|i| before[i].calculated == now[i].calculated));
+    assert!(!project.snapshot().params.contains_key(name));
 }

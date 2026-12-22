@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::displacement;
 use crate::form_factors::FormFactor;
 use crate::magnetic::Magnetic;
+use crate::modulated::Modulated;
 use crate::neutron::ScatteringLength;
 use crate::restraints::{Covariance, Restrained};
 use crate::{
@@ -49,6 +50,8 @@ pub struct Phase {
     pub intensities: Option<Listing>,
     /// For neutrons. Positions, occupancies, displacements, cell and scale are those of the phase.
     pub magnetic: Option<Magnetic>,
+    /// Waves along the structure, in place of `magnetic`. The atoms of the phase are the average.
+    pub modulated: Option<Modulated>,
 }
 
 impl Phase {
@@ -69,6 +72,7 @@ impl Phase {
             shape,
             intensities,
             magnetic,
+            modulated,
         } = self;
         macro_rules! named {
             ($($field:ident),*) => { vec![$((stringify!($field), json!($field))),*] };
@@ -87,7 +91,8 @@ impl Phase {
             particle_um,
             shape,
             intensities,
-            magnetic
+            magnetic,
+            modulated
         )
     }
 
@@ -125,6 +130,7 @@ impl Phase {
             shape: None,
             intensities: None,
             magnetic: None,
+            modulated: None,
         })
     }
 }
@@ -144,9 +150,10 @@ impl Phase {
         !name.is_empty() && name.chars().all(valid) && name != "pattern"
     }
 
-    /// Same symmetry and atoms, wherever these are, and no two magnetic structures.
+    /// Same symmetry, atoms and modulation, whatever their values, and no two magnetic structures.
     pub(crate) fn same_structure(&self, other: &Self) -> bool {
         let magnetic = (&self.magnetic, &other.magnetic);
+        let modulated = (&self.modulated, &other.modulated);
         let (own, other) = (&self.structure, &other.structure);
         let mut pairs = own.sites.iter().zip(&other.sites);
         own.space_group == other.space_group
@@ -156,6 +163,11 @@ impl Phase {
             && match magnetic {
                 (Some(own), Some(other)) => own.same_structure(other),
                 _ => true,
+            }
+            && match modulated {
+                (Some(own), Some(other)) => own.same_structure(other),
+                (None, None) => true,
+                _ => false,
             }
     }
 

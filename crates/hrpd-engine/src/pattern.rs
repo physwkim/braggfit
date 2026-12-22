@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc as Shared, OnceLock};
 
+use hrpd_magnetic::Complex64;
 use phasesmith_crystallography::{
     CellGeometry, P1ParameterLayout, ScatteringAmplitudeUnit, ScatteringBatch,
     StructureFactorBatchView, UnitCell, calculate_powder_structure_factor_selected_with_context,
@@ -21,6 +22,7 @@ use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, SiteNow};
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
 };
+use crate::modulated::{ModulatedModel, Satellite, Waves};
 use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Bins, Nodes};
 use crate::shapes::{Analytic, PeakShape, Symmetric};
@@ -46,7 +48,7 @@ const HIGHEST: f64 = 179.0;
 /// A reflection outside the data belongs to the model when its tail reaches this fraction of the
 /// highest calculated point inside them.
 const TAIL: f64 = 1.0e-4;
-/// d (Å) from which a magnetic reflection counts as the origin.
+/// d (Å) from which a satellite counts as the origin.
 const LONGEST: f64 = 1.0e4;
 
 pub(crate) const WAVELENGTH: &str = "pattern/wavelength";
@@ -146,10 +148,11 @@ struct PhaseModel {
     /// Index in `anomalous` for every emission line.
     set: Vec<usize>,
     warnings: Vec<String>,
-    magnetic: Option<MagneticModel>,
-    /// Of the nuclear structure. `multiplicity` and `tails` go on with the magnetic reflections.
+    waves: Option<Waves>,
+    /// Of the space group. `multiplicity` and `tails` go on with the satellites, which are magnetic
+    /// or all that a modulated structure has.
     hkl: Vec<[i32; 3]>,
-    satellites: Vec<hrpd_magnetic::Reflection>,
+    satellites: Vec<Satellite>,
     multiplicity: Vec<usize>,
     /// Largest value inside the data, for any cell the bounds allow, as a fraction of the
     /// highest calculated point; infinite for a reflection that can lie inside them.
@@ -525,7 +528,7 @@ impl PhaseModel {
         let fixed = (phase.intensities.as_ref())
             .map(|own| FixedIntensities::new(phase, own.amount, &own.reflections));
         let atoms = phase.atoms();
-        let sites = atoms
+        let mut sites = atoms
             .iter()
             .map(|site| {
                 SiteCoordinateModel::new(
@@ -544,7 +547,7 @@ impl PhaseModel {
                     })
                 })
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<SiteModel>, _>>()?;
         let lattice_names = lattice
             .parameter_names()
             .iter()
@@ -569,10 +572,26 @@ impl PhaseModel {
             }
         };
         warnings.extend(adapted(phase)?);
-        let magnetic = magnetic(phase, setup)?;
-        if let Some(magnetic) = &magnetic {
-            let told = magnetic.warnings.iter();
-            warnings.extend(told.map(|warning| format!("{}: {warning}", phase.name)));
+        let waves = waves(phase, setup)?;
+        match &waves {
+            None => {}
+            Some(Waves::Magnetic(magnetic)) => {
+                let told = magnetic.warnings.iter();
+                warnings.extend(told.map(|warning| format!("{}: {warning}", phase.name)));
+            }
+            Some(Waves::Modulated(modulated)) => {
+                for (s, (site, atom)) in sites.iter_mut().zip(atoms).enumerate() {
+                    let free = site.directions.len();
+                    (site.directions).retain(|(_, direction)| !modulated.holds(s, *direction));
+                    if site.directions.len() < free {
+                        warnings.push(format!(
+                            "{}/{}: held in place along the axis on which the phase of its waves \
+                             depends",
+                            phase.name, atom.site_id
+                        ));
+                    }
+                }
+            }
         }
         let mut anomalous: Vec<Vec<[f64; 2]>> = Vec::new();
         let set = values.into_iter().map(|values| {
@@ -601,7 +620,7 @@ impl PhaseModel {
             anomalous,
             set,
             warnings,
-            magnetic,
+            waves,
             hkl: Vec::new(),
             satellites: Vec::new(),
             multiplicity: Vec::new(),
@@ -612,7 +631,7 @@ impl PhaseModel {
 }
 
 impl PhaseModel {
-    /// Of nuclear and magnetic reflections.
+    /// Of the space group's reflections and the satellites.
     fn count(&self) -> usize {
         self.hkl.len() + self.satellites.len()
     }
@@ -620,19 +639,21 @@ impl PhaseModel {
     fn indices(&self, own: &[f64]) -> Vec<[f64; 3]> {
         let nuclear = self.hkl.iter().map(|hkl| hkl.map(f64::from));
         let satellites = self.satellites.iter().map(|satellite| {
-            let wave = match &self.magnetic {
-                Some(magnetic) => magnetic.wave(satellite.wave, own),
-                None => [0.0; 3],
-            };
-            std::array::from_fn(|i| f64::from(satellite.hkl[i]) + wave[i])
+            let waves = self.waves.as_ref();
+            let along = waves.map_or([0.0; 3], |waves| waves.along(satellite, own));
+            std::array::from_fn(|i| f64::from(satellite.hkl[i]) + along[i])
         });
         nuclear.chain(satellites).collect()
     }
 
     /// What tells the reflections of a phase from each other, whatever its cell.
-    fn labels(&self) -> impl Iterator<Item = (Option<usize>, [i32; 3])> {
+    fn labels(&self) -> impl Iterator<Item = (Option<(usize, i32)>, [i32; 3])> {
         let nuclear = self.hkl.iter().map(|&hkl| (None, hkl));
-        nuclear.chain(self.satellites.iter().map(|s| (Some(s.wave), s.hkl)))
+        nuclear.chain(
+            self.satellites
+                .iter()
+                .map(|s| (Some((s.wave, s.order)), s.hkl)),
+        )
     }
 
     /// Whether the intensities are areas of the reference line, which have every correction but
@@ -642,46 +663,63 @@ impl PhaseModel {
     }
 }
 
-fn magnetic(phase: &Phase, setup: &Setup) -> Result<Option<MagneticModel>, EngineError> {
-    let Some(spec) = &phase.magnetic else {
-        return Ok(None);
-    };
+fn waves(phase: &Phase, setup: &Setup) -> Result<Option<Waves>, EngineError> {
     let refuse = |why: &str| Err(unsupported(format!("{}: {why}", phase.name)));
-    if setup.radiation != Radiation::Neutron {
-        return refuse("a magnetic structure is for neutrons, not for X-rays");
+    let neutrons = setup.radiation == Radiation::Neutron;
+    match (&phase.magnetic, &phase.modulated) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => {
+            return refuse("a modulated structure has its moments itself, not beside it");
+        }
+        (Some(_), _) if !neutrons => {
+            return refuse("a magnetic structure is for neutrons, not for X-rays");
+        }
+        _ => {}
     }
     if phase.intensities.is_some() {
-        return refuse("a magnetic structure needs the atoms, not a list of intensities");
+        return refuse(
+            "a magnetic or modulated structure needs the atoms, not a list of intensities",
+        );
     }
-    let mut sites = Vec::new();
-    for site in &phase.structure.sites {
-        let displacement = match &site.anisotropic_displacement {
-            Some(tensor) => Displacement::Anisotropic(site_tensor(
-                phase,
-                tensor.u_cif_angstrom2,
-                site.fractional_xyz,
-            )?),
-            None => Displacement::Isotropic(site.u_iso_angstrom2.unwrap_or(DEFAULT_U_ISO)),
-        };
-        sites.push(SiteNow {
-            position: site.fractional_xyz,
-            occupancy: site.occupancy,
-            displacement,
-        });
-    }
-    let labels = phase.structure.sites.iter();
-    let operations = phase.structure.space_group.operations().iter();
-    let nuclear = Nuclear {
-        cell: phase.cell(),
-        labels: labels.map(|site| site.site_id.as_str()).collect(),
-        sites,
-        group: operations
-            .map(|operation| (operation.rotation(), operation.apply_fractional([0.0; 3])))
-            .collect(),
+    let nuclear = phase.nuclear()?;
+    let made = match (&phase.magnetic, &phase.modulated) {
+        (Some(spec), _) => MagneticModel::new(spec, &nuclear).map(Waves::Magnetic),
+        (_, Some(spec)) => ModulatedModel::new(spec, &nuclear, neutrons).map(Waves::Modulated),
+        _ => return Ok(None),
     };
-    MagneticModel::new(spec, &nuclear)
-        .map(Some)
+    made.map(Some)
         .map_err(|error| unsupported(format!("{}: {error}", phase.name)))
+}
+
+impl Phase {
+    pub(crate) fn nuclear(&self) -> Result<Nuclear<'_>, EngineError> {
+        let mut sites = Vec::new();
+        for site in &self.structure.sites {
+            let displacement = match &site.anisotropic_displacement {
+                Some(tensor) => Displacement::Anisotropic(site_tensor(
+                    self,
+                    tensor.u_cif_angstrom2,
+                    site.fractional_xyz,
+                )?),
+                None => Displacement::Isotropic(site.u_iso_angstrom2.unwrap_or(DEFAULT_U_ISO)),
+            };
+            sites.push(SiteNow {
+                position: site.fractional_xyz,
+                occupancy: site.occupancy,
+                displacement,
+            });
+        }
+        let labels = self.structure.sites.iter();
+        let operations = self.structure.space_group.operations().iter();
+        Ok(Nuclear {
+            cell: self.cell(),
+            labels: labels.map(|site| site.site_id.as_str()).collect(),
+            sites,
+            group: operations
+                .map(|operation| (operation.rotation(), operation.apply_fractional([0.0; 3])))
+                .collect(),
+        })
+    }
 }
 
 /// Derivatives of [`displacement::unit`] by one angle (degrees⁻¹).
@@ -885,7 +923,7 @@ impl<'a> Model<'a> {
                     ),
                 }
             }
-            for (i, own) in model.magnetic.iter().flat_map(|m| m.own.iter().enumerate()) {
+            for (i, own) in model.waves.iter().flat_map(|w| w.own().iter().enumerate()) {
                 let slot = match own.kind {
                     Kind::Wave => Slot::Wave(p, i),
                     Kind::Coefficient => Slot::Moment(p, i),
@@ -981,7 +1019,7 @@ impl<'a> Model<'a> {
         let (phase, rest) = name.split_once('/')?;
         let p = (self.setup.phases.iter()).position(|other| other.name == phase)?;
         let (model, structure) = (&self.phases[p], &self.setup.phases[p].structure);
-        if let Some((value, sources)) = model.magnetic.as_ref().and_then(|m| m.absent(rest)) {
+        if let Some((value, sources)) = model.waves.as_ref().and_then(|w| w.absent(rest)) {
             let sources = sources.iter().map(|source| format!("{phase}/{source}"));
             return Some(governed(name, value, &sources.collect::<Vec<_>>()));
         }
@@ -1089,8 +1127,8 @@ impl<'a> Model<'a> {
 
     /// Between which a component of a propagation vector may move.
     fn wave_bounds(&self, p: usize, i: usize, params: &Params) -> Result<[f64; 2], EngineError> {
-        let own = self.phases[p].magnetic.iter().flat_map(|m| &m.own).nth(i);
-        let own = own.expect("a slot of the magnetic structure");
+        let own = self.phases[p].waves.iter().flat_map(|w| w.own()).nth(i);
+        let own = own.expect("a slot of the waves");
         let reach = own.reach.unwrap_or(f64::INFINITY);
         let mut bounds = [own.default - reach, own.default + reach];
         let name = format!("{}/{}", self.setup.phases[p].name, own.name);
@@ -1100,9 +1138,9 @@ impl<'a> Model<'a> {
         Ok(bounds)
     }
 
-    /// The values of [`MagneticModel::own`].
+    /// The values of [`Waves::own`].
     fn own(&self, p: usize, params: &Params) -> Result<Vec<f64>, EngineError> {
-        let own = self.phases[p].magnetic.iter().flat_map(|m| &m.own);
+        let own = self.phases[p].waves.iter().flat_map(|w| w.own());
         own.map(|own| {
             value(
                 params,
@@ -1120,8 +1158,8 @@ impl<'a> Model<'a> {
     pub fn idle(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         let mut found = Vec::new();
         for (p, phase) in self.phases.iter().enumerate() {
-            if let Some(magnetic) = &phase.magnetic {
-                let idle = magnetic.idle(self.cell(p, params)?, &self.own(p, params)?)?;
+            if let Some(waves) = &phase.waves {
+                let idle = waves.idle(self.cell(p, params)?, &self.own(p, params)?)?;
                 let names = idle.iter().map(|own| &own.name);
                 found.extend(names.map(|name| format!("{}/{name}", self.setup.phases[p].name)));
             }
@@ -1136,16 +1174,16 @@ impl<'a> Model<'a> {
         params: &Params,
         corners: &[[f64; 6]],
     ) -> Result<Vec<f64>, EngineError> {
-        let Some(magnetic) = &self.phases[p].magnetic else {
+        let Some(waves) = &self.phases[p].waves else {
             return Ok(Vec::new());
         };
         let own = self.own(p, params)?;
-        let mut reach = vec![0.0; magnetic.wave_count()];
-        for i in (0..own.len()).filter(|&i| magnetic.own[i].kind != Kind::Coefficient) {
+        let mut reach = vec![0.0; waves.wave_count()];
+        for i in (0..own.len()).filter(|&i| waves.own()[i].kind != Kind::Coefficient) {
             let [low, high] = self.wave_bounds(p, i, params)?;
             let step = (own[i] - low).abs().max((high - own[i]).abs());
             for (wave, reach) in reach.iter_mut().enumerate() {
-                let moved = magnetic.wave_by(wave, i).map(|v| v * step);
+                let moved = waves.wave_by(wave, i).map(|v| v * step);
                 let lengths = corners
                     .iter()
                     .map(|&cell| Metric::new(cell).q_squared(moved).0);
@@ -1155,9 +1193,9 @@ impl<'a> Model<'a> {
         Ok(reach)
     }
 
-    /// The magnetic structure; `None` for a phase without one.
-    fn magnetic(&self, p: usize, params: &Params) -> Result<Option<Now>, EngineError> {
-        let Some(magnetic) = &self.phases[p].magnetic else {
+    /// The magnetic or modulated structure; `None` for a phase without one.
+    fn waves(&self, p: usize, params: &Params) -> Result<Option<Now>, EngineError> {
+        let Some(waves) = &self.phases[p].waves else {
             return Ok(None);
         };
         let sites = (self.coordinates(p, params)?.into_iter())
@@ -1170,7 +1208,7 @@ impl<'a> Model<'a> {
                 displacement,
             })
             .collect();
-        let made = magnetic.at(self.cell(p, params)?, &sites, &self.own(p, params)?);
+        let made = waves.at(self.cell(p, params)?, &sites, &self.own(p, params)?);
         made.map(Some)
             .map_err(|error| unsupported(format!("{}: {error}", self.setup.phases[p].name)))
     }
@@ -1239,16 +1277,17 @@ impl<'a> Model<'a> {
             let corners = corners.collect::<Result<Vec<_>, EngineError>>()?;
             let group = model.lattice.space_group();
             let cell = cell_array(&cell);
-            let (mut hkl, mut multiplicity) = match &model.magnetic {
-                Some(magnetic) if !magnetic.nuclear => (Vec::new(), Vec::new()),
+            let (mut hkl, mut multiplicity) = match &model.waves {
+                Some(waves) if !waves.nuclear() => (Vec::new(), Vec::new()),
                 _ => reflections(group, cell, &corners, shortest, high)?,
             };
             let mut satellites = Vec::new();
-            if let Some(magnetic) = self.magnetic(p, params)? {
+            if let Some(now) = self.waves(p, params)? {
+                let order = model.waves.as_ref().map_or(0, Waves::highest_order);
                 let reach = self.wave_reach(p, params, &corners)?;
-                let reach = reach.into_iter().fold(0.0, f64::max);
+                let reach = f64::from(order) * reach.into_iter().fold(0.0, f64::max);
                 let least = smallest_spacing(cell, &corners, shortest, high)?;
-                satellites = magnetic.reflections((least.recip() + reach).recip())?;
+                satellites = now.reflections((least.recip() + reach).recip())?;
                 satellites.retain(|satellite| satellite.spacing < LONGEST);
                 multiplicity.extend(satellites.iter().map(|s| s.multiplicity as usize));
             }
@@ -1273,9 +1312,9 @@ impl<'a> Model<'a> {
                 let mut flags = keep.iter();
                 values.retain(|_| *flags.next().expect("same length"));
             }
-            let (nuclear, magnetic) = keep.split_at(phase.hkl.len());
+            let (nuclear, satellites) = keep.split_at(phase.hkl.len());
             only(&mut phase.hkl, nuclear);
-            only(&mut phase.satellites, magnetic);
+            only(&mut phase.satellites, satellites);
             only(&mut phase.multiplicity, keep);
             only(&mut phase.tails, keep);
             if phase.fixed.is_some() {
@@ -1443,7 +1482,7 @@ impl<'a> Model<'a> {
         }
         let reach = self.wave_reach(p, params, &corners)?;
         for (range, satellite) in ranges[phase.hkl.len()..].iter_mut().zip(&phase.satellites) {
-            let reach = reach[satellite.wave];
+            let reach = f64::from(satellite.order.abs()) * reach[satellite.wave];
             *range = [
                 (range[0].recip() + reach).recip(),
                 (range[1].recip() - reach).max(LONGEST.recip()).recip(),
@@ -1618,7 +1657,8 @@ impl<'a> Model<'a> {
     /// A reflection of phase `p` at its Bragg angle; `None` when Bragg's law has no solution.
     /// Of a phase, whether reflection `r` is a magnetic one.
     fn is_magnetic(&self, p: usize, r: usize) -> bool {
-        r >= self.phases[p].hkl.len()
+        let phase = &self.phases[p];
+        r >= phase.hkl.len() && phase.waves.as_ref().is_some_and(Waves::is_magnetic)
     }
 
     fn ray(
@@ -1895,8 +1935,21 @@ impl<'a> Model<'a> {
             let xyz = self.coordinates(p, params)?;
             let occupancy = self.site_values(p, params, "occ")?;
             let displacements = self.displacements(p, params)?;
-            if let (Some(magnetic), Some(spec)) = (&self.phases[p].magnetic, &mut phase.magnetic) {
-                *spec = magnetic.refined(spec, self.cell(p, params)?, &self.own(p, params)?)?;
+            let own = self.own(p, params)?;
+            match &self.phases[p].waves {
+                None => {}
+                Some(Waves::Magnetic(magnetic)) => {
+                    if let Some(spec) = &mut phase.magnetic {
+                        *spec = magnetic.refined(spec, self.cell(p, params)?, &own)?;
+                    }
+                }
+                Some(Waves::Modulated(modulated)) => {
+                    if let Some(spec) = &mut phase.modulated {
+                        let sites = phase.structure.sites.iter();
+                        let labels: Vec<&str> = sites.map(|site| site.site_id.as_str()).collect();
+                        *spec = modulated.refined(spec, &labels, &own);
+                    }
+                }
             }
             let cell = phase.structure.cell;
             let atoms = xyz.len();
@@ -1943,22 +1996,33 @@ impl<'a> Model<'a> {
         let sets = self.phases[p].anomalous.iter();
         let sets = sets.map(|set| self.structure(p, nuclear, params, set));
         let mut structures = sets.collect::<Result<Vec<_>, _>>()?;
-        if let Some(magnetic) = self.magnetic(p, params)? {
-            let satellites = &self.phases[p].satellites;
-            let strengths = execution().map_ordered(satellites.len(), 16, |r| {
-                let strength = magnetic.evaluate(&satellites[r]);
-                let by: Vec<_> = magnetic.derivatives(&strength).collect();
-                (strength.intensity, by)
-            });
-            for structure in &mut structures {
-                self.add_magnetic(p, structure, &strengths);
+        if let Some(now) = self.waves(p, params)? {
+            let phase = &self.phases[p];
+            let satellites = &phase.satellites;
+            let s: Vec<f64> = d[phase.hkl.len()..].iter().map(|d| 0.5 / d).collect();
+            let lengths = phase.scattering.evaluate(&s)?;
+            for (structure, set) in structures.iter_mut().zip(&phase.anomalous) {
+                let strengths = execution().map_ordered(satellites.len(), 16, |r| {
+                    let strength = now.evaluate(&satellites[r], |site, _| {
+                        let at = r * lengths.site_count + site;
+                        let [f1, f2] = set[site];
+                        let by = Complex64::new(lengths.d_real_d_s[at], lengths.d_imag_d_s[at]);
+                        (
+                            Complex64::new(lengths.real[at] + f1, lengths.imag[at] + f2),
+                            by / (2.0 * s[r]),
+                        )
+                    });
+                    let by: Vec<_> = now.derivatives(&strength).collect();
+                    (strength.intensity, by)
+                });
+                self.add_satellites(p, structure, &strengths);
             }
         }
         Ok(structures)
     }
 
-    /// Goes on with the magnetic reflections in every column.
-    fn add_magnetic(
+    /// Goes on with the satellites in every column.
+    fn add_satellites(
         &self,
         p: usize,
         structure: &mut Structure,
@@ -1982,7 +2046,7 @@ impl<'a> Model<'a> {
         if phase.sites.iter().any(|site| site.tensors.is_some()) {
             structure.by_tensor = wider(&structure.by_tensor, 6 * phase.sites.len());
         }
-        let own = phase.magnetic.as_ref().map_or(0, |m| m.own.len());
+        let own = phase.waves.as_ref().map_or(0, |w| w.own().len());
         structure.by_own = vec![0.0; own * count];
         for (r, (intensity, slopes)) in (nuclear..).zip(strengths) {
             structure.intensity.push(*intensity);
@@ -2267,7 +2331,7 @@ impl<'a> Model<'a> {
         // In reciprocal lattice units; the error goes with its fourth power.
         const STEP: f64 = 1.0e-3;
         let phase = &self.phases[p];
-        let Some(magnetic) = &phase.magnetic else {
+        let Some(waves) = &phase.waves else {
             return Ok(Vec::new());
         };
         let at = self.values(params)?;
@@ -2277,8 +2341,9 @@ impl<'a> Model<'a> {
             if owner != p || r < phase.hkl.len() {
                 return Turn::default();
             }
-            let wave = phase.satellites[r - phase.hkl.len()].wave;
-            let direction = magnetic.wave_by(wave, i);
+            let satellite = &phase.satellites[r - phase.hkl.len()];
+            let direction = waves.wave_by(satellite.wave, i);
+            let direction = direction.map(|v| f64::from(satellite.order) * v);
             if direction == [0.0; 3] {
                 return Turn::default();
             }
@@ -3995,12 +4060,85 @@ mod tests {
         }
     }
 
+    fn modulated(radiation: Radiation) -> Setup {
+        use crate::{Harmonic, ModulatedAtom, ModulatedMoment};
+        let crate::Moments::Atoms(atoms) = magnetic(&[[0.0; 3]], true).moments else {
+            unreachable!()
+        };
+        let mut setup = directional(&[[0.0; 3]], true);
+        setup.radiation = radiation;
+        setup.phases[0].magnetic = None;
+        let position = vec![
+            Harmonic {
+                cosine: [0.020, -0.011, 0.008],
+                sine: [0.006, 0.013, -0.015],
+            },
+            Harmonic {
+                cosine: [0.002, 0.004, -0.003],
+                sine: [0.003, -0.005, 0.005],
+            },
+        ];
+        let one = ModulatedAtom {
+            site: "Pb1".into(),
+            occupancy: vec![[-0.12, 0.05]],
+            position: position.clone(),
+            moment: Some(ModulatedMoment {
+                form_factor: atoms[0].form_factor.clone(),
+                mean: [0.5, 0.3, -1.1],
+                waves: vec![Harmonic {
+                    cosine: [1.2, -0.7, 2.1],
+                    sine: [0.4, 1.5, -0.3],
+                }],
+            }),
+        };
+        let two = ModulatedAtom {
+            site: "O1".into(),
+            occupancy: Vec::new(),
+            position: position[..1].to_vec(),
+            moment: None,
+        };
+        setup.phases[0].modulated = Some(crate::Modulated {
+            operations: (["-x+1/2,-y,z+1/2,x4+1/2", "-x,y+1/2,-z+1/2,-x4"])
+                .map(String::from)
+                .into(),
+            wave: [0.0, 0.0, 0.29],
+            period: crate::Period::Incommensurate { order: 2 },
+            atoms: vec![one, two],
+        });
+        setup
+    }
+
+    const X_RAYS: Radiation = Radiation::XRay { polarization: 0.5 };
+
+    #[test]
+    fn modulated_derivatives_match_finite_differences() {
+        for radiation in [Radiation::Neutron, X_RAYS] {
+            let mut setup = modulated(radiation);
+            let second = Line {
+                wavelength: 1.004 * setup.lines[0].wavelength,
+                weight: 0.5,
+                ..setup.lines[0]
+            };
+            setup.lines.push(second);
+            check_setup(&setup, &Intensities::Structure, true);
+            check_setup(&setup, &Intensities::Extracted(&[]), false);
+        }
+    }
+
     /// Of multiplicity × |F|² and of the d-spacings, by every parameter.
     #[test]
-    fn magnetic_strengths_and_spacings_have_their_derivatives() {
-        let setup = directional(&[[0.13, 0.21, 0.0], [0.0, 0.5, 0.0]], true);
-        let params = initial_parameters(&setup).unwrap();
-        let model = Model::new(&setup).unwrap();
+    fn strengths_and_spacings_of_satellites_have_their_derivatives() {
+        // A wave on the zone boundary stays there.
+        let magnetic = directional(&[[0.13, 0.21, 0.0], [0.0, 0.5, 0.0]], true);
+        satellites_have_their_derivatives(&magnetic, 3 + 9 + 3 + 2 + 6 + 3 + 18);
+        let nuclear = 3 + 9 + 3 + 2 + 6 + 1 + 2 + 12 + 6;
+        satellites_have_their_derivatives(&modulated(Radiation::Neutron), nuclear + 3 + 6);
+        satellites_have_their_derivatives(&modulated(X_RAYS), nuclear);
+    }
+
+    fn satellites_have_their_derivatives(setup: &Setup, parameters: usize) {
+        let params = initial_parameters(setup).unwrap();
+        let model = Model::new(setup).unwrap();
         let model = model.with_reflections(&params).unwrap();
         let phase = &model.phases[0];
         let count = phase.count();
@@ -4086,8 +4224,7 @@ mod tests {
                 }
             }
         }
-        // A wave on the zone boundary stays there.
-        assert_eq!(seen, 3 + 9 + 3 + 2 + 6 + 3 + 18);
+        assert_eq!(seen, parameters);
     }
 
     #[test]

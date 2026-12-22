@@ -259,6 +259,33 @@ sequence do not have these checks.
   along c.
 - `extinction` treats nuclear and magnetic reflections at the same place separately.
 
+A phase can have waves of occupancy, position and moment along one vector k, in X-ray and neutron patterns; X-rays do not
+see the moments. It has main reflections at h and satellites at h ± n k. `[phase.magnetic]` cannot stand beside it:
+
+```toml
+[phase.modulated]                    # under its [[phase]]
+wave = [0, 0, 0.31]                  # k
+period = { incommensurate = { order = 2 } }  # satellites up to n = 2; { commensurate = { phase = 0 } } for a fraction k
+operations = ["-x1,1/2+x2,1/2-x3,-x4,1"]     # generators in superspace, the fifth item −1 with time reversal
+
+[[phase.modulated.atoms]]
+site = "Pb1"                         # label in the CIF; an atom left out has no waves
+occupancy = [[0.1, 0]]               # [cosine, sine] for n = 1, 2, …, added to the occupancy
+position = [{ cosine = [0.01, 0, 0], sine = [0.02, 0, 0] }]  # in parts of a, b, c, added to the position
+[phase.modulated.atoms.moment]       # μ_B along unit vectors parallel to a, b and c
+form_factor = { table = "magnetic_form_factors.json", ion = "Mn3+" }
+mean = [0, 0, 0]
+waves = [{ cosine = [3, 0, 0], sine = [0, -2, 0] }]
+```
+
+Every wave is cosine · cos(2π n x₄) + sine · sin(2π n x₄) with x₄ = k·r, where r is the average position of the atom in its
+own cell, not the cell at R as in `[phase.magnetic]`: the same moments are there real + i · imaginary =
+(cosine + i · sine) · exp(−2πi k·x), with x the atom's position in the cell. A commensurate wave has x₄ = k·r + `phase`, and
+k is no parameter. Without x₄ the operations must be the space group of the CIF. The parameters are `<phase>/kx` to `kz`
+and `<phase>/<atom>/occ_c1`, `occ_s1`, `x_c1`, `x_s1` and so on, `mx` to `mz` for the mean moment and `mx_c1`, `mx_s1` for
+its waves; only those that the operations leave free exist. Without an operation that turns x₄ round, the data do not
+determine where an incommensurate wave starts: fix one of its parts.
+
 X-ray form factors come from the table of Waasmaier and Kirfel, by element and charge. `form_factors` under `[[phase]]`
 sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
 s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.

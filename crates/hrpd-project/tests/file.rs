@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use hrpd_engine::{
     Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, ExtinctionModel, ExtraSize, Formula,
-    FourierMoment, HklRule, HklShift, Image, IncidentSpectrum, Internal, Interpolation, Line, Link,
-    Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments, PulseShape,
-    Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape, State, StrainComponent,
-    TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    FourierMoment, Harmonic, HklRule, HklShift, Image, IncidentSpectrum, Internal, Interpolation,
+    Line, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, Member, Modulated,
+    ModulatedAtom, ModulatedMoment, Moments, Period, PulseShape, Quantity, RadialTerm, Radiation,
+    Restraint, Sampling, SizeShape, State, StrainComponent, TermSpec, TextureAxis, TimeOfFlight,
+    Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -323,6 +324,14 @@ fn everything() -> Project {
             name: "k".into(),
             path: general.clone(),
         },
+        Command::SetModulated {
+            phase: "k".into(),
+            modulated: Some(modulated()),
+        },
+        Command::Set {
+            name: "k/O1/x_s1".into(),
+            value: 0.1 / 3.0,
+        },
     ];
     project.change(ai, commands).unwrap();
     let revision = project.snapshot().revision;
@@ -343,6 +352,35 @@ fn everything() -> Project {
     let other = Project::new(setup(30)).unwrap();
     project.import(ai, general, &other).unwrap();
     project
+}
+
+fn modulated() -> Modulated {
+    let harmonic = |cosine, sine| Harmonic { cosine, sine };
+    Modulated {
+        operations: ["-x1,1/2+x2,1/2-x3,-x4,1", "1/2+x1,1/2-x2,-x3,-x4,1"]
+            .map(Into::into)
+            .to_vec(),
+        wave: [0.0, 0.0, 0.1 + 0.2],
+        period: Period::Incommensurate { order: 1 },
+        atoms: vec![ModulatedAtom {
+            site: "O1".into(),
+            occupancy: vec![[0.1 + 0.2, 0.0]],
+            position: vec![harmonic([0.01, 0.0, 0.0], [0.02, 0.0, 0.01 / 3.0])],
+            moment: Some(ModulatedMoment {
+                form_factor: MagneticFormFactor {
+                    ion: Some("Mn3+".into()),
+                    terms: vec![RadialTerm {
+                        weight: 1.0,
+                        order: 0,
+                        gaussians: [[0.4, 12.0], [0.5, 5.0], [0.1 + 0.2, 0.5]],
+                        constant: -0.2,
+                    }],
+                },
+                mean: [0.5, 0.0, 0.1 + 0.2],
+                waves: vec![harmonic([1.0, 0.0, 0.0], [0.0, 2.0, 0.0])],
+            }),
+        }],
+    }
 }
 
 fn magnetic() -> Magnetic {

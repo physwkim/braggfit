@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Anomalous, BackgroundSpec, Body, Experiment, FormFactor, Line, Listing, Magnetic, Member,
-    Params, PeakShape, Phase, Radiation, Restraint, Sampling, ScatteringLength, Setup, Site,
-    TermSpec, Weighting,
+    Modulated, Params, PeakShape, Phase, Radiation, Restraint, Sampling, ScatteringLength, Setup,
+    Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ use crate::cut::Cuts;
 use crate::{Author, Command, Fit, Origin, ProjectError, Snapshot};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -129,6 +129,9 @@ struct SavedPhase {
     /// Since version 12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     magnetic: Option<Magnetic>,
+    /// Since version 17.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modulated: Option<Modulated>,
 }
 
 fn by_human(author: &Author) -> bool {
@@ -216,6 +219,7 @@ fn save_member(
         form_factors: phase.form_factors.clone(),
         symmetry: phase.symmetry().to_vec(),
         magnetic: phase.magnetic.clone(),
+        modulated: phase.modulated.clone(),
     });
     Ok(SavedMember {
         name: name.clone(),
@@ -323,6 +327,7 @@ fn load_member(
         phase.intensities = own.intensities;
         phase.form_factors = own.form_factors;
         phase.magnetic = own.magnetic;
+        phase.modulated = own.modulated;
         phases.push(phase);
     }
     let terms = saved.terms.iter().map(|spec| spec.build(&phases));

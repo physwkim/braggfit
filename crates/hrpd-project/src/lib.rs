@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Covariance, Debye,
     EngineError, Experiment, FormFactor, Found, Fraction, Line, Listing, Magnetic, Measured,
-    Member, Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint,
-    Sampling, ScatteringLength, Setup, State, Status, TermSpec, Texture, TimeOfFlight, Value,
-    Weighting,
+    Member, Modulated, Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained,
+    Restraint, Sampling, ScatteringLength, Setup, State, Status, TermSpec, Texture, TimeOfFlight,
+    Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -336,6 +336,13 @@ pub enum Command {
     SetMagnetic {
         phase: String,
         magnetic: Option<Magnetic>,
+    },
+    /// Waves of position, occupancy and moment along a phase in every pattern that has the phase,
+    /// or none. X-rays have no part in the moments. Values of one that is not as it was start with
+    /// its own numbers.
+    SetModulated {
+        phase: String,
+        modulated: Option<Modulated>,
     },
     /// Where f′ and f″ of a phase of a pattern come from.
     SetAnomalous {
@@ -680,6 +687,7 @@ impl Project {
             | Command::SetFormFactors { .. }
             | Command::SetScatteringLengths { .. }
             | Command::SetMagnetic { .. }
+            | Command::SetModulated { .. }
             | Command::SetAnomalous { .. }
             | Command::SetOwnWidths { .. }
             | Command::SetParticles { .. }
@@ -1123,6 +1131,9 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         Command::SetMagnetic { phase, magnetic } => {
             set_magnetic(&mut next, current, phase, magnetic.as_ref())?;
         }
+        Command::SetModulated { phase, modulated } => {
+            set_modulated(&mut next, current, phase, modulated.as_ref())?;
+        }
         Command::SetAnomalous {
             pattern,
             phase,
@@ -1396,6 +1407,37 @@ fn set_magnetic(
     }
     renew(next, current, &common)?;
     if magnetic.is_some() {
+        keep_states(next, current);
+    }
+    Ok(())
+}
+
+fn set_modulated(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    name: &str,
+    modulated: Option<&Modulated>,
+) -> Result<(), EngineError> {
+    let mut known = false;
+    for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+        if let Ok(phase) = phase_mut(&mut member.setup, name) {
+            known = true;
+            // As in `set_magnetic`.
+            phase.modulated = phase.modulated.take().filter(|own| Some(own) == modulated);
+        }
+    }
+    if !known {
+        let reason = format!("no phase is named {name}");
+        return Err(EngineError::Unsupported(reason));
+    }
+    let common = Arc::clone(&next.experiment);
+    for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+        if let Ok(phase) = phase_mut(&mut member.setup, name) {
+            phase.modulated = modulated.cloned();
+        }
+    }
+    renew(next, current, &common)?;
+    if modulated.is_some() {
         keep_states(next, current);
     }
     Ok(())
