@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::displacement;
 use crate::{
-    Anomalous, Background, Distribution, EngineError, Formula, PeakShape, RFactors, Term, upstream,
+    Anomalous, Background, Distribution, EngineError, Formula, Listing, PeakShape, RFactors, Term,
+    upstream,
 };
 
 pub(crate) const DEFAULT_U_ISO: f64 = 0.005;
@@ -34,6 +35,9 @@ pub struct Phase {
     pub particle_um: Option<f64>,
     /// `None` for that of the pattern. The parameters of its own one are named after the phase.
     pub shape: Option<PeakShape>,
+    /// Intensities in place of those of the atoms, which then have no parameters. A Le Bail fit
+    /// has no use for them.
+    pub intensities: Option<Listing>,
 }
 
 impl Phase {
@@ -67,11 +71,20 @@ impl Phase {
             own_widths: false,
             particle_um: None,
             shape: None,
+            intensities: None,
         })
     }
 }
 
 impl Phase {
+    /// The atoms that have parameters.
+    pub(crate) fn atoms(&self) -> &[CifAtomSite] {
+        match self.intensities {
+            Some(_) => &[],
+            None => &self.structure.sites,
+        }
+    }
+
     /// Of a phase and of a pattern.
     pub(crate) fn valid_name(name: &str) -> bool {
         let valid = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);

@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Anomalous, Background, Capillary, Debye, EngineError, Experiment, Extinction, ExtinctionModel,
-    ExtraSize, Formula, Harmonics, HklShift, HklShifts, Interpolation, Line, March, Measured,
-    Member, PeakShape, Phase, Plate, Points, Radiation, ResolutionFile, Roughness, Sampling, Setup,
-    Size, SizeShape, State, Strain, Term, TextureAxis, Weighting,
+    Amount, Anomalous, Background, Capillary, Debye, EngineError, Experiment, Extinction,
+    ExtinctionModel, ExtraSize, Formula, Harmonics, HklShift, HklShifts, Interpolation, Line,
+    Listing, March, Measured, Member, PeakShape, Phase, Plate, Points, Radiation, ResolutionFile,
+    Roughness, Sampling, Setup, Size, SizeShape, State, Strain, Term, TextureAxis, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
@@ -392,6 +392,16 @@ struct PhaseFile {
     particle_um: Option<f64>,
     /// In place of that of the instrument.
     shape: Option<PeakShape>,
+    /// In place of those of the atoms.
+    intensities: Option<IntensitiesEntry>,
+}
+
+/// A file with two title lines, then h, k, l, multiplicity and value.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntensitiesEntry {
+    path: PathBuf,
+    amount: Amount,
 }
 
 #[derive(Deserialize)]
@@ -502,6 +512,16 @@ impl PhaseFile {
                 }
             }
             phase.set_anisotropic(|label| patterns.iter().any(|p| matches(p, label)))?;
+        }
+        if let Some(IntensitiesEntry { path, amount }) = &self.intensities {
+            let path = directory.join(path);
+            let text = std::fs::read_to_string(&path).map_err(|error| {
+                EngineError::Unsupported(format!("{}: {error}", path.display()))
+            })?;
+            phase.intensities = Some(Listing {
+                amount: *amount,
+                reflections: hrpd_engine::read_intensities(&text)?,
+            });
         }
         Ok(phase)
     }
@@ -939,6 +959,18 @@ mod tests {
             let error = anomalous(entry).unwrap_err().to_string();
             assert!(error.starts_with(message), "{error}");
         }
+    }
+
+    #[test]
+    fn a_phase_takes_the_intensities_of_a_file() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let given = "intensities = { path = \"tiny.int\", amount = \"area\" }";
+        let input: Input = toml::from_str(&format!("{text}\n{given}")).unwrap();
+        let project = input.project(&directory).unwrap();
+        let names = project.snapshot().params.clone().into_keys();
+        let own: Vec<_> = names.filter(|name| name.starts_with("g/")).collect();
+        assert_eq!(own, ["g/a", "g/b", "g/c", "g/scale"]);
     }
 
     #[test]

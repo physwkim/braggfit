@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Anomalous, BackgroundSpec, ExtinctionModel, ExtraSize, Formula, HklRule, HklShift,
-    Interpolation, Line, Member, Radiation, SizeShape, State, TermSpec, TextureAxis, Weighting,
+    Amount, Anomalous, BackgroundSpec, ExtinctionModel, ExtraSize, Formula, HklRule, HklShift,
+    Interpolation, Line, Listed, Listing, Member, Radiation, SizeShape, State, TermSpec,
+    TextureAxis, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -117,6 +118,14 @@ fn everything() -> Project {
     second.weighting = Some(Weighting::Likelihood);
     let mut beside = second.phases[0].clone();
     beside.name = "h".into();
+    beside.intensities = Some(Listing {
+        amount: Amount::ReducedAmplitude,
+        reflections: vec![Listed {
+            hkl: [0, 0, 2],
+            multiplicity: 2,
+            value: 0.1 + 0.2,
+        }],
+    });
     beside.shape = shape(r#"{"name": "split_pseudo_voigt", "eta_right": [0.7, 0.001]}"#);
     second.phases.push(beside);
     second.shape = shape(

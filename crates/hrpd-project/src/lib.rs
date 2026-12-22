@@ -11,9 +11,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Background, BackgroundSpec, Calculation, EngineError, Experiment, Fraction, Measured, Member,
-    Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Setup, State, Status, TermSpec,
-    Texture, Value, Weighting,
+    Amount, Background, BackgroundSpec, Calculation, EngineError, Experiment, Fraction, Listing,
+    Measured, Member, Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Setup, State,
+    Status, TermSpec, Texture, Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -208,6 +208,20 @@ pub enum Command {
         name: String,
         path: PathBuf,
     },
+    /// Gives a phase of a pattern intensities in place of those of its atoms, or the atoms back.
+    SetIntensities {
+        pattern: String,
+        phase: String,
+        intensities: Option<Listing>,
+    },
+    /// As [`Self::SetIntensities`] with the list of a file: two title lines, then h, k, l,
+    /// multiplicity and value.
+    LoadIntensities {
+        pattern: String,
+        phase: String,
+        path: PathBuf,
+        amount: Amount,
+    },
     /// Makes an earlier snapshot the current one again; those since then stay in the history.
     Restore {
         revision: u64,
@@ -331,6 +345,9 @@ impl Change {
             }
             Command::LoadBackground { path, .. } => Content::Data(Arc::new(pattern(path)?)),
             Command::LoadResolution { path, .. } => {
+                Content::Text(std::fs::read_to_string(path).map_err(ProjectError::io(path))?)
+            }
+            Command::LoadIntensities { path, .. } => {
                 Content::Text(std::fs::read_to_string(path).map_err(ProjectError::io(path))?)
             }
             Command::AddPhase { name, path } => {
@@ -487,6 +504,8 @@ impl Project {
             | Command::LoadBackground { .. }
             | Command::LoadData { .. }
             | Command::AddPhase { .. }
+            | Command::SetIntensities { .. }
+            | Command::LoadIntensities { .. }
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
             Command::Show { revision } => self.owned().at(revision).map(Reply::Snapshot),
             Command::History => Ok(Reply::History(self.owned().history.clone())),
@@ -734,6 +753,26 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 next.params.entry(name).or_insert(param);
             }
         }
+        Command::SetIntensities {
+            pattern,
+            phase,
+            intensities,
+        } => set_intensities(&mut next, current, pattern, phase, intensities.clone())?,
+        Command::LoadIntensities {
+            pattern,
+            phase,
+            amount,
+            ..
+        } => {
+            let Content::Text(text) = &change.content else {
+                unreachable!("read before");
+            };
+            let listing = Listing {
+                amount: *amount,
+                reflections: hrpd_engine::read_intensities(text)?,
+            };
+            set_intensities(&mut next, current, pattern, phase, Some(listing))?;
+        }
         other => {
             return Err(EngineError::Unsupported(format!(
                 "{other:?} is not a change of the current snapshot"
@@ -840,6 +879,24 @@ fn set_background(
     renew(next, current, &common)
 }
 
+fn set_intensities(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    pattern: &str,
+    name: &str,
+    intensities: Option<Listing>,
+) -> Result<(), EngineError> {
+    let own = phase_mut(&mut member(next, pattern)?.setup, name)?;
+    own.intensities = intensities;
+    let common = Arc::clone(&next.experiment);
+    renew(next, current, &common)
+}
+
+fn phase_mut<'a>(setup: &'a mut Setup, name: &str) -> Result<&'a mut Phase, EngineError> {
+    let found = setup.phases.iter_mut().find(|phase| phase.name == name);
+    found.ok_or_else(|| EngineError::Unsupported(format!("no phase is named {name}")))
+}
+
 fn slot<'a>(
     snapshot: &'a mut Snapshot,
     pattern: &str,
@@ -849,9 +906,7 @@ fn slot<'a>(
     let Some(name) = phase else {
         return Ok(&mut setup.shape);
     };
-    let found = setup.phases.iter_mut().find(|phase| phase.name == name);
-    let found = found.map(|phase| &mut phase.shape);
-    found.ok_or_else(|| EngineError::Unsupported(format!("no phase is named {name}")))
+    Ok(&mut phase_mut(setup, name)?.shape)
 }
 
 fn member<'a>(snapshot: &'a mut Snapshot, name: &str) -> Result<&'a mut Member, EngineError> {

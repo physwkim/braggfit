@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, BackgroundSpec, Experiment, Line, Member, Params, PeakShape, Phase, Radiation,
-    Sampling, Setup, Site, TermSpec, Weighting,
+    Anomalous, BackgroundSpec, Experiment, Line, Listing, Member, Params, PeakShape, Phase,
+    Radiation, Sampling, Setup, Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Author, Command, Origin, ProjectError, Snapshot};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -103,6 +103,9 @@ struct SavedPhase {
     /// Since version 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shape: Option<PeakShape>,
+    /// Since version 7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    intensities: Option<Listing>,
 }
 
 fn by_human(author: &Author) -> bool {
@@ -183,6 +186,7 @@ fn save_member(
         own_widths: phase.own_widths,
         particle_um: phase.particle_um,
         shape: phase.shape,
+        intensities: phase.intensities.clone(),
     });
     Ok(SavedMember {
         name: name.clone(),
@@ -257,6 +261,7 @@ fn load_member(
         phase.own_widths = own.own_widths;
         phase.particle_um = own.particle_um;
         phase.shape = own.shape;
+        phase.intensities = own.intensities;
         phases.push(phase);
     }
     let terms = saved.terms.iter().map(|spec| spec.build(&phases));

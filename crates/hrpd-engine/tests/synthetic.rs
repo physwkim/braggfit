@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Asymmetry, Capillary, Control, EngineError, Extinction, ExtinctionModel, Formula,
-    Line, March, Outcome, Params, PeakShape, Phase, Plate, Radiation, Roughness, Sampling, Setup,
-    Split, State, Status, Symmetric, TextureAxis, Weighting, lebail, rietveld,
+    Amount, Anomalous, Asymmetry, Capillary, Control, EngineError, Extinction, ExtinctionModel,
+    Formula, Line, Listed, Listing, March, Outcome, Params, PeakShape, Phase, Plate, Radiation,
+    Roughness, Sampling, Setup, Split, State, Status, Symmetric, TextureAxis, Weighting, lebail,
+    rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -439,6 +440,48 @@ const OWN_WIDTHS: Case = Case {
     ..RIETVELD
 };
 
+/// Areas of LaB6 made up for the test, in the place of its atoms.
+const GIVEN: Case = Case {
+    prepare: |setup| {
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+        let mut second = Phase::from_cif("h", &cif).unwrap();
+        let mut reflections = Vec::new();
+        for h in 1..6i32 {
+            for (k, l) in (0..=h).flat_map(|k| (0..=k).map(move |l| (k, l))) {
+                let signs = 1 << [h, k, l].iter().filter(|i| **i != 0).count();
+                let orders = match (h == k, k == l) {
+                    (true, true) => 1,
+                    (false, false) => 6,
+                    _ => 3,
+                };
+                reflections.push(Listed {
+                    hkl: [h, k, l],
+                    multiplicity: signs * orders,
+                    value: f64::from(30 + 17 * (h + 2 * k + 5 * l) % 40),
+                });
+            }
+        }
+        second.intensities = Some(Listing {
+            amount: Amount::Area,
+            reflections,
+        });
+        setup.phases.push(second);
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("h/scale", 1.0),
+        ("h/a", 4.1569),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// In the oblique cell every U_ij of both atoms is free.
 const TENSORS: Case = Case {
     cif: "tests/data/oblique.cif",
@@ -731,6 +774,16 @@ fn plate_recovers_the_truth() {
 #[test]
 fn plate_pulls_are_standard_normal() {
     pulls_are_standard_normal(&PLATE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn given_intensities_recover_the_truth() {
+    recovers_the_truth(&GIVEN);
+}
+
+#[test]
+fn given_intensities_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&GIVEN, [0.432, 0.705, 1.316]);
 }
 
 #[test]

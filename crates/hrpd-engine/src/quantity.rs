@@ -108,7 +108,9 @@ impl<'a> Quantities<'a> {
                 "the correction for microabsorption is for X-rays, not for neutrons".into(),
             ));
         }
-        if setup.phases.len() < 2 {
+        // A phase of given intensities has a scale that says nothing about its mass.
+        let given = setup.phases.iter().any(|phase| phase.intensities.is_some());
+        if setup.phases.len() < 2 || given {
             return Ok(None);
         }
         let atoms = setup.phases.iter().map(|phase| {

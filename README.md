@@ -125,6 +125,12 @@ differ in size or strain. With widths of every phase free, those of the pattern 
 and kept to the site symmetry; a CIF that gives Uani or Bani does so by itself. A tensor that is not positive
 definite is reported.
 
+`intensities = { path = "h.int", amount = "area" }` under `[[phase]]` puts the reflections of a file in the place of its
+atoms, so that only scale, cell and profile are refined: two title lines, then h k l multiplicity value. `amount` is
+`"area"` (as extracted, corrections included), `"strength"` (multiplicity × |F|²), `"amplitude"` (|F|) or
+`"reduced_amplitude"` (|F| of the primitive cell without the centre of symmetry). A fit names the reflections the
+file lacks; a mixture with such a phase has no weight fractions.
+
 Mixtures print weight fractions. `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption
 (Brindley 1945). The sizes are never refined and change neither the fit nor any other value, so an assumed one goes
 straight into the fractions. The correction holds for small contrast only; a warning says when it depends on the angle.

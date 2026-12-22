@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    BackgroundSpec, EngineError, Experiment, Formula, Interpolation, Member, State, Status,
-    TermSpec, Weighting,
+    Amount, BackgroundSpec, EngineError, Experiment, Formula, Interpolation, Listed, Listing,
+    Member, State, Status, TermSpec, Weighting,
 };
 use hrpd_project::{Command, End, Method, Project, Reply};
 
@@ -39,6 +39,47 @@ fn every_weighting_can_be_chosen() {
         let counted = weighting == Weighting::Likelihood;
         assert_eq!(outcome.deviance.is_some(), counted);
     }
+}
+
+#[test]
+fn a_phase_takes_given_intensities_and_its_atoms_back() {
+    let project = project(50);
+    let atoms = values(&project, "g/Pb1/");
+    assert!(!atoms.is_empty());
+    project
+        .execute(Command::Set {
+            name: "g/scale".into(),
+            value: 7.0,
+        })
+        .unwrap();
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("given.int");
+    std::fs::write(&path, "one\ntwo\n0 0 2 2 30.0\n0 1 1 4 20.0\n").unwrap();
+    let load = Command::LoadIntensities {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        path,
+        amount: Amount::Area,
+    };
+    project.execute(load).unwrap();
+    assert!(values(&project, "g/Pb1/").is_empty());
+    assert_eq!(values(&project, "g/scale")[0].1, 7.0);
+    let set = |intensities| Command::SetIntensities {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        intensities,
+    };
+    let half = Listing {
+        amount: Amount::Area,
+        reflections: vec![Listed {
+            hkl: [0, 1, 1],
+            multiplicity: 2,
+            value: 1.0,
+        }],
+    };
+    let refused = project.execute(set(Some(half))).unwrap_err().to_string();
+    assert!(refused.contains("the list has 2 reflections"), "{refused}");
+    project.execute(set(None)).unwrap();
+    assert_eq!(values(&project, "g/Pb1/"), atoms);
 }
 
 #[test]

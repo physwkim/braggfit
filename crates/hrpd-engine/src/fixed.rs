@@ -33,6 +33,14 @@ pub struct Listed {
     pub value: f64,
 }
 
+/// What stands in the place of the atoms of a phase.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listing {
+    pub amount: Amount,
+    pub reflections: Vec<Listed>,
+}
+
 /// Reads two title lines and then h, k, l, multiplicity and value on each line; what follows on
 /// a line is ignored.
 pub fn read_intensities(text: &str) -> Result<Vec<Listed>, EngineError> {

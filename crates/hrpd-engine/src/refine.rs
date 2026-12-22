@@ -43,7 +43,7 @@ pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Param
 /// One common phase scale from linear least squares against the starting background. A pattern
 /// with a phase without atoms has none: it serves a Le Bail fit alone.
 fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError> {
-    if (setup.phases.iter()).any(|phase| phase.structure.sites.is_empty()) {
+    if (setup.phases.iter()).any(|p| p.atoms().is_empty() && p.intensities.is_none()) {
         return Ok(());
     }
     let resolved = Resolved::new(params)?.params;

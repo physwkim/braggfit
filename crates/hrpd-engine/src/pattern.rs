@@ -16,6 +16,7 @@ use phasesmith_workflows::{
 
 use crate::background::{Curve, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
+use crate::fixed::FixedIntensities;
 use crate::form_factors::form_factor;
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
@@ -118,6 +119,11 @@ impl Scattering {
 }
 
 struct PhaseModel {
+    fixed: Option<FixedIntensities>,
+    /// By reflection, where `fixed` has it; empty without `fixed`.
+    listed: Vec<Option<f64>>,
+    /// Reflections inside the data that `fixed` does not have.
+    lacking: Vec<[i32; 3]>,
     lattice: LatticeParameterization,
     lattice_names: Vec<String>,
     sites: Vec<SiteModel>,
@@ -394,9 +400,8 @@ struct Structure {
 
 /// Atoms whose tensor in the CIF is not one their site symmetry allows.
 fn adapted(phase: &Phase) -> Result<Vec<String>, EngineError> {
-    let structure = &phase.structure;
     let mut warnings = Vec::new();
-    for site in &structure.sites {
+    for site in phase.atoms() {
         let Some(tensor) = &site.anisotropic_displacement else {
             continue;
         };
@@ -447,8 +452,10 @@ impl PhaseModel {
         let structure = &phase.structure;
         let lattice = LatticeParameterization::new(structure.space_group.clone(), structure.cell)
             .map_err(upstream)?;
-        let sites = structure
-            .sites
+        let fixed = (phase.intensities.as_ref())
+            .map(|own| FixedIntensities::new(phase, own.amount, &own.reflections));
+        let atoms = phase.atoms();
+        let sites = atoms
             .iter()
             .map(|site| {
                 SiteCoordinateModel::new(
@@ -478,9 +485,9 @@ impl PhaseModel {
             values,
             mut warnings,
         } = match setup.radiation {
-            Radiation::XRay { .. } => anomalous::resolve(phase, &setup.lines)?,
-            Radiation::Neutron => anomalous::Resolved {
-                values: vec![vec![[0.0; 2]; structure.sites.len()]; setup.lines.len()],
+            Radiation::XRay { .. } if fixed.is_none() => anomalous::resolve(phase, &setup.lines)?,
+            _ => anomalous::Resolved {
+                values: vec![vec![[0.0; 2]; atoms.len()]; setup.lines.len()],
                 warnings: Vec::new(),
             },
         };
@@ -495,6 +502,7 @@ impl PhaseModel {
         });
         let set = set.collect();
         let scattering = match setup.radiation {
+            _ if fixed.is_some() => Scattering::Neutron(Vec::new()),
             Radiation::XRay { .. } => {
                 let species = species(phase, &mut warnings);
                 Scattering::XRay(PreparedXrayScattering::new(species).map_err(upstream)?)
@@ -502,6 +510,9 @@ impl PhaseModel {
             Radiation::Neutron => Scattering::Neutron(neutron::lengths(phase)?),
         };
         Ok(Self {
+            fixed: fixed.transpose()?,
+            listed: Vec::new(),
+            lacking: Vec::new(),
             lattice,
             lattice_names,
             sites,
@@ -514,6 +525,14 @@ impl PhaseModel {
             tails: Vec::new(),
             first: 0,
         })
+    }
+}
+
+impl PhaseModel {
+    /// Whether the intensities are areas of the reference line, which have every correction but
+    /// that between the lines in them.
+    fn has_areas(&self) -> bool {
+        self.fixed.as_ref().is_some_and(FixedIntensities::areas)
     }
 }
 
@@ -671,7 +690,7 @@ impl<'a> Model<'a> {
                 add(name.clone(), Slot::Lattice(p, j), value);
             }
             add(format!("{}/scale", phase.name), Slot::Scale(p), 1.0);
-            for (s, site) in phase.structure.sites.iter().enumerate() {
+            for (s, site) in phase.atoms().iter().enumerate() {
                 let prefix = format!("{}/{}", phase.name, site.site_id.replace('/', "_"));
                 for (k, (axis, _)) in model.sites[s].directions.iter().enumerate() {
                     add(
@@ -792,7 +811,7 @@ impl<'a> Model<'a> {
         let (model, structure) = (&self.phases[p], &self.setup.phases[p].structure);
         let (value, sources): (f64, Vec<String>) = if let Some((label, axis)) = rest.split_once('/')
         {
-            let mut sites = structure.sites.iter();
+            let mut sites = self.setup.phases[p].atoms().iter();
             let s = sites.position(|site| site.site_id.replace('/', "_") == label)?;
             if let Some(component) = COMPONENTS.iter().position(|other| *other == axis) {
                 let Some(tensors) = &model.sites[s].tensors else {
@@ -909,6 +928,10 @@ impl<'a> Model<'a> {
             model.hkl = generated.hkl;
             model.multiplicity = generated.multiplicity;
             model.tails = vec![f64::INFINITY; model.hkl.len()];
+            if let Some(fixed) = &model.fixed {
+                let listed = model.hkl.iter().map(|&hkl| fixed.get(hkl));
+                model.listed = listed.collect::<Result<_, _>>()?;
+            }
         }
         Ok(())
     }
@@ -924,6 +947,9 @@ impl<'a> Model<'a> {
             only(&mut phase.hkl, keep);
             only(&mut phase.multiplicity, keep);
             only(&mut phase.tails, keep);
+            if phase.fixed.is_some() {
+                only(&mut phase.listed, keep);
+            }
             phase.first = first;
             first += phase.hkl.len();
         }
@@ -950,6 +976,18 @@ impl<'a> Model<'a> {
             .map(|phase| phase.tails.iter().map(|&t| t >= 0.5 * TAIL).collect())
             .collect();
         self.retain(&keep);
+        for p in 0..self.phases.len() {
+            if self.phases[p].fixed.is_none() {
+                continue;
+            }
+            let inside = self.inside(p, params)?;
+            let phase = &mut self.phases[p];
+            let reflections = phase.hkl.iter().zip(&phase.listed).zip(inside);
+            phase.lacking = reflections
+                .filter(|((_, listed), inside)| *inside && listed.is_none())
+                .map(|((hkl, _), _)| *hkl)
+                .collect();
+        }
         self.with_nodes(params)
     }
 
@@ -958,23 +996,27 @@ impl<'a> Model<'a> {
     pub fn with_observed_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
         self.check_conditions(params)?;
         let x = &self.setup.data.two_theta;
-        let inside = x[0]..=x[x.len() - 1];
         // The shift between a line's Bragg angle and its place stays below a degree.
-        self.generate(params, (inside.end() + 1.0).min(HIGHEST))?;
-        let values = self.values(params)?;
-        let mut keep = Vec::new();
-        for p in 0..self.phases.len() {
-            let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
-            let cell = self.cell(p, params)?;
-            let observed = |(r, &d): (usize, &f64)| {
-                self.ray(p, r, cell, self.setup.lines[0], d)
-                    .and_then(|ray| self.place(ray, &values))
-                    .is_some_and(|t| inside.contains(&t.position))
-            };
-            keep.push(d.iter().enumerate().map(observed).collect());
-        }
+        self.generate(params, (x[x.len() - 1] + 1.0).min(HIGHEST))?;
+        let keep = (0..self.phases.len()).map(|p| self.inside(p, params));
+        let keep = keep.collect::<Result<Vec<_>, _>>()?;
         self.retain(&keep);
         self.with_nodes(params)
+    }
+
+    /// By reflection, whether its reference line lies inside the data.
+    fn inside(&self, p: usize, params: &Params) -> Result<Vec<bool>, EngineError> {
+        let x = &self.setup.data.two_theta;
+        let inside = x[0]..=x[x.len() - 1];
+        let values = self.values(params)?;
+        let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
+        let cell = self.cell(p, params)?;
+        let observed = |(r, &d): (usize, &f64)| {
+            self.ray(p, r, cell, self.setup.lines[0], d)
+                .and_then(|ray| self.place(ray, &values))
+                .is_some_and(|t| inside.contains(&t.position))
+        };
+        Ok(d.iter().enumerate().map(observed).collect())
     }
 
     fn with_nodes(mut self, params: &Params) -> Result<Self, EngineError> {
@@ -1028,11 +1070,18 @@ impl<'a> Model<'a> {
             let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
             let structures = self.structures(p, &d, params)?;
             let strength = |l: usize| &structures[self.phases[p].set[l]].intensity;
+            let areas = self.phases[p].has_areas();
             // Area and arc of a line.
             let draw = |r: usize, l: usize, ray: &Ray| -> Result<Option<(f64, Arc)>, EngineError> {
                 let weight = scale * ray.line.weight / reference.weight * strength(l)[r];
-                let factor = self.terms.intensity(ray, &at.terms);
-                let area = weight * self.extinguish(factor, ray, strength(l)[r], r, &at).0.value;
+                let area = weight
+                    * match areas {
+                        true => 1.0,
+                        false => {
+                            let factor = self.terms.intensity(ray, &at.terms);
+                            self.extinguish(factor, ray, strength(l)[r], r, &at).0.value
+                        }
+                    };
                 let Some(placed) = self.place(ray.clone(), &at) else {
                     return Ok(None);
                 };
@@ -1085,7 +1134,10 @@ impl<'a> Model<'a> {
                         two_theta: high,
                     };
                     let [low, high] = self.fwhm(&ray, &at)?;
-                    let factor = self.terms.intensity(&ray, &at.terms).value;
+                    let factor = match areas {
+                        true => 1.0,
+                        false => self.terms.intensity(&ray, &at.terms).value,
+                    };
                     let weight = scale * line.weight / reference.weight;
                     strongest.push((ray, weight * top * factor * 0.5 * (low + high)));
                 }
@@ -1206,11 +1258,10 @@ impl<'a> Model<'a> {
 
     fn coordinates(&self, phase: usize, params: &Params) -> Result<Vec<[f64; 3]>, EngineError> {
         let name = &self.setup.phases[phase].name;
-        let structure = &self.setup.phases[phase].structure;
         self.phases[phase]
             .sites
             .iter()
-            .zip(&structure.sites)
+            .zip(self.setup.phases[phase].atoms())
             .map(|(site, record)| {
                 let mut xyz = site.reference;
                 for (axis, direction) in &site.directions {
@@ -1234,8 +1285,7 @@ impl<'a> Model<'a> {
     ) -> Result<Vec<f64>, EngineError> {
         let phase = &self.setup.phases[phase];
         phase
-            .structure
-            .sites
+            .atoms()
             .iter()
             .map(|site| {
                 let label = site.site_id.replace('/', "_");
@@ -1249,10 +1299,9 @@ impl<'a> Model<'a> {
         phase: usize,
         params: &Params,
     ) -> Result<Vec<Displacement>, EngineError> {
-        let Phase {
-            name, structure, ..
-        } = &self.setup.phases[phase];
-        let sites = self.phases[phase].sites.iter().zip(&structure.sites);
+        let own = &self.setup.phases[phase];
+        let name = &own.name;
+        let sites = self.phases[phase].sites.iter().zip(own.atoms());
         sites
             .map(|(site, record)| {
                 let prefix = format!("{name}/{}", record.site_id.replace('/', "_"));
@@ -1297,7 +1346,7 @@ impl<'a> Model<'a> {
         let mut warnings = Vec::new();
         for (p, phase) in self.setup.phases.iter().enumerate() {
             let geometry = self.unit_cell(p, params)?.geometry().map_err(upstream)?;
-            let sites = phase.structure.sites.iter();
+            let sites = phase.atoms().iter();
             for (site, displacement) in sites.zip(self.displacements(p, params)?) {
                 let Displacement::Anisotropic(tensor) = displacement else {
                     continue;
@@ -1335,7 +1384,8 @@ impl<'a> Model<'a> {
             let occupancy = self.site_values(p, params, "occ")?;
             let displacements = self.displacements(p, params)?;
             let cell = phase.structure.cell;
-            for (s, site) in phase.structure.sites.iter_mut().enumerate() {
+            let atoms = xyz.len();
+            for (s, site) in (phase.structure.sites.iter_mut().enumerate()).take(atoms) {
                 site.fractional_xyz = xyz[s];
                 site.occupancy = occupancy[s];
                 match (displacements[s], &mut site.anisotropic_displacement) {
@@ -1359,6 +1409,14 @@ impl<'a> Model<'a> {
         d: &[f64],
         params: &Params,
     ) -> Result<Vec<Structure>, EngineError> {
+        if self.phases[p].fixed.is_some() {
+            let listed = self.phases[p].listed.iter();
+            return Ok(vec![Structure {
+                intensity: listed.map(|value| value.unwrap_or(0.0)).collect(),
+                derivatives: vec![0.0; 6 * d.len()],
+                by_tensor: Vec::new(),
+            }]);
+        }
         if self.phases[p].sites.is_empty() {
             return Err(EngineError::Unsupported(format!(
                 "{} has no atoms to calculate intensities from; it serves a Le Bail fit alone",
@@ -1535,6 +1593,8 @@ impl<'a> Model<'a> {
                 Intensities::Extracted(_) => 1.0,
             };
             peaks.scale[p] = scale;
+            let areas =
+                matches!(intensities, Intensities::Extracted(_)) || self.phases[p].has_areas();
             for (l, &line) in self.setup.lines.iter().enumerate() {
                 let weight = line.weight / reference.weight;
                 for (r, &d) in spacings.iter().enumerate() {
@@ -1546,11 +1606,11 @@ impl<'a> Model<'a> {
                     };
                     let Placed { ray, shift, .. } = placed;
                     let tan = |two_theta: f64| (0.5 * two_theta).to_radians().tan();
-                    let factor = match intensities {
-                        Intensities::Structure => self.terms.intensity(&ray, &at.terms),
-                        // The unknown is the reference line's own area, whatever the terms are.
-                        Intensities::Extracted(_) if l == 0 => self.terms.unit(),
-                        Intensities::Extracted(_) => {
+                    let factor = match areas {
+                        false => self.terms.intensity(&ray, &at.terms),
+                        // What is given is the reference line's own area, whatever the terms are.
+                        true if l == 0 => self.terms.unit(),
+                        true => {
                             let Some(own) = self.ray(p, r, cell, reference, d) else {
                                 continue;
                             };
@@ -1565,9 +1625,9 @@ impl<'a> Model<'a> {
                         Intensities::Structure => structures[p][self.phases[p].set[l]].intensity[r],
                         Intensities::Extracted(values) => values[self.phases[p].first + r],
                     };
-                    let (factor, gain) = match intensities {
-                        Intensities::Structure => self.extinguish(factor, &ray, strength, r, &at),
-                        Intensities::Extracted(_) => (factor, 1.0),
+                    let (factor, gain) = match areas {
+                        false => self.extinguish(factor, &ray, strength, r, &at),
+                        true => (factor, 1.0),
                     };
                     let layers = match self.terms.depth(&ray, &at.terms) {
                         None => vec![(factor, shift)],
@@ -1670,10 +1730,25 @@ impl<'a> Model<'a> {
         Ok(arcs)
     }
 
-    /// What to say about the scattering factors and the atoms of the CIFs.
+    /// What to say about the scattering factors, the atoms of the CIFs and the given intensities.
     pub fn structure_warnings(&self) -> Vec<String> {
         let phases = self.phases.iter();
-        phases.flat_map(|phase| phase.warnings.clone()).collect()
+        let mut warnings: Vec<_> = phases.flat_map(|phase| phase.warnings.clone()).collect();
+        for (phase, model) in self.setup.phases.iter().zip(&self.phases) {
+            let count = model.lacking.len();
+            if count > 0 {
+                let some = model.lacking.iter().take(5);
+                let some: Vec<_> = some.map(|[h, k, l]| format!("{h} {k} {l}")).collect();
+                let more = if count > some.len() { ", …" } else { "" };
+                warnings.push(format!(
+                    "{}: the list of intensities lacks {count} of the reflections in the range, which \
+                     count as zero: {}{more}",
+                    phase.name,
+                    some.join(", "),
+                ));
+            }
+        }
+        warnings
     }
 
     /// What the shapes have to say about the line in the data that they spread the most.
@@ -2161,7 +2236,8 @@ mod tests {
     use crate::made::Made;
     use crate::shapes::{Asymmetry, Split, Symmetric};
     use crate::{
-        Extinction, ExtinctionModel, Line, Sampling, Weighting, calculate, initial_parameters,
+        Amount, Extinction, ExtinctionModel, Line, Listed, Listing, Sampling, Weighting, calculate,
+        initial_parameters,
     };
 
     fn setup(sampling: Sampling) -> Setup {
@@ -2736,6 +2812,89 @@ mod tests {
             let top = |y: &[f64]| y.iter().fold(0.0f64, |m, v| m.max(*v));
             let left = top(&with) / top(&without);
             assert!((0.2..0.95).contains(&left), "{model:?} {start}: {left}");
+            check_setup(&setup, &Intensities::Structure, true);
+        }
+    }
+
+    /// `hkl`, multiplicity and value by reflection of the first phase.
+    fn listing(model: &Model, amount: Amount, values: &[f64]) -> Option<Listing> {
+        let phase = &model.phases[0];
+        let reflections = phase.hkl.iter().zip(&phase.multiplicity).zip(values);
+        let listed = reflections.map(|((&hkl, &multiplicity), &value)| Listed {
+            hkl,
+            multiplicity: multiplicity as u32,
+            value,
+        });
+        Some(Listing {
+            amount,
+            reflections: listed.collect(),
+        })
+    }
+
+    #[test]
+    fn given_intensities_stand_for_the_atoms_or_the_extracted_areas() {
+        let same = |setup: &Setup, params: &Params, wanted: &[f64]| {
+            let names: Vec<_> = initial_parameters(setup).unwrap().into_keys().collect();
+            assert!(!names.iter().any(|name| name.starts_with("g/Pb1")));
+            let params = names.into_iter().map(|name| {
+                let param = params[&name].clone();
+                (name, param)
+            });
+            let found = calculate(setup, &params.collect()).unwrap();
+            let top = wanted.iter().fold(0.0f64, |m, v| m.max(*v));
+            for (a, b) in found.calculated.iter().zip(wanted) {
+                assert!((a - b).abs() < 1.0e-9 * top, "{a} {b}");
+            }
+            found.warnings
+        };
+        let mut setup = setup(BINS);
+        let phase = &setup.phases[0];
+        let extinction = Extinction::new(0, phase, ExtinctionModel::Empirical, 0.02);
+        setup.terms.push(Arc::new(extinction));
+        let mut params = started(&setup);
+        params.get_mut("g/scale").unwrap().value = 1.0;
+
+        let model = Model::new(&setup)
+            .unwrap()
+            .with_reflections(&params)
+            .unwrap();
+        let (d, _) = spacing(&model.phases[0], &model.lattice_values(0, &params).unwrap()).unwrap();
+        let strengths = model
+            .structures(0, &d, &params)
+            .unwrap()
+            .remove(0)
+            .intensity;
+        let mut given = setup.clone();
+        given.phases[0].intensities = listing(&model, Amount::Strength, &strengths);
+        let wanted = calculate(&setup, &params).unwrap().calculated;
+        assert_eq!(same(&given, &params, &wanted), [""; 0]);
+
+        let model = Model::new(&setup).unwrap();
+        let model = model.with_observed_reflections(&params).unwrap();
+        let areas: Vec<_> = (0..model.reflection_count())
+            .map(|r| 50.0 + (r % 7) as f64)
+            .collect();
+        let extracted = Intensities::Extracted(&areas);
+        let wanted = model.evaluate(&params, &extracted, &[]).unwrap().y;
+        given.phases[0].intensities = listing(&model, Amount::Area, &areas);
+        assert_eq!(same(&given, &params, &wanted), [""; 0]);
+
+        let listed = &mut given.phases[0].intensities.as_mut().unwrap().reflections;
+        listed.remove(3);
+        let lacking = calculate(&given, &started(&given)).unwrap().warnings;
+        assert!(lacking[0].contains("lacks 1 of"), "{lacking:?}");
+    }
+
+    #[test]
+    fn derivatives_with_given_intensities_match_finite_differences() {
+        for amount in [Amount::Area, Amount::Strength] {
+            let mut setup = setup(BINS);
+            let params = started(&setup);
+            let model = Model::new(&setup).unwrap();
+            let model = model.with_reflections(&params).unwrap();
+            let values = vec![100.0; model.reflection_count()];
+            let given = listing(&model, amount, &values);
+            setup.phases[0].intensities = given;
             check_setup(&setup, &Intensities::Structure, true);
         }
     }
