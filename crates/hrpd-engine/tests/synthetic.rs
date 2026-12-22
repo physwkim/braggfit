@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Anomalous, Cancel, Capillary, EngineError, Formula, Line, March, Outcome, Params, Phase, Plate,
-    Roughness, Sampling, Setup, State, Status, TextureAxis, Weighting, lebail, rietveld,
+    Radiation, Roughness, Sampling, Setup, State, Status, TextureAxis, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -91,7 +91,7 @@ fn blank_setup(cif: &str) -> Setup {
         sampling: Sampling::Point,
         weighting: Some(Weighting::Sqrt),
         lines: vec![Line::sharp(1.2)],
-        polarization: 0.5,
+        radiation: Radiation::XRay { polarization: 0.5 },
         axial: None,
         radius_mm: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use hrpd_engine::{Anomalous, Cancel, Outcome, Phase, State, Status};
+use hrpd_engine::{Anomalous, Cancel, Outcome, Phase, Radiation, State, Status};
 use hrpd_project::{Method, Project};
 
 use crate::input::{Error, Input};
@@ -197,7 +197,11 @@ fn report(outcome: &Outcome) {
 }
 
 fn note_missing_anomalous(project: &Project) {
-    for phase in &project.snapshot().setup.phases {
+    let snapshot = project.snapshot();
+    if snapshot.setup.radiation == Radiation::Neutron {
+        return;
+    }
+    for phase in &snapshot.setup.phases {
         if phase.anomalous == Anomalous::default() {
             println!(
                 "note: {} is calculated without f′ and f″; anomalous = \"table\" in its [[phase]] adds them",

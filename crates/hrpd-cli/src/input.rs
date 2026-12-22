@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Anomalous, Capillary, EngineError, Formula, Line, March, Phase, Plate, Roughness, Sampling,
-    Setup, State, Term, TextureAxis, Weighting,
+    Anomalous, Capillary, EngineError, Formula, Line, March, Phase, Plate, Radiation, Roughness,
+    Sampling, Setup, State, Term, TextureAxis, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
@@ -63,7 +63,10 @@ struct Instrument {
     wavelength: Option<f64>,
     #[serde(default, rename = "line")]
     lines: Vec<LineEntry>,
-    polarization: Polarization,
+    #[serde(default)]
+    radiation: RadiationEntry,
+    /// For X-rays alone, which need it.
+    polarization: Option<Polarization>,
     axial: Option<[f64; 2]>,
     radius_mm: Option<f64>,
 }
@@ -126,6 +129,14 @@ impl Specimen {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum RadiationEntry {
+    #[default]
+    Xray,
+    Neutron,
+}
+
 /// Either the fraction p of the factor p + (1 − p)cos²2θ, or `"corrected"` for data
 /// whose polarisation was already removed in reduction.
 #[derive(Deserialize)]
@@ -151,6 +162,23 @@ struct LineEntry {
 }
 
 impl Instrument {
+    fn radiation(&self) -> Result<Radiation, Error> {
+        match (self.radiation, &self.polarization) {
+            (RadiationEntry::Xray, Some(polarization)) => Ok(Radiation::XRay {
+                // p = 1 leaves the Lorentz factor alone.
+                polarization: match *polarization {
+                    Polarization::Fraction(p) => p,
+                    Polarization::Applied(Applied::Corrected) => 1.0,
+                },
+            }),
+            (RadiationEntry::Xray, None) => Err("an X-ray instrument needs a polarization".into()),
+            (RadiationEntry::Neutron, None) => Ok(Radiation::Neutron),
+            (RadiationEntry::Neutron, Some(_)) => {
+                Err("polarization is for X-rays, not for neutrons".into())
+            }
+        }
+    }
+
     fn lines(&self) -> Result<Vec<Line>, Error> {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         match (self.wavelength, self.lines.as_slice()) {
@@ -198,7 +226,11 @@ impl Default for Model {
 struct PhaseFile {
     name: String,
     cif: PathBuf,
+    /// For X-rays.
     anomalous: Option<AnomalousEntry>,
+    /// For neutrons: coherent scattering lengths (fm) by atom, `{ Li1 = -2.22 }`, in place of
+    /// those of the built-in table.
+    lengths: Option<BTreeMap<String, f64>>,
     march: Option<MarchEntry>,
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
@@ -263,6 +295,7 @@ impl PhaseFile {
                     .collect(),
             },
         };
+        phase.lengths = self.lengths.clone().unwrap_or_default();
         phase.own_widths = self.own_widths;
         phase.particle_um = self.particle_um;
         if let Some(patterns) = &self.anisotropic {
@@ -358,6 +391,14 @@ impl Input {
             }
         }
         let instrument = &self.instrument;
+        for phase in &self.phases {
+            let (field, meant) = match instrument.radiation {
+                RadiationEntry::Xray if phase.lengths.is_some() => ("lengths", "neutrons"),
+                RadiationEntry::Neutron if phase.anomalous.is_some() => ("anomalous", "X-rays"),
+                _ => continue,
+            };
+            return Err(format!("{}: {field} is for {meant}", phase.name).into());
+        }
         let mut project = Project::new(Setup {
             data,
             sampling: match self.data.sampling {
@@ -366,11 +407,7 @@ impl Input {
             },
             weighting: None,
             lines: instrument.lines()?,
-            // p = 1 leaves the Lorentz factor alone.
-            polarization: match instrument.polarization {
-                Polarization::Fraction(p) => p,
-                Polarization::Applied(Applied::Corrected) => 1.0,
-            },
+            radiation: instrument.radiation()?,
             axial: instrument.axial,
             radius_mm: instrument.radius_mm,
             phases,
@@ -560,6 +597,46 @@ mod tests {
             ("{ Pb1 = [1.0, -2.0] }", "g/Pb1 needs a finite"),
         ] {
             let error = anomalous(entry).unwrap_err().to_string();
+            assert!(error.starts_with(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn neutrons_take_lengths_and_no_polarization() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let polarization = text
+            .lines()
+            .find(|l| l.starts_with("polarization"))
+            .unwrap();
+        let project = |instrument: &str, phase: &str| -> Result<Project, Error> {
+            let text = text.replace(polarization, instrument);
+            toml::from_str::<Input>(&format!("{text}\n{phase}"))?.project(&directory)
+        };
+        let neutron = "radiation = \"neutron\"";
+        let given = project(neutron, "lengths = { Pb1 = 9.5 }").unwrap();
+        let setup = &given.snapshot().setup;
+        assert_eq!(setup.radiation, Radiation::Neutron);
+        assert_eq!(setup.phases[0].lengths["Pb1"], 9.5);
+        for (instrument, phase, message) in [
+            ("", "", "an X-ray instrument needs a polarization"),
+            (
+                polarization,
+                "lengths = { Pb1 = 9.5 }",
+                "g: lengths is for neutrons",
+            ),
+            (
+                neutron,
+                "anomalous = \"table\"",
+                "g: anomalous is for X-rays",
+            ),
+            (
+                &format!("{neutron}\n{polarization}"),
+                "",
+                "polarization is for X-rays",
+            ),
+        ] {
+            let error = project(instrument, phase).unwrap_err().to_string();
             assert!(error.starts_with(message), "{error}");
         }
     }

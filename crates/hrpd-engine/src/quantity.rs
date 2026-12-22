@@ -3,7 +3,7 @@
 use crate::model::{Fraction, Setup};
 use crate::pattern::Contents;
 use crate::sampling::gauss_legendre;
-use crate::{EngineError, anomalous};
+use crate::{EngineError, Radiation, anomalous};
 
 /// Classical electron radius (Å).
 const RADIUS: f64 = 2.817_940_3e-5;
@@ -102,6 +102,11 @@ impl<'a> Quantities<'a> {
                 }
                 _ => {}
             }
+        }
+        if corrected && setup.radiation == Radiation::Neutron {
+            return Err(EngineError::Unsupported(
+                "the correction for microabsorption is for X-rays, not for neutrons".into(),
+            ));
         }
         if setup.phases.len() < 2 {
             return Ok(None);
@@ -211,7 +216,7 @@ mod tests {
             sampling: Sampling::Point,
             weighting: None,
             lines: vec![Line::sharp(1.541)],
-            polarization: 0.5,
+            radiation: Radiation::XRay { polarization: 0.5 },
             axial: None,
             radius_mm: None,
             phases: phases.collect(),

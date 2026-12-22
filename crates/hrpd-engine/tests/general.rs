@@ -15,7 +15,7 @@ fn setup() -> Setup {
         sampling: Sampling::Point,
         weighting: Some(Weighting::Sqrt),
         lines: vec![Line::sharp(1.0)],
-        polarization: 0.5,
+        radiation: Radiation::XRay { polarization: 0.5 },
         axial: None,
         radius_mm: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],

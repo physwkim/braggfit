@@ -19,6 +19,8 @@ pub struct Phase {
     pub name: String,
     pub(crate) structure: CifStructure,
     pub anomalous: Anomalous,
+    /// Coherent neutron scattering lengths (fm) by site label, in place of the tabulated ones.
+    pub lengths: BTreeMap<String, f64>,
     /// Parameters U, V, W, X, Y of this phase alone, which add to those of the pattern.
     pub own_widths: bool,
     /// Diameter of the particles, taken as uniform spheres. Given for every phase of a mixture it
@@ -47,6 +49,7 @@ impl Phase {
             name: name.to_owned(),
             structure: read.structure,
             anomalous: Anomalous::default(),
+            lengths: BTreeMap::new(),
             own_widths: false,
             particle_um: None,
         })
@@ -171,6 +174,18 @@ impl Line {
     }
 }
 
+/// What is scattered, and by what in the atom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Radiation {
+    XRay {
+        /// Weight of the angle-independent term of the polarization factor
+        /// `p + (1-p) cos² 2θ`; 0.5 is unpolarized.
+        polarization: f64,
+    },
+    /// Constant wavelength, nuclear scattering alone.
+    Neutron,
+}
+
 #[derive(Clone, Debug)]
 pub struct Setup {
     pub data: Pattern,
@@ -180,9 +195,7 @@ pub struct Setup {
     /// Source spectrum, never refined. The first line is the reference: scales, positions
     /// and Lorentz-polarization factors are expressed at its wavelength.
     pub lines: Vec<Line>,
-    /// Weight of the angle-independent term of the polarization factor
-    /// `p + (1-p) cos² 2θ`; 0.5 is unpolarized.
-    pub polarization: f64,
+    pub radiation: Radiation,
     /// Finger-Cox-Jephcoat sample and receiving-slit half-height over radius, the starting
     /// values of `pattern/S_L` and `pattern/H_L`.
     pub axial: Option<[f64; 2]>,

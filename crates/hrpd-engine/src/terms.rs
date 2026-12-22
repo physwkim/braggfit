@@ -15,7 +15,7 @@ use phasesmith_core::{
 
 use crate::model::{Line, Phase, Setup};
 use crate::pattern::execution;
-use crate::{EngineError, upstream};
+use crate::{EngineError, Radiation, upstream};
 
 /// Largest axial span, in FWHM, that PhaseSmith's fixed 48-point quadrature of the
 /// Finger-Cox-Jephcoat profile integrates to 0.1 % of the peak height.
@@ -276,7 +276,10 @@ impl Terms {
     pub fn new(setup: &Setup, floor: f64) -> Self {
         let x = &setup.data.two_theta;
         let mut terms: Vec<Arc<dyn Term>> = vec![
-            Arc::new(LorentzPolarization(setup.polarization)),
+            Arc::new(LorentzPolarization(match setup.radiation {
+                Radiation::XRay { polarization } => polarization,
+                Radiation::Neutron => 1.0,
+            })),
             Arc::new(Zero),
             Arc::new(Emission),
             Arc::new(Resolution::new(

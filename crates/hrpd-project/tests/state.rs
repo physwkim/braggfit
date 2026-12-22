@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Cancel, EngineError, Formula, Line, Phase, Sampling, Setup, State, Status, Weighting,
+    Cancel, EngineError, Formula, Line, Phase, Radiation, Sampling, Setup, State, Status, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Method, Project};
@@ -19,7 +19,7 @@ fn project(max_iterations: usize) -> Project {
         sampling: Sampling::Point,
         weighting: None,
         lines: vec![Line::sharp(1.0)],
-        polarization: 0.5,
+        radiation: Radiation::XRay { polarization: 0.5 },
         axial: None,
         radius_mm: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],

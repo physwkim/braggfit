@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use hrpd_engine::{
-    Cancel, Line, Params, Phase, Sampling, Setup, State, Status, calculate, initial_parameters,
-    lebail, rietveld,
+    Cancel, Line, Params, Phase, Radiation, Sampling, Setup, State, Status, calculate,
+    initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -33,7 +33,7 @@ fn setup(two_theta: Vec<f64>, sampling: Sampling) -> Setup {
         sampling,
         weighting: None,
         lines: vec![Line::sharp(0.62)],
-        polarization: 1.0,
+        radiation: Radiation::XRay { polarization: 1.0 },
         axial: None,
         radius_mm: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],

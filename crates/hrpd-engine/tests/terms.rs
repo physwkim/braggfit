@@ -21,7 +21,7 @@ fn setup(terms: Vec<Arc<dyn Term>>) -> Setup {
         sampling: Sampling::Point,
         weighting: Some(Weighting::Sqrt),
         lines: vec![Line::sharp(1.1)],
-        polarization: 0.5,
+        radiation: Radiation::XRay { polarization: 0.5 },
         axial: None,
         radius_mm: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],

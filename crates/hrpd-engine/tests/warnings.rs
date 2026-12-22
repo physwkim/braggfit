@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Cancel, Capillary, Line, Params, Phase, Sampling, Setup, State, calculate, initial_parameters,
-    lebail, rietveld,
+    Cancel, Capillary, Line, Params, Phase, Radiation, Sampling, Setup, State, calculate,
+    initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -23,7 +23,7 @@ fn pattern(span: f64, axial: Option<[f64; 2]>) -> (Setup, Params) {
         sampling: Sampling::Point,
         weighting: None,
         lines: vec![Line::sharp(WAVELENGTH)],
-        polarization: 1.0,
+        radiation: Radiation::XRay { polarization: 1.0 },
         axial,
         radius_mm: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],

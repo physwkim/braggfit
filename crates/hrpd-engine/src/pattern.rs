@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use phasesmith_crystallography::{
-    CellGeometry, P1ParameterLayout, PreparedXrayScattering, StructureFactorBatchView, UnitCell,
+    CellGeometry, P1ParameterLayout, PreparedXrayScattering, ScatteringAmplitudeUnit,
+    ScatteringBatch, StructureFactorBatchView, UnitCell,
     calculate_powder_structure_factor_selected_with_context,
 };
 use phasesmith_execution::ExecutionContext;
@@ -20,7 +21,7 @@ use crate::terms::{
     Condition, Effect, Factor, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape,
     Terms, Widths,
 };
-use crate::{EngineError, anomalous, upstream};
+use crate::{EngineError, Radiation, anomalous, neutron, upstream};
 
 /// Free cell lengths stay within this fraction of their value, angles within one degree.
 const LATTICE_RANGE: f64 = 0.01;
@@ -83,11 +84,37 @@ struct SiteModel {
     tensors: Option<Vec<(usize, [f64; 6])>>,
 }
 
+enum Scattering {
+    XRay(PreparedXrayScattering),
+    /// Length (fm) by site, the same at every angle.
+    Neutron(Vec<f64>),
+}
+
+impl Scattering {
+    fn evaluate(&self, s: &[f64]) -> Result<ScatteringBatch, EngineError> {
+        match self {
+            Self::XRay(prepared) => prepared.evaluate(s).map_err(upstream),
+            Self::Neutron(lengths) => {
+                let zeros = vec![0.0; s.len() * lengths.len()];
+                Ok(ScatteringBatch {
+                    real: lengths.repeat(s.len()),
+                    imag: zeros.clone(),
+                    d_real_d_s: zeros.clone(),
+                    d_imag_d_s: zeros,
+                    reflection_count: s.len(),
+                    site_count: lengths.len(),
+                    unit: ScatteringAmplitudeUnit::Femtometres,
+                })
+            }
+        }
+    }
+}
+
 struct PhaseModel {
     lattice: LatticeParameterization,
     lattice_names: Vec<String>,
     sites: Vec<SiteModel>,
-    scattering: PreparedXrayScattering,
+    scattering: Scattering,
     /// f′ and f″ by site, each set once.
     anomalous: Vec<Vec<[f64; 2]>>,
     /// Index in `anomalous` for every emission line.
@@ -325,7 +352,7 @@ fn site_tensor(phase: &Phase, tensor: [f64; 6], xyz: [f64; 3]) -> Result<[f64; 6
 }
 
 impl PhaseModel {
-    fn new(phase: &Phase, lines: &[Line]) -> Result<Self, EngineError> {
+    fn new(phase: &Phase, setup: &Setup) -> Result<Self, EngineError> {
         let structure = &phase.structure;
         let lattice = LatticeParameterization::new(structure.space_group.clone(), structure.cell)
             .map_err(upstream)?;
@@ -359,7 +386,13 @@ impl PhaseModel {
         let anomalous::Resolved {
             values,
             mut warnings,
-        } = anomalous::resolve(phase, lines)?;
+        } = match setup.radiation {
+            Radiation::XRay { .. } => anomalous::resolve(phase, &setup.lines)?,
+            Radiation::Neutron => anomalous::Resolved {
+                values: vec![vec![[0.0; 2]; structure.sites.len()]; setup.lines.len()],
+                warnings: Vec::new(),
+            },
+        };
         warnings.extend(adapted(phase)?);
         let mut anomalous: Vec<Vec<[f64; 2]>> = Vec::new();
         let set = values.into_iter().map(|values| {
@@ -371,11 +404,17 @@ impl PhaseModel {
         });
         let set = set.collect();
         let species = structure.sites.iter().map(|s| &s.element_symbol);
+        let scattering = match setup.radiation {
+            Radiation::XRay { .. } => {
+                Scattering::XRay(PreparedXrayScattering::new(species).map_err(upstream)?)
+            }
+            Radiation::Neutron => Scattering::Neutron(neutron::lengths(phase)?),
+        };
         Ok(Self {
             lattice,
             lattice_names,
             sites,
-            scattering: PreparedXrayScattering::new(species).map_err(upstream)?,
+            scattering,
             anomalous,
             set,
             warnings,
@@ -512,7 +551,7 @@ impl<'a> Model<'a> {
         }
         let mut phases = Vec::new();
         for (p, phase) in setup.phases.iter().enumerate() {
-            let model = PhaseModel::new(phase, &setup.lines)?;
+            let model = PhaseModel::new(phase, setup)?;
             let values = model
                 .lattice
                 .values_from_cell(phase.structure.cell)
@@ -1170,7 +1209,7 @@ impl<'a> Model<'a> {
         let cell = self.unit_cell(p, params)?;
         let geometry = cell.geometry().map_err(upstream)?;
         let s: Vec<f64> = d.iter().map(|d| 0.5 / d).collect();
-        let mut scattering = phase.scattering.evaluate(&s).map_err(upstream)?;
+        let mut scattering = phase.scattering.evaluate(&s)?;
         let rows = (scattering.real.chunks_mut(anomalous.len()))
             .zip(scattering.imag.chunks_mut(anomalous.len()));
         for (real, imaginary) in rows {
@@ -1781,7 +1820,7 @@ mod tests {
             sampling,
             weighting: Some(Weighting::Sqrt),
             lines: vec![line(1.5406, 1.0, 5.0e-4), line(1.5444, 0.5, 6.0e-4)],
-            polarization: 0.55,
+            radiation: Radiation::XRay { polarization: 0.55 },
             axial: Some([0.02, 0.03]),
             radius_mm: Some(217.5),
             phases: vec![Phase::from_cif("g", &cif).unwrap()],
@@ -2050,6 +2089,13 @@ mod tests {
             setup.terms.push(Arc::new(march));
             check_setup(&setup, &Intensities::Structure, true);
         }
+    }
+
+    #[test]
+    fn neutron_derivatives_match_finite_differences() {
+        let mut setup = setup(Sampling::Point);
+        setup.radiation = Radiation::Neutron;
+        check_setup(&setup, &Intensities::Structure, true);
     }
 
     #[test]

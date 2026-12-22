@@ -102,7 +102,7 @@ pub(crate) fn masses(phase: &Phase) -> Result<Vec<f64>, EngineError> {
         .map(|site| {
             xray_species_metadata(&site.element_symbol)
                 .and_then(|species| elements().get(&species.atomic_number))
-                .map(|element| element.mass)
+                .map(|element| site.isotope.map_or(element.mass, f64::from))
                 .ok_or_else(|| {
                     EngineError::Unsupported(format!(
                         "{}: no atomic mass of {}",

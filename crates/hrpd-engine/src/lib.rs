@@ -9,6 +9,7 @@ mod form_factors;
 #[path = "../tests/made/mod.rs"]
 mod made;
 mod model;
+mod neutron;
 mod pattern;
 mod plate;
 mod quantity;
@@ -24,8 +25,8 @@ pub use absorption::Capillary;
 pub use anomalous::Anomalous;
 pub use form_factors::form_factor;
 pub use model::{
-    Cancel, Fraction, Line, Outcome, Param, Params, Phase, Sampling, Setup, Site, State, Status,
-    Value, Weighting,
+    Cancel, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup, Site, State,
+    Status, Value, Weighting,
 };
 pub use plate::{Plate, Roughness};
 pub use refine::{Calculation, calculate, explain, initial_parameters, lebail, rietveld};
