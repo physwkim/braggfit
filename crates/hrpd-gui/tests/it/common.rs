@@ -45,7 +45,7 @@ pub fn setup(points: usize, wavelength: f64) -> Setup {
 }
 
 /// Data that the model can fit but does not yet.
-fn filled(mut setup: Setup) -> Setup {
+pub fn filled(mut setup: Setup) -> Setup {
     let mut truth = hrpd_engine::initial_parameters(&setup).unwrap();
     truth.get_mut("g/scale").unwrap().value = 2.0;
     truth.get_mut("g/a").unwrap().value *= 1.0002;

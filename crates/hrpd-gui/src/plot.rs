@@ -6,6 +6,7 @@ use egui::{
     Align2, Color32, FontId, Key, PointerButton, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
 use hrpd_mcp::view::{Axis, MarkRow, Places, Scattering};
+use rsplot::widget::chrome::axis_text;
 use rsplot::{
     CurveSpec, ItemHandle, LineStyle, Margins, Plot1D, PlotInteractionMode, PlotResponse, Symbol,
     YAxis,
@@ -58,11 +59,13 @@ pub fn colors(dark: bool) -> Colors {
 }
 
 /// Room for the numbers of the axes, in points.
-const LEFT: f32 = 76.0;
+pub const LEFT: f32 = 76.0;
 const RIGHT: f32 = 14.0;
 // With the power of ten above the axis.
 const TOP: f32 = 28.0;
 const BOTTOM: f32 = 40.0;
+/// Below the curves, whose axis has no title.
+const SHORT: f32 = 22.0;
 const MARKS: f32 = 16.0;
 
 /// The height of a row of marks; many phases leave room for the curves.
@@ -70,13 +73,22 @@ fn mark_height(rows: usize, height: f32) -> f32 {
     MARKS.min(0.3 * height / rows.max(1) as f32)
 }
 
-pub fn fit_margins(plot: &mut Plot1D, size: egui::Vec2, bottom: f32) {
+/// `left` and `bottom` in points.
+pub fn fit_margins(plot: &mut Plot1D, size: egui::Vec2, left: f32, bottom: f32) {
     plot.set_axes_margins(Margins {
-        left: LEFT / size.x.max(1.0),
+        left: left / size.x.max(1.0),
         right: RIGHT / size.x.max(1.0),
         top: TOP / size.y.max(1.0),
         bottom: bottom / size.y.max(1.0),
     });
+}
+
+/// The left margin that holds the numbers and the title of the vertical axis. A plot widens a
+/// smaller one on its own, and plots one above the other then no longer line up.
+fn left_margin(ui: &Ui, plot: &Plot1D, size: egui::Vec2, bottom: f32) -> f32 {
+    let area = Rect::from_min_max(pos2(LEFT, TOP), (size - vec2(RIGHT, bottom)).to_pos2());
+    let text = axis_text(ui.painter(), plot.plot(), area);
+    text.left.room().ceil().max(LEFT)
 }
 
 pub fn new_plot(render: &egui_wgpu::RenderState, id: u64) -> Plot1D {
@@ -143,6 +155,8 @@ pub struct PatternPlot {
     pub marked: Option<[f64; 2]>,
     cursor: Option<f64>,
     pub readout: String,
+    /// Where the curves and the difference are, within their axes.
+    pub areas: [Rect; 2],
 }
 
 impl PatternPlot {
@@ -172,6 +186,7 @@ impl PatternPlot {
             marked: None,
             cursor: None,
             readout: String::new(),
+            areas: [Rect::NOTHING; 2],
         }
     }
 
@@ -366,19 +381,27 @@ impl PatternPlot {
         let upper = (size.y - strip - lower).max(80.0);
         ui.spacing_mut().item_spacing.y = 0.0;
 
-        let main = part(ui, vec2(size.x, upper), |ui| {
-            fit_margins(&mut self.main, vec2(size.x, upper), 22.0);
+        let (upper, lower) = (vec2(size.x, upper), vec2(size.x, lower));
+        let left = left_margin(ui, &self.main, upper, SHORT).max(left_margin(
+            ui,
+            &self.lower,
+            lower,
+            BOTTOM,
+        ));
+        let main = part(ui, upper, |ui| {
+            fit_margins(&mut self.main, upper, left, SHORT);
             self.main.show(ui)
         });
         let (rect, _) = ui.allocate_exact_size(vec2(size.x, strip), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, colors.surface);
-        let below = part(ui, vec2(size.x, lower), |ui| {
-            fit_margins(&mut self.lower, vec2(size.x, lower), BOTTOM);
+        let below = part(ui, lower, |ui| {
+            fit_margins(&mut self.lower, lower, left, BOTTOM);
             self.lower.show(ui)
         });
         self.join();
 
         let area = main.transform.area;
+        self.areas = [area, below.transform.area];
         let strip = Rect::from_x_y_ranges(area.x_range(), rect.y_range());
         let to_x = |angle: f64| main.transform.data_to_pixel(angle, 0.0).x;
         let parts = [area, strip, below.transform.area];

@@ -9,10 +9,12 @@ use eframe::App as _;
 use egui_kittest::kittest::Queryable as _;
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_gui::window::Tab;
-use hrpd_project::{Author, End, Origin};
+use hrpd_project::{Author, End, Origin, Project};
 use serde_json::json;
 
-use crate::common::{Client, anonymous, by_command_line, folder, input, project, save, until};
+use crate::common::{
+    Client, anonymous, by_command_line, filled, folder, input, project, save, setup, until,
+};
 use crate::screen::{SIZES, Screen, card};
 
 fn open(input: &Path) -> Screen {
@@ -843,4 +845,23 @@ fn structure_vectors(screen: &Screen) -> usize {
             screen.harness.query_by_label(&label).is_some()
         })
         .count()
+}
+
+#[test]
+fn the_curves_and_their_difference_line_up() {
+    for counts in [1.0, 3.0e3, 1.0e7] {
+        let mut setup = filled(setup(2000, 1.0));
+        for value in &mut Arc::make_mut(&mut setup.data).intensity {
+            *value *= counts;
+        }
+        let path = folder("large").join("p.json");
+        save(&Project::new(setup).unwrap(), &path);
+        for size in SIZES {
+            let mut screen = Screen::opened("large", &path, size);
+            screen.settle();
+            let [upper, lower] = screen.harness.state().plot.areas;
+            assert_eq!(upper.x_range(), lower.x_range(), "{counts}");
+            screen.picture(&format!("counts-{counts:e}"));
+        }
+    }
 }

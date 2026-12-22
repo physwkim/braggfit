@@ -256,7 +256,7 @@ impl Sequence {
         let size = vec2(ui.available_width(), ui.available_height().max(120.0));
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        plot::fit_margins(&mut self.trend, size, 40.0);
+        plot::fit_margins(&mut self.trend, size, plot::LEFT, 40.0);
         self.trend.show(&mut inner);
     }
 }
