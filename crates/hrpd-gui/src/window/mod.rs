@@ -747,6 +747,13 @@ impl App {
                 ui.spinner();
                 ui.label("calculating");
             }
+            if self.plot.left_view {
+                let text = "⚠ The calculated curve left the view";
+                ui.label(colored(text, colors.warning));
+                if ui.button("Fit height").clicked() {
+                    self.plot.fit_height();
+                }
+            }
             let text = match self.plot.readout.as_str() {
                 "" => " ",
                 text => text,

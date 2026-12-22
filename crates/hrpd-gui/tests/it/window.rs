@@ -1105,6 +1105,54 @@ fn structure_vectors(screen: &Screen) -> usize {
 }
 
 #[test]
+fn a_curve_that_leaves_the_view_is_told() {
+    let path = folder("left-view").join("p.json");
+    save(&project(2000), &path);
+    let notice = "The calculated curve left the view";
+    for size in SIZES {
+        let mut screen = Screen::opened("left-view", &path, size);
+        let set = |screen: &mut Screen, scale| {
+            screen.enter("g/scale value", scale);
+            screen.settle();
+            screen.harness.run_steps(3);
+        };
+        screen.settle();
+        screen.enter("filter", "g/scale");
+        set(&mut screen, "2");
+        screen.click("Whole pattern");
+        assert!(!screen.sees(notice));
+        let limits = |screen: &Screen| screen.harness.state().plot.heights();
+        let before = limits(&screen);
+        set(&mut screen, "20");
+        assert!(screen.sees(notice));
+        assert_eq!(limits(&screen), before);
+        screen.picture("left-view");
+        // Back in view without a new one.
+        set(&mut screen, "2");
+        assert!(!screen.sees(notice));
+        set(&mut screen, "20");
+        let button = screen
+            .harness
+            .get_all_by_label("Fit height")
+            .last()
+            .unwrap();
+        button.click();
+        screen.harness.run_steps(4);
+        assert!(!screen.sees(notice));
+        assert!(limits(&screen).unwrap().1 > 5.0 * before.unwrap().1);
+
+        // Whoever makes the peaks higher than the view sees that they are.
+        screen.click("Whole pattern");
+        let area = screen.harness.state().plot.areas[0];
+        let at = |x: f32, y: f32| area.min + egui::vec2(x * area.width(), y * area.height());
+        drag(&mut screen, [at(0.1, 0.8), at(0.9, 0.98)], |_| {});
+        screen.harness.run_steps(4);
+        assert_ne!(limits(&screen), before);
+        assert!(!screen.sees(notice));
+    }
+}
+
+#[test]
 fn the_curves_and_their_difference_line_up() {
     for counts in [1.0, 3.0e3, 1.0e7] {
         let mut setup = filled(setup(2000, 1.0));

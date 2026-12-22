@@ -131,6 +131,14 @@ enum Series {
     Background,
 }
 
+/// How much of the calculated curve between the ends of the horizontal axis is in view.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum InView {
+    Nothing,
+    Part,
+    All,
+}
+
 pub struct PatternPlot {
     main: Plot1D,
     lower: Plot1D,
@@ -146,6 +154,10 @@ pub struct PatternPlot {
     /// Name and length of the pattern whose ranges are kept.
     framed: Option<(String, Axis, usize)>,
     x: (f64, f64),
+    /// The ranges of both axes, and the most that was in view since they were chosen.
+    best: Option<([(f64, f64); 2], InView)>,
+    /// Whether the calculated curve left these ranges, which only a new curve can make it do.
+    pub left_view: bool,
     next: Option<(f64, f64)>,
     pub visible: [bool; 3],
     pub drag: Drag,
@@ -179,6 +191,8 @@ impl PatternPlot {
             pattern: 0,
             framed: None,
             x: (0.0, 1.0),
+            best: None,
+            left_view: false,
             next: None,
             visible: [true; 3],
             drag: Drag::default(),
@@ -192,6 +206,11 @@ impl PatternPlot {
 
     pub fn range(&self) -> (f64, f64) {
         self.x
+    }
+
+    /// From where to where the intensities are drawn, on their scale.
+    pub fn heights(&self) -> Option<(f64, f64)> {
+        self.main.y_limits(YAxis::Left)
     }
 
     pub fn whole(&mut self) {
@@ -232,6 +251,40 @@ impl PatternPlot {
         if let Some((low, high)) = picture::span(&self.difference()[window]) {
             let far = high.abs().max(low.abs());
             self.lower.set_graph_y_limits(-far, far, YAxis::Left);
+        }
+    }
+
+    fn in_view(&self, (low, high): (f64, f64)) -> Option<InView> {
+        let curves = self.data.calculated.as_ref()?;
+        let window = picture::window(&self.data.two_theta, self.x.0, self.x.1);
+        let values = &curves.calculated[window];
+        let inside = |value: &&f64| (low..=high).contains(&self.scale.apply(**value));
+        match values.iter().filter(inside).count() {
+            _ if values.is_empty() => None,
+            0 => Some(InView::Nothing),
+            count if count < values.len() => Some(InView::Part),
+            _ => Some(InView::All),
+        }
+    }
+
+    fn watch(&mut self, ui: &Ui) {
+        let now = self
+            .heights()
+            .and_then(|heights| Some(([self.x, heights], self.in_view(heights)?)));
+        let left = match (now, self.best) {
+            (Some((ranges, now)), Some((chosen, best))) if ranges == chosen && now <= best => {
+                now < best
+            }
+            (Some(_), _) => {
+                self.best = now;
+                false
+            }
+            (None, _) => false,
+        };
+        let left = left && self.visible[Series::Calculated as usize];
+        if std::mem::replace(&mut self.left_view, left) != left {
+            // What is above the curves was drawn before.
+            ui.ctx().request_repaint();
         }
     }
 
@@ -399,6 +452,7 @@ impl PatternPlot {
             self.lower.show(ui)
         });
         self.join();
+        self.watch(ui);
 
         let area = main.transform.area;
         self.areas = [area, below.transform.area];
