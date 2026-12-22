@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Anomalous, Cancel, Capillary, EngineError, Formula, Line, March, Outcome, Params, Phase, Plate,
-    Sampling, Setup, State, Status, TextureAxis, Weighting, lebail, rietveld,
+    Roughness, Sampling, Setup, State, Status, TextureAxis, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -289,6 +289,24 @@ const PLATE: Case = Case {
     ..RIETVELD
 };
 
+/// q is held: with p it only trades one form of the loss for another.
+const ROUGH: Case = Case {
+    prepare: |setup| setup.terms = vec![Arc::new(Roughness { p: 0.4, q: 0.1 })],
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/roughness_p", 0.4),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
@@ -453,6 +471,16 @@ fn plate_recovers_the_truth() {
 #[test]
 fn plate_pulls_are_standard_normal() {
     pulls_are_standard_normal(&PLATE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn roughness_recovers_the_truth() {
+    recovers_the_truth(&ROUGH);
+}
+
+#[test]
+fn roughness_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&ROUGH, [0.432, 0.705, 1.316]);
 }
 
 /// Without f′ and f″, |F|² of a reflection does not depend on the wavelength.

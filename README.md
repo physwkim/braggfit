@@ -50,7 +50,8 @@ adds `pattern/mu` and `pattern/thickness`: the thin plate's loss of intensity at
 `radius_mm` under `[instrument]` the transparency. That is a shift and an asymmetric broadening, for which every
 line is calculated in layers. A shift alone is wrong by 1 % of the peak height at 100 cm⁻¹, a radius of 217.5 mm
 and a FWHM of 0.11°, by 19 % at 20 cm⁻¹, and by less than 0.1 % only above some 400 cm⁻¹. The plate must hold the whole
-beam at the lowest angle.
+beam at the lowest angle. `roughness = [0.4, 0.1]` adds `pattern/roughness_p` and `pattern/roughness_q`, the loss at
+low angles by Suortti (1972); without it the surface is smooth.
 
 `march = { direction = [0, 0, 1], r = 0.8 }` under `[[phase]]` adds March-Dollase preferred orientation as
 `<phase>/march`. `direction` is the normal of the planes (h k l), and r describes the distribution of these normals

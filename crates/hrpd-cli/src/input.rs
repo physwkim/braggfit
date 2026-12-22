@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Anomalous, Capillary, EngineError, Formula, Line, March, Phase, Plate, Sampling, Setup, State,
-    Term, TextureAxis, Weighting,
+    Anomalous, Capillary, EngineError, Formula, Line, March, Phase, Plate, Roughness, Sampling,
+    Setup, State, Term, TextureAxis, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
@@ -82,6 +82,8 @@ enum Specimen {
         mu_per_cm: Option<f64>,
         /// Adds `pattern/thickness`; opaque without it.
         thickness_mm: Option<f64>,
+        /// p and q of Suortti's model.
+        roughness: Option<[f64; 2]>,
     },
 }
 
@@ -93,19 +95,34 @@ impl Specimen {
         }
     }
 
-    fn term(&self, radius_mm: Option<f64>) -> Result<Option<Arc<dyn Term>>, Error> {
-        Ok(match *self {
-            Self::Capillary { mu_r: Some(mu_r) } => Some(Arc::new(Capillary::new(mu_r))),
+    fn terms(&self, radius_mm: Option<f64>) -> Result<Vec<Arc<dyn Term>>, Error> {
+        let mut terms: Vec<Arc<dyn Term>> = Vec::new();
+        match *self {
+            Self::Capillary { mu_r } => {
+                if let Some(mu_r) = mu_r {
+                    terms.push(Arc::new(Capillary::new(mu_r)));
+                }
+            }
             Self::Plate {
-                mu_per_cm: Some(mu),
+                mu_per_cm,
                 thickness_mm,
-            } => Some(Arc::new(Plate::new(mu, thickness_mm, radius_mm)?)),
-            Self::Plate {
-                mu_per_cm: None,
-                thickness_mm: Some(_),
-            } => return Err("the thickness of the plate needs its mu_per_cm".into()),
-            _ => None,
-        })
+                roughness,
+            } => {
+                match (mu_per_cm, thickness_mm) {
+                    (Some(mu), _) => {
+                        terms.push(Arc::new(Plate::new(mu, thickness_mm, radius_mm)?));
+                    }
+                    (None, Some(_)) => {
+                        return Err("the thickness of the plate needs its mu_per_cm".into());
+                    }
+                    (None, None) => {}
+                }
+                if let Some([p, q]) = roughness {
+                    terms.push(Arc::new(Roughness { p, q }));
+                }
+            }
+        }
+        Ok(terms)
     }
 }
 
@@ -303,7 +320,7 @@ impl Input {
             .collect::<Result<Vec<_>, _>>()?;
         let mut terms = Vec::new();
         if let Some(specimen) = &self.specimen {
-            terms.extend(specimen.term(self.instrument.radius_mm)?);
+            terms.extend(specimen.terms(self.instrument.radius_mm)?);
         }
         for (index, (entry, phase)) in self.phases.iter().zip(&phases).enumerate() {
             if let Some(MarchEntry { direction, r }) = entry.march {
@@ -555,13 +572,21 @@ mod tests {
             let project = project(&format!("[specimen.plate]\n{specimen}"))?;
             let params = project.snapshot().params.clone();
             Ok((params.into_keys())
-                .filter(|n| ["pattern/mu", "pattern/thickness"].contains(&n.as_str()))
+                .filter(|n| {
+                    ["pattern/mu", "pattern/roughness", "pattern/thickness"]
+                        .iter()
+                        .any(|start| n.starts_with(start))
+                })
                 .collect())
         };
         assert!(names("").unwrap().is_empty());
         assert_eq!(
             names("mu_per_cm = 50.0\nthickness_mm = 0.2").unwrap(),
             ["pattern/mu", "pattern/thickness"]
+        );
+        assert_eq!(
+            names("roughness = [0.4, 0.1]").unwrap(),
+            ["pattern/roughness_p", "pattern/roughness_q"]
         );
         assert!(names("mu_per_cm = 50.0").is_err());
         assert!(names("thickness_mm = 0.2").is_err());

@@ -127,6 +127,52 @@ impl Term for Plate {
     }
 }
 
+/// Loss of intensity at low angles from a rough surface, (p + (1 - p) exp(-q / sin θ)) / (p +
+/// (1 - p) exp(-q)): Suortti, J. Appl. Cryst. 5 (1972) 325, normalized to 1 at 2θ = 180°.
+/// `pattern/roughness_p` = 1 or `pattern/roughness_q` = 0 is a smooth surface.
+#[derive(Debug)]
+pub struct Roughness {
+    pub p: f64,
+    pub q: f64,
+}
+
+impl Term for Roughness {
+    fn parameters(&self) -> Vec<Parameter> {
+        let parameter = |name: &str, default, limits| Parameter {
+            limits,
+            intensity_only: true,
+            caution: Some(format!(
+                "{name} is refined: the scale and the displacement parameters imitate it"
+            )),
+            ..Parameter::new(name, default)
+        };
+        vec![
+            parameter("pattern/roughness_p", self.p, [0.0, 1.0]),
+            parameter("pattern/roughness_q", self.q, [0.0, 10.0]),
+        ]
+    }
+
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Factor> {
+        let (p, q) = (values[0], values[1]);
+        let (sin, cos) = (0.5 * ray.two_theta).to_radians().sin_cos();
+        let (here, top) = ((-q / sin).exp(), (-q).exp());
+        let above = p + (1.0 - p) * here;
+        let below = p + (1.0 - p) * top;
+        let value = above / below;
+        Some(Factor {
+            effect: Effect {
+                value,
+                by_two_theta: (1.0 - p) * here * q * cos / (sin * sin) / below * PER_DEGREE,
+                by_parameters: vec![
+                    (1.0 - here - value * (1.0 - top)) / below,
+                    (1.0 - p) * (value * top - here / sin) / below,
+                ],
+            },
+            by_cell: [0.0; 6],
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +240,17 @@ mod tests {
                 let expected = variance * unit * unit;
                 assert!((spread / expected - 1.0).abs() < 1e-5, "{spread}");
             }
+        }
+    }
+
+    #[test]
+    fn roughness_matches_finite_differences() {
+        for values in [[0.4, 0.5], [0.9, 2.0]] {
+            check("roughness", &values, &|two_theta, values| {
+                let ray = Ray { two_theta, ..RAY };
+                let rough = Roughness { p: 0.0, q: 0.0 };
+                rough.intensity(&ray, values).unwrap().effect
+            });
         }
     }
 

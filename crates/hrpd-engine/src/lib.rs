@@ -22,7 +22,7 @@ pub use model::{
     Cancel, Line, Outcome, Param, Params, Phase, Sampling, Setup, Site, State, Status, Value,
     Weighting,
 };
-pub use plate::Plate;
+pub use plate::{Plate, Roughness};
 pub use refine::{Calculation, calculate, explain, initial_parameters, lebail, rietveld};
 pub use stats::RFactors;
 pub use terms::{Condition, Depth, Effect, Factor, Parameter, Ray, Term, Widths};
