@@ -67,7 +67,8 @@ constants that the space group fixes are not parameters.
 
 A refined `uiso` stops at zero unless its own `min` is below zero, as in `"g/O2/uiso" = { min = -0.02 }`; what is tied
 to it may then go below zero too. A value fixed below zero is calculated as it stands. U_ij have no limit. A displacement
-that ends below zero is not physical, and the result says so.
+that ends below zero is not physical, and the result says so. In the window, `from -0.02` in the column of
+limits does the same; in `set_parameters`, `"min": -0.02`.
 
 `anomalous = "table"` under `[[phase]]` adds f′ and f″ at every emission line, 0.103 to 4.133 Å, from
 [EPDL2025](THIRD-PARTY-NOTICES.md). `anomalous = { Pb1 = [-4.0, 8.5] }` sets single atoms and takes the others
@@ -215,7 +216,8 @@ moments = [{ real = [0, 0, 3.8], imaginary = [0, 0, 0] }]     # one for each k, 
 
 A form factor of one's own is `form_factor = { table = [[0, 1], [0.05, 0.99], …], ion = "Mn3+" }`: pairs of sin θ/λ in Å⁻¹
 and the value, with a natural cubic spline in (sin θ/λ)² through them; `ion` may be left out. The table has to reach every
-magnetic reflection, else the calculation is refused.
+magnetic reflection, else the calculation is refused. The field "ion" of the window takes it as
+`Mn3+: table 0 1, 0.05 0.99, …`.
 
 The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
 with components along unit vectors parallel to a, b and c. With `real = { size = 3.8, theta = 90, phi = 30 }`, or with

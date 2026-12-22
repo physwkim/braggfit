@@ -3,7 +3,7 @@
 use hrpd_engine::{FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, Moments, Params};
 use hrpd_project::Command;
 
-use crate::cells;
+use crate::{cells, curves};
 
 pub fn set(phase: &str, magnetic: Option<Magnetic>) -> Command {
     Command::SetMagnetic {
@@ -101,8 +101,22 @@ pub fn atom(text: &str) -> Result<NewAtom<'_>, String> {
     })
 }
 
-/// `Mn3+` or `Mn3+, 0.2` with the coefficient of ⟨j2⟩.
+/// `Mn3+` or `Mn3+, 0.2` with the coefficient of ⟨j2⟩, or `Mn3+: table 0 1, 0.5 0.4` with or
+/// without the ion.
 pub fn ion(text: &str, table: Option<&str>) -> Result<MagneticFormFactor, String> {
+    let (ion, own) = match text.split_once(':') {
+        Some((ion, own)) => (Some(ion.trim().to_owned()), own),
+        None => (None, text),
+    };
+    if let Some(pairs) = own.trim().strip_prefix("table ") {
+        let points = curves::parse_pairs(pairs).ok_or_else(|| {
+            format!("“{pairs}” is not pairs of sin θ/λ and value, such as 0 1, 0.5 0.4")
+        })?;
+        return Ok(MagneticFormFactor {
+            curve: MagneticCurve::Table(points),
+            ion: ion.filter(|ion| !ion.is_empty()),
+        });
+    }
     let table = table.ok_or("choose the table of form factors first")?;
     let (ion, c2) = match text.split_once(',') {
         Some((ion, c2)) => (ion, cells::parse_value(c2)?),
@@ -171,4 +185,23 @@ fn some(magnetic: Magnetic) -> Option<Magnetic> {
         Moments::Modes(sites) => sites.is_empty(),
     };
     (!empty && !magnetic.waves.is_empty()).then_some(magnetic)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_form_factor_is_typed_as_an_ion_or_as_a_curve() {
+        let curve = MagneticCurve::Table(vec![[0.0, 1.0], [0.5, 0.4]]);
+        for (text, name) in [
+            ("table 0 1, 0.5 0.4", None),
+            (" Mn3+ : table 0 1,0.5 0.4", Some("Mn3+")),
+        ] {
+            let read = ion(text, None).unwrap();
+            assert_eq!((read.curve, read.ion.as_deref()), (curve.clone(), name));
+        }
+        assert!(ion("table 0 1, 0.5", None).unwrap_err().contains("pairs"));
+        assert!(ion("Mn3+", None).unwrap_err().contains("choose the table"));
+    }
 }

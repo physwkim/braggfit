@@ -778,6 +778,69 @@ fn a_job_of_another_caller_is_the_last_result() {
 }
 
 #[test]
+fn a_uiso_goes_below_zero_when_its_limit_does_and_the_result_says_so_once() {
+    let mut setup = (project(600, 30).snapshot().experiment.patterns[0].setup).clone();
+    let mut truth = hrpd_engine::initial_parameters(&setup).unwrap();
+    truth.get_mut("g/scale").unwrap().value = 2.0;
+    truth.get_mut("g/Pb1/uiso").unwrap().value = -0.005;
+    Arc::make_mut(&mut setup.data).intensity =
+        hrpd_engine::calculate(&setup, &truth).unwrap().calculated;
+    let shared = Project::new(setup).unwrap();
+    let place = Place::new("below-zero", Some(shared.clone()));
+    let client = place.client();
+    let refined = |change: Value| {
+        let base = shared.snapshot().revision;
+        let scale = json!({ "name": "g/scale", "value": 1.9, "refine": true });
+        let background = json!({ "name": "pattern/background/*", "refine": true });
+        let base = client
+            .set(base, json!([scale, background, change]))
+            .unwrap();
+        client
+            .call("refine", json!({ "base_revision": base }))
+            .unwrap();
+        let _ = shared.job().unwrap().wait();
+        client.call("get_result", json!({})).unwrap()
+    };
+    let told = |result: &Value| {
+        let problems = result["problems"].as_array().unwrap().iter();
+        let words = problems.filter(|told| told.as_str().unwrap().contains("not physical"));
+        words.count()
+    };
+    let uiso = || shared.snapshot().params["g/Pb1/uiso"].value;
+    let name = "g/Pb1/uiso";
+    let result = refined(json!({ "name": name, "value": 0.005, "refine": true }));
+    assert!(told(&result) == 0 && uiso() >= 0.0, "{result}");
+    let result = refined(json!({ "name": name, "value": 0.005, "refine": true, "min": -0.02 }));
+    assert!(
+        told(&result) == 1 && (uiso() + 0.005).abs() < 1.0e-5,
+        "{result}"
+    );
+}
+
+#[test]
+fn a_form_factor_is_given_as_pairs() {
+    let mut setup = (project(600, 5).snapshot().experiment.patterns[0].setup).clone();
+    setup.radiation = Radiation::Neutron;
+    let shared = Project::new(setup).unwrap();
+    let place = Place::new("pairs", Some(shared.clone()));
+    let client = place.client();
+    let ask = |factor: Value| {
+        let mut magnetic = structure_of_one();
+        magnetic["moments"]["representations"][0]["form_factor"] = factor;
+        let base = shared.snapshot().revision;
+        let changes = json!({ "base_revision": base, "phase": "g", "magnetic": magnetic });
+        client.call("set_model", changes)
+    };
+    let given = json!({ "ion": "Mn3+", "table": [[0.0, 1.0], [0.25, 0.7], [1.0, 0.1]] });
+    ask(given.clone()).unwrap();
+    let phases = client.call("list_models", json!({})).unwrap();
+    let text = phases.to_string();
+    assert!(text.contains(&given.to_string()), "{text}");
+    let short = ask(json!({ "table": [[0.0, 1.0], [0.1, 0.7]] }));
+    assert!(short.unwrap_err().contains("table"));
+}
+
+#[test]
 fn a_running_fit_is_watched_and_cancelled() {
     let shared = project(60_000, 500);
     let place = Place::new("cancel", Some(shared.clone()));

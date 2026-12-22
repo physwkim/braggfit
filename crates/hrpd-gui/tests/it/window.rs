@@ -1016,6 +1016,9 @@ fn a_representation_becomes_the_moments_of_a_phase() {
         screen.picture("no-form-factor");
         screen.enter(&ion, "MX2, 0.1");
         assert!(screen.sees("choose the table of form factors first"));
+        takes(&mut screen, |s| s.enter(&ion, "Mn3+: table 0 1, 1 0.2"));
+        screen.settle();
+        assert!(screen.sees("table of 2 values") && !screen.sees("no form factor given"));
         screen.pick(&ions);
         screen.reach("Choose table… g");
         screen.click("Choose table… g");

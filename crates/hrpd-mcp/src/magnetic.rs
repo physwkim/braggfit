@@ -455,6 +455,7 @@ pub fn reflections(
 /// Every form of a magnetic structure that set_model takes, as an example.
 pub fn examples() -> Vec<Value> {
     let ion = json!({ "table": "ions.txt", "ion": "Mn3+", "c2": 0.0 });
+    let own = json!({ "ion": "Mn3+", "table": [[0.0, 1.0], [0.25, 0.7], [0.5, 0.3], [1.0, 0.05]] });
     vec![
         json!({
             "waves": [[0.0, 0.0, 0.5]],
@@ -467,7 +468,7 @@ pub fn examples() -> Vec<Value> {
         json!({
             "waves": [[0.0, 0.0, 0.5]],
             "moments": { "atoms": [{
-                "name": "Mn", "site": "Mn1", "image": "x,y,z", "form_factor": ion,
+                "name": "Mn", "site": "Mn1", "image": "x,y,z", "form_factor": own,
                 "spherical": true,
                 "moments": [{ "real": { "size": 3.8, "theta": 90.0, "phi": 30.0 } }],
             }] },

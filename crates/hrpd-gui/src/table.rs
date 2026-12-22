@@ -26,6 +26,10 @@ impl Row {
         if self.at_bound {
             remarks.push("at its limit".to_owned());
         }
+        let last = self.name.rsplit('/').next();
+        if self.value < 0.0 && matches!(last, Some("uiso" | "u11" | "u22" | "u33")) {
+            remarks.push("below zero, which is not physical".to_owned());
+        }
         if !self.correlated.is_empty() {
             remarks.push(format!("correlated with {}", self.correlated.join(", ")));
         }
@@ -480,6 +484,15 @@ mod tests {
         assert_eq!(filter(&rows, "LaB6", Only::Free), [1]);
         assert_eq!(filter(&rows, "", Only::Remarked), [1]);
         assert_eq!(rows[1].remarks(), ["at its limit"]);
+        let told = |name| {
+            let mut row = row(name, State::Fixed, false);
+            row.value = -0.01;
+            row.remarks().len()
+        };
+        assert_eq!(
+            ["g/A/uiso", "g/A/u33", "g/A/u12", "g/A/x"].map(told),
+            [1, 1, 0, 0]
+        );
     }
 
     #[test]

@@ -91,16 +91,6 @@ pub struct Refined {
     pub esd: Option<f64>,
 }
 
-/// Displacement parameters below zero, which no atom can have.
-fn negative(params: &Params) -> impl Iterator<Item = String> {
-    params.iter().filter_map(|(name, param)| {
-        let (_, last) = name.rsplit_once('/')?;
-        let diagonal = matches!(last, "uiso" | "u11" | "u22" | "u33");
-        (diagonal && param.value < 0.0)
-            .then(|| format!("negative displacement: {name} = {}", number(param.value)))
-    })
-}
-
 /// A number, which may carry its uncertainty in brackets as in 4.1569(3).
 pub fn parse_value(text: &str) -> Result<f64, String> {
     let text = text.trim();
@@ -116,7 +106,7 @@ pub fn parse_value(text: &str) -> Result<f64, String> {
 }
 
 /// What speaks against a result, the gravest first.
-pub fn problems(report: &Report, params: &Params) -> Vec<String> {
+pub fn problems(report: &Report) -> Vec<String> {
     let mut found = Vec::new();
     match &report.status {
         Status::Converged => {}
@@ -144,7 +134,6 @@ pub fn problems(report: &Report, params: &Params) -> Vec<String> {
             number(value.value)
         ));
     }
-    found.extend(negative(params));
     for (a, b) in &report.unresolved {
         found.push(format!(
             "large correlation, not told apart by the data: {a} and {b}"
@@ -155,7 +144,7 @@ pub fn problems(report: &Report, params: &Params) -> Vec<String> {
 }
 
 impl Judged {
-    pub fn new(report: &Report, params: &Params) -> Self {
+    pub fn new(report: &Report) -> Self {
         let values = report.values.iter().map(|value| Refined {
             name: value.name.clone(),
             value: value.value,
@@ -166,7 +155,7 @@ impl Judged {
             job: None,
             note: None,
             converged: report.status == Status::Converged,
-            problems: problems(report, params),
+            problems: problems(report),
             method: None,
             iterations: report.iterations,
             factors: report.factors.into(),
@@ -301,29 +290,22 @@ mod tests {
             value,
             state: State::Fixed,
         };
-        let params: Params = [
-            ("g/A/uiso", -0.1 - 1e-15),
-            ("g/A/u22", -0.2),
-            ("g/A/u12", -0.3),
-            ("g/B/uiso", 0.0),
-        ]
-        .map(|(name, value)| (name.to_owned(), param(value)))
-        .into();
+        let params: Params = [("g/A/uiso", 0.1)]
+            .map(|(name, value)| (name.to_owned(), param(value)))
+            .into();
         let expected = [
             "not converged: stopped at the iteration limit after 7",
             "not a solution: 60%",
             "at its bound: g/scale",
-            "negative displacement: g/A/u22 = -0.2",
-            "negative displacement: g/A/uiso = -0.1",
             "large correlation",
             "warning: w",
         ];
-        let found = problems(&report, &params);
+        let found = problems(&report);
         assert_eq!(found.len(), expected.len(), "{found:?}");
         for (found, expected) in found.iter().zip(expected) {
             assert!(found.starts_with(expected), "{found}");
         }
-        let judged = Judged::new(&report, &params);
+        let judged = Judged::new(&report);
         let json = serde_json::to_string(&judged).unwrap();
         for text in [json, text(&judged, &params, &[])] {
             let last = text.find("warning: w").unwrap();

@@ -122,7 +122,8 @@ struct Change {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     value: Option<f64>,
-    /// true refines the parameter, within `min` and `max` if given; false fixes it.
+    /// true refines the parameter, within `min` and `max` if given; false fixes it. A uiso stops at
+    /// 0 unless its `min` is below 0; one that ends there is not physical, and the result says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refine: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,7 +228,8 @@ struct SetModel {
     /// place of components (x along a, y in the plane of a and b, z across it; theta from z, phi
     /// from x towards y) and takes `real` and `imaginary` as {"size", "theta", "phi"} too; add it
     /// to the structure as shown, or take it away, to change between the two with the moment
-    /// kept. `form_factor` is one as shown, or an ion of a table file with c₂ of ⟨j₂⟩.
+    /// kept. `form_factor` is one as shown, an ion of a table file with c₂ of ⟨j₂⟩, or a curve of
+    /// one's own as pairs of sin θ/λ (Å⁻¹) and value that reach every magnetic reflection.
     /// Give those of the numbers that stay as list_models shows them.
     magnetic: Option<Value>,
     /// Waves of occupancy, position and moment along the phase in every pattern, as list_models

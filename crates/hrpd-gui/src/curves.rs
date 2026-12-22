@@ -37,7 +37,7 @@ fn pairs_text(pairs: &[[f64; 2]]) -> String {
     pairs.join(", ")
 }
 
-fn parse_pairs(text: &str) -> Option<Vec<[f64; 2]>> {
+pub fn parse_pairs(text: &str) -> Option<Vec<[f64; 2]>> {
     let pair = |pair: &str| {
         let mut numbers = pair.split_whitespace();
         match (numbers.next(), numbers.next(), numbers.next()) {

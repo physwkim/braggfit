@@ -751,7 +751,9 @@ pub fn ion(
         let words = format!("⚠ no form factor given for {own}: its moment comes out wrong");
         ui.label(colored(words, desk.colors.critical));
     }
-    let words = "an ion of the table, such as Mn3+, or Mn3+, 0.2 with the coefficient of ⟨j2⟩";
+    let words = "an ion of the table, such as Mn3+, or Mn3+, 0.2 with the coefficient of ⟨j2⟩; or \
+                 a curve of your own, such as Mn3+: table 0 1, 0.25 0.7, 0.5 0.3, with pairs of \
+                 sin θ/λ in Å⁻¹ and value as far as the magnetic reflections go";
     ui.label(colored(words, desk.colors.muted));
 }
 

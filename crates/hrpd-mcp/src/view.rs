@@ -363,7 +363,7 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         Some(End::Sequence { .. }) => Err(format!("job {id} is a sequence: see job_status")),
         Some(End::Refined { outcome, committed }) => {
             let curves = of_outcome(&status.snapshot.experiment, outcome);
-            let mut judged = Judged::new(&Report::from(&**outcome), &outcome.params);
+            let mut judged = Judged::new(&Report::from(&**outcome));
             if status.method == Method::Rietveld {
                 (judged.problems).extend(moments::problems_of(outcome));
             }
@@ -457,7 +457,7 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
             }
             continue;
         };
-        let mut judged = Judged::new(report, &snapshot.params);
+        let mut judged = Judged::new(report);
         let mut phases = (snapshot.experiment.patterns.iter()).flat_map(|m| &m.setup.phases);
         if *method == Method::Rietveld && phases.any(|phase| phase.magnetic.is_some()) {
             let covariance = (snapshot.fit.as_ref()).and_then(|fit| fit.covariance.as_ref());
@@ -557,7 +557,7 @@ pub fn progress(status: &JobStatus) -> Value {
         };
         match fit {
             Ok(fit) => {
-                let judged = Judged::new(&fit.report, &fit.params);
+                let judged = Judged::new(&fit.report);
                 json!({
                     "file": file.path,
                     "end": end,

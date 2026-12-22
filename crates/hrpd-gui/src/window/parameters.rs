@@ -148,6 +148,7 @@ impl Parameters {
             });
             response.on_hover_text(
                 "0 to 1, from 0 or to 1 limits the refined value.\n\
+                 A uiso stops at 0 unless it has a limit below it, as in from -0.02.\n\
                  = 2 * {LaB6/a} + 1 ties it to other parameters.\n\
                  Nothing takes the limits or the formula away.",
             );
