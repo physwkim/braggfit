@@ -685,11 +685,11 @@ fn neutrons() -> String {
 
 #[test]
 fn shifts_of_a_cylinder_are_offsets_from_the_axis() {
-    assert!(refusal(&neutrons()).contains("line 23: SyCos: the shift of a cylinder"));
-    let untextured = with(&neutrons(), "  0.90000  0.00000", "  1.00000  0.00000");
-    let untextured = with(&untextured, "   161.00     0.00", "     0.00     0.00");
-    let untextured = with(&untextured, "     16    !", "     15    !");
-    let p = project(&untextured);
+    let p = project(&neutrons());
+    // The program turns preferred orientation about the scattering vector in every geometry.
+    let march = p.toml["phase"][1]["march"].as_table().unwrap();
+    assert_eq!(march["axis"].as_str(), Some("scattering_vector"));
+    near(p.value("Hexagonal/march"), 0.9);
     let capillary = p.toml["specimen"]["capillary"].as_table().unwrap();
     assert_eq!(capillary["offset"].as_bool(), Some(true));
     let radius = p.toml["instrument"]["radius_mm"].as_float().unwrap();
@@ -939,7 +939,7 @@ fn a_term_of_one_pattern_has_no_effect_in_the_other() {
     near(p.value("p1/Cubic_in_both/march"), 0.8);
     near(p.value("p2/Cubic_in_both/march"), 1.0);
     for pattern in p.toml["pattern"].as_array().unwrap() {
-        assert!(pattern["specimen"].get("plate").is_some());
+        assert!(pattern.get("specimen").is_none());
     }
 }
 

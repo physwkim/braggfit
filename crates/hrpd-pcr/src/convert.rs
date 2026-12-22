@@ -164,8 +164,6 @@ struct Setting<'a> {
     phases: Vec<Member<'a>>,
     /// Name of the pattern in the project, when it has several.
     scope: Option<String>,
-    /// Whether another pattern gives a phase preferred orientation, so that all need a geometry.
-    textured: bool,
 }
 
 struct Member<'a> {
@@ -205,12 +203,6 @@ impl Setting<'_> {
 
     fn line(&self) -> usize {
         self.pattern.control.line
-    }
-
-    fn is_textured(&self) -> bool {
-        let nor = self.pattern.control.item.nor;
-        let mut phases = self.phases.iter();
-        phases.any(|m| march(m.contribution, nor).is_some())
     }
 
     fn is_neutron(&self) -> bool {
@@ -318,7 +310,6 @@ fn files(
             input: inputs.get(place).unwrap_or(&none),
             phases: phases.collect(),
             scope: scopes.get(place).cloned(),
-            textured: false,
         };
         if setting.phases.is_empty() {
             log.fatal(setting.line(), "phases", "none contributes to this pattern");
@@ -326,7 +317,6 @@ fn files(
         }
         settings.push(setting);
     }
-    let textured = settings.iter().any(Setting::is_textured);
     let own_widths = settings.iter().any(peaks::own_widths);
 
     let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item);
@@ -337,8 +327,7 @@ fn files(
     let mut files = vec![(String::new(), String::new())];
     let mut toml = String::new();
     let mut entries: Vec<Entry> = Vec::new();
-    for setting in &mut settings {
-        setting.textured = textured;
+    for setting in &settings {
         links.enter(setting.scope.clone());
         toml.push_str(&pattern_tables(
             setting,
@@ -850,10 +839,7 @@ fn optics(
     };
     let [offset, depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !setting.is_round());
     let mu_r = optics.mu_r.get();
-    let textured = setting.is_textured();
-    let beside_axis = setting.is_round()
-        && (is_active(shifts.sycos) || is_active(shifts.sysin))
-        && (mu_r > 0.0 || !(textured || setting.textured));
+    let beside_axis = setting.is_round() && (is_active(shifts.sycos) || is_active(shifts.sysin));
     if options.radius_mm.is_some() || offset || depth || beside_axis {
         writeln!(toml, "radius_mm = {radius:?}").ok()?;
         let unit = Unit::scale(-radius * PI / 360.0);
@@ -876,12 +862,8 @@ fn optics(
                 links.set(name, unit.of(param.item.value.get()));
                 links.refine(name, param, unit, log);
             }
-            if is_active(param) && beside_axis {
+            if is_active(param) {
                 assumed(log, param.line, item);
-            } else if is_active(param) {
-                let reason = "the shift of a cylinder off the axis, together with preferred \
-                              orientation about the scattering vector";
-                log.drop(param.line, item, reason);
             }
         }
     }
@@ -926,19 +908,12 @@ fn optics(
                 "transparency of a flat plate besides the absorption of a cylinder",
             );
         }
-        if textured {
-            log.drop(
-                line,
-                "muR",
-                "preferred orientation about the scattering vector in a cylinder",
-            );
-        }
     } else if mu_r < 0.0 {
         log.fatal(line, "muR", "is negative");
-    } else if depth || textured || setting.textured {
+    } else if depth {
         writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
         let value = shifts.sysin.item.value.get();
-        if depth && value < 0.0 {
+        if value < 0.0 {
             let mu = 5.0f64.to_degrees() / (radius * -value);
             writeln!(toml, "mu_per_cm = {mu:?}").ok()?;
             links.set("pattern/mu", mu);
@@ -959,7 +934,7 @@ fn optics(
                     "limits of SySin, whose place an absorption takes",
                 );
             }
-        } else if depth {
+        } else {
             let reason = "transparency shifts peaks to lower angles, which needs a negative value";
             log.drop(shifts.sysin.line, "SySin", reason);
         }
@@ -1468,11 +1443,11 @@ fn structure(
             );
         } else if !(0.1..=10.0).contains(&value(first)) {
             log.drop(first.line, "Pref1", "a coefficient outside 0.1 to 10");
-        } else if setting.pattern.optics.item.mu_r.get() <= 0.0 {
+        } else {
             let [h, k, l] = direction;
             writeln!(
                 toml,
-                "march = {{ direction = [{h}, {k}, {l}], r = {:?} }}",
+                "march = {{ direction = [{h}, {k}, {l}], axis = \"scattering_vector\", r = {:?} }}",
                 value(first)
             )
             .ok()?;
