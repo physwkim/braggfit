@@ -573,7 +573,6 @@ const PLATE: Case = Case {
     ..RIETVELD
 };
 
-/// q is held: with p it only trades one form of the loss for another.
 const CORRELATED: Case = Case {
     prepare: |setup| {
         let phase = &setup.phases[0];
@@ -601,6 +600,7 @@ const CORRELATED: Case = Case {
     ..RIETVELD
 };
 
+/// q is held: with p it only trades one form of the loss for another.
 const ROUGH: Case = Case {
     prepare: |setup| setup.terms = vec![Arc::new(Roughness { p: 0.4, q: 0.1 })],
     truth: &[
