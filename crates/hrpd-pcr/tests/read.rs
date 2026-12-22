@@ -139,3 +139,45 @@ fn an_older_file_has_no_axial_terms() {
     );
     assert!(reason(&text).contains("D_L"));
 }
+
+/// `SINGLE` with the background `nba` of so many coefficients, the first 1, the second 2, ….
+fn with_background(nba: i32, count: usize) -> String {
+    let points: String = (SINGLE.lines().skip_while(|l| !l.contains("Background")))
+        .skip(1)
+        .take(4)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let text = with(SINGLE, &points, "");
+    let text = with(
+        &text,
+        "   0   7   2   4   1   1   1",
+        &format!("   0   7   2   {nba}   1   1   1"),
+    );
+    let mut lines = String::new();
+    for first in (1..=count).step_by(6) {
+        for k in first..first + 6 {
+            lines += &format!(" {k}.0");
+        }
+        lines += "\n 0 0 0 0 0 0\n";
+    }
+    with(&text, "\nCubic\n", &format!("\n{lines}Cubic\n"))
+}
+
+#[test]
+fn each_kind_of_background_stays_itself() {
+    for (nba, count) in [(0, 6), (-3, 12), (-4, 18), (-5, 24)] {
+        let pcr = read(&with_background(nba, count));
+        let background = &pcr.patterns[0].background;
+        let values = match (nba, background) {
+            (0 | -3, Background::Polynomial(values))
+            | (-4, Background::Cosine(values))
+            | (-5, Background::Chebyshev(values)) => values,
+            _ => panic!("Nba = {nba} is read as {background:?}"),
+        };
+        let values: Vec<f64> = values.iter().map(|v| v.item.value.get()).collect();
+        let expected: Vec<f64> = (1..=count).map(|k| k as f64).collect();
+        assert_eq!(values, expected);
+        assert_eq!(background.nba(), nba);
+        assert_eq!(read(&pcr.to_string()), pcr);
+    }
+}

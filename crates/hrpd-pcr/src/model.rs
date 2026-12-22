@@ -247,9 +247,11 @@ pub struct Pattern {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Background {
-    /// In powers of 2θ/Bkpos − 1: 6 coefficients, 12 with `Nba` = −3, 18 with −4.
+    /// In powers of 2θ/Bkpos − 1: 6 coefficients, 12 with `Nba` = −3.
     Polynomial(Vec<Param>),
-    /// `Nba` = −5, 24 coefficients.
+    /// `Nba` = −4: Σ cₖ cos(k·2θ), 18 coefficients.
+    Cosine(Vec<Param>),
+    /// `Nba` = −5, 24 coefficients; T₁ runs from −1 at the first point to 1 at the last.
     Chebyshev(Vec<Param>),
     /// `Nba` = −1: Σ amplitude·sin(Qr)/(Qr) in addition to the polynomial.
     Debye {
@@ -273,6 +275,7 @@ impl Background {
     pub fn line(&self) -> usize {
         match self {
             Self::Polynomial(values)
+            | Self::Cosine(values)
             | Self::Chebyshev(values)
             | Self::File(values)
             | Self::Debye {

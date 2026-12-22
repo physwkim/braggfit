@@ -190,11 +190,9 @@ impl Background {
     #[must_use]
     pub fn nba(&self) -> i32 {
         match self {
-            Self::Polynomial(values) => match values.len() {
-                0..=6 => 0,
-                7..=12 => -3,
-                _ => -4,
-            },
+            Self::Polynomial(values) if values.len() > 6 => -3,
+            Self::Polynomial(_) => 0,
+            Self::Cosine(_) => -4,
             Self::Chebyshev(_) => -5,
             Self::Debye { .. } => -1,
             Self::File(_) => 1,
@@ -207,9 +205,9 @@ impl Background {
 
 fn background(f: &mut Formatter, background: &Background) -> fmt::Result {
     match background {
-        Background::Polynomial(values) | Background::Chebyshev(values) => {
-            values.chunks(6).try_for_each(|six| coded(f, six))
-        }
+        Background::Polynomial(values)
+        | Background::Cosine(values)
+        | Background::Chebyshev(values) => values.chunks(6).try_for_each(|six| coded(f, six)),
         Background::File(values) => coded(f, values),
         Background::Debye {
             polynomial,

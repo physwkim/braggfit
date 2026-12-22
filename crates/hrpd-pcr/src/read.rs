@@ -637,7 +637,7 @@ fn background(lines: &mut Lines, nba: i32, points: Vec<Point>) -> Result<Backgro
     Ok(match nba {
         0 => Background::Polynomial(six(1)?),
         -3 => Background::Polynomial(six(2)?),
-        -4 => Background::Polynomial(six(3)?),
+        -4 => Background::Cosine(six(3)?),
         -5 => Background::Chebyshev(six(4)?),
         -1 => Background::Debye {
             polynomial: six(1)?,
