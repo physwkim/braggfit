@@ -53,7 +53,7 @@ impl Single {
     fn effect(&self, ray: &Ray, values: &[f64], which: usize) -> Option<Effect> {
         let i = 3 * self
             .chosen
-            .get(&ray.hkl)
+            .get(&ray.whole()?)
             .filter(|_| ray.phase == self.phase)?
             + which;
         let mut effect = Effect::constant(values[i], values.len());
@@ -103,7 +103,8 @@ mod tests {
     fn it_acts_on_the_equivalents_of_its_reflections_alone() {
         let single = Single::new(0, &phase(), &[[0, 1, 2], [1, 1, 0]]).unwrap();
         let values = [0.01, 0.02, 0.03, 0.04, 0.05, 0.06];
-        let at = |phase, hkl| {
+        let at = |phase, hkl: [i32; 3]| {
+            let hkl = hkl.map(f64::from);
             let ray = Ray { phase, hkl, ..RAY };
             let widths = single.widths(&ray, &values)?;
             let shift = single.shift(&ray, &values).unwrap();
@@ -116,8 +117,13 @@ mod tests {
         // 1 0 2 is absent, as is its family.
         assert_eq!(at(0, [1, 0, 2]), None);
         assert_eq!(at(1, [0, 1, 2]), None);
+        let satellite = Ray {
+            hkl: [0.0, 1.0, 2.5],
+            ..RAY
+        };
+        assert!(single.widths(&satellite, &values).is_none());
         let ray = |two_theta| Ray {
-            hkl: [1, 1, 0],
+            hkl: [1.0, 1.0, 0.0],
             two_theta,
             ..RAY
         };

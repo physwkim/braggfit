@@ -171,7 +171,7 @@ mod tests {
     fn ray(wavelength: f64, two_theta: f64) -> Ray {
         Ray {
             phase: 0,
-            hkl: [1, 0, 0],
+            hkl: [1.0, 0.0, 0.0],
             cell: [4.0, 4.0, 4.0, 90.0, 90.0, 90.0],
             line: Line::sharp(wavelength),
             source: 0,

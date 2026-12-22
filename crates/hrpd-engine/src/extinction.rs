@@ -200,7 +200,7 @@ mod tests {
     fn ray(two_theta: f64) -> Ray {
         Ray {
             phase: 1,
-            hkl: [1, 0, 2],
+            hkl: [1.0, 0.0, 2.0],
             cell: [5.0, 6.0, 7.0, 82.0, 97.0, 108.0],
             line: Line {
                 wavelength: 1.3,

@@ -17,7 +17,7 @@ impl Term for Made {
     /// 1 + k l² (a/c) sin² θ
     fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
         let [a, _, c, ..] = ray.cell;
-        let l2 = f64::from(ray.hkl[2] * ray.hkl[2]);
+        let l2 = ray.hkl[2] * ray.hkl[2];
         let (sin, cos) = (0.5 * ray.two_theta).to_radians().sin_cos();
         let unit = l2 * a / c * sin * sin;
         let part = values[0] * unit;
@@ -42,7 +42,7 @@ impl Term for Made {
     }
 
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
-        let h = f64::from(ray.hkl[0].abs());
+        let h = ray.hkl[0].abs();
         let constant = |value, by| Effect {
             value,
             by_two_theta: 0.0,

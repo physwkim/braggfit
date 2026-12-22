@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::harmonics::{Basis, HIGHEST, Metric};
 use crate::model::{Phase, unit_cell};
 use crate::strain::{Invariant, Rotation, directions, geometry, invariants};
-use crate::terms::{Condition, Effect, Parameter, Ray, Term, TermSpec, Widths};
+use crate::terms::{Condition, Effect, Parameter, Ray, Term, TermSpec, Widths, whole};
 use crate::{EngineError, upstream};
 
 /// 1/D is refined in units of this (Å⁻¹).
@@ -70,8 +70,8 @@ impl HklRule {
     }
 }
 
-fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
-    std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
+fn image(hkl: [f64; 3], rotation: &Rotation) -> [f64; 3] {
+    std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(rotation[i][j])).sum())
 }
 
 /// A value and its derivatives by a, b, c, α, β, γ.
@@ -101,11 +101,9 @@ impl Selector {
         }
     }
 
-    fn value(&self, hkl: [i32; 3], metric: &Metric, rotations: &[Rotation]) -> Sloped {
-        let square = |axis: [i32; 3], hkl: [i32; 3]| {
-            let along: f64 = (axis.iter().zip(hkl))
-                .map(|(&u, h)| f64::from(u) * f64::from(h))
-                .sum();
+    fn value(&self, hkl: [f64; 3], metric: &Metric, rotations: &[Rotation]) -> Sloped {
+        let square = |axis: [i32; 3], hkl: [f64; 3]| {
+            let along: f64 = (axis.iter().zip(hkl)).map(|(&u, h)| f64::from(u) * h).sum();
             let (length, length_by_cell) = metric.length_squared(axis);
             let (q, q_by_cell) = metric.q_squared(hkl);
             let square = (along * along / (length * q)).min(1.0);
@@ -131,7 +129,10 @@ impl Selector {
                     let (square, by_cell) = square(*axis, hkl);
                     root(1.0 - square, by_cell.map(|by| -by))
                 }
-                Self::Rule(rule) => (f64::from(u8::from(rule.holds(hkl))), [0.0; 6]),
+                Self::Rule(rule) => {
+                    let holds = whole(hkl).is_some_and(|hkl| rule.holds(hkl));
+                    (f64::from(u8::from(holds)), [0.0; 6])
+                }
             };
             sum.0 += share * value;
             for (total, by) in sum.1.iter_mut().zip(by_cell) {
@@ -180,7 +181,7 @@ impl Shape {
         }
     }
 
-    fn values(&self, hkl: [i32; 3], cell: [f64; 6]) -> Vec<Sloped> {
+    fn values(&self, hkl: [f64; 3], cell: [f64; 6]) -> Vec<Sloped> {
         match self {
             Self::Harmonics(basis) => {
                 let functions = basis.at(hkl, cell);
@@ -297,7 +298,7 @@ impl Size {
             });
         }
         let positive = directions(phase)?.into_iter().map(|hkl| {
-            let values = shape.values(hkl, phase.cell());
+            let values = shape.values(hkl.map(f64::from), phase.cell());
             (hkl, values.iter().map(|v| v.0).collect())
         });
         Ok(Self {
@@ -543,7 +544,14 @@ mod tests {
     use crate::strain::tests::laue_classes;
     use crate::terms::tests::{RAY, check_at};
 
-    const INDICES: [[i32; 3]; 5] = [[1, 2, 3], [5, -2, 1], [0, 3, -4], [7, 7, 2], [0, 0, 1]];
+    const INDICES: [[f64; 3]; 6] = [
+        [1.0, 2.0, 3.0],
+        [5.0, -2.0, 1.0],
+        [0.0, 3.0, -4.0],
+        [7.0, 7.0, 2.0],
+        [0.0, 0.0, 1.0],
+        [1.5, 0.27, -1.0],
+    ];
     const FAULT: HklRule = HklRule {
         coefficients: [1, 1, 0],
         modulus: 2,
@@ -640,7 +648,7 @@ mod tests {
             let slopes = size.widths(&ray, &defaults(&size)).unwrap().lorentzian;
             slopes.by_parameters[1] / slopes.by_parameters[0]
         };
-        for (hkl, plate, needle) in [([0, 0, 6], 1.0, 0.0), ([1, 1, 0], 0.0, 1.0)] {
+        for (hkl, plate, needle) in [([0.0, 0.0, 6.0], 1.0, 0.0), ([1.0, 1.0, 0.0], 0.0, 1.0)] {
             assert!((part(ExtraSize::Platelet([0, 0, 1]), hkl) - plate).abs() < 1e-12);
             assert!((part(ExtraSize::Needle([0, 0, 1]), hkl) - needle).abs() < 1e-12);
         }
@@ -699,7 +707,7 @@ mod tests {
         assert_eq!(shifts.names, ["g/shift_200"]);
         let a = phase.cell()[0];
         let ray = Ray {
-            hkl: [3, 1, 1],
+            hkl: [3.0, 1.0, 1.0],
             cell: phase.cell(),
             ..RAY
         };
@@ -731,7 +739,7 @@ mod tests {
             for mixing in [0.0, 1.0] {
                 let size = Size::new(0, &phase, SIZE, mixing, shape, &[]).unwrap();
                 let values = defaults(&size);
-                for hkl in [[1, 1, 1], [2, 0, 0], [5, 3, 1]] {
+                for hkl in [[1.0, 1.0, 1.0], [2.0, 0.0, 0.0], [5.0, 3.0, 1.0]] {
                     let ray = Ray {
                         hkl,
                         cell: phase.cell(),
@@ -760,7 +768,7 @@ mod tests {
         let names: Vec<String> = size.parameters().into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["g/size_200", "g/size_002", "g/size_mixing"]);
         let ray = Ray {
-            hkl: [0, 0, 6],
+            hkl: [0.0, 0.0, 6.0],
             cell: phase.cell(),
             two_theta: 60.0,
             ..RAY

@@ -55,8 +55,7 @@ pub(crate) struct Invariant {
 }
 
 impl Invariant {
-    pub fn value(&self, hkl: [i32; 3]) -> f64 {
-        let x = hkl.map(f64::from);
+    pub fn value(&self, x: [f64; 3]) -> f64 {
         let term = |(powers, c): &([u8; 3], f64)| {
             c * (0..3).map(|i| x[i].powi(powers[i].into())).product::<f64>()
         };
@@ -208,7 +207,9 @@ impl Strain {
         let geometry = geometry(phase)?;
         let positive = directions(phase)?.into_iter().map(|hkl| {
             let q = geometry.q_squared(hkl);
-            let values = quartics.iter().map(|s| s.value(hkl) / (q * q));
+            let values = quartics
+                .iter()
+                .map(|s| s.value(hkl.map(f64::from)) / (q * q));
             (hkl, values.collect())
         });
         Ok(Self {
@@ -395,8 +396,8 @@ pub(crate) mod tests {
         ]
     }
 
-    pub(crate) fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
-        std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
+    pub(crate) fn image(hkl: [f64; 3], rotation: &Rotation) -> [f64; 3] {
+        std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(rotation[i][j])).sum())
     }
 
     /// Molien's formula: the mean over the rotations of the character of their action on the
@@ -447,7 +448,12 @@ pub(crate) mod tests {
         for class in laue_classes() {
             for degree in [2, 4] {
                 for invariant in invariants(&class.rotations, degree) {
-                    for hkl in [[1, 2, 3], [5, -2, 1], [0, 3, -4], [7, 7, 2]] {
+                    for hkl in [
+                        [1.0, 2.0, 3.0],
+                        [5.0, -2.0, 1.0],
+                        [0.0, 3.0, -4.0],
+                        [7.0, 7.0, 2.0],
+                    ] {
                         let own = invariant.value(hkl);
                         for rotation in &class.rotations {
                             let off = invariant.value(image(hkl, rotation)) - own;
@@ -465,11 +471,11 @@ pub(crate) mod tests {
             let geometry = unit_cell(class.cell).geometry().unwrap();
             let quartics = invariants(&class.rotations, 4);
             let start = isotropic(&quartics, &geometry);
-            for hkl in [[1, 2, 3], [5, -2, 1], [0, 3, -4]] {
+            for hkl in [[1.0, 2.0, 3.0], [5.0, -2.0, 1.0], [0.0, 3.0, -4.0]] {
                 let sum: f64 = (quartics.iter().zip(&start))
                     .map(|(s, c)| c * s.value(hkl))
                     .sum();
-                let expected = geometry.q_squared(hkl).powi(2);
+                let expected = geometry.q_squared(hkl.map(|x| x as i32)).powi(2);
                 assert!((sum / expected - 1.0).abs() < 1e-12, "{}", class.name);
             }
         }
@@ -556,7 +562,7 @@ pub(crate) mod tests {
             let values = defaults(&strain);
             assert_eq!(values.len(), 3);
             assert!((values[1] / values[0] - 2.0).abs() < 1e-12);
-            for hkl in [[1, 1, 1], [2, 0, 0], [5, 3, 1]] {
+            for hkl in [[1.0, 1.0, 1.0], [2.0, 0.0, 0.0], [5.0, 3.0, 1.0]] {
                 let ray = Ray {
                     hkl,
                     cell,
@@ -580,7 +586,7 @@ pub(crate) mod tests {
         let mut values = defaults(&strain);
         let ray = Ray {
             two_theta: 60.0,
-            hkl: [1, 0, 0],
+            hkl: [1.0, 0.0, 0.0],
             ..RAY
         };
         for (s400, slope) in [(0.0, true), (-1.0, false)] {

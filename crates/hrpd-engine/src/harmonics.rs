@@ -91,8 +91,7 @@ impl Metric {
     }
 
     /// 1/d² (Å⁻²).
-    pub fn q_squared(&self, hkl: [i32; 3]) -> (f64, [f64; 6]) {
-        let hkl = hkl.map(f64::from);
+    pub fn q_squared(&self, hkl: [f64; 3]) -> (f64, [f64; 6]) {
         let vector = self.reciprocal.map(|row| dot(row, hkl));
         // d(G⁻¹) = -G⁻¹ dG G⁻¹
         let slope = |m: &Matrix| -dot(vector, m.map(|row| dot(row, vector)));
@@ -183,11 +182,11 @@ impl Frame {
     }
 
     /// Of the normal of the planes `hkl`.
-    pub fn direction(&self, hkl: [i32; 3], cell: [f64; 6]) -> Direction {
+    pub fn direction(&self, hkl: [f64; 3], cell: [f64; 6]) -> Direction {
         let (metric, by_cell) = metric(cell);
         let ours = |m: &Matrix| times(&times(&self.vectors, m), &transposed(&self.vectors));
         let l = cholesky(&ours(&metric));
-        let v = solve(&l, self.vectors.map(|x| dot(x, hkl.map(f64::from))));
+        let v = solve(&l, self.vectors.map(|x| dot(x, hkl)));
         let length = dot(v, v).sqrt();
         let unit = v.map(|x| x / length);
         // With M = L⁻¹ dA L⁻ᵀ, dL = L Φ(M), where Φ keeps the lower triangle and half the
@@ -365,7 +364,7 @@ impl Basis {
         values.collect()
     }
 
-    pub fn at(&self, hkl: [i32; 3], cell: [f64; 6]) -> Vec<Component> {
+    pub fn at(&self, hkl: [f64; 3], cell: [f64; 6]) -> Vec<Component> {
         let direction = self.frame.direction(hkl, cell);
         self.evaluate(direction.unit, |_, sum| Component {
             value: sum.value,
@@ -590,7 +589,14 @@ mod tests {
     use crate::terms::tests::RAY;
 
     const AXES: [TextureAxis; 2] = [TextureAxis::ScatteringVector, TextureAxis::Spindle];
-    const INDICES: [[i32; 3]; 5] = [[1, 2, 3], [5, -2, 1], [0, 3, -4], [7, 7, 2], [0, 0, 1]];
+    const INDICES: [[f64; 3]; 6] = [
+        [1.0, 2.0, 3.0],
+        [5.0, -2.0, 1.0],
+        [0.0, 3.0, -4.0],
+        [7.0, 7.0, 2.0],
+        [0.0, 0.0, 1.0],
+        [1.5, 0.27, -1.0],
+    ];
 
     fn phase(file: &str) -> Phase {
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
@@ -722,13 +728,13 @@ mod tests {
         let cubic = classes.iter().find(|c| c.name == "m-3m").unwrap();
         let basis = Basis::new(&cubic.rotations, cubic.cell, 4);
         assert_eq!(basis.labels().collect::<Vec<_>>(), ["0_0", "4_0"]);
-        let ratio = |hkl: [i32; 3]| {
-            let [x, y, z] = hkl.map(f64::from);
+        let ratio = |hkl: [f64; 3]| {
+            let [x, y, z] = hkl;
             let q = x * x + y * y + z * z;
             let quartic = (x.powi(4) + y.powi(4) + z.powi(4)) / (q * q) - 0.6;
             basis.at(hkl, cubic.cell)[1].value / quartic
         };
-        let first = ratio([1, 0, 0]);
+        let first = ratio([1.0, 0.0, 0.0]);
         assert!(first > 0.0);
         for hkl in INDICES {
             assert!((ratio(hkl) / first - 1.0).abs() < 1e-12, "{hkl:?}");

@@ -63,7 +63,8 @@ pub struct Condition {
 pub struct Ray {
     /// Position in [`Setup::phases`].
     pub phase: usize,
-    pub hkl: [i32; 3],
+    /// Not whole for a satellite.
+    pub hkl: [f64; 3],
     /// a, b, c (Å) and α, β, γ (degrees).
     pub cell: [f64; 6],
     pub line: Line,
@@ -71,6 +72,18 @@ pub struct Ray {
     pub source: usize,
     /// Degrees. The Bragg angle for an intensity or a shift, the shifted angle for a width.
     pub two_theta: f64,
+}
+
+impl Ray {
+    /// The indices if they are whole, for rules that have no meaning between them.
+    #[must_use]
+    pub fn whole(&self) -> Option<[i32; 3]> {
+        whole(self.hkl)
+    }
+}
+
+pub(crate) fn whole(hkl: [f64; 3]) -> Option<[i32; 3]> {
+    (hkl.iter().all(|x| x.fract() == 0.0)).then(|| hkl.map(|x| x as i32))
 }
 
 /// A value and its derivatives.
@@ -1186,7 +1199,7 @@ pub(crate) mod tests {
 
     pub(crate) const RAY: Ray = Ray {
         phase: 0,
-        hkl: [1, 2, 3],
+        hkl: [1.0, 2.0, 3.0],
         cell: [4.0, 5.0, 6.0, 90.0, 100.0, 90.0],
         line: Line {
             wavelength: 1.5406,

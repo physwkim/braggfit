@@ -2,9 +2,9 @@
 
 use std::f64::consts::{FRAC_2_PI, FRAC_PI_2, FRAC_PI_8};
 
-use phasesmith_crystallography::UnitCell;
 use serde::{Deserialize, Serialize};
 
+use crate::harmonics::Metric;
 use crate::model::Phase;
 use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
 use crate::{EngineError, upstream};
@@ -83,24 +83,16 @@ impl Term for March {
         if ray.phase != self.phase {
             return None;
         }
-        let [a, b, c, alpha, beta, gamma] = ray.cell;
-        let cell = UnitCell {
-            a_angstrom: a,
-            b_angstrom: b,
-            c_angstrom: c,
-            alpha_deg: alpha,
-            beta_deg: beta,
-            gamma_deg: gamma,
-        };
-        let geometry = cell.geometry().expect("the cell the peaks come from");
-        let (own, d_own) = geometry.q_squared_and_derivatives(ray.hkl);
+        let metric = Metric::new(ray.cell);
+        let (own, d_own) = metric.q_squared(ray.hkl);
         let mut value = 0.0;
         let mut by_r = 0.0;
         let mut by_cell = [0.0; 6];
-        for &pole in &self.equivalents {
-            let (other, d_other) = geometry.q_squared_and_derivatives(pole);
+        for pole in &self.equivalents {
+            let pole = pole.map(f64::from);
+            let (other, d_other) = metric.q_squared(pole);
             let sum = std::array::from_fn(|i| ray.hkl[i] + pole[i]);
-            let (both, d_both) = geometry.q_squared_and_derivatives(sum);
+            let (both, d_both) = metric.q_squared(sum);
             let product = 0.5 * (both - own - other);
             let square = (product * product / (own * other)).min(1.0);
             let density = match self.axis {

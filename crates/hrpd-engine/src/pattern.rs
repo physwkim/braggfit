@@ -1192,7 +1192,7 @@ impl<'a> Model<'a> {
                     let top = strength(l).iter().copied().fold(0.0, f64::max);
                     let ray = Ray {
                         phase: p,
-                        hkl,
+                        hkl: hkl.map(f64::from),
                         cell,
                         line,
                         source: l,
@@ -1266,7 +1266,7 @@ impl<'a> Model<'a> {
         let sine = line.wavelength / (2.0 * d);
         (sine < 1.0).then(|| Ray {
             phase: p,
-            hkl: self.phases[p].hkl[r],
+            hkl: self.phases[p].hkl[r].map(f64::from),
             cell,
             line,
             source,

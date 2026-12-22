@@ -53,7 +53,7 @@ impl Worst {
 fn ray(two_theta: f64) -> Ray {
     Ray {
         phase: 0,
-        hkl: [1, 0, 0],
+        hkl: [1.0, 0.0, 0.0],
         cell: [5.0, 5.0, 5.0, 90.0, 90.0, 90.0],
         line: Line::sharp(1.54),
         source: 0,
@@ -145,7 +145,7 @@ fn main() -> Result<(), Error> {
         let r = table.number(row, "march_r")?;
         let mut ray = ray(30.0);
         ray.cell = phase.cell();
-        ray.hkl = hkl(table.text(row, "hkl")?)?;
+        ray.hkl = hkl(table.text(row, "hkl")?)?.map(f64::from);
         for (what, column, axis) in [
             (
                 "March on a plate",
