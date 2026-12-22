@@ -478,7 +478,7 @@ pub fn moments(phase: &Phase, magnetic: &Magnetic) -> Result<Vec<(String, Vec<Mo
 }
 
 /// The largest size of real·cos(φ) + imaginary·sin(φ) over the phase angles of the cells.
-fn size([_, _, _, alpha, beta, gamma]: [f64; 6], moment: &FourierMoment, k: [f64; 3]) -> f64 {
+pub fn size([_, _, _, alpha, beta, gamma]: [f64; 6], moment: &FourierMoment, k: [f64; 3]) -> f64 {
     let [yz, xz, xy] = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
     let product = |u: [f64; 3], v: [f64; 3]| {
         (u[0] * v[0] + u[1] * v[1] + u[2] * v[2])

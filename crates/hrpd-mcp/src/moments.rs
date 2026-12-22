@@ -1,0 +1,445 @@
+//! What speaks against the moments that a refinement gives.
+
+use std::collections::BTreeMap;
+use std::f64::consts::TAU;
+
+use hrpd_engine::{Covariance, FourierMoment, Magnetic, Moments, Params, Phase, Value};
+use phasesmith_crystallography::xray_species_metadata;
+use serde::Deserialize;
+
+use crate::cif::with_esd;
+use crate::curves::read_cif;
+use crate::magnetic::{moments, size};
+use crate::result::number;
+
+/// Correlation from which on the esds of two coefficients say little about either.
+const STRONG: f64 = 0.9;
+
+/// Of phases that stand where the refinement put them.
+pub fn problems(
+    phases: &[Phase],
+    params: &Params,
+    values: &[Value],
+    covariance: Option<&Covariance>,
+) -> Result<Vec<String>, String> {
+    let esds: BTreeMap<&str, f64> = (values.iter())
+        .filter_map(|value| Some((value.name.as_str(), value.esd?)))
+        .collect();
+    let mut found = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for phase in phases {
+        let Some(own) = &phase.magnetic else {
+            continue;
+        };
+        let sizes = largest(phase, own)?;
+        for (index, entry) in entries(own).iter().enumerate() {
+            let what = format!("{}/{}", phase.name, entry.name);
+            let full = |last: &String| format!("{what}/{last}");
+            let esd = |last: &String| esds.get(full(last).as_str()).copied();
+            names.extend(entry.numbers.iter().map(full));
+            let known = |last| Some((params.get(&full(last))?.value, esd(last)));
+            let known: Vec<_> = entry.numbers.iter().filter_map(known).collect();
+            // The engine itself warns of atoms that were given no moment.
+            if known.iter().any(|(_, esd)| esd.is_some())
+                && (known.iter()).all(|(value, esd)| value.abs() <= esd.unwrap_or(0.0))
+            {
+                found.push(format!("moment is zero within its esd: {what}"));
+                continue;
+            }
+            let Some(ion) = ion(phase, entry.site)? else {
+                continue;
+            };
+            if sizes[index] <= ion.moment {
+                continue;
+            }
+            let mut variance = 0.0;
+            for (place, last) in entry.numbers.iter().enumerate() {
+                if let Some(esd) = esd(last) {
+                    let mut moved = own.clone();
+                    *numbers(&mut moved, index)[place] += esd;
+                    variance += (largest(phase, &moved)?[index] - sizes[index]).powi(2);
+                }
+            }
+            let esd = variance.sqrt();
+            // Rounding alone can lift a moment that was set to that of the ion.
+            if sizes[index] - ion.moment > esd.max(1.0e-6) {
+                found.push(format!(
+                    "moment above that of the free ion: {what} reaches {} μB, {} has {} μB ({})",
+                    with_esd(sizes[index], (esd > 0.0).then_some(esd)),
+                    ion.name,
+                    number((ion.moment * 100.0).round() / 100.0),
+                    ion.rule
+                ));
+            }
+        }
+    }
+    if let Some(covariance) = covariance {
+        found.extend(correlated(covariance, &names)?);
+    }
+    // A phase can be in several patterns.
+    let mut once: Vec<String> = Vec::new();
+    for one in found {
+        if !once.contains(&one) {
+            once.push(one);
+        }
+    }
+    Ok(once)
+}
+
+/// One atom of the structure, or the orbit that basis vectors are for.
+struct Entry<'a> {
+    name: &'a str,
+    site: &'a str,
+    /// The last part of the names that its parameters have, in the order of [`numbers`].
+    numbers: Vec<String>,
+}
+
+fn entries(magnetic: &Magnetic) -> Vec<Entry<'_>> {
+    match &magnetic.moments {
+        Moments::Atoms(atoms) => (atoms.iter())
+            .map(|atom| {
+                let waves = (0..atom.moments.len()).map(|wave| match wave {
+                    0 => String::new(),
+                    _ => format!("_{}", wave + 1),
+                });
+                let six = ["mx", "my", "mz", "ix", "iy", "iz"];
+                let of_wave = |wave: String| six.map(|name| format!("{name}{wave}"));
+                Entry {
+                    name: &atom.name,
+                    site: &atom.site,
+                    numbers: waves.flat_map(of_wave).collect(),
+                }
+            })
+            .collect(),
+        Moments::Modes(sites) => (sites.iter())
+            .map(|site| Entry {
+                name: &site.name,
+                site: &site.site,
+                numbers: (1..=site.modes.len())
+                    .flat_map(|n| [format!("c{n}"), format!("s{n}")])
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn numbers(magnetic: &mut Magnetic, entry: usize) -> Vec<&mut f64> {
+    match &mut magnetic.moments {
+        Moments::Atoms(atoms) => (atoms[entry].moments.iter_mut())
+            .flat_map(|moment| moment.real.iter_mut().chain(&mut moment.imaginary))
+            .collect(),
+        Moments::Modes(sites) => (sites[entry].modes.iter_mut())
+            .flat_map(|mode| [&mut mode.real, &mut mode.imaginary])
+            .collect(),
+    }
+}
+
+/// The largest moment that an atom of each entry has in any cell, all waves together.
+fn largest(phase: &Phase, magnetic: &Magnetic) -> Result<Vec<f64>, String> {
+    /// Along an axis that a wave runs along. It is whole periods for the common fractions.
+    const CELLS: u32 = 24;
+    let cell = phase.cell();
+    let moves = |axis: usize| {
+        let whole = |k: &[f64; 3]| (k[axis] - k[axis].round()).abs() < 1.0e-6;
+        !magnetic.waves.iter().all(whole)
+    };
+    let [a, b, c] = [0, 1, 2].map(|axis| if moves(axis) { CELLS } else { 1 });
+    let mut angles: Vec<Vec<(f64, f64)>> = Vec::new();
+    for i in 0..a * b * c {
+        let at = [i % a, i / a % b, i / a / b].map(f64::from);
+        let angle = |k: &[f64; 3]| TAU * (k[0] * at[0] + k[1] * at[1] + k[2] * at[2]);
+        angles.push(
+            (magnetic.waves.iter())
+                .map(|k| angle(k).sin_cos())
+                .collect(),
+        );
+    }
+    let there = |waves: &[FourierMoment], angles: &Vec<(f64, f64)>| {
+        let mut total = FourierMoment::default();
+        for (wave, (sin, cos)) in waves.iter().zip(angles) {
+            for axis in 0..3 {
+                total.real[axis] += wave.real[axis] * cos + wave.imaginary[axis] * sin;
+            }
+        }
+        size(cell, &total, [0.0; 3])
+    };
+    let entry = |(_, atoms): (String, Vec<crate::magnetic::Moment>)| {
+        let all = (atoms.iter()).flat_map(|atom| angles.iter().map(|at| there(&atom.moments, at)));
+        all.fold(0.0, f64::max)
+    };
+    Ok(moments(phase, magnetic)?.into_iter().map(entry).collect())
+}
+
+/// Of coefficients among `names`, strongest first.
+fn correlated(covariance: &Covariance, names: &[String]) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct Read {
+        names: Vec<String>,
+        matrix: Vec<f64>,
+    }
+    // The engine gives the numbers no other way.
+    let read = serde_json::to_value(covariance).and_then(serde_json::from_value);
+    let Read { names: all, matrix } = read.map_err(|error| error.to_string())?;
+    let at = |i: usize, j: usize| matrix[i * all.len() + j];
+    let own: Vec<usize> = (0..all.len())
+        .filter(|&i| names.contains(&all[i]))
+        .collect();
+    let mut found = Vec::new();
+    for (n, &i) in own.iter().enumerate() {
+        for &j in &own[n + 1..] {
+            let correlation = at(i, j) / (at(i, i) * at(j, j)).sqrt();
+            if correlation.abs() > STRONG {
+                found.push((correlation, &all[i], &all[j]));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+    let words = |(correlation, a, b): (f64, &String, &String)| {
+        format!("moment coefficients correlated by {correlation:.2}: {a} and {b}")
+    };
+    Ok(found.into_iter().map(words).collect())
+}
+
+struct Ion {
+    name: String,
+    /// μ_B
+    moment: f64,
+    rule: &'static str,
+}
+
+/// The ion at a site, if its charge is known: that in the CIF.
+fn ion(phase: &Phase, site: &str) -> Result<Option<Ion>, String> {
+    let read = read_cif(phase)?;
+    let site = read.sites.iter().find(|own| own.site_id == site);
+    Ok(site.and_then(|own| free_ion(&own.element_symbol, own.charge?)))
+}
+
+/// The largest ordered moment of an ion by Hund's rules: 2S for 3d electrons, whose orbital moment
+/// a crystal quenches, and g·J for 4f and 5f. None for other ions, and for six f electrons, which
+/// have J = 0 and yet a moment from the states just above.
+fn free_ion(element: &str, charge: i32) -> Option<Ion> {
+    let atomic_number = i32::from(xray_species_metadata(element)?.atomic_number);
+    let (core, orbital) = match atomic_number {
+        21..=30 if charge >= 2 => (18, 2),
+        58..=70 if charge >= 2 => (54, 3),
+        90..=102 if charge >= 3 => (86, 3),
+        _ => return None,
+    };
+    let count = atomic_number - core - charge;
+    let half = 2 * orbital + 1;
+    if !(0..=2 * half).contains(&count) {
+        return None;
+    }
+    let spin = 0.5 * f64::from(count.min(2 * half - count));
+    let (moment, rule) = if orbital == 2 {
+        (2.0 * spin, "2S; an orbital moment would add to it")
+    } else if count == 6 {
+        return None;
+    } else {
+        let outer = count % half;
+        let l = 0.5 * f64::from(outer * (half - outer));
+        let j = if count < half { l - spin } else { l + spin }.abs();
+        let square = |x: f64| x * (x + 1.0);
+        let twice_g = 3.0 + (square(spin) - square(l)) / square(j);
+        (if j == 0.0 { 0.0 } else { 0.5 * twice_g * j }, "g·J")
+    };
+    Some(Ion {
+        name: format!("{element}{charge}+"),
+        moment,
+        rule,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// By hand from the terms of the ions: ⁵D₀ to ⁶S for 3d, ²F₅⸝₂ and so on for f.
+    #[test]
+    fn the_moment_of_an_ion_follows_from_its_electrons() {
+        for (element, charge, moment) in [
+            ("Ti", 4, 0.0),
+            ("V", 3, 2.0),
+            ("Mn", 3, 4.0),
+            ("Mn", 2, 5.0),
+            ("Fe", 3, 5.0),
+            ("Co", 2, 3.0),
+            ("Cu", 2, 1.0),
+            ("Zn", 2, 0.0),
+            ("Ce", 3, 15.0 / 7.0),
+            ("Pr", 3, 3.2),
+            ("Nd", 3, 36.0 / 11.0),
+            ("Sm", 3, 5.0 / 7.0),
+            ("Gd", 3, 7.0),
+            ("Eu", 2, 7.0),
+            ("Tb", 3, 9.0),
+            ("Dy", 3, 10.0),
+            ("Ho", 3, 10.0),
+            ("Er", 3, 9.0),
+            ("Tm", 3, 7.0),
+            ("Yb", 3, 4.0),
+            ("U", 4, 3.2),
+        ] {
+            let found = free_ion(element, charge).unwrap();
+            assert!((found.moment - moment).abs() < 1.0e-9, "{}", found.name);
+        }
+        for (element, charge) in [("Mn", 0), ("Mn", -2), ("Eu", 3), ("Ru", 4), ("O", -2)] {
+            assert!(free_ion(element, charge).is_none(), "{element} {charge}");
+        }
+    }
+
+    /// Atoms at the place of one Mn3+, whose free ion has 4 μB, with these moments along a, b, c.
+    fn phase(waves: Vec<[f64; 3]>, moments: &[Vec<FourierMoment>]) -> Phase {
+        let cif = include_str!("../../hrpd-engine/tests/data/general.cif");
+        let cif = cif.replace("Pb1 Pb ", "Pb1 Mn3+ ");
+        let mut phase = Phase::from_cif_text("g", cif.into()).unwrap();
+        let mut magnetic = None;
+        for _ in moments {
+            let before = magnetic.as_ref();
+            let next = crate::magnetic::with_atom(&phase, before, [0.0; 3], "Pb1", [0.0; 3], None);
+            magnetic = Some(next.unwrap());
+        }
+        let mut magnetic = magnetic.unwrap();
+        magnetic.waves = waves;
+        if let Moments::Atoms(atoms) = &mut magnetic.moments {
+            for (atom, own) in atoms.iter_mut().zip(moments) {
+                atom.moments = own.clone();
+            }
+        }
+        phase.magnetic = Some(magnetic);
+        phase
+    }
+
+    fn real(real: [f64; 3]) -> FourierMoment {
+        FourierMoment {
+            real,
+            ..FourierMoment::default()
+        }
+    }
+
+    /// The parameters with their esds, as a refinement reports them.
+    fn refined(given: &[(&str, f64, f64)]) -> (Params, Vec<Value>) {
+        let param = |&(name, value, _): &(&str, f64, f64)| {
+            let state = hrpd_engine::State::Free {
+                min: None,
+                max: None,
+            };
+            (name.to_owned(), hrpd_engine::Param { value, state })
+        };
+        let value = |&(name, value, esd): &(&str, f64, f64)| {
+            let own =
+                serde_json::json!({ "name": name, "value": value, "esd": esd, "at_bound": false });
+            serde_json::from_value(own).unwrap()
+        };
+        let params = given.iter().map(param).collect();
+        (params, given.iter().map(value).collect())
+    }
+
+    #[test]
+    fn a_moment_is_zero_when_all_its_coefficients_are_within_their_esds() {
+        for (x, y, zero) in [(0.3, 0.1, true), (0.31, 0.1, false), (-0.31, 0.0, false)] {
+            let phase = phase(vec![[0.0; 3]], &[vec![real([x, y, 0.0])]]);
+            let (params, values) = refined(&[("g/Pb1/mx", x, 0.3), ("g/Pb1/my", y, 0.2)]);
+            let found = problems(&[phase], &params, &values, None).unwrap();
+            let wanted: &[&str] = if zero {
+                &["moment is zero within its esd: g/Pb1"]
+            } else {
+                &[]
+            };
+            assert_eq!(found, wanted, "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn a_moment_is_too_large_when_it_is_above_the_free_ion_by_more_than_its_esd() {
+        for (size, esd, large) in [
+            (4.0, 0.0, false),
+            (4.2, 0.0, true),
+            (4.2, 0.21, false),
+            (4.2, 0.19, true),
+        ] {
+            // Of two components with a right angle between them.
+            let phase = phase(vec![[0.0; 3]], &[vec![real([0.6 * size, 0.0, 0.8 * size])]]);
+            let (params, values) =
+                refined(&[("g/Pb1/mx", 0.6 * size, esd), ("g/Pb1/mz", 0.8 * size, esd)]);
+            // Also when two patterns have the phase.
+            let found = problems(&[phase.clone(), phase], &params, &values, None).unwrap();
+            assert_eq!(found.len(), usize::from(large), "{size} {esd}: {found:?}");
+            if large {
+                assert!(found[0].contains("g/Pb1 reaches 4.2"), "{found:?}");
+                assert!(found[0].contains("Mn3+ has 4 μB (2S"), "{found:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_waves_of_an_atom_add_up_to_its_moment() {
+        let k = [0.0, 0.0, 0.31];
+        let turning = FourierMoment {
+            real: [3.0, 0.0, 0.0],
+            imaginary: [0.0, 3.0, 0.0],
+        };
+        // Each is below 4 μB. A helix alone stays at 3, a component along its axis adds as √(3² + z²).
+        for (waves, moments, size) in [
+            (vec![k], vec![turning], 3.0),
+            (
+                vec![k, [0.0; 3]],
+                vec![turning, real([0.0, 0.0, 3.0])],
+                18.0_f64.sqrt(),
+            ),
+            (
+                vec![[0.0, 0.0, 0.5], [0.0; 3]],
+                vec![real([3.0, 0.0, 0.0]); 2],
+                6.0,
+            ),
+        ] {
+            let phase = phase(waves, &[moments]);
+            let found = largest(&phase, phase.magnetic.as_ref().unwrap()).unwrap();
+            assert!((found[0] - size).abs() < 1.0e-9, "{found:?}");
+            let found = problems(&[phase], &Params::new(), &[], None).unwrap();
+            assert_eq!(found.len(), usize::from(size > 4.0));
+        }
+    }
+
+    #[test]
+    fn an_ion_of_unknown_charge_has_no_limit() {
+        let mut phase = phase(vec![[0.0; 3]], &[vec![real([50.0, 0.0, 0.0])]]);
+        let none = |phase: &Phase| {
+            let found = problems(std::slice::from_ref(phase), &Params::new(), &[], None);
+            found.unwrap().is_empty()
+        };
+        assert!(!none(&phase));
+        let magnetic = phase.magnetic.take();
+        assert!(none(&phase));
+        let cif = include_str!("../../hrpd-engine/tests/data/general.cif");
+        let mut uncharged =
+            Phase::from_cif_text("g", cif.replace("Pb1 Pb ", "Pb1 Mn ").into()).unwrap();
+        uncharged.magnetic = magnetic;
+        assert!(none(&uncharged));
+    }
+
+    #[test]
+    fn correlated_coefficients_are_named_with_the_number() {
+        let phase = phase(vec![[0.0; 3]], &[vec![real([1.0, 1.0, 1.0])]]);
+        let (params, values) = refined(&[
+            ("g/Pb1/mx", 1.0, 0.1),
+            ("g/Pb1/my", 1.0, 0.1),
+            ("g/Pb1/mz", 1.0, 0.2),
+            ("g/scale", 1.0, 0.1),
+        ]);
+        // Correlations: x and y 0.89, x and z −0.95, all others 0 but that of x with the scale.
+        let covariance = serde_json::json!({
+            "names": ["g/Pb1/mx", "g/Pb1/my", "g/Pb1/mz", "g/scale"],
+            "matrix": [
+                0.01, 0.0089, -0.019, 0.0097,
+                0.0089, 0.01, 0.0, 0.0,
+                -0.019, 0.0, 0.04, 0.0,
+                0.0097, 0.0, 0.0, 0.01,
+            ],
+        });
+        let covariance = serde_json::from_value(covariance).unwrap();
+        let found = problems(&[phase], &params, &values, Some(&covariance)).unwrap();
+        let wanted = "moment coefficients correlated by -0.95: g/Pb1/mx and g/Pb1/mz";
+        assert_eq!(found, [wanted]);
+    }
+}

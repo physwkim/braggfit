@@ -1195,6 +1195,43 @@ fn commands() -> BTreeSet<String> {
 }
 
 #[test]
+fn a_fit_result_names_what_speaks_against_its_moments() {
+    let mut setup = (project(600, 5).snapshot().experiment.patterns[0].setup).clone();
+    let cif = setup.phases[0].cif().replace("Pb1 Pb ", "Pb1 Mn3+ ");
+    setup.phases = vec![Phase::from_cif_text("g", cif.into()).unwrap()];
+    setup.radiation = Radiation::Neutron;
+    let shared = Project::new(setup).unwrap();
+    let place = Place::new("moments", Some(shared.clone()));
+    let client = place.client();
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let atom = json!({
+        "name": "Mn", "site": "Pb1",
+        "form_factor": { "table": "ions.txt", "ion": "MX2" },
+        "moments": [{ "real": [0.0, 0.0, 8.0] }],
+    });
+    let magnetic = json!({ "waves": [[0.0, 0.0, 0.5]], "moments": { "atoms": [atom] } });
+    let asked = json!({ "base_revision": 0, "magnetic": magnetic });
+    client.call("set_model", asked).unwrap();
+    let free = json!([{ "name": "g/scale", "refine": true }]);
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "changes": free });
+    client.call("set_parameters", asked).unwrap();
+    let (job, status) = client.refine(shared.snapshot().revision);
+
+    // The same from the job and from the snapshot that it made.
+    let made = shared.snapshot().revision;
+    for which in [json!({ "job": job }), json!({ "revision": made })] {
+        let text = client.raw("get_result", which).unwrap();
+        let place = |what: &str| {
+            text.find(what)
+                .unwrap_or_else(|| panic!("{what}: {text}, {status}"))
+        };
+        let above = place("moment above that of the free ion: g/Mn reaches 8 μB, Mn3+ has 4 μB");
+        assert!(above < place("rwp"), "{text}");
+    }
+}
+
+#[test]
 fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     let shared = project(600, 5);
     let place = Place::new("magnetic", Some(shared.clone()));

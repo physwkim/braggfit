@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Radiation};
+use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Method, Origin, Project, ProjectError, Reply, Report,
     Snapshot,
@@ -332,7 +332,14 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         Some(End::Sequence { .. }) => Err(format!("job {id} is a sequence: see job_status")),
         Some(End::Refined { outcome, committed }) => {
             let curves = of_outcome(&status.snapshot.experiment, outcome);
-            let mut judged = Judged::new(&Report::from(&**outcome), &outcome.params);
+            let report = Report::from(&**outcome);
+            let mut judged = Judged::new(&report, &outcome.params);
+            if status.method == Method::Rietveld {
+                let phases = outcome.patterns.iter().flat_map(|fitted| &fitted.phases);
+                let phases: Vec<Phase> = phases.cloned().collect();
+                let covariance = outcome.covariance.as_ref();
+                judged.check_moments(&phases, &outcome.params, &report, covariance);
+            }
             judged.job = Some(id);
             judged.revision = committed.as_ref().map(|snapshot| snapshot.revision);
             judged.method = Some(status.method);
@@ -424,6 +431,17 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
             continue;
         };
         let mut judged = Judged::new(report, &snapshot.params);
+        let mut phases = (snapshot.experiment.patterns.iter()).flat_map(|m| &m.setup.phases);
+        if *method == Method::Rietveld && phases.any(|phase| phase.magnetic.is_some()) {
+            let covariance = (snapshot.fit.as_ref()).and_then(|fit| fit.covariance.as_ref());
+            match structures(snapshot) {
+                Ok(all) => {
+                    let phases: Vec<Phase> = all.into_iter().flat_map(|(_, own)| own).collect();
+                    judged.check_moments(&phases, &snapshot.params, report, covariance);
+                }
+                Err(reason) => (judged.problems).push(format!("moments not checked: {reason}")),
+            }
+        }
         judged.revision = Some(snapshot.revision);
         judged.method = Some(*method);
         if snapshot.revision != current.revision {

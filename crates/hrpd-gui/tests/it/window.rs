@@ -634,6 +634,34 @@ fn takes(screen: &mut Screen, act: impl FnOnce(&mut Screen)) {
 }
 
 #[test]
+fn the_result_names_a_moment_above_that_of_the_ion() {
+    let mut setup = crate::common::setup(800, 1.0);
+    let cif = setup.phases[0].cif().replace("Pb1 Pb ", "Pb1 Mn3+ ");
+    let mut phase = hrpd_engine::Phase::from_cif_text("g", cif.into()).unwrap();
+    let moment = [0.0, 0.0, 8.0];
+    let made = hrpd_mcp::magnetic::with_atom(&phase, None, [0.0, 0.0, 0.5], "Pb1", moment, None);
+    phase.magnetic = Some(made.unwrap());
+    setup.phases = vec![phase];
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    for size in SIZES {
+        let path = folder("moment-warning").join("p.json");
+        save(&hrpd_project::Project::new(setup.clone()).unwrap(), &path);
+        let mut screen = Screen::opened("", &path, size);
+        screen.click("Refine shown");
+        screen.until("change", |s| {
+            s.session().view().snapshot.params["g/a"].state != hrpd_engine::State::Fixed
+        });
+        screen.click("Refine");
+        screen.click("Result");
+        screen.until("warning", |s| {
+            s.sees("moment above that of the free ion: g/Pb1")
+        });
+        screen.settle();
+        screen.picture("moment-warning");
+    }
+}
+
+#[test]
 fn a_representation_becomes_the_moments_of_a_phase() {
     use hrpd_engine::Moments;
 

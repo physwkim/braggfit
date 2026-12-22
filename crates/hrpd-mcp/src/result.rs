@@ -1,11 +1,12 @@
 use std::fmt::Write as _;
 
-use hrpd_engine::{Params, RFactors, State, Status};
+use hrpd_engine::{Covariance, Params, Phase, RFactors, State, Status};
 use hrpd_project::{Method, PatternReport, Report, UNEXPLAINED};
 use serde::Serialize;
 
 use crate::cif::with_esd;
 use crate::curves::Region;
+use crate::moments;
 
 /// The result of a refinement. The order of the fields is that of the text a client reads: what
 /// speaks against the result comes before every R value.
@@ -166,6 +167,21 @@ pub fn problems(report: &Report, params: &Params) -> Vec<String> {
 }
 
 impl Judged {
+    /// Beside [`problems`], those of the moments, for which the phases have to stand where the
+    /// refinement put them.
+    pub fn check_moments(
+        &mut self,
+        phases: &[Phase],
+        params: &Params,
+        report: &Report,
+        covariance: Option<&Covariance>,
+    ) {
+        match moments::problems(phases, params, &report.values, covariance) {
+            Ok(found) => self.problems.extend(found),
+            Err(reason) => (self.problems).push(format!("moments not checked: {reason}")),
+        }
+    }
+
     pub fn new(report: &Report, params: &Params) -> Self {
         let values = report.values.iter().map(|value| Refined {
             name: value.name.clone(),
