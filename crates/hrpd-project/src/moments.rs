@@ -3,12 +3,14 @@
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
-use hrpd_engine::{Covariance, FourierMoment, Magnetic, Moments, Outcome, Params, Phase, Value};
+use hrpd_engine::{
+    Covariance, FourierMoment, Magnetic, MagneticFormFactor, Moments, Outcome, Params, Phase, Value,
+};
 use phasesmith_crystallography::xray_species_metadata;
 use phasesmith_io::{CifReadLimits, CifStructure, parse_cif_text};
 use serde::Deserialize;
 
-use crate::magnetic::{Moment, moments, size};
+use crate::magnetic::{Moment, constant, moments, size};
 use crate::numbers::{number, with_esd};
 
 /// Correlation from which on the esds of two coefficients say little about either.
@@ -54,6 +56,13 @@ fn check(
         let sizes = largest(phase, own)?;
         for (index, entry) in entries(own).iter().enumerate() {
             let what = format!("{}/{}", phase.name, entry.name);
+            if *entry.form_factor == constant() {
+                found.push(format!(
+                    "no form factor given for {}/{}: it is 1 at every angle, which falsifies the \
+                     moment",
+                    phase.name, entry.site
+                ));
+            }
             let full = |last: &String| format!("{what}/{last}");
             let esd = |last: &String| esds.get(full(last).as_str()).copied();
             names.extend(entry.numbers.iter().map(full));
@@ -110,6 +119,7 @@ fn check(
 struct Entry<'a> {
     name: &'a str,
     site: &'a str,
+    form_factor: &'a MagneticFormFactor,
     /// The last part of the names that its parameters have, in the order of [`numbers`].
     numbers: Vec<String>,
 }
@@ -127,6 +137,7 @@ fn entries(magnetic: &Magnetic) -> Vec<Entry<'_>> {
                 Entry {
                     name: &atom.name,
                     site: &atom.site,
+                    form_factor: &atom.form_factor,
                     numbers: waves.flat_map(of_wave).collect(),
                 }
             })
@@ -135,6 +146,7 @@ fn entries(magnetic: &Magnetic) -> Vec<Entry<'_>> {
             .map(|site| Entry {
                 name: &site.name,
                 site: &site.site,
+                form_factor: &site.form_factor,
                 numbers: (1..=site.modes.len())
                     .flat_map(|n| [format!("c{n}"), format!("s{n}")])
                     .collect(),
@@ -279,8 +291,6 @@ fn free_ion(element: &str, charge: i32) -> Option<Ion> {
 
 #[cfg(test)]
 mod tests {
-    use hrpd_engine::MagneticFormFactor;
-
     use super::*;
 
     /// By hand from the terms of the ions: ⁵D₀ to ⁶S for 3d, ²F₅⸝₂ and so on for f.
@@ -475,5 +485,22 @@ mod tests {
         let found = problems(&[phase], &params, &values, Some(&covariance));
         let wanted = "moment coefficients correlated by -0.95: g/Mn/mx and g/Mn/mz";
         assert_eq!(found, [wanted]);
+    }
+
+    #[test]
+    fn a_site_without_a_form_factor_is_named_once() {
+        let mut phase = phase(vec![[0.0; 3]], &vec![vec![real([1.0, 0.0, 0.0])]; 2]);
+        assert!(problems(std::slice::from_ref(&phase), &Params::new(), &[], None).is_empty());
+        if let Some(Moments::Atoms(atoms)) = phase.magnetic.as_mut().map(|own| &mut own.moments) {
+            atoms
+                .iter_mut()
+                .for_each(|atom| atom.form_factor = constant());
+        }
+        let found = problems(&[phase], &Params::new(), &[], None);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with("no form factor given for g/Mn1"),
+            "{found:?}"
+        );
     }
 }

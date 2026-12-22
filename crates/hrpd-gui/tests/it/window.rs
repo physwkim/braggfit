@@ -656,6 +656,7 @@ fn the_result_names_a_moment_above_that_of_the_ion() {
         screen.until("warning", |s| {
             s.sees("moment above that of the free ion: g/Pb1")
         });
+        assert!(screen.sees("no form factor given for g/Pb1"));
         screen.settle();
         screen.picture("moment-warning");
     }
@@ -701,10 +702,11 @@ fn a_representation_becomes_the_moments_of_a_phase() {
         let snapshot = screen.session().view().snapshot.clone();
         assert_eq!(snapshot.params[&format!("g/{site}/c1")].value, 3.0);
         screen.settle();
-        assert!(!screen.sees("⟨j0⟩") && screen.sees("no ion chosen yet"));
+        assert!(!screen.sees("⟨j0⟩") && screen.sees("no form factor given for"));
 
         let ion = format!("ion g/{site}: ion");
         screen.reach(&ion);
+        screen.picture("no-form-factor");
         screen.enter(&ion, "MX2, 0.1");
         assert!(screen.sees("choose the table of form factors first"));
         screen.pick(&ions);
@@ -714,7 +716,7 @@ fn a_representation_becomes_the_moments_of_a_phase() {
         screen.reach(&ion);
         takes(&mut screen, |s| s.enter(&ion, "MX2, 0.1"));
         screen.settle();
-        assert!(screen.sees("⟨j0⟩ + 0.1 ⟨j2⟩"));
+        assert!(screen.sees("⟨j0⟩ + 0.1 ⟨j2⟩") && !screen.sees("no form factor given"));
         // The number that a field changed stays when the structure is given anew.
         let kept = screen.session().view().snapshot.params[&format!("g/{site}/c1")].value;
         assert_eq!(kept, 3.0);

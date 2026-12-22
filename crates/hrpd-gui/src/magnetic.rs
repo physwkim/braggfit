@@ -99,7 +99,7 @@ pub fn ion(text: &str, table: Option<&str>) -> Result<MagneticFormFactor, String
 
 pub fn form_factor(of: &MagneticFormFactor) -> String {
     if *of == hrpd_mcp::magnetic::constant() {
-        return "1 at every angle: no ion chosen yet".into();
+        return "1 at every angle".into();
     }
     let terms = of.0.iter().map(|term| match term.weight {
         1.0 => format!("⟨j{}⟩", term.order),

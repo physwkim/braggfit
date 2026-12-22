@@ -201,7 +201,8 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
 
 - **Window:** the tab Model has "Magnetic structure of …" under each phase of a neutron pattern. Enter k, then take a
   representation of an atom's site with "Use this representation", or give moments by atom. Choose the table of form
-  factors and enter the ion: until then the form factor is 1 at every angle. Free the coefficients in the tab Parameters
+  factors and enter the ion: until then it is 1 at every angle and the moment
+  comes out wrong, which the tab says beside the field. Free the coefficients in the tab Parameters
   and refine.
 - **Command line:** put `[phase.magnetic]` in the input and free the moments after the scale:
 
@@ -218,8 +219,8 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
   folder that the server was given. Then `set_parameters` with `"refine": true`, `refine` and `get_result`.
 
-The tab Result and `get_result` name before the R values a moment that is zero within its esd, one above that of the free
-ion by more than its esd, and coefficients correlated by more than 0.9. The free ion has g·J for 4f and 5f and 2S for 3d
+The tab Result and `get_result` name before the R values a site without a form factor, a moment that is zero within its
+esd, one above that of the free ion by more than its esd, and coefficients correlated by more than 0.9. The free ion has g·J for 4f and 5f and 2S for 3d
 by Hund's rules, with the charge in the CIF; without a charge, or for another ion, nothing is compared. Files of a
 sequence and the command line do not have these checks.
 
