@@ -86,7 +86,8 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
         }
     }
     let reason = "the program integrates this asymmetry coarsely, which moves narrow peaks at low \
-                  angles by up to 0.01°; refine the zero and these again";
+                  angles by up to 0.01° and those above 100° by up to 0.07°; refine the zero and \
+                  these again";
     log.note(s.line, "S_L D_L", reason);
     let limit = setting.pattern.optics.item.asy_lim.get();
     let reason =

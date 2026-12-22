@@ -82,10 +82,11 @@ fn attempt(text: &str, options: &Options) -> Result<Project, String> {
 
 fn supplied(text: &str, input: &Input, options: &Options) -> Result<Project, String> {
     let pcr = Pcr::parse(text).unwrap().pcr;
-    let conversion = convert_with(&pcr, input, options).map_err(|issues| {
-        let lines = issues.iter().map(|issue| format!("{issue}\n"));
-        lines.collect::<String>()
-    })?;
+    let conversion =
+        convert_with(&pcr, std::slice::from_ref(input), options).map_err(|issues| {
+            let lines = issues.iter().map(|issue| format!("{issue}\n"));
+            lines.collect::<String>()
+        })?;
     let toml = conversion.files[0].1.parse().unwrap();
     Ok(Project { conversion, toml })
 }
@@ -765,7 +766,6 @@ fn equal_axes_may_differ_in_the_last_digit() {
 
 #[test]
 fn one_pattern_of_several() {
-    assert!(refusal(MULTI).contains("2 patterns"));
     let choose = |pattern| {
         let options = Options {
             pattern: Some(pattern),
@@ -784,6 +784,77 @@ fn one_pattern_of_several() {
     assert!(mixed.contains("cannot mix profile matching"), "{mixed}");
     assert!(choose(3).err().unwrap().contains("no pattern 3"));
     assert!(choose(0).is_err());
+}
+
+/// The made-up patterns with a structure in place of the profile matching.
+fn joint(from: &str, to: &str) -> String {
+    let text = with(
+        MULTI,
+        "   0   0   0   2   0   0",
+        "   1   0   0   0   0   0",
+    );
+    let atom = "Ni      NI      0.00000  0.00000  0.00000  0.30000   0.02083   0   0   0    0\n\
+                \x20                 0.00     0.00     0.00    31.00     0.00\n";
+    let text = with(&text, "P m -3 m\n", &format!("P m -3 m\n{atom}"));
+    with(&text, from, to)
+}
+
+#[test]
+fn several_patterns_share_the_structure() {
+    let p = project(&joint("P m -3 m", "P m -3 m"));
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    assert_eq!(patterns.len(), 2);
+    near(patterns[1]["weight"].as_float().unwrap(), 0.4);
+    let wavelength = &patterns[1]["instrument"]["wavelength"];
+    near(wavelength.as_float().unwrap(), 1.2);
+    assert_eq!(patterns[0]["data"]["file"].as_str(), Some("p1.data.xye"));
+    assert!(patterns[1]["background"].get("points").is_some());
+    assert_eq!(p.toml["phase"].as_array().unwrap().len(), 2);
+
+    near(p.value("p2/Cubic_in_both/scale"), 0.02 * 0.5 * 2.0);
+    near(p.value("p1/Cubic_in_the_second/scale"), 0.0);
+    assert!(!p.is_free("p1/Cubic_in_the_second/scale"));
+    assert!(p.is_free("p1/Cubic_in_both/scale") && p.is_free("p2/Cubic_in_both/scale"));
+    near(p.value("p2/zero"), 0.001);
+    // One codeword for the cell of both.
+    assert!(p.is_free("Cubic_in_both/a") && !p.has("p2/Cubic_in_both/a"));
+    let shared = p.toml["parameters"].as_table().unwrap().keys();
+    let shared = shared.filter(|name| name.ends_with("/uiso"));
+    assert_eq!(shared.count(), 2);
+}
+
+#[test]
+fn a_pattern_keeps_a_cell_of_its_own() {
+    let given = "   3.524000   3.524000   3.524000  90.000000  90.000000  90.000000\n";
+    let text = joint("P m -3 m", "P m -3 m");
+    let (first, second) = text.split_at(text.rfind(given).unwrap());
+    let text = format!("{first}{}", second.replace("3.524000", "3.525000"));
+    let p = project(&text);
+    near(p.value("Cubic_in_both/a"), 3.524);
+    near(p.value("p2/Cubic_in_both/a"), 3.525);
+    assert_eq!(p.tie("p2/Cubic_in_both/a"), ("Cubic_in_both/a", 1.0));
+}
+
+#[test]
+fn a_term_of_one_pattern_has_no_effect_in_the_other() {
+    let text = joint("P m -3 m", "P m -3 m");
+    let nor = "   0   7   0   0   0   0   0   0   0   0   0   0   0   0\n";
+    let text = with(
+        &text,
+        nor,
+        &nor.replacen("   0   0   0   0", "   0   0   0   1", 1),
+    );
+    let place = text
+        .find("  0.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.00100  0.00100")
+        .unwrap();
+    let mut text = text;
+    text.replace_range(place..place + 9, "  0.80000");
+    let p = project(&text);
+    near(p.value("p1/Cubic_in_both/march"), 0.8);
+    near(p.value("p2/Cubic_in_both/march"), 1.0);
+    for pattern in p.toml["pattern"].as_array().unwrap() {
+        assert!(pattern["specimen"].get("plate").is_some());
+    }
 }
 
 #[test]

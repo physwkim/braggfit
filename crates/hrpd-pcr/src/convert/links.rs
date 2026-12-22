@@ -1,6 +1,6 @@
 //! Values and codewords as the parameters of a project.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use super::Log;
@@ -53,7 +53,13 @@ pub struct Links {
     values: BTreeMap<String, f64>,
     owned: BTreeMap<Owner, Vec<Link>>,
     count: usize,
+    /// The pattern whose values come, when there are several.
+    scope: Option<String>,
+    /// The phase whose values come, when an earlier pattern has given those they share.
+    known: Option<String>,
 }
+
+const CELL: [&str; 6] = ["a", "b", "c", "alpha", "beta", "gamma"];
 
 impl Links {
     pub fn new(automatic: bool, count: i32) -> Self {
@@ -63,6 +69,67 @@ impl Links {
             values: BTreeMap::new(),
             owned: BTreeMap::new(),
             count: 0,
+            scope: None,
+            known: None,
+        }
+    }
+
+    /// The names from here on are of this pattern: `pattern/x` and what a phase has in each
+    /// pattern take its name.
+    pub fn enter(&mut self, scope: Option<String>) {
+        self.scope = scope;
+        self.known = None;
+    }
+
+    pub fn reenter(&mut self, known: Option<String>) {
+        self.known = known;
+    }
+
+    /// The name in the project, or none for a shared value that is there already.
+    fn placed(&self, name: String) -> Option<String> {
+        let Some(scope) = &self.scope else {
+            return Some(name);
+        };
+        let (owner, rest) = name.split_once('/')?;
+        if owner == "pattern" {
+            return Some(format!("{scope}/{rest}"));
+        }
+        if owner != scope && !rest.contains('/') && !CELL.contains(&rest) {
+            return Some(format!("{scope}/{name}"));
+        }
+        (self.known.as_deref() != Some(owner)).then_some(name)
+    }
+
+    /// Give the terms that one pattern has for a phase the value without effect in the others.
+    pub fn neutral(&mut self, scopes: &[String], phases: &[String]) {
+        let is_term = |label: &str| {
+            let coefficient = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
+            ["march", "strain_mixing"].contains(&label)
+                || ["size_", "shift_"].iter().any(|p| label.starts_with(p))
+                || label.strip_prefix('s').is_some_and(coefficient)
+        };
+        for phase in phases {
+            let owned = scopes.iter().map(|scope| format!("{scope}/{phase}/"));
+            let labels: BTreeSet<String> = (owned.clone())
+                .flat_map(|owner| {
+                    let names = self.values.keys();
+                    names.filter_map(move |name| name.strip_prefix(&owner))
+                })
+                .filter(|label| is_term(label))
+                .map(str::to_owned)
+                .collect();
+            for owner in owned {
+                for label in &labels {
+                    let value = if label == "march" { 1.0 } else { 0.0 };
+                    self.values
+                        .entry(format!("{owner}{label}"))
+                        .or_insert(value);
+                }
+            }
+            for scope in scopes {
+                let scale = format!("{scope}/{phase}/scale");
+                self.values.entry(scale).or_insert(0.0);
+            }
         }
     }
 
@@ -71,7 +138,9 @@ impl Links {
     }
 
     pub fn set(&mut self, name: impl Into<String>, value: f64) {
-        self.values.insert(name.into(), value);
+        if let Some(name) = self.placed(name.into()) {
+            self.values.insert(name, value);
+        }
     }
 
     /// Free `name`, unless its codeword refines nothing.
@@ -104,6 +173,9 @@ impl Links {
         if !self.active {
             return;
         }
+        let Some(name) = self.placed(name) else {
+            return;
+        };
         self.count += 1;
         let link = Link {
             line: 0,
@@ -118,6 +190,8 @@ impl Links {
     }
 
     fn link(&mut self, names: Vec<(String, Unit)>, param: Param, linear: bool, log: &mut Log) {
+        let placed = |(name, unit)| Some((self.placed(name)?, unit));
+        let names: Vec<(String, Unit)> = names.into_iter().filter_map(placed).collect();
         let coded = param.item;
         let Some((first, _)) = names.first() else {
             return;
@@ -176,7 +250,16 @@ impl Links {
                 .find(|l| owner == Owner::Number(u32::try_from(l.item.parameter).unwrap_or(0)));
             let master = &links[place];
             for (i, link) in links.iter().enumerate() {
-                if i == place || !link.linear || !master.linear {
+                // The same function of the same value stays equal in every pattern.
+                let label = |link: &Link| link.name.rsplit('/').next().map(str::to_owned);
+                let is_equal = link.value == master.value && label(link) == label(master);
+                let is_tied = link.linear && master.linear;
+                if i != place && !is_tied && is_equal && link.multiplier == master.multiplier {
+                    let state = format!("tie = \"{{{}}}\"", master.name);
+                    states.insert(link.name.clone(), state);
+                    continue;
+                }
+                if i == place || !is_tied {
                     if i != place {
                         let reason = format!(
                             "{} is refined without its tie to {}",

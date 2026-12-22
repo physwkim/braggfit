@@ -25,13 +25,13 @@ enum Command {
     Convert {
         pcr: PathBuf,
         /// The data file, in the format the control file names; without it the observed
-        /// intensities are zero.
+        /// intensities are zero. Of several patterns, one for each in their order.
         #[arg(long)]
-        data: Option<PathBuf>,
+        data: Vec<PathBuf>,
         /// Directory for the project, made if it is not there.
         #[arg(long)]
         out: PathBuf,
-        /// Which pattern, from 1.
+        /// Only this pattern, from 1; without it all that are switched on, together.
         #[arg(long)]
         pattern: Option<usize>,
         /// Goniometer radius in mm.
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
                 radius_mm: radius,
                 drop_unsupported,
             };
-            match write_project(&pcr, data.as_deref(), &out, &options) {
+            match write_project(&pcr, &data, &out, &options) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("{error}");
@@ -106,7 +106,7 @@ fn input(pattern: &Pattern, pcr: &Path, data: Option<&Path>) -> Result<Input, St
 
 fn write_project(
     path: &Path,
-    data: Option<&Path>,
+    data: &[PathBuf],
     out: &Path,
     options: &Options,
 ) -> Result<(), String> {
@@ -116,13 +116,19 @@ fn write_project(
         lines.collect::<Vec<_>>().join("\n")
     };
     let reading = Pcr::parse(&read(path)?).map_err(|issue| listed(&[issue]))?;
-    let patterns = &reading.pcr.patterns;
-    let pattern = patterns.get(options.pattern.map_or(0, |n| n.saturating_sub(1)));
-    let input = match pattern {
-        Some(pattern) => input(pattern, path, data)?,
-        None => Input::default(),
-    };
-    let done = convert_with(&reading.pcr, &input, options).map_err(|issues| listed(&issues))?;
+    let chosen = (options.patterns(&reading.pcr)).map_err(|issue| listed(&[issue]))?;
+    if data.len() > chosen.len() {
+        let (files, patterns) = (data.len(), chosen.len());
+        return Err(format!(
+            "{name}: {files} data files for {patterns} patterns"
+        ));
+    }
+    let inputs = chosen.iter().enumerate().map(|(place, &index)| {
+        let data = data.get(place).map(PathBuf::as_path);
+        input(&reading.pcr.patterns[index], path, data)
+    });
+    let inputs = inputs.collect::<Result<Vec<_>, _>>()?;
+    let done = convert_with(&reading.pcr, &inputs, options).map_err(|issues| listed(&issues))?;
     let write = |file: &Path, text: &str| {
         std::fs::write(file, text).map_err(|error| format!("{}: {error}", file.display()))
     };

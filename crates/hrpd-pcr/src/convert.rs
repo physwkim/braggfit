@@ -21,7 +21,7 @@ use links::{Links, Unit};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
-    /// Which pattern, from 1; needed when there are several.
+    /// The only pattern to convert, from 1, in place of all that are switched on.
     pub pattern: Option<usize>,
     /// Radius of the goniometer, which the control file does not hold.
     pub radius_mm: Option<f64>,
@@ -40,10 +40,32 @@ pub struct Input {
     pub background: Option<Data>,
 }
 
+impl Options {
+    /// Index of the patterns that a conversion takes; for each it wants an [`Input`].
+    pub fn patterns(&self, pcr: &Pcr) -> Result<Vec<usize>, Issue> {
+        let count = pcr.patterns.len();
+        let fail = |reason: String| Err(Issue::new(pcr.control.line, "NPATT", reason));
+        match self.pattern {
+            Some(number) if (1..=count).contains(&number) => Ok(vec![number - 1]),
+            Some(number) => fail(format!("no pattern {number} among {count}")),
+            None if count == 1 => Ok(vec![0]),
+            None => {
+                let on = |i: &usize| pcr.patterns[*i].active.item;
+                let chosen: Vec<usize> = (0..count).filter(on).collect();
+                if chosen.is_empty() {
+                    return fail("no pattern is switched on".into());
+                }
+                Ok(chosen)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Conversion {
     /// Name and contents: `project.toml`, `data.xye`, one CIF per phase, and a resolution file and
-    /// a measured background where the pattern has them.
+    /// a measured background where the pattern has them. Of several patterns, the files of the
+    /// first begin with `p1.` and so on.
     pub files: Vec<(String, String)>,
     /// What differs from the program, or was left out.
     pub notes: Vec<Issue>,
@@ -60,18 +82,22 @@ pub(crate) struct Log {
 
 impl Log {
     fn fatal(&mut self, line: usize, item: &str, reason: impl Into<String>) {
-        self.fatal.push(Issue::new(line, item, reason));
+        add(&mut self.fatal, Issue::new(line, item, reason));
     }
 
     fn drop(&mut self, line: usize, item: &str, reason: impl Into<String>) {
-        self.dropped.push(Issue::new(line, item, reason));
+        add(&mut self.dropped, Issue::new(line, item, reason));
     }
 
     fn note(&mut self, line: usize, item: &str, reason: impl Into<String>) {
-        let issue = Issue::new(line, item, reason);
-        if !self.notes.contains(&issue) {
-            self.notes.push(issue);
-        }
+        add(&mut self.notes, Issue::new(line, item, reason));
+    }
+}
+
+/// Phases and patterns that share a line give the same reason more than once.
+fn add(issues: &mut Vec<Issue>, issue: Issue) {
+    if !issues.contains(&issue) {
+        issues.push(issue);
     }
 }
 
@@ -87,6 +113,7 @@ const TOLERANCE: f64 = 1.0e-4;
 /// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
 const DEUTERIUM: f64 = 6.671;
 const DEFAULT_RADIUS: f64 = 200.0;
+const DATA: &str = "data.xye";
 const RESOLUTION: &str = "resolution.irf";
 const BACKGROUND: &str = "background.xye";
 /// The program's intensities over ours for neutrons at the same scale.
@@ -122,6 +149,10 @@ struct Setting<'a> {
     input: &'a Input,
     /// The phases in the pattern.
     phases: Vec<Member<'a>>,
+    /// Name of the pattern in the project, when it has several.
+    scope: Option<String>,
+    /// Whether another pattern gives a phase preferred orientation, so that all need a geometry.
+    textured: bool,
 }
 
 struct Member<'a> {
@@ -132,6 +163,22 @@ struct Member<'a> {
 }
 
 impl Setting<'_> {
+    /// Name of a table of the pattern.
+    fn table(&self, name: &str) -> String {
+        match self.scope {
+            Some(_) => format!("pattern.{name}"),
+            None => name.to_owned(),
+        }
+    }
+
+    /// Name of a file of the pattern.
+    fn file(&self, name: &str) -> String {
+        match &self.scope {
+            Some(scope) => format!("{scope}.{name}"),
+            None => name.to_owned(),
+        }
+    }
+
     fn has_second_widths(&self) -> bool {
         self.pattern.optics.item.ratio.get() < 0.0
     }
@@ -143,6 +190,12 @@ impl Setting<'_> {
 
     fn line(&self) -> usize {
         self.pattern.control.line
+    }
+
+    fn is_textured(&self) -> bool {
+        let nor = self.pattern.control.item.nor;
+        let mut phases = self.phases.iter();
+        phases.any(|m| march(m.contribution, nor).is_some())
     }
 
     fn is_neutron(&self) -> bool {
@@ -161,13 +214,18 @@ pub fn convert(
         data,
         ..Input::default()
     };
-    convert_with(pcr, &input, options)
+    convert_with(pcr, &[input], options)
 }
 
-/// Convert one pattern. The error holds every reason against the conversion.
-pub fn convert_with(pcr: &Pcr, input: &Input, options: &Options) -> Result<Conversion, Vec<Issue>> {
+/// Convert the patterns that [`Options::patterns`] names, each with its input; one without gets an
+/// empty one. The error holds every reason against the conversion.
+pub fn convert_with(
+    pcr: &Pcr,
+    inputs: &[Input],
+    options: &Options,
+) -> Result<Conversion, Vec<Issue>> {
     let mut log = Log::default();
-    let files = files(pcr, input, options, &mut log);
+    let files = files(pcr, inputs, options, &mut log);
     let Log {
         mut fatal,
         mut dropped,
@@ -190,107 +248,229 @@ pub fn convert_with(pcr: &Pcr, input: &Input, options: &Options) -> Result<Conve
 
 fn files(
     pcr: &Pcr,
-    input: &Input,
+    inputs: &[Input],
     options: &Options,
     log: &mut Log,
 ) -> Option<Vec<(String, String)>> {
-    let index = match (options.pattern, pcr.patterns.len()) {
-        (None, 1) => 0,
-        (None, count) => {
-            let reason = format!("{count} patterns; a project holds one, so one must be chosen");
-            log.fatal(pcr.control.line, "NPATT", reason);
-            return None;
-        }
-        (Some(number), count) if (1..=count).contains(&number) => number - 1,
-        (Some(number), count) => {
-            log.fatal(
-                pcr.control.line,
-                "NPATT",
-                format!("no pattern {number} among {count}"),
-            );
+    let chosen = match options.patterns(pcr) {
+        Ok(chosen) => chosen,
+        Err(issue) => {
+            log.fatal.push(issue);
             return None;
         }
     };
-    let mut names = Vec::new();
-    let phases = pcr.phases.iter().filter_map(|phase| {
-        let contribution = phase.contributions.get(index)?.as_ref()?;
-        let name = plain_name(&phase.name.item, "phase", &names);
-        names.push(name.clone());
-        Some(Member {
-            phase,
-            contribution,
-            name,
-        })
-    });
-    let setting = Setting {
-        pcr,
-        pattern: &pcr.patterns[index],
-        input,
-        phases: phases.collect(),
-    };
-    if setting.phases.is_empty() {
-        log.fatal(setting.line(), "phases", "none contributes to this pattern");
+    if inputs.len() > chosen.len() {
+        let reason = format!("{} data for {} patterns", inputs.len(), chosen.len());
+        log.fatal(pcr.control.line, "NPATT", reason);
         return None;
     }
-    check_pattern(&setting, log);
-    let data = observed(&setting, input.data.as_ref(), log)?;
-    let lebail = is_lebail(&setting, log)?;
+    if chosen.len() < pcr.patterns.len() {
+        let reason = match chosen.len() {
+            1 => "the other patterns and the weight of this one are left out",
+            _ => "the patterns that are switched off are left out",
+        };
+        log.note(pcr.control.line, "NPATT", reason);
+    }
+    let scopes: Vec<String> = match chosen.len() {
+        1 => Vec::new(),
+        count => (1..=count).map(|i| format!("p{i}")).collect(),
+    };
+    let mut taken = scopes.clone();
+    let mut names = Vec::new();
+    for phase in &pcr.phases {
+        let is_used = |&i: &usize| matches!(phase.contributions.get(i), Some(Some(_)));
+        names.push(chosen.iter().any(is_used).then(|| {
+            let name = plain_name(&phase.name.item, "phase", &taken);
+            taken.push(name.clone());
+            name
+        }));
+    }
+    let none = Input::default();
+    let mut settings = Vec::new();
+    for (place, &index) in chosen.iter().enumerate() {
+        let phases = pcr.phases.iter().zip(&names).filter_map(|(phase, name)| {
+            Some(Member {
+                phase,
+                contribution: phase.contributions.get(index)?.as_ref()?,
+                name: name.clone()?,
+            })
+        });
+        let setting = Setting {
+            pcr,
+            pattern: &pcr.patterns[index],
+            input: inputs.get(place).unwrap_or(&none),
+            phases: phases.collect(),
+            scope: scopes.get(place).cloned(),
+            textured: false,
+        };
+        if setting.phases.is_empty() {
+            log.fatal(setting.line(), "phases", "none contributes to this pattern");
+            return None;
+        }
+        settings.push(setting);
+    }
+    let textured = settings.iter().any(Setting::is_textured);
+    let own_widths = settings.iter().any(peaks::own_widths);
+
     let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item);
     if !links.is_active() {
         let reason = "the number of refined parameters is 0, so all stay fixed";
         log.note(pcr.refined.line, "codewords", reason);
     }
+    let mut files = vec![(String::new(), String::new())];
+    let mut toml = String::new();
+    let mut entries: Vec<Entry> = Vec::new();
+    for setting in &mut settings {
+        setting.textured = textured;
+        links.enter(setting.scope.clone());
+        toml.push_str(&pattern_tables(
+            setting,
+            options,
+            own_widths,
+            &mut entries,
+            &mut files,
+            &mut links,
+            log,
+        )?);
+    }
+    if !scopes.is_empty() {
+        links.neutral(&scopes, taken.get(scopes.len()..)?);
+    }
+    for Entry { name, keys, .. } in entries {
+        write!(
+            toml,
+            "\n[[phase]]\nname = \"{name}\"\ncif = \"{name}.cif\"\n"
+        )
+        .ok()?;
+        for key in keys {
+            writeln!(toml, "{key}").ok()?;
+        }
+        if own_widths {
+            toml.push_str("own_widths = true\n");
+        }
+    }
+    toml.push('\n');
+    toml.push_str(&links.toml(&pcr.limits, log));
+    files[0] = ("project.toml".into(), toml);
+    Some(files)
+}
 
-    let mut toml = String::from("[data]\nfile = \"data.xye\"\nsampling = \"point\"\n");
+/// `[[phase]]` of a project, which all patterns share.
+struct Entry {
+    name: String,
+    /// Lines `key = value`.
+    keys: Vec<String>,
+    /// Cell of the first pattern with the phase.
+    cell: Vec<Param>,
+}
+
+impl Entry {
+    /// Add what another pattern gives the phase.
+    fn join(&mut self, keys: Vec<String>, line: usize, log: &mut Log) {
+        // The start of March's coefficient stands also in `[parameters]`, for each pattern.
+        let meaning = |key: &str| match key.starts_with("march") {
+            true => key.split(", r =").next().map(str::to_owned),
+            false => Some(key.to_owned()),
+        };
+        for key in keys {
+            let label = key.split(" = ").next().unwrap_or(&key).to_owned();
+            let before = self
+                .keys
+                .iter()
+                .find(|k| k.split(" = ").next() == Some(&label));
+            match before {
+                None => self.keys.push(key),
+                Some(before) if meaning(before) == meaning(&key) => {}
+                Some(_) => log.fatal(
+                    line,
+                    &label,
+                    "differs between the patterns, and a project has one for all",
+                ),
+            }
+        }
+    }
+}
+
+/// The tables of one pattern; its phases go to `entries` and `files`.
+fn pattern_tables(
+    setting: &Setting,
+    options: &Options,
+    own_widths: bool,
+    entries: &mut Vec<Entry>,
+    files: &mut Vec<(String, String)>,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    check_pattern(setting, log);
+    let data = observed(setting, setting.input.data.as_ref(), log)?;
+    let lebail = is_lebail(setting, log)?;
+    if lebail && setting.scope.is_some() {
+        let reason = "profile matching of several patterns; choose one";
+        log.fatal(setting.phases[0].phase.control.line, "Jbt", reason);
+        return None;
+    }
+
+    let measured = setting.file(DATA);
+    let mut tables = format!(
+        "[{}]\nfile = \"{measured}\"\nsampling = \"point\"\n",
+        setting.table("data")
+    );
     match (setting.pattern.control.item.iwg, &data.observed.sigma) {
-        (2, _) => toml.push_str("weighting = \"unit\"\n"),
-        (_, None) => toml.push_str("weighting = \"sqrt\"\n"),
+        (2, _) => tables.push_str("weighting = \"unit\"\n"),
+        (_, None) => tables.push_str("weighting = \"sqrt\"\n"),
         _ => {}
     }
-    toml.push_str("\n[instrument]\n");
-    let intensity = optics(&setting, options, &mut toml, &mut links, log)?;
+    write!(tables, "\n[{}]\n", setting.table("instrument")).ok()?;
+    let intensity = optics(setting, options, &mut tables, links, log)?;
     let mut terms = 1;
-    let parts = background(&setting, &data, &mut terms, &mut links, log);
-    writeln!(toml, "\n[model]\nbackground_terms = {terms}").ok()?;
-    if !parts.is_empty() {
-        write!(toml, "\n[background]\n{parts}").ok()?;
+    let parts = background(setting, &data, &mut terms, links, log);
+    if setting.scope.is_none() {
+        writeln!(tables, "\n[model]\nbackground_terms = {terms}").ok()?;
     }
-    let own_widths = peaks::own_widths(&setting);
+    if !parts.is_empty() {
+        write!(tables, "\n[{}]\n{parts}", setting.table("background")).ok()?;
+    }
     if own_widths {
         for label in ["U", "V", "W", "X", "Y"] {
             links.set(format!("pattern/{label}"), 0.0);
         }
     } else {
-        peaks::widths(
-            &setting,
-            "pattern",
-            setting.phases[0].contribution,
-            &mut links,
-            log,
-        );
+        let first = setting.phases[0].contribution;
+        peaks::widths(setting, "pattern", first, links, log);
     }
-    let mut files = vec![
-        (String::new(), String::new()),
-        ("data.xye".into(), data.observed.text()),
-    ];
-    if let Some(text) = &input.resolution
+    files.push((measured, data.observed.text()));
+    if let Some(text) = &setting.input.resolution
         && setting.pattern.control.item.res != 0
     {
-        files.push((RESOLUTION.into(), text.clone()));
+        files.push((setting.file(RESOLUTION), text.clone()));
     } else if setting.has_second_widths() {
-        files.push((RESOLUTION.into(), peaks::second_widths(&setting, log)?));
+        files.push((
+            setting.file(RESOLUTION),
+            peaks::second_widths(setting, log)?,
+        ));
     }
     if let Background::File(_) | Background::Filter(_) = setting.pattern.background
-        && let Some(measured) = &input.background
+        && let Some(measured) = &setting.input.background
     {
-        files.push((BACKGROUND.into(), measured.text()));
+        files.push((setting.file(BACKGROUND), measured.text()));
     }
+    let mut of_phases = String::new();
     for member in &setting.phases {
         let Member {
             contribution, name, ..
         } = member;
-        check_phase(&setting, member, log);
-        let Some(converted) = structure(&setting, member, lebail, &mut links, log) else {
+        check_phase(setting, member, log);
+        let place = entries.iter().position(|entry| entry.name == *name);
+        let cell = contribution.cell.values().to_vec();
+        let line = cell[0].line;
+        links.reenter(place.map(|_| name.clone()));
+        let before = place.map(|i| &entries[i].cell);
+        let is_same = |before: &Vec<Param>| before.iter().zip(&cell).all(|(a, b)| a.item == b.item);
+        let owner = match (&setting.scope, before) {
+            (Some(scope), Some(before)) if !is_same(before) => format!("{scope}/{name}"),
+            _ => name.clone(),
+        };
+        let Some(converted) = structure(setting, member, &owner, lebail, links, log) else {
             continue;
         };
         if !lebail {
@@ -300,20 +480,47 @@ fn files(
             links.set(&name, unit.of(scale.item.value.get()));
             links.refine(&name, scale, unit, log);
         }
-        toml.push_str(&converted.toml);
-        if let Some(shape) = peaks::shape(&setting, member, &mut links, log) {
-            writeln!(toml, "shape = {shape}").ok()?;
-        }
+        let shape = peaks::shape(setting, member, links, log);
         if own_widths {
-            toml.push_str("own_widths = true\n");
-            peaks::widths(&setting, name, contribution, &mut links, log);
+            peaks::widths(setting, name, contribution, links, log);
         }
-        files.push((format!("{name}.cif"), converted.cif));
+        let mut keys: Vec<String> = converted.toml.lines().map(str::to_owned).collect();
+        if setting.scope.is_some() {
+            // What the pattern can hold need not agree with the others.
+            for key in keys.extract_if(.., |key| key.starts_with("anomalous = ")) {
+                let value = &key["anomalous = ".len()..];
+                writeln!(of_phases, "anomalous.{name} = {value}").ok()?;
+            }
+            if let Some(shape) = shape {
+                writeln!(of_phases, "shapes.{name} = {shape}").ok()?;
+            }
+        } else if let Some(shape) = shape {
+            keys.push(format!("shape = {shape}"));
+        }
+        match place {
+            Some(place) => entries[place].join(keys, line, log),
+            None => {
+                entries.push(Entry {
+                    name: name.clone(),
+                    keys,
+                    cell,
+                });
+                files.push((format!("{name}.cif"), converted.cif));
+            }
+        }
     }
-    toml.push('\n');
-    toml.push_str(&links.toml(&pcr.limits, log));
-    files[0] = ("project.toml".into(), toml);
-    Some(files)
+    let Some(scope) = &setting.scope else {
+        return Some(tables);
+    };
+    let weight = setting
+        .pattern
+        .weight
+        .as_ref()
+        .map_or(1.0, |w| w.item.get());
+    Some(format!(
+        "[[pattern]]\nname = \"{scope}\"\nweight = {weight:?}\nbackground_terms = {terms}\n\
+         {of_phases}\n{tables}\n"
+    ))
 }
 
 fn is_lebail(setting: &Setting, log: &mut Log) -> Option<bool> {
@@ -376,10 +583,6 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
             "pattern",
             "is switched off in the control file",
         );
-    }
-    if pcr.patterns.len() > 1 {
-        let reason = "the other patterns and the weight of this one are left out";
-        log.note(pcr.control.line, "NPATT", reason);
     }
     let cycles = pcr.cycles.item;
     if [cycles.r_at, cycles.r_an, cycles.r_pr, cycles.r_gl]
@@ -535,7 +738,8 @@ fn optics(
     };
     if res != 0 || setting.has_second_widths() {
         let res = if res == 0 { 1 } else { res };
-        write!(toml, "resolution = {{ file = \"{RESOLUTION}\", res = {res}").ok()?;
+        let file = setting.file(RESOLUTION);
+        write!(toml, "resolution = {{ file = \"{file}\", res = {res}").ok()?;
         if split {
             write!(toml, ", wavelengths = [{first:?}, {second:?}]").ok()?;
         }
@@ -584,7 +788,8 @@ fn optics(
         for (wavelength, weight) in [(first, 1.0), (second, ratio.abs())] {
             writeln!(
                 toml,
-                "\n[[instrument.line]]\nwavelength = {wavelength:?}\nweight = {weight:?}"
+                "\n[[{}]]\nwavelength = {wavelength:?}\nweight = {weight:?}",
+                setting.table("instrument.line")
             )
             .ok()?;
         }
@@ -599,12 +804,10 @@ fn optics(
             "an absorption of its own for the second wavelength",
         );
     }
-    let textured = setting
-        .phases
-        .iter()
-        .any(|m| march(m.contribution, pattern.control.item.nor).is_some());
+    let textured = setting.is_textured();
     if mu_r > 0.0 {
-        writeln!(toml, "\n[specimen.capillary]\nmu_r = {mu_r:?}").ok()?;
+        let table = setting.table("specimen.capillary");
+        writeln!(toml, "\n[{table}]\nmu_r = {mu_r:?}").ok()?;
         log.note(
             line,
             "muR",
@@ -627,8 +830,8 @@ fn optics(
         }
     } else if mu_r < 0.0 {
         log.fatal(line, "muR", "is negative");
-    } else if depth || textured {
-        toml.push_str("\n[specimen.plate]\n");
+    } else if depth || textured || setting.textured {
+        writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
         let value = shifts.sysin.item.value.get();
         if depth && value < 0.0 {
             let mu = 5.0f64.to_degrees() / (radius * -value);
@@ -722,7 +925,7 @@ fn background(
             if setting.input.background.is_none() {
                 log.fatal(line, "background", "its file (.bac) is missing");
             }
-            return from_file(given, links, log);
+            return from_file(setting, given, links, log);
         }
         _ => {}
     }
@@ -842,8 +1045,8 @@ fn through_points(
     )
 }
 
-fn from_file(given: &Background, links: &mut Links, log: &mut Log) -> String {
-    let mut keys = format!("file = \"{BACKGROUND}\"\n");
+fn from_file(setting: &Setting, given: &Background, links: &mut Links, log: &mut Log) -> String {
+    let mut keys = format!("file = \"{}\"\n", setting.file(BACKGROUND));
     match given {
         Background::File(parameters) => {
             for (label, param) in ["scale", "offset", "stretch", "shift"]
@@ -1037,6 +1240,7 @@ struct Structure {
 fn structure(
     setting: &Setting,
     member: &Member,
+    cell_owner: &str,
     lebail: bool,
     links: &mut Links,
     log: &mut Log,
@@ -1093,9 +1297,9 @@ fn structure(
             return None;
         }
     };
-    refine_cell(&lattice, &unit_cell, &cell.values(), name, links, log);
+    refine_cell(&lattice, &unit_cell, &cell.values(), cell_owner, links, log);
 
-    let mut toml = format!("\n[[phase]]\nname = \"{name}\"\ncif = \"{name}.cif\"\n");
+    let mut toml = String::new();
     let nor = setting.pattern.control.item.nor;
     if let Some((axis, first)) = march(contribution, nor).filter(|_| !lebail) {
         let direction = axis.map(Number::get);
@@ -1203,9 +1407,19 @@ fn refine_cell(
     for (j, name) in names.iter().enumerate() {
         let name = name.trim_end_matches("_angstrom").trim_end_matches("_deg");
         let moved = (0..6).filter(|row| jacobian[row * names.len() + j] != 0.0);
+        // A pattern's own cell differs from that of the CIF.
+        if phase.contains('/')
+            && let Some(row) = moved.clone().next()
+        {
+            links.set(format!("{phase}/{name}"), params[row].item.value.get());
+        }
         if let Some(row) = moved.into_iter().find(|&row| params[row].item.is_refined()) {
-            let value = params[row].item.value.get();
-            links.refine_alone(format!("{phase}/{name}"), params[row], value, log);
+            links.refine(
+                format!("{phase}/{name}"),
+                params[row],
+                Unit::scale(1.0),
+                log,
+            );
         }
     }
 }
