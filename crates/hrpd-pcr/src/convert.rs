@@ -1791,16 +1791,25 @@ fn refine_site<const N: usize>(
 ) {
     let bare = |p: Param| p.item.parameter() == 0;
     let mut follows = [0.0; N];
-    for &(axis, direction) in free {
+    let mut movers: Vec<Param> = Vec::new();
+    let (moving, resting): (Vec<_>, Vec<_>) =
+        (free.iter()).partition(|(axis, _)| links.refines(params[*axis]));
+    for &(axis, direction) in moving.into_iter().chain(resting) {
         let own = params[axis];
-        let own_moves = links.refines(own);
-        // A codeword on a dependent value alone moves the free one with it.
-        let mover = (0..N).filter(|&i| direction[i] != 0.0 && links.refines(params[i]));
-        let Some(mover) = std::iter::once(axis)
-            .filter(|_| own_moves)
-            .chain(mover)
-            .next()
-        else {
+        // A codeword on a dependent value alone moves the free one with it, unless the value
+        // already moves as asked along the directions before.
+        let is_met = |i: usize, param: Param| {
+            let same = |m: &Param| m.item.parameter() == param.item.parameter();
+            movers.iter().any(same) && (follows[i] - param.item.multiplier()).abs() < 1.0e-3
+        };
+        let mover = (0..N)
+            .find(|&i| direction[i] != 0.0 && links.refines(params[i]) && !is_met(i, params[i]));
+        let mover = if links.refines(own) {
+            Some(axis)
+        } else {
+            mover
+        };
+        let Some(mover) = mover else {
             continue;
         };
         let moved = params[mover];
@@ -1811,6 +1820,7 @@ fn refine_site<const N: usize>(
             shift: units[axis].of(shift),
         };
         links.refine(&names[axis], moved, unit, log);
+        movers.push(moved);
         for i in 0..N {
             follows[i] += direction[i] * slope * moved.item.multiplier();
         }

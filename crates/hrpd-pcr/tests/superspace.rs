@@ -165,6 +165,34 @@ fn printing_loses_nothing() {
     assert_eq!([moment(0), moment(1)].map(|m| m.values.len()), [15, 0]);
 }
 
+/// The site leaves a turning wave two directions, which the first two cosines stand for.
+#[test]
+fn mean_and_wave_of_a_threefold_axis() {
+    for (jbt, wave) in [7, -7].into_iter().zip(TURNING) {
+        let mean = if jbt < 0 { "0.0 0.0" } else { "1.5 51.0" };
+        let project = Phase {
+            jbt,
+            atoms: atom([0.0; 3], mean, &[wave]),
+            ..Phase::default()
+        }
+        .project();
+        let made = modulated(&project);
+        near(&numbers(&made["wave"]), &[0.0, 0.0, 0.31]);
+        let operations = made["operations"].as_array().unwrap();
+        assert_eq!(operations[0].as_str(), Some("-y,x-y,z,x4+1/3,+1"));
+        let moment = &made["atoms"][0]["moment"];
+        let first = &moment["waves"][0];
+        near(&numbers(&first["cosine"]), &[3.0, 0.0, 0.0]);
+        let across = 3.0 / (TAU / 6.0).sin();
+        near(&numbers(&first["sine"]), &[across / 2.0, across, 0.0]);
+        let mut expected = vec!["Moments/Fe/mx_c1", "Moments/Fe/mz", "Moments/kz"];
+        if jbt < 0 {
+            expected.remove(1);
+        }
+        assert_eq!(free(&project), expected);
+    }
+}
+
 #[test]
 fn harmonics_that_are_not_given_are_zero() {
     let waves = [
