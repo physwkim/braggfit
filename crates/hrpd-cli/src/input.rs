@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hrpd_engine::{Line, Phase, Sampling, Setup, State, Weighting};
+use hrpd_engine::{Formula, Line, Phase, Sampling, Setup, State, Weighting};
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
 use serde::Deserialize;
@@ -211,15 +211,14 @@ impl Input {
                     value,
                 })?;
             }
-            let state = if let Some(source) = &entry.tie {
+            let state = if let Some(formula) = &entry.tie {
                 if entry.refine || entry.min.is_some() || entry.max.is_some() {
                     return Err(format!("{name}: a tied parameter has no refine or bounds").into());
                 }
-                State::Tied {
-                    source: source.clone(),
-                    factor: entry.factor.unwrap_or(1.0),
-                    offset: entry.offset.unwrap_or(0.0),
-                }
+                State::Tied(
+                    Formula::parse(formula)?
+                        .linear(entry.factor.unwrap_or(1.0), entry.offset.unwrap_or(0.0)),
+                )
             } else if entry.refine {
                 State::Free {
                     min: entry.min,

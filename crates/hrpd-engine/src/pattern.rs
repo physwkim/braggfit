@@ -106,6 +106,12 @@ pub(crate) struct Evaluation {
     pub reflections: Vec<Column>,
 }
 
+/// `offset + Σ coefficient × parameter ≥ 0`.
+pub(crate) struct Condition {
+    pub offset: f64,
+    pub terms: Vec<(String, f64)>,
+}
+
 /// How the bins are sampled.
 #[derive(Default)]
 struct Dense {
@@ -122,7 +128,7 @@ pub(crate) struct Model<'a> {
     dense: Dense,
 }
 
-pub(crate) const PROFILE: [(&str, f64); 7] = [
+const PROFILE: [(&str, f64); 7] = [
     ("pattern/U", 0.0),
     ("pattern/V", 0.0),
     ("pattern/W", 1.0e-3),
@@ -132,7 +138,7 @@ pub(crate) const PROFILE: [(&str, f64); 7] = [
     ("pattern/H_L", 0.0),
 ];
 /// Leading entries of [`PROFILE`] that describe the peak width.
-pub(crate) const WIDTHS: usize = 5;
+const WIDTHS: usize = 5;
 const AXES: [&str; 3] = ["x", "y", "z"];
 
 fn half_sine(two_theta: f64) -> f64 {
@@ -378,6 +384,45 @@ impl<'a> Model<'a> {
 
     pub fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(name)
+    }
+
+    /// The error for a name that is not a parameter.
+    pub fn missing(&self, name: &str) -> EngineError {
+        self.symmetry(name).map_or_else(
+            || EngineError::UnknownParameter(name.to_owned()),
+            EngineError::Symmetry,
+        )
+    }
+
+    /// What the space group does to a cell length, angle or coordinate that has no entry.
+    fn symmetry(&self, name: &str) -> Option<String> {
+        const CELL: [&str; 6] = ["a", "b", "c", "alpha", "beta", "gamma"];
+        let (phase, rest) = name.split_once('/')?;
+        let p = (self.setup.phases.iter()).position(|other| other.name == phase)?;
+        let (model, structure) = (&self.phases[p], &self.setup.phases[p].structure);
+        let (value, sources): (f64, Vec<String>) = if let Some((label, axis)) = rest.split_once('/')
+        {
+            let axis = AXES.iter().position(|other| *other == axis)?;
+            let mut sites = structure.sites.iter();
+            let s = sites.position(|site| site.site_id.replace('/', "_") == label)?;
+            let moving = (model.sites[s].directions.iter())
+                .filter(|(_, direction)| direction[axis] != 0.0)
+                .map(|(free, _)| format!("{phase}/{label}/{}", AXES[*free]));
+            (structure.sites[s].fractional_xyz[axis], moving.collect())
+        } else {
+            let row = CELL.iter().position(|other| *other == rest)?;
+            let values = model.lattice.values_from_cell(structure.cell).ok()?;
+            let jacobian = model.lattice.cell_jacobian(&values).ok()?;
+            let slopes = &jacobian[row * values.len()..(row + 1) * values.len()];
+            let moving = (model.lattice_names.iter().zip(slopes))
+                .filter(|(_, slope)| **slope != 0.0)
+                .map(|(name, _)| name.clone());
+            (self.setup.phases[p].cell()[row], moving.collect())
+        };
+        Some(match sources.is_empty() {
+            true => format!("{name} is fixed at {value}"),
+            false => format!("{name} follows {}", sources.join(" and ")),
+        })
     }
 
     fn lattice_values(&self, phase: usize, params: &Params) -> Result<Vec<f64>, EngineError> {
@@ -719,10 +764,9 @@ impl<'a> Model<'a> {
         Ok(peaks)
     }
 
-    /// What U, V, W, X, Y must satisfy for positive widths over the data: 2θ, offset and
-    /// coefficients of `offset + Σ coefficient × parameter ≥ 0`. X / cos θ + Y tan θ has the
+    /// What U, V, W, X, Y must satisfy for positive widths over the data, by 2θ. X / cos θ + Y tan θ has the
     /// sign of X + Y sin θ, so its two ends suffice.
-    pub fn width_limits(&self) -> Vec<(f64, f64, [f64; WIDTHS])> {
+    pub fn width_limits(&self) -> Vec<(f64, Condition)> {
         const ANGLES: usize = 32;
         let x = &self.setup.data.two_theta;
         let (low, high) = (x[0], x[x.len() - 1]);
@@ -733,14 +777,23 @@ impl<'a> Model<'a> {
             (two_theta, -floor, [tan * tan, tan, 1.0, 0.0, 0.0])
         });
         let lorentzian = [low, high].map(|t| (t, 0.0, [0.0, 0.0, 0.0, 1.0, half_sine(t)]));
-        gaussian.chain(lorentzian).collect()
+        gaussian
+            .chain(lorentzian)
+            .map(|(two_theta, offset, coefficients)| {
+                let terms = PROFILE.iter().zip(coefficients);
+                let terms = terms
+                    .map(|((name, _), c)| ((*name).to_owned(), c))
+                    .collect();
+                (two_theta, Condition { offset, terms })
+            })
+            .collect()
     }
 
     /// Smallest FWHM (degrees) over the data, without emission-line width.
     fn narrowest(&self, params: &Params) -> Result<f64, EngineError> {
         let (coefficients, floor) = (width_coefficients(params)?, self.variance_floor());
         let mut narrowest = f64::INFINITY;
-        for (two_theta, ..) in self.width_limits() {
+        for (two_theta, _) in self.width_limits() {
             let widths = Widths::new(coefficients, two_theta, floor);
             narrowest = narrowest.min(widths.fwhm(floor, 0.0)?);
         }
@@ -817,12 +870,12 @@ impl<'a> Model<'a> {
     }
 
     /// Reject parameters without a positive width; `slack` absorbs rounding at the limit.
-    fn check_widths(&self, params: &Params) -> Result<(), EngineError> {
+    pub fn check_widths(&self, params: &Params) -> Result<(), EngineError> {
         let slack = self.variance_floor();
-        for (two_theta, offset, coefficients) in self.width_limits() {
+        for (two_theta, Condition { offset, terms }) in self.width_limits() {
             let mut total = offset + slack;
-            for ((name, _), c) in PROFILE.iter().zip(coefficients) {
-                total += c * value(params, name)?;
+            for (name, c) in terms {
+                total += c * value(params, &name)?;
             }
             if total < 0.0 {
                 return Err(EngineError::Unsupported(format!(

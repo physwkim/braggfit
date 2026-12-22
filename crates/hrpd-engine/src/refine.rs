@@ -2,7 +2,8 @@
 
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
 use crate::model::{Cancel, Outcome, Param, Params, Setup, State, Status, Value};
-use crate::pattern::{Column, Evaluation, Intensities, Model, PROFILE};
+use crate::pattern::{Column, Condition, Evaluation, Intensities, Model};
+use crate::tie::Resolved;
 use crate::{EngineError, RFactors, Weighting};
 
 /// Le Bail cycles that turn equal intensities into a starting set for the joint fit.
@@ -63,7 +64,7 @@ pub struct Calculation {
 
 /// The calculated pattern at the given parameter values, without refinement.
 pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineError> {
-    let params = apply_ties(params)?;
+    let params = Resolved::new(params)?.params;
     let model = Model::new(setup)?.with_reflections(&params)?;
     let result = model.evaluate(&params, &Intensities::Structure, &[])?;
     Ok(Calculation {
@@ -72,34 +73,20 @@ pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineEr
     })
 }
 
-fn apply_ties(params: &Params) -> Result<Params, EngineError> {
-    let mut applied = params.clone();
-    for (name, param) in params {
-        if let State::Tied {
-            source,
-            factor,
-            offset,
-        } = &param.state
-        {
-            let origin = params
-                .get(source)
-                .ok_or_else(|| EngineError::UnknownParameter(source.clone()))?;
-            if matches!(origin.state, State::Tied { .. }) {
-                return Err(EngineError::Unsupported(format!(
-                    "{name} is tied to {source}, which is itself tied"
-                )));
-            }
-            applied.get_mut(name).expect("same keys").value = factor * origin.value + offset;
-        }
+/// Says why a parameter is missing when symmetry is the reason.
+#[must_use]
+pub fn explain(setup: &Setup, error: EngineError) -> EngineError {
+    match (error, Model::new(setup)) {
+        (EngineError::UnknownParameter(name), Ok(model)) => model.missing(&name),
+        (error, _) => error,
     }
-    Ok(applied)
 }
 
 /// Refine the free parameters. The inputs are not modified.
 pub fn rietveld(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome, EngineError> {
     check_bounds(params)?;
     settle(
-        &apply_ties(params)?,
+        &Resolved::new(params)?.params,
         |params| Model::new(setup)?.with_reflections(params),
         |model, params| refine(setup, model, params, None, cancel),
         |_, _| true,
@@ -150,7 +137,7 @@ pub fn lebail(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome
         return Err(EngineError::NoWeighting);
     }
     check_bounds(params)?;
-    let params = apply_ties(params)?;
+    let params = Resolved::new(params)?.params;
     let model = Model::new(setup)?;
     for (name, param) in &params {
         if model.is_structural(name) && !matches!(param.state, State::Fixed) {
@@ -218,82 +205,105 @@ fn refine(
     cancel: &Cancel,
 ) -> Result<Outcome, EngineError> {
     let sigma = setup.sigma().ok_or(EngineError::NoWeighting)?;
-    let mut free = Vec::new();
-    let mut ties = Vec::new();
     let mut unknowns = Vec::new();
+    let mut tied_limits = Vec::new();
     for (name, param) in params {
         if !model.contains(name) {
-            return Err(EngineError::UnknownParameter(name.clone()));
+            return Err(model.missing(name));
         }
-        if let State::Free { min, max } = param.state {
-            let [mut low, mut high] = model.limits(name, params)?;
-            low = min.map_or(low, |min| min.max(low));
-            high = max.map_or(high, |max| max.min(high));
-            if !(low < high && (low..=high).contains(&param.value)) {
-                return Err(EngineError::Unsupported(format!(
-                    "{name} starts at {}, outside the {low} to {high} the model allows",
-                    param.value
-                )));
+        let [mut low, mut high] = model.limits(name, params)?;
+        match param.state {
+            State::Fixed => {}
+            State::Free { min, max } => {
+                low = min.map_or(low, |min| min.max(low));
+                high = max.map_or(high, |max| max.min(high));
+                if !(low < high && (low..=high).contains(&param.value)) {
+                    return Err(EngineError::Unsupported(format!(
+                        "{name} starts at {}, outside the {low} to {high} the model allows",
+                        param.value
+                    )));
+                }
+                unknowns.push(Unknown {
+                    value: param.value,
+                    limits: [low, high],
+                    degenerate: false,
+                });
             }
-            free.push(name.clone());
-            unknowns.push(Unknown {
-                value: param.value,
-                limits: [low, high],
-                degenerate: false,
-            });
+            State::Tied(_) => tied_limits.push((name, [low, high])),
         }
     }
-    for (name, param) in params {
-        if let State::Tied { source, factor, .. } = &param.state
-            && let Some(index) = free.iter().position(|n| n == source)
-        {
-            ties.push((name.clone(), index, *factor));
-        }
-    }
+    let Resolved { free, .. } = Resolved::new(params)?;
     if free.is_empty() && extracted.is_none() {
         return Err(EngineError::Unsupported("no free parameter".into()));
     }
-    let constraints = model
-        .width_limits()
-        .into_iter()
-        .filter_map(|(_, mut offset, coefficients)| {
-            let mut terms = Vec::new();
-            for ((name, _), c) in PROFILE.iter().zip(coefficients) {
-                let (source, factor) = match &params[*name].state {
-                    State::Tied { source, factor, .. } => (source.as_str(), *factor),
-                    _ => (*name, 1.0),
-                };
-                offset += c * params[*name].value;
-                if let Some(index) = free.iter().position(|n| n == source)
-                    && c * factor != 0.0
-                {
-                    offset -= c * factor * params[source].value;
-                    terms.push((index, c * factor));
-                }
-            }
-            (!terms.is_empty()).then_some(Constraint { offset, terms })
-        })
-        .collect::<Vec<_>>();
     let named = free.len();
     unknowns.extend(extracted.iter().flatten().map(|&value| Unknown {
         value,
         limits: [0.0, f64::INFINITY],
         degenerate: true,
     }));
-    let wanted: Vec<String> = free
+    let ties: Vec<String> = params
         .iter()
-        .cloned()
-        .chain(ties.iter().map(|(name, ..)| name.clone()))
+        .filter(|(_, param)| matches!(param.state, State::Tied(_)))
+        .map(|(name, _)| name.clone())
         .collect();
+    let wanted: Vec<String> = free.iter().chain(&ties).cloned().collect();
     let at = |values: &[f64]| {
         let mut moved = params.clone();
         for (name, value) in free.iter().zip(values) {
             moved.get_mut(name).expect("same keys").value = *value;
         }
-        apply_ties(&moved)
+        let mut now = Resolved::new(&moved)?;
+        for (name, [low, high]) in &tied_limits {
+            let value = &mut now.params.get_mut(*name).expect("same keys").value;
+            let within = value.clamp(*low, *high);
+            // Rounding of a step that ends at the limit.
+            if (*value - within).abs() > 1.0e-9 * (1.0 + within.abs()) {
+                return Err(EngineError::Unsupported(format!(
+                    "{name} = {value} is outside the {low} to {high} the model allows"
+                )));
+            }
+            *value = within;
+        }
+        model.check_widths(&now.params)?;
+        Ok(now)
+    };
+    let tied_conditions = tied_limits.iter().flat_map(|(name, [low, high])| {
+        [(-low, 1.0), (*high, -1.0)].map(|(offset, sign)| Condition {
+            offset,
+            terms: vec![((*name).clone(), sign)],
+        })
+    });
+    let conditions: Vec<Condition> = (model.width_limits().into_iter())
+        .map(|(_, condition)| condition)
+        .chain(tied_conditions.filter(|condition| condition.offset.is_finite()))
+        .collect();
+    let constraints = |now: &Resolved| -> Vec<Constraint> {
+        conditions
+            .iter()
+            .filter_map(|Condition { offset, terms }| {
+                let mut offset = *offset;
+                let mut coefficients = vec![0.0; named];
+                for (name, c) in terms {
+                    offset += c * now.params[name].value;
+                    for (total, slope) in coefficients.iter_mut().zip(now.slopes(name)) {
+                        *total += c * slope;
+                    }
+                }
+                let terms: Vec<(usize, f64)> = coefficients
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, c)| *c != 0.0)
+                    .collect();
+                for &(i, c) in &terms {
+                    offset -= c * now.params[&free[i]].value;
+                }
+                (!terms.is_empty()).then_some(Constraint { offset, terms })
+            })
+            .collect()
     };
     let evaluate = |values: &[f64]| {
-        let moved = at(values)?;
+        let now = at(values)?;
         let intensities = match &extracted {
             Some(_) => Intensities::Extracted(&values[named..]),
             None => Intensities::Structure,
@@ -303,14 +313,19 @@ fn refine(
             background,
             mut columns,
             reflections,
-        } = model.evaluate(&moved, &intensities, &wanted)?;
-        for (tied, (_, source, factor)) in columns.split_off(named).iter().zip(&ties) {
-            add(&mut columns[*source], tied, *factor);
+        } = model.evaluate(&now.params, &intensities, &wanted)?;
+        for (name, column) in ties.iter().zip(columns.split_off(named)) {
+            for (target, slope) in columns.iter_mut().zip(now.slopes(name)) {
+                if slope != 0.0 {
+                    add(target, &column, slope);
+                }
+            }
         }
         columns.extend(reflections);
         Ok(Point {
             y,
             columns,
+            constraints: constraints(&now),
             detail: background,
         })
     };
@@ -322,9 +337,10 @@ fn refine(
         max_iterations: setup.max_iterations,
         cancel,
     };
-    let fit = problem.minimize(&unknowns, &constraints, evaluate)?;
+    let fit = problem.minimize(&unknowns, evaluate)?;
 
-    let refined = at(&fit.values)?;
+    let now = at(&fit.values)?;
+    let refined = &now.params;
     let factors = RFactors::new(
         &setup.data.intensity,
         &fit.point.y,
@@ -340,26 +356,33 @@ fn refine(
     };
     let variance = |row: usize| fit.covariance[row * size + row];
     let unit = if relative { factors.chi2 } else { 1.0 };
-    let esd = |unknown: usize| position(unknown).map(|row| (unit * variance(row)).sqrt());
+    let esd = |sources: &[(usize, f64)]| {
+        let known: Vec<(usize, f64)> = (sources.iter())
+            .filter_map(|&(unknown, slope)| Some((position(unknown)?, slope)))
+            .collect();
+        let pairs = known.iter().flat_map(|a| known.iter().map(move |b| (a, b)));
+        let total: f64 = pairs
+            .map(|(&(i, a), &(j, b))| a * b * fit.covariance[i * size + j])
+            .sum();
+        (!known.is_empty()).then(|| (unit * total.max(0.0)).sqrt())
+    };
     let at_limit = |unknown: usize| {
         let [low, high] = unknowns[unknown].limits;
         fit.held.contains(&unknown) || fit.values[unknown] <= low || fit.values[unknown] >= high
     };
     let mut values = Vec::new();
     for (name, param) in params {
-        let value = refined[name].value;
-        let (source, factor) = match &param.state {
-            State::Fixed => continue,
-            State::Free { .. } => (free.iter().position(|n| n == name), 1.0),
-            State::Tied { source, factor, .. } => {
-                (free.iter().position(|n| n == source), factor.abs())
-            }
-        };
+        if param.state == State::Fixed {
+            continue;
+        }
+        let sources: Vec<(usize, f64)> = (now.slopes(name).into_iter().enumerate())
+            .filter(|(_, slope)| *slope != 0.0)
+            .collect();
         values.push(Value {
             name: name.clone(),
-            value,
-            esd: source.and_then(esd).map(|e| e * factor),
-            at_bound: source.is_some_and(at_limit),
+            value: refined[name].value,
+            esd: esd(&sources),
+            at_bound: !sources.is_empty() && sources.iter().all(|&(i, _)| at_limit(i)),
         });
     }
     let mut unresolved = Vec::new();
@@ -373,7 +396,7 @@ fn refine(
             }
         }
     }
-    let mut warnings: Vec<String> = model.axial_warning(&refined)?.into_iter().collect();
+    let mut warnings: Vec<String> = model.axial_warning(refined)?.into_iter().collect();
     let extracted = &fit.values[named..];
     let zeros = extracted.iter().filter(|&&value| value <= 0.0).count();
     if zeros > 0 {
@@ -405,8 +428,8 @@ fn refine(
         values,
         unresolved,
         warnings,
-        phases: model.phases(&refined)?,
-        params: refined,
+        phases: model.phases(refined)?,
+        params: now.params,
         calculated: fit.point.y,
         background: fit.point.detail,
     })

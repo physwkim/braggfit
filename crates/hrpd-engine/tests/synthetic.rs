@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Cancel, EngineError, Line, Outcome, Params, Phase, Sampling, Setup, State, Status, Weighting,
-    lebail, rietveld,
+    Cancel, EngineError, Formula, Line, Outcome, Params, Phase, Sampling, Setup, State, Status,
+    Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -133,6 +133,9 @@ fn setup_and_start(case: &Case, truth: &[f64], seed: Option<u64>) -> (Setup, Par
     setup.data.intensity = y;
     for (name, value) in case.refined() {
         let param = params.get_mut(name).unwrap();
+        if matches!(param.state, State::Tied(_)) {
+            continue;
+        }
         param.value = value + start_offset(name);
         param.state = State::Free {
             min: None,
@@ -148,6 +151,9 @@ fn at_the_truth(case: &Case) -> (Setup, Params) {
     for &(name, value) in case.truth {
         params.get_mut(name).unwrap().value = value;
     }
+    for (name, formula) in case.ties {
+        params.get_mut(*name).unwrap().state = State::Tied(Formula::parse(formula).unwrap());
+    }
     (setup, params)
 }
 
@@ -157,6 +163,8 @@ struct Case {
     method: fn(&Setup, &Params, &Cancel) -> Result<Outcome, EngineError>,
     pattern: fn(&Setup, &Params) -> Vec<f64>,
     free: fn(&str) -> bool,
+    /// True at the truth.
+    ties: &'static [(&'static str, &'static str)],
 }
 
 impl Case {
@@ -174,6 +182,18 @@ const RIETVELD: Case = Case {
     method: rietveld,
     pattern: structural_truth,
     free: |_| true,
+    ties: &[],
+};
+
+/// Sums, products and a chain of parameters that the data correlate.
+const TIED: Case = Case {
+    free: |name| name == "g/scale" || name.contains("/Pb1/") || name.starts_with("g/S1/"),
+    ties: &[
+        ("g/S1/x", "{g/Pb1/x} + {g/Pb1/z} - 0.06"),
+        ("g/S1/z", "{g/S1/x} * {g/Pb1/x} / 0.06 - 0.3"),
+        ("g/S1/uiso", "2 * {g/Pb1/uiso} / {g/S1/x}"),
+    ],
+    ..RIETVELD
 };
 
 const LEBAIL: Case = Case {
@@ -182,6 +202,7 @@ const LEBAIL: Case = Case {
     method: lebail,
     pattern: extracted_truth,
     free: |name| name.starts_with("pattern/") || matches!(name, "g/a" | "g/b" | "g/c"),
+    ties: &[],
 };
 
 const LEBAIL_LAB6: Case = Case {
@@ -280,6 +301,11 @@ fn lebail_recovers_the_truth() {
 #[test]
 fn rietveld_pulls_are_standard_normal() {
     pulls_are_standard_normal(&RIETVELD, [0.456, 0.690, 1.335]);
+}
+
+#[test]
+fn tied_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&TIED, [0.427, 0.708, 1.313]);
 }
 
 /// Not on the general crystal: a weak intensity held at zero or above is too high on average,

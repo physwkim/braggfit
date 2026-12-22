@@ -121,11 +121,7 @@ fn parameters(project: &Project) {
         let state = match &param.state {
             State::Fixed => "fixed".to_owned(),
             State::Free { min, max } => format!("free {min:?} {max:?}"),
-            State::Tied {
-                source,
-                factor,
-                offset,
-            } => format!("= {factor} * {source} + {offset}"),
+            State::Tied(formula) => format!("= {formula}"),
         };
         println!("{name:<28} {:>16.8}  {state}", param.value);
     }

@@ -132,3 +132,106 @@ fn bounds_without_the_start_value_are_rejected() {
         }
     }
 }
+
+fn tied(text: &str) -> State {
+    State::Tied(Formula::parse(text).unwrap())
+}
+
+/// The two occupancies sum to 1.5 and `S1/uiso` follows through a chain.
+const OCCUPANCIES: [(&str, &str); 3] = [
+    ("g/S1/occ", "1.5 - {g/Pb1/occ}"),
+    ("g/S1/uiso", "{g/S1/occ} * {g/Pb1/uiso} / 0.5"),
+    ("g/Pb1/z", "g/Pb1/x"),
+];
+
+#[test]
+fn tied_parameters_follow_through_a_chain() {
+    let (mut setup, mut truth) = exact();
+    truth.get_mut("g/Pb1/occ").unwrap().value = 0.9;
+    for (name, text) in OCCUPANCIES {
+        truth.get_mut(name).unwrap().state = tied(text);
+    }
+    setup.data.intensity = calculate(&setup, &truth).unwrap().calculated;
+    let changes = [
+        ("g/scale", 0.0101, FREE),
+        ("g/Pb1/occ", 0.92, FREE),
+        ("g/Pb1/uiso", 0.010, FREE),
+        ("g/Pb1/x", truth["g/Pb1/x"].value + 0.004, FREE),
+    ];
+    let outcome = fit(&setup, &start(&truth, &changes));
+    let value = |name| result(&outcome, name).value;
+    let esd = |name| result(&outcome, name).esd.unwrap();
+    for (name, ..) in changes {
+        let off = value(name) - truth[name].value;
+        assert!(off.abs() < 0.01 * esd(name), "{name} {off}");
+    }
+    let [occupancy, u] = ["g/S1/occ", "g/Pb1/uiso"].map(value);
+    assert!((occupancy - (1.5 - value("g/Pb1/occ"))).abs() < 1e-12);
+    assert!((value("g/S1/uiso") - occupancy * u / 0.5).abs() < 1e-12);
+    assert!((esd("g/S1/occ") / esd("g/Pb1/occ") - 1.0).abs() < 1e-9);
+    assert!((esd("g/Pb1/z") / esd("g/Pb1/x") - 1.0).abs() < 1e-9);
+}
+
+/// `pattern/H_L` cannot be negative: the one it is tied to stops where the tied one would be.
+#[test]
+fn a_limit_of_a_tied_parameter_holds_its_source() {
+    let (mut setup, _) = exact();
+    setup.axial = Some([0.0, 0.0]);
+    let mut truth = initial_parameters(&setup).unwrap();
+    truth.get_mut("g/scale").unwrap().value = 0.01;
+    for formula in [
+        "{pattern/S_L} - 0.01",
+        "2 * {pattern/S_L} * {pattern/S_L} - 0.0002",
+    ] {
+        let changes = [
+            ("g/scale", 0.011, FREE),
+            ("pattern/S_L", 0.03, FREE),
+            ("pattern/H_L", 0.0, tied(formula)),
+        ];
+        setup.data.intensity = calculate(&setup, &truth).unwrap().calculated;
+        let outcome = fit(&setup, &start(&truth, &changes));
+        let [source, target] = ["pattern/S_L", "pattern/H_L"].map(|name| result(&outcome, name));
+        assert!((source.value - 0.01).abs() < 1e-7, "{}", source.value);
+        assert!((0.0..1e-7).contains(&target.value), "{}", target.value);
+        assert!(source.at_bound && target.at_bound);
+        assert!(source.esd.is_none() && target.esd.is_none());
+    }
+}
+
+/// Boron of LaB6 sits at (x, ½, ½) of a cubic cell: x moves, the others are not parameters.
+#[test]
+fn symmetry_removes_what_it_fixes() {
+    let (mut setup, _) = exact();
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+    setup.phases = vec![Phase::from_cif("L", &cif).unwrap()];
+    let mut params = initial_parameters(&setup).unwrap();
+    let names: Vec<&str> = (params.keys())
+        .filter_map(|name| name.strip_prefix("L/"))
+        .collect();
+    assert_eq!(
+        names,
+        ["B/occ", "B/uiso", "B/x", "La/occ", "La/uiso", "a", "scale"]
+    );
+    params.get_mut("L/La/uiso").unwrap().state = tied("{L/B/y} / 100");
+    for (name, message) in [
+        ("L/B/y", "L/B/y is fixed at 0.5 by symmetry"),
+        ("L/La/x", "L/La/x is fixed at 0 by symmetry"),
+        ("L/b", "L/b follows L/a by symmetry"),
+        ("L/gamma", "L/gamma is fixed at 90 by symmetry"),
+        ("L/C/x", "unknown parameter L/C/x"),
+        ("L/B/q", "unknown parameter L/B/q"),
+    ] {
+        let error = explain(&setup, EngineError::UnknownParameter(name.into()));
+        assert!(error.to_string().starts_with(message), "{error}");
+        params.insert(
+            name.into(),
+            Param {
+                value: 0.1,
+                state: tied("L/B/x"),
+            },
+        );
+    }
+    for method in [rietveld, lebail] {
+        assert!(method(&setup, &params, &Cancel::default()).is_err());
+    }
+}

@@ -6,13 +6,15 @@ mod pattern;
 mod refine;
 mod sampling;
 mod stats;
+mod tie;
 
 pub use model::{
     Cancel, Line, Outcome, Param, Params, Phase, Sampling, Setup, Site, State, Status, Value,
     Weighting,
 };
-pub use refine::{Calculation, calculate, initial_parameters, lebail, rietveld};
+pub use refine::{Calculation, calculate, explain, initial_parameters, lebail, rietveld};
 pub use stats::RFactors;
+pub use tie::{Formula, check_ties};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -20,6 +22,8 @@ pub enum EngineError {
     NoWeighting,
     #[error("unknown parameter {0}")]
     UnknownParameter(String),
+    #[error("{0} by symmetry and is not a parameter")]
+    Symmetry(String),
     #[error("{0}")]
     Unsupported(String),
     #[error("PhaseSmith: {0}")]

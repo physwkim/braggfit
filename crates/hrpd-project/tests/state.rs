@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{Cancel, EngineError, Line, Phase, Sampling, Setup, State, Status, Weighting};
+use hrpd_engine::{
+    Cancel, EngineError, Formula, Line, Phase, Sampling, Setup, State, Status, Weighting,
+};
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Method, Project};
 
@@ -93,10 +95,27 @@ fn only_a_converged_refinement_is_committed() {
 fn a_rejected_command_changes_nothing() {
     let mut project = project(50);
     let before = project.snapshot();
-    let command = Command::Set {
-        name: "g/nothing".into(),
+    let set = |name: &str| Command::Set {
+        name: name.into(),
         value: 1.0,
     };
-    assert!(project.apply(command).is_err());
-    assert!(Arc::ptr_eq(&before, &project.snapshot()));
+    let tie = |name: &str, formula| Command::SetState {
+        name: name.into(),
+        state: State::Tied(Formula::parse(formula).unwrap()),
+    };
+    for (command, message) in [
+        (set("g/nothing"), "unknown parameter g/nothing"),
+        (set("g/alpha"), "g/alpha is fixed at 90 by symmetry"),
+        (tie("g/nothing", "g/a"), "unknown parameter g/nothing"),
+        (tie("g/a", "2 * {g/nothing}"), "unknown parameter g/nothing"),
+        (tie("g/a", "g/alpha"), "g/alpha is fixed at 90 by symmetry"),
+        (tie("g/a", "g/a"), "ties form a cycle: g/a → g/a"),
+    ] {
+        let error = project.apply(command).unwrap_err().to_string();
+        assert!(error.starts_with(message), "{error}");
+        assert!(Arc::ptr_eq(&before, &project.snapshot()));
+    }
+    project.apply(tie("g/a", "g/b")).unwrap();
+    let error = project.apply(tie("g/b", "g/a")).unwrap_err();
+    assert!(error.to_string().starts_with("ties form a cycle"));
 }

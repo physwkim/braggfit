@@ -55,6 +55,13 @@ impl Project {
     }
 
     pub fn apply(&mut self, command: Command) -> Result<(), EngineError> {
+        let explain = |error| hrpd_engine::explain(&self.current.setup, error);
+        let next = self.changed(command).map_err(explain)?;
+        self.commit(next);
+        Ok(())
+    }
+
+    fn changed(&self, command: Command) -> Result<Snapshot, EngineError> {
         let mut next = (*self.current).clone();
         let unknown = |name: &str| EngineError::UnknownParameter(name.to_owned());
         match command {
@@ -68,15 +75,11 @@ impl Project {
                     .value = value;
             }
             Command::SetState { name, state } => {
-                if let State::Tied { source, .. } = &state
-                    && (*source == name || !next.params.contains_key(source))
-                {
-                    return Err(unknown(source));
-                }
                 next.params
                     .get_mut(&name)
                     .ok_or_else(|| unknown(&name))?
                     .state = state;
+                hrpd_engine::check_ties(&next.params)?;
             }
             Command::SetWeighting(weighting) => {
                 if next.setup.data.sigma.is_some() {
@@ -87,8 +90,7 @@ impl Project {
                 next.setup.weighting = Some(weighting);
             }
         }
-        self.commit(next);
-        Ok(())
+        Ok(next)
     }
 
     /// The calculated pattern at the current values.

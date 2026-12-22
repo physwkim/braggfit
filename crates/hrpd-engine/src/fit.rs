@@ -39,6 +39,8 @@ impl Constraint {
 pub(crate) struct Point<T> {
     pub y: Vec<f64>,
     pub columns: Vec<Column>,
+    /// Linearized at this point, where they must hold.
+    pub constraints: Vec<Constraint>,
     pub detail: T,
 }
 
@@ -257,11 +259,11 @@ impl Problem<'_> {
     }
 
     /// Levenberg-Marquardt: Marquardt, J. SIAM 11 (1963) 431, every step the minimum of the
-    /// damped quadratic form within the limits and constraints, which the start must satisfy.
+    /// damped quadratic form within the limits and constraints. The start must be within the
+    /// limits.
     pub fn minimize<T: Sync>(
         &self,
         unknowns: &[Unknown],
-        constraints: &[Constraint],
         mut evaluate: impl FnMut(&[f64]) -> Result<Point<T>, EngineError>,
     ) -> Result<Fit<T>, EngineError> {
         let mut values: Vec<f64> = unknowns.iter().map(|u| u.value).collect();
@@ -272,6 +274,7 @@ impl Problem<'_> {
         let mut iterations = 0;
         loop {
             let normal = self.normal(&point);
+            let constraints = point.constraints.clone();
             let n = unknowns.len();
             let diagonal = |i: usize| normal.matrix[i * n + i];
             let (mut order, flat): (Vec<usize>, Vec<usize>) =
@@ -280,7 +283,8 @@ impl Problem<'_> {
             // say about them once every intensity is free.
             order.sort_by_key(|&i| (!unknowns[i].degenerate, i));
             let scale: Vec<f64> = order.iter().map(|&i| diagonal(i).sqrt()).collect();
-            let quadratic = self.quadratic(&normal, unknowns, constraints, &values, &order, &scale);
+            let quadratic =
+                self.quadratic(&normal, unknowns, &constraints, &values, &order, &scale);
             let finish = |end: End, newton: Option<&Minimum>, covariance, values, point| {
                 let rows = newton.map_or(&[][..], |m| &m.binding).iter();
                 let sources = rows.map(|&k| quadratic.rows[k].source);
@@ -746,7 +750,7 @@ mod tests {
                 cancel: &Cancel::default(),
             };
             let fit = problem
-                .minimize(&unknowns, &constraints, |x| {
+                .minimize(&unknowns, |x| {
                     let columns = design
                         .iter()
                         .map(|values| Column {
@@ -757,6 +761,7 @@ mod tests {
                     Ok(Point {
                         y: model(x),
                         columns,
+                        constraints: constraints.clone(),
                         detail: (),
                     })
                 })

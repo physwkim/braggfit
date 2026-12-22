@@ -5,7 +5,7 @@ use hrpd_io::Pattern;
 use phasesmith_io::{CifReadLimits, CifStructure, read_cif_file};
 use phasesmith_workflows::CancellationToken;
 
-use crate::{EngineError, RFactors, upstream};
+use crate::{EngineError, Formula, RFactors, upstream};
 
 #[derive(Clone, Debug)]
 pub struct Phase {
@@ -154,16 +154,8 @@ impl Setup {
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     Fixed,
-    Free {
-        min: Option<f64>,
-        max: Option<f64>,
-    },
-    /// `value = factor * source + offset`
-    Tied {
-        source: String,
-        factor: f64,
-        offset: f64,
-    },
+    Free { min: Option<f64>, max: Option<f64> },
+    Tied(Formula),
 }
 
 #[derive(Clone, Debug, PartialEq)]
