@@ -274,6 +274,18 @@ const SEEDS: u64 = 64;
 /// The limits give all parameters of one call together a 1 % chance of failing a right program.
 fn pulls_are_standard_normal(experiment: Experiment, limits: [f64; 3]) {
     let (exact, params, truths) = prepared(experiment);
+    let setup = &exact.patterns[0].setup;
+    let given = setup
+        .data
+        .intensity
+        .iter()
+        .zip(setup.data.sigma.as_ref().unwrap());
+    let noise: Vec<f64> = given
+        .map(|(y, sigma)| match setup.weighting {
+            Some(Weighting::Shelx { a, b, .. }) => (sigma * sigma + (a * y).powi(2) + b * y).sqrt(),
+            _ => *sigma,
+        })
+        .collect();
     let next = AtomicU64::new(1);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
     let pulls: Vec<Vec<f64>> = std::thread::scope(|scope| {
@@ -287,7 +299,7 @@ fn pulls_are_standard_normal(experiment: Experiment, limits: [f64; 3]) {
                 let mut noisy = exact.clone();
                 let data = Arc::make_mut(&mut noisy.patterns[0].setup.data);
                 let mut normal = normals(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-                for (y, sigma) in data.intensity.iter_mut().zip(data.sigma.as_ref().unwrap()) {
+                for (y, sigma) in data.intensity.iter_mut().zip(&noise) {
                     *y += sigma * normal();
                 }
                 let outcome = rietveld(&noisy, &params, &Control::default()).unwrap();
@@ -328,6 +340,19 @@ fn pulls_of_a_twinned_crystal_are_standard_normal() {
 #[test]
 fn pulls_of_a_directional_extinction_are_standard_normal() {
     pulls_are_standard_normal(Experiment::from(directional()), [0.458, 0.689, 1.337]);
+}
+
+#[test]
+fn pulls_with_shelx_weights_are_standard_normal() {
+    let mut own = twinned();
+    own.weighting = Some(Weighting::Shelx {
+        a: 0.01,
+        b: 0.05,
+        f: 0.0,
+    });
+    // Those of `prepared` take their place.
+    Arc::make_mut(&mut own.data).sigma = Some(vec![1.0; own.data.intensity.len()]);
+    pulls_are_standard_normal(Experiment::from(own), [0.448, 0.694, 1.330]);
 }
 
 #[test]
@@ -406,4 +431,64 @@ fn a_list_is_the_same_after_writing_and_reading() {
     assert!(text.starts_with(
         r#"{"intensities":{"kind":"crystal","observations":[[{"hkl":[0,1,1]}],[{"hkl":[1,0,2],"domain":1}]"#
     ), "{}", &text[..200]);
+}
+
+/// With weights that follow the fit, the result solves the equations of least squares with the σ
+/// of its own calculated intensities.
+#[test]
+fn shelx_weights_are_those_of_the_result() {
+    let (mut experiment, params, _) = prepared(Experiment::from(twinned()));
+    let [a, b, f] = [0.05, 0.8, 0.4];
+    let mut normal = normals(77);
+    {
+        let setup = &mut experiment.patterns[0].setup;
+        setup.weighting = Some(Weighting::Shelx { a, b, f });
+        let data = Arc::make_mut(&mut setup.data);
+        for (y, sigma) in data.intensity.iter_mut().zip(data.sigma.as_ref().unwrap()) {
+            *y += sigma * normal();
+        }
+    }
+    let followed = rietveld(&experiment, &params, &Control::default()).unwrap();
+    assert_eq!(followed.status, Status::Converged);
+    assert_eq!(followed.deviance, None);
+    let mut fixed = experiment.clone();
+    let setup = &mut fixed.patterns[0].setup;
+    setup.weighting = None;
+    let data = Arc::make_mut(&mut setup.data);
+    let calculated = &followed.patterns[0].calculated;
+    let points = data.intensity.iter().zip(calculated);
+    let sigma = (points.zip(data.sigma.as_ref().unwrap()))
+        .map(|((y, c), s)| {
+            let p = f * y.max(0.0) + (1.0 - f) * c;
+            (s * s + a * a * p * p + b * p).sqrt()
+        })
+        .collect();
+    data.sigma = Some(sigma);
+    let again = rietveld(&fixed, &followed.params, &Control::default()).unwrap();
+    for value in &again.values {
+        let own = fitted(&followed, &value.name);
+        let esd = value.esd.unwrap();
+        assert!((own.value - value.value).abs() < 1.0e-3 * esd, "{value:?}");
+        assert!((own.esd.unwrap() / esd - 1.0).abs() < 1.0e-3, "{value:?}");
+    }
+}
+
+#[test]
+fn shelx_weights_are_refused_where_they_mean_nothing() {
+    let weights = |a, f| Some(Weighting::Shelx { a, b: 0.0, f });
+    let said = |setup: &Setup| reason(initial_parameters(setup));
+    let mut own = twinned();
+    own.weighting = weights(0.1, 0.3);
+    assert!(said(&own).contains("need σ in the data"));
+    Arc::make_mut(&mut own.data).sigma = Some(vec![1.0; own.data.intensity.len()]);
+    assert!(initial_parameters(&own).is_ok());
+    for (a, f) in [(-0.1, 0.3), (0.1, 1.5), (f64::NAN, 0.3)] {
+        own.weighting = weights(a, f);
+        assert!(said(&own).contains("need a and b of 0 or more"));
+    }
+    let mut pattern = setup("general.cif", vec![10.0, 10.1]);
+    pattern.weighting = weights(0.1, 0.3);
+    assert!(said(&pattern).contains("are for a list of intensities"));
+    let text = serde_json::from_str(r#"{"shelx": {"a": 0.1}}"#).unwrap();
+    assert_eq!(weights(0.1, 1.0 / 3.0), Some(text));
 }

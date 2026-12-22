@@ -358,7 +358,8 @@ struct Data {
     /// 2θ regions left out of the fit, `low <= 2θ <= high`.
     #[serde(default)]
     excluded: Vec<[f64; 2]>,
-    weighting: Option<String>,
+    /// `"sqrt"`, `"unit"`, `"likelihood"` or `{ shelx = { a = …, b = …, f = … } }`.
+    weighting: Option<Weighting>,
 }
 
 impl Data {
@@ -387,18 +388,6 @@ impl Data {
                 Some(relative_bin_width)
             }
             _ => None,
-        }
-    }
-
-    fn weighting(&self) -> Result<Option<Weighting>, Error> {
-        match self.weighting.as_deref() {
-            None => Ok(None),
-            Some("sqrt") => Ok(Some(Weighting::Sqrt)),
-            Some("unit") => Ok(Some(Weighting::Unit)),
-            Some("likelihood") => Ok(Some(Weighting::Likelihood)),
-            Some(other) => {
-                Err(format!("weighting is sqrt, unit or likelihood, not {other}").into())
-            }
         }
     }
 }
@@ -1332,8 +1321,8 @@ impl Input {
             }
         }
         let data = own.data.read(directory)?;
-        let weighting = own.data.weighting()?;
-        let ignored = weighting.is_some_and(|w| w != Weighting::Likelihood);
+        let weighting = own.data.weighting;
+        let ignored = weighting.is_some_and(|w| !w.follows());
         if ignored && data.sigma.is_some() {
             return Err("the data carry their own uncertainties".into());
         }
@@ -1620,7 +1609,10 @@ mod tests {
             assert_eq!(error, "the data carry their own uncertainties");
         }
         let error = of("tiny.xye", "none").unwrap_err().to_string();
-        assert!(error.starts_with("weighting is sqrt, unit"), "{error}");
+        assert!(
+            error.contains("expected one of `sqrt`, `unit`, `likelihood`, `shelx`"),
+            "{error}"
+        );
     }
 
     #[test]

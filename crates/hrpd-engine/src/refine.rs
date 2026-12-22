@@ -1,11 +1,12 @@
 //! Rietveld and Le Bail refinement: one least-squares problem over all patterns.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::experiment::{Patterns, Reflections, Stack, Sum, add};
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
 use crate::known::resolve;
-use crate::likelihood::Counts;
+use crate::likelihood::{Counts, following};
 use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
 use crate::pattern::{Column, Intensities, Model};
 use crate::quantity::Quantities;
@@ -148,39 +149,91 @@ pub fn shared<'a>(
     Ok(stack.shared(name).map(str::to_owned))
 }
 
-/// Repeats a fit until the σ of the patterns with [`Weighting::Likelihood`] are those of their
-/// calculated patterns. The σ stay fixed within a fit: see [`Counts::maximize`].
+/// σ of one pattern from its calculated values.
+enum Weigher<'a> {
+    Counts(Counts),
+    Shelx {
+        intensity: &'a [f64],
+        sigma: &'a [f64],
+        weights: [f64; 3],
+    },
+}
+
+impl<'a> Weigher<'a> {
+    fn new(setup: &'a Setup) -> Result<Option<Self>, EngineError> {
+        let data = &setup.data;
+        Ok(match (setup.weighting, data.sigma.as_deref()) {
+            (Some(Weighting::Likelihood), sigma) => {
+                Some(Self::Counts(Counts::new(&data.intensity, sigma)?))
+            }
+            (Some(Weighting::Shelx { a, b, f }), Some(sigma)) => Some(Self::Shelx {
+                intensity: &data.intensity,
+                sigma,
+                weights: [a, b, f],
+            }),
+            _ => None,
+        })
+    }
+
+    fn sigma(&self, calculated: &[f64]) -> Result<Vec<f64>, EngineError> {
+        let (intensity, sigma, [a, b, f]) = match self {
+            Self::Counts(counts) => return counts.sigma(calculated),
+            Self::Shelx {
+                intensity,
+                sigma,
+                weights,
+            } => (intensity, sigma, weights),
+        };
+        let points = intensity.iter().zip(*sigma).zip(calculated);
+        Ok(points
+            .map(|((intensity, sigma), calculated)| {
+                let p = f * intensity.max(0.0) + (1.0 - f) * calculated;
+                (sigma * sigma + (a * p).powi(2) + b * p).sqrt()
+            })
+            .collect())
+    }
+}
+
+/// Repeats a fit until the σ of the patterns whose weights [follow](Weighting::follows) are those
+/// of their calculated patterns. The σ stay fixed within a fit: see [`Counts::maximize`].
 fn weighted(
     patterns: &Patterns,
     params: &Params,
     control: &Control,
     fit: impl Fn(&Patterns, &Params, &Control) -> Result<Outcome, EngineError>,
 ) -> Result<Outcome, EngineError> {
-    let mut setups: Vec<Setup> = patterns.setups().cloned().collect();
-    let chosen: Vec<usize> = (setups.iter().enumerate())
-        .filter(|(_, setup)| setup.weighting == Some(Weighting::Likelihood))
-        .map(|(i, _)| i)
-        .collect();
-    let own = chosen.iter().map(|&i| {
-        let data = &setups[i].data;
-        Counts::new(&data.intensity, data.sigma.as_deref())
-    });
-    let own = own.collect::<Result<Vec<_>, _>>()?;
-    let Some(counts) = own.into_iter().reduce(Counts::followed_by) else {
+    let given: Vec<&Setup> = patterns.setups().collect();
+    let mut chosen: Vec<(usize, Weigher)> = Vec::new();
+    for (i, setup) in given.iter().enumerate() {
+        chosen.extend(Weigher::new(setup)?.map(|weigher| (i, weigher)));
+    }
+    if chosen.is_empty() {
         return fit(patterns, params, control);
-    };
+    }
+    let mut setups: Vec<Setup> = given.iter().map(|&setup| setup.clone()).collect();
+    // Where the values of each chosen pattern are among those of all of them.
+    let mut end = 0;
+    let places: Vec<Range<usize>> = (chosen.iter())
+        .map(|(i, _)| {
+            let start = end;
+            end += given[*i].data.intensity.len();
+            start..end
+        })
+        .collect();
+    let parts = || chosen.iter().zip(&places);
     let start: Vec<f64> = (chosen.iter())
-        .flat_map(|&i| setups[i].sigma().expect("a weighting is chosen"))
+        .flat_map(|(i, _)| given[*i].sigma().expect("a weighting is chosen"))
         .collect();
     let mut params = params.clone();
     let mut iterations = 0;
     let mut unfinished = None;
-    let found = counts.maximize(&start, |sigma| {
-        let mut rest = sigma;
-        for &i in &chosen {
-            let (own, others) = rest.split_at(setups[i].data.intensity.len());
-            Arc::make_mut(&mut setups[i].data).sigma = Some(own.to_vec());
-            rest = others;
+    let weigh = |calculated: &[f64]| {
+        let own = parts().map(|((_, weigher), own)| weigher.sigma(&calculated[own.clone()]));
+        Ok(own.collect::<Result<Vec<_>, _>>()?.concat())
+    };
+    let found = following(&start, weigh, |sigma| {
+        for ((i, _), own) in parts() {
+            Arc::make_mut(&mut setups[*i].data).sigma = Some(sigma[own.clone()].to_vec());
         }
         let control = control.following(iterations);
         let outcome = fit(&patterns.with_setups(&setups), &params, &control)?;
@@ -190,7 +243,7 @@ fn weighted(
             return Err(EngineError::Unsupported("the fit has not converged".into()));
         }
         params.clone_from(&outcome.params);
-        let calculated = chosen.iter().map(|&i| &outcome.patterns[i].calculated[..]);
+        let calculated = (chosen.iter()).map(|(i, _)| &outcome.patterns[*i].calculated[..]);
         let calculated = calculated.collect::<Vec<_>>().concat();
         Ok((outcome, calculated))
     });
@@ -198,8 +251,13 @@ fn weighted(
         return Ok(outcome);
     }
     let found = found?;
+    let deviances = parts().filter_map(|((_, weigher), own)| match weigher {
+        Weigher::Counts(counts) => Some(counts.deviance(&found.calculated[own.clone()])),
+        Weigher::Shelx { .. } => None,
+    });
+    let deviance = deviances.reduce(|sum, own| sum + own);
     let mut outcome = found.fit;
-    outcome.deviance = Some(found.deviance);
+    outcome.deviance = deviance;
     if !found.settled {
         let reason = "the weights from the calculated pattern do not settle";
         outcome.status = Status::NotConverged(reason.into());

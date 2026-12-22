@@ -181,6 +181,7 @@ pub fn weighting(weighting: Weighting) -> &'static str {
         Weighting::Sqrt => "1/intensity",
         Weighting::Unit => "equal",
         Weighting::Likelihood => "likelihood of counts",
+        Weighting::Shelx { .. } => "SHELX",
     }
 }
 

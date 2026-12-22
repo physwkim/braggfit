@@ -567,6 +567,9 @@ impl Terms {
     pub fn new(setup: &Setup, floor: f64) -> Result<Self, EngineError> {
         let x = &setup.data.two_theta;
         let ends = [x[0], x[x.len() - 1]];
+        if let Some(weighting) = setup.weighting {
+            weighting.check(setup)?;
+        }
         let directional = |term: &Arc<dyn Term>| {
             matches!(
                 term.spec(),

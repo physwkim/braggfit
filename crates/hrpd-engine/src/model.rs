@@ -282,7 +282,7 @@ pub struct Site {
 }
 
 /// Weighting of a pattern that carries no standard uncertainty.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Weighting {
     /// σ = √max(I, 1), for raw counts.
@@ -292,6 +292,43 @@ pub enum Weighting {
     /// σ from the calculated pattern, so that the fit ends at the maximum of the likelihood of
     /// counts. Where the data carry σ, this says how large one count is.
     Likelihood,
+    /// 1/w = σ² + (aP)² + bP with P = f max(I, 0) + (1 - f) I_calc, for lists of intensities
+    /// that carry σ: Sheldrick, Acta Cryst. C71 (2015) 3, the scheme WGHT.
+    Shelx {
+        a: f64,
+        #[serde(default)]
+        b: f64,
+        #[serde(default = "third")]
+        f: f64,
+    },
+}
+
+fn third() -> f64 {
+    1.0 / 3.0
+}
+
+impl Weighting {
+    /// Whether the weights follow the calculated values.
+    #[must_use]
+    pub fn follows(self) -> bool {
+        matches!(self, Self::Likelihood | Self::Shelx { .. })
+    }
+
+    pub(crate) fn check(self, setup: &Setup) -> Result<(), EngineError> {
+        let Self::Shelx { a, b, f } = self else {
+            return Ok(());
+        };
+        let wrong = if crate::IntensityList::of(setup).is_none() {
+            "are for a list of intensities"
+        } else if setup.data.sigma.is_none() {
+            "need σ in the data"
+        } else if !([a, b].iter().all(|x| *x >= 0.0 && x.is_finite()) && (0.0..=1.0).contains(&f)) {
+            "need a and b of 0 or more, and f from 0 to 1"
+        } else {
+            return Ok(());
+        };
+        Err(EngineError::Unsupported(format!("SHELX weights {wrong}")))
+    }
 }
 
 /// What one data point is a measurement of.
@@ -351,7 +388,7 @@ pub enum Radiation {
 pub struct Setup {
     pub data: Arc<Pattern>,
     pub sampling: Sampling,
-    /// Ignored when the data carry σ, except [`Weighting::Likelihood`].
+    /// Ignored when the data carry σ, unless it [follows](Weighting::follows).
     pub weighting: Option<Weighting>,
     /// Source spectrum, never refined. The first line is the reference: scales, positions
     /// and Lorentz-polarization factors are expressed at its wavelength.
@@ -387,7 +424,7 @@ impl Setup {
         self.lines.first().map_or(f64::NAN, |line| line.wavelength)
     }
 
-    /// The σ used in refinement, for [`Weighting::Likelihood`] in the first of its fits; `None`
+    /// The σ used in refinement, or before it where they [follow](Weighting::follows); `None`
     /// until a weighting is chosen.
     #[must_use]
     pub fn sigma(&self) -> Option<Vec<f64>> {
@@ -395,12 +432,13 @@ impl Setup {
             return Some(sigma.clone());
         }
         let y = &self.data.intensity;
-        self.weighting.map(|weighting| match weighting {
+        match self.weighting? {
             Weighting::Sqrt | Weighting::Likelihood => {
-                y.iter().map(|value| value.max(1.0).sqrt()).collect()
+                Some(y.iter().map(|value| value.max(1.0).sqrt()).collect())
             }
-            Weighting::Unit => vec![1.0; y.len()],
-        })
+            Weighting::Unit => Some(vec![1.0; y.len()]),
+            Weighting::Shelx { .. } => None,
+        }
     }
 }
 
