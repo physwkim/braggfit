@@ -35,6 +35,7 @@ pub fn corrections() -> Vec<Value> {
             { "rule": { "coefficients": [0, 0, 1], "modulus": 2, "remainder": 0 } },
             { "form": 4 },
         ] } }),
+        json!({ "extinction": { "phase": 0, "model": "sabine", "start": 0.0 } }),
     ]
 }
 

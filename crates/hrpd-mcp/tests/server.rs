@@ -673,6 +673,51 @@ fn problems_come_before_r_values() {
 }
 
 #[test]
+fn the_iteration_limit_and_the_radiation_are_set() {
+    let shared = project(200, 20);
+    let place = Place::new("limit", Some(shared.clone()));
+    let client = place.client();
+    let ask = |mut arguments: Value| {
+        arguments["base_revision"] = json!(shared.snapshot().revision);
+        client.call("set_model", arguments)
+    };
+    let radiation = json!({ "x_ray": { "polarization": 0.95 } });
+    let changed = ask(json!({
+        "max_iterations": 7, "radiation": radiation, "weighting": "likelihood",
+    }));
+    let model = changed.unwrap()["model"][0].clone();
+    assert_eq!(model["max_iterations"], 7);
+    assert_eq!(model["radiation"], radiation);
+    assert_eq!(model["weighting"], "likelihood");
+    let model = ask(json!({ "radiation": "neutron" })).unwrap()["model"][0].clone();
+    assert_eq!(model["radiation"], "neutron");
+    let before = shared.snapshot().revision;
+    assert!(ask(json!({ "max_iterations": 0 })).is_err());
+    assert!(ask(json!({ "radiation": { "x_ray": { "polarization": 2.0 } } })).is_err());
+    assert_eq!(shared.snapshot().revision, before);
+}
+
+#[test]
+fn a_job_of_another_caller_is_the_last_result() {
+    let shared = project(1500, 1);
+    let place = Place::new("other", Some(shared.clone()));
+    let client = place.client();
+    let changes = json!([
+        { "name": "g/scale", "value": 0.3, "refine": true },
+        { "name": "g/a", "refine": true },
+    ]);
+    let base = shared.snapshot().revision;
+    client.set(base, changes).unwrap();
+    let method = Method::Rietveld;
+    shared.execute(Command::Refine { method }).unwrap();
+    let _ = shared.job().unwrap().wait();
+    let result = client.call("get_result", json!({})).unwrap();
+    assert_eq!(result["job"], shared.job().unwrap().id());
+    assert_eq!(result["converged"], false);
+    assert_eq!(result["method"], "rietveld");
+}
+
+#[test]
 fn a_running_fit_is_watched_and_cancelled() {
     let shared = project(60_000, 500);
     let place = Place::new("cancel", Some(shared.clone()));

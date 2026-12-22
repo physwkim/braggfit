@@ -174,7 +174,16 @@ pub fn read_cif(phase: &Phase) -> Result<CifStructure, String> {
         .map_err(|error| error.to_string())
 }
 
-/// 2θ of the reflections of a phase between `from` and `to`, for the first line of the pattern,
+/// Where a reflection stands in a pattern.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub two_theta: f64,
+    pub hkl: [i32; 3],
+    /// Å.
+    pub d: f64,
+}
+
+/// The reflections of a phase between `from` and `to`, for the first line of the pattern,
 /// with the shifts of the zero and of the specimen displacement.
 pub fn marks(
     setup: &Setup,
@@ -182,7 +191,7 @@ pub fn marks(
     pattern: &str,
     phase: &Phase,
     [from, to]: [f64; 2],
-) -> Result<Vec<f64>, String> {
+) -> Result<Vec<Mark>, String> {
     let line = setup.lines.first().ok_or("no wavelength")?;
     let own = |name: &str| {
         let own = params.get(&format!("{pattern}/{name}"));
@@ -218,8 +227,14 @@ pub fn marks(
         .map_err(|error| error.to_string())?;
     Ok(reflections
         .iter()
-        .map(|r| (0.5 * line.wavelength / r.d_spacing_angstrom).min(1.0))
-        .map(|sine| shift(2.0 * sine.asin().to_degrees()))
-        .filter(|mark| (from..=to).contains(mark))
+        .map(|r| {
+            let sine = (0.5 * line.wavelength / r.d_spacing_angstrom).min(1.0);
+            Mark {
+                two_theta: shift(2.0 * sine.asin().to_degrees()),
+                hkl: r.conventional_hkl,
+                d: r.d_spacing_angstrom,
+            }
+        })
+        .filter(|mark| (from..=to).contains(&mark.two_theta))
         .collect())
 }

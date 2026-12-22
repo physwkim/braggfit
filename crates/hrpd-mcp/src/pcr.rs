@@ -1,0 +1,75 @@
+use std::path::Path;
+
+use hrpd_pcr::{Data, Issue, Options, Pcr, convert};
+
+use crate::{Folders, Opened, Reader};
+
+/// A control file of FullProf as a project.
+#[derive(Debug)]
+pub struct Converted<T> {
+    pub opened: Opened,
+    /// By line, what was changed or left out.
+    pub notes: Vec<String>,
+    /// What the caller made of it.
+    pub placed: T,
+}
+
+/// Converts the control file at `path` with the observed `data` into a new folder of `folders`,
+/// which goes again if `place` does not take the project.
+pub fn read_pcr<T>(
+    path: &Path,
+    data: Option<&Path>,
+    options: &Options,
+    folders: &Folders,
+    reader: &Reader,
+    place: impl FnOnce(&Opened) -> Result<T, String>,
+) -> Result<Converted<T>, String> {
+    let read = |path: &Path| {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok::<_, String>(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let listed = |issues: &[Issue]| -> Vec<String> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        issues
+            .iter()
+            .map(|issue| format!("{name}: {issue}"))
+            .collect()
+    };
+    let reading = Pcr::parse(&read(path)?).map_err(|issue| listed(&[issue]).join("\n"))?;
+    let observed = match data {
+        Some(data) => {
+            let index = options.pattern.map_or(0, |n| n.saturating_sub(1));
+            let pattern = reading.pcr.patterns.get(index);
+            let format = pattern.map_or(0, |pattern| pattern.output.item.ins);
+            let parsed = Data::parse(&read(data)?, format);
+            Some(parsed.map_err(|issue| format!("{}: {issue}", data.display()))?)
+        }
+        None => None,
+    };
+    let done = convert(&reading.pcr, observed.as_ref(), options)
+        .map_err(|issues| listed(&issues).join("\n"))?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let folder = folders.make(&format!("{stem}-converted"))?;
+    let placed = (|| {
+        for (name, text) in &done.files {
+            folders.write_text(&folder.join(name), text)?;
+        }
+        let opened = reader(&folder.join("project.toml"))?;
+        let placed = place(&opened)?;
+        Ok::<_, String>((opened, placed))
+    })();
+    let (opened, placed) = placed.inspect_err(|_| {
+        // It is new and holds only what was just written.
+        let _ = std::fs::remove_dir_all(&folder);
+    })?;
+    let mut notes = listed(&[reading.remarks, done.notes].concat());
+    notes.push(format!("converted files are in {}", folder.display()));
+    if data.is_none() {
+        notes.push("no data were given: the observed intensities are zero".into());
+    }
+    Ok(Converted {
+        opened,
+        notes,
+        placed,
+    })
+}

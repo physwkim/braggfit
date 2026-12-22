@@ -13,12 +13,15 @@ mod curves;
 mod folders;
 mod http;
 mod models;
+mod pcr;
 mod plot;
 mod result;
 mod tools;
+pub mod view;
 
 pub use folders::Folders;
 pub use http::{Http, new_token};
+pub use pcr::{Converted, read_pcr};
 
 /// A project read from a file.
 #[derive(Debug)]
@@ -37,8 +40,6 @@ pub struct Server {
     project: Arc<Mutex<Option<Project>>>,
     folders: Arc<Folders>,
     reader: Reader,
-    /// The last job this server started.
-    job: Arc<Mutex<Option<u64>>>,
 }
 
 impl std::fmt::Debug for Server {
@@ -46,7 +47,6 @@ impl std::fmt::Debug for Server {
         f.debug_struct("Server")
             .field("project", &self.project)
             .field("folders", &self.folders)
-            .field("job", &self.job)
             .finish_non_exhaustive()
     }
 }
@@ -60,7 +60,6 @@ impl Server {
             project: Arc::new(Mutex::new(project)),
             folders: Arc::new(folders),
             reader,
-            job: Arc::default(),
         }
     }
 

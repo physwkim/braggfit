@@ -1,0 +1,580 @@
+//! What a project shows, in the form that every front end gives it.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use hrpd_engine::Params;
+use hrpd_project::{
+    Author, Command, End, FileEnd, JobStatus, Method, Origin, Project, ProjectError, Reply, Report,
+    Snapshot,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::cif;
+pub use crate::cif::with_esd;
+use crate::curves::of_outcome;
+pub use crate::curves::{Curves, Mark, Region, marks, structures, worst_regions};
+pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
+use crate::result::text;
+pub use crate::result::{Factors, Judged, PatternResult, Refined, problems, state};
+
+pub fn words(error: ProjectError) -> String {
+    match error {
+        ProjectError::Stale { .. } => format!(
+            "{error}. Someone changed the project since; look at list_snapshots and compare \
+             before trying again"
+        ),
+        _ => error.to_string(),
+    }
+}
+
+/// `*` in a pattern stands for any text.
+pub fn matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let mut parts = parts.peekable();
+    if parts.peek().is_none() {
+        return rest.is_empty();
+    }
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            return rest.ends_with(part);
+        }
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    true
+}
+
+pub fn origin(origin: &Origin) -> Value {
+    match origin {
+        Origin::Start => json!("start"),
+        Origin::Changed(command) => brief_command(command),
+        Origin::Refined { method, .. } => json!({ "refine": { "method": method } }),
+        Origin::Imported { from } => json!({ "imported": from }),
+    }
+}
+
+/// A line of the history.
+#[derive(Debug, Serialize)]
+pub struct Entry {
+    pub revision: u64,
+    pub author: Author,
+    pub made_by: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rwp_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chi2: Option<f64>,
+}
+
+impl Entry {
+    pub fn new(snapshot: &Snapshot) -> Self {
+        let factors = match &snapshot.origin {
+            Origin::Refined { report, .. } => Some(Factors::from(report.factors)),
+            _ => None,
+        };
+        Self {
+            revision: snapshot.revision,
+            author: snapshot.author,
+            made_by: origin(&snapshot.origin),
+            rwp_percent: factors.as_ref().map(|f| f.rwp_percent),
+            chi2: factors.map(|f| f.chi2),
+        }
+    }
+}
+
+pub fn history(project: &Project) -> Result<Vec<Arc<Snapshot>>, String> {
+    match project.execute(Command::History).map_err(words)? {
+        Reply::History(history) => Ok(history),
+        _ => unreachable!("the reply to this request"),
+    }
+}
+
+pub fn shown(project: &Project, revision: Option<u64>) -> Result<Arc<Snapshot>, String> {
+    let request = Command::Show { revision };
+    match project.execute(request).map_err(words)? {
+        Reply::Snapshot(snapshot) => Ok(snapshot),
+        _ => unreachable!("the reply to this request"),
+    }
+}
+
+pub fn job_status(project: &Project, id: u64) -> Result<JobStatus, String> {
+    match project.execute(Command::Job { id }).map_err(words)? {
+        Reply::Job(status) => Ok(status),
+        _ => unreachable!("the reply to this request"),
+    }
+}
+
+/// The one asked for, or the only one.
+pub fn one<T>(
+    items: Vec<T>,
+    asked: Option<&str>,
+    what: &str,
+    name: impl Fn(&T) -> &str,
+) -> Result<T, String> {
+    let names = items.iter().map(&name).collect::<Vec<_>>().join(", ");
+    let mut found = items
+        .into_iter()
+        .filter(|item| asked.is_none_or(|asked| name(item) == asked));
+    match (found.next(), found.next()) {
+        (Some(item), None) => Ok(item),
+        (None, _) => Err(match asked {
+            Some(asked) => format!("there is no {what} {asked}; there are: {names}"),
+            None => format!("there is no {what}"),
+        }),
+        (Some(_), Some(_)) => Err(format!("say which {what}: {names}")),
+    }
+}
+
+pub fn pattern_name(snapshot: &Snapshot, asked: Option<&str>) -> Result<String, String> {
+    let patterns = snapshot.experiment.patterns.iter();
+    let names = patterns.map(|member| member.name.clone()).collect();
+    one(names, asked, "pattern", |name| name)
+}
+
+/// What a snapshot holds, without its parameters.
+pub fn model(snapshot: &Snapshot) -> Value {
+    let patterns = snapshot.experiment.patterns.iter().map(|member| {
+        let setup = &member.setup;
+        let two_theta = &setup.data.two_theta;
+        let phases = setup.phases.iter().map(|phase| {
+            let atoms = phase.sites().len();
+            json!({ "name": phase.name, "atoms": atoms, "own_shape": phase.shape })
+        });
+        json!({
+            "name": member.name,
+            "points": two_theta.len(),
+            "two_theta": [two_theta.first(), two_theta.last()],
+            "wavelengths": setup.lines.iter().map(|line| line.wavelength).collect::<Vec<_>>(),
+            "radiation": setup.radiation,
+            "shape": setup.shape.as_ref().map_or_else(|| json!("default"), |shape| json!(shape)),
+            "sigma_in_data": setup.data.sigma.is_some(),
+            "weighting": setup.weighting,
+            "weight": member.weight,
+            "background_terms": setup.background_terms,
+            "background_parts":
+                setup.background_parts.iter().map(|part| brief(&part.spec())).collect::<Vec<_>>(),
+            "background_filter": setup.background_filter,
+            "corrections": setup.terms.iter().map(|term| brief(&term.spec())).collect::<Vec<_>>(),
+            "max_iterations": setup.max_iterations,
+            "phases": phases.collect::<Vec<_>>(),
+        })
+    });
+    json!(patterns.collect::<Vec<_>>())
+}
+
+/// Every peak shape that set_model takes, as an example.
+pub fn shapes() -> Vec<Value> {
+    vec![
+        json!({ "name": "thompson_cox_hastings" }),
+        json!({ "name": "gaussian" }),
+        json!({ "name": "lorentzian" }),
+        json!({ "name": "modified_lorentzian" }),
+        json!({ "name": "intermediate_lorentzian" }),
+        json!({ "name": "pseudo_voigt", "eta": [0.5, 0.0] }),
+        json!({ "name": "pearson_vii", "m": [2.0, 0.0, 0.0] }),
+        json!({
+            "name": "split_pseudo_voigt",
+            "eta": [0.5, 0.0],
+            "eta_right": [0.5, 0.0],
+            "wider": [0.0, 0.0, 0.0],
+        }),
+    ]
+}
+
+/// A refinement and what it calculated.
+#[derive(Debug)]
+pub struct Found {
+    pub judged: Judged,
+    pub snapshot: Arc<Snapshot>,
+    pub params: Params,
+    pub curves: Vec<Curves>,
+}
+
+pub fn regions(curves: &[Curves]) -> Vec<Region> {
+    curves.iter().flat_map(worst_regions).collect()
+}
+
+pub fn of_job(status: &JobStatus) -> Result<Found, String> {
+    let id = status.id;
+    match &status.end {
+        None => Err(format!("job {id} is still running: see job_status")),
+        Some(End::Failed(reason)) => Err(format!("job {id} failed: {reason}")),
+        Some(End::Sequence { .. }) => Err(format!("job {id} is a sequence: see job_status")),
+        Some(End::Refined { outcome, committed }) => {
+            let curves = of_outcome(&status.snapshot.experiment, outcome);
+            let mut judged = Judged::new(&Report::from(&**outcome), &outcome.params);
+            judged.job = Some(id);
+            judged.revision = committed.as_ref().map(|snapshot| snapshot.revision);
+            judged.method = Some(status.method);
+            judged.worst_regions = regions(&curves);
+            Ok(Found {
+                judged,
+                snapshot: Arc::clone(committed.as_ref().unwrap_or(&status.snapshot)),
+                params: outcome.params.clone(),
+                curves,
+            })
+        }
+    }
+}
+
+/// The curves of a snapshot: those of the refinement that made it, or calculated from its
+/// structure.
+pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, String> {
+    if let Some(status) = project.job().map(|job| job.status())
+        && let Some(End::Refined {
+            outcome,
+            committed: Some(made),
+        }) = &status.end
+        && made.revision == snapshot.revision
+    {
+        return Ok(of_outcome(&status.snapshot.experiment, outcome));
+    }
+    if let Origin::Refined {
+        method: Method::LeBail,
+        ..
+    } = snapshot.origin
+    {
+        return Err(format!(
+            "snapshot {} is a Le Bail fit, whose intensities are only kept with its job: \
+             refine again to see it",
+            snapshot.revision
+        ));
+    }
+    let request = Command::Calculate {
+        revision: Some(snapshot.revision),
+    };
+    let Reply::Calculated { patterns, .. } = project.execute(request).map_err(words)? else {
+        unreachable!("the reply to this request");
+    };
+    let members = snapshot.experiment.patterns.iter().zip(patterns);
+    Ok(members
+        .map(|(member, done)| {
+            Curves::new(
+                &member.name,
+                &member.setup,
+                &done.calculated,
+                &done.background,
+            )
+        })
+        .collect())
+}
+
+/// A refinement by its job or by the snapshot it made; without either the last one.
+pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Result<Found, String> {
+    if job.is_some() && revision.is_some() {
+        return Err("give `job` or `revision`, not both".into());
+    }
+    if let Some(id) = job {
+        return of_job(&job_status(project, id)?);
+    }
+    let current = shown(project, revision)?;
+    if revision.is_none() {
+        // One that made no snapshot is the last word on the snapshot it started from.
+        if let Some(status) = project.job().map(|job| job.status())
+            && status.snapshot.revision == current.revision
+            && !matches!(status.end, Some(End::Sequence { .. }))
+            && status.file_count == 0
+        {
+            return of_job(&status);
+        }
+    }
+    let history = history(project)?;
+    let earlier = history
+        .iter()
+        .rev()
+        .skip_while(|s| s.revision > current.revision);
+    for snapshot in earlier {
+        let Origin::Refined { method, report } = &snapshot.origin else {
+            if revision.is_some() {
+                return Err(format!(
+                    "snapshot {} was not made by a refinement: see list_snapshots",
+                    snapshot.revision
+                ));
+            }
+            continue;
+        };
+        let mut judged = Judged::new(report, &snapshot.params);
+        judged.revision = Some(snapshot.revision);
+        judged.method = Some(*method);
+        if snapshot.revision != current.revision {
+            judged.note = Some(format!(
+                "the project was changed since: its current snapshot is {}",
+                current.revision
+            ));
+        }
+        let curves = curves(project, snapshot);
+        if let Err(reason) = &curves {
+            judged.note = Some(match judged.note.take() {
+                Some(note) => format!("{note}; no regions: {reason}"),
+                None => format!("no regions: {reason}"),
+            });
+        }
+        let curves = curves.unwrap_or_default();
+        judged.worst_regions = regions(&curves);
+        return Ok(Found {
+            judged,
+            snapshot: Arc::clone(snapshot),
+            params: snapshot.params.clone(),
+            curves,
+        });
+    }
+    Err("nothing was refined yet".into())
+}
+
+/// The CIF of a phase, of `pattern` where the patterns do not agree on it.
+pub fn structure(
+    snapshot: &Snapshot,
+    pattern: Option<&str>,
+    phase: Option<&str>,
+) -> Result<String, String> {
+    let values: &[_] = match &snapshot.origin {
+        Origin::Refined { report, .. } => &report.values,
+        _ => &[],
+    };
+    let mut found: Vec<(String, String)> = Vec::new();
+    for (name, phases) in structures(snapshot)? {
+        if pattern.is_some_and(|asked| asked != name) {
+            continue;
+        }
+        for phase in &phases {
+            let text = cif::write(phase, |parameter| {
+                let shared = format!("{}/{parameter}", phase.name);
+                let own = format!("{name}/{shared}");
+                let used = match snapshot.params.contains_key(&own) {
+                    true => own,
+                    false => shared,
+                };
+                let value = values.iter().find(|value| value.name == used);
+                value.and_then(|value| value.esd)
+            })?;
+            let made = (phase.name.clone(), text);
+            if !found.contains(&made) {
+                found.push(made);
+            }
+        }
+    }
+    let same = |name: &str| found.iter().filter(|(other, _)| other == name).count();
+    if let Some((name, _)) = (found.iter())
+        .filter(|(name, _)| phase.is_none_or(|asked| asked == name))
+        .find(|(name, _)| same(name) > 1)
+    {
+        return Err(format!(
+            "{name} is not the same in every pattern: say which pattern"
+        ));
+    }
+    one(found, phase, "phase", |(name, _)| name).map(|(_, text)| text)
+}
+
+pub fn progress(status: &JobStatus) -> Value {
+    let files = status.files.iter().map(|file| {
+        let (end, fit) = match &file.end {
+            FileEnd::Accepted(fit) => ("accepted", Ok(fit)),
+            FileEnd::Rejected(fit) => ("rejected", Ok(fit)),
+            FileEnd::Failed(reason) => ("failed", Err(reason)),
+        };
+        match fit {
+            Ok(fit) => {
+                let judged = Judged::new(&fit.report, &fit.params);
+                json!({
+                    "file": file.path,
+                    "end": end,
+                    "problems": judged.problems,
+                    "result": judged.factors,
+                    "values": judged.values,
+                })
+            }
+            Err(reason) => json!({ "file": file.path, "end": end, "problems": [reason] }),
+        }
+    });
+    let files: Vec<Value> = files.collect();
+    let (state, detail) = match &status.end {
+        None => ("running", Value::Null),
+        Some(End::Failed(reason)) => ("failed", json!(reason)),
+        Some(End::Refined { committed, .. }) => match committed {
+            Some(snapshot) => (
+                "converged",
+                json!(format!("made snapshot {}", snapshot.revision)),
+            ),
+            None => (
+                "not_converged",
+                json!("no snapshot was made: see get_result"),
+            ),
+        },
+        Some(End::Sequence { cancelled, table }) => (
+            if *cancelled { "cancelled" } else { "done" },
+            json!(
+                table
+                    .as_ref()
+                    .map(|reason| format!("the table is incomplete: {reason}"))
+            ),
+        ),
+    };
+    let mut value = json!({
+        "job": status.id,
+        "state": state,
+        "detail": detail,
+        "base_revision": status.snapshot.revision,
+        "iteration": status.step.as_ref().map(|step| step.iteration),
+        "chi2": status.step.as_ref().map(|step| step.chi2),
+    });
+    if status.file_count > 0 {
+        value["files_done"] = json!(files.len());
+        value["file_count"] = json!(status.file_count);
+        value["files"] = json!(files);
+    }
+    value
+}
+
+/// What differs between two snapshots.
+pub fn compare(from: &Snapshot, to: &Snapshot) -> Value {
+    let names: BTreeSet<&String> = from.params.keys().chain(to.params.keys()).collect();
+    let side = |params: &Params, name: &str| {
+        let param = params.get(name);
+        param.map(|p| json!({ "value": p.value, "state": state(&p.state) }))
+    };
+    let changes: Vec<Value> = names
+        .into_iter()
+        .filter(|name| from.params.get(*name) != to.params.get(*name))
+        .map(|name| {
+            let (a, b) = (side(&from.params, name), side(&to.params, name));
+            json!({ "name": name, "from": a, "to": b })
+        })
+        .collect();
+    let (before, after) = (model(from), model(to));
+    let data = |snapshot: &Snapshot| -> Vec<Arc<hrpd_io::Pattern>> {
+        let patterns = snapshot.experiment.patterns.iter();
+        patterns.map(|m| Arc::clone(&m.setup.data)).collect()
+    };
+    let mut value = json!({
+        "from": Entry::new(from),
+        "to": Entry::new(to),
+        "parameters": changes,
+        "data_changed": data(from) != data(to),
+    });
+    if before != after {
+        value["model"] = json!({ "from": before, "to": after });
+    }
+    value
+}
+
+/// The reflections of every phase of a pattern where `params` put them.
+pub fn mark_rows(
+    snapshot: &Snapshot,
+    params: &Params,
+    pattern: &str,
+    range: [f64; 2],
+) -> Result<Vec<(String, Vec<Mark>)>, String> {
+    let at = Snapshot {
+        params: params.clone(),
+        ..Snapshot::clone(snapshot)
+    };
+    let mut rows = Vec::new();
+    let mut members = snapshot.experiment.patterns.iter();
+    let member = members.find(|member| member.name == pattern);
+    for (name, phases) in structures(&at)? {
+        let Some(member) = member.filter(|_| name == pattern) else {
+            continue;
+        };
+        for phase in &phases {
+            let marks = marks(&member.setup, params, pattern, phase, range)?;
+            rows.push((phase.name.clone(), marks));
+        }
+    }
+    Ok(rows)
+}
+
+/// The observed data of a pattern as a file.
+pub fn data_text(snapshot: &Snapshot, pattern: Option<&str>) -> Result<String, String> {
+    let name = pattern_name(snapshot, pattern)?;
+    let mut members = snapshot.experiment.patterns.iter();
+    let member = members.find(|member| member.name == name);
+    let setup = &member.ok_or("no such pattern")?.setup;
+    let sigma = setup.sigma();
+    let sigma = sigma.ok_or("the data have no standard uncertainty: choose a weighting first")?;
+    Ok(hrpd_io::table(
+        &["two_theta", "observed", "sigma"],
+        &[&setup.data.two_theta, &setup.data.intensity, &sigma],
+    ))
+}
+
+/// The curves of a pattern as a file.
+pub fn curves_text(
+    project: &Project,
+    snapshot: &Snapshot,
+    pattern: Option<&str>,
+) -> Result<String, String> {
+    let curves = one(curves(project, snapshot)?, pattern, "pattern", |c| {
+        &c.pattern
+    })?;
+    Ok(hrpd_io::table(
+        &[
+            "two_theta",
+            "observed",
+            "calculated",
+            "background",
+            "difference",
+        ],
+        &[
+            &curves.two_theta,
+            &curves.observed,
+            &curves.calculated,
+            &curves.background,
+            &curves.difference(),
+        ],
+    ))
+}
+
+/// The report on the last refinement, or on that which made `revision`.
+pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, String> {
+    let found = found(project, None, revision)?;
+    let lines: Vec<String> = history(project)?
+        .iter()
+        .map(|snapshot| {
+            let author = match snapshot.author {
+                Author::Human => "human",
+                Author::Ai => "AI",
+            };
+            let made = origin(&snapshot.origin);
+            format!("{} {author} {made}", snapshot.revision)
+        })
+        .collect();
+    Ok(text(&found.judged, &found.params, &lines))
+}
+
+#[cfg(test)]
+mod tests {
+    use hrpd_engine::PeakShape;
+
+    use super::*;
+
+    #[test]
+    fn a_star_stands_for_any_text() {
+        for (pattern, name, expected) in [
+            ("a/b", "a/b", true),
+            ("a/b", "a/bc", false),
+            ("a/*", "a/b/c", true),
+            ("*/uiso", "g/Pb1/uiso", true),
+            ("g/*/u*", "g/Pb1/uiso", true),
+            ("ab*b", "ab", false),
+            ("*", "", true),
+        ] {
+            assert_eq!(matches(pattern, name), expected, "{pattern} {name}");
+        }
+    }
+
+    #[test]
+    fn every_shape_that_is_offered_is_taken() {
+        for shape in shapes() {
+            serde_json::from_value::<PeakShape>(shape.clone()).unwrap_or_else(|error| {
+                panic!("{shape}: {error}");
+            });
+        }
+    }
+}
