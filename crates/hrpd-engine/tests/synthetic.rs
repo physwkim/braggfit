@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, Body, Capillary, Control, EngineError, Experiment, Extinction,
-    ExtinctionModel, Formula, Image, Internal, Line, Link, Listed, Listing, March, Outcome, Params,
-    PeakShape, Phase, Plate, Quantity, Radiation, Restraint, Roughness, Sampling, Setup, Split,
-    State, Status, Symmetric, TextureAxis, Tls, Weighting, lebail, rietveld,
+    ExtinctionModel, FormFactor, Formula, Image, Internal, Line, Link, Listed, Listing, March,
+    Outcome, Params, PeakShape, Phase, Plate, Quantity, Radiation, Restraint, Roughness, Sampling,
+    Setup, Split, State, Status, Symmetric, TextureAxis, Tls, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -534,6 +534,24 @@ const GIVEN: Case = Case {
     ..RIETVELD
 };
 
+/// Sulphur as Gaussians and lead as a table, both far from those of the elements.
+const OWN_FACTORS: Case = Case {
+    prepare: |setup| {
+        let slow = |s: f64| [s, 70.0 / (1.0 + 2.0 * s * s)];
+        let table = (0..=30).map(|i| slow(0.05 * f64::from(i))).collect();
+        let gaussians = FormFactor::Gaussians {
+            terms: vec![[25.0, 4.0], [6.0, 30.0]],
+            constant: 1.5,
+        };
+        setup.phases[0].form_factors = [
+            ("Pb1".to_owned(), FormFactor::Table(table)),
+            ("S1".to_owned(), gaussians),
+        ]
+        .into();
+    },
+    ..RIETVELD
+};
+
 /// In the oblique cell every U_ij of both atoms is free.
 const TENSORS: Case = Case {
     cif: "tests/data/oblique.cif",
@@ -948,6 +966,16 @@ fn given_intensities_recover_the_truth() {
 #[test]
 fn given_intensities_pulls_are_standard_normal() {
     pulls_are_standard_normal(&GIVEN, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn own_form_factors_recover_the_truth() {
+    recovers_the_truth(&OWN_FACTORS);
+}
+
+#[test]
+fn own_form_factors_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&OWN_FACTORS, [0.456, 0.690, 1.335]);
 }
 
 #[test]

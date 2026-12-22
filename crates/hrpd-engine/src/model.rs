@@ -12,6 +12,7 @@ use phasesmith_workflows::CancellationToken;
 use serde::{Deserialize, Serialize};
 
 use crate::displacement;
+use crate::form_factors::FormFactor;
 use crate::restraints::{Covariance, Restrained};
 use crate::{
     Anomalous, Background, Distribution, EngineError, Formula, Listing, PeakShape, RFactors, Term,
@@ -29,6 +30,8 @@ pub struct Phase {
     /// What the space group was generated from in place of that of the CIF, or nothing.
     pub(crate) symmetry: Vec<String>,
     pub anomalous: Anomalous,
+    /// X-ray form factors by site label, in place of the tabulated ones.
+    pub form_factors: BTreeMap<String, FormFactor>,
     /// Coherent neutron scattering lengths (fm) by site label, in place of the tabulated ones.
     pub lengths: BTreeMap<String, f64>,
     /// Parameters U, V, W, X, Y of this phase alone, which add to those of the pattern.
@@ -71,6 +74,7 @@ impl Phase {
             structure: read.structure,
             symmetry: Vec::new(),
             anomalous: Anomalous::default(),
+            form_factors: BTreeMap::new(),
             lengths: BTreeMap::new(),
             own_widths: false,
             particle_um: None,

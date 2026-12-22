@@ -143,3 +143,80 @@ fn neutrons_do_not_see_the_charge() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(ions, heights("Ti", "O", Radiation::Neutron).0);
 }
+
+/// The numbers of the built-in table, given by hand as Gaussians and as a table of values.
+#[test]
+fn a_given_form_factor_takes_the_place_of_the_table() {
+    let setup = |factors: [Option<FormFactor>; 2]| {
+        let cif = include_str!("data/oxide.cif")
+            .replace("TI", "Ti4+")
+            .replace("OXYGEN", "O2-");
+        let mut phase = Phase::from_cif_text("p", cif.into()).unwrap();
+        for (label, factor) in ["Ti1", "O1"].into_iter().zip(factors) {
+            (phase.form_factors).extend(factor.map(|factor| (label.to_owned(), factor)));
+        }
+        let two_theta: Vec<f64> = (0..2000).map(|i| 10.0 + 0.04 * f64::from(i)).collect();
+        Setup {
+            data: Arc::new(Pattern {
+                intensity: vec![1.0; two_theta.len()],
+                two_theta,
+                sigma: None,
+            }),
+            sampling: Sampling::Point,
+            weighting: Some(Weighting::Unit),
+            lines: vec![Line::sharp(1.0)],
+            radiation: XRAY,
+            axial: None,
+            radius_mm: None,
+            shape: None,
+            phases: vec![phase],
+            background_terms: 1,
+            background_parts: Vec::new(),
+            background_filter: None,
+            max_iterations: 1,
+            terms: Vec::new(),
+        }
+    };
+    let pattern = |factors| {
+        let setup = setup(factors);
+        let params = initial_parameters(&setup)?;
+        calculate(&setup, &params).map(|found| found.calculated)
+    };
+    let gaussians = |(terms, constant): Coefficients| FormFactor::Gaussians {
+        terms: terms.to_vec(),
+        constant,
+    };
+    let table = |(terms, constant): Coefficients, end: u32| {
+        let s = (0..=end).map(|i| 0.02 * f64::from(i));
+        let f = |s: f64| {
+            let part = terms.iter().map(|[a, b]| a * (-b * s * s).exp());
+            constant + part.sum::<f64>()
+        };
+        FormFactor::Table(s.map(|s| [s, f(s)]).collect())
+    };
+    let built_in = pattern([None, None]).unwrap();
+    let highest = built_in.iter().copied().fold(0.0, f64::max);
+    let differ = |factors, by: f64| {
+        let found = pattern(factors).unwrap();
+        let apart = found.iter().zip(&built_in).map(|(a, b)| (a - b).abs());
+        let most = apart.fold(0.0, f64::max) / highest;
+        assert!(most < by, "{most}");
+    };
+    differ([Some(gaussians(TI4)), Some(gaussians(O2))], 1.0e-12);
+    differ([None, Some(gaussians(O2))], 1.0e-12);
+    differ([Some(table(TI4, 50)), Some(table(O2, 50))], 1.0e-4);
+
+    let refused = |factor| pattern([Some(factor), None]).unwrap_err().to_string();
+    let short = refused(table(TI4, 10));
+    assert!(short.contains("does not reach sin θ/λ = 0.2"), "{short}");
+    let one = refused(FormFactor::Table(vec![[0.0, 1.0]]));
+    assert!(
+        one.contains("p/Ti1") && one.contains("two or more"),
+        "{one}"
+    );
+    let growing = refused(FormFactor::Gaussians {
+        terms: vec![[1.0, -1.0]],
+        constant: 0.0,
+    });
+    assert!(growing.contains("b is below 0"), "{growing}");
+}

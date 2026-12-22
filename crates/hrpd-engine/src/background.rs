@@ -84,12 +84,12 @@ fn refuse(reason: &str) -> EngineError {
     EngineError::Unsupported(format!("the background {reason}"))
 }
 
-fn increasing(x: &[f64]) -> bool {
+pub(crate) fn increasing(x: &[f64]) -> bool {
     x.iter().all(|x| x.is_finite()) && x.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 /// Position of the interval that holds `x`, or of the nearest one.
-fn interval(knots: &[f64], x: f64) -> usize {
+pub(crate) fn interval(knots: &[f64], x: f64) -> usize {
     let after = knots.partition_point(|&knot| knot <= x);
     after.clamp(1, knots.len() - 1) - 1
 }
@@ -138,7 +138,7 @@ impl Points {
 
 /// Second derivatives of the natural spline through the points: the tridiagonal equations for
 /// continuous slopes, solved by elimination.
-fn curvature(x: &[f64], y: &[f64]) -> Vec<f64> {
+pub(crate) fn curvature(x: &[f64], y: &[f64]) -> Vec<f64> {
     let last = x.len() - 1;
     let mut upper = vec![0.0; x.len()];
     let mut m = vec![0.0; x.len()];

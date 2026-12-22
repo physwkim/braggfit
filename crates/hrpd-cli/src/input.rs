@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, Anomalous, Background, Body, Capillary, Debye, EngineError, Experiment, Extinction,
-    ExtinctionModel, ExtraSize, Formula, Harmonics, HklShift, HklShifts, Image, Internal,
-    Interpolation, Line, Link, Listing, March, Measured, Member, PeakShape, Phase, Plate, Points,
-    Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, Setup, Size, SizeShape,
-    State, Strain, Term, TextureAxis, Tls, Weighting,
+    ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image,
+    Internal, Interpolation, Line, Link, Listing, March, Measured, Member, PeakShape, Phase, Plate,
+    Points, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, Setup, Size,
+    SizeShape, State, Strain, Term, TextureAxis, Tls, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project, Reply};
@@ -640,6 +640,9 @@ struct PhaseFile {
     cif: PathBuf,
     /// For X-rays.
     anomalous: Option<AnomalousEntry>,
+    /// For X-rays, by atom: `{ O1 = { gaussians = { terms = [[a, b], …], constant = c } } }`, or
+    /// `{ table = [[sin θ/λ, f], …] }`, in place of those of the built-in table.
+    form_factors: Option<BTreeMap<String, FormFactor>>,
     /// For neutrons: coherent scattering lengths (fm) by atom, `{ Li1 = -2.22 }`, in place of
     /// those of the built-in table.
     lengths: Option<BTreeMap<String, f64>>,
@@ -903,6 +906,7 @@ impl Input {
                     let given = own.anomalous.and_then(|given| given.get(&entry.name));
                     let given = given.or(entry.anomalous.as_ref());
                     phase.anomalous = given.map(AnomalousEntry::read).unwrap_or_default();
+                    phase.form_factors = entry.form_factors.clone().unwrap_or_default();
                 }
                 RadiationEntry::Neutron => {
                     phase.lengths = entry.lengths.clone().unwrap_or_default();
@@ -1022,6 +1026,8 @@ impl Input {
                 ("lengths", "neutrons")
             } else if phase.anomalous.is_some() && !has(RadiationEntry::Xray) {
                 ("anomalous", "X-rays")
+            } else if phase.form_factors.is_some() && !has(RadiationEntry::Xray) {
+                ("form_factors", "X-rays")
             } else {
                 continue;
             };
@@ -1415,6 +1421,12 @@ mod tests {
         let setup = &given.snapshot().experiment.patterns[0].setup;
         assert_eq!(setup.radiation, Radiation::Neutron);
         assert_eq!(setup.phases[0].lengths["Pb1"], 9.5);
+        let factors = "form_factors = { S1 = { table = [[0, 16], [2, 1]] }, \
+                       Pb1 = { gaussians = { terms = [[70, 3]], constant = 1 } } }";
+        let given = project(polarization, factors).unwrap();
+        let own = &given.snapshot().experiment.patterns[0].setup.phases[0].form_factors;
+        assert_eq!(own["S1"], FormFactor::Table(vec![[0.0, 16.0], [2.0, 1.0]]));
+        assert_eq!(own.len(), 2);
         for (instrument, phase, message) in [
             ("", "", "an X-ray instrument needs a polarization"),
             (
@@ -1427,6 +1439,7 @@ mod tests {
                 "anomalous = \"table\"",
                 "g: anomalous is for X-rays",
             ),
+            (neutron, factors, "g: form_factors is for X-rays"),
             (
                 &format!("{neutron}\n{polarization}"),
                 "",

@@ -6,14 +6,16 @@ mod file;
 mod job;
 mod sequence;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
     Amount, Background, BackgroundSpec, Body, Calculation, Covariance, EngineError, Experiment,
-    Found, Fraction, Listing, Measured, Member, Outcome, Param, Params, PeakShape, Phase, RFactors,
-    Radiation, Restrained, Restraint, Setup, State, Status, TermSpec, Texture, Value, Weighting,
+    FormFactor, Found, Fraction, Listing, Measured, Member, Outcome, Param, Params, PeakShape,
+    Phase, RFactors, Radiation, Restrained, Restraint, Setup, State, Status, TermSpec, Texture,
+    Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -241,6 +243,13 @@ pub enum Command {
         phase: String,
         path: PathBuf,
         amount: Amount,
+    },
+    /// X-ray form factors by atom of a phase of a pattern, in place of those given before; the
+    /// atoms left out have those of the built-in table.
+    SetFormFactors {
+        pattern: String,
+        phase: String,
+        form_factors: BTreeMap<String, FormFactor>,
     },
     /// Every restraint, in place of those there are.
     SetRestraints(Vec<Restraint>),
@@ -544,6 +553,7 @@ impl Project {
             | Command::SetSymmetry { .. }
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
+            | Command::SetFormFactors { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
@@ -853,6 +863,22 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 reflections: hrpd_engine::read_intensities(text)?,
             };
             set_intensities(&mut next, current, pattern, phase, Some(listing))?;
+        }
+        Command::SetFormFactors {
+            pattern,
+            phase,
+            form_factors,
+        } => {
+            let setup = &mut member(&mut next, pattern)?.setup;
+            if setup.radiation == Radiation::Neutron {
+                let reason = format!("{phase}: form factors are for X-rays");
+                return Err(EngineError::Unsupported(reason));
+            }
+            phase_mut(setup, phase)?
+                .form_factors
+                .clone_from(form_factors);
+            let common = Arc::clone(&next.experiment);
+            renew(&mut next, current, &common)?;
         }
         Command::SetRestraints(restraints) => {
             Arc::make_mut(&mut next.experiment)

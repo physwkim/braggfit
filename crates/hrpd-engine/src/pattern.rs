@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use phasesmith_crystallography::{
-    CellGeometry, P1ParameterLayout, PreparedXrayScattering, ScatteringAmplitudeUnit,
-    ScatteringBatch, StructureFactorBatchView, UnitCell,
-    calculate_powder_structure_factor_selected_with_context,
+    CellGeometry, P1ParameterLayout, ScatteringAmplitudeUnit, ScatteringBatch,
+    StructureFactorBatchView, UnitCell, calculate_powder_structure_factor_selected_with_context,
 };
 use phasesmith_execution::ExecutionContext;
 use phasesmith_workflows::{
@@ -17,7 +16,7 @@ use phasesmith_workflows::{
 use crate::background::{Curve, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::fixed::FixedIntensities;
-use crate::form_factors::form_factor;
+use crate::form_factors::{FormFactors, form_factor};
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
 };
@@ -93,7 +92,7 @@ struct SiteModel {
 }
 
 enum Scattering {
-    XRay(PreparedXrayScattering),
+    XRay(FormFactors),
     /// Length (fm) by site, the same at every angle.
     Neutron(Vec<f64>),
 }
@@ -101,7 +100,7 @@ enum Scattering {
 impl Scattering {
     fn evaluate(&self, s: &[f64]) -> Result<ScatteringBatch, EngineError> {
         match self {
-            Self::XRay(prepared) => prepared.evaluate(s).map_err(upstream),
+            Self::XRay(factors) => factors.evaluate(s),
             Self::Neutron(lengths) => {
                 let zeros = vec![0.0; s.len() * lengths.len()];
                 Ok(ScatteringBatch {
@@ -434,7 +433,8 @@ fn species(phase: &Phase, warnings: &mut Vec<String>) -> Vec<String> {
             let element = &site.element_symbol;
             form_factor(element, site.charge).unwrap_or_else(|| {
                 // An element the table lacks altogether is an error later.
-                if form_factor(element, None).is_some() {
+                let own = phase.form_factors.contains_key(&site.site_id);
+                if !own && form_factor(element, None).is_some() {
                     warnings.push(format!(
                         "{}/{}: the table has no X-ray form factor for {}; that of neutral \
                          {element} is used",
@@ -505,7 +505,7 @@ impl PhaseModel {
             _ if fixed.is_some() => Scattering::Neutron(Vec::new()),
             Radiation::XRay { .. } => {
                 let species = species(phase, &mut warnings);
-                Scattering::XRay(PreparedXrayScattering::new(species).map_err(upstream)?)
+                Scattering::XRay(FormFactors::new(phase, species)?)
             }
             Radiation::Neutron => Scattering::Neutron(neutron::lengths(phase)?),
         };

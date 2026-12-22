@@ -1,11 +1,12 @@
 mod common;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, BackgroundSpec, EngineError, Experiment, Formula, Interpolation, Listed, Listing,
-    Member, State, Status, TermSpec, Weighting,
+    Amount, BackgroundSpec, EngineError, Experiment, FormFactor, Formula, Interpolation, Listed,
+    Listing, Member, State, Status, TermSpec, Weighting,
 };
 use hrpd_project::{Command, End, Method, Project, Reply};
 
@@ -80,6 +81,39 @@ fn a_phase_takes_given_intensities_and_its_atoms_back() {
     assert!(refused.contains("the list has 2 reflections"), "{refused}");
     project.execute(set(None)).unwrap();
     assert_eq!(values(&project, "g/Pb1/"), atoms);
+}
+
+#[test]
+fn an_atom_takes_a_given_form_factor_and_that_of_the_table_back() {
+    let project = project(50);
+    let calculated = || match project.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    let before = calculated();
+    let set = |label: &str, f: f64| Command::SetFormFactors {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        form_factors: [(
+            label.to_owned(),
+            FormFactor::Gaussians {
+                terms: Vec::new(),
+                constant: f,
+            },
+        )]
+        .into(),
+    };
+    let refused = project.execute(set("Q", 1.0)).unwrap_err().to_string();
+    assert!(refused.contains("g/Q: not an atom"), "{refused}");
+    project.execute(set("Pb1", 5.0)).unwrap();
+    assert_ne!(calculated(), before);
+    let none = Command::SetFormFactors {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        form_factors: BTreeMap::new(),
+    };
+    project.execute(none).unwrap();
+    assert_eq!(calculated(), before);
 }
 
 #[test]

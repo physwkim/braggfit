@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, BackgroundSpec, Body, Experiment, Line, Listing, Member, Params, PeakShape, Phase,
-    Radiation, Restraint, Sampling, Setup, Site, TermSpec, Weighting,
+    Anomalous, BackgroundSpec, Body, Experiment, FormFactor, Line, Listing, Member, Params,
+    PeakShape, Phase, Radiation, Restraint, Sampling, Setup, Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -116,6 +116,9 @@ struct SavedPhase {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     intensities: Option<Listing>,
     /// Since version 7.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    form_factors: BTreeMap<String, FormFactor>,
+    /// Since version 7.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     symmetry: Vec<String>,
 }
@@ -199,6 +202,7 @@ fn save_member(
         particle_um: phase.particle_um,
         shape: phase.shape,
         intensities: phase.intensities.clone(),
+        form_factors: phase.form_factors.clone(),
         symmetry: phase.symmetry().to_vec(),
     });
     Ok(SavedMember {
@@ -288,6 +292,7 @@ fn load_member(
         phase.particle_um = own.particle_um;
         phase.shape = own.shape;
         phase.intensities = own.intensities;
+        phase.form_factors = own.form_factors;
         phases.push(phase);
     }
     let terms = saved.terms.iter().map(|spec| spec.build(&phases));

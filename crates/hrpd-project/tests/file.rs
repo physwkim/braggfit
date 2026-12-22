@@ -116,6 +116,18 @@ fn everything() -> Project {
     let mut second = setup(40);
     second.phases[0].own_widths = true;
     second.weighting = Some(Weighting::Likelihood);
+    second.phases[0].form_factors = [
+        (
+            "Pb1",
+            r#"{"table": [[0.0, 82.1], [0.7, 40.0], [2.0, 9.5]]}"#,
+        ),
+        (
+            "S1",
+            r#"{"gaussians": {"terms": [[15.0, 3.3]], "constant": 0.7}}"#,
+        ),
+    ]
+    .map(|(label, text)| (label.to_owned(), serde_json::from_str(text).unwrap()))
+    .into();
     let mut beside = second.phases[0].clone();
     beside.name = "h".into();
     beside.intensities = Some(Listing {

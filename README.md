@@ -134,6 +134,10 @@ atoms, so that only scale, cell and profile are refined: two title lines, then h
 `"reduced_amplitude"` (|F| of the primitive cell without the centre of symmetry). A fit names the reflections the
 file lacks; a mixture with such a phase has no weight fractions.
 
+X-ray form factors come from the table of Waasmaier and Kirfel, by element and charge. `form_factors` under `[[phase]]`
+sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
+s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.
+
 What is known beforehand goes in as further observations, each with its own uncertainty:
 
 A rigid body takes atoms of a phase and gives their coordinates; they stay fixed and are reported with the errors the body

@@ -42,7 +42,7 @@ pub use background::{
 pub use experiment::{Experiment, Member, Patterns};
 pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
-pub use form_factors::form_factor;
+pub use form_factors::{FormFactor, form_factor};
 pub use harmonics::{Distribution, Harmonics};
 pub use instrument::ResolutionFile;
 pub use known::{Found, geometry, placed, resolve, restrained};
