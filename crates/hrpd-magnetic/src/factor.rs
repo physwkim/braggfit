@@ -1,4 +1,4 @@
-use crate::cell::{apply, dot, form, matrix};
+use crate::cell::{Cell, apply, dot, form, matrix};
 use crate::operation::{Member, is_self_opposite, turn};
 use crate::reflection::vector;
 use crate::structure::amplitude;
@@ -11,7 +11,7 @@ pub const LENGTH_PER_MAGNETON: f64 = 1.913_042_73 * 2.817_940_320_5 / 2.0;
 
 const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
 
-type Moments = [Complex64; 3];
+pub(crate) type Moments = [Complex64; 3];
 
 impl Structure {
     pub fn evaluate(&self, reflection: &Reflection) -> Strength {
@@ -31,8 +31,25 @@ impl Structure {
             })
             .collect();
         let (total, total_by) = self.sum(wave, q, square, &square_by);
-        let (perpendicular, perpendicular_by) =
-            self.perpendicular(wave, q, square, &square_by, &total, &total_by);
+        let (perpendicular, perpendicular_by) = perpendicular(
+            &self.cell,
+            q,
+            square,
+            &total,
+            self.parameters().iter().zip(&total_by).zip(&square_by).map(
+                |((parameter, total), square)| Change {
+                    cause: match *parameter {
+                        Parameter::Cell(p) => Cause::Cell(p),
+                        Parameter::WaveVector { wave: w, axis } if w == wave => {
+                            Cause::Index(std::array::from_fn(|a| f64::from(u8::from(a == axis))))
+                        }
+                        _ => Cause::Structure,
+                    },
+                    square: *square,
+                    total,
+                },
+            ),
+        );
 
         // −k has half of a wave whose opposite is another reflection.
         let half = if is_self_opposite(k) { 1.0 } else { 0.5 };
@@ -110,7 +127,7 @@ impl Structure {
         let turned = turn(q, &member.rotation);
         let turns = dot(turned, atom.position) + dot(q, member.translation) - member.delay(wave, k);
         let (factor, slope) = atom.form_factor.at(0.25 * square);
-        let damping = self.damping(atom, turned, square);
+        let damping = damping(&self.cell, &atom.displacement, turned, square);
         let unit = share * damping.value * Complex64::cis(TAU * turns);
         let scattered = factor * unit;
         let lengths = self.cell.lengths;
@@ -173,84 +190,102 @@ impl Structure {
             }
         }
     }
+}
 
-    fn damping(&self, atom: &Atom, h: [f64; 3], square: f64) -> Damping {
-        let two = -2.0 * PI * PI;
-        let edges: [f64; 3] = std::array::from_fn(|a| self.cell.reciprocal[a][a].sqrt());
-        // The exponent is form(tensor, h) in both cases.
-        let (tensor, by_component, stretch) = match atom.displacement {
-            Displacement::Isotropic(u) => (
-                self.cell.reciprocal.map(|row| row.map(|g| two * u * g)),
-                [two * square, 0.0, 0.0, 0.0, 0.0, 0.0],
-                Stretch::Metric(two * u),
-            ),
-            Displacement::Anisotropic(u) => {
-                let mut full = [[0.0; 3]; 3];
-                for (c, (i, j)) in PAIRS.into_iter().enumerate() {
-                    full[i][j] = u[c];
-                    full[j][i] = u[c];
-                }
-                let by_component = PAIRS.map(|(i, j)| {
-                    let twice = if i == j { 1.0 } else { 2.0 };
-                    two * twice * h[i] * h[j] * edges[i] * edges[j]
-                });
-                let tensor = matrix(|i, j| two * full[i][j] * edges[i] * edges[j]);
-                (tensor, by_component, Stretch::Edges)
+pub(crate) fn damping(
+    cell: &Cell,
+    displacement: &Displacement,
+    h: [f64; 3],
+    square: f64,
+) -> Damping {
+    let two = -2.0 * PI * PI;
+    let edges: [f64; 3] = std::array::from_fn(|a| cell.reciprocal[a][a].sqrt());
+    // The exponent is form(tensor, h) in both cases.
+    let (tensor, by_component, stretch) = match *displacement {
+        Displacement::Isotropic(u) => (
+            cell.reciprocal.map(|row| row.map(|g| two * u * g)),
+            [two * square, 0.0, 0.0, 0.0, 0.0, 0.0],
+            Stretch::Metric(two * u),
+        ),
+        Displacement::Anisotropic(u) => {
+            let mut full = [[0.0; 3]; 3];
+            for (c, (i, j)) in PAIRS.into_iter().enumerate() {
+                full[i][j] = u[c];
+                full[j][i] = u[c];
             }
-        };
-        Damping {
-            value: form(&tensor, h).exp(),
-            h,
-            gradient: apply(&tensor, h).map(|g| 2.0 * g),
-            by_component,
-            stretch,
-            edges,
+            let by_component = PAIRS.map(|(i, j)| {
+                let twice = if i == j { 1.0 } else { 2.0 };
+                two * twice * h[i] * h[j] * edges[i] * edges[j]
+            });
+            let tensor = matrix(|i, j| two * full[i][j] * edges[i] * edges[j]);
+            (tensor, by_component, Stretch::Edges)
         }
+    };
+    Damping {
+        value: form(&tensor, h).exp(),
+        h,
+        gradient: apply(&tensor, h).map(|g| 2.0 * g),
+        by_component,
+        stretch,
+        edges,
     }
+}
 
-    /// |F⊥|² for F in components along unit vectors: F·F* − |q·F|²/q².
-    fn perpendicular(
-        &self,
-        wave: usize,
-        q: [f64; 3],
-        square: f64,
-        square_by: &[f64],
-        total: &Moments,
-        total_by: &[Moments],
-    ) -> (f64, Vec<f64>) {
-        let cell = &self.cell;
-        let lengths = cell.lengths;
-        let cosines = matrix(|i, j| cell.metric[i][j] / (lengths[i] * lengths[j]));
-        let across: Moments =
-            std::array::from_fn(|i| (0..3).map(|j| cosines[i][j] * total[j]).sum());
-        let weights: [f64; 3] = std::array::from_fn(|a| q[a] / lengths[a]);
-        let project =
-            |moments: &Moments| -> Complex64 { (0..3).map(|a| weights[a] * moments[a]).sum() };
-        let along = project(total);
-        let whole: f64 = (0..3).map(|a| (total[a].conj() * across[a]).re).sum();
-        let value = whole - along.norm_sqr() / square;
-        let by = self.parameters().iter().zip(total_by).zip(square_by);
-        let by = by.map(|((parameter, change), square_change)| {
-            let turned: f64 = (0..3).map(|a| (across[a].conj() * change[a]).re).sum();
-            let mut along_change = project(change);
-            let mut stretched = 0.0;
-            match *parameter {
-                Parameter::Cell(p @ 0..3) => along_change -= weights[p] / lengths[p] * total[p],
-                Parameter::Cell(p) => {
-                    let (i, j) = PAIRS[p];
-                    let sine = cell.metric_derivatives[p][i][j] / (lengths[i] * lengths[j]);
-                    stretched = 2.0 * sine * (total[i].conj() * total[j]).re;
-                }
-                Parameter::WaveVector { wave: w, axis } if w == wave => {
-                    along_change += total[axis] / lengths[axis];
-                }
-                _ => {}
+/// How a parameter moves what [`perpendicular`] takes.
+pub(crate) struct Change<'a> {
+    pub cause: Cause,
+    pub square: f64,
+    pub total: &'a Moments,
+}
+
+pub(crate) enum Cause {
+    Cell(usize),
+    /// The change of q in indices.
+    Index([f64; 3]),
+    Structure,
+}
+
+/// |F⊥|² for F in components along unit vectors: F·F* − |q·F|²/q².
+pub(crate) fn perpendicular<'a>(
+    cell: &Cell,
+    q: [f64; 3],
+    square: f64,
+    total: &Moments,
+    changes: impl Iterator<Item = Change<'a>>,
+) -> (f64, Vec<f64>) {
+    let lengths = cell.lengths;
+    let cosines = matrix(|i, j| cell.metric[i][j] / (lengths[i] * lengths[j]));
+    let across: Moments = std::array::from_fn(|i| (0..3).map(|j| cosines[i][j] * total[j]).sum());
+    let weights: [f64; 3] = std::array::from_fn(|a| q[a] / lengths[a]);
+    let project =
+        |moments: &Moments| -> Complex64 { (0..3).map(|a| weights[a] * moments[a]).sum() };
+    let along = project(total);
+    let whole: f64 = (0..3).map(|a| (total[a].conj() * across[a]).re).sum();
+    let value = whole - along.norm_sqr() / square;
+    let by = changes.map(|change| {
+        let turned: f64 = (0..3)
+            .map(|a| (across[a].conj() * change.total[a]).re)
+            .sum();
+        let mut along_change = project(change.total);
+        let mut stretched = 0.0;
+        match change.cause {
+            Cause::Cell(p @ 0..3) => along_change -= weights[p] / lengths[p] * total[p],
+            Cause::Cell(p) => {
+                let (i, j) = PAIRS[p];
+                let sine = cell.metric_derivatives[p][i][j] / (lengths[i] * lengths[j]);
+                stretched = 2.0 * sine * (total[i].conj() * total[j]).re;
             }
-            2.0 * turned + stretched - 2.0 * (along.conj() * along_change).re / square
-                + along.norm_sqr() * square_change / (square * square)
-        });
-        (value, by.collect())
-    }
+            Cause::Index(moved) => {
+                for a in 0..3 {
+                    along_change += moved[a] / lengths[a] * total[a];
+                }
+            }
+            Cause::Structure => {}
+        }
+        2.0 * turned + stretched - 2.0 * (along.conj() * along_change).re / square
+            + along.norm_sqr() * change.square / (square * square)
+    });
+    (value, by.collect())
 }
 
 struct Image<'a> {
@@ -270,21 +305,21 @@ enum Stretch {
 }
 
 /// The displacement factor, and derivatives of its logarithm.
-struct Damping {
-    value: f64,
+pub(crate) struct Damping {
+    pub value: f64,
     h: [f64; 3],
     gradient: [f64; 3],
-    by_component: [f64; 6],
+    pub by_component: [f64; 6],
     stretch: Stretch,
     edges: [f64; 3],
 }
 
 impl Damping {
-    fn by_index(&self, change: [f64; 3]) -> f64 {
+    pub fn by_index(&self, change: [f64; 3]) -> f64 {
         dot(self.gradient, change)
     }
 
-    fn by_reciprocal(&self, change: &[[f64; 3]; 3]) -> f64 {
+    pub fn by_reciprocal(&self, change: &[[f64; 3]; 3]) -> f64 {
         match self.stretch {
             Stretch::Metric(factor) => factor * form(change, self.h),
             Stretch::Edges => (0..3)
@@ -297,11 +332,11 @@ impl Damping {
     }
 }
 
-fn along(axis: usize, value: Complex64) -> Moments {
+pub(crate) fn along(axis: usize, value: Complex64) -> Moments {
     std::array::from_fn(|a| if a == axis { value } else { Complex64::ZERO })
 }
 
-fn add(target: &mut Moments, factor: Complex64, moment: &Moments) {
+pub(crate) fn add(target: &mut Moments, factor: Complex64, moment: &Moments) {
     for a in 0..3 {
         target[a] += factor * moment[a];
     }

@@ -6,7 +6,7 @@ pub(crate) type Rotation = [[i32; 3]; 3];
 
 /// 48 rotations, a face-centred lattice, and time reversal, with room for phases.
 const LARGEST: usize = 1536;
-const TOLERANCE: f64 = 1.0e-4;
+pub(crate) const TOLERANCE: f64 = 1.0e-4;
 /// Lets 0.333 stand for 1/3.
 const ROUNDING: f64 = 5.0e-4;
 
@@ -275,9 +275,13 @@ impl Member {
 
     /// ±1: the sign the moment takes besides the rotation.
     pub fn moment_sign(&self) -> f64 {
-        let time = if self.reverses_time { -1 } else { 1 };
-        f64::from(time * determinant(&self.rotation))
+        moment_sign(&self.rotation, self.reverses_time)
     }
+}
+
+pub(crate) fn moment_sign(rotation: &Rotation, reverses_time: bool) -> f64 {
+    let time = if reverses_time { -1 } else { 1 };
+    f64::from(time * determinant(rotation))
 }
 
 /// All products of the operations, the identity first.
@@ -288,19 +292,37 @@ pub(crate) fn close(operations: &[Operation], waves: &[[f64; 3]]) -> Result<Vec<
         reverses_time: false,
         extra: Vec::new(),
     };
-    let mut members = vec![Member::new(0, &identity, waves)?];
-    let mut generators: Vec<Member> = Vec::new();
-    for (number, operation) in operations.iter().enumerate() {
-        let generator = Member::new(number, operation, waves)?;
-        if members.iter().any(|m| m.is_same(&generator, waves)) {
+    generate(
+        Member::new(0, &identity, waves)?,
+        operations
+            .iter()
+            .enumerate()
+            .map(|(number, operation)| Member::new(number, operation, waves)),
+        Member::after,
+        |a, b| a.is_same(b, waves),
+    )
+}
+
+/// All products of the generators, `identity` first.
+pub(crate) fn generate<M>(
+    identity: M,
+    given: impl Iterator<Item = Result<M, Error>>,
+    after: impl Fn(&M, &M) -> M,
+    is_same: impl Fn(&M, &M) -> bool,
+) -> Result<Vec<M>, Error> {
+    let mut members = vec![identity];
+    let mut generators: Vec<M> = Vec::new();
+    for generator in given {
+        let generator = generator?;
+        if members.iter().any(|m| is_same(m, &generator)) {
             continue;
         }
         generators.push(generator);
         let mut next = 0;
         while next < members.len() {
             for generator in &generators {
-                let product = generator.after(&members[next]);
-                if !members.iter().any(|m| m.is_same(&product, waves)) {
+                let product = after(generator, &members[next]);
+                if !members.iter().any(|m| is_same(m, &product)) {
                     if members.len() == LARGEST {
                         return Err(Error::Unclosed);
                     }
@@ -314,7 +336,7 @@ pub(crate) fn close(operations: &[Operation], waves: &[[f64; 3]]) -> Result<Vec<
 }
 
 /// To the nearest 1/24, if it was rounded from that.
-fn snap(value: f64) -> f64 {
+pub(crate) fn snap(value: f64) -> f64 {
     let nearest = (24.0 * value).round() / 24.0;
     if (value - nearest).abs() < ROUNDING {
         nearest
