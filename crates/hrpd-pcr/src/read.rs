@@ -795,11 +795,21 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         Vec::new()
     };
 
-    let space_group = space_group(lines)?;
-    let symmetry = if control.isy == 0 {
+    let space_group = if control.jbt.abs() == 7 {
+        let (line, words) = lines.mixed("superspace group", 1)?;
+        line.at(words[0].to_owned())
+    } else {
+        space_group(lines)?
+    };
+    let symmetry = if control.isy == 0 || control.jbt.abs() == 7 {
         None
     } else {
         Some(symmetry(lines, &control)?)
+    };
+    let mut superspace = if control.jbt.abs() == 7 {
+        Some(superspace(lines)?)
+    } else {
+        None
     };
     let time_reversal = if symmetry.is_none() && control.jbt.abs() == 10 {
         Some(text(lines, "time reversal of the operators")?)
@@ -816,6 +826,8 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
             _ => None,
         };
         repeat(nat, || moment_atom(lines, control.jbt < 0, functions))?
+    } else if control.jbt.abs() == 7 {
+        repeat(nat, || superspace_atom(lines, control.jbt < 0))?
     } else if control.jbt == 4 {
         let mut bodies = Vec::new();
         repeat(nat, || rigid_atom(lines, &mut bodies))?
@@ -846,6 +858,9 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         Ok((words[0].to_owned(), line.at(Coded { value, code })))
     })?;
     let waves = repeat(control.nvk.unsigned_abs() as usize, || {
+        if let Some(superspace) = &mut superspace {
+            return superspace_wave(lines, superspace, &contributions);
+        }
         let read = coded(lines, "propagation vector", &["kx", "ky", "kz"])?;
         Ok([read[0], read[1], read[2]])
     })?;
@@ -863,6 +878,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         space_group,
         symmetry,
         time_reversal,
+        superspace,
         atoms,
         user,
         waves,
@@ -872,9 +888,8 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
 
 fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
     let kind = match control.jbt {
-        0 | 2 | 3 | -3 | 4 | 5 | 1 | -1 | 10 | -10 => None,
+        0 | 2 | 3 | -3 | 4 | 5 | 1 | -1 | 7 | -7 | 10 | -10 => None,
         -2 => Some("profile matching with structure factors is"),
-        7 | -7 => Some("superspace structures are"),
         6 | -6 => Some("this kind of phase, which the manual does not describe, is"),
         15 | -15 => Some("commensurate modulated structures are"),
         _ => Some("this kind of phase is"),
@@ -891,9 +906,17 @@ fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
             ),
         ));
     }
-    let moments = matches!(control.jbt.abs(), 1 | 5 | 10);
+    let moments = matches!(control.jbt.abs(), 1 | 5 | 7 | 10);
     if control.isy.abs() == 2 && !moments {
         return Err(row.issue("Isy", format!("{} belongs to magnetic phases", control.isy)));
+    }
+    if control.jbt.abs() == 7 && control.isy != 2 {
+        let reason = format!("{}: a phase in superspace has 2", control.isy);
+        return Err(row.issue("Isy", reason));
+    }
+    if control.jbt.abs() == 7 && control.nvk != 1 {
+        let reason = format!("{}: only one wave in superspace is supported", control.nvk);
+        return Err(row.issue("Nvk", reason));
     }
     if control.isy == 0 && matches!(control.jbt.abs(), 1 | 5) {
         return Err(row.issue("Isy", "0: a magnetic phase needs its operators in the file"));
@@ -1083,6 +1106,159 @@ fn moment_atom(lines: &mut Lines, spherical: bool, functions: Option<usize>) -> 
         rigid: None,
         moment: Some(Moment {
             numbers: line.at(numbers),
+            values: moment,
+            spherical,
+        }),
+    })
+}
+
+/// The operators, on lines `Genr …` after some about settings or all on one after `generators`,
+/// and `N_qc` with the harmonics.
+fn superspace(lines: &mut Lines) -> Result<Superspace> {
+    let mut generators = Vec::new();
+    loop {
+        let line = lines.line("generators of the superspace group")?;
+        let text = line.text.trim();
+        let rest = text.split_once(char::is_whitespace).map_or("", |(_, r)| r);
+        match line.first_word().as_str() {
+            "GENR" => generators.push(line.at(rest.trim().to_owned())),
+            "GENERATORS" => {
+                let each = rest.split(';').map(str::trim).filter(|g| !g.is_empty());
+                generators.extend(each.map(|g| line.at(g.to_owned())));
+            }
+            "N_QC" if !generators.is_empty() => {
+                let words = line.words();
+                let word = words.get(1).copied().unwrap_or_default();
+                let count = whole(line.number, "N_qc", parse_number(line, "N_qc", word)?)?;
+                let Some(count) = usize::try_from(count).ok().filter(|n| (1..=12).contains(n))
+                else {
+                    let reason = format!("{count} is not a number of harmonics");
+                    return Err(Issue::new(line.number, "N_qc", reason));
+                };
+                let heading = lines.line("Q_coeff")?;
+                if heading.first_word() != "Q_COEFF" {
+                    let reason = format!("{:?} where Q_coeff belongs", heading.text.trim());
+                    return Err(Issue::new(heading.number, "Q_coeff", reason));
+                }
+                let harmonics = repeat(count, || {
+                    let read = integers(lines, "Q_coeff", &["n"])?;
+                    Ok(At {
+                        line: read.line,
+                        item: read.item[0],
+                    })
+                })?;
+                return Ok(Superspace {
+                    generators,
+                    harmonics,
+                    orders: line.at(0),
+                    limit: line.at(Number::default()),
+                    broadening: Vec::new(),
+                });
+            }
+            "TRANSFORM" | "PARENT" if generators.is_empty() => {}
+            _ => {
+                let reason = format!("{text:?} where a generator or N_qc belongs");
+                return Err(Issue::new(line.number, "generators", reason));
+            }
+        }
+    }
+}
+
+/// `kx ky kz nharm sintl_lim`, and with size model 8 the widths of the harmonics after the first.
+fn superspace_wave(
+    lines: &mut Lines,
+    superspace: &mut Superspace,
+    contributions: &[Option<Contribution>],
+) -> Result<[Param; 3]> {
+    const NAMES: [&str; 5] = ["kx", "ky", "kz", "nharm", "sintl_lim"];
+    let mut read = lines.numbers("propagation vector", &NAMES, 0)?;
+    let own = read.item.split_off(3);
+    let at = |item| At {
+        line: read.line,
+        item,
+    };
+    superspace.orders = At {
+        line: read.line,
+        item: whole(read.line, NAMES[3], own[0])?,
+    };
+    superspace.limit = at(own[1]);
+    let wave = join(read, codes(lines, "the propagation vector", &NAMES[..3])?);
+    let more = superspace.harmonics.len() - 1;
+    let sized = contributions
+        .iter()
+        .flatten()
+        .find(|c| c.size_model.item == 8);
+    if let Some(own) = sized.filter(|_| more > 0) {
+        if contributions.len() > 1 {
+            let reason = "8: with several harmonics and patterns this is not supported";
+            return Err(Issue::new(own.size_model.line, "Size-Model", reason));
+        }
+        let names = vec!["LorSiz"; more];
+        superspace.broadening = coded(lines, "LorSiz of the harmonics", &names)?;
+    }
+    Ok([wave[0], wave[1], wave[2]])
+}
+
+/// Values after a word, and their codewords.
+fn after_word(lines: &mut Lines, word: &str, names: &[&str]) -> Result<Vec<Param>> {
+    let (line, words) = lines.mixed(word, 1 + names.len())?;
+    if !words[0].to_uppercase().starts_with(&word.to_uppercase()) {
+        let reason = format!("{:?} where {word} belongs", words[0]);
+        return Err(Issue::new(line.number, word, reason));
+    }
+    let numbers = split(&words[1..]);
+    let values = numbers.iter().zip(names);
+    let values = values.map(|(text, name)| parse_number(line, name, text));
+    let values = line.at(values.collect::<Result<_>>()?);
+    Ok(join(values, codes(lines, word, names)?))
+}
+
+fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
+    const NAMES: [&str; 7] = ["Max_Qcoeff", "X", "Y", "Z", "Biso", "Occ", "N_type"];
+    let (line, words) = lines.mixed("atom", 2 + NAMES.len())?;
+    let item = format!("atom {}", words[0]);
+    let numbers = split(&words[2..]);
+    let values = numbers.iter().zip(NAMES);
+    let values = values.map(|(text, name)| parse_number(line, name, text));
+    let values: Vec<Number> = values.collect::<Result<_>>()?;
+    let count = whole(line.number, NAMES[0], values[0])?;
+    let kind = whole(line.number, NAMES[6], values[6])?;
+    let harmonics = usize::try_from(count).ok().filter(|n| *n <= 12);
+    let Some(harmonics) = harmonics.filter(|n| kind == 1 || *n == 0) else {
+        let reason = format!("{count}: not the harmonics of an atom of N_type {kind}");
+        return Err(Issue::new(line.number, item, reason));
+    };
+    if !(0..=1).contains(&kind) {
+        let reason = format!("N_type {kind}: only 0 and, with a moment, 1 are supported");
+        return Err(Issue::new(line.number, item, reason));
+    }
+    let site = join(
+        line.at(values[1..6].to_vec()),
+        codes(lines, "the atom", Site::LABELS)?,
+    );
+    let mut moment = Vec::new();
+    if kind == 1 {
+        let (mean, wave): (_, [&str; 6]) = if spherical {
+            let wave = ["Rcos", "Phicos", "Thetacos", "Rsin", "Phisin", "Thetasin"];
+            (["R", "Phi", "Theta"], wave)
+        } else {
+            let wave = ["Mcosx", "Mcosy", "Mcosz", "Msinx", "Msiny", "Msinz"];
+            (["Mx", "My", "Mz"], wave)
+        };
+        moment = after_word(lines, "MagM0", &mean)?;
+        for _ in 0..harmonics {
+            moment.extend(after_word(lines, "Mcos-Msin", &wave)?);
+        }
+    }
+    Ok(Atom {
+        label: words[0].to_owned(),
+        kind: words[1].to_owned(),
+        site: Site::find(lookup(Site::LABELS, site)),
+        numbers: line.at([0; 3]),
+        beta: None,
+        rigid: None,
+        moment: Some(Moment {
+            numbers: line.at([count, 0]),
             values: moment,
             spherical,
         }),

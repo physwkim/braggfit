@@ -336,6 +336,16 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
             }
         }
     }
+    if let Some(superspace) = &phase.superspace {
+        let generators: Vec<&str> = (superspace.generators.iter())
+            .map(|g| g.item.as_str())
+            .collect();
+        writeln!(f, "generators {}", generators.join("; "))?;
+        writeln!(f, "N_qc {}\nQ_coeff", superspace.harmonics.len())?;
+        for harmonic in &superspace.harmonics {
+            writeln!(f, " {}", harmonic.item)?;
+        }
+    }
     if let Some(signs) = &phase.time_reversal {
         writeln!(f, "{}", signs.item)?;
     }
@@ -348,6 +358,10 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         }
         if let Some(moment) = &atom.moment {
             let [matrix, wave] = moment.numbers.item;
+            if phase.superspace.is_some() {
+                superspace_atom(f, atom, moment)?;
+                continue;
+            }
             write!(f, " {matrix} {wave}")?;
             if matches!(phase.control.item.jbt.abs(), 1 | 5) {
                 moment_atom(f, atom, moment)?;
@@ -387,7 +401,18 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         writeln!(f, "{name} {} {}", value.item.value, value.item.code)?;
     }
     for wave in &phase.waves {
-        coded(f, wave)?;
+        let Some(superspace) = &phase.superspace else {
+            coded(f, wave)?;
+            continue;
+        };
+        for value in wave {
+            write!(f, " {:>9}", value.item.value)?;
+        }
+        writeln!(f, " {} {}", superspace.orders.item, superspace.limit.item)?;
+        line(f, wave.iter().map(|v| v.item.code))?;
+        if !superspace.broadening.is_empty() {
+            coded(f, &superspace.broadening)?;
+        }
     }
     for restraint in &phase.restraints {
         writeln!(f, "{}", restraint.item)?;
@@ -403,6 +428,28 @@ fn moment_atom(f: &mut Formatter, atom: &Atom, moment: &Moment) -> fmt::Result {
     let beta = &beta[..beta.len().min(3)];
     coded(f, &[&atom.site.values(), real].concat())?;
     coded(f, &[rest, beta, phase].concat())
+}
+
+/// What follows label and kind of an atom in superspace.
+fn superspace_atom(f: &mut Formatter, atom: &Atom, moment: &Moment) -> fmt::Result {
+    write!(f, " {}", moment.numbers.item[0])?;
+    let site = atom.site.values();
+    for value in &site {
+        write!(f, " {:>9}", value.item.value)?;
+    }
+    writeln!(f, " {} 0", i32::from(!moment.values.is_empty()))?;
+    line(f, site.iter().map(|v| v.item.code))?;
+    if moment.values.is_empty() {
+        return Ok(());
+    }
+    let (mean, waves) = moment.values.split_at(3);
+    write!(f, "MagM0-Moment:")?;
+    coded(f, mean)?;
+    for (index, wave) in waves.chunks(6).enumerate() {
+        write!(f, "Mcos-Msin-{}:", index + 1)?;
+        coded(f, wave)?;
+    }
+    Ok(())
 }
 
 /// What follows label and kind of an atom in a phase of rigid bodies.

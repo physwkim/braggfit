@@ -370,6 +370,7 @@ pub struct Phase {
     /// Of a magnetic phase without operators of its own: 1 or −1 for each operator of the space
     /// group, −1 with time reversal.
     pub time_reversal: Option<At<String>>,
+    pub superspace: Option<Superspace>,
     pub atoms: Vec<Atom>,
     /// `NAMEPAR VALUE CODE`, `Furth` lines.
     pub user: Vec<(String, Param)>,
@@ -387,6 +388,23 @@ pub struct Symmetry {
     pub operators: Vec<At<String>>,
     /// Of a magnetic phase.
     pub moments: Option<MomentSymmetry>,
+}
+
+/// What a phase of Jbt 7 or -7 has besides those of the other kinds. The manual says nothing of it;
+/// this is after the files that the program writes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Superspace {
+    /// Such as `-x,-y,z+1/2,t+1/2,1`: t is the coordinate of the wave, the last item 1 or, with
+    /// time reversal, -1.
+    pub generators: Vec<At<String>>,
+    /// `Q_coeff`: the harmonics of k that the amplitudes of the atoms belong to.
+    pub harmonics: Vec<At<i32>>,
+    /// `nharm`.
+    pub orders: At<i32>,
+    /// `sintl_lim`: the largest sinθ/λ of a satellite.
+    pub limit: At<Number>,
+    /// Lorentzian size of the harmonics after the first, with size model 8 only.
+    pub broadening: Vec<Param>,
 }
 
 /// What the operators do with the moments, by lines for each operator.
@@ -423,11 +441,12 @@ pub struct Atom {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moment {
-    /// `Mag Vek`.
+    /// `Mag Vek`; in superspace the number of harmonics and 0.
     pub numbers: At<[i32; 2]>,
     /// `Rx Ry Rz Ix Iy Iz`, `Rm Rphi Rthet Im Iphi Ithet` or the coefficients of basis functions,
     /// and after them `MagPh`; of a cone `Mom Phic Phase`, then `Phi Theta` of the axis and five
-    /// without use; empty for an atom without moment.
+    /// without use; empty for an atom without moment. In superspace the mean moment along the axes
+    /// or as `R Phi Theta`, then for each harmonic the amplitudes of cosine and sine.
     pub values: Vec<Param>,
     pub spherical: bool,
 }

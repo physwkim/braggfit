@@ -1065,7 +1065,7 @@ fn what_has_no_counterpart_is_refused() {
         let error = Pcr::parse(&with(MOMENTS, changes)).unwrap_err();
         error.to_string()
     };
-    for jbt in [-5, 6, -6, 7, 15] {
+    for jbt in [-5, 6, -6, 15] {
         let reason = reasons(&[(HEADER, &control(jbt, -1, 1, 1))]);
         assert!(reason.contains("Jbt"), "{reason}");
     }

@@ -133,7 +133,7 @@ pub struct Magnetic {
 }
 
 pub fn is_magnetic(phase: &Phase) -> bool {
-    matches!(phase.control.item.jbt.abs(), 1 | 5 | 10)
+    matches!(phase.control.item.jbt.abs(), 1 | 5 | 7 | 10)
 }
 
 pub fn is_nuclear(phase: &Phase) -> bool {

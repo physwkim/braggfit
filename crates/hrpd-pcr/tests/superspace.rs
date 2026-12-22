@@ -1,0 +1,295 @@
+//! Jbt 7 and -7, made up on the cell of a hexagonal phase.
+
+use std::f64::consts::TAU;
+
+use hrpd_pcr::{Input, Options, Pcr, convert_with};
+
+const MADE_UP: &str = include_str!("data/magnetic.pcr");
+const TABLE: &str = r#"{
+    "Fe3+": {"j0": [0.4, 12.0, 0.6, 5.0, 0.0, 1.0, 0.0], "j2": [1.0, 15.0, 0.5, 6.0, 0.0, 1.0, 0.0]}
+}"#;
+
+const THREEFOLD: &str = "generators -y,x-y,z,t+1/3,+1\n";
+const INVERSION: &str = "generators -x,-y,-z,-t,1\n";
+/// Turning by a third from a cell to the next along c, 3 μB: cosine along a, sine across it.
+const TURNING: [&str; 2] = [
+    "Mcos-Msin-1: 3.0 0.0 0.0 1.7320508 3.4641016 0.0 <- cos and sin\n 41.0 0.0 0.0 0.0 0.0 0.0\n",
+    "Mcos-Msin-1: 3.0 0.0 90.0 3.0 90.0 90.0\n 41.0 0.0 0.0 41.0 0.0 0.0\n",
+];
+
+struct Phase {
+    jbt: i32,
+    symbol: &'static str,
+    generators: &'static str,
+    harmonics: &'static [i32],
+    limit: f64,
+    size_model: &'static str,
+    atoms: String,
+}
+
+impl Default for Phase {
+    fn default() -> Self {
+        Self {
+            jbt: 7,
+            symbol: "P3(0,0,g)t",
+            generators: THREEFOLD,
+            harmonics: &[1],
+            limit: 1.0,
+            size_model: "0",
+            atoms: atom([0.0; 3], "1.5 41.0", &[]),
+        }
+    }
+}
+
+/// `mean` is `Mz code`.
+fn atom(x: [f64; 3], mean: &str, waves: &[&str]) -> String {
+    let (mean, code) = mean.split_once(' ').unwrap();
+    format!(
+        "Fe MFE3 {} {} {} {} 0.3 1.0 1 0 # comment\n 0.0 0.0 0.0 0.0 0.0\n\
+         MagM0-Moment: 0.0 0.0 {mean}\n 0.0 0.0 {code}\n{}",
+        waves.len(),
+        x[0],
+        x[1],
+        x[2],
+        waves.concat()
+    )
+}
+
+impl Phase {
+    fn text(&self) -> String {
+        let start = MADE_UP.find("\nMoments\n").unwrap();
+        let from = MADE_UP[start..].find("0.4000000E-01").unwrap() + start - 1;
+        let to = MADE_UP[from..].find("! Propagation").unwrap() + from;
+        let rest = &MADE_UP[to..];
+        let vector = rest.find("   0.5000000 ").unwrap();
+        let after = rest[vector..].match_indices('\n').nth(1).unwrap().0 + vector + 1;
+        let profile = (MADE_UP[from..to])
+            .replace("90.000000 102.000000  90.000000", "90.0 90.0 120.0")
+            .replace("5.200000   7.400000", "5.200000   5.200000");
+        let mut lines: Vec<String> = profile.lines().map(String::from).collect();
+        lines[2] = format!("0.04 -0.03 0.05 0.05 0.04 0.0 0.0 {}", self.size_model);
+        let harmonics: String = self.harmonics.iter().map(|n| format!(" {n}\n")).collect();
+        let broadening = match self.size_model {
+            "8" if self.harmonics.len() > 1 => " 3.5\n 0.0\n",
+            _ => "",
+        };
+        let text = format!(
+            "{}\nMoments\n {} 0 0 0.0 0.0 1.0 {} -1 2 0 0 0.000 1 7 0\n{} <--group\n{}\
+             N_qc {}\nQ_coeff\n{harmonics}{}{}\n\
+             0.0 0.0 0.31 1 {} <-- vector\n 0.0 0.0 31.0\n{broadening}{}",
+            &MADE_UP[..start],
+            self.atoms.matches('#').count(),
+            self.jbt,
+            self.symbol,
+            self.generators,
+            self.harmonics.len(),
+            self.atoms,
+            lines.join("\n"),
+            self.limit,
+            &rest[after..]
+        );
+        text.replace("       4    !Number", "       5    !Number")
+    }
+
+    fn convert(&self) -> Result<toml::Table, String> {
+        let pcr = Pcr::parse(&self.text()).map_err(|e| e.to_string())?.pcr;
+        let input = Input {
+            magnetic_form_factors: Some(TABLE.to_owned()),
+            ..Input::default()
+        };
+        let made = convert_with(&pcr, &[input], &Options::default())
+            .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())?;
+        Ok(made.files[0].1.parse().unwrap())
+    }
+
+    fn project(&self) -> toml::Table {
+        self.convert().unwrap_or_else(|reasons| panic!("{reasons}"))
+    }
+
+    fn refusal(&self) -> String {
+        self.convert().expect_err("converted")
+    }
+}
+
+fn modulated(project: &toml::Table) -> &toml::Value {
+    &project["phase"].as_array().unwrap()[1]["modulated"]
+}
+
+fn numbers(value: &toml::Value) -> Vec<f64> {
+    let each = value.as_array().unwrap().iter();
+    each.map(|v| v.as_float().unwrap()).collect()
+}
+
+fn near(a: &[f64], b: &[f64]) {
+    let differ = a.iter().zip(b).any(|(a, b)| (a - b).abs() > 1.0e-5);
+    assert!(!differ && a.len() == b.len(), "{a:?} for {b:?}");
+}
+
+/// Names of the free parameters of the magnetic phase, without scale and profile.
+fn free(project: &toml::Table) -> Vec<String> {
+    let all = project["parameters"].as_table().unwrap();
+    let own = |name: &&String| name.starts_with("Moments/Fe/") || name.starts_with("Moments/k");
+    let moves = |name: &&String| {
+        let entry = &all[name.as_str()];
+        entry.get("tie").is_some() || entry.get("refine").and_then(|r| r.as_bool()) == Some(true)
+    };
+    all.keys().filter(own).filter(moves).cloned().collect()
+}
+
+#[test]
+fn printing_loses_nothing() {
+    let long = "Transform to standard: a1,a2,a3,a4;0,0,0,0\nParent Space Group: P 3\n\
+                Transform from Parent: a,b,c;0,0,0\n! Generators\nGenr -y,x-y,z,t+1/3,1\n\
+                Genr   -x,-y,-z,-t,1\n";
+    let two = "generators -y,x-y,z,t+1/3,1;  -x,-y,-z,-t,1\n";
+    let third = "Mcos-Msin-2: 0.0 0.0 0.4 0.0 0.0 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n";
+    let oxygen = "O O 0 0.1 0.2 0.3 0.5 1.0 0 0 #\n 0.0 0.0 0.0 0.0 0.0\n";
+    let given = [long, two].map(|generators| {
+        let phase = Phase {
+            generators,
+            harmonics: &[1, 3],
+            size_model: "8",
+            atoms: atom([0.0; 3], "1.5 41.0", &[TURNING[0], third]) + oxygen,
+            ..Phase::default()
+        };
+        Pcr::parse(&phase.text()).unwrap().pcr
+    });
+    let texts = given.each_ref().map(|pcr| pcr.to_string());
+    assert_eq!(texts[0], texts[1]);
+    let again = Pcr::parse(&texts[0]).unwrap().pcr;
+    assert_eq!(again.to_string(), texts[0]);
+    let superspace = again.phases[1].superspace.as_ref().unwrap();
+    assert_eq!(superspace.generators.len(), 2);
+    assert_eq!(superspace.broadening[0].item.value.get(), 3.5);
+    let moment = |i: usize| again.phases[1].atoms[i].moment.as_ref().unwrap();
+    assert_eq!([moment(0), moment(1)].map(|m| m.values.len()), [15, 0]);
+}
+
+#[test]
+fn harmonics_that_are_not_given_are_zero() {
+    let waves = [
+        "Mcos-Msin-1: 1.0 0.5 0.0 0.0 0.0 0.0\n 0.0 41.0 0.0 0.0 0.0 0.0\n",
+        "Mcos-Msin-2: 0.2 0.0 0.0 0.0 0.0 0.0\n 51.0 0.0 0.0 0.0 0.0 0.0\n",
+    ];
+    let phase = Phase {
+        symbol: "P-1(0,0,g)",
+        generators: INVERSION,
+        harmonics: &[1, 3],
+        atoms: atom([0.0; 3], "1.5 0.0", &waves),
+        ..Phase::default()
+    };
+    let project = phase.project();
+    let made = modulated(&project);
+    assert_eq!(
+        made["period"]["incommensurate"]["order"].as_integer(),
+        Some(3)
+    );
+    let waves = made["atoms"][0]["moment"]["waves"].as_array().unwrap();
+    let cosines: Vec<_> = waves.iter().map(|w| numbers(&w["cosine"])[0]).collect();
+    near(&cosines, &[1.0, 0.0, 0.2]);
+    let expected = ["Moments/Fe/mx_c3", "Moments/Fe/my_c1", "Moments/kz"];
+    assert_eq!(free(&project), expected);
+}
+
+/// A centre at the atom allows no sine there.
+#[test]
+fn a_codeword_against_the_site_frees_nothing() {
+    let sine = "Mcos-Msin-1: 1.0 0.0 0.0 0.0 0.0 0.0\n 0.0 0.0 0.0 41.0 0.0 0.0\n";
+    let at = |x| {
+        let phase = Phase {
+            generators: INVERSION,
+            atoms: atom(x, "0.0 0.0", &[sine]),
+            ..Phase::default()
+        };
+        free(&phase.project())
+    };
+    assert_eq!(at([0.0; 3]), ["Moments/kz"]);
+    assert_eq!(at([0.0, 0.0, 0.5]), ["Moments/kz"]);
+    assert_eq!(at([0.1, 0.2, 0.3]), ["Moments/Fe/mx_s1", "Moments/kz"]);
+}
+
+#[test]
+fn size_and_angle_together_are_two_components() {
+    let wave = |codes: &str, theta: f64| {
+        let line = format!("Mcos-Msin-1: 2.0 90.0 {theta} 0.0 0.0 90.0\n {codes} 0.0 0.0 0.0\n");
+        Phase {
+            jbt: -7,
+            generators: INVERSION,
+            atoms: atom([0.0; 3], "0.0 0.0", &[&line]),
+            ..Phase::default()
+        }
+    };
+    let project = wave("41.0 51.0 0.0", 90.0).project();
+    let expected = ["Moments/Fe/mx_c1", "Moments/Fe/my_c1", "Moments/kz"];
+    assert_eq!(free(&project), expected);
+    // γ is 120°, so that 2 μB across a have a component along it.
+    let across = 2.0 / (TAU / 6.0).sin();
+    let moment = &modulated(&project)["atoms"][0]["moment"];
+    let cosine = numbers(&moment["waves"][0]["cosine"]);
+    near(&cosine, &[across / 2.0, across, 0.0]);
+    for (codes, theta) in [("0.0 41.0 0.0", 90.0), ("41.0 51.0 0.0", 60.0)] {
+        let reason = wave(codes, theta).refusal();
+        assert!(reason.contains("without the others"), "{reason}");
+    }
+}
+
+#[test]
+fn what_has_no_counterpart_is_refused() {
+    let refused = |phase: Phase, what: &str| {
+        let reason = phase.refusal();
+        assert!(reason.contains(what), "{reason}");
+    };
+    refused(
+        Phase {
+            symbol: "R3(0,0,g)t",
+            ..Phase::default()
+        },
+        "centred lattice",
+    );
+    refused(
+        Phase {
+            limit: 0.2,
+            ..Phase::default()
+        },
+        "sintl_lim",
+    );
+    refused(
+        Phase {
+            generators: "generators -y,x-y,z,+1\n",
+            ..Phase::default()
+        },
+        "without t",
+    );
+    refused(
+        Phase {
+            generators: "generators -y,x-y,z,t+q,1\n",
+            ..Phase::default()
+        },
+        "generators",
+    );
+    refused(
+        Phase {
+            harmonics: &[1, 13],
+            ..Phase::default()
+        },
+        "not a harmonic",
+    );
+    refused(
+        Phase {
+            harmonics: &[1, 3],
+            size_model: "8",
+            ..Phase::default()
+        },
+        "satellites of a higher harmonic",
+    );
+    let spoilt = |old: &str, new: &str| {
+        let text = Phase::default().text();
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        Pcr::parse(&text.replace(old, new)).unwrap_err().to_string()
+    };
+    assert!(spoilt("7 -1 2 0 0", "7 -1 -1 0 0").contains("Isy"));
+    assert!(spoilt("0.000 1 7 0\nP3", "0.000 2 7 0\nP3").contains("Nvk"));
+    assert!(spoilt("0.3 1.0 1 0 #", "0.3 1.0 2 0 #").contains("N_type"));
+    assert!(spoilt("Q_coeff", "Q").contains("Q_coeff"));
+    assert!(spoilt("MagM0", "Mcos").contains("MagM0"));
+}

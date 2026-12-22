@@ -9,6 +9,7 @@ mod magnetic;
 mod peaks;
 mod restraints;
 mod rigid;
+mod superspace;
 mod symmetry;
 
 use std::collections::BTreeMap;
@@ -31,6 +32,7 @@ use links::{Links, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic};
 use restraints::restraints;
 use rigid::{Bodies, Place, bodies};
+use superspace::superspace;
 use symmetry::{centred_triclinic, closure, own_group};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1472,7 +1474,19 @@ fn structure(
         ..
     } = member;
     let symbol = &phase.space_group;
-    let known = space_group(&symbol.item).map(|info| (info, None));
+    let wave = phase.superspace.as_ref();
+    let average = match wave.map(|wave| superspace::average(wave, &symbol.item)) {
+        Some(Err(issue)) => {
+            log.fatal(issue.line, &issue.item, issue.reason);
+            return None;
+        }
+        Some(Ok(average)) => Some(average),
+        None => None,
+    };
+    let known = match average {
+        Some((info, own)) => Some((info, Some(own))),
+        None => space_group(&symbol.item).map(|info| (info, None)),
+    };
     let Some((info, mut own)) = known.or_else(|| {
         let (primitive, own) = centred_triclinic(&symbol.item)?;
         Some((space_group(primitive)?, Some(own)))
@@ -1954,9 +1968,11 @@ fn atoms(
     }
     let moments = if is_magnetic(phase) {
         let positions: Vec<[f64; 3]> = placed.iter().map(|p| p.xyz).collect();
-        Some(magnetic(
-            setting, member, group, &labels, &positions, links, log,
-        )?)
+        let made = match &phase.superspace {
+            Some(wave) => superspace(setting, member, wave, &labels, &positions, links, log),
+            None => magnetic(setting, member, group, &labels, &positions, links, log),
+        };
+        Some(made?)
     } else {
         None
     };
