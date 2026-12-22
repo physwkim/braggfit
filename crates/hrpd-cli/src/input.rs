@@ -7,12 +7,13 @@ use std::sync::Arc;
 use hrpd_engine::{
     Amount, Anomalous, Background, Body, Capillary, Debye, EngineError, Experiment, Extinction,
     ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image,
-    Internal, Interpolation, Line, LineWidths, Link, Listing, Magnetic, MagneticFormFactor,
-    MagneticLines, March, Measured, Member, Offset, PeakShape, Phase, Pitschke, Plate, Points,
-    Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, ScatteringLength, Setup,
-    Single, Size, SizeShape, State, Strain, Term, TextureAxis, Tls, Wavelength, Weighting,
+    Internal, Interpolation, Line, LineWidths, Link, Listing, Magnetic, MagneticLines, March,
+    Measured, Member, Offset, PeakShape, Phase, Pitschke, Plate, Points, Quantity, Radiation,
+    ResolutionFile, Restraint, Roughness, Sampling, ScatteringLength, Setup, Single, Size,
+    SizeShape, State, Strain, Term, TextureAxis, Tls, Wavelength, Weighting,
 };
 use hrpd_io::Pattern;
+use hrpd_project::magnetic::form_factor;
 use hrpd_project::{Command, Project, Reply};
 use serde::Deserialize;
 
@@ -712,21 +713,11 @@ struct PhaseFile {
     symmetry: Vec<String>,
     /// In place of those of the atoms.
     intensities: Option<IntensitiesEntry>,
-    /// For neutrons: a [`Magnetic`], whose form factors can also be [`IonEntry`].
+    /// For neutrons: a [`Magnetic`], whose form factors are as [`form_factor`] takes them.
     magnetic: Option<toml::Table>,
     /// Parameters of the widths and the shift of the magnetic lines alone.
     #[serde(default)]
     magnetic_widths: bool,
-}
-
-/// ⟨j0⟩ + c2 ⟨j2⟩ of an ion in a table of magnetic form factors.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct IonEntry {
-    table: PathBuf,
-    ion: String,
-    #[serde(default)]
-    c2: f64,
 }
 
 /// A file with two title lines, then h, k, l, multiplicity and value.
@@ -878,14 +869,11 @@ fn magnetic(mut entry: toml::Table, directory: &Path) -> Result<Magnetic, Error>
         .filter_map(|(_, atoms)| atoms.as_array_mut())
         .flatten();
     for own in atoms.filter_map(|atom| atom.get_mut("form_factor")) {
-        if !own.is_table() {
-            continue;
-        }
-        let IonEntry { table, ion, c2 } = own.clone().try_into()?;
-        let path = directory.join(table);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        let found = MagneticFormFactor::from_table(&text, &ion, c2)?;
+        let read = |path: &str| {
+            let path = directory.join(path);
+            std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        let found = form_factor(serde_json::to_value(&*own)?, read)?;
         *own = toml::Value::try_from(found)?;
     }
     Ok(entry.try_into()?)
@@ -1621,7 +1609,8 @@ mod tests {
         let Moments::Atoms(found) = &phase.magnetic.as_ref().unwrap().moments else {
             panic!("no atoms");
         };
-        let terms = &found[0].form_factor.0;
+        let terms = &found[0].form_factor.terms;
+        assert_eq!(found[0].form_factor.ion.as_deref(), Some("MX2"));
         assert_eq!(terms.len(), 2);
         assert_eq!((terms[0].order, terms[0].constant), (0, 0.125));
         assert_eq!((terms[1].weight, terms[1].gaussians[0]), (0.5, [1.5, 18.0]));

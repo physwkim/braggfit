@@ -163,7 +163,7 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
             name: "m".into(),
             site: "Pb1".into(),
             image: "x,y,z".into(),
-            form_factor: MagneticFormFactor(vec![RadialTerm {
+            form_factor: MagneticFormFactor::from(vec![RadialTerm {
                 weight: 1.0,
                 order: 0,
                 gaussians: [[1.0, 8.0], [0.0; 2], [0.0; 2]],

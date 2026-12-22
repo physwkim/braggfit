@@ -1702,7 +1702,7 @@ fn fitted(outcome: &Outcome, name: &str) -> f64 {
 }
 
 fn form_factor() -> MagneticFormFactor {
-    MagneticFormFactor(vec![RadialTerm {
+    MagneticFormFactor::from(vec![RadialTerm {
         weight: 1.0,
         order: 0,
         gaussians: [[0.4, 12.0], [0.35, 5.0], [0.27, 0.8]],

@@ -75,7 +75,7 @@ fn check(
                 found.push(format!("moment is zero within its esd: {what}"));
                 continue;
             }
-            let Some(ion) = ion(phase, entry.site)? else {
+            let Some(ion) = ion(phase, entry.site, entry.form_factor)? else {
                 continue;
             };
             if sizes[index] <= ion.moment {
@@ -246,11 +246,24 @@ pub fn read_cif(phase: &Phase) -> Result<CifStructure, String> {
         .map_err(|error| error.to_string())
 }
 
-/// The ion at a site, if its charge is known: that in the CIF.
-fn ion(phase: &Phase, site: &str) -> Result<Option<Ion>, String> {
+/// The ion at a site, if its charge is known: that of its form factor, or else that in the CIF.
+fn ion(phase: &Phase, site: &str, form_factor: &MagneticFormFactor) -> Result<Option<Ion>, String> {
+    if let Some((element, charge)) = form_factor.ion.as_deref().and_then(named) {
+        return Ok(free_ion(&element, charge));
+    }
     let read = read_cif(phase)?;
     let site = read.sites.iter().find(|own| own.site_id == site);
     Ok(site.and_then(|own| free_ion(&own.element_symbol, own.charge?)))
+}
+
+/// Element and charge of `Mn3+`, `Mn3` or `MN3`.
+fn named(ion: &str) -> Option<(String, i32)> {
+    let ion = ion.trim().trim_end_matches('+');
+    let (element, charge) = ion.split_at(ion.find(|c: char| c.is_ascii_digit())?);
+    let (first, rest) = element.split_at_checked(1)?;
+    let element = first.to_uppercase() + &rest.to_lowercase();
+    xray_species_metadata(&element)?;
+    Some((element, charge.parse().ok()?))
 }
 
 /// The largest ordered moment of an ion by Hund's rules: 2S for 3d electrons, whose orbital moment
@@ -413,6 +426,29 @@ mod tests {
                 assert!(found[0].contains("g/Mn reaches 4.2"), "{found:?}");
                 assert!(found[0].contains("Mn3+ has 4 μB (2S"), "{found:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_ion_of_the_form_factor_goes_before_that_of_the_cif() {
+        // The CIF has Mn3+, whose spins alone give 4 μB.
+        for (name, moment) in [
+            (Some("Mn4+"), Some(3.0)),
+            (Some("Mn2"), Some(5.0)),
+            (Some("ND3"), Some(36.0 / 11.0)),
+            (Some("Ru4+"), None),
+            // Not the name of an ion.
+            (Some("MX2"), Some(4.0)),
+            (Some("mine"), Some(4.0)),
+            (None, Some(4.0)),
+        ] {
+            let phase = phase(vec![[0.0; 3]], &[]);
+            let factor = MagneticFormFactor {
+                ion: name.map(Into::into),
+                ..given()
+            };
+            let found = ion(&phase, "Mn1", &factor).unwrap().map(|ion| ion.moment);
+            assert_eq!(found, moment, "{name:?}");
         }
     }
 

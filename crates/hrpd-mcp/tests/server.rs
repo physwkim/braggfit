@@ -1263,6 +1263,7 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     let modes = &own["moments"]["modes"][0]["modes"];
     assert_eq!(modes.as_array().unwrap().len(), count);
     assert_eq!(modes[0]["real"], 2.0);
+    assert_eq!(own["moments"]["modes"][0]["form_factor"]["ion"], "MX2");
 
     // What is shown is taken again as it is, also with the numbers that parameters have.
     let value = json!([{ "name": "g/Pb1/c2", "value": 0.7 }]);
@@ -1276,9 +1277,16 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     let asked = json!({ "base_revision": base, "magnetic": own });
     let refused = client.call("set_model", asked).unwrap_err();
     assert!(refused.contains("nothing to change"), "{refused}");
+    set(&json!("none")).unwrap();
+    let again = set(&own).unwrap();
+    assert_eq!(again["model"][0]["phases"][0]["magnetic"], own);
 
     for (given, why) in [
         (json!({ "site": "Fe1" }), "no atom Fe1"),
+        (
+            json!({ "form_factor": { "ion": "MX2" } }),
+            "{ table, ion, c2 }",
+        ),
         (json!({ "number": 3 }), "no representation 3"),
         (json!({ "number": 0 }), "from 1"),
         (json!({ "vectors": [99] }), "no basis vector 99"),

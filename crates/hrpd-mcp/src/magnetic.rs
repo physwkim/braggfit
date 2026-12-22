@@ -12,7 +12,7 @@ use hrpd_magnetic::{
 };
 use hrpd_project::Snapshot;
 pub use hrpd_project::magnetic::{Moment, constant, moments, site, size};
-use hrpd_project::magnetic::{applied, mode_model};
+use hrpd_project::magnetic::{applied, form_factor, mode_model};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -506,9 +506,8 @@ pub fn read(
         let entries = given.pointer_mut(&format!("/moments/{kind}"));
         let entries = entries.and_then(Value::as_array_mut).into_iter().flatten();
         for factor in entries.filter_map(|entry| entry.get_mut("form_factor")) {
-            if factor.is_object() {
-                *factor = json!(from_table(factor, &table)?);
-            }
+            let read = form_factor(factor.take(), &table);
+            *factor = json!(read.map_err(|error| format!("magnetic: {error}"))?);
         }
     }
     let taken = given.pointer_mut("/moments/representations");
@@ -553,24 +552,6 @@ pub fn read(
         return Err(format!("magnetic: `{name}` is not known here"));
     }
     Ok(Some(magnetic))
-}
-
-fn from_table(
-    given: &Value,
-    table: &impl Fn(&str) -> Result<String, String>,
-) -> Result<MagneticFormFactor, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct FromTable {
-        table: String,
-        ion: String,
-        #[serde(default)]
-        c2: f64,
-    }
-    let given: FromTable = serde_json::from_value(given.clone())
-        .map_err(|error| format!("magnetic: form_factor: {error}"))?;
-    let text = table(&given.table)?;
-    MagneticFormFactor::from_table(&text, &given.ion, given.c2).map_err(words)
 }
 
 /// Three components, which may be fractions as 1/3.

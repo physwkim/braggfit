@@ -324,12 +324,15 @@ fn magnetic() -> Magnetic {
             name: "m".into(),
             site: "Pb1".into(),
             image: "x,y,z".into(),
-            form_factor: MagneticFormFactor(vec![RadialTerm {
-                weight: 1.0,
-                order: 0,
-                gaussians: [[0.4, 12.0], [0.5, 5.0], [0.1 + 0.2, 0.5]],
-                constant: -0.2,
-            }]),
+            form_factor: MagneticFormFactor {
+                ion: Some("Mn3+".into()),
+                terms: vec![RadialTerm {
+                    weight: 1.0,
+                    order: 0,
+                    gaussians: [[0.4, 12.0], [0.5, 5.0], [0.1 + 0.2, 0.5]],
+                    constant: -0.2,
+                }],
+            },
             moments: vec![FourierMoment {
                 real: [1.0, 0.0, 0.1 + 0.2],
                 imaginary: [0.0, 2.0, 0.0],

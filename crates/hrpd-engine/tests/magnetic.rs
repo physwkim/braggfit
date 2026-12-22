@@ -18,7 +18,7 @@ const GAUSSIANS: [[f64; 2]; 3] = [[0.4, 12.0], [0.35, 5.0], [0.27, 0.8]];
 const CONSTANT: f64 = -0.02;
 
 fn form_factor() -> MagneticFormFactor {
-    MagneticFormFactor(vec![RadialTerm {
+    MagneticFormFactor::from(vec![RadialTerm {
         weight: 1.0,
         order: 0,
         gaussians: GAUSSIANS,

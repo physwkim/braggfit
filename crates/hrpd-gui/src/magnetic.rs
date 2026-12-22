@@ -101,7 +101,7 @@ pub fn form_factor(of: &MagneticFormFactor) -> String {
     if *of == hrpd_mcp::magnetic::constant() {
         return "1 at every angle".into();
     }
-    let terms = of.0.iter().map(|term| match term.weight {
+    let terms = of.terms.iter().map(|term| match term.weight {
         1.0 => format!("⟨j{}⟩", term.order),
         weight => format!("{} ⟨j{}⟩", cells::number(weight), term.order),
     });

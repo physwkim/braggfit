@@ -7,6 +7,8 @@ use hrpd_engine::{
 use hrpd_magnetic::{
     Complex64, Displacement, FormFactor, Mode, ModeModel, ModeStructure, Operation, RadialIntegral,
 };
+use serde::Deserialize;
+use serde_json::Value;
 
 fn words(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -25,12 +27,44 @@ pub fn site(phase: &Phase, label: &str) -> Result<Site, String> {
 
 /// In place of a form factor that nobody has given yet: 1 at every angle.
 pub fn constant() -> MagneticFormFactor {
-    MagneticFormFactor(vec![RadialTerm {
+    MagneticFormFactor::from(vec![RadialTerm {
         weight: 1.0,
         order: 0,
         gaussians: [[0.0; 2]; 3],
         constant: 1.0,
     }])
+}
+
+/// A form factor as a user gives it: as [`MagneticFormFactor`] is stored, or as an ion of a table.
+/// `read` gives the text of the table at a path.
+pub fn form_factor(
+    given: Value,
+    read: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<MagneticFormFactor, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Ion {
+        table: String,
+        ion: String,
+        #[serde(default)]
+        c2: f64,
+    }
+    let refused = |error: String| {
+        format!(
+            "form_factor: {error}; it is {{ table, ion, c2 }} for an ion of a table file, or \
+             {{ ion, terms }} or the terms alone for its coefficients"
+        )
+    };
+    match (given.get("table"), given.get("terms")) {
+        (Some(_), Some(_)) => Err(refused("both `table` and `terms`".into())),
+        (None, None) if given.is_object() => Err(refused("neither `table` nor `terms`".into())),
+        (Some(_), None) => {
+            let Ion { table, ion, c2 } =
+                serde_json::from_value(given).map_err(|error| refused(words(error)))?;
+            MagneticFormFactor::from_table(&read(&table)?, &ion, c2).map_err(words)
+        }
+        (None, _) => serde_json::from_value(given).map_err(|error| refused(words(error))),
+    }
 }
 
 pub fn applied(operation: &Operation, x: [f64; 3]) -> [f64; 3] {
@@ -158,7 +192,51 @@ pub fn mode_model(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn a_form_factor_has_one_of_two_forms() {
+        let ions = include_str!("../../hrpd-cli/tests/data/made_up_ions.txt");
+        let read = |given: Value| {
+            form_factor(given, |path| match path {
+                "ions.txt" => Ok(ions.to_owned()),
+                _ => Err(format!("{path}: no such file")),
+            })
+        };
+        let named = read(json!({ "table": "ions.txt", "ion": "MX2", "c2": 0.1 })).unwrap();
+        assert_eq!(named.ion.as_deref(), Some("MX2"));
+        assert_eq!(read(json!(named)).unwrap(), named);
+        let bare = MagneticFormFactor::from(named.terms);
+        assert!(json!(bare).is_array());
+        assert_eq!(read(json!(bare)).unwrap(), bare);
+
+        let terms = json!(bare);
+        for (given, why) in [
+            (json!({}), "neither"),
+            (json!({ "ion": "MX2" }), "neither"),
+            (
+                json!({ "table": "ions.txt", "ion": "MX2", "terms": terms }),
+                "both",
+            ),
+            (
+                json!({ "table": "ions.txt", "ion": "MX2", "c3": 1.0 }),
+                "c3",
+            ),
+            (
+                json!({ "ion": "MX2", "terms": terms, "c2": 1.0 }),
+                "form_factor",
+            ),
+            (json!("MX2"), "form_factor"),
+        ] {
+            let error = read(given.clone()).unwrap_err();
+            assert!(error.contains(why), "{given}: {error}");
+            assert!(error.contains("{ table, ion, c2 }") && error.contains("{ ion, terms }"));
+        }
+        let error = read(json!({ "table": "none.txt", "ion": "MX2" })).unwrap_err();
+        assert_eq!(error, "none.txt: no such file");
+    }
 
     #[test]
     fn a_size_counts_the_angles_of_the_cell_and_the_turn_of_the_wave() {

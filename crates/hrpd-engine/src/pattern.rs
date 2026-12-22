@@ -3820,7 +3820,7 @@ mod tests {
     }
 
     fn magnetic(waves: &[[f64; 3]], nuclear: bool) -> crate::Magnetic {
-        let factor = crate::MagneticFormFactor(vec![crate::RadialTerm {
+        let factor = crate::MagneticFormFactor::from(vec![crate::RadialTerm {
             weight: 1.0,
             order: 0,
             gaussians: [[0.4, 12.0], [0.35, 5.0], [0.27, 0.8]],

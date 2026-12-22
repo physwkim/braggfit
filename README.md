@@ -192,7 +192,7 @@ with components along unit vectors parallel to a, b and c. Parameters are `<phas
 `_2` for the second k) and `<phase>/kx` to `kz`; only those that the operations leave free exist. In place of `atoms`,
 `modes` takes basis vectors: `images`, and `modes = [{ amplitudes = […], real = 1 }]` with [re, im] of three components
 for each image; their coefficients are `<phase>/<name>/c1` and `s1` for the imaginary part. The project file keeps the
-coefficients of the form factor, not the table. `magnetic_widths = true` under `[[phase]]` adds `<phase>/magnetic_U`,
+coefficients of the form factor and the name of its ion, not the table. `magnetic_widths = true` under `[[phase]]` adds `<phase>/magnetic_U`,
 `_W`, `_X`, `_Y` and `_shift` for the magnetic lines alone.
 
 A magnetic refinement starts from a nuclear one whose scale, cell and widths have converged. The scale stays free: the
@@ -221,7 +221,8 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
 
 The tab Result and `get_result` name before the R values a site without a form factor, a moment that is zero within its
 esd, one above that of the free ion by more than its esd, and coefficients correlated by more than 0.9. The free ion has g·J for 4f and 5f and 2S for 3d
-by Hund's rules, with the charge in the CIF; without a charge, or for another ion, nothing is compared. Files of a
+by Hund's rules, with the element and charge of the table's ion that the form factor is of, or else those in the CIF;
+without a charge, or for another ion, nothing is compared. Files of a
 sequence and the command line do not have these checks.
 
 - For moments in a phase of their own (`nuclear = false`), tie cell and scale to the nuclear phase; with a cell n times as

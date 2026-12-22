@@ -127,7 +127,47 @@ pub struct BasisVector {
 
 /// Σ weight · ⟨j_order⟩, with the coefficients themselves: a setup needs no table to be read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MagneticFormFactor(pub Vec<RadialTerm>);
+#[serde(from = "StoredFormFactor", into = "StoredFormFactor")]
+pub struct MagneticFormFactor {
+    pub terms: Vec<RadialTerm>,
+    /// Whose it is, as the table it came from calls it. The calculation does not use it.
+    pub ion: Option<String>,
+}
+
+/// The terms alone, as before there was a name, or both.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum StoredFormFactor {
+    Terms(Vec<RadialTerm>),
+    Named { ion: String, terms: Vec<RadialTerm> },
+}
+
+impl From<StoredFormFactor> for MagneticFormFactor {
+    fn from(stored: StoredFormFactor) -> Self {
+        match stored {
+            StoredFormFactor::Terms(terms) => terms.into(),
+            StoredFormFactor::Named { ion, terms } => Self {
+                terms,
+                ion: Some(ion),
+            },
+        }
+    }
+}
+
+impl From<MagneticFormFactor> for StoredFormFactor {
+    fn from(MagneticFormFactor { terms, ion }: MagneticFormFactor) -> Self {
+        match ion {
+            None => Self::Terms(terms),
+            Some(ion) => Self::Named { ion, terms },
+        }
+    }
+}
+
+impl From<Vec<RadialTerm>> for MagneticFormFactor {
+    fn from(terms: Vec<RadialTerm>) -> Self {
+        Self { terms, ion: None }
+    }
+}
 
 /// ⟨j_0⟩ = Σ A exp(−a s²) + D and ⟨j_l⟩ = s² (Σ A exp(−a s²) + D), s = sin θ / λ (Brown,
 /// International Tables C, 4.4.5).
@@ -159,7 +199,10 @@ impl MagneticFormFactor {
         if c2 != 0.0 {
             terms.push(term(c2, 2)?);
         }
-        Ok(Self(terms))
+        Ok(Self {
+            terms,
+            ion: Some(ion.to_owned()),
+        })
     }
 
     fn prepared(&self) -> Result<magnetic::FormFactor, EngineError> {
@@ -167,11 +210,11 @@ impl MagneticFormFactor {
             let numbers = t.gaussians.as_flattened().iter();
             (numbers.chain([&t.weight, &t.constant])).all(|v| v.is_finite())
         };
-        if self.0.is_empty() || !self.0.iter().all(finite) {
+        if self.terms.is_empty() || !self.terms.iter().all(finite) {
             return Err(unsupported("a magnetic form factor without numbers".into()));
         }
         Ok(magnetic::FormFactor(
-            (self.0.iter())
+            (self.terms.iter())
                 .map(|term| {
                     let integral = magnetic::RadialIntegral {
                         order: term.order,
@@ -1246,7 +1289,7 @@ mod tests {
     ];
 
     pub(crate) fn made_up() -> MagneticFormFactor {
-        MagneticFormFactor(vec![RadialTerm {
+        MagneticFormFactor::from(vec![RadialTerm {
             weight: 1.0,
             order: 0,
             gaussians: [[0.4, 12.0], [0.35, 5.0], [0.27, 0.8]],
@@ -1597,10 +1640,13 @@ mod tests {
     fn a_form_factor_is_read_from_a_table_of_the_user() {
         let table = "Xx3 0 0.4 12 0.35 5 0.27 0.8 -0.02\nXx3 2 0.1 20 0.2 6 0.3 2 0.001\n";
         let made = MagneticFormFactor::from_table(table, "Xx3", 0.0).unwrap();
-        assert_eq!(made, made_up());
+        assert_eq!(
+            (made.terms, made.ion),
+            (made_up().terms, Some("Xx3".into()))
+        );
         let made = MagneticFormFactor::from_table(table, "Xx3", -0.3).unwrap();
         assert_eq!(
-            (made.0.len(), made.0[1].weight, made.0[1].order),
+            (made.terms.len(), made.terms[1].weight, made.terms[1].order),
             (2, -0.3, 2)
         );
         assert!(MagneticFormFactor::from_table(table, "Yy2", 0.0).is_err());
