@@ -170,6 +170,9 @@ fn report(outcome: &Outcome) {
     for (a, b) in &outcome.unresolved {
         println!("unresolved correlation: {a} / {b}");
     }
+    for warning in &outcome.warnings {
+        println!("warning: {warning}");
+    }
     let f = &outcome.factors;
     println!(
         "Rp {:.3}%  Rwp {:.3}%  Rexp {:.3}%  chi2 {:.3}  unexplained {:.1}%  ({} points, {} free)",

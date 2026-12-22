@@ -209,6 +209,8 @@ pub struct Outcome {
     pub values: Vec<Value>,
     /// Pairs of parameters the engine could not separate.
     pub unresolved: Vec<(String, String)>,
+    /// Reasons the values can be further off than their esds say.
+    pub warnings: Vec<String>,
     pub params: Params,
     pub phases: Vec<Phase>,
     pub calculated: Vec<f64>,

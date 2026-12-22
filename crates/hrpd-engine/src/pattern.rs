@@ -23,6 +23,10 @@ use crate::model::{Line, Params, Phase, Setup, State};
 use crate::sampling::{self, Nodes};
 use crate::{EngineError, upstream};
 
+/// Largest axial span, in FWHM, that PhaseSmith's fixed 48-point quadrature of the
+/// Finger-Cox-Jephcoat profile integrates to 0.1 % of the peak height.
+const AXIAL_SPAN: f64 = 14.0;
+
 /// Truncating the Lorentzian tails biases weak high-angle lines, so nothing is cut off.
 const SUPPORT_FWHM: f64 = 1.0e4;
 /// Free cell lengths stay within this fraction of their value, angles within one degree.
@@ -241,8 +245,8 @@ struct Peaks {
 
 /// One line over the angles its axial divergence spreads it.
 struct Arc {
-    low: f64,
-    high: f64,
+    position: f64,
+    end: f64,
     fwhm: f64,
 }
 
@@ -754,8 +758,8 @@ impl<'a> Model<'a> {
         if dense.count > 1 {
             for line in self.arcs(params)? {
                 let reach = sampling::reach(sampling, line.fwhm) + margin * line.fwhm;
-                let first = x.partition_point(|&x| x < line.low - reach);
-                let end = x.partition_point(|&x| x <= line.high + reach);
+                let first = x.partition_point(|&x| x < line.position.min(line.end) - reach);
+                let end = x.partition_point(|&x| x <= line.position.max(line.end) + reach);
                 dense.points[first..end].fill(true);
             }
         }
@@ -784,14 +788,32 @@ impl<'a> Model<'a> {
                     let end = (position.to_radians().cos() * stretch).acos().to_degrees();
                     let widths = Widths::new(coefficients, position, floor);
                     arcs.push(Arc {
-                        low: position.min(end),
-                        high: position.max(end),
+                        position,
+                        end,
                         fwhm: widths.fwhm(floor, line_width(line, position))?,
                     });
                 }
             }
         }
         Ok(arcs)
+    }
+
+    /// Says so when a line in the data has a longer axial span than PhaseSmith integrates well.
+    pub fn axial_warning(&self, params: &Params) -> Result<Option<String>, EngineError> {
+        let x = &self.setup.data.two_theta;
+        let inside = x[0]..=x[x.len() - 1];
+        let widest = self
+            .arcs(params)?
+            .into_iter()
+            .filter(|arc| inside.contains(&arc.position))
+            .map(|arc| ((arc.end - arc.position).abs() / arc.fwhm, arc.position))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(widest.filter(|(span, _)| *span > AXIAL_SPAN).map(|(span, position)| {
+            format!(
+                "the axial divergence spreads the line at {position:.3}° over {span:.1} FWHM; above \
+                 {AXIAL_SPAN} its calculated profile is off by more than 0.1 % of the peak height"
+            )
+        }))
     }
 
     /// Reject parameters without a positive width; `slack` absorbs rounding at the limit.

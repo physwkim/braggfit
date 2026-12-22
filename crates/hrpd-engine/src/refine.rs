@@ -354,6 +354,16 @@ fn refine(
             }
         }
     }
+    let mut warnings: Vec<String> = model.axial_warning(&refined)?.into_iter().collect();
+    let extracted = &fit.values[named..];
+    let zeros = extracted.iter().filter(|&&value| value <= 0.0).count();
+    if zeros > 0 {
+        warnings.push(format!(
+            "{zeros} of {} Le Bail intensities are held at zero, which can bias the cell and the \
+             widths by up to 0.5 esd",
+            extracted.len()
+        ));
+    }
     let status = match fit.end {
         End::Converged if outside.is_empty() => Status::Converged,
         End::Converged => Status::OutOfBounds(outside),
@@ -376,6 +386,7 @@ fn refine(
         factors,
         values,
         unresolved,
+        warnings,
         phases: model.phases(&refined)?,
         params: refined,
         calculated: fit.point.y,
