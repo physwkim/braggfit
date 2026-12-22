@@ -60,6 +60,17 @@ low angles by Suortti (1972); without it the surface is smooth.
 about the surface normal with `[specimen.plate]`, about the capillary axis with `[specimen.capillary]`. So r < 1
 means platelets lying flat on a plate, while platelets along a capillary wall have r > 1.
 
+`own_widths = true` under `[[phase]]` adds `<phase>/U` to `<phase>/Y` to the widths of the pattern, for phases that
+differ in size or strain. With widths of every phase free, those of the pattern must be fixed.
+
+`anisotropic = ["*"]` (labels, `*` for any) refines displacement tensors as `<phase>/<site>/u11` to `u23`, in Å²
+and kept to the site symmetry; a CIF that gives Uani or Bani does so by itself. A tensor that is not positive
+definite is reported.
+
+Mixtures print weight fractions. `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption
+(Brindley 1945). The sizes are never refined and change neither the fit nor any other value, so an assumed one goes
+straight into the fractions. The correction holds for small contrast only; a warning says when it depends on the angle.
+
 Rebin mythen-reduce data to 0.010° before refining: at 0.003° neighbouring bins of a merged 4B pattern
 correlate by 0.4 and the esds are too small by a factor of about 1.3; at 0.010° the correlation is 0.07.
 
@@ -78,9 +89,11 @@ Known limits:
 - Esds assume independent bins and are not scaled for correlation.
 - mythen-reduce shifts single lines by about 0.05–0.1 mdeg, depending on where its grid starts. In the
   simulated 4B pattern this moves `a` by about ±1 ppm, over ten times the esd.
-- All phases share one peak shape, so phases that differ in size or strain leave a misfit. Microabsorption is
-  not corrected. In the CPD round robin mixture 2 corundum comes out 1.2 wt% high; which of the
-  two causes it is not established.
+- Brindley's correction depends on particle sizes that are rarely known. In the CPD round robin mixture 2 widths
+  for each phase bring all weight fractions within the limits, with or without it. The correction alone brings
+  corundum within them and puts brucite 0.4 wt% below.
+- Where U, V, W leave no Gaussian width at some angle a refinement can creep: 65 iterations for one PbSO4
+  case, which was within 0.02 esd of the end after 13.
 - Bins wider than three times the narrowest FWHM are refused.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.
