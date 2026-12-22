@@ -38,6 +38,7 @@ pub enum Purpose {
     Export(Export),
     Pcr,
     PcrData,
+    PcrIons,
     SequenceFiles,
     SequenceTable,
     Data {
@@ -112,6 +113,7 @@ enum Leaving {
 struct PcrForm {
     path: PathBuf,
     data: Option<PathBuf>,
+    ions: Option<PathBuf>,
     pattern: String,
     radius: String,
     drop_unsupported: bool,
@@ -273,6 +275,12 @@ impl App {
             Purpose::PcrData => {
                 if let Some(form) = &mut self.pcr {
                     form.data = Some(path);
+                }
+                return;
+            }
+            Purpose::PcrIons => {
+                if let Some(form) = &mut self.pcr {
+                    form.ions = Some(path);
                 }
                 return;
             }
@@ -759,7 +767,7 @@ impl App {
             return;
         };
         let mut open = true;
-        let mut data = false;
+        let mut wanted = None;
         let modal = egui::Modal::new(egui::Id::unique("pcr")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.heading("Import a FullProf PCR file");
@@ -768,14 +776,33 @@ impl App {
                 .num_columns(2)
                 .spacing([10.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label("Data file");
-                    ui.horizontal(|ui| {
-                        data = ui.button("Choose data…").clicked();
-                        let file = form.data.as_ref().and_then(|path| path.file_name());
-                        let file = file.map(|file| file.to_string_lossy().into_owned());
-                        ui.label(file.unwrap_or("the one named like the PCR file".into()));
-                    });
-                    ui.end_row();
+                    for (label, button, file, none, purpose) in [
+                        (
+                            "Data file",
+                            "Choose data…",
+                            &form.data,
+                            "none: the observed intensities are zero",
+                            Purpose::PcrData,
+                        ),
+                        (
+                            "Magnetic form factors",
+                            "Choose table…",
+                            &form.ions,
+                            "for phases with moments",
+                            Purpose::PcrIons,
+                        ),
+                    ] {
+                        ui.label(label);
+                        ui.horizontal(|ui| {
+                            if ui.button(button).clicked() {
+                                wanted = Some(purpose);
+                            }
+                            let file = file.as_ref().and_then(|path| path.file_name());
+                            let file = file.map(|file| file.to_string_lossy().into_owned());
+                            ui.label(file.unwrap_or(none.into()));
+                        });
+                        ui.end_row();
+                    }
                     for (label, hint, text) in [
                         ("Pattern number", "all", &mut form.pattern),
                         ("Radius (mm)", "not given", &mut form.radius),
@@ -806,6 +833,7 @@ impl App {
                             let action = Action::Pcr(Pcr {
                                 path: form.path.clone(),
                                 data: form.data.clone(),
+                                magnetic_form_factors: form.ions.clone(),
                                 options,
                             });
                             let base = self.session.view().snapshot.revision;
@@ -822,8 +850,8 @@ impl App {
         if open && !modal.should_close() {
             self.pcr = Some(form);
         }
-        if data {
-            self.ask(ctx, Purpose::PcrData);
+        if let Some(purpose) = wanted {
+            self.ask(ctx, purpose);
         }
     }
 
@@ -953,7 +981,7 @@ fn question(purpose: &Purpose, place: &Place) -> Question {
         Purpose::Resolution { .. } => ask("Choose the resolution file", None),
         Purpose::Background { .. } => ask("Choose the measured background", None),
         Purpose::Intensities { .. } => ask("Choose the list of intensities", None),
-        Purpose::Ions => ask("Choose the table of magnetic form factors", None),
+        Purpose::Ions | Purpose::PcrIons => ask("Choose the table of magnetic form factors", None),
     }
 }
 

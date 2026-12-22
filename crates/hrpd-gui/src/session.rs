@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use hrpd_engine::{Experiment, Found, Member, Params, State};
 use hrpd_mcp::view::{self, Judged};
-use hrpd_mcp::{Folders, Http, Reader, Server};
+use hrpd_mcp::{Beside, Folders, Http, Reader, Server};
 use hrpd_project::{
     Caller, Command, Job, JobStatus, Method, Project, ProjectError, Reply, Sequence, Snapshot,
 };
@@ -55,6 +55,7 @@ pub enum Action {
 pub struct Pcr {
     pub path: PathBuf,
     pub data: Option<PathBuf>,
+    pub magnetic_form_factors: Option<PathBuf>,
     pub options: hrpd_pcr::Options,
 }
 
@@ -705,7 +706,10 @@ impl Worker {
         let caller = self.caller(base);
         let converted = hrpd_mcp::read_pcr(
             &asked.path,
-            asked.data.as_deref(),
+            Beside {
+                data: asked.data.as_deref(),
+                magnetic_form_factors: asked.magnetic_form_factors.as_deref(),
+            },
             &asked.options,
             &folders,
             &self.reader,

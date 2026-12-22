@@ -1,8 +1,16 @@
 use std::path::Path;
 
-use hrpd_pcr::{Data, Issue, Options, Pcr, convert};
+use hrpd_pcr::{Data, Input, Issue, Options, Pcr, convert_with};
 
 use crate::{Folders, Opened, Reader};
+
+/// Files that a control file does not hold.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Beside<'a> {
+    pub data: Option<&'a Path>,
+    /// The table that `scripts/fetch-magnetic-form-factors.sh` makes, for phases with moments.
+    pub magnetic_form_factors: Option<&'a Path>,
+}
 
 /// A control file of FullProf as a project.
 #[derive(Debug)]
@@ -14,11 +22,11 @@ pub struct Converted<T> {
     pub placed: T,
 }
 
-/// Converts the control file at `path` with the observed `data` into a new folder of `folders`,
+/// Converts the control file at `path` with the files `beside` it into a new folder of `folders`,
 /// which goes again if `place` does not take the project.
 pub fn read_pcr<T>(
     path: &Path,
-    data: Option<&Path>,
+    beside: Beside<'_>,
     options: &Options,
     folders: &Folders,
     reader: &Reader,
@@ -36,7 +44,7 @@ pub fn read_pcr<T>(
             .collect()
     };
     let reading = Pcr::parse(&read(path)?).map_err(|issue| listed(&[issue]).join("\n"))?;
-    let observed = match data {
+    let observed = match beside.data {
         Some(data) => {
             let index = options.pattern.map_or(0, |n| n.saturating_sub(1));
             let pattern = reading.pcr.patterns.get(index);
@@ -46,7 +54,15 @@ pub fn read_pcr<T>(
         }
         None => None,
     };
-    let done = convert(&reading.pcr, observed.as_ref(), options)
+    let table = beside.magnetic_form_factors.map(read).transpose()?;
+    let count = (options.patterns(&reading.pcr)).map_or(1, |patterns| patterns.len());
+    let input = Input {
+        magnetic_form_factors: table,
+        ..Input::default()
+    };
+    let mut inputs = vec![input; count];
+    inputs[0].data = observed;
+    let done = convert_with(&reading.pcr, &inputs, options)
         .map_err(|issues| listed(&issues).join("\n"))?;
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let folder = folders.make(&format!("{stem}-converted"))?;
@@ -64,7 +80,7 @@ pub fn read_pcr<T>(
     })?;
     let mut notes = listed(&[reading.remarks, done.notes].concat());
     notes.push(format!("converted files are in {}", folder.display()));
-    if data.is_none() {
+    if beside.data.is_none() {
         notes.push("no data were given: the observed intensities are zero".into());
     }
     Ok(Converted {

@@ -28,7 +28,7 @@ use crate::view::{
     of_job, one, parts, pattern_name, progress, report_text, shapes, shown, structure, terms,
     words,
 };
-use crate::{Opened, Server, read_pcr};
+use crate::{Beside, Opened, Server, read_pcr};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +67,8 @@ struct ImportModel {
     /// PCR: the data file, in the format the control file names. Without it the observed
     /// intensities are zero.
     data: Option<PathBuf>,
+    /// PCR with moments: the table that scripts/fetch-magnetic-form-factors.sh makes.
+    magnetic_form_factors: Option<PathBuf>,
     /// PCR: which of its patterns, from 1.
     pattern: Option<usize>,
     /// PCR: goniometer radius in mm.
@@ -692,21 +694,19 @@ impl Server {
             radius_mm: asked.radius_mm,
             drop_unsupported: asked.drop_unsupported,
         };
-        let data = asked.data.as_deref().map(|data| self.folders.input(data));
+        let [data, table] = [&asked.data, &asked.magnetic_form_factors]
+            .map(|path| path.as_deref().map(|path| self.folders.input(path)));
+        let beside = Beside {
+            data: data.as_deref(),
+            magnetic_form_factors: table.as_deref(),
+        };
         let place = |opened: &Opened| {
             self.put(opened, asked.base_revision, |project, caller| {
                 project.import(caller, path.to_owned(), &opened.project)
             })
         };
         let folders = &self.folders;
-        let read = read_pcr(
-            path,
-            data.as_deref(),
-            &options,
-            folders,
-            &self.reader,
-            place,
-        )?;
+        let read = read_pcr(path, beside, &options, folders, &self.reader, place)?;
         answer(&Changed {
             revision: read.placed.revision,
             notes: read.notes,
@@ -902,8 +902,11 @@ impl Server {
                 asked.drop_unsupported,
             ];
             if pcr.contains(&true) {
+                asked.magnetic_form_factors.is_some(),
                 return Err(
-                    "`data`, `pattern`, `radius_mm` and `drop_unsupported` are for a PCR".into(),
+                    "`data`, `magnetic_form_factors`, `pattern`, `radius_mm` and \
+                     `drop_unsupported` are for a PCR"
+                        .into(),
                 );
             }
             let base = asked.base_revision.ok_or("give base_revision")?;

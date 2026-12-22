@@ -522,6 +522,57 @@ fn a_pcr_file_is_imported_with_its_notes() {
 }
 
 #[test]
+fn a_pcr_file_with_moments_takes_the_table_of_form_factors() {
+    let folder = folder("moments");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = source.join("../hrpd-pcr/tests/data/magnetic.pcr");
+    std::fs::copy(source, folder.join("model.pcr")).unwrap();
+    // Made up.
+    let ion = json!({
+        "j0": [0.4, 12.0, 0.6, 5.0, 0.0, 1.0, 0.0],
+        "j2": [1.0, 15.0, 0.5, 6.0, 0.0, 1.0, 0.0],
+    });
+    let table = json!({ "Fe3+": ion, "Ho3+": ion });
+    std::fs::write(folder.join("ions.json"), table.to_string()).unwrap();
+    let mut screen = Screen::new("pcr-moments", None);
+    screen.pick(&folder.join("model.pcr"));
+    screen.click("Import");
+    screen.click("FullProf PCR…");
+    screen.until("form", |s| s.sees("Import a FullProf PCR file"));
+    screen.click("Import file");
+    screen.until("refusal", |s| s.sees("fetch-magnetic-form-factors.sh"));
+    screen.harness.run_steps(4);
+    screen.picture("import-moments");
+    screen.pick(&folder.join("ions.json"));
+    screen.click("Choose table…");
+    screen.until("table", |s| s.sees("ions.json"));
+    screen.click("Import file");
+    screen.until("import", |s| !s.session().view().rows.is_empty());
+    let snapshot = &screen.session().view().snapshot;
+    let phases = &snapshot.experiment.patterns[0].setup.phases;
+    let moments = phases.iter().filter_map(|phase| phase.magnetic.as_ref());
+    let moments = json!(moments.collect::<Vec<_>>()).to_string();
+    assert!(moments.contains("\"Fe3+\""), "{moments}");
+
+    let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
+    session.send(Action::Serve(0), 0, Subject::Window);
+    let serving = until("server", || session.place().server.clone());
+    let client = Client::new(&serving);
+    let refused = client.call("import_model", json!({ "path": "model.pcr" }));
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.contains("scripts/fetch-magnetic-form-factors.sh"),
+        "{refused}"
+    );
+    let asked = json!({
+        "path": "model.pcr", "magnetic_form_factors": "ions.json", "base_revision": 0,
+    });
+    client.call("import_model", asked).unwrap();
+    let models = client.call("list_models", json!({})).unwrap();
+    assert!(models["in_use"].to_string().contains("Fe3+"), "{models}");
+}
+
+#[test]
 fn a_command_with_a_calculation_does_not_hold_the_window() {
     let path = folder("fluid").join("p.json");
     save(&project(30_000), &path);
