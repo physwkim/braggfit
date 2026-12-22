@@ -567,6 +567,22 @@ impl Terms {
     pub fn new(setup: &Setup, floor: f64) -> Result<Self, EngineError> {
         let x = &setup.data.two_theta;
         let ends = [x[0], x[x.len() - 1]];
+        let directional = |term: &Arc<dyn Term>| {
+            matches!(
+                term.spec(),
+                Some(TermSpec::Extinction {
+                    model: ExtinctionModel::Anisotropic,
+                    ..
+                })
+            )
+        };
+        let crystal = IntensityList::of(setup).is_some_and(|list| list.kind == ListKind::Crystal);
+        if !crystal && setup.terms.iter().any(directional) {
+            return Err(EngineError::Unsupported(
+                "an extinction that depends on the direction needs the intensities of a crystal"
+                    .into(),
+            ));
+        }
         if let Some(bank) = TimeOfFlight::of(setup) {
             bank.check(setup)?;
             let bank = Arc::new(Bank::new(&bank)?.over(ends)?);

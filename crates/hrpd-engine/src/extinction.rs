@@ -2,8 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::harmonics::Metric;
 use crate::model::Phase;
-use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
+use crate::terms::{Condition, Effect, Parameter, Ray, Term, TermSpec};
 
 /// Å per electron: the classical electron radius of CODATA 2022.
 pub const ELECTRON: f64 = 2.817_940_320_5e-5;
@@ -24,15 +25,36 @@ pub enum ExtinctionModel {
     Sabine,
     /// (1 + 0.001 X |F|² λ³ / sin 2θ)^-½ on the intensity: the correction of SHELXL.
     Empirical,
+    /// `Empirical` with X = (X₁₁h² + X₂₂k² + X₃₃l² + X₁₂hk + X₁₃hl + X₂₃kl) d² for each
+    /// reflection of a crystal: the form of FullProf, known from comparisons, not from its manual.
+    /// They start from the same X in all directions. The shape of a crystal need not have the
+    /// symmetry of its structure, so none is tied.
+    Anisotropic,
 }
 
-/// Its parameter is `<phase>/extinction`.
+/// The largest index of the directions in which X must not be negative.
+const GRID: i32 = 3;
+const PAIRS: [(&str, usize, usize); 6] = [
+    ("11", 0, 0),
+    ("22", 1, 1),
+    ("33", 2, 2),
+    ("12", 0, 1),
+    ("13", 0, 2),
+    ("23", 1, 2),
+];
+
+fn forms(hkl: [f64; 3]) -> [f64; 6] {
+    PAIRS.map(|(_, i, j)| hkl[i] * hkl[j])
+}
+
+/// Its parameter is `<phase>/extinction`, or six from `<phase>/extinction11` to `23`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Extinction {
     phase: usize,
     name: String,
     model: ExtinctionModel,
     start: f64,
+    cell: [f64; 6],
 }
 
 /// A factor that depends on the reflection it is applied to.
@@ -52,17 +74,54 @@ impl Extinction {
             name: format!("{}/extinction", phase.name),
             model,
             start,
+            cell: phase.cell(),
         }
     }
 }
 
 impl Term for Extinction {
     fn parameters(&self) -> Vec<Parameter> {
+        if self.model == ExtinctionModel::Anisotropic {
+            let metric = Metric::new(self.cell);
+            let square = |hkl: [f64; 3]| metric.q_squared(hkl).0;
+            let start = |i: usize, j: usize| {
+                let unit = |n: usize| std::array::from_fn(|k| f64::from(u8::from(k == n)));
+                if i == j {
+                    return square(unit(i));
+                }
+                let both = std::array::from_fn(|k| f64::from(u8::from(k == i || k == j)));
+                square(both) - square(unit(i)) - square(unit(j))
+            };
+            let own = PAIRS.map(|(label, i, j)| Parameter {
+                intensity_only: true,
+                ..Parameter::new(&format!("{}{label}", self.name), self.start * start(i, j))
+            });
+            return own.to_vec();
+        }
         vec![Parameter {
             limits: [0.0, f64::INFINITY],
             intensity_only: true,
             ..Parameter::new(&self.name, self.start)
         }]
+    }
+
+    fn conditions(&self, _: &[f64]) -> Vec<Condition> {
+        if self.model != ExtinctionModel::Anisotropic {
+            return Vec::new();
+        }
+        let metric = Metric::new(self.cell);
+        let condition = |hkl: [i32; 3]| {
+            let index = hkl.map(f64::from);
+            let q = metric.q_squared(index).0;
+            let names = PAIRS.map(|(label, ..)| format!("{}{label}", self.name));
+            Condition {
+                offset: 0.0,
+                terms: names.into_iter().zip(forms(index).map(|f| f / q)).collect(),
+                slack: 1.0e-9,
+                broken: format!("{}: the extinction is negative along {hkl:?}", self.name),
+            }
+        };
+        directions().map(condition).collect()
     }
 
     fn spec(&self) -> Option<TermSpec> {
@@ -81,7 +140,7 @@ impl Term for Extinction {
                  plane of diffraction",
                 self.name
             )],
-            ExtinctionModel::Empirical => Vec::new(),
+            ExtinctionModel::Empirical | ExtinctionModel::Anisotropic => Vec::new(),
         }
     }
 
@@ -99,9 +158,17 @@ impl Term for Extinction {
         let (sin, cos) = ray.two_theta.to_radians().sin_cos();
         let degree = 1f64.to_radians();
         Some(match self.model {
-            ExtinctionModel::Empirical => {
+            ExtinctionModel::Empirical | ExtinctionModel::Anisotropic => {
                 let rate = 1.0e-3 * wavelength.powi(3) / sin;
-                let base = 1.0 + rate * values[0] * square;
+                let (x, by_x, x_by_cell) = if self.model == ExtinctionModel::Empirical {
+                    (values[0], vec![1.0], [0.0; 6])
+                } else {
+                    let (q, q_by_cell) = Metric::new(ray.cell).q_squared(ray.hkl);
+                    let by_x = forms(ray.hkl).map(|form| form / q);
+                    let x: f64 = by_x.iter().zip(values).map(|(a, b)| a * b).sum();
+                    (x, by_x.to_vec(), q_by_cell.map(|by| -x * by / q))
+                };
+                let base = 1.0 + rate * x * square;
                 let value = base.sqrt().recip();
                 // By `base`.
                 let slope = -0.5 * value / base;
@@ -110,10 +177,10 @@ impl Term for Extinction {
                         value,
                         by_two_theta: -slope * (base - 1.0) * cos / sin * degree,
                         by_wavelength: 3.0 * slope * (base - 1.0),
-                        by_cell: [0.0; 6],
-                        by_parameters: vec![slope * rate * square],
+                        by_cell: x_by_cell.map(|by| slope * rate * square * by),
+                        by_parameters: by_x.iter().map(|by| slope * rate * square * by).collect(),
                     },
-                    by_square: slope * rate * values[0],
+                    by_square: slope * rate * x,
                 }
             }
             ExtinctionModel::Sabine => {
@@ -138,6 +205,20 @@ impl Term for Extinction {
             }
         })
     }
+}
+
+/// One of each pair of opposite directions, without multiples.
+fn directions() -> impl Iterator<Item = [i32; 3]> {
+    let range = -GRID..=GRID;
+    let all = range.clone().flat_map(move |h| {
+        let range = range.clone();
+        let own = range.clone();
+        own.flat_map(move |k| range.clone().map(move |l| [h, k, l]))
+    });
+    all.filter(|&hkl| {
+        let single = (2..=GRID).all(|n| hkl.iter().any(|i| i % n != 0));
+        single && hkl > [0, 0, 0]
+    })
 }
 
 /// Å³, and its derivatives by a, b, c, α, β, γ (degrees).

@@ -93,6 +93,14 @@ fn twinned() -> Setup {
     list(ListKind::Crystal, observations)
 }
 
+/// The same with another extinction in each direction.
+fn directional() -> Setup {
+    let mut own = twinned();
+    let term = Extinction::new(0, &own.phases[0], ExtinctionModel::Anisotropic, 0.02);
+    own.terms[1] = Arc::new(term);
+    own
+}
+
 fn clusters() -> Setup {
     let all: Vec<_> = hkls(6).map(single).collect();
     list(
@@ -102,7 +110,13 @@ fn clusters() -> Setup {
 }
 
 /// What is refined, its true value and how far off it starts.
-const TRUTH: [(&str, f64, f64); 15] = [
+const TRUTH: [(&str, f64, f64); 21] = [
+    ("extinction11", 0.0009, 0.0002),
+    ("extinction22", 0.0006, 0.0002),
+    ("extinction33", 0.0004, 0.0001),
+    ("extinction12", 0.0003, -0.0001),
+    ("extinction13", -0.0002, 0.0001),
+    ("extinction23", 0.0001, 0.0001),
     ("scale", 0.4, 0.05),
     ("extinction", 0.02, 0.005),
     ("twin2", 0.35, 0.05),
@@ -187,6 +201,11 @@ fn recovers_the_truth(experiment: Experiment, parameters: usize) {
 #[test]
 fn a_twinned_crystal_recovers_the_truth() {
     recovers_the_truth(Experiment::from(twinned()), 15);
+}
+
+#[test]
+fn an_extinction_that_depends_on_the_direction_is_recovered() {
+    recovers_the_truth(Experiment::from(directional()), 20);
 }
 
 #[test]
@@ -307,6 +326,11 @@ fn pulls_of_a_twinned_crystal_are_standard_normal() {
 }
 
 #[test]
+fn pulls_of_a_directional_extinction_are_standard_normal() {
+    pulls_are_standard_normal(Experiment::from(directional()), [0.458, 0.689, 1.337]);
+}
+
+#[test]
 fn pulls_of_powder_clusters_are_standard_normal() {
     pulls_are_standard_normal(Experiment::from(clusters()), [0.446, 0.696, 1.328]);
 }
@@ -339,6 +363,14 @@ fn a_list_that_makes_no_sense_is_refused() {
     assert!(missing.contains("none with the number 1000"), "{missing}");
     let background = said(|own| own.background_terms = 2);
     assert!(background.contains("a background"), "{background}");
+    let powder = said(|own| {
+        let term = Extinction::new(0, &own.phases[0], ExtinctionModel::Anisotropic, 0.0);
+        own.terms[1] = Arc::new(term);
+    });
+    assert!(
+        powder.contains("needs the intensities of a crystal"),
+        "{powder}"
+    );
     let far = said(|own| {
         own.lines = vec![Line::sharp(5.0)];
         own.phases[0].anomalous.table = false;

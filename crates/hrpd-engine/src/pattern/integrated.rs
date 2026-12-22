@@ -453,6 +453,35 @@ mod tests {
     }
 
     #[test]
+    fn derivatives_of_an_extinction_by_direction_match_finite_differences() {
+        for cif in ["general.cif", "oblique.cif"] {
+            let mut own = list(of(cif, X_RAYS), ListKind::Crystal, twinned(some(&[0])));
+            let term = Extinction::new(0, &own.phases[0], ExtinctionModel::Anisotropic, 0.02);
+            own.terms.push(Arc::new(term));
+            check(&own, &[("g/twin2", 0.3), ("g/extinction12", 2.0e-4)]);
+        }
+    }
+
+    /// Equal in all directions it is the isotropic one.
+    #[test]
+    fn an_extinction_by_direction_starts_as_the_isotropic_one() {
+        let of_model = |model| {
+            let mut own = list(
+                of("oblique.cif", X_RAYS),
+                ListKind::Crystal,
+                twinned(some(&[0])),
+            );
+            let term = Extinction::new(0, &own.phases[0], model, 0.02);
+            own.terms.push(Arc::new(term));
+            at_the_start(&own).1
+        };
+        same(
+            &of_model(ExtinctionModel::Anisotropic),
+            &of_model(ExtinctionModel::Empirical),
+        );
+    }
+
+    #[test]
     fn derivatives_of_satellites_in_a_list_match_finite_differences() {
         let waves: [(&[[f64; 3]], &[i32]); 3] = [
             (&[[0.0; 3]], &[0]),
