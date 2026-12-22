@@ -30,14 +30,21 @@ pub struct Parameter {
     pub name: String,
     pub default: f64,
     pub limits: [f64; 2],
+    /// Changes nothing but intensities, so that a Le Bail extraction cannot determine it.
+    pub intensity_only: bool,
+    /// What to say when it is refined.
+    pub caution: Option<String>,
 }
 
 impl Parameter {
-    fn new(name: &str, default: f64) -> Self {
+    #[must_use]
+    pub fn new(name: &str, default: f64) -> Self {
         Self {
             name: name.to_owned(),
             default,
             limits: UNLIMITED,
+            intensity_only: false,
+            caution: None,
         }
     }
 }
@@ -594,10 +601,10 @@ impl Shape for PseudoVoigt {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const RAY: Ray = Ray {
+    pub(crate) const RAY: Ray = Ray {
         phase: 0,
         hkl: [1, 2, 3],
         cell: [4.0, 5.0, 6.0, 90.0, 100.0, 90.0],
@@ -616,7 +623,7 @@ mod tests {
         assert!((analytic - numeric).abs() < 1.0e-6 * scale, "{what}");
     }
 
-    fn check(name: &str, values: &[f64], effect: &dyn Fn(f64, &[f64]) -> Effect) {
+    pub(crate) fn check(name: &str, values: &[f64], effect: &dyn Fn(f64, &[f64]) -> Effect) {
         for two_theta in [10.0, 80.0, 150.0] {
             let at = effect(two_theta, values);
             assert_eq!(at.by_parameters.len(), values.len());

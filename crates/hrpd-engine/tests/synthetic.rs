@@ -1,9 +1,10 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Cancel, EngineError, Formula, Line, Outcome, Params, Phase, Sampling, Setup, State,
-    Status, Weighting, lebail, rietveld,
+    Anomalous, Cancel, Capillary, EngineError, Formula, Line, Outcome, Params, Phase, Sampling,
+    Setup, State, Status, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -50,6 +51,7 @@ fn start_offset(name: &str) -> f64 {
         "pattern/U" | "pattern/V" => 0.001,
         "pattern/W" => 0.001,
         "pattern/X" | "pattern/Y" => 0.008,
+        "pattern/muR" => 0.3,
         "pattern/zero" => -0.02,
         "pattern/background/0" => 10.0,
         "pattern/background/1" => 10.0,
@@ -217,6 +219,24 @@ const ANOMALOUS: Case = Case {
     ..RIETVELD
 };
 
+/// μR is refined with the scale and a displacement parameter, which imitate it.
+const CAPILLARY: Case = Case {
+    prepare: |setup| setup.terms = vec![Arc::new(Capillary::new(1.5))],
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/muR", 1.5),
+        ("pattern/W", 0.003),
+        ("pattern/zero", 0.031),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
@@ -345,6 +365,16 @@ fn anomalous_recovers_the_truth() {
 #[test]
 fn anomalous_pulls_are_standard_normal() {
     pulls_are_standard_normal(&ANOMALOUS, [0.427, 0.708, 1.313]);
+}
+
+#[test]
+fn capillary_recovers_the_truth() {
+    recovers_the_truth(&CAPILLARY);
+}
+
+#[test]
+fn capillary_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&CAPILLARY, [0.432, 0.705, 1.316]);
 }
 
 /// Without f′ and f″, |F|² of a reflection does not depend on the wavelength.

@@ -32,7 +32,7 @@ pub(crate) fn count(sampling: Sampling, fwhm: f64) -> Result<usize, EngineError>
 }
 
 /// Nodes on (-1, 1) in ascending order and weights that sum to 1.
-fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
     let nodes = (0..n).map(|i| {
         let mut x = -(std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
         let mut slope = 1.0;

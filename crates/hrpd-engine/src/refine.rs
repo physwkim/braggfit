@@ -143,10 +143,10 @@ pub fn lebail(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome
     let params = Resolved::new(params)?.params;
     let model = Model::new(setup)?;
     for (name, param) in &params {
-        if model.is_structural(name) && !matches!(param.state, State::Fixed) {
-            return Err(EngineError::Unsupported(format!(
-                "{name} is not a Le Bail parameter"
-            )));
+        if param.state != State::Fixed
+            && let Some(reason) = model.no_lebail(name)
+        {
+            return Err(EngineError::Unsupported(reason));
         }
     }
     settle(
@@ -393,6 +393,7 @@ fn refine(
         }
     }
     let mut warnings: Vec<String> = model.shape_warning(refined)?.into_iter().collect();
+    warnings.extend(model.cautions(params));
     if extracted.is_none() {
         warnings.extend(model.scattering_warnings());
     }

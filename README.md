@@ -41,6 +41,10 @@ from the table; without the key both are zero. f′ contains the relativistic co
 tables differ by up to 0.6 electrons for Pb and 0.3 for La even with the same correction. A line within
 1 % or 100 eV of an absorption edge prints a warning, a line on the edge or outside the table is an error.
 
+`[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
+corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
+fixed: over a limited range of angles the scale and the displacement parameters imitate it.
+
 Rebin mythen-reduce data to 0.010° before refining: at 0.003° neighbouring bins of a merged 4B pattern
 correlate by 0.4 and the esds are too small by a factor of about 1.3; at 0.010° the correlation is 0.07.
 

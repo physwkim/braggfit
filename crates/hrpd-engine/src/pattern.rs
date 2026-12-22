@@ -358,11 +358,27 @@ impl<'a> Model<'a> {
         self.entries.iter().map(|(name, e)| (name, e.default))
     }
 
-    pub fn is_structural(&self, name: &str) -> bool {
-        matches!(
-            self.entries.get(name).map(|e| e.slot),
-            Some(Slot::Scale(_) | Slot::Coordinate(..) | Slot::Occupancy(..) | Slot::UIso(..))
-        )
+    /// Why a Le Bail extraction cannot determine a parameter.
+    pub fn no_lebail(&self, name: &str) -> Option<String> {
+        match self.entries.get(name)?.slot {
+            Slot::Scale(_) | Slot::Coordinate(..) | Slot::Occupancy(..) | Slot::UIso(..) => {
+                Some(format!("{name} is not a Le Bail parameter"))
+            }
+            Slot::Term(i) if self.terms.parameters[i].intensity_only => Some(format!(
+                "{name} is not a Le Bail parameter: it changes only the intensities, which the \
+                 extraction leaves free"
+            )),
+            _ => None,
+        }
+    }
+
+    /// What the terms say about the parameters that are not fixed.
+    pub fn cautions(&self, params: &Params) -> Vec<String> {
+        let parameters = self.terms.parameters.iter();
+        parameters
+            .filter(|p| params[&p.name].state != State::Fixed)
+            .filter_map(|p| p.caution.clone())
+            .collect()
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -1339,7 +1355,7 @@ mod tests {
         };
         let mut failed = Vec::new();
         for name in params.keys() {
-            if !structural && model.is_structural(name) {
+            if !structural && model.no_lebail(name).is_some() {
                 continue;
             }
             let wanted = [name.clone()];

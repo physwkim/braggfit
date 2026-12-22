@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use hrpd_engine::{
-    Anomalous, EngineError, Formula, Line, Phase, Sampling, Setup, State, Weighting,
+    Anomalous, Capillary, EngineError, Formula, Line, Phase, Sampling, Setup, State, Term,
+    Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
@@ -17,6 +19,7 @@ pub type Error = Box<dyn std::error::Error>;
 pub struct Input {
     data: Data,
     instrument: Instrument,
+    specimen: Option<Specimen>,
     #[serde(default)]
     model: Model,
     #[serde(rename = "phase")]
@@ -63,6 +66,26 @@ struct Instrument {
     polarization: Polarization,
     axial: Option<[f64; 2]>,
     radius_mm: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Specimen {
+    /// At right angles to a parallel beam and wholly in it.
+    Capillary {
+        /// Adds `pattern/muR`.
+        mu_r: Option<f64>,
+    },
+}
+
+impl Specimen {
+    fn terms(&self) -> Vec<Arc<dyn Term>> {
+        match *self {
+            Self::Capillary { mu_r } => (mu_r.into_iter())
+                .map(|mu_r| Arc::new(Capillary::new(mu_r)) as Arc<dyn Term>)
+                .collect(),
+        }
+    }
 }
 
 /// Either the fraction p of the factor p + (1 − p)cos²2θ, or `"corrected"` for data
@@ -267,7 +290,7 @@ impl Input {
             phases,
             background_terms: self.model.background_terms,
             max_iterations: self.model.max_iterations,
-            terms: Vec::new(),
+            terms: (self.specimen.iter()).flat_map(Specimen::terms).collect(),
         })?;
         if let Some(weighting) = &self.data.weighting {
             let weighting = match weighting.as_str() {
@@ -453,5 +476,18 @@ mod tests {
             let error = anomalous(entry).unwrap_err().to_string();
             assert!(error.starts_with(message), "{error}");
         }
+    }
+
+    #[test]
+    fn a_capillary_has_a_parameter_when_its_absorption_is_given() {
+        let value = |specimen: &str| {
+            let project = project(specimen).unwrap();
+            (project.snapshot().params.get("pattern/muR")).map(|p| (p.value, p.state.clone()))
+        };
+        assert_eq!(value(""), None);
+        assert_eq!(value("[specimen.capillary]"), None);
+        let given = value("[specimen.capillary]\nmu_r = 0.7");
+        assert_eq!(given, Some((0.7, State::Fixed)));
+        assert!(project("[specimen.capillary]\nmuR = 0.7").is_err());
     }
 }

@@ -1,8 +1,9 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use hrpd_engine::{
-    Cancel, Line, Params, Phase, Sampling, Setup, State, calculate, initial_parameters, lebail,
-    rietveld,
+    Cancel, Capillary, Line, Params, Phase, Sampling, Setup, State, calculate, initial_parameters,
+    lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -73,4 +74,29 @@ fn intensities_held_at_zero_are_reported() {
     println!("{:?}", outcome.warnings);
     assert_eq!(outcome.warnings.len(), 1);
     assert!(outcome.warnings[0].starts_with("1 of 2 "));
+}
+
+#[test]
+fn refining_the_absorption_is_cautioned_and_refused_without_a_structure() {
+    let (mut setup, mut params) = pattern(5.0, None);
+    setup.terms = vec![Arc::new(Capillary::new(1.0))];
+    params.extend(
+        (initial_parameters(&setup).unwrap().into_iter()).filter(|(name, _)| name == "pattern/muR"),
+    );
+    let cautioned = |params: &Params| {
+        let outcome = rietveld(&setup, params, &Cancel::default()).unwrap();
+        (outcome.warnings.iter()).any(|w| w.starts_with("pattern/muR is refined"))
+    };
+    assert!(!cautioned(&params));
+    params.get_mut("pattern/muR").unwrap().state = State::Free {
+        min: None,
+        max: None,
+    };
+    assert!(cautioned(&params));
+    let error = lebail(&setup, &params, &Cancel::default()).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.starts_with("pattern/muR is not a Le Bail parameter: it changes only"),
+        "{error}"
+    );
 }

@@ -8,9 +8,8 @@ impl Term for Made {
     fn parameters(&self) -> Vec<Parameter> {
         [("g/made/k", 0.0), ("g/made/shift", 0.0), ("g/made/s", 0.0)]
             .map(|(name, default)| Parameter {
-                name: name.into(),
-                default,
                 limits: [-1.0, 1.0],
+                ..Parameter::new(name, default)
             })
             .into()
     }

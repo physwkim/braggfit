@@ -1,5 +1,6 @@
 //! The only crate that talks to PhaseSmith.
 
+mod absorption;
 mod anomalous;
 mod fit;
 #[cfg(test)]
@@ -13,6 +14,7 @@ mod stats;
 mod terms;
 mod tie;
 
+pub use absorption::Capillary;
 pub use anomalous::Anomalous;
 pub use model::{
     Cancel, Line, Outcome, Param, Params, Phase, Sampling, Setup, Site, State, Status, Value,
