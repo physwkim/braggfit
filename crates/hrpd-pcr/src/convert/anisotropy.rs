@@ -793,6 +793,7 @@ fn shifts(
         1 | -1 => {
             let axis = reader.plain(1)[0];
             let param = first[0];
+            idle(&first[1..], SHIFTS, log);
             if !is_active(param) {
                 return None;
             }
@@ -835,6 +836,7 @@ fn shifts(
             Some(format!("shifts = [{{ {} }}]", rule.toml()))
         }
         _ => {
+            idle(first, SHIFTS, log);
             let class = model.signum() * (model.abs() - 100);
             let (Some(two), Some(four)) = (quadratic(class), quartic(class)) else {
                 return refuse(&format!("model {model}"), log);
@@ -858,6 +860,15 @@ fn shifts(
 }
 
 const SIZE: &str = "hkl-dependent size";
+const SHIFTS: &str = "Shift1 to Shift3";
+const STRAINS: &str = "Str1 to Str3";
+
+fn idle(params: &[Param], item: &'static str, log: &mut Log) {
+    if let Some(param) = active(params) {
+        let reason = "those that the model does not use have no effect and are left out";
+        log.note(param.line, item, reason);
+    }
+}
 
 /// The whole of a size is Lorentzian; the engine's value is the program's SZ then.
 fn size(
@@ -938,6 +949,7 @@ fn size(
             entry("", &format!(", extra = [{}]", rules.join(", ")), links)
         }
         15..=22 => {
+            idle(&[general], "LorSiz", log);
             let (order, labels) = harmonics(model)?;
             let params = reader.coded(match model {
                 22 => 6,
@@ -1064,8 +1076,18 @@ fn strain(
     let forms = |list, params: &[Param], links: &mut Links, log: &mut Log| {
         crystal.forms(&format!("{owner}/s"), list, params, links, log)
     };
+    if kind == 2 && model != 0 {
+        active(&three)?;
+        let reason = "Str 2 with a strain model: the manual does not give the law of the program";
+        return refuse(reason, log);
+    }
+    if kind != 0 {
+        idle(&three, STRAINS, log);
+    }
     if matches!(kind, 1 | -1) && model != 0 {
-        let list = quartic(model)?;
+        let Some(list) = quartic(model) else {
+            return refuse(&format!("strain model {model}"), log);
+        };
         let params = reader.coded(list.len());
         active(&params)?;
         if let Err(reason) = forms(list, &params, links, log) {
@@ -1078,7 +1100,7 @@ fn strain(
         let param = active(&three)?;
         if model == 0 {
             let reason = "have no effect without a model and are left out";
-            log.note(param.line, "Str1 to Str3", reason);
+            log.note(param.line, STRAINS, reason);
             return None;
         }
         let mut params = three.to_vec();
@@ -1086,6 +1108,11 @@ fn strain(
             reader.blocks.next();
         } else if model > 8 {
             params.extend(reader.coded(5));
+        }
+        match model {
+            1 | 2 => idle(&three[1..], STRAINS, log),
+            10 => idle(&params[6..], "Str7 and Str8", log),
+            _ => {}
         }
         let Some(correlated) = covariance(model, crystal.lengths) else {
             return refuse(&format!("strain model {model}"), log);
