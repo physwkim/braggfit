@@ -145,7 +145,9 @@ impl Links {
                 || ["size_", "shift_", "variance_", "lorentzian_"]
                     .iter()
                     .any(|p| label.starts_with(p))
-                || label.strip_prefix('s').is_some_and(coefficient)
+                || ["s", "strain"]
+                    .iter()
+                    .any(|p| label.strip_prefix(p).is_some_and(coefficient))
         };
         for phase in phases {
             let owned = scopes.iter().map(|scope| format!("{scope}/{phase}/"));

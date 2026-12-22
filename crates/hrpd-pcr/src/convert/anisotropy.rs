@@ -421,15 +421,24 @@ struct Product {
     form: Form,
 }
 
-/// The variance of 1/d² in the strain models of correlated metric parameters, whose standard
-/// deviations each multiply a form of the second degree. In models 1 to 6 the program takes them
-/// of the relative lengths, and so Δ(1/d²) = 2·e·(h/a)².
-fn covariance(model: i32, [a, b, c]: [f64; 3]) -> Option<Vec<Product>> {
-    /// Of two deviations: a number or a parameter.
-    enum By {
-        Number(f64),
-        Param(usize),
-    }
+/// Correlation of two deviations: a number or a parameter of the program.
+#[derive(Clone, Copy)]
+enum By {
+    Number(f64),
+    Param(usize),
+}
+
+/// The variance of 1/d² in the strain models of correlated metric parameters. Each of the first
+/// parameters is the standard deviation of what multiplies one of the forms.
+struct Covariance {
+    /// Of the second degree.
+    forms: Vec<Form>,
+    correlations: Vec<(usize, usize, By)>,
+}
+
+/// In models 1 to 6 the program takes the deviations of the relative lengths, and so
+/// Δ(1/d²) = 2·e·(h/a)².
+fn covariance(model: i32, [a, b, c]: [f64; 3]) -> Option<Covariance> {
     use By::{Number, Param};
     let form =
         |parts: &[(&str, f64)]| -> Form { parts.iter().map(|&(p, x)| (powers(p), x)).collect() };
@@ -468,24 +477,34 @@ fn covariance(model: i32, [a, b, c]: [f64; 3]) -> Option<Vec<Product>> {
         }
         _ => return None,
     };
-    let squares = forms.iter().enumerate().map(|(i, form)| Product {
-        params: vec![i, i],
-        form: product(form, form),
-    });
-    let pairs = correlations.into_iter().map(|(i, j, by)| {
-        let mut params = vec![i, j];
-        let factor = match by {
-            Number(x) => x,
-            Param(at) => {
-                params.push(at);
-                1.0
-            }
-        };
-        let mut form = product(&forms[i], &forms[j]);
-        form.values_mut().for_each(|x| *x *= 2.0 * factor);
-        Product { params, form }
-    });
-    Some(squares.chain(pairs).collect())
+    Some(Covariance {
+        forms,
+        correlations,
+    })
+}
+
+impl Covariance {
+    fn products(&self) -> Vec<Product> {
+        let forms = &self.forms;
+        let squares = forms.iter().enumerate().map(|(i, form)| Product {
+            params: vec![i, i],
+            form: product(form, form),
+        });
+        let pairs = self.correlations.iter().map(|&(i, j, by)| {
+            let mut params = vec![i, j];
+            let factor = match by {
+                By::Number(x) => x,
+                By::Param(at) => {
+                    params.push(at);
+                    1.0
+                }
+            };
+            let mut form = product(&forms[i], &forms[j]);
+            form.values_mut().for_each(|x| *x *= 2.0 * factor);
+            Product { params, form }
+        });
+        squares.chain(pairs).collect()
+    }
 }
 
 impl Crystal {
@@ -558,6 +577,61 @@ impl Crystal {
         all.all(|p| (of(form, p) - of(&image, p)).abs() <= 1.0e-3 * largest)
             .then_some(())
             .ok_or("a form without the symmetry of the space group")
+    }
+
+    /// The entry of a strain by the program's own parameters, or none if the engine does not take
+    /// them: each form must have the symmetry, and a correlation must be one.
+    fn correlated(
+        &self,
+        owner: &str,
+        strain: &Covariance,
+        params: &[Param],
+        links: &mut Links,
+        log: &mut Log,
+    ) -> Option<String> {
+        let Covariance {
+            forms,
+            correlations,
+        } = strain;
+        for (i, one) in forms.iter().enumerate() {
+            for other in &forms[i..] {
+                self.symmetric(&product(one, other)).ok()?;
+            }
+        }
+        let is_one = |by: By| match by {
+            By::Number(_) => true,
+            By::Param(at) => value(params[at]).abs() <= 1.0,
+        };
+        if !correlations.iter().all(|&(_, _, by)| is_one(by)) {
+            return None;
+        }
+        // A deviation below zero is one above it with the opposite correlations.
+        let sign = |i: usize| if value(params[i]) < 0.0 { -1.0 } else { 1.0 };
+        let mut set = |name: String, by: By, gain: f64| match by {
+            By::Number(x) => links.set(name, gain * x),
+            By::Param(at) => {
+                links.set(&name, gain * value(params[at]));
+                links.refine(name, params[at], Unit::scale(gain), log);
+            }
+        };
+        for i in 0..forms.len() {
+            set(format!("{owner}/strain{}", i + 1), By::Param(i), sign(i));
+        }
+        for &(i, j, by) in correlations {
+            let name = format!("{owner}/strain{}_{}", i + 1, j + 1);
+            set(name, by, sign(i) * sign(j));
+        }
+        links.set(format!("{owner}/strain_mixing"), 0.0);
+        let component = |form: &Form| {
+            let form = ["200", "020", "002", "011", "101", "110"]
+                .map(|p| form.get(&powers(p)).copied().unwrap_or(0.0));
+            format!("{{ form = {form:?}, start = 1e-4 }}")
+        };
+        let components: Vec<String> = forms.iter().map(component).collect();
+        Some(format!(
+            "correlated_strain = {{ components = [{}], mixing = 0 }}",
+            components.join(", ")
+        ))
     }
 
     /// The same as [`Crystal::forms`] for a sum of products of the program's parameters. A
@@ -997,9 +1071,14 @@ fn strain(
         } else if model > 8 {
             params.extend(reader.coded(5));
         }
-        let Some(terms) = covariance(model, crystal.lengths) else {
+        let Some(correlated) = covariance(model, crystal.lengths) else {
             return refuse(&format!("strain model {model}"), log);
         };
+        let own = crystal.correlated(owner, &correlated, &params, links, log);
+        if own.is_some() {
+            return own;
+        }
+        let terms = correlated.products();
         if let Err(reason) = crystal.products(&format!("{owner}/s"), &terms, &params, links, log) {
             return refuse(reason, log);
         }

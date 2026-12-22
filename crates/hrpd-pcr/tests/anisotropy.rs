@@ -109,14 +109,21 @@ fn forms_of_another_symmetry_are_left_out() {
 
 #[test]
 fn strain_of_two_axes() {
-    let (_, p, _) = converted(&Terms {
+    let (phase, p, _) = converted(&Terms {
         strain: ("8 7 0.25", 8),
         lines: "0 0\n",
         ..NONE
     });
-    check(&p, "s400", 64.0);
-    check(&p, "s004", 49.0);
-    check(&p, "s202", 28.0);
+    assert_eq!(
+        forms(&phase),
+        [
+            [1.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+        ]
+    );
+    check(&p, "strain1", 8.0);
+    check(&p, "strain2", 7.0);
+    check(&p, "strain1_2", 0.25);
     check(&p, "strain_mixing", 0.0);
 }
 
@@ -344,6 +351,18 @@ fn indices_that_the_program_would_ignore_are_noted() {
 
 /// Parameters of a phase of a = 4, b, c = 5 Å with a strain model.
 fn strained(group: &str, b: f64, strain: &str, codes: &str, lines: &str) -> (toml::Table, String) {
+    let (_, parameters, notes) = strained_phase(group, b, strain, codes, lines);
+    (parameters, notes)
+}
+
+/// The same with the phase itself before them.
+fn strained_phase(
+    group: &str,
+    b: f64,
+    strain: &str,
+    codes: &str,
+    lines: &str,
+) -> (toml::Table, toml::Table, String) {
     let at = TEXT.find("P 63 m c").unwrap();
     let (cubic, own) = TEXT.split_at(at);
     let cubic = with(
@@ -372,6 +391,7 @@ fn strained(group: &str, b: f64, strain: &str, codes: &str, lines: &str) -> (tom
     let toml: toml::Table = toml::from_str(&result.files[0].1).unwrap();
     let notes: Vec<String> = result.notes.iter().map(ToString::to_string).collect();
     (
+        toml["phase"][1].as_table().unwrap().clone(),
         toml["parameters"].as_table().unwrap().clone(),
         notes.join("\n"),
     )
@@ -395,20 +415,32 @@ fn is_free(p: &toml::Table, name: &str) -> bool {
 const TETRAGONAL: &str = "P 4/m m m";
 const ORTHORHOMBIC: &str = "P m m m";
 
+fn forms(phase: &toml::Table) -> Vec<Vec<f64>> {
+    let components = phase["correlated_strain"]["components"].as_array().unwrap();
+    let form = |c: &toml::Value| c["form"].clone().try_into().unwrap();
+    components.iter().map(form).collect()
+}
+
 #[test]
-fn strain_with_one_parameter_keeps_its_form_in_a_refinement() {
-    // 4·S²/a⁴ of (h² − k²)², a = 4.
-    let (p, _) = strained(TETRAGONAL, 4.0, "8 0 0 1", "191 0 0", "0 0\n");
+fn strain_with_one_parameter() {
+    // 2·S/a² of h² − k², a = 4.
+    let (phase, p, _) = strained_phase(TETRAGONAL, 4.0, "8 0 0 1", "191 0 0", "0 0\n");
+    assert_eq!(forms(&phase), [[0.125, -0.125, 0.0, 0.0, 0.0, 0.0]]);
+    check(&p, "strain1", 8.0);
+    check(&p, "strain_mixing", 0.0);
+    assert!(is_free(&p, "strain1") && !p.contains_key("Hexagonal/s400"));
+}
+
+#[test]
+fn strain_by_deviations_without_the_symmetry_of_the_group() {
+    // S/8 as a standard deviation of a*² and one of b*² opposite to it.
+    let extra = "0 -1 0 0 0\n0 0 0 0 0\n0 0\n";
+    let (phase, p, _) = strained_phase(TETRAGONAL, 4.0, "1 1 0 11", "191 191 0", extra);
+    assert!(phase.contains_key("strain") && !phase.contains_key("correlated_strain"));
     check(&p, "s400", 1.0);
     check(&p, "s220", -2.0);
     check(&p, "s004", 0.0);
     assert!(is_free(&p, "s400"));
-    tied(&p, "s220", "s400", -2.0);
-    // The same with S/8 as a standard deviation of a*² and one of b*² opposite to it.
-    let extra = "0 -1 0 0 0\n0 0 0 0 0\n0 0\n";
-    let (p, _) = strained(TETRAGONAL, 4.0, "1 1 0 11", "191 191 0", extra);
-    check(&p, "s400", 1.0);
-    check(&p, "s220", -2.0);
     tied(&p, "s220", "s400", -2.0);
 }
 
@@ -423,40 +455,72 @@ fn a_strain_that_leaves_the_symmetry_is_left_out() {
 }
 
 #[test]
-fn strain_with_fixed_correlations_of_two_parameters() {
-    // 2·S/a² = 1, 2·S/b² = 3 and 2·S/c² = 2.
-    let (p, notes) = strained(ORTHORHOMBIC, 2.0, "8 6 25 6", "191 201 0", "0 0\n");
+fn strain_with_fixed_correlations() {
+    let (phase, p, notes) = strained_phase(ORTHORHOMBIC, 2.0, "8 6 25 6", "191 201 0", "0 0\n");
+    let expected = [
+        [0.125, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.5, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.08, 0.0, 0.0, 0.0],
+    ];
+    assert_eq!(forms(&phase), expected);
     for (name, value) in [
-        ("s400", 1.0),
-        ("s040", 9.0),
-        ("s004", 4.0),
-        ("s220", -6.0),
-        ("s202", 4.0),
-        ("s022", 0.0),
+        ("strain1", 8.0),
+        ("strain2", 6.0),
+        ("strain3", 25.0),
+        ("strain1_2", -1.0),
+        ("strain1_3", 1.0),
     ] {
         check(&p, name, value);
     }
-    for name in ["s400", "s040", "s220", "s202"] {
-        assert!(is_free(&p, name), "{name}");
-    }
-    assert!(!is_free(&p, "s004") && !is_free(&p, "s022"));
-    assert!(notes.contains("s220 is refined without its tie"), "{notes}");
-    // One codeword that keeps the ratio leaves one parameter.
+    assert!(is_free(&p, "strain1") && is_free(&p, "strain2"));
+    assert!(!is_free(&p, "strain3") && !is_free(&p, "strain1_2"));
+    assert!(!notes.contains("without its tie"), "{notes}");
+    // One codeword leaves one parameter.
     let (p, _) = strained(ORTHORHOMBIC, 2.0, "8 8 0 6", "191 191 0", "0 0\n");
-    tied(&p, "s040", "s400", 16.0);
-    tied(&p, "s220", "s400", -8.0);
+    tied(&p, "strain2", "strain1", 1.0);
+}
+
+#[test]
+fn a_negative_deviation_turns_its_correlations() {
+    let (p, _) = strained(ORTHORHOMBIC, 2.0, "8 -6 25 6", "0 191 0", "0 0\n");
+    check(&p, "strain2", 6.0);
+    check(&p, "strain1_2", 1.0);
+    check(&p, "strain1_3", 1.0);
+    let extra = "0.5 -0.25 0 0 0\n201 211 0 0 0\n0 0\n";
+    let (p, _) = strained(ORTHORHOMBIC, 2.0, "-1 2 3 10", "191 0 0", extra);
+    check(&p, "strain1", 1.0);
+    check(&p, "strain1_2", -0.5);
+    check(&p, "strain1_3", 0.25);
+    assert!(is_free(&p, "strain1_2") && is_free(&p, "strain1_3"));
 }
 
 #[test]
 fn strain_of_a_monoclinic_reciprocal_metric() {
-    let extra = "4 0.5 0.25 0.1 -0.5\n0 0 0 0 0\n0 0\n";
+    let extra = "4 0.5 0.25 0.1 -0.5\n191 201 0 0 0\n0 0\n";
+    let (phase, p, _) = strained_phase("P 1 1 2/m", 4.0, "1 2 3 11", "0 0 0", extra);
+    assert_eq!(forms(&phase)[3], [0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    for (name, value) in [
+        ("strain1", 1.0),
+        ("strain2", 2.0),
+        ("strain3", 3.0),
+        ("strain4", 4.0),
+        ("strain1_2", 0.5),
+        ("strain1_3", 0.25),
+        ("strain2_3", 0.1),
+        ("strain3_4", -0.5),
+    ] {
+        check(&p, name, value);
+    }
+    assert!(is_free(&p, "strain4") && is_free(&p, "strain1_2"));
+    // The engine takes nothing above 1 as a correlation, but the coefficients that follow.
+    let extra = "4 1.5 0.25 0.1 -0.5\n0 0 0 0 0\n0 0\n";
     let (p, _) = strained("P 1 1 2/m", 4.0, "1 2 3 11", "0 0 0", extra);
     for (name, value) in [
         ("s400", 1.0),
         ("s040", 4.0),
         ("s004", 9.0),
         // 2·S1·S2·C1 + S4².
-        ("s220", 18.0),
+        ("s220", 22.0),
         ("s202", 1.5),
         ("s022", 1.2),
         ("s112", -12.0),
