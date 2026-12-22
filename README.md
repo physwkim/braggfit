@@ -191,14 +191,37 @@ The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R
 with components along unit vectors parallel to a, b and c. Parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with
 `_2` for the second k) and `<phase>/kx` to `kz`; only those that the operations leave free exist. In place of `atoms`,
 `modes` takes basis vectors: `images`, and `modes = [{ amplitudes = […], real = 1 }]` with [re, im] of three components
-for each image; their coefficients are `<phase>/<name>/c1` and `s1` for the imaginary part. Magnetic form factors are not
-included; run `scripts/fetch-magnetic-form-factors.sh` or supply your own table or coefficients. The project file keeps
-the coefficients. `magnetic_widths = true` under `[[phase]]` adds `<phase>/magnetic_U`, `_W`, `_X`, `_Y` and `_shift` for the
-magnetic lines alone.
+for each image; their coefficients are `<phase>/<name>/c1` and `s1` for the imaginary part. The project file keeps the
+coefficients of the form factor, not the table. `magnetic_widths = true` under `[[phase]]` adds `<phase>/magnetic_U`,
+`_W`, `_X`, `_Y` and `_shift` for the magnetic lines alone.
 
-In the window the Model tab has a section "Magnetic structure" under each phase of a neutron pattern: enter k, take a
-representation of an atom's site or give moments atom by atom, and choose the form factor's table and ion. For an AI the
-tool `representations` lists the same and `set_model` puts one in the model.
+A magnetic refinement starts from a nuclear one whose scale, cell and widths have converged. The scale stays free: the
+moment is measured against it. No table of magnetic form factors is shipped, because its licence is not settled;
+`scripts/fetch-magnetic-form-factors.sh` fetches one to `data/magnetic-form-factors/`.
+
+- **Window:** the tab Model has "Magnetic structure of …" under each phase of a neutron pattern. Enter k, then take a
+  representation of an atom's site with "Use this representation", or give moments by atom. Choose the table of form
+  factors and enter the ion: until then the form factor is 1 at every angle. Free the coefficients in the tab Parameters
+  and refine.
+- **Command line:** put `[phase.magnetic]` in the input and free the moments after the scale:
+
+  ```toml
+  [[stage]]
+  free = ["A/scale", "pattern/background/*"]
+  [[stage]]
+  free = ["A/Mn/m*"]
+  ```
+
+  `hrpd params` lists the components that the operations leave free, `hrpd rietveld … --save fit.json` keeps the result.
+- **MCP:** `representations` with `{ "atom": "Mn1", "k": [0, 0, 0.5] }` lists them. `set_model` takes one as
+  `"magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1,
+  "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
+  folder that the server was given. Then `set_parameters` with `"refine": true`, `refine` and `get_result`.
+
+The tab Result and `get_result` name before the R values a moment that is zero within its esd, one above that of the free
+ion by more than its esd, and coefficients correlated by more than 0.9. The free ion has g·J for 4f and 5f and 2S for 3d
+by Hund's rules, with the charge in the CIF; without a charge, or for another ion, nothing is compared. Files of a
+sequence and the command line do not have these checks.
 
 - For moments in a phase of their own (`nuclear = false`), tie cell and scale to the nuclear phase; with a cell n times as
   large, its scale is that of the nuclear phase / n². Such a phase has no weight fraction and is not in X-ray patterns.
