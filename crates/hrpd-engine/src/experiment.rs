@@ -57,6 +57,19 @@ impl<'a> Patterns<'a> {
         self.0.iter().map(|&(_, _, setup)| setup)
     }
 
+    /// The same patterns with other setups, one for each.
+    pub(crate) fn with_setups<'b>(&self, setups: &'b [Setup]) -> Patterns<'b>
+    where
+        'a: 'b,
+    {
+        let members = self.0.iter().zip(setups);
+        Patterns(
+            members
+                .map(|(&(name, weight, _), setup)| (name, weight, setup))
+                .collect(),
+        )
+    }
+
     fn check(&self) -> Result<(), EngineError> {
         let refuse = |reason: String| Err(EngineError::Unsupported(reason));
         if self.0.is_empty() {

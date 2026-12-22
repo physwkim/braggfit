@@ -22,6 +22,11 @@ python3 -I scripts/validate-public.py <dir> [set …]  # published real patterns
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
 
+`weighting` under `[data]` is `"sqrt"` for raw counts without a third column, or `"unit"`. `"likelihood"` takes the weights
+from the calculated pattern and repeats the fit until they agree, which finds the maximum of the likelihood of counts:
+√y pulls a fit of few counts per point below the data. It also accepts data with a σ column, whose σ²/y is taken
+as the size of one count. The output then has the deviance.
+
 `hrpd params` lists every parameter by name. In `[parameters]` each one is fixed, free or tied:
 
 ```toml

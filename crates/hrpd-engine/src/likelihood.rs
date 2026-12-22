@@ -10,8 +10,8 @@ const SETTLED: f64 = 1.0e-3;
 
 /// Points that are counts, up to a known factor for each.
 #[derive(Clone, Debug)]
-pub struct Counts<'a> {
-    observed: &'a [f64],
+pub struct Counts {
+    observed: Vec<f64>,
     /// What one count adds to the point.
     unit: Vec<f64>,
 }
@@ -28,10 +28,10 @@ pub struct Maximum<T> {
     pub settled: bool,
 }
 
-impl<'a> Counts<'a> {
+impl Counts {
     /// Without σ the points are the counts themselves. With them, σ² / y is what a count adds; a
     /// point with no counts does not tell, and takes it from the nearest that has some.
-    pub fn new(observed: &'a [f64], sigma: Option<&[f64]>) -> Result<Self, EngineError> {
+    pub fn new(observed: &[f64], sigma: Option<&[f64]>) -> Result<Self, EngineError> {
         if let Some(i) = observed.iter().position(|y| *y < 0.0 || !y.is_finite()) {
             return Err(EngineError::Unsupported(format!(
                 "point {} is {}, which cannot be a number of counts",
@@ -41,7 +41,7 @@ impl<'a> Counts<'a> {
         }
         let Some(sigma) = sigma else {
             return Ok(Self {
-                observed,
+                observed: observed.to_vec(),
                 unit: vec![1.0; observed.len()],
             });
         };
@@ -59,9 +59,17 @@ impl<'a> Counts<'a> {
             nearest.expect("one or two").1
         });
         Ok(Self {
-            observed,
+            observed: observed.to_vec(),
             unit: unit.collect(),
         })
+    }
+
+    /// The points of `other` after the own ones.
+    #[must_use]
+    pub fn followed_by(mut self, other: Self) -> Self {
+        self.observed.extend(other.observed);
+        self.unit.extend(other.unit);
+        self
     }
 
     /// The σ of every point if `calculated` is the truth.

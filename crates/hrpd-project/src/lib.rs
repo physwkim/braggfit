@@ -580,7 +580,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         }
         Command::SetWeighting { pattern, weighting } => {
             let setup = &mut member(&mut next, pattern)?.setup;
-            if setup.data.sigma.is_some() {
+            if setup.data.sigma.is_some() && *weighting != Weighting::Likelihood {
                 return Err(EngineError::Unsupported(
                     "the data carry their own uncertainties".into(),
                 ));

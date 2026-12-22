@@ -206,6 +206,9 @@ pub enum Weighting {
     Sqrt,
     /// σ = 1; uncertainties are then scaled by the reduced χ².
     Unit,
+    /// σ from the calculated pattern, so that the fit ends at the maximum of the likelihood of
+    /// counts. Where the data carry σ, this says how large one count is.
+    Likelihood,
 }
 
 /// What one data point is a measurement of.
@@ -256,7 +259,7 @@ pub enum Radiation {
 pub struct Setup {
     pub data: Arc<Pattern>,
     pub sampling: Sampling,
-    /// Ignored when the data carry σ.
+    /// Ignored when the data carry σ, except [`Weighting::Likelihood`].
     pub weighting: Option<Weighting>,
     /// Source spectrum, never refined. The first line is the reference: scales, positions
     /// and Lorentz-polarization factors are expressed at its wavelength.
@@ -288,7 +291,8 @@ impl Setup {
         self.lines.first().map_or(f64::NAN, |line| line.wavelength)
     }
 
-    /// The σ used in refinement; `None` until a weighting is chosen.
+    /// The σ used in refinement, for [`Weighting::Likelihood`] in the first of its fits; `None`
+    /// until a weighting is chosen.
     #[must_use]
     pub fn sigma(&self) -> Option<Vec<f64>> {
         if let Some(sigma) = &self.data.sigma {
@@ -296,7 +300,9 @@ impl Setup {
         }
         let y = &self.data.intensity;
         self.weighting.map(|weighting| match weighting {
-            Weighting::Sqrt => y.iter().map(|value| value.max(1.0).sqrt()).collect(),
+            Weighting::Sqrt | Weighting::Likelihood => {
+                y.iter().map(|value| value.max(1.0).sqrt()).collect()
+            }
             Weighting::Unit => vec![1.0; y.len()],
         })
     }
@@ -408,6 +414,8 @@ pub struct Fitted {
 pub struct Outcome {
     pub status: Status,
     pub iterations: usize,
+    /// Of the patterns with [`Weighting::Likelihood`]: 2 Σ (y ln(y/c) - (y - c)) in counts.
+    pub deviance: Option<f64>,
     /// Over all patterns, with their weights.
     pub factors: RFactors,
     pub values: Vec<Value>,

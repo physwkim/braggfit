@@ -71,7 +71,7 @@ pub use tie::{Formula, check_ties};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    #[error("no standard uncertainty in the data: choose a weighting (sqrt or unit)")]
+    #[error("no standard uncertainty in the data: choose a weighting (sqrt, unit or likelihood)")]
     NoWeighting,
     #[error("unknown parameter {0}")]
     UnknownParameter(String),

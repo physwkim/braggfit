@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use hrpd_engine::{
     Anomalous, BackgroundSpec, ExtinctionModel, ExtraSize, Formula, HklRule, HklShift,
-    Interpolation, Line, Member, SizeShape, State, TermSpec, TextureAxis,
+    Interpolation, Line, Member, SizeShape, State, TermSpec, TextureAxis, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -114,6 +114,7 @@ fn everything() -> Project {
     first.terms = (specs.iter().map(|spec| spec.build(&first.phases).unwrap())).collect();
     let mut second = setup(40);
     second.phases[0].own_widths = true;
+    second.weighting = Some(Weighting::Likelihood);
     let mut beside = second.phases[0].clone();
     beside.name = "h".into();
     beside.shape = shape(r#"{"name": "split_pseudo_voigt", "eta_right": [0.7, 0.001]}"#);

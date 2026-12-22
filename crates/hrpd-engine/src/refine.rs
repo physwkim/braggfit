@@ -1,7 +1,10 @@
 //! Rietveld and Le Bail refinement: one least-squares problem over all patterns.
 
+use std::sync::Arc;
+
 use crate::experiment::{Patterns, Reflections, Stack};
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
+use crate::likelihood::Counts;
 use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
 use crate::pattern::{Intensities, Model};
 use crate::quantity::Quantities;
@@ -137,17 +140,84 @@ pub fn shared<'a>(
     Ok(stack.shared(name).map(str::to_owned))
 }
 
+/// Repeats a fit until the σ of the patterns with [`Weighting::Likelihood`] are those of their
+/// calculated patterns. The σ stay fixed within a fit: see [`Counts::maximize`].
+fn weighted(
+    patterns: &Patterns,
+    params: &Params,
+    fit: impl Fn(&Patterns, &Params) -> Result<Outcome, EngineError>,
+) -> Result<Outcome, EngineError> {
+    let mut setups: Vec<Setup> = patterns.setups().cloned().collect();
+    let chosen: Vec<usize> = (setups.iter().enumerate())
+        .filter(|(_, setup)| setup.weighting == Some(Weighting::Likelihood))
+        .map(|(i, _)| i)
+        .collect();
+    let own = chosen.iter().map(|&i| {
+        let data = &setups[i].data;
+        Counts::new(&data.intensity, data.sigma.as_deref())
+    });
+    let own = own.collect::<Result<Vec<_>, _>>()?;
+    let Some(counts) = own.into_iter().reduce(Counts::followed_by) else {
+        return fit(patterns, params);
+    };
+    let start: Vec<f64> = (chosen.iter())
+        .flat_map(|&i| setups[i].sigma().expect("a weighting is chosen"))
+        .collect();
+    let mut params = params.clone();
+    let mut iterations = 0;
+    let mut unfinished = None;
+    let found = counts.maximize(&start, |sigma| {
+        let mut rest = sigma;
+        for &i in &chosen {
+            let (own, others) = rest.split_at(setups[i].data.intensity.len());
+            Arc::make_mut(&mut setups[i].data).sigma = Some(own.to_vec());
+            rest = others;
+        }
+        let mut outcome = fit(&patterns.with_setups(&setups), &params)?;
+        iterations += outcome.iterations;
+        outcome.iterations = iterations;
+        if outcome.status != Status::Converged {
+            unfinished = Some(outcome);
+            return Err(EngineError::Unsupported("the fit has not converged".into()));
+        }
+        params.clone_from(&outcome.params);
+        let calculated = chosen.iter().map(|&i| &outcome.patterns[i].calculated[..]);
+        let calculated = calculated.collect::<Vec<_>>().concat();
+        Ok((outcome, calculated))
+    });
+    if let Some(outcome) = unfinished {
+        return Ok(outcome);
+    }
+    let found = found?;
+    let mut outcome = found.fit;
+    outcome.deviance = Some(found.deviance);
+    if !found.settled {
+        let reason = "the weights from the calculated pattern do not settle";
+        outcome.status = Status::NotConverged(reason.into());
+    }
+    Ok(outcome)
+}
+
 /// Refine the free parameters. The inputs are not modified.
 pub fn rietveld<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
     control: &Control,
 ) -> Result<Outcome, EngineError> {
-    let patterns = patterns.into();
     check_bounds(params)?;
+    weighted(&patterns.into(), params, |patterns, params| {
+        rietveld_once(patterns, params, control)
+    })
+}
+
+fn rietveld_once(
+    patterns: &Patterns,
+    params: &Params,
+    control: &Control,
+) -> Result<Outcome, EngineError> {
     settle(
         &Resolved::new(params)?.params,
-        |params| Stack::new(&patterns, &Reflections::Calculated(params)),
+        |params| Stack::new(patterns, &Reflections::Calculated(params)),
         |stack, params| refine(stack, params, None, control),
         |old, new| old.covers(new),
     )
@@ -202,8 +272,18 @@ pub fn lebail<'a>(
         return Err(EngineError::NoWeighting);
     }
     check_bounds(params)?;
+    weighted(&patterns, params, |patterns, params| {
+        lebail_once(patterns, params, control)
+    })
+}
+
+fn lebail_once(
+    patterns: &Patterns,
+    params: &Params,
+    control: &Control,
+) -> Result<Outcome, EngineError> {
     let params = Resolved::new(params)?.params;
-    let build = |params: &Params| Stack::new(&patterns, &Reflections::Observed(params));
+    let build = |params: &Params| Stack::new(patterns, &Reflections::Observed(params));
     let stack = build(&params)?;
     for (name, param) in &params {
         if param.state != State::Fixed
@@ -561,6 +641,7 @@ fn refine(
     Ok(Outcome {
         status,
         iterations: fit.iterations,
+        deviance: None,
         factors,
         values,
         unresolved,

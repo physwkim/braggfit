@@ -113,15 +113,20 @@ fn blank_setup(cif: &str) -> Setup {
     }
 }
 
-/// Deterministic standard normal deviates (xorshift64* and Box–Muller).
-fn normals(seed: u64) -> impl FnMut() -> f64 {
+/// Deterministic, between 0 and 1 (xorshift64*).
+fn uniforms(seed: u64) -> impl FnMut() -> f64 {
     let mut state = seed;
-    let mut uniform = move || {
+    move || {
         state ^= state >> 12;
         state ^= state << 25;
         state ^= state >> 27;
         ((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    };
+    }
+}
+
+/// Standard normal deviates (Box–Muller).
+fn normals(seed: u64) -> impl FnMut() -> f64 {
+    let mut uniform = uniforms(seed);
     move || (-2.0 * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos()
 }
 
@@ -139,12 +144,34 @@ fn extracted_truth(setup: &Setup, params: &Params) -> Vec<f64> {
     outcome.patterns.remove(0).calculated
 }
 
+/// Poisson deviates of the given means (Knuth).
+fn counts(means: &[f64], seed: u64) -> Vec<f64> {
+    let mut uniform = uniforms(seed);
+    let draw = |mean: &f64| {
+        // In parts, for e^-mean not to vanish.
+        let parts = (mean / 500.0).ceil();
+        let mut total = 0.0;
+        for _ in 0..parts as usize {
+            let mut product = uniform();
+            while product > (-mean / parts).exp() {
+                product *= uniform();
+                total += 1.0;
+            }
+        }
+        total
+    };
+    means.iter().map(draw).collect()
+}
+
 /// The true pattern, with the normal noise of `seed` added at its known σ, and a start off the
 /// truth with every parameter that `case.free` accepts refined.
 fn setup_and_start(case: &Case, truth: &[f64], seed: Option<u64>) -> (Setup, Params) {
     let (mut setup, mut params) = at_the_truth(case);
     let mut y = truth.to_vec();
-    if let Some(seed) = seed {
+    let counted = setup.weighting == Some(Weighting::Likelihood);
+    if let (Some(seed), true) = (seed, counted) {
+        y = counts(&y, seed);
+    } else if let Some(seed) = seed {
         let sigma: Vec<f64> = y.iter().map(|value| value.sqrt()).collect();
         let mut normal = normals(seed);
         for (value, sigma) in y.iter_mut().zip(&sigma) {
@@ -293,6 +320,24 @@ const SABINE: Case = Case {
         ("pattern/zero", 0.031),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// Three counts at most points.
+const COUNTED: Case = Case {
+    prepare: |setup| setup.weighting = Some(Weighting::Likelihood),
+    truth: &[
+        ("g/scale", 1.0e-4),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/W", 0.003),
+        ("pattern/X", 0.02),
+        ("pattern/zero", 0.031),
+        ("pattern/background/0", 3.0),
+        ("pattern/background/1", -0.5),
     ],
     ..RIETVELD
 };
@@ -650,6 +695,16 @@ fn extinction_pulls_are_standard_normal() {
 #[test]
 fn sabine_extinction_pulls_are_standard_normal() {
     pulls_are_standard_normal(&SABINE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn counted_recovers_the_truth() {
+    recovers_the_truth(&COUNTED);
+}
+
+#[test]
+fn counted_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&COUNTED, [0.432, 0.705, 1.316]);
 }
 
 #[test]

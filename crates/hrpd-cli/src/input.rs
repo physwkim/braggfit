@@ -107,7 +107,10 @@ impl Data {
             None => Ok(None),
             Some("sqrt") => Ok(Some(Weighting::Sqrt)),
             Some("unit") => Ok(Some(Weighting::Unit)),
-            Some(other) => Err(format!("weighting is sqrt or unit, not {other}").into()),
+            Some("likelihood") => Ok(Some(Weighting::Likelihood)),
+            Some(other) => {
+                Err(format!("weighting is sqrt, unit or likelihood, not {other}").into())
+            }
         }
     }
 }
@@ -625,7 +628,8 @@ impl Input {
         }
         let data = own.data.read(directory)?;
         let weighting = own.data.weighting()?;
-        if weighting.is_some() && data.sigma.is_some() {
+        let ignored = weighting.is_some_and(|w| w != Weighting::Likelihood);
+        if ignored && data.sigma.is_some() {
             return Err("the data carry their own uncertainties".into());
         }
         let lines = instrument.lines()?;
@@ -825,14 +829,37 @@ mod tests {
     use super::*;
 
     fn project(parameters: &str) -> Result<Project, Error> {
+        project_with(parameters, |text| text)
+    }
+
+    fn project_with(parameters: &str, change: impl Fn(String) -> String) -> Result<Project, Error> {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-        let text = std::fs::read_to_string(directory.join("tiny.toml"))?;
+        let text = change(std::fs::read_to_string(directory.join("tiny.toml"))?);
         let input: Input = toml::from_str(&format!("{text}\n{parameters}"))?;
         let project = input.project(&directory)?;
         for stage in &input.stages {
             input.free_stage(&project, stage)?;
         }
         Ok(project)
+    }
+
+    #[test]
+    fn data_with_uncertainties_take_the_likelihood_alone_for_weighting() {
+        let of = |file: &str, weighting: &str| {
+            let entry = format!("file = \"{file}\"\nweighting = \"{weighting}\"");
+            let project = project_with("", |text| text.replace("file = \"tiny.xye\"", &entry))?;
+            Ok::<_, Error>(project.snapshot().experiment.patterns[0].setup.weighting)
+        };
+        assert_eq!(
+            of("tiny.xye", "likelihood").unwrap(),
+            Some(Weighting::Likelihood)
+        );
+        for name in ["sqrt", "unit"] {
+            let error = of("tiny.xye", name).unwrap_err().to_string();
+            assert_eq!(error, "the data carry their own uncertainties");
+        }
+        let error = of("tiny.xye", "none").unwrap_err().to_string();
+        assert!(error.starts_with("weighting is sqrt, unit"), "{error}");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     BackgroundSpec, EngineError, Experiment, Formula, Interpolation, Member, State, Status,
-    TermSpec,
+    TermSpec, Weighting,
 };
 use hrpd_project::{Command, End, Method, Project, Reply};
 
@@ -21,6 +21,23 @@ fn refinement_needs_a_weighting_when_the_data_have_no_sigma() {
         };
         assert_eq!(reason, EngineError::NoWeighting.to_string());
         assert!(Arc::ptr_eq(&before, &project.snapshot()));
+    }
+}
+
+#[test]
+fn every_weighting_can_be_chosen() {
+    for weighting in [Weighting::Sqrt, Weighting::Unit, Weighting::Likelihood] {
+        let project = project(50);
+        let pattern = "pattern".into();
+        project
+            .execute(Command::SetWeighting { pattern, weighting })
+            .unwrap();
+        let End::Refined { outcome, .. } = refine(&project, Method::Rietveld) else {
+            panic!("no result");
+        };
+        assert_eq!(outcome.status, Status::Converged, "{weighting:?}");
+        let counted = weighting == Weighting::Likelihood;
+        assert_eq!(outcome.deviance.is_some(), counted);
     }
 }
 

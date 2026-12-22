@@ -272,6 +272,9 @@ fn report(outcome: &Outcome) {
         println!("warning: {warning}");
     }
     factors(&outcome.factors);
+    if let Some(deviance) = outcome.deviance {
+        println!("deviance of the counts: {deviance:.3}");
+    }
     if outcome.patterns.len() > 1 {
         for pattern in &outcome.patterns {
             print!("pattern {}: ", pattern.name);
