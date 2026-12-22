@@ -7,10 +7,10 @@ use std::sync::Arc;
 use hrpd_engine::{
     Amount, Anomalous, Background, Body, Capillary, Debye, EngineError, Experiment, Extinction,
     ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image,
-    Internal, Interpolation, Line, Link, Listing, March, Measured, Member, Offset, PeakShape,
-    Phase, Pitschke, Plate, Points, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
-    Sampling, ScatteringLength, Setup, Single, Size, SizeShape, State, Strain, Term, TextureAxis,
-    Tls, Wavelength, Weighting,
+    Internal, Interpolation, Line, LineWidths, Link, Listing, March, Measured, Member, Offset,
+    PeakShape, Phase, Pitschke, Plate, Points, Quantity, Radiation, ResolutionFile, Restraint,
+    Roughness, Sampling, ScatteringLength, Setup, Single, Size, SizeShape, State, Strain, Term,
+    TextureAxis, Tls, Wavelength, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project, Reply};
@@ -606,6 +606,9 @@ struct LineEntry {
     weight: f64,
     #[serde(default)]
     width: f64,
+    /// Adds `pattern/U2`, `pattern/V2` and `pattern/W2` for the second line, and so on.
+    #[serde(default)]
+    own_widths: bool,
 }
 
 impl Instrument {
@@ -903,6 +906,10 @@ impl Input {
         }
         if instrument.refine_wavelength {
             terms.push(Arc::new(Wavelength));
+        }
+        let lines = instrument.lines.iter().enumerate();
+        for (line, _) in lines.filter(|(_, entry)| entry.own_widths) {
+            terms.push(Arc::new(LineWidths { line }));
         }
         if let Some(resolution) = &instrument.resolution {
             terms.push(Arc::new(resolution.read(directory)?));
@@ -1565,6 +1572,24 @@ mod tests {
         };
         assert_eq!(given(""), None);
         assert_eq!(given("refine_wavelength = true"), Some((1.2, State::Fixed)));
+    }
+
+    #[test]
+    fn the_second_line_has_widths_of_its_own_when_asked_for() {
+        let widths = |own: &str| {
+            let line =
+                |more| format!("[[instrument.line]]\nwavelength = 1.5\nweight = 0.5\n{more}\n");
+            let put = |text: String| {
+                let lines = format!("{}{}", line(""), line(own));
+                format!("{text}\n{lines}").replace("wavelength = 1.2\n", "")
+            };
+            let project = project_with("", put).unwrap();
+            let snapshot = project.snapshot();
+            let names = ["pattern/U2", "pattern/V2", "pattern/W2"];
+            names.map(|name| snapshot.params.get(name).map(|p| p.value))
+        };
+        assert_eq!(widths(""), [None; 3]);
+        assert_eq!(widths("own_widths = true"), [Some(0.0); 3]);
     }
 
     #[test]

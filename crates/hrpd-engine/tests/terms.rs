@@ -99,6 +99,7 @@ fn a_term_gives_back_what_it_was_made_from() {
         TermSpec::Roughness { p: 0.1, q: 0.2 },
         TermSpec::Pitschke { c: 0.8, tau: 0.02 },
         TermSpec::Wavelength,
+        TermSpec::LineWidths { line: 1 },
         TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {
             phase: 0,

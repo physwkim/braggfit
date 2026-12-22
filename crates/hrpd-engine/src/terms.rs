@@ -67,6 +67,8 @@ pub struct Ray {
     /// a, b, c (Å) and α, β, γ (degrees).
     pub cell: [f64; 6],
     pub line: Line,
+    /// Position of `line` in [`Setup::lines`].
+    pub source: usize,
     /// Degrees. The Bragg angle for an intensity or a shift, the shifted angle for a width.
     pub two_theta: f64,
 }
@@ -131,6 +133,11 @@ pub enum TermSpec {
     /// Makes the wavelength a parameter, `pattern/wavelength`: that of the first line, with which
     /// the others and all widths change in proportion. f′ and f″ stay those of the given lines.
     Wavelength,
+    /// `pattern/U2`, `pattern/V2` and `pattern/W2`, which add to U, V and W for the second of
+    /// [`Setup::lines`], `line` = 1, and so on.
+    LineWidths {
+        line: usize,
+    },
     /// [`Offset::new`]
     Offset {
         radius_mm: f64,
@@ -206,6 +213,7 @@ impl TermSpec {
             Self::Roughness { p, q } => Arc::new(Roughness { p, q }),
             Self::Pitschke { c, tau } => Arc::new(Pitschke { c, tau }),
             Self::Wavelength => Arc::new(Wavelength),
+            Self::LineWidths { line } => Arc::new(LineWidths { line }),
             Self::Offset { radius_mm } => Arc::new(Offset::new(radius_mm)?),
             Self::March {
                 phase: index,
@@ -459,6 +467,7 @@ impl Terms {
             Arc::new(Emission),
             Arc::new(Resolution::new(
                 &setup.phases,
+                &LineWidths::of(setup),
                 floor,
                 [x[0], x[x.len() - 1]],
             )),
@@ -672,6 +681,36 @@ impl Term for Wavelength {
     }
 }
 
+/// [`TermSpec::LineWidths`]
+#[derive(Debug)]
+pub struct LineWidths {
+    pub line: usize,
+}
+
+impl LineWidths {
+    /// The lines that have them.
+    pub(crate) fn of(setup: &Setup) -> Vec<usize> {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        specs
+            .filter_map(|spec| match spec {
+                TermSpec::LineWidths { line } => Some(line),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl Term for LineWidths {
+    /// None, for they are those of [`Resolution`], which keeps the sums positive.
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::LineWidths { line: self.line })
+    }
+}
+
 /// Width of the emission line by Bragg's law, Δ(2θ) = 2 tan θ Δλ/λ.
 #[derive(Debug)]
 struct Emission;
@@ -705,29 +744,66 @@ struct Resolution {
     floor: f64,
     /// 2θ of the data.
     range: [f64; 2],
-    /// The five of the pattern, then five for every phase with its own, which add to them.
-    names: Vec<[String; 5]>,
-    /// By phase, the place in `names` of its own.
-    own: Vec<Option<usize>>,
+    phases: usize,
+    lines: usize,
+    sets: Vec<WidthSet>,
+}
+
+/// Parameters that add to those of the same letter in the other sets.
+#[derive(Debug)]
+struct WidthSet {
+    whose: Whose,
+    /// Position of the first among the values.
+    first: usize,
+    /// U, V, W and, but for those of a line, X, Y.
+    names: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Whose {
+    Pattern,
+    Phase(usize),
+    Line(usize),
 }
 
 impl Resolution {
-    fn new(phases: &[Phase], floor: f64, range: [f64; 2]) -> Self {
-        let named = |prefix: &str| ["U", "V", "W", "X", "Y"].map(|name| format!("{prefix}/{name}"));
-        let mut names = vec![named("pattern")];
-        let own = phases.iter().map(|phase| {
-            phase.own_widths.then(|| {
-                names.push(named(&phase.name));
-                names.len() - 1
-            })
-        });
-        let own = own.collect();
+    fn new(phases: &[Phase], lines: &[usize], floor: f64, range: [f64; 2]) -> Self {
+        let named = |prefix: &str| {
+            let names = ["U", "V", "W", "X", "Y"].map(|name| format!("{prefix}/{name}"));
+            names.to_vec()
+        };
+        let mut all = vec![(Whose::Pattern, named("pattern"))];
+        let own = phases.iter().enumerate().filter(|(_, p)| p.own_widths);
+        all.extend(own.map(|(p, phase)| (Whose::Phase(p), named(&phase.name))));
+        all.extend(lines.iter().map(|line| {
+            let names = ["U", "V", "W"].map(|name| format!("pattern/{name}{}", line + 1));
+            (Whose::Line(*line), names.to_vec())
+        }));
+        let mut first = 0;
+        let set = |(whose, names): (Whose, Vec<String>)| {
+            let set = WidthSet {
+                whose,
+                first,
+                names,
+            };
+            first += set.names.len();
+            set
+        };
         Self {
             floor,
             range,
-            names,
-            own,
+            phases: phases.len(),
+            // The first has none of its own, and stands for all without.
+            lines: lines.iter().max().map_or(1, |last| last + 1),
+            sets: all.into_iter().map(set).collect(),
         }
+    }
+
+    /// Those that a line of a phase has.
+    fn of(&self, phase: usize, line: usize) -> Vec<&WidthSet> {
+        let whose = [Whose::Pattern, Whose::Phase(phase), Whose::Line(line)];
+        let sets = self.sets.iter();
+        sets.filter(|set| whose.contains(&set.whose)).collect()
     }
 }
 
@@ -735,7 +811,7 @@ impl Term for Resolution {
     fn parameters(&self) -> Vec<Parameter> {
         let defaults = [0.0, 0.0, 1.0e-3, 0.01, 0.0];
         let pattern = defaults.into_iter().chain(std::iter::repeat(0.0));
-        let names = self.names.iter().flatten();
+        let names = self.sets.iter().flat_map(|set| &set.names);
         names
             .zip(pattern)
             .map(|(n, v)| Parameter::new(n, v))
@@ -759,21 +835,46 @@ impl Term for Resolution {
             let two_theta = 2.0 * middle.atan().to_degrees();
             (two_theta, -self.floor, [a * b, middle, 1.0, 0.0, 0.0])
         });
+        let gaussian: Vec<(f64, f64, [f64; 5])> = gaussian.collect();
         let lorentzian = [low, high].map(|t| (t, 0.0, [0.0, 0.0, 0.0, 1.0, half(t).sin()]));
-        let all: Vec<(f64, f64, [f64; 5])> = gaussian.chain(lorentzian).collect();
-        let shared = self.own.iter().any(Option::is_none).then_some(None);
-        let sums = shared
-            .into_iter()
-            .chain(self.own.iter().filter(|own| own.is_some()).copied());
-        let of = |own: Option<usize>| {
-            let sets = std::iter::once(0).chain(own).map(|i| &self.names[i]);
-            let sets: Vec<_> = sets.collect();
-            let who = own.map_or(String::new(), |i| {
-                let phase = self.names[i][0].trim_end_matches("/U");
-                format!(" of the pattern and {phase} together")
-            });
+        // Each sum once, for the refinement needs independent conditions.
+        let mut sums: Vec<Vec<&WidthSet>> = Vec::new();
+        for phase in 0..self.phases {
+            for line in 0..self.lines {
+                let sum = self.of(phase, line);
+                let same = |other: &Vec<&WidthSet>| {
+                    let firsts = |sets: &[&WidthSet]| -> Vec<usize> {
+                        sets.iter().map(|set| set.first).collect()
+                    };
+                    firsts(other) == firsts(&sum)
+                };
+                if !sums.iter().any(same) {
+                    sums.push(sum);
+                }
+            }
+        }
+        let of = |sets: Vec<&WidthSet>| {
+            let others: Vec<_> = (sets.iter())
+                .filter_map(|set| match set.whose {
+                    Whose::Pattern => None,
+                    Whose::Phase(_) => Some(set.names[0].trim_end_matches("/U").to_owned()),
+                    Whose::Line(line) => Some(format!("line {}", line + 1)),
+                })
+                .collect();
+            let who = match others.as_slice() {
+                [] => String::new(),
+                others => format!(" of the pattern and {} together", others.join(" and ")),
+            };
+            let of_line = sets.iter().any(|set| matches!(set.whose, Whose::Line(_)));
+            // X and Y are the same for every line.
+            let all = match of_line {
+                true => gaussian.clone(),
+                false => gaussian.iter().copied().chain(lorentzian).collect(),
+            };
             let condition = |&(two_theta, offset, coefficients): &(f64, f64, [f64; 5])| {
-                let terms = sets.iter().flat_map(|names| names.iter().zip(coefficients));
+                let terms = sets
+                    .iter()
+                    .flat_map(|set| set.names.iter().zip(coefficients));
                 Condition {
                     offset,
                     slack: self.floor,
@@ -785,13 +886,18 @@ impl Term for Resolution {
             };
             all.iter().map(condition).collect::<Vec<_>>()
         };
-        sums.flat_map(of).collect()
+        sums.into_iter().flat_map(of).collect()
     }
 
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
-        let sets: Vec<usize> = std::iter::once(0).chain(self.own[ray.phase]).collect();
-        let [u, v, w, x, y] =
-            std::array::from_fn(|i| sets.iter().map(|set| values[5 * set + i]).sum::<f64>());
+        let sets = self.of(ray.phase, ray.source);
+        let mut sums = [0.0; 5];
+        for set in &sets {
+            for (sum, value) in sums[..set.names.len()].iter_mut().zip(&values[set.first..]) {
+                *sum += value;
+            }
+        }
+        let [u, v, w, x, y] = sums;
         let theta = (0.5 * ray.two_theta).to_radians();
         let (tan, secant) = (theta.tan(), 1.0 / theta.cos());
         let variance = u * tan * tan + v * tan + w - self.floor;
@@ -803,7 +909,9 @@ impl Term for Resolution {
         let by_parameters = |factor: f64, slopes: [f64; 5]| {
             let mut all = vec![0.0; values.len()];
             for set in &sets {
-                all[5 * set..5 * set + 5].copy_from_slice(&slopes.map(|c| factor * c));
+                for (slope, c) in all[set.first..][..set.names.len()].iter_mut().zip(slopes) {
+                    *slope = factor * c;
+                }
             }
             all
         };
@@ -1085,6 +1193,7 @@ pub(crate) mod tests {
             weight: 1.0,
             width: 5.0e-4,
         },
+        source: 0,
         two_theta: 0.0,
     };
 
@@ -1194,11 +1303,14 @@ pub(crate) mod tests {
         });
         let mut second = phase();
         second.own_widths = true;
-        let resolution = Resolution::new(&[phase(), second], 1.0e-6, [5.0, 160.0]);
-        let values = [0.03, -0.02, 0.05, 0.04, 0.06, 0.01, 0.0, 0.02, -0.02, 0.01];
-        for phase in [0, 1] {
+        let resolution = Resolution::new(&[phase(), second], &[1], 1.0e-6, [5.0, 160.0]);
+        let values = [
+            0.03, -0.02, 0.05, 0.04, 0.06, 0.01, 0.0, 0.02, -0.02, 0.01, 0.02, -0.01, -0.03,
+        ];
+        for (phase, source) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let ray = |two_theta| Ray {
                 phase,
+                source,
                 ..ray(two_theta)
             };
             check("variance", &values, &|t, v| {
@@ -1212,7 +1324,7 @@ pub(crate) mod tests {
 
     #[test]
     fn widths_that_meet_the_conditions_are_positive_between_them() {
-        let resolution = Resolution::new(&[phase()], 0.0, [10.0, 148.0]);
+        let resolution = Resolution::new(&[phase()], &[], 0.0, [10.0, 148.0]);
         for two_theta in (20..=140).step_by(3).map(f64::from) {
             // The least W for a parabola with its minimum at two_theta.
             let (u, v) = (1.0, -2.0 * (0.5 * two_theta).to_radians().tan());

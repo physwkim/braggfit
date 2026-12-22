@@ -71,7 +71,9 @@ pub use symmetry::{
     centring, centring_vectors, inversion, inversion_centre, laue_class, operation,
     parse_operation, space_group,
 };
-pub use terms::{Condition, Depth, Effect, Parameter, Ray, Term, TermSpec, Wavelength, Widths};
+pub use terms::{
+    Condition, Depth, Effect, LineWidths, Parameter, Ray, Term, TermSpec, Wavelength, Widths,
+};
 pub use texture::{March, TextureAxis};
 pub use tie::{Formula, check_ties};
 

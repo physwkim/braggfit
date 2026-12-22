@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, Body, Capillary, Control, EngineError, Experiment, Extinction,
-    ExtinctionModel, FormFactor, Formula, Image, Internal, Line, Link, Listed, Listing, March,
-    Numerical, Offset, Outcome, Params, PeakShape, Phase, Pitschke, Plate, Quantity, Radiation,
-    Restraint, Roughness, Sampling, Setup, Single, Split, State, Status, Symmetric, TextureAxis,
-    Tls, Triple, Wavelength, Weighting, lebail, rietveld,
+    ExtinctionModel, FormFactor, Formula, Image, Internal, Line, LineWidths, Link, Listed, Listing,
+    March, Numerical, Offset, Outcome, Params, PeakShape, Phase, Pitschke, Plate, Quantity,
+    Radiation, Restraint, Roughness, Sampling, Setup, Single, Split, State, Status, Symmetric,
+    TextureAxis, Tls, Triple, Wavelength, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -541,6 +541,31 @@ const SINGLE: Case = Case {
         ("g/lorentzian_0_2_0", 0.08),
         ("g/shift_0_2_0", -0.02),
         ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// The second line is broader by U and W and narrower by V.
+const LINE_WIDTHS: Case = Case {
+    prepare: |setup| {
+        let line = |wavelength, weight| Line {
+            weight,
+            ..Line::sharp(wavelength)
+        };
+        setup.lines = vec![line(1.5406, 1.0), line(1.3922, 0.5)];
+        setup.terms = vec![Arc::new(LineWidths { line: 1 })];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("pattern/W", 0.003),
+        ("pattern/U2", 0.01),
+        ("pattern/V2", -0.004),
+        ("pattern/W2", 0.002),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
@@ -1446,6 +1471,28 @@ fn single_reflections_recover_the_truth() {
 #[test]
 fn single_reflections_pulls_are_standard_normal() {
     pulls_are_standard_normal(&SINGLE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn line_widths_recover_the_truth() {
+    recovers_the_truth(&LINE_WIDTHS);
+}
+
+#[test]
+fn line_widths_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&LINE_WIDTHS, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn widths_of_a_line_that_cannot_have_them_are_refused() {
+    let (experiment, _) = at_the_truth(&LINE_WIDTHS);
+    for line in [0, 2] {
+        let mut setup = experiment.patterns[0].setup.clone();
+        setup.terms = vec![Arc::new(LineWidths { line })];
+        let error = hrpd_engine::initial_parameters(&setup).unwrap_err();
+        let wanted = format!("not for line {} of 2", line + 1);
+        assert!(error.to_string().contains(&wanted), "{error}");
+    }
 }
 
 #[test]

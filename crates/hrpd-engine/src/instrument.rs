@@ -174,6 +174,7 @@ mod tests {
             hkl: [1, 0, 0],
             cell: [4.0, 4.0, 4.0, 90.0, 90.0, 90.0],
             line: Line::sharp(wavelength),
+            source: 0,
             two_theta,
         }
     }

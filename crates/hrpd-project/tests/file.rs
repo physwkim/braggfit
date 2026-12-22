@@ -61,6 +61,7 @@ fn everything() -> Project {
             tau: 0.02,
         },
         TermSpec::Wavelength,
+        TermSpec::LineWidths { line: 1 },
         TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {
             phase: 0,

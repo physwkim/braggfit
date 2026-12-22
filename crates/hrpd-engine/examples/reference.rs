@@ -56,6 +56,7 @@ fn ray(two_theta: f64) -> Ray {
         hkl: [1, 0, 0],
         cell: [5.0, 5.0, 5.0, 90.0, 90.0, 90.0],
         line: Line::sharp(1.54),
+        source: 0,
         two_theta,
     }
 }

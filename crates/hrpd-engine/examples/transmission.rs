@@ -14,6 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hkl: [1, 0, 0],
             cell: [5.0, 5.0, 5.0, 90.0, 90.0, 90.0],
             line: Line::sharp(1.0),
+            source: 0,
             two_theta: line?.parse()?,
         };
         let factor = capillary.intensity(&ray, &[mu_r]).ok_or("no factor")?;

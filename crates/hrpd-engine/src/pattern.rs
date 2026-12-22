@@ -657,6 +657,16 @@ impl<'a> Model<'a> {
                 "a pattern needs at least {what}"
             )));
         }
+        let other = 1..setup.lines.len();
+        if let Some(line) = (crate::LineWidths::of(setup).iter()).find(|line| !other.contains(line))
+        {
+            return Err(EngineError::Unsupported(format!(
+                "widths of its own are for the second emission line and the following, not for \
+                 line {} of {}",
+                line + 1,
+                setup.lines.len()
+            )));
+        }
         let floor = variance_floor(setup);
         let terms = Terms::new(setup, floor);
         let (shapes, shape_of) = shapes(setup, floor)?;
@@ -1067,7 +1077,7 @@ impl<'a> Model<'a> {
         let cell = self.cell(p, params)?;
         let line = self.lines(params)?[0];
         let observed = |(r, &d): (usize, &f64)| {
-            self.ray(p, r, cell, line, d)
+            self.ray(p, r, cell, (0, line), d)
                 .and_then(|ray| self.place(ray, &values))
                 .is_some_and(|t| inside.contains(&t.position))
         };
@@ -1152,7 +1162,7 @@ impl<'a> Model<'a> {
             let mut tail = vec![0.0f64; d.len()];
             for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
                 for (l, &line) in lines.iter().enumerate() {
-                    if let Some(ray) = self.ray(p, r, cell, line, d[r])
+                    if let Some(ray) = self.ray(p, r, cell, (l, line), d[r])
                         && let Some((area, arc)) = draw(r, l, &ray)?
                         && start <= arc.low()
                         && arc.high() <= last
@@ -1162,7 +1172,7 @@ impl<'a> Model<'a> {
                         let height = 2.0 * area / (std::f64::consts::PI * width);
                         highest = highest.max(height * self.excess(&ray, 0.0, &at)?);
                     }
-                    let angle = |d| self.ray(p, r, cell, line, d).map(|ray| ray.two_theta);
+                    let angle = |d| self.ray(p, r, cell, (l, line), d).map(|ray| ray.two_theta);
                     // Where the line is nearest to the data. Beyond 180° it does not exist.
                     let Some(lowest) = angle(long) else {
                         continue;
@@ -1175,7 +1185,9 @@ impl<'a> Model<'a> {
                             continue;
                         }
                     };
-                    let ray = self.ray(p, r, cell, line, nearest).expect("has an angle");
+                    let ray = self
+                        .ray(p, r, cell, (l, line), nearest)
+                        .expect("has an angle");
                     if let Some((area, arc)) = draw(r, l, &ray)? {
                         let distance = (arc.low() - last).max(start - arc.high()).max(0.0);
                         // A Lorentzian this far from its centre.
@@ -1193,6 +1205,7 @@ impl<'a> Model<'a> {
                         hkl,
                         cell,
                         line,
+                        source: l,
                         two_theta: high,
                     };
                     let [low, high] = self.fwhm(&ray, &at)?;
@@ -1252,13 +1265,21 @@ impl<'a> Model<'a> {
     }
 
     /// Reflection `r` of phase `p` at its Bragg angle; `None` when Bragg's law has no solution.
-    fn ray(&self, p: usize, r: usize, cell: [f64; 6], line: Line, d: f64) -> Option<Ray> {
+    fn ray(
+        &self,
+        p: usize,
+        r: usize,
+        cell: [f64; 6],
+        (source, line): (usize, Line),
+        d: f64,
+    ) -> Option<Ray> {
         let sine = line.wavelength / (2.0 * d);
         (sine < 1.0).then(|| Ray {
             phase: p,
             hkl: self.phases[p].hkl[r],
             cell,
             line,
+            source,
             two_theta: (2.0 * sine.asin()).to_degrees(),
         })
     }
@@ -1662,7 +1683,7 @@ impl<'a> Model<'a> {
                 let weight = line.weight / reference.weight;
                 for (r, &d) in spacings.iter().enumerate() {
                     let placed = self
-                        .ray(p, r, cell, line, d)
+                        .ray(p, r, cell, (l, line), d)
                         .and_then(|ray| self.place(ray, &at));
                     let Some(placed) = placed else {
                         continue;
@@ -1674,7 +1695,7 @@ impl<'a> Model<'a> {
                         // What is given is the reference line's own area, whatever the terms are.
                         true if l == 0 => self.terms.unit(),
                         true => {
-                            let Some(own) = self.ray(p, r, cell, reference, d) else {
+                            let Some(own) = self.ray(p, r, cell, (0, reference), d) else {
                                 continue;
                             };
                             let slope = tan(own.two_theta) / tan(ray.two_theta);
@@ -1780,10 +1801,10 @@ impl<'a> Model<'a> {
         for (p, phase) in self.phases.iter().enumerate() {
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?)?;
             let cell = self.cell(p, params)?;
-            for &line in &lines {
+            for (l, &line) in lines.iter().enumerate() {
                 for (r, &d) in d.iter().enumerate() {
                     let placed = self
-                        .ray(p, r, cell, line, d)
+                        .ray(p, r, cell, (l, line), d)
                         .and_then(|ray| self.place(ray, &values));
                     if let Some(placed) = placed {
                         arcs.push(self.arc(placed, &values)?);
@@ -2674,6 +2695,7 @@ mod tests {
         ];
         setup.terms.extend(terms);
         setup.terms.push(Arc::new(crate::Wavelength));
+        setup.terms.push(Arc::new(crate::LineWidths { line: 1 }));
         let x = &setup.data.two_theta;
         let (first, last) = (x[0], x[x.len() - 1]);
         let at = |i: usize| first + (last - first) * i as f64 / 4.0;

@@ -72,6 +72,9 @@ towards the side where 2θ is counted, and along the beam. They move a line by (
 change in proportion, f′ and f″ stay. The lines give only the ratio of cell to wavelength, so a refinement that frees
 both needs the cell of one phase fixed (a standard), or a second pattern of known wavelength with the same cell.
 
+`own_widths = true` under the second `[[instrument.line]]` or a later one adds `pattern/U2`, `pattern/V2` and `pattern/W2`,
+which add to U, V and W for that line.
+
 `[specimen.plate]` with `mu_per_cm = 50.0` (of the packed powder) and, unless it is opaque, `thickness_mm = 0.2`
 adds `pattern/mu` and `pattern/thickness`: the thin plate's loss of intensity at high angles, and with
 `radius_mm` under `[instrument]` the transparency. That is a shift and an asymmetric broadening, for which every

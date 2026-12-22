@@ -207,6 +207,7 @@ mod tests {
                 weight: 1.0,
                 width: 0.0,
             },
+            source: 0,
             two_theta,
         }
     }
