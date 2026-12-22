@@ -56,6 +56,10 @@ fn everything() -> Project {
     });
     let specs = [
         TermSpec::Capillary { mu_r: 0.3 },
+        TermSpec::Pitschke {
+            c: 0.1 + 0.2,
+            tau: 0.02,
+        },
         TermSpec::Wavelength,
         TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {

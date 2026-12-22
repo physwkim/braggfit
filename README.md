@@ -78,7 +78,9 @@ adds `pattern/mu` and `pattern/thickness`: the thin plate's loss of intensity at
 line is calculated in layers. A shift alone is wrong by 1 % of the peak height at 100 cm⁻¹, a radius of 217.5 mm
 and a FWHM of 0.11°, by 19 % at 20 cm⁻¹, and by less than 0.1 % only above some 400 cm⁻¹. The plate must hold the whole
 beam at the lowest angle. `roughness = [0.4, 0.1]` adds `pattern/roughness_p` and `pattern/roughness_q`, the loss at
-low angles by Suortti (1972); without it the surface is smooth.
+low angles by Suortti (1972); `roughness = { c = 0.8, tau = 0.02 }` adds `pattern/roughness_c` and `pattern/roughness_tau`,
+the loss c (τ/sin θ)(1 − τ/sin θ) by Pitschke, Hermann and Mattern (1993), whose constant P₀ goes into the scale
+(times 1 − P₀) and c (divided by it). Without either the surface is smooth.
 
 The peak shape is that of Thompson, Cox and Hastings, with the axial divergence of `axial`. Under `[instrument]`,
 `shape = { name = "pearson_vii", m = [2.0, 0, 0] }` takes another one; under `[[phase]]` it is that of one phase,

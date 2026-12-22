@@ -140,6 +140,17 @@ impl Term for Plate {
     }
 }
 
+fn loss(name: &str, default: f64, limits: [f64; 2]) -> Parameter {
+    Parameter {
+        limits,
+        intensity_only: true,
+        caution: Some(format!(
+            "{name} is refined: the scale and the displacement parameters imitate it"
+        )),
+        ..Parameter::new(name, default)
+    }
+}
+
 /// Loss of intensity at low angles from a rough surface, (p + (1 - p) exp(-q / sin θ)) / (p +
 /// (1 - p) exp(-q)): Suortti, J. Appl. Cryst. 5 (1972) 325, normalized to 1 at 2θ = 180°.
 /// `pattern/roughness_p` = 1 or `pattern/roughness_q` = 0 is a smooth surface.
@@ -158,17 +169,9 @@ impl Term for Roughness {
     }
 
     fn parameters(&self) -> Vec<Parameter> {
-        let parameter = |name: &str, default, limits| Parameter {
-            limits,
-            intensity_only: true,
-            caution: Some(format!(
-                "{name} is refined: the scale and the displacement parameters imitate it"
-            )),
-            ..Parameter::new(name, default)
-        };
         vec![
-            parameter("pattern/roughness_p", self.p, [0.0, 1.0]),
-            parameter("pattern/roughness_q", self.q, [0.0, 10.0]),
+            loss("pattern/roughness_p", self.p, [0.0, 1.0]),
+            loss("pattern/roughness_q", self.q, [0.0, 10.0]),
         ]
     }
 
@@ -188,6 +191,46 @@ impl Term for Roughness {
                 (1.0 - here - value * (1.0 - top)) / below,
                 (1.0 - p) * (value * top - here / sin) / below,
             ],
+        })
+    }
+}
+
+/// Loss of intensity at low angles from a rough surface, 1 - c τ/sin θ (1 - τ/sin θ): Pitschke,
+/// Hermann & Mattern, Powder Diffr. 8 (1993) 74, for sin θ > 2τ. Their constant part P₀ is no
+/// parameter: with the scale times 1 - P₀ and c = C/(1 - P₀) the product is the same.
+#[derive(Debug)]
+pub struct Pitschke {
+    pub c: f64,
+    pub tau: f64,
+}
+
+impl Term for Pitschke {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::Pitschke {
+            c: self.c,
+            tau: self.tau,
+        })
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        // The factor is at least 1 - c/4.
+        vec![
+            loss("pattern/roughness_c", self.c, [0.0, 3.9]),
+            loss("pattern/roughness_tau", self.tau, [0.0, 1.0]),
+        ]
+    }
+
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        let (c, tau) = (values[0], values[1]);
+        let (sin, cos) = (0.5 * ray.two_theta).to_radians().sin_cos();
+        let u = tau / sin;
+        let by_u = -c * (1.0 - 2.0 * u);
+        Some(Effect {
+            value: 1.0 - c * u * (1.0 - u),
+            by_two_theta: -by_u * u * cos / sin * PER_DEGREE,
+            by_wavelength: 0.0,
+            by_cell: [0.0; 6],
+            by_parameters: vec![-u * (1.0 - u), by_u / sin],
         })
     }
 }
@@ -268,6 +311,17 @@ mod tests {
             check("roughness", &values, &|two_theta, values| {
                 let ray = Ray { two_theta, ..RAY };
                 let rough = Roughness { p: 0.0, q: 0.0 };
+                rough.intensity(&ray, values).unwrap()
+            });
+        }
+    }
+
+    #[test]
+    fn pitschke_roughness_matches_finite_differences() {
+        for values in [[0.8, 0.02], [3.0, 0.08]] {
+            check("pitschke", &values, &|two_theta, values| {
+                let ray = Ray { two_theta, ..RAY };
+                let rough = Pitschke { c: 0.0, tau: 0.0 };
                 rough.intensity(&ray, values).unwrap()
             });
         }

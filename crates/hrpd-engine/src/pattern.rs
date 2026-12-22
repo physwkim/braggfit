@@ -2654,7 +2654,7 @@ mod tests {
         data.two_theta.truncate(300);
         data.intensity.truncate(300);
         let phase = &setup.phases[0];
-        let terms: [Arc<dyn crate::Term>; 9] = [
+        let terms: [Arc<dyn crate::Term>; 10] = [
             Arc::new(crate::Extinction::new(
                 0,
                 phase,
@@ -2668,6 +2668,7 @@ mod tests {
             Arc::new(crate::March::new(0, phase, [1, 0, 2], axis, 0.6).unwrap()),
             Arc::new(crate::Plate::new(60.0, Some(0.1), setup.radius_mm).unwrap()),
             Arc::new(crate::Roughness { p: 0.1, q: 0.2 }),
+            Arc::new(crate::Pitschke { c: 0.8, tau: 0.02 }),
             Arc::new(crate::ResolutionFile::new(INSTRUMENT, 1, 0, Some([1.0, 1.1])).unwrap()),
         ];
         setup.terms.extend(terms);

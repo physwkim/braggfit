@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, Body, Capillary, Control, EngineError, Experiment, Extinction,
     ExtinctionModel, FormFactor, Formula, Image, Internal, Line, Link, Listed, Listing, March,
-    Numerical, Offset, Outcome, Params, PeakShape, Phase, Plate, Quantity, Radiation, Restraint,
-    Roughness, Sampling, Setup, Split, State, Status, Symmetric, TextureAxis, Tls, Triple,
-    Wavelength, Weighting, lebail, rietveld,
+    Numerical, Offset, Outcome, Params, PeakShape, Phase, Pitschke, Plate, Quantity, Radiation,
+    Restraint, Roughness, Sampling, Setup, Split, State, Status, Symmetric, TextureAxis, Tls,
+    Triple, Wavelength, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -502,6 +502,24 @@ const ROUGH: Case = Case {
         ("g/Pb1/x", 0.15),
         ("g/Pb1/uiso", 0.012),
         ("pattern/roughness_p", 0.4),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// τ is held, as q above.
+const PITSCHKE: Case = Case {
+    prepare: |setup| setup.terms = vec![Arc::new(Pitschke { c: 0.8, tau: 0.03 })],
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/roughness_c", 0.8),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -1388,6 +1406,16 @@ fn tensors_recover_the_truth() {
 #[test]
 fn tensors_pulls_are_standard_normal() {
     pulls_are_standard_normal(&TENSORS, [0.461, 0.687, 1.339]);
+}
+
+#[test]
+fn pitschke_roughness_recovers_the_truth() {
+    recovers_the_truth(&PITSCHKE);
+}
+
+#[test]
+fn pitschke_roughness_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&PITSCHKE, [0.432, 0.705, 1.316]);
 }
 
 #[test]

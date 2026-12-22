@@ -55,7 +55,7 @@ pub use model::{
 };
 pub use neutron::ScatteringLength;
 pub use offset::Offset;
-pub use plate::{Plate, Roughness};
+pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, explain, initial_parameters, lebail, rietveld, shared,
 };

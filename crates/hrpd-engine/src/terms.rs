@@ -14,8 +14,8 @@ use crate::model::{Line, Phase, Setup};
 use crate::shapes::{Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings};
 use crate::{
     Capillary, Distribution, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize,
-    Harmonics, HklShift, HklShifts, March, Offset, Plate, Radiation, ResolutionFile, Roughness,
-    Size, SizeShape, Strain, TextureAxis, upstream,
+    Harmonics, HklShift, HklShifts, March, Offset, Pitschke, Plate, Radiation, ResolutionFile,
+    Roughness, Size, SizeShape, Strain, TextureAxis, upstream,
 };
 
 /// Largest axial span, in FWHM, that the 48 nodes of [`Axial`] integrate to 0.1 % of the height.
@@ -124,6 +124,10 @@ pub enum TermSpec {
         p: f64,
         q: f64,
     },
+    Pitschke {
+        c: f64,
+        tau: f64,
+    },
     /// Makes the wavelength a parameter, `pattern/wavelength`: that of the first line, with which
     /// the others and all widths change in proportion. f′ and f″ stay those of the given lines.
     Wavelength,
@@ -195,6 +199,7 @@ impl TermSpec {
                 radius_mm,
             } => Arc::new(Plate::new(mu_per_cm, thickness_mm, radius_mm)?),
             Self::Roughness { p, q } => Arc::new(Roughness { p, q }),
+            Self::Pitschke { c, tau } => Arc::new(Pitschke { c, tau }),
             Self::Wavelength => Arc::new(Wavelength),
             Self::Offset { radius_mm } => Arc::new(Offset::new(radius_mm)?),
             Self::March {

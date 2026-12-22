@@ -8,9 +8,9 @@ use hrpd_engine::{
     Amount, Anomalous, Background, Body, Capillary, Debye, EngineError, Experiment, Extinction,
     ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image,
     Internal, Interpolation, Line, Link, Listing, March, Measured, Member, Offset, PeakShape,
-    Phase, Plate, Points, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling,
-    ScatteringLength, Setup, Size, SizeShape, State, Strain, Term, TextureAxis, Tls, Wavelength,
-    Weighting,
+    Phase, Pitschke, Plate, Points, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
+    Sampling, ScatteringLength, Setup, Size, SizeShape, State, Strain, Term, TextureAxis, Tls,
+    Wavelength, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project, Reply};
@@ -507,9 +507,23 @@ enum Specimen {
         mu_per_cm: Option<f64>,
         /// Adds `pattern/thickness`; opaque without it.
         thickness_mm: Option<f64>,
-        /// p and q of Suortti's model.
-        roughness: Option<[f64; 2]>,
+        roughness: Option<RoughnessEntry>,
     },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(untagged)]
+enum RoughnessEntry {
+    /// p and q
+    Suortti([f64; 2]),
+    Pitschke(PitschkeEntry),
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PitschkeEntry {
+    c: f64,
+    tau: f64,
 }
 
 impl Specimen {
@@ -547,8 +561,14 @@ impl Specimen {
                     }
                     (None, None) => {}
                 }
-                if let Some([p, q]) = roughness {
-                    terms.push(Arc::new(Roughness { p, q }));
+                match roughness {
+                    None => {}
+                    Some(RoughnessEntry::Suortti([p, q])) => {
+                        terms.push(Arc::new(Roughness { p, q }));
+                    }
+                    Some(RoughnessEntry::Pitschke(PitschkeEntry { c, tau })) => {
+                        terms.push(Arc::new(Pitschke { c, tau }));
+                    }
                 }
             }
         }
@@ -1574,6 +1594,11 @@ mod tests {
             names("roughness = [0.4, 0.1]").unwrap(),
             ["pattern/roughness_p", "pattern/roughness_q"]
         );
+        assert_eq!(
+            names("roughness = { c = 0.8, tau = 0.02 }").unwrap(),
+            ["pattern/roughness_c", "pattern/roughness_tau"]
+        );
+        assert!(names("roughness = { c = 0.8, tau = 0.02, p = 1 }").is_err());
         assert!(names("mu_per_cm = 50.0").is_err());
         assert!(names("thickness_mm = 0.2").is_err());
     }
