@@ -1,0 +1,42 @@
+# LaB6 at 20 keV as mythen-reduce writes it: monochromatic, no polarisation correction left.
+# Used by scripts/validate-4b-sim.sh.
+
+[data]
+file = "lab6.xye"
+# Below the first line there is only background.
+min = 7.0
+
+[instrument]
+polarization = "corrected"
+
+[[instrument.line]]
+wavelength = 0.619920992
+weight = 1
+
+[model]
+background_terms = 12
+max_iterations = 200
+
+[[phase]]
+name = "LaB6"
+cif = "LaB6.cif"
+
+[[stage]]
+free = ["LaB6/scale", "pattern/background/*"]
+
+[[stage]]
+free = ["LaB6/a", "pattern/zero"]
+
+[[stage]]
+free = ["pattern/W", "pattern/X", "pattern/Y"]
+
+[[stage]]
+free = ["LaB6/La/uiso", "LaB6/B/uiso", "LaB6/B/x"]
+
+[[stage]]
+free = ["pattern/U", "pattern/V"]
+
+[parameters]
+"pattern/W" = { value = 1.0e-4 }
+"pattern/X" = { value = 0.001 }
+"pattern/Y" = { value = 0.001 }
