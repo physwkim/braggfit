@@ -65,13 +65,35 @@ pub(crate) struct Fit<T> {
     pub held: Vec<usize>,
 }
 
-/// Minimum of ½ sᵀAs - gᵀs under the constraints, in normalized unknowns.
-struct Step {
+/// ½ sᵀAs - gᵀs over normalized unknowns: A has a unit diagonal, before `ridge`.
+struct Quadratic {
+    matrix: Vec<f64>,
+    gradient: Vec<f64>,
+    ridge: Vec<f64>,
+    /// Lowest and highest step the limits leave.
+    room: Vec<[f64; 2]>,
+    /// Constraints: row · s + slack ≥ 0, zero for unknowns with a finite limit.
+    rows: Vec<(Vec<f64>, f64)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Free,
+    Low,
+    High,
+}
+
+/// Minimum of a `Quadratic` within its limits and constraints.
+struct Minimum {
     step: Vec<f64>,
-    /// Twice the decrease of the quadratic form: gᵀA⁻¹g without constraints.
-    gain: f64,
+    places: Vec<Place>,
+    free: Vec<usize>,
+    /// Factor of A over `free`.
+    factor: Vec<f64>,
     /// Constraints with a positive multiplier.
     binding: Vec<usize>,
+    /// No unknown is left on the wrong side of a limit.
+    settled: bool,
 }
 
 pub(crate) struct Problem<'a> {
@@ -143,9 +165,51 @@ impl Problem<'_> {
         }
     }
 
-    /// Levenberg-Marquardt: Marquardt, J. SIAM 11 (1963) 431. Limits are kept by dropping
-    /// an unknown from the step while its gradient points out of the box.
-    /// The constraints must not share an unknown with a finite limit.
+    fn quadratic(
+        &self,
+        normal: &Normal,
+        unknowns: &[Unknown],
+        constraints: &[Constraint],
+        values: &[f64],
+        order: &[usize],
+        scale: &[f64],
+    ) -> Quadratic {
+        let (n, m) = (unknowns.len(), order.len());
+        let mut matrix = vec![0.0; m * m];
+        for (a, &i) in order.iter().enumerate() {
+            for (b, &j) in order.iter().enumerate() {
+                matrix[a * m + b] = normal.matrix[i * n + j] / (scale[a] * scale[b]);
+            }
+            matrix[a * m + a] = 1.0;
+        }
+        let each = |f: &dyn Fn(usize, f64) -> f64| -> Vec<f64> {
+            order.iter().zip(scale).map(|(&i, &s)| f(i, s)).collect()
+        };
+        Quadratic {
+            matrix,
+            gradient: each(&|i, s| normal.gradient[i] / s),
+            ridge: each(&|i, _| if unknowns[i].degenerate { RIDGE } else { 0.0 }),
+            room: (order.iter().zip(scale))
+                .map(|(&i, s)| unknowns[i].limits.map(|limit| (limit - values[i]) * s))
+                .collect(),
+            rows: constraints
+                .iter()
+                .map(|constraint| {
+                    let mut row = vec![0.0; m];
+                    for &(i, c) in &constraint.terms {
+                        if let Some(a) = order.iter().position(|&k| k == i) {
+                            row[a] += c / scale[a];
+                        }
+                    }
+                    (row, constraint.slack(values))
+                })
+                .collect(),
+        }
+    }
+
+    /// Levenberg-Marquardt: Marquardt, J. SIAM 11 (1963) 431, every step the minimum of the
+    /// damped quadratic form within the limits. The constraints must not share an unknown with
+    /// a finite limit.
     pub fn minimize<T: Sync>(
         &self,
         unknowns: &[Unknown],
@@ -161,55 +225,16 @@ impl Problem<'_> {
         loop {
             let normal = self.normal(&point);
             let n = unknowns.len();
-            let mut active: Vec<usize> = (0..n)
-                .filter(|&i| {
-                    let [low, high] = unknowns[i].limits;
-                    let gradient = normal.gradient[i];
-                    !(values[i] <= low && gradient <= 0.0 || values[i] >= high && gradient >= 0.0)
-                })
-                .collect();
             let diagonal = |i: usize| normal.matrix[i * n + i];
-            let flat: Vec<usize> = active
-                .iter()
-                .copied()
-                .filter(|&i| diagonal(i) <= 0.0)
-                .collect();
-            active.retain(|&i| diagonal(i) > 0.0);
+            let (mut order, flat): (Vec<usize>, Vec<usize>) =
+                (0..n).partition(|&i| diagonal(i) > 0.0);
             // Degenerate unknowns first, so that the pivots of the others are what the data
             // say about them once every intensity is free.
-            active.sort_by_key(|&i| (!unknowns[i].degenerate, i));
-            let scale: Vec<f64> = active.iter().map(|&i| diagonal(i).sqrt()).collect();
-            let gradient: Vec<f64> = active
-                .iter()
-                .zip(&scale)
-                .map(|(&i, s)| normal.gradient[i] / s)
-                .collect();
-            let matrix = |damping: f64| {
-                let m = active.len();
-                let mut matrix = vec![0.0; m * m];
-                for (a, &i) in active.iter().enumerate() {
-                    for (b, &j) in active.iter().enumerate() {
-                        matrix[a * m + b] = normal.matrix[i * n + j] / (scale[a] * scale[b]);
-                    }
-                    let ridge = if unknowns[i].degenerate { RIDGE } else { 0.0 };
-                    matrix[a * m + a] = 1.0 + ridge + damping;
-                }
-                matrix
-            };
-            // Rows of the constraints in the normalized active unknowns, and their slack.
-            let rows: Vec<(Vec<f64>, f64)> = constraints
-                .iter()
-                .map(|constraint| {
-                    let mut row = vec![0.0; active.len()];
-                    for &(i, c) in &constraint.terms {
-                        if let Some(a) = active.iter().position(|&k| k == i) {
-                            row[a] += c / scale[a];
-                        }
-                    }
-                    (row, constraint.slack(&values))
-                })
-                .collect();
-            let finish = |end: End, covariance: Vec<f64>, binding: &[usize], values, point| {
+            order.sort_by_key(|&i| (!unknowns[i].degenerate, i));
+            let scale: Vec<f64> = order.iter().map(|&i| diagonal(i).sqrt()).collect();
+            let quadratic = self.quadratic(&normal, unknowns, constraints, &values, &order, &scale);
+            let finish = |end: End, newton: Option<&Minimum>, covariance, values, point| {
+                let binding = newton.map_or(&[][..], |m| &m.binding);
                 let mut held: Vec<usize> = binding
                     .iter()
                     .flat_map(|&k| constraints[k].terms.iter().map(|t| t.0))
@@ -222,77 +247,75 @@ impl Problem<'_> {
                     iterations,
                     end,
                     covariance,
-                    active: active.clone(),
+                    active: newton.map_or_else(
+                        || order.clone(),
+                        |m| m.free.iter().map(|&a| order[a]).collect(),
+                    ),
                     held,
                 }
             };
-            let factor = cholesky(matrix(0.0), active.len());
             let mut undetermined: Vec<usize> = flat
                 .into_iter()
                 .filter(|&i| !unknowns[i].degenerate)
                 .collect();
-            if let Err(row) = factor {
-                undetermined.push(active[row]);
-            }
-            let newton = factor
-                .as_ref()
-                .ok()
-                .map(|factor| constrained(factor, &gradient, &rows));
-            let distance = newton.as_ref().map_or(f64::INFINITY, |n| n.gain.max(0.0));
-            let binding = newton.map_or_else(Vec::new, |n| n.binding);
+            let start: Vec<Place> = (quadratic.gradient.iter().zip(&quadratic.room))
+                .map(|(gradient, room)| match room {
+                    [low, _] if *low >= 0.0 && *gradient <= 0.0 => Place::Low,
+                    [_, high] if *high <= 0.0 && *gradient >= 0.0 => Place::High,
+                    _ => Place::Free,
+                })
+                .collect();
+            let newton = match quadratic.minimum(0.0, start.clone()) {
+                Ok(newton) => newton.settled.then_some(newton),
+                Err(row) => {
+                    undetermined.push(order[row]);
+                    None
+                }
+            };
+            let newton = newton.as_ref();
+            let distance = newton.map_or(f64::INFINITY, |m| quadratic.gain(&m.step).max(0.0));
             let unit = if self.relative {
                 normal.chi2 / freedom
             } else {
                 1.0
             };
-            // gᵀ A⁻¹ g is the squared distance to the minimum of the local quadratic form in
-            // units of σ, and bounds the shift/σ of every single unknown. The second term is
-            // the rounding error of χ² itself.
-            if distance <= DISTANCE * DISTANCE * unit + 1.0e-14 * total {
-                let covariance = factor.map_or_else(
-                    |_| Vec::new(),
-                    |factor| {
-                        let m = active.len();
-                        let mut inverse = inverse(&factor, m);
-                        for &k in &binding {
-                            condition(&mut inverse, &rows[k].0);
-                        }
-                        for a in 0..m {
-                            for b in 0..m {
-                                inverse[a * m + b] /= scale[a] * scale[b];
-                            }
-                        }
-                        inverse
-                    },
-                );
+            // Twice the decrease of the quadratic form to its minimum is, without limits,
+            // gᵀA⁻¹g: the squared distance to the minimum in units of σ, a bound on the shift/σ
+            // of every single unknown. The second term is the rounding error of χ² itself.
+            if let Some(minimum) = newton
+                && distance <= DISTANCE * DISTANCE * unit + 1.0e-14 * total
+            {
+                let covariance = quadratic.covariance(minimum, &scale);
                 let end = match undetermined.is_empty() {
                     true => End::Converged,
                     false => End::Undetermined(undetermined),
                 };
-                return Ok(finish(end, covariance, &binding, values, point));
+                return Ok(finish(end, newton, covariance, values, point));
             }
             if self.cancel.0.is_requested() {
-                return Ok(finish(End::Cancelled, Vec::new(), &[], values, point));
+                return Ok(finish(End::Cancelled, newton, Vec::new(), values, point));
             }
             if iterations == self.max_iterations {
                 let end = match undetermined.is_empty() {
                     true => End::Iterations,
                     false => End::Undetermined(undetermined),
                 };
-                return Ok(finish(end, Vec::new(), &[], values, point));
+                return Ok(finish(end, newton, Vec::new(), values, point));
             }
             let accepted = loop {
                 if damping > LARGEST_DAMPING {
                     break None;
                 }
-                let step = cholesky(matrix(damping), active.len())
-                    .map(|factor| constrained(&factor, &gradient, &rows).step)
-                    .ok();
-                let trial = step.map(|step| {
+                let places = newton.map_or_else(|| start.clone(), |m| m.places.clone());
+                let trial = quadratic.minimum(damping, places).ok().map(|minimum| {
                     let mut trial = values.clone();
-                    for ((&i, s), scale) in active.iter().zip(step).zip(&scale) {
+                    for (a, &i) in order.iter().enumerate() {
                         let [low, high] = unknowns[i].limits;
-                        trial[i] = (trial[i] + s / scale).clamp(low, high);
+                        trial[i] = match minimum.places[a] {
+                            Place::Free => (trial[i] + minimum.step[a] / scale[a]).clamp(low, high),
+                            Place::Low => low,
+                            Place::High => high,
+                        };
                     }
                     trial
                 });
@@ -310,12 +333,128 @@ impl Problem<'_> {
                     true => End::Stalled((distance / unit).sqrt()),
                     false => End::Undetermined(undetermined),
                 };
-                return Ok(finish(end, Vec::new(), &[], values, point));
+                return Ok(finish(end, newton, Vec::new(), values, point));
             };
             (values, point) = (next_values, next);
             damping = (damping * 0.1).max(1.0e-12);
             iterations += 1;
         }
+    }
+}
+
+impl Quadratic {
+    /// Block principal pivoting: Portugal, Júdice & Vicente, Math. Comput. 63 (1994) 625. Every
+    /// unknown on the wrong side changes place at once; when that stops helping, only the last
+    /// one does, which cannot cycle. The error is the unknown whose pivot vanishes.
+    fn minimum(&self, damping: f64, mut places: Vec<Place>) -> Result<Minimum, usize> {
+        const PATIENCE: usize = 3;
+        const SLACK: f64 = 1.0e-9;
+        let n = places.len();
+        let mut fewest = usize::MAX;
+        let mut patience = PATIENCE;
+        let mut rounds = 0;
+        loop {
+            let free: Vec<usize> = (0..n).filter(|&i| places[i] == Place::Free).collect();
+            let m = free.len();
+            let mut step: Vec<f64> = (places.iter().zip(&self.room))
+                .map(|(place, [low, high])| match place {
+                    Place::Free => 0.0,
+                    Place::Low => *low,
+                    Place::High => *high,
+                })
+                .collect();
+            let mut matrix = vec![0.0; m * m];
+            for (a, &i) in free.iter().enumerate() {
+                for (b, &j) in free.iter().enumerate() {
+                    matrix[a * m + b] = self.matrix[i * n + j];
+                }
+                matrix[a * m + a] += self.ridge[i] + damping;
+            }
+            let factor = cholesky(matrix, m).map_err(|row| free[row])?;
+            let right: Vec<f64> = free
+                .iter()
+                .map(|&i| self.gradient[i] - dot(&self.matrix[i * n..(i + 1) * n], &step))
+                .collect();
+            let rows: Vec<(Vec<f64>, f64)> = (self.rows.iter())
+                .map(|(row, slack)| (free.iter().map(|&i| row[i]).collect(), *slack))
+                .collect();
+            let (solved, binding) = constrained(&factor, &right, &rows);
+            for (&i, value) in free.iter().zip(solved) {
+                step[i] = value;
+            }
+            let moves: Vec<(usize, Place)> = (0..n)
+                .filter_map(|i| {
+                    let [low, high] = self.room[i];
+                    let place = match places[i] {
+                        Place::Free if step[i] < low => Place::Low,
+                        Place::Free if step[i] > high => Place::High,
+                        Place::Free => return None,
+                        bound => {
+                            let pull = self.gradient[i]
+                                - dot(&self.matrix[i * n..(i + 1) * n], &step)
+                                - (self.ridge[i] + damping) * step[i];
+                            let inward = if bound == Place::Low { pull } else { -pull };
+                            if inward <= SLACK {
+                                return None;
+                            }
+                            Place::Free
+                        }
+                    };
+                    Some((i, place))
+                })
+                .collect();
+            rounds += 1;
+            let settled = moves.is_empty();
+            if settled || rounds > 10 * n {
+                return Ok(Minimum {
+                    step,
+                    places,
+                    free,
+                    factor,
+                    binding,
+                    settled,
+                });
+            }
+            let all = if moves.len() < fewest {
+                fewest = moves.len();
+                patience = PATIENCE;
+                true
+            } else {
+                patience = patience.saturating_sub(1);
+                patience > 0
+            };
+            let from = if all { 0 } else { moves.len() - 1 };
+            for &(i, place) in &moves[from..] {
+                places[i] = place;
+            }
+        }
+    }
+
+    /// Twice the decrease of the quadratic form by `step`.
+    fn gain(&self, step: &[f64]) -> f64 {
+        let n = step.len();
+        (0..n)
+            .map(|i| {
+                let curved = dot(&self.matrix[i * n..(i + 1) * n], step) + self.ridge[i] * step[i];
+                step[i] * (2.0 * self.gradient[i] - curved)
+            })
+            .sum()
+    }
+
+    /// Inverse of A over the free unknowns, given the binding constraints, in original units.
+    fn covariance(&self, minimum: &Minimum, scale: &[f64]) -> Vec<f64> {
+        let m = minimum.free.len();
+        let mut inverse = inverse(&minimum.factor, m);
+        for &k in &minimum.binding {
+            let row: Vec<f64> = minimum.free.iter().map(|&i| self.rows[k].0[i]).collect();
+            condition(&mut inverse, &row);
+        }
+        for (a, &i) in minimum.free.iter().enumerate() {
+            for (b, &j) in minimum.free.iter().enumerate() {
+                inverse[a * m + b] /= scale[i] * scale[j];
+            }
+        }
+        inverse
     }
 }
 
@@ -378,8 +517,13 @@ fn solve(factor: &[f64], right: &[f64]) -> Vec<f64> {
 }
 
 /// Hildreth's dual coordinate ascent, Naval Res. Logist. Q. 4 (1957) 79: multipliers ≥ 0
-/// raised one at a time until every constraint holds.
-fn constrained(factor: &[f64], gradient: &[f64], rows: &[(Vec<f64>, f64)]) -> Step {
+/// raised one at a time until every constraint holds. Returns the step and the constraints
+/// with a positive multiplier.
+fn constrained(
+    factor: &[f64],
+    gradient: &[f64],
+    rows: &[(Vec<f64>, f64)],
+) -> (Vec<f64>, Vec<usize>) {
     const SWEEPS: usize = 20_000;
     let mut step = solve(factor, gradient);
     let mut multipliers = vec![0.0; rows.len()];
@@ -414,17 +558,8 @@ fn constrained(factor: &[f64], gradient: &[f64], rows: &[(Vec<f64>, f64)]) -> St
             }
         }
     }
-    // With A s = g + Cᵀλ, 2 gᵀs - sᵀAs = gᵀs - λᵀCs.
-    let pushed: f64 = rows
-        .iter()
-        .zip(&multipliers)
-        .map(|((row, _), m)| m * dot(row, &step))
-        .sum();
-    Step {
-        gain: dot(gradient, &step) - pushed,
-        binding: (0..rows.len()).filter(|&k| multipliers[k] > 0.0).collect(),
-        step,
-    }
+    let binding = (0..rows.len()).filter(|&k| multipliers[k] > 0.0).collect();
+    (step, binding)
 }
 
 /// Covariance given that the combination `row` is exactly known.
