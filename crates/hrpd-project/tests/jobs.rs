@@ -1,0 +1,277 @@
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use hrpd_engine::Status;
+use hrpd_project::{
+    Command, End, FileEnd, FileFit, JobStatus, Method, Origin, Project, ProjectError, Reply,
+    Sequence, Start,
+};
+
+use common::{project, refine, sqrt};
+
+/// An empty directory of this test's own.
+fn directory(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+/// The data of the project with every intensity times `factor`, plus counting noise that is
+/// different for each `seed`.
+fn data(project: &Project, path: &Path, factor: f64, seed: u64) {
+    let data = &project.snapshot().experiment.patterns[0].setup.data;
+    let mut state = seed;
+    let mut text = String::new();
+    for (x, y) in data.two_theta.iter().zip(&data.intensity) {
+        let mut sum = 0.0;
+        for _ in 0..12 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            sum += (state >> 33) as f64 / f64::from(1_u32 << 31);
+        }
+        let sigma = (factor * y).sqrt();
+        text += &format!("{x} {} {sigma}\n", factor * y + sigma * (sum - 6.0));
+    }
+    std::fs::write(path, text).unwrap();
+}
+
+fn run(project: &Project, sequence: Sequence) -> JobStatus {
+    let reply = project.execute(Command::Sequence(sequence)).unwrap();
+    reply.job().unwrap().wait()
+}
+
+fn sequence(files: &[PathBuf], start: Start) -> Sequence {
+    Sequence {
+        method: Method::Rietveld,
+        pattern: None,
+        files: files.to_vec(),
+        start,
+        table: None,
+    }
+}
+
+fn accepted(status: &JobStatus, index: usize) -> &FileFit {
+    match &status.files[index].end {
+        FileEnd::Accepted(fit) => fit,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_sequence_continues_after_a_failure_and_agrees_with_single_fits() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let before = project.snapshot();
+    let directory = directory("sequence");
+    let files: Vec<PathBuf> = (0..5)
+        .map(|i| directory.join(format!("{i}, a.xye")))
+        .collect();
+    for (index, factor) in [(0, 1.0), (1, 1.1), (4, 1.2)] {
+        data(&project, &files[index], factor, 7 + index as u64);
+    }
+    std::fs::write(&files[2], "no numbers\n").unwrap();
+
+    let table = directory.join("table.csv");
+    let last = run(
+        &project,
+        Sequence {
+            table: Some(table.clone()),
+            ..sequence(&files, Start::Last)
+        },
+    );
+    let initial = run(&project, sequence(&files, Start::Initial));
+    assert!(matches!(
+        last.end,
+        Some(End::Sequence {
+            cancelled: false,
+            table: None
+        })
+    ));
+    assert_eq!((last.files.len(), last.file_count), (5, 5));
+    let starts = |status: &JobStatus| status.files.iter().map(|f| f.start).collect::<Vec<_>>();
+    assert_eq!(starts(&last), [None, Some(0), Some(1), Some(1), Some(1)]);
+    assert_eq!(starts(&initial), [None; 5]);
+    for index in [2, 3] {
+        assert!(matches!(last.files[index].end, FileEnd::Failed(_)));
+    }
+    for index in [0, 1, 4] {
+        let alone = run(&project, sequence(&files[index..=index], Start::Initial));
+        let alone = accepted(&alone, 0);
+        for other in [accepted(&last, index), accepted(&initial, index)] {
+            for (a, b) in alone.report.values.iter().zip(&other.report.values) {
+                let esd = a.esd.unwrap();
+                assert!((a.value - b.value).abs() < 0.01 * esd, "{a:?} {b:?}");
+                assert!((b.esd.unwrap() / esd - 1.0).abs() < 0.01, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    assert!(Arc::ptr_eq(&before, &project.snapshot()));
+    assert!(Arc::ptr_eq(&before, &last.snapshot));
+    let table = std::fs::read_to_string(table).unwrap();
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines.len(), 6);
+    assert!(lines[0].starts_with("file,result,started_from,iterations,"));
+    assert!(lines[0].contains(",g/scale,g/scale esd,"));
+    let name = format!("\"{}\"", files[0].display());
+    assert!(lines[1].starts_with(&format!("{name},accepted,snapshot,")));
+    assert!(lines[5].contains(&format!(",accepted,\"{}\",", files[1].display())));
+    assert!(lines[4].contains(",failed,"));
+    // Outside the quotes, every line has the commas of the header.
+    let commas = |line: &str| {
+        let outside = line.split('"').step_by(2);
+        outside.map(|part| part.matches(',').count()).sum::<usize>()
+    };
+    assert!(lines.iter().all(|line| commas(line) == commas(lines[0])));
+}
+
+#[test]
+fn a_rejected_file_is_not_a_start() {
+    let project = project(1);
+    project.execute(sqrt()).unwrap();
+    let directory = directory("rejected");
+    let files = [directory.join("0.xye"), directory.join("1.xye")];
+    for file in &files {
+        data(&project, file, 1.0, 3);
+    }
+    let status = run(&project, sequence(&files, Start::Last));
+    for result in &status.files {
+        assert!(matches!(&result.end, FileEnd::Rejected(fit)
+            if matches!(fit.report.status, Status::NotConverged(_))));
+        assert_eq!(result.start, None);
+    }
+}
+
+#[test]
+fn a_sequence_that_cannot_run_is_refused() {
+    let project = project(50);
+    let directory = directory("refused");
+    let file = directory.join("0.xye");
+    data(&project, &file, 1.0, 3);
+    let whole = std::fs::read(&file).unwrap();
+    let good = sequence(std::slice::from_ref(&file), Start::Last);
+    for bad in [
+        sequence(&[], Start::Last),
+        Sequence {
+            pattern: Some("other".into()),
+            ..good.clone()
+        },
+        Sequence {
+            table: Some(directory.join("../refused/0.xye")),
+            ..good
+        },
+    ] {
+        let error = project.execute(Command::Sequence(bad)).unwrap_err();
+        assert!(matches!(error, ProjectError::Refused(_)), "{error}");
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), whole);
+}
+
+#[test]
+fn a_running_job_can_be_watched_and_cancelled() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let directory = directory("cancelled");
+    let file = directory.join("0.xye");
+    data(&project, &file, 1.0, 3);
+    let files = vec![file; 10_000];
+    let reply = project.execute(Command::Sequence(sequence(&files, Start::Last)));
+    let reply = reply.unwrap();
+    let job = reply.job().unwrap();
+    assert!(!job.wait_beyond(0).files.is_empty());
+    assert!(job.status().step.is_some());
+
+    let busy = project.execute(Command::Refine {
+        method: Method::Rietveld,
+    });
+    assert!(matches!(busy, Err(ProjectError::Busy(id)) if id == job.id()));
+    // The sequence works on its own snapshot.
+    let set = Command::Set {
+        name: "g/scale".into(),
+        value: 3.0,
+    };
+    project.execute(set).unwrap();
+    assert!(project.snapshot().revision > job.status().snapshot.revision);
+
+    project.execute(Command::Cancel { id: job.id() }).unwrap();
+    let status = job.wait();
+    assert!(matches!(
+        status.end,
+        Some(End::Sequence {
+            cancelled: true,
+            ..
+        })
+    ));
+    assert!(status.files.len() < files.len());
+    let Reply::Job(asked) = project.execute(Command::Job { id: job.id() }).unwrap() else {
+        panic!("not a job");
+    };
+    assert_eq!(asked.files.len(), status.files.len());
+    let next = refine(&project, Method::Rietveld);
+    assert!(matches!(
+        next,
+        End::Refined {
+            committed: Some(_),
+            ..
+        }
+    ));
+    let gone = project.execute(Command::Job { id: job.id() });
+    assert!(matches!(gone, Err(ProjectError::NoJob(_))));
+}
+
+#[test]
+fn a_refinement_keeps_its_snapshot_until_it_ends() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let method = Method::Rietveld;
+    let reply = project.execute(Command::Refine { method }).unwrap();
+    let job = reply.job().unwrap();
+    let set = |value| {
+        project.execute(Command::Set {
+            name: "g/scale".into(),
+            value,
+        })
+    };
+    // Whichever ends first, no change can come between the refinement and its result.
+    let early = set(5.0);
+    let status = job.wait();
+    let Some(End::Refined {
+        committed: Some(committed),
+        ..
+    }) = status.end
+    else {
+        panic!("not converged");
+    };
+    assert_eq!(committed.revision, status.snapshot.revision + 1);
+    match early {
+        Err(error) => assert!(matches!(error, ProjectError::Busy(_)), "{error}"),
+        Ok(_) => assert_eq!(project.snapshot().revision, committed.revision + 1),
+    }
+    set(5.0).unwrap();
+
+    let Reply::History(history) = project.execute(Command::History).unwrap() else {
+        panic!("not the history");
+    };
+    assert!(
+        history
+            .iter()
+            .zip(0..)
+            .all(|(snapshot, i)| snapshot.revision == i)
+    );
+    let revision = committed.revision;
+    let Reply::Snapshot(restored) = project.execute(Command::Restore { revision }).unwrap() else {
+        panic!("not a snapshot");
+    };
+    assert_eq!(restored.params, committed.params);
+    assert_eq!(restored.revision, history.len() as u64);
+    assert_eq!(
+        restored.origin,
+        Origin::Changed(Command::Restore { revision })
+    );
+    let missing = project.execute(Command::Restore { revision: 99 });
+    assert!(matches!(missing, Err(ProjectError::NoRevision(99))));
+}

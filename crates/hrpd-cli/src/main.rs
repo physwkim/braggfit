@@ -3,11 +3,14 @@ mod input;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, Cancel, Experiment, Fraction, Outcome, Phase, RFactors, Radiation, State, Status,
+    Anomalous, Experiment, Fraction, Outcome, Phase, RFactors, Radiation, State, Status,
 };
-use hrpd_project::{Method, Project};
+use hrpd_project::{
+    Command as Request, End, FileEnd, FileResult, JobStatus, Method, Project, Reply, Sequence,
+    Start, UNEXPLAINED,
+};
 
 use crate::input::{Error, Input};
 
@@ -39,6 +42,8 @@ enum Action {
     Rietveld(Refine),
     /// Le Bail extraction.
     Lebail(Refine),
+    /// Refine one model against file after file. The stages of the input come first.
+    Sequence(Files),
 }
 
 #[derive(Args)]
@@ -52,14 +57,58 @@ struct Refine {
     data: Option<PathBuf>,
 }
 
-/// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
-/// or a wrong structure.
-const UNEXPLAINED: f64 = 0.5;
+#[derive(Args)]
+struct Files {
+    input: PathBuf,
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// Name of the pattern whose data the files replace, if there are several.
+    #[arg(long)]
+    pattern: Option<String>,
+    #[arg(long, value_enum, default_value_t = Begin::Last)]
+    start: Begin,
+    /// Le Bail extraction instead of Rietveld refinement.
+    #[arg(long)]
+    lebail: bool,
+    /// CSV file with a line for each file.
+    #[arg(long)]
+    table: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Begin {
+    /// The result of the last accepted file.
+    Last,
+    /// The values of the input, after its stages.
+    Initial,
+}
 
 fn open(path: &Path) -> Result<(Input, Project), Error> {
     let input = Input::read(path)?;
     let project = input.project(path.parent().unwrap_or_else(|| Path::new(".")))?;
     Ok((input, project))
+}
+
+/// Carries out a request that starts a job and waits for its end.
+fn work(
+    project: &Project,
+    request: Request,
+    mut each: impl FnMut(usize, &FileResult),
+) -> Result<JobStatus, Error> {
+    let Reply::Started(job) = project.execute(request)? else {
+        unreachable!("this request starts a job");
+    };
+    let mut seen = 0;
+    loop {
+        let status = job.wait_beyond(seen);
+        for (index, result) in status.files.iter().enumerate().skip(seen) {
+            each(index, result);
+        }
+        seen = status.files.len();
+        if status.end.is_some() {
+            return Ok(status);
+        }
+    }
 }
 
 fn write(path: &Path, header: &[&str], columns: &[&[f64]]) -> Result<(), Error> {
@@ -268,48 +317,133 @@ fn note_missing_anomalous(project: &Project) {
     }
 }
 
-fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
-    let (input, mut project) = open(&args.input)?;
-    if method == Method::Rietveld {
-        note_missing_anomalous(&project);
-    }
-    let cancel = Cancel::default();
-    let stages = input.stages.len().max(1);
+/// Every stage in turn; whether they ended in a solution. `last` gets the outcome of the
+/// last one tried.
+fn stages(
+    input: Option<&Input>,
+    project: &Project,
+    method: Method,
+    last: impl Fn(&Outcome) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    let staged = input.map_or(&[][..], |input| &input.stages);
+    let stages = staged.len().max(1);
     for stage in 0..stages {
-        if let Some(free) = input.stages.get(stage) {
-            input.free_stage(&mut project, free)?;
+        if let (Some(input), Some(free)) = (input, staged.get(stage)) {
+            input.free_stage(project, free)?;
         }
-        let outcome = project.refine(method, &cancel)?;
+        let status = work(project, Request::Refine { method }, |_, _| {})?;
+        let (outcome, committed) = match status.end {
+            Some(End::Refined { outcome, committed }) => (outcome, committed),
+            Some(End::Failed(reason)) => return Err(reason.into()),
+            _ => unreachable!("a refinement that ended"),
+        };
         println!("== stage {} of {stages}", stage + 1);
         report(&outcome);
-        let converged = outcome.status == Status::Converged;
-        if converged && stage + 1 < stages {
+        if committed.is_some() && stage + 1 < stages {
             continue;
         }
-        structures(&outcome);
-        if let Some(path) = &args.data {
-            write_data(path, &project.snapshot().experiment)?;
-        }
-        if let Some(path) = &args.calc {
-            let curves = outcome
-                .patterns
-                .iter()
-                .map(|p| (&*p.calculated, &*p.background));
-            write_calculated(path, &project.snapshot().experiment, curves)?;
-        }
-        if !converged {
+        last(&outcome)?;
+        if committed.is_none() {
             println!("the project keeps the values from before this stage");
-            return Ok(ExitCode::from(2));
+            return Ok(false);
         }
         if outcome.factors.unexplained > UNEXPLAINED {
             println!(
                 "NOT A SOLUTION: {:.0}% of the peak misfit is left; check the starting cell, zero and structure",
                 100.0 * outcome.factors.unexplained
             );
-            return Ok(ExitCode::from(2));
+            return Ok(false);
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(true)
+}
+
+fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
+    let (input, project) = open(&args.input)?;
+    if method == Method::Rietveld {
+        note_missing_anomalous(&project);
+    }
+    let solved = stages(Some(&input), &project, method, |outcome| {
+        structures(outcome);
+        if let Some(path) = &args.data {
+            write_data(path, &project.snapshot().experiment)?;
+        }
+        if let Some(path) = &args.calc {
+            let patterns = outcome.patterns.iter();
+            let curves = patterns.map(|p| (&*p.calculated, &*p.background));
+            write_calculated(path, &project.snapshot().experiment, curves)?;
+        }
+        Ok(())
+    })?;
+    Ok(if solved {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    })
+}
+
+fn sequence(args: &Files) -> Result<ExitCode, Error> {
+    let (input, project) = open(&args.input)?;
+    let method = if args.lebail {
+        Method::LeBail
+    } else {
+        note_missing_anomalous(&project);
+        Method::Rietveld
+    };
+    let staged = Some(&input).filter(|input| !input.stages.is_empty());
+    if staged.is_some() && !stages(staged, &project, method, |_| Ok(()))? {
+        return Ok(ExitCode::from(2));
+    }
+    let request = Request::Sequence(Sequence {
+        method,
+        pattern: args.pattern.clone(),
+        files: args.files.clone(),
+        start: match args.start {
+            Begin::Last => Start::Last,
+            Begin::Initial => Start::Initial,
+        },
+        table: args.table.clone(),
+    });
+    let mut accepted = 0;
+    let status = work(&project, request, |index, result| {
+        print!(
+            "{} of {}  {}: ",
+            index + 1,
+            args.files.len(),
+            result.path.display()
+        );
+        match &result.end {
+            FileEnd::Accepted(fit) => {
+                accepted += 1;
+                print!("accepted  ");
+                factors(&fit.report.factors);
+            }
+            FileEnd::Rejected(fit) => {
+                match &fit.report.status {
+                    Status::NotConverged(reason) => print!("NOT CONVERGED ({reason})  "),
+                    _ => print!("NOT A SOLUTION  "),
+                }
+                factors(&fit.report.factors);
+            }
+            FileEnd::Failed(reason) => println!("FAILED ({reason})"),
+        }
+    })?;
+    match status.end {
+        Some(End::Failed(reason)) => return Err(reason.into()),
+        Some(End::Sequence {
+            table: Some(reason),
+            ..
+        }) => {
+            return Err(format!("the table is incomplete: {reason}").into());
+        }
+        _ => {}
+    }
+    println!("{accepted} of {} files accepted", args.files.len());
+    Ok(if accepted == args.files.len() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    })
 }
 
 fn run(action: &Action) -> Result<ExitCode, Error> {
@@ -318,18 +452,26 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Calc { input, out, data } => {
             let project = open(input)?.1;
             note_missing_anomalous(&project);
-            let calculated = project.calculate()?;
+            let request = Request::Calculate { revision: None };
+            let Reply::Calculated {
+                snapshot,
+                patterns: calculated,
+            } = project.execute(request)?
+            else {
+                unreachable!("the reply to this request");
+            };
             for warning in calculated.iter().flat_map(|c| &c.warnings) {
                 println!("warning: {warning}");
             }
             let curves = calculated.iter().map(|c| (&*c.calculated, &*c.background));
-            write_calculated(out, &project.snapshot().experiment, curves)?;
+            write_calculated(out, &snapshot.experiment, curves)?;
             if let Some(path) = data {
-                write_data(path, &project.snapshot().experiment)?;
+                write_data(path, &snapshot.experiment)?;
             }
         }
         Action::Rietveld(args) => return refine(Method::Rietveld, args),
         Action::Lebail(args) => return refine(Method::LeBail, args),
+        Action::Sequence(args) => return sequence(args),
     }
     Ok(ExitCode::SUCCESS)
 }

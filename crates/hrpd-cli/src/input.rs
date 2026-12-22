@@ -472,7 +472,7 @@ impl Input {
             return Err("the data carry their own uncertainties".into());
         }
         Ok(Setup {
-            data,
+            data: Arc::new(data),
             sampling: own.data.sampling(),
             weighting,
             lines: instrument.lines()?,
@@ -547,13 +547,13 @@ impl Input {
     }
 
     pub fn project(&self, directory: &Path) -> Result<Project, Error> {
-        let mut project = Project::new(self.experiment(directory)?)?;
+        let project = Project::new(self.experiment(directory)?)?;
         let snapshot = project.snapshot();
         // Entries that give a pattern its own value of a shared parameter.
         let mut separate = Vec::new();
         for pattern in self.parameters.keys() {
             if !snapshot.params.keys().any(|name| matches(pattern, name)) {
-                if hrpd_engine::shared(&snapshot.experiment, pattern)?.is_none() {
+                if hrpd_engine::shared(&*snapshot.experiment, pattern)?.is_none() {
                     return Err(missing(&snapshot.experiment, pattern));
                 }
                 separate.push(pattern);
@@ -564,7 +564,7 @@ impl Input {
                 continue;
             };
             if let Some(value) = entry.value {
-                project.apply(Command::Set {
+                project.execute(Command::Set {
                     name: name.clone(),
                     value,
                 })?;
@@ -575,7 +575,7 @@ impl Input {
                 }
                 State::Tied(
                     Formula::parse(formula)?
-                        .linear(entry.factor.unwrap_or(1.0), entry.offset.unwrap_or(0.0)),
+                        .linear(entry.factor.unwrap_or(1.0), entry.offset.unwrap_or(0.0))?,
                 )
             } else if entry.refine {
                 State::Free {
@@ -585,7 +585,7 @@ impl Input {
             } else {
                 State::Fixed
             };
-            project.apply(Command::SetState {
+            project.execute(Command::SetState {
                 name: name.clone(),
                 state,
             })?;
@@ -612,7 +612,7 @@ impl Input {
         Ok(found.first().map(|(_, entry)| *entry))
     }
 
-    pub fn free_stage(&self, project: &mut Project, stage: &Stage) -> Result<(), Error> {
+    pub fn free_stage(&self, project: &Project, stage: &Stage) -> Result<(), Error> {
         for pattern in &stage.free {
             let snapshot = project.snapshot();
             let mut names: Vec<&String> = snapshot
@@ -620,7 +620,7 @@ impl Input {
                 .keys()
                 .filter(|name| matches(pattern, name))
                 .collect();
-            if names.is_empty() && hrpd_engine::shared(&snapshot.experiment, pattern)?.is_some() {
+            if names.is_empty() && hrpd_engine::shared(&*snapshot.experiment, pattern)?.is_some() {
                 names.push(pattern);
             }
             if names.is_empty() {
@@ -631,7 +631,7 @@ impl Input {
                 if entry.is_some_and(|e| e.tie.is_some()) {
                     continue;
                 }
-                project.apply(Command::SetState {
+                project.execute(Command::SetState {
                     name: name.clone(),
                     state: State::Free {
                         min: entry.and_then(|e| e.min),
@@ -652,9 +652,9 @@ mod tests {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
         let text = std::fs::read_to_string(directory.join("tiny.toml"))?;
         let input: Input = toml::from_str(&format!("{text}\n{parameters}"))?;
-        let mut project = input.project(&directory)?;
+        let project = input.project(&directory)?;
         for stage in &input.stages {
-            input.free_stage(&mut project, stage)?;
+            input.free_stage(&project, stage)?;
         }
         Ok(project)
     }
@@ -683,7 +683,7 @@ mod tests {
         let formula = Formula::parse("2 * {g/Pb1/uiso}").unwrap();
         assert_eq!(
             params["g/S1/uiso"].state,
-            State::Tied(formula.linear(1.0, 0.001))
+            State::Tied(formula.linear(1.0, 0.001).unwrap())
         );
         assert_eq!(params["pattern/zero"].state, State::Fixed);
     }
@@ -859,9 +859,9 @@ mod tests {
     fn two(more: &str) -> Result<Project, Error> {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
         let input: Input = toml::from_str(&format!("{TWO}\n{more}"))?;
-        let mut project = input.project(&directory)?;
+        let project = input.project(&directory)?;
         for stage in &input.stages {
-            input.free_stage(&mut project, stage)?;
+            input.free_stage(&project, stage)?;
         }
         Ok(project)
     }

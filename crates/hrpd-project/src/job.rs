@@ -1,0 +1,197 @@
+//! Long work, in a thread of its own.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+
+use hrpd_engine::{Control, EngineError, Outcome, Params, Status, Step};
+
+use crate::sequence::{FileResult, Sequence};
+use crate::{Method, Project, ProjectError, Reply, Snapshot, refined};
+
+#[derive(Clone, Debug)]
+pub(crate) enum Task {
+    Refine(Method),
+    Sequence(Sequence),
+}
+
+/// Clones of the [`Arc`] outlive the project's own reference to it.
+#[derive(Debug)]
+pub struct Job {
+    id: u64,
+    task: Task,
+    /// What it works on.
+    snapshot: Arc<Snapshot>,
+    control: Control,
+    done: Mutex<Done>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Done {
+    files: Vec<Arc<FileResult>>,
+    end: Option<End>,
+}
+
+/// How a job ended.
+#[derive(Clone, Debug)]
+pub enum End {
+    Refined {
+        outcome: Arc<Outcome>,
+        /// The current snapshot since then; `None` unless it converged.
+        committed: Option<Arc<Snapshot>>,
+    },
+    /// The results are [`JobStatus::files`].
+    Sequence {
+        /// Then the files after them were not refined.
+        cancelled: bool,
+        /// Why the table ends early.
+        table: Option<String>,
+    },
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct JobStatus {
+    pub id: u64,
+    /// What the job works on; its results belong to it.
+    pub snapshot: Arc<Snapshot>,
+    /// Of the fit that runs, or ran last.
+    pub step: Option<Step>,
+    /// Of a sequence, those done so far.
+    pub files: Vec<Arc<FileResult>>,
+    /// How many files the sequence has; 0 for a refinement.
+    pub file_count: usize,
+    /// `None` while it runs.
+    pub end: Option<End>,
+}
+
+impl Job {
+    pub(crate) fn start(
+        id: u64,
+        task: Task,
+        snapshot: Arc<Snapshot>,
+        project: Project,
+    ) -> Result<Arc<Self>, ProjectError> {
+        let job = Arc::new(Self {
+            id,
+            task,
+            snapshot,
+            control: Control::default(),
+            done: Mutex::default(),
+            changed: Condvar::new(),
+        });
+        let own = Arc::clone(&job);
+        let thread = std::thread::Builder::new().name(format!("job {id}"));
+        let work = move || {
+            let end = catch_unwind(AssertUnwindSafe(|| own.run(&project)));
+            let end = end.unwrap_or_else(|_| End::Failed("the calculation panicked".into()));
+            own.done().end = Some(end);
+            own.changed.notify_all();
+        };
+        let started = thread.spawn(work);
+        started.map_err(|error| ProjectError::Refused(format!("no thread for a job: {error}")))?;
+        Ok(job)
+    }
+
+    fn run(&self, project: &Project) -> End {
+        match &self.task {
+            Task::Refine(method) => {
+                let outcome = match self.fit(*method, &self.snapshot) {
+                    Ok(outcome) => outcome,
+                    Err(error) => return End::Failed(error.to_string()),
+                };
+                let committed = (outcome.status == Status::Converged).then(|| {
+                    let next = refined(&self.snapshot, *method, &outcome);
+                    project.owned().commit(next)
+                });
+                End::Refined {
+                    outcome: Arc::new(outcome),
+                    committed,
+                }
+            }
+            Task::Sequence(sequence) => sequence.run(
+                &self.snapshot,
+                &self.control,
+                |snapshot| self.fit(sequence.method, snapshot),
+                |result| {
+                    self.done().files.push(Arc::new(result));
+                    self.changed.notify_all();
+                },
+            ),
+        }
+    }
+
+    fn fit(&self, method: Method, snapshot: &Snapshot) -> Result<Outcome, EngineError> {
+        let (experiment, params): (_, &Params) = (&*snapshot.experiment, &snapshot.params);
+        match method {
+            Method::Rietveld => hrpd_engine::rietveld(experiment, params, &self.control),
+            Method::LeBail => hrpd_engine::lebail(experiment, params, &self.control),
+        }
+    }
+
+    fn done(&self) -> MutexGuard<'_, Done> {
+        self.done.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn refines(&self) -> bool {
+        matches!(self.task, Task::Refine(_))
+    }
+
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.done().end.is_none()
+    }
+
+    pub fn cancel(&self) {
+        self.control.cancel();
+    }
+
+    #[must_use]
+    pub fn status(&self) -> JobStatus {
+        self.report(&self.done())
+    }
+
+    /// Returns when more than `seen` files are done or the job has ended.
+    #[must_use]
+    pub fn wait_beyond(&self, seen: usize) -> JobStatus {
+        let news = |done: &mut Done| done.end.is_none() && done.files.len() <= seen;
+        let done = self.changed.wait_while(self.done(), news);
+        self.report(&done.unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Returns when the job has ended.
+    #[must_use]
+    pub fn wait(&self) -> JobStatus {
+        self.wait_beyond(usize::MAX)
+    }
+
+    fn report(&self, done: &Done) -> JobStatus {
+        JobStatus {
+            id: self.id,
+            snapshot: Arc::clone(&self.snapshot),
+            step: self.control.step(),
+            files: done.files.clone(),
+            file_count: match &self.task {
+                Task::Refine(_) => 0,
+                Task::Sequence(sequence) => sequence.files.len(),
+            },
+            end: done.end.clone(),
+        }
+    }
+}
+
+impl Reply {
+    /// The job of [`Self::Started`].
+    #[must_use]
+    pub fn job(&self) -> Option<&Arc<Job>> {
+        match self {
+            Self::Started(job) => Some(job),
+            _ => None,
+        }
+    }
+}

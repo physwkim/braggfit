@@ -1,21 +1,92 @@
-//! Sole owner of project state. State changes only through [`Project::apply`] and
-//! [`Project::refine`], each of which replaces the immutable snapshot.
+//! Sole owner of project state. Whatever a user interface or a server asks for is a [`Command`],
+//! which [`Project::execute`] carries out; each change adds an immutable [`Snapshot`] to the
+//! history.
 
-use std::sync::Arc;
+mod job;
+mod sequence;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Calculation, Cancel, EngineError, Experiment, Member, Outcome, Param, Params, State, Status,
-    Weighting,
+    Calculation, EngineError, Experiment, Fraction, Member, Outcome, Param, Params, RFactors,
+    State, Status, Value, Weighting,
 };
+use serde::{Deserialize, Serialize};
+
+pub use job::{End, Job, JobStatus};
+pub use sequence::{FileEnd, FileFit, FileResult, Sequence, Start};
+
+/// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
+/// or a wrong structure.
+pub const UNEXPLAINED: f64 = 0.5;
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
+    /// Position in the history.
     pub revision: u64,
-    pub experiment: Experiment,
+    pub origin: Origin,
+    pub experiment: Arc<Experiment>,
     pub params: Params,
 }
 
-#[derive(Clone, Debug)]
+/// What made a snapshot out of the one before it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Start,
+    Changed(Command),
+    Refined { method: Method, report: Report },
+}
+
+/// An [`Outcome`] without its curves and values of the fixed parameters.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub status: Status,
+    pub iterations: usize,
+    pub factors: RFactors,
+    pub values: Vec<Value>,
+    pub unresolved: Vec<(String, String)>,
+    pub warnings: Vec<String>,
+    pub patterns: Vec<PatternReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PatternReport {
+    pub name: String,
+    pub factors: RFactors,
+    pub fractions: Vec<Fraction>,
+}
+
+impl From<&Outcome> for Report {
+    fn from(outcome: &Outcome) -> Self {
+        let patterns = outcome.patterns.iter().map(|fitted| PatternReport {
+            name: fitted.name.clone(),
+            factors: fitted.factors,
+            fractions: fitted.fractions.clone(),
+        });
+        Self {
+            status: outcome.status.clone(),
+            iterations: outcome.iterations,
+            factors: outcome.factors,
+            values: outcome.values.clone(),
+            unresolved: outcome.unresolved.clone(),
+            warnings: outcome.warnings.clone(),
+            patterns: patterns.collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    Rietveld,
+    LeBail,
+}
+
+/// Paths are taken from the current directory of the process.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// The name `<pattern>/<phase>/a` of a shared parameter `<phase>/a`, here and in
     /// [`Self::SetState`], gives that pattern its own one.
@@ -40,126 +111,275 @@ pub enum Command {
         pattern: String,
         weight: f64,
     },
+    /// Makes an earlier snapshot the current one again; those since then stay in the history.
+    Restore {
+        revision: u64,
+    },
+    /// The current snapshot, or an earlier one.
+    Show {
+        revision: Option<u64>,
+    },
+    History,
+    /// The calculated patterns of the current snapshot, or of an earlier one.
+    Calculate {
+        revision: Option<u64>,
+    },
+    /// Starts a job. Until it ends the project refuses changes; it is changed by the result if
+    /// this converges.
+    Refine {
+        method: Method,
+    },
+    /// Starts a job that leaves the project as it is.
+    Sequence(Sequence),
+    Job {
+        id: u64,
+    },
+    /// The job ends at its next iteration.
+    Cancel {
+        id: u64,
+    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Method {
-    Rietveld,
-    LeBail,
+#[derive(Clone, Debug)]
+pub enum Reply {
+    Snapshot(Arc<Snapshot>),
+    History(Vec<Arc<Snapshot>>),
+    Calculated {
+        snapshot: Arc<Snapshot>,
+        patterns: Vec<Calculation>,
+    },
+    Started(Arc<Job>),
+    Job(JobStatus),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectError {
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+    #[error("job {0} is running: cancel it or wait for its end")]
+    Busy(u64),
+    #[error("there is no job {0}: only the last one is kept")]
+    NoJob(u64),
+    #[error("there is no revision {0}")]
+    NoRevision(u64),
+    #[error("{path}: {source}")]
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    Refused(String),
+}
+
+impl ProjectError {
+    fn io(path: &Path) -> impl Fn(std::io::Error) -> Self {
+        let path = path.display().to_string();
+        move |source| Self::Io {
+            path: path.clone(),
+            source,
+        }
+    }
+}
+
+/// Clones act on the same project.
+#[derive(Clone, Debug)]
+pub struct Project {
+    state: Arc<Mutex<Owned>>,
 }
 
 #[derive(Debug)]
-pub struct Project {
-    current: Arc<Snapshot>,
+struct Owned {
+    /// Never empty. The last one is current.
+    history: Vec<Arc<Snapshot>>,
+    /// The last one started.
+    job: Option<Arc<Job>>,
+}
+
+impl Owned {
+    fn current(&self) -> &Arc<Snapshot> {
+        self.history.last().expect("never empty")
+    }
+
+    fn at(&self, revision: Option<u64>) -> Result<Arc<Snapshot>, ProjectError> {
+        let Some(revision) = revision else {
+            return Ok(Arc::clone(self.current()));
+        };
+        let mut history = self.history.iter();
+        let found = history.find(|snapshot| snapshot.revision == revision);
+        found.cloned().ok_or(ProjectError::NoRevision(revision))
+    }
+
+    fn commit(&mut self, mut next: Snapshot) -> Arc<Snapshot> {
+        next.revision = self.current().revision + 1;
+        self.history.push(Arc::new(next));
+        Arc::clone(self.current())
+    }
+
+    fn job(&self, id: u64) -> Result<&Arc<Job>, ProjectError> {
+        let job = self.job.as_ref().filter(|job| job.id() == id);
+        job.ok_or(ProjectError::NoJob(id))
+    }
+
+    /// A refinement ends on the snapshot it started from.
+    fn changeable(&self) -> Result<(), ProjectError> {
+        let refining = self.job.iter().find(|job| job.refines() && job.running());
+        refining.map_or(Ok(()), |job| Err(ProjectError::Busy(job.id())))
+    }
 }
 
 impl Project {
-    pub fn new(experiment: impl Into<Experiment>) -> Result<Self, EngineError> {
+    pub fn new(experiment: impl Into<Experiment>) -> Result<Self, ProjectError> {
         let experiment = experiment.into();
         let params = hrpd_engine::initial_parameters(&experiment)?;
-        Ok(Self {
-            current: Arc::new(Snapshot {
-                revision: 0,
-                experiment,
-                params,
-            }),
-        })
+        Ok(Self::with(vec![Arc::new(Snapshot {
+            revision: 0,
+            origin: Origin::Start,
+            experiment: Arc::new(experiment),
+            params,
+        })]))
+    }
+
+    fn with(history: Vec<Arc<Snapshot>>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(Owned { history, job: None })),
+        }
+    }
+
+    /// Every change is one push or one assignment, so a panic leaves nothing half done.
+    fn owned(&self) -> MutexGuard<'_, Owned> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[must_use]
     pub fn snapshot(&self) -> Arc<Snapshot> {
-        Arc::clone(&self.current)
+        Arc::clone(self.owned().current())
     }
 
-    fn commit(&mut self, mut next: Snapshot) {
-        next.revision = self.current.revision + 1;
-        self.current = Arc::new(next);
-    }
-
-    pub fn apply(&mut self, command: Command) -> Result<(), EngineError> {
-        let explain = |error| hrpd_engine::explain(&self.current.experiment, error);
-        let next = self.changed(command).map_err(explain)?;
-        self.commit(next);
-        Ok(())
-    }
-
-    fn changed(&self, command: Command) -> Result<Snapshot, EngineError> {
-        let mut next = (*self.current).clone();
+    pub fn execute(&self, command: Command) -> Result<Reply, ProjectError> {
         match command {
-            Command::Set { name, value } => {
-                if !value.is_finite() {
-                    return Err(EngineError::Unsupported(format!("{name}: {value}")));
-                }
-                parameter(&mut next, name)?.value = value;
+            Command::Set { .. }
+            | Command::SetState { .. }
+            | Command::Share { .. }
+            | Command::SetWeighting { .. }
+            | Command::SetWeight { .. }
+            | Command::Restore { .. } => self.change(command).map(Reply::Snapshot),
+            Command::Show { revision } => self.owned().at(revision).map(Reply::Snapshot),
+            Command::History => Ok(Reply::History(self.owned().history.clone())),
+            Command::Calculate { revision } => {
+                let snapshot = self.owned().at(revision)?;
+                let patterns = hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params)?;
+                Ok(Reply::Calculated { snapshot, patterns })
             }
-            Command::SetState { name, state } => {
-                parameter(&mut next, name)?.state = state;
-                hrpd_engine::check_ties(&next.params)?;
+            Command::Refine { method } => self.start(job::Task::Refine(method)),
+            Command::Sequence(sequence) => {
+                sequence.check(&self.snapshot())?;
+                self.start(job::Task::Sequence(sequence))
             }
-            Command::Share { name } => {
-                let shared = hrpd_engine::shared(&next.experiment, &name)?;
-                if shared.is_none() || next.params.remove(&name).is_none() {
-                    return Err(EngineError::Unsupported(format!(
-                        "{name} is not a pattern's own value of a shared parameter"
-                    )));
-                }
-                hrpd_engine::check_ties(&next.params)?;
-            }
-            Command::SetWeighting { pattern, weighting } => {
-                let setup = &mut member(&mut next, &pattern)?.setup;
-                if setup.data.sigma.is_some() {
-                    return Err(EngineError::Unsupported(
-                        "the data carry their own uncertainties".into(),
-                    ));
-                }
-                setup.weighting = Some(weighting);
-            }
-            Command::SetWeight { pattern, weight } => {
-                member(&mut next, &pattern)?.weight = weight;
-                hrpd_engine::initial_parameters(&next.experiment)?;
+            Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
+            Command::Cancel { id } => {
+                let job = Arc::clone(self.owned().job(id)?);
+                job.cancel();
+                Ok(Reply::Job(job.status()))
             }
         }
-        Ok(next)
     }
 
-    /// The calculated patterns at the current values.
-    pub fn calculate(&self) -> Result<Vec<Calculation>, EngineError> {
-        hrpd_engine::calculate_all(&self.current.experiment, &self.current.params)
-    }
-
-    /// Only a converged refinement changes the project.
-    pub fn refine(&mut self, method: Method, cancel: &Cancel) -> Result<Outcome, EngineError> {
-        let snapshot = self.snapshot();
-        let (experiment, params) = (&snapshot.experiment, &snapshot.params);
-        let outcome = match method {
-            Method::Rietveld => hrpd_engine::rietveld(experiment, params, cancel),
-            Method::LeBail => hrpd_engine::lebail(experiment, params, cancel),
-        }?;
-        if outcome.status == Status::Converged {
-            let mut next = (*snapshot).clone();
-            next.params.clone_from(&outcome.params);
-            for (member, fitted) in next.experiment.patterns.iter_mut().zip(&outcome.patterns) {
-                member.setup.phases.clone_from(&fitted.phases);
-            }
-            self.commit(next);
+    fn start(&self, task: job::Task) -> Result<Reply, ProjectError> {
+        let mut owned = self.owned();
+        if let Some(job) = owned.job.iter().find(|job| job.running()) {
+            return Err(ProjectError::Busy(job.id()));
         }
-        Ok(outcome)
+        let id = owned.job.as_ref().map_or(1, |job| job.id() + 1);
+        let job = Job::start(id, task, Arc::clone(owned.current()), self.clone())?;
+        owned.job = Some(Arc::clone(&job));
+        Ok(Reply::Started(job))
+    }
+
+    fn change(&self, command: Command) -> Result<Arc<Snapshot>, ProjectError> {
+        let mut owned = self.owned();
+        owned.changeable()?;
+        let mut next = match command {
+            Command::Restore { revision } => (*owned.at(Some(revision))?).clone(),
+            _ => {
+                let current = owned.current();
+                changed(current, &command)
+                    .map_err(|error| hrpd_engine::explain(&*current.experiment, error))?
+            }
+        };
+        next.origin = Origin::Changed(command);
+        Ok(owned.commit(next))
     }
 }
 
-fn parameter(snapshot: &mut Snapshot, name: String) -> Result<&mut Param, EngineError> {
-    if !snapshot.params.contains_key(&name) {
-        let shared = hrpd_engine::shared(&snapshot.experiment, &name)?;
-        let value = shared.and_then(|shared| Some(snapshot.params.get(&shared)?.value));
-        let value = value.ok_or_else(|| EngineError::UnknownParameter(name.clone()))?;
-        let state = State::Fixed;
-        (snapshot.params).insert(name.clone(), Param { value, state });
+fn changed(current: &Snapshot, command: &Command) -> Result<Snapshot, EngineError> {
+    let mut next = current.clone();
+    match command {
+        Command::Set { name, value } => {
+            if !value.is_finite() {
+                return Err(EngineError::Unsupported(format!("{name}: {value}")));
+            }
+            parameter(&mut next, name)?.value = *value;
+        }
+        Command::SetState { name, state } => {
+            parameter(&mut next, name)?.state = state.clone();
+            hrpd_engine::check_ties(&next.params)?;
+        }
+        Command::Share { name } => {
+            let shared = hrpd_engine::shared(&*next.experiment, name)?;
+            if shared.is_none() || next.params.remove(name).is_none() {
+                return Err(EngineError::Unsupported(format!(
+                    "{name} is not a pattern's own value of a shared parameter"
+                )));
+            }
+            hrpd_engine::check_ties(&next.params)?;
+        }
+        Command::SetWeighting { pattern, weighting } => {
+            let setup = &mut member(&mut next, pattern)?.setup;
+            if setup.data.sigma.is_some() {
+                return Err(EngineError::Unsupported(
+                    "the data carry their own uncertainties".into(),
+                ));
+            }
+            setup.weighting = Some(*weighting);
+        }
+        Command::SetWeight { pattern, weight } => {
+            member(&mut next, pattern)?.weight = *weight;
+            hrpd_engine::initial_parameters(&*next.experiment)?;
+        }
+        _ => unreachable!("not a change of the current snapshot"),
     }
-    Ok(snapshot.params.get_mut(&name).expect("inserted above"))
+    Ok(next)
+}
+
+/// The snapshot with the values of a fit that started from it.
+fn refined(from: &Snapshot, method: Method, outcome: &Outcome) -> Snapshot {
+    let mut next = from.clone();
+    next.origin = Origin::Refined {
+        method,
+        report: outcome.into(),
+    };
+    next.params.clone_from(&outcome.params);
+    let members = &mut Arc::make_mut(&mut next.experiment).patterns;
+    for (member, fitted) in members.iter_mut().zip(&outcome.patterns) {
+        member.setup.phases.clone_from(&fitted.phases);
+    }
+    next
+}
+
+fn parameter<'a>(snapshot: &'a mut Snapshot, name: &str) -> Result<&'a mut Param, EngineError> {
+    if !snapshot.params.contains_key(name) {
+        let shared = hrpd_engine::shared(&*snapshot.experiment, name)?;
+        let value = shared.and_then(|shared| Some(snapshot.params.get(&shared)?.value));
+        let value = value.ok_or_else(|| EngineError::UnknownParameter(name.to_owned()))?;
+        let state = State::Fixed;
+        (snapshot.params).insert(name.to_owned(), Param { value, state });
+    }
+    Ok(snapshot.params.get_mut(name).expect("inserted above"))
 }
 
 fn member<'a>(snapshot: &'a mut Snapshot, name: &str) -> Result<&'a mut Member, EngineError> {
-    let mut members = snapshot.experiment.patterns.iter_mut();
+    let experiment = Arc::make_mut(&mut snapshot.experiment);
+    let mut members = experiment.patterns.iter_mut();
     let found = members.find(|member| member.name == name);
     found.ok_or_else(|| EngineError::Unsupported(format!("no pattern is named {name}")))
 }

@@ -8,4 +8,5 @@ license.workspace = true
 [dependencies]
 hrpd-io.workspace = true
 hrpd-engine.workspace = true
+serde.workspace = true
 thiserror.workspace = true
