@@ -101,7 +101,10 @@ impl Client {
 }
 
 fn place(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    // The packages of the workspace share this directory.
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("hrpd-cli")
+        .join(name);
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     folder

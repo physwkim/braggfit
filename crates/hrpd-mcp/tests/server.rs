@@ -54,7 +54,10 @@ struct Place {
 
 impl Place {
     fn new(name: &str, project: Option<Project>) -> Self {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        // The packages of the workspace share this directory.
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("hrpd-mcp")
+            .join(name);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("project")).unwrap();
         let folders = Folders::new(&root.join("project"), None).unwrap();
