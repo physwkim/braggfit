@@ -14,6 +14,14 @@ const PIVOT: f64 = 1.0e-10;
 const RIDGE: f64 = 1.0e-9;
 const FIRST_DAMPING: f64 = 1.0e-3;
 const LARGEST_DAMPING: f64 = 1.0e12;
+/// Share of the predicted decrease of χ² that a step must bring to be taken.
+const ACCEPTED: f64 = 1.0e-4;
+/// Least damping, and the largest factor by which one step lowers it.
+const LEAST_DAMPING: f64 = 1.0e-12;
+const EASING: f64 = 10.0;
+/// Relative error of a calculated intensity: a position near 100° is rounded by 10⁻¹⁴°, which is
+/// 10⁻¹² of a peak's width. Twice Σ (r/σ)(δy/σ) is then at most twice this times √(χ² Σ (y/σ)²).
+const ROUNDING: f64 = 1.0e-12;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Unknown {
@@ -48,7 +56,8 @@ pub(crate) struct Point<T> {
 pub(crate) enum End {
     Converged,
     Iterations,
-    /// No step lowers χ² although the predicted minimum is this many uncertainties away.
+    /// No step lowers χ² although the predicted minimum is this many uncertainties away: the next
+    /// one would be too short to tell.
     Stalled(f64),
     Undetermined(Vec<usize>),
     Cancelled,
@@ -281,9 +290,10 @@ impl Problem<'_> {
         }
     }
 
-    /// Levenberg-Marquardt: Marquardt, J. SIAM 11 (1963) 431, every step the minimum of the
-    /// damped quadratic form within the limits and constraints. The start must be within the
-    /// limits.
+    /// Levenberg-Marquardt with the damping controlled by the ratio of the actual to the predicted
+    /// decrease of χ²: Nielsen, report IMM-REP-1999-05, Technical University of Denmark (1999).
+    /// Every step is the minimum of the damped quadratic form within the limits and constraints.
+    /// The start must be within the limits.
     pub fn minimize<T: Sync>(
         &self,
         unknowns: &[Unknown],
@@ -291,7 +301,10 @@ impl Problem<'_> {
     ) -> Result<Fit<T>, EngineError> {
         let mut values: Vec<f64> = unknowns.iter().map(|u| u.value).collect();
         let mut point = evaluate(&values)?;
-        let mut damping = FIRST_DAMPING;
+        let mut damping = Damping {
+            value: FIRST_DAMPING,
+            growth: 2.0,
+        };
         let freedom = self.observed.len().saturating_sub(unknowns.len()).max(1) as f64;
         let total = self.chi2(&vec![0.0; self.observed.len()]);
         let mut iterations = 0;
@@ -397,38 +410,57 @@ impl Problem<'_> {
                 };
                 return Ok(finish(end, newton, Vec::new(), values, point));
             }
+            let places = newton.map_or_else(|| start.clone(), |m| m.places.clone());
+            let rounding = ROUNDING * (normal.chi2 * total).sqrt();
+            let mut shorter = false;
             let accepted = loop {
-                if damping > LARGEST_DAMPING {
+                if damping.value > LARGEST_DAMPING {
                     break None;
                 }
-                let places = newton.map_or_else(|| start.clone(), |m| m.places.clone());
-                let trial = quadratic.minimum(damping, places).ok().map(|minimum| {
-                    let mut trial = values.clone();
-                    for (a, &i) in order.iter().enumerate() {
-                        let [low, high] = unknowns[i].limits;
-                        trial[i] = match minimum.places[a] {
-                            Place::Free => (trial[i] + minimum.step[a] / scale[a]).clamp(low, high),
-                            Place::Low => low,
-                            Place::High => high,
-                        };
+                let Ok(minimum) = quadratic.minimum(damping.value, places.clone()) else {
+                    damping.raise();
+                    continue;
+                };
+                let step = quadratic.inside(&minimum.step);
+                let predicted = quadratic.gain(&step);
+                if shorter && predicted <= rounding {
+                    break None;
+                }
+                let mut trial = values.clone();
+                for (a, &i) in order.iter().enumerate() {
+                    let [low, high] = unknowns[i].limits;
+                    trial[i] = match minimum.places[a] {
+                        Place::Free => (trial[i] + step[a] / scale[a]).clamp(low, high),
+                        Place::Low => low,
+                        Place::High => high,
+                    };
+                }
+                for &k in &minimum.binding {
+                    match quadratic.rows[k].source {
+                        Source::Constraint(_) => {}
+                        Source::Low(a) => trial[order[a]] = unknowns[order[a]].limits[0],
+                        Source::High(a) => trial[order[a]] = unknowns[order[a]].limits[1],
                     }
-                    for &k in &minimum.binding {
-                        match quadratic.rows[k].source {
-                            Source::Constraint(_) => {}
-                            Source::Low(a) => trial[order[a]] = unknowns[order[a]].limits[0],
-                            Source::High(a) => trial[order[a]] = unknowns[order[a]].limits[1],
-                        }
-                    }
-                    trial
-                });
+                }
                 // Parameters PhaseSmith cannot evaluate are a rejected step, not an error.
-                if let Some(trial) = trial
-                    && let Ok(next) = evaluate(&trial)
-                    && self.chi2(&next.y) < normal.chi2
-                {
+                let next = evaluate(&trial).ok();
+                let decrease = (next.as_ref()).map_or(f64::NEG_INFINITY, |next| {
+                    let decrease = normal.chi2 - self.chi2(&next.y);
+                    if decrease.is_nan() {
+                        f64::NEG_INFINITY
+                    } else {
+                        decrease
+                    }
+                });
+                // Near the minimum both are as small as the rounding error of χ²: Conn, Gould &
+                // Toint, Trust-Region Methods (2000), section 17.4.2.
+                let ratio = (decrease + rounding) / (predicted + rounding);
+                if let Some(next) = next.filter(|_| ratio > ACCEPTED) {
+                    damping.follow(ratio);
                     break Some((trial, next));
                 }
-                damping *= 10.0;
+                damping.raise();
+                shorter = true;
             };
             let Some((next_values, next)) = accepted else {
                 let end = match undetermined.is_empty() {
@@ -438,13 +470,41 @@ impl Problem<'_> {
                 return Ok(finish(end, newton, Vec::new(), values, point));
             };
             (values, point) = (next_values, next);
-            damping = (damping * 0.1).max(1.0e-12);
             iterations += 1;
         }
     }
 }
 
+struct Damping {
+    value: f64,
+    /// Factor of the next raise.
+    growth: f64,
+}
+
+impl Damping {
+    /// After a step that was taken: a ratio below ½ raises the damping, so that a step the
+    /// quadratic form judged too long is not repeated.
+    fn follow(&mut self, ratio: f64) {
+        let factor = (1.0 - (2.0 * ratio - 1.0).powi(3)).max(1.0 / EASING);
+        self.value = (self.value * factor).max(LEAST_DAMPING);
+        self.growth = 2.0;
+    }
+
+    /// After a step that was not.
+    fn raise(&mut self) {
+        self.value *= self.growth;
+        self.growth *= 2.0;
+    }
+}
+
 impl Quadratic {
+    /// A step within `room`, which one that is not settled may leave.
+    fn inside(&self, step: &[f64]) -> Vec<f64> {
+        (step.iter().zip(&self.room))
+            .map(|(step, [low, high])| step.clamp(*low, *high))
+            .collect()
+    }
+
     /// Block principal pivoting: Portugal, Júdice & Vicente, Math. Comput. 63 (1994) 625. Every
     /// unknown on the wrong side changes place at once; when that stops helping, only the last
     /// one does, which cannot cycle. The error is the unknown whose pivot vanishes.
@@ -814,5 +874,149 @@ mod tests {
             }
         }
         assert!(both > 30, "only {both} cases hold a limit and a constraint");
+    }
+
+    /// How far the undamped step overshoots depends on m: with y = (p, p²) and observed (0, -m),
+    /// half the second derivative of χ² at the minimum p = 0 is 1 + 2m, but JᵀJ is 1, so that p
+    /// changes sign and becomes 2m times as large.
+    const M: f64 = 0.4875;
+
+    fn overshooting(third: Option<[f64; 2]>, limit: f64, constraints: &[Constraint]) -> Fit<()> {
+        let observed = [0.0, -M, 1.2];
+        let n = 1 + usize::from(third.is_some());
+        let problem = Problem {
+            observed: &observed[..1 + n],
+            sigma: &[1.0; 3][..1 + n],
+            relative: false,
+            max_iterations: 100,
+            control: &Control::default(),
+        };
+        let unknown = |value, high| Unknown {
+            value,
+            limits: [f64::NEG_INFINITY, high],
+            degenerate: false,
+        };
+        let unknowns = [unknown(0.1, f64::INFINITY), unknown(0.5, limit)];
+        problem
+            .minimize(&unknowns[..n], |x| {
+                let mut y = vec![x[0], x[0] * x[0]];
+                let mut columns = vec![vec![1.0, 2.0 * x[0]]];
+                if let Some([by_p, by_q]) = third {
+                    y.push(by_p * x[0] + by_q * x[1]);
+                    columns[0].push(by_p);
+                    columns.push(vec![0.0, 0.0, by_q]);
+                }
+                Ok(Point {
+                    y,
+                    columns: (columns.into_iter())
+                        .map(|values| Column { start: 0, values })
+                        .collect(),
+                    constraints: constraints.to_vec(),
+                    detail: (),
+                })
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_step_that_overshoots_is_not_repeated() {
+        let fit = overshooting(None, 0.0, &[]);
+        assert_eq!(fit.end, End::Converged);
+        assert!(fit.iterations < 30, "{}", fit.iterations);
+        assert!(fit.values[0].abs() < 2.0 * DISTANCE, "{:?}", fit.values);
+    }
+
+    /// χ² is p² + (p² + m)² + (0.2 - 0.1 p)² both with q at its limit 1 and on the row
+    /// q = 1 + 0.1 p.
+    #[test]
+    fn an_overshoot_ends_with_a_limit_or_a_constraint_active() {
+        let row = Constraint {
+            offset: 1.0,
+            terms: vec![(0, 0.1), (1, -1.0)],
+        };
+        let at_limit = overshooting(Some([0.1, 1.0]), 1.0, &[]);
+        let on_row = overshooting(Some([0.0, 1.0]), f64::INFINITY, &[row]);
+        assert_eq!(at_limit.values[1], 1.0);
+        assert_eq!(at_limit.held, [1]);
+        assert!((on_row.values[1] - 1.0 - 0.1 * on_row.values[0]).abs() < 1.0e-6);
+        assert_eq!(on_row.held, [0, 1]);
+        for fit in [at_limit, on_row] {
+            assert_eq!(fit.end, End::Converged);
+            assert!(fit.iterations < 30, "{}", fit.iterations);
+            let p = fit.values[0];
+            let slope = p * (1.0 + 2.0 * (p * p + M)) - 0.1 * (0.2 - 0.1 * p);
+            assert!(slope.abs() < 4.0 * DISTANCE, "{p}: {slope}");
+        }
+    }
+
+    /// The second evaluation returns the χ² that makes the ratio what is asked for.
+    #[test]
+    fn a_step_is_taken_by_its_share_of_the_predicted_decrease() {
+        for (ratio, taken) in [
+            (f64::NAN, false),
+            (-1.0, false),
+            (0.0, false),
+            (0.99 * ACCEPTED, false),
+            (1.01 * ACCEPTED, true),
+            (0.5, true),
+        ] {
+            let problem = Problem {
+                observed: &[0.0],
+                sigma: &[1.0],
+                relative: false,
+                max_iterations: 1,
+                control: &Control::default(),
+            };
+            let start = Unknown {
+                value: 1.0,
+                limits: [f64::NEG_INFINITY, f64::INFINITY],
+                degenerate: false,
+            };
+            let mut asked = Vec::new();
+            let _ = problem.minimize(&[start], |x| {
+                asked.push(x[0]);
+                let step = 1.0 - x[0];
+                let predicted = step * (2.0 - step);
+                let y = match asked.len() {
+                    2 => (1.0 - ratio * predicted).sqrt(),
+                    _ => x[0],
+                };
+                Ok(Point {
+                    y: vec![y],
+                    columns: vec![Column {
+                        start: 0,
+                        values: vec![1.0],
+                    }],
+                    constraints: Vec::new(),
+                    detail: (),
+                })
+            });
+            // One iteration is allowed, so that a step that was taken is the last.
+            assert_eq!(asked.len() == 2, taken, "ratio {ratio}: {asked:?}");
+            let shorter = asked.get(2).is_none_or(|x| *x > asked[1]);
+            assert!(shorter, "ratio {ratio}: {asked:?}");
+        }
+    }
+
+    #[test]
+    fn the_damping_follows_the_ratio() {
+        for (ratio, expected) in [
+            (ACCEPTED, 2.0),
+            (0.25, 1.125),
+            (0.5, 1.0),
+            (0.75, 0.875),
+            (1.0, 0.1),
+            (3.0, 0.1),
+        ] {
+            let mut damping = Damping {
+                value: 1.0,
+                growth: 16.0,
+            };
+            damping.follow(ratio);
+            assert!((damping.value - expected).abs() < 1.0e-3, "{ratio}");
+            damping.raise();
+            damping.raise();
+            assert!((damping.value - 8.0 * expected).abs() < 1.0e-2, "{ratio}");
+        }
     }
 }
