@@ -6,7 +6,7 @@ use hrpd_engine::{
     Amount, Anomalous, Asymmetry, Body, Capillary, Control, EngineError, Experiment, Extinction,
     ExtinctionModel, FormFactor, Formula, Image, Internal, Line, Link, Listed, Listing, March,
     Outcome, Params, PeakShape, Phase, Plate, Quantity, Radiation, Restraint, Roughness, Sampling,
-    Setup, Split, State, Status, Symmetric, TextureAxis, Tls, Weighting, lebail, rietveld,
+    Setup, Split, State, Status, Symmetric, TextureAxis, Tls, Triple, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -53,6 +53,8 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "pattern/eta" | "h/eta" | "h/eta_right" => 0.1,
         "pattern/eta_slope" | "h/wider_W" => 0.001,
         "pattern/asymmetry_1" => 0.03,
+        "pattern/satellite_above" | "pattern/satellite_below" => 0.03,
+        "pattern/satellite_offset" => 1e-4,
         "pattern/m" => 0.3,
         "pattern/m_1" => 2.0,
         "h/W" => 0.001,
@@ -81,6 +83,7 @@ fn exact_tolerance(name: &str, truth: f64) -> f64 {
         "h/W" | "h/wider_W" | "pattern/eta_slope" => 1e-5,
         "pattern/eta" | "h/eta" | "h/eta_right" | "pattern/m" => 1e-4,
         "pattern/m_1" => 1e-3,
+        "pattern/satellite_above" | "pattern/satellite_below" => 1e-4,
         "h/X" | "h/Y" => 1e-4,
         "g/a" | "g/b" | "g/c" => 1e-6,
         "pattern/U" | "pattern/V" | "pattern/W" => 1e-5,
@@ -645,6 +648,31 @@ const PEARSON: Case = Case {
     ..LEBAIL_LAB6
 };
 
+/// The satellites are where the main peak has fallen to a third, at 0.17° for 2θ = 60°.
+const TRIPLE: Case = Case {
+    prepare: |setup| {
+        setup.shape = Some(PeakShape::Triple(Triple {
+            eta: [0.5, 0.0],
+            satellites: [0.3, 0.3],
+            offset: 0.0025,
+        }));
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 4.1569),
+        ("pattern/U", 0.004),
+        ("pattern/V", -0.003),
+        ("pattern/W", 0.003),
+        ("pattern/eta", 0.3),
+        ("pattern/satellite_above", 0.2),
+        ("pattern/satellite_below", 0.35),
+        ("pattern/satellite_offset", 0.0026),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..LEBAIL_LAB6
+};
+
 /// The oxygen, which the lead outshines, held by its distances, an angle and its occupancy.
 const RESTRAINED: Case = Case {
     truth: &[
@@ -1168,6 +1196,16 @@ fn own_widths_pulls_are_standard_normal() {
 fn shapes_recover_the_truth() {
     recovers_the_truth(&SHAPES);
     recovers_the_truth(&PEARSON);
+}
+
+#[test]
+fn triple_pseudo_voigt_recovers_the_truth() {
+    recovers_the_truth(&TRIPLE);
+}
+
+#[test]
+fn triple_pseudo_voigt_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&TRIPLE, [0.435, 0.703, 1.319]);
 }
 
 #[test]

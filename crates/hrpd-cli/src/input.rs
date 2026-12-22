@@ -1749,6 +1749,10 @@ mod tests {
                 r#"{ name = "gaussian", asymmetry_below = 9 }"#,
                 "asymmetry_below needs",
             ),
+            (
+                r#"{ name = "triple_pseudo_voigt", satellites = [0.2, 0.3] }"#,
+                "needs satellites and offset",
+            ),
         ] {
             let error = two(&format!("shape = {shape}")).err().unwrap().to_string();
             assert!(error.contains(message), "{error}");

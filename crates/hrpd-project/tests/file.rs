@@ -181,6 +181,14 @@ fn everything() -> Project {
             phase: Some("g".into()),
             shape: shape(r#"{"name": "thompson_cox_hastings"}"#),
         },
+        Command::SetShape {
+            pattern: "two".into(),
+            phase: Some("h".into()),
+            shape: shape(
+                r#"{"name": "triple_pseudo_voigt", "eta": [0.1, 0.0], "satellites": [0.28, 0.36],
+                    "offset": 0.003}"#,
+            ),
+        },
         Command::SetMaxIterations {
             pattern: "one".into(),
             max_iterations: 60,

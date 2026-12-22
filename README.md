@@ -78,9 +78,11 @@ parameters `pattern/m`, or `<phase>/m` for a shape of the phase:
 | `pearson_vii` | `m = [2, 0, 0]` | `m`, `m_1`, `m_2`: m + m_1/2θ + m_2/(2θ)², 0.5 to 100 |
 | `split_pseudo_voigt` | `eta`, `eta_right = [0.5, 0]`, `wider = [0, 0, 0]` | also `eta_right`, `eta_right_slope`, `wider_U`, `wider_V`, `wider_W` |
 
-All but the split one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to `asymmetry_4` (Bérar and
-Baldinozzi 1993; the first is negative for a tail towards low angles), which act below `asymmetry_below` (degrees
-2θ, 180 without it). `axial` acts on the phases without a shape of their own under an instrument without one, and
+| `triple_pseudo_voigt` | `eta`; `satellites` and `offset` have to be given | also `satellite_above`, `satellite_below`, `satellite_offset`: shares of the area at Δλ/λ = ± the offset |
+
+All but the split and the triple one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
+`asymmetry_4` (Bérar and Baldinozzi 1993; the first is negative for a tail towards low angles), which act below
+`asymmetry_below` (degrees 2θ, 180 without it). `axial` acts on the phases without a shape of their own under an instrument without one, and
 is an error if there are none.
 
 `march = { direction = [0, 0, 1], r = 0.8 }` under `[[phase]]` adds March-Dollase preferred orientation as

@@ -25,12 +25,18 @@ const SPLIT: Split = Split {
     wider: [0.002, -0.001, 0.003],
 };
 
+const TRIPLE: Triple = Triple {
+    eta: [0.3, 0.004],
+    satellites: [0.2, 0.35],
+    offset: 0.003,
+};
+
 fn every() -> Vec<Analytic> {
     let symmetric = SYMMETRIC
         .iter()
         .flat_map(|s| [None, Some(ASYMMETRY)].map(|asymmetry| PeakShape::Symmetric(*s, asymmetry)));
     symmetric
-        .chain([PeakShape::Split(SPLIT)])
+        .chain([PeakShape::Split(SPLIT), PeakShape::Triple(TRIPLE)])
         .map(|shape| Analytic {
             shape,
             floor: FLOOR,
@@ -167,6 +173,23 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
             };
             side(x >= 0.0, x) / integral(single(v), |x| side(x >= 0.0, x))
         }
+        PeakShape::Triple(t) => {
+            // S/(d cos θ) with S = λ Δλ/λ, in radians.
+            let (sine, cosine) = (0.5 * position).to_radians().sin_cos();
+            let wavelength = 1.5;
+            let spacing = 0.5 * wavelength / sine;
+            let [above, below] = t.satellites;
+            let parts = [
+                (1.0 - above - below, 0.0),
+                (above, t.offset),
+                (below, -t.offset),
+            ];
+            let one = |(weight, offset): (f64, f64)| {
+                let moved = (offset * wavelength / (spacing * cosine)).to_degrees();
+                weight * mixed(single(v), t.eta[0] + t.eta[1] * position, x - moved)
+            };
+            parts.into_iter().map(one).sum()
+        }
         PeakShape::Symmetric(symmetric, asymmetry) => {
             let seven = |m: f64, x: f64| scaled(&power(m), bell(&power(m)), single(v), x);
             let (h, value) = match symmetric {
@@ -254,6 +277,7 @@ fn derivatives_are_those_of_the_pattern() {
             "pattern/m_2" => 1.0,
             "pattern/eta_slope" | "pattern/eta_right_slope" => 1.0e-4,
             name if name.starts_with("pattern/wider") => 1.0e-5,
+            "pattern/satellite_offset" => 1.0e-6,
             _ => 1.0e-3,
         }));
         for (i, step) in steps.into_iter().enumerate() {
