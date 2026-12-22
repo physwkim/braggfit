@@ -1,7 +1,7 @@
 //! A flat plate in symmetric reflection.
 
 use crate::EngineError;
-use crate::terms::{Depth, Effect, Factor, PER_DEGREE, Parameter, Ray, Term, TermSpec};
+use crate::terms::{Depth, Effect, PER_DEGREE, Parameter, Ray, Term, TermSpec};
 
 /// Attenuation lengths beyond which nothing is left.
 const OPAQUE: f64 = 700.0;
@@ -47,6 +47,7 @@ impl Plate {
             return Effect {
                 value: OPAQUE,
                 by_two_theta: 0.0,
+                by_cell: [0.0; 6],
                 by_parameters: vec![0.0],
             };
         };
@@ -55,12 +56,14 @@ impl Plate {
             return Effect {
                 value: OPAQUE,
                 by_two_theta: 0.0,
+                by_cell: [0.0; 6],
                 by_parameters: vec![0.0; 2],
             };
         }
         Effect {
             value,
             by_two_theta: -value * cos / sin * PER_DEGREE,
+            by_cell: [0.0; 6],
             by_parameters: vec![value / values[0], value / thickness],
         }
     }
@@ -105,17 +108,14 @@ impl Term for Plate {
         std::iter::once(mu).chain(thickness).collect()
     }
 
-    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Factor> {
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
         self.thickness_mm?;
         let mut effect = self.lengths(ray, values);
         let slope = (-effect.value).exp();
         effect.value = -(-effect.value).exp_m1();
         effect.by_two_theta *= slope;
         effect.by_parameters.iter_mut().for_each(|v| *v *= slope);
-        Some(Factor {
-            effect,
-            by_cell: [0.0; 6],
-        })
+        Some(effect)
     }
 
     fn depth(&self, ray: &Ray, values: &[f64]) -> Option<Depth> {
@@ -128,6 +128,7 @@ impl Term for Plate {
             shift: Effect {
                 value,
                 by_two_theta: 0.5 * unit * two_theta.cos().to_radians(),
+                by_cell: [0.0; 6],
                 by_parameters,
             },
             lengths: self.lengths(ray, values),
@@ -167,23 +168,21 @@ impl Term for Roughness {
         ]
     }
 
-    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Factor> {
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
         let (p, q) = (values[0], values[1]);
         let (sin, cos) = (0.5 * ray.two_theta).to_radians().sin_cos();
         let (here, top) = ((-q / sin).exp(), (-q).exp());
         let above = p + (1.0 - p) * here;
         let below = p + (1.0 - p) * top;
         let value = above / below;
-        Some(Factor {
-            effect: Effect {
-                value,
-                by_two_theta: (1.0 - p) * here * q * cos / (sin * sin) / below * PER_DEGREE,
-                by_parameters: vec![
-                    (1.0 - here - value * (1.0 - top)) / below,
-                    (1.0 - p) * (value * top - here / sin) / below,
-                ],
-            },
+        Some(Effect {
+            value,
+            by_two_theta: (1.0 - p) * here * q * cos / (sin * sin) / below * PER_DEGREE,
             by_cell: [0.0; 6],
+            by_parameters: vec![
+                (1.0 - here - value * (1.0 - top)) / below,
+                (1.0 - p) * (value * top - here / sin) / below,
+            ],
         })
     }
 }
@@ -210,11 +209,11 @@ mod tests {
         for values in [[2.0, 1.0], [2.0, 0.1]] {
             check("intensity", &values, &|two_theta, values| {
                 let ray = Ray { two_theta, ..RAY };
-                plate.intensity(&ray, values).unwrap().effect
+                plate.intensity(&ray, values).unwrap()
             });
             for i in [0, 11, 20] {
                 check("share", &values, &|two_theta, values| {
-                    layers(&plate, two_theta, values)[i].share.effect.clone()
+                    layers(&plate, two_theta, values)[i].share.clone()
                 });
                 check("shift", &values, &|two_theta, values| {
                     layers(&plate, two_theta, values)[i].shift.clone()
@@ -246,7 +245,7 @@ mod tests {
                 let layers = layers(&plate, two_theta, &values);
                 let sum = |f: &dyn Fn(f64) -> f64| -> f64 {
                     let parts = layers.iter();
-                    parts.map(|l| l.share.effect.value * f(l.shift.value)).sum()
+                    parts.map(|l| l.share.value * f(l.shift.value)).sum()
                 };
                 assert!((sum(&|_| 1.0) - 1.0).abs() < 1e-9);
                 let found = sum(&|s| s);
@@ -264,7 +263,7 @@ mod tests {
             check("roughness", &values, &|two_theta, values| {
                 let ray = Ray { two_theta, ..RAY };
                 let rough = Roughness { p: 0.0, q: 0.0 };
-                rough.intensity(&ray, values).unwrap().effect
+                rough.intensity(&ray, values).unwrap()
             });
         }
     }

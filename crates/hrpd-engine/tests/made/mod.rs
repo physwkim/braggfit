@@ -1,4 +1,4 @@
-use super::{Effect, Factor, Parameter, Ray, Term, Widths};
+use super::{Effect, Parameter, Ray, Term, Widths};
 
 /// Every role at once, each depending on the reflection or the cell.
 #[derive(Debug)]
@@ -15,19 +15,17 @@ impl Term for Made {
     }
 
     /// 1 + k l² (a/c) sin² θ
-    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Factor> {
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
         let [a, _, c, ..] = ray.cell;
         let l2 = f64::from(ray.hkl[2] * ray.hkl[2]);
         let (sin, cos) = (0.5 * ray.two_theta).to_radians().sin_cos();
         let unit = l2 * a / c * sin * sin;
         let part = values[0] * unit;
-        Some(Factor {
-            effect: Effect {
-                value: 1.0 + part,
-                by_two_theta: values[0] * l2 * a / c * sin * cos * 1f64.to_radians(),
-                by_parameters: vec![unit, 0.0, 0.0],
-            },
+        Some(Effect {
+            value: 1.0 + part,
+            by_two_theta: values[0] * l2 * a / c * sin * cos * 1f64.to_radians(),
             by_cell: [part / a, 0.0, -part / c, 0.0, 0.0, 0.0],
+            by_parameters: vec![unit, 0.0, 0.0],
         })
     }
 
@@ -36,6 +34,7 @@ impl Term for Made {
         Some(Effect {
             value: values[1] * sin,
             by_two_theta: values[1] * cos * 1f64.to_radians(),
+            by_cell: [0.0; 6],
             by_parameters: vec![0.0, sin, 0.0],
         })
     }
@@ -45,6 +44,7 @@ impl Term for Made {
         let constant = |value, by| Effect {
             value,
             by_two_theta: 0.0,
+            by_cell: [0.0; 6],
             by_parameters: vec![0.0, 0.0, by],
         };
         Some(Widths {

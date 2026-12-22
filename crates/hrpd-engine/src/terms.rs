@@ -78,16 +78,12 @@ pub struct Ray {
 #[derive(Clone, Debug)]
 pub struct Effect {
     pub value: f64,
+    /// At a constant cell.
     pub by_two_theta: f64,
-    /// In the order of [`Term::parameters`].
-    pub by_parameters: Vec<f64>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Factor {
-    pub effect: Effect,
     /// At constant 2θ.
     pub by_cell: [f64; 6],
+    /// In the order of [`Term::parameters`].
+    pub by_parameters: Vec<f64>,
 }
 
 /// Where in the specimen a line comes from, with exponentially falling weight.
@@ -101,7 +97,7 @@ pub struct Depth {
 
 /// The share of a line that one depth contributes, and where it puts it.
 pub(crate) struct Layer {
-    pub share: Factor,
+    pub share: Effect,
     pub shift: Effect,
 }
 
@@ -178,7 +174,7 @@ pub trait Term: Debug + Send + Sync {
     }
 
     /// Multiplies the integrated intensity.
-    fn intensity(&self, _ray: &Ray, _values: &[f64]) -> Option<Factor> {
+    fn intensity(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
         None
     }
 
@@ -203,6 +199,7 @@ impl Effect {
         Self {
             value,
             by_two_theta: 0.0,
+            by_cell: [0.0; 6],
             by_parameters: vec![0.0; parameters],
         }
     }
@@ -210,11 +207,62 @@ impl Effect {
     fn add(&mut self, other: &Self, own: &Range<usize>) {
         self.value += other.value;
         self.by_two_theta += other.by_two_theta;
+        for (total, own) in self.by_cell.iter_mut().zip(other.by_cell) {
+            *total += own;
+        }
         let target = &mut self.by_parameters[own.clone()];
         assert_eq!(target.len(), other.by_parameters.len());
         for (total, own) in target.iter_mut().zip(&other.by_parameters) {
             *total += own;
         }
+    }
+
+    pub(crate) fn scaled(mut self, by: f64) -> Self {
+        self.value *= by;
+        self.by_two_theta *= by;
+        for v in self.by_cell.iter_mut().chain(&mut self.by_parameters) {
+            *v *= by;
+        }
+        self
+    }
+
+    /// `other` depends on the parameters in `own`.
+    fn times(mut self, other: &Self, own: &Range<usize>) -> Self {
+        let (a, b) = (self.value, other.value);
+        let join = |x: f64, y: f64| x * b + a * y;
+        self.value = a * b;
+        self.by_two_theta = join(self.by_two_theta, other.by_two_theta);
+        for (x, y) in self.by_cell.iter_mut().zip(other.by_cell) {
+            *x = join(*x, y);
+        }
+        assert_eq!(own.len(), other.by_parameters.len());
+        for x in &mut self.by_parameters {
+            *x *= b;
+        }
+        let own = &mut self.by_parameters[own.clone()];
+        for (x, y) in own.iter_mut().zip(&other.by_parameters) {
+            *x += a * y;
+        }
+        self
+    }
+
+    /// 1 / self
+    fn inverse(mut self) -> Self {
+        let value = 1.0 / self.value;
+        let slope = -value * value;
+        self.value = value;
+        self.by_two_theta *= slope;
+        for v in self.by_cell.iter_mut().chain(&mut self.by_parameters) {
+            *v *= slope;
+        }
+        self
+    }
+
+    /// Relative to another line of the same planes, whose 2θ changes by `slope` with this one's.
+    pub(crate) fn relative_to(self, mut other: Self, slope: f64) -> Self {
+        other.by_two_theta *= slope;
+        let all = 0..self.by_parameters.len();
+        self.times(&other.inverse(), &all)
     }
 }
 
@@ -251,74 +299,16 @@ impl Depth {
             Effect {
                 value,
                 by_two_theta: join(self.shift.by_two_theta, self.lengths.by_two_theta),
+                by_cell: std::array::from_fn(|i| {
+                    join(self.shift.by_cell[i], self.lengths.by_cell[i])
+                }),
                 by_parameters: parameters.map(|(&s, &t)| join(s, t)).collect(),
             }
         };
         Layer {
-            share: Factor {
-                effect: effect(share, 0.0, d_share),
-                by_cell: [0.0; 6],
-            },
+            share: effect(share, 0.0, d_share),
             shift: effect(depth * self.shift.value, depth, d_depth * self.shift.value),
         }
-    }
-}
-
-impl Factor {
-    pub(crate) fn scaled(mut self, by: f64) -> Self {
-        self.effect.value *= by;
-        self.effect.by_two_theta *= by;
-        for v in self
-            .by_cell
-            .iter_mut()
-            .chain(&mut self.effect.by_parameters)
-        {
-            *v *= by;
-        }
-        self
-    }
-
-    /// `other` depends on the parameters in `own`.
-    fn times(mut self, other: &Self, own: &Range<usize>) -> Self {
-        let (a, b) = (self.effect.value, other.effect.value);
-        let join = |x: f64, y: f64| x * b + a * y;
-        self.effect.value = a * b;
-        self.effect.by_two_theta = join(self.effect.by_two_theta, other.effect.by_two_theta);
-        for (x, y) in self.by_cell.iter_mut().zip(other.by_cell) {
-            *x = join(*x, y);
-        }
-        assert_eq!(own.len(), other.effect.by_parameters.len());
-        for x in &mut self.effect.by_parameters {
-            *x *= b;
-        }
-        let own = &mut self.effect.by_parameters[own.clone()];
-        for (x, y) in own.iter_mut().zip(&other.effect.by_parameters) {
-            *x += a * y;
-        }
-        self
-    }
-
-    /// 1 / self
-    fn inverse(mut self) -> Self {
-        let value = 1.0 / self.effect.value;
-        let slope = -value * value;
-        self.effect.value = value;
-        self.effect.by_two_theta *= slope;
-        for v in self
-            .by_cell
-            .iter_mut()
-            .chain(&mut self.effect.by_parameters)
-        {
-            *v *= slope;
-        }
-        self
-    }
-
-    /// Relative to another line of the same planes, whose 2θ changes by `slope` with this one's.
-    pub(crate) fn relative_to(self, mut other: Self, slope: f64) -> Self {
-        other.effect.by_two_theta *= slope;
-        let all = 0..self.effect.by_parameters.len();
-        self.times(&other.inverse(), &all)
     }
 }
 
@@ -369,14 +359,11 @@ impl Terms {
         Effect::constant(0.0, self.parameters.len())
     }
 
-    pub fn unit(&self) -> Factor {
-        Factor {
-            effect: Effect::constant(1.0, self.parameters.len()),
-            by_cell: [0.0; 6],
-        }
+    pub fn unit(&self) -> Effect {
+        Effect::constant(1.0, self.parameters.len())
     }
 
-    pub fn intensity(&self, ray: &Ray, values: &[f64]) -> Factor {
+    pub fn intensity(&self, ray: &Ray, values: &[f64]) -> Effect {
         self.terms.iter().fold(self.unit(), |total, (term, own)| {
             match term.intensity(ray, &values[own.clone()]) {
                 Some(factor) => total.times(&factor, own),
@@ -408,11 +395,11 @@ impl Terms {
 
     /// `factor` and `shift` of one layer of a line.
     pub fn in_layer(
-        factor: &Factor,
+        factor: &Effect,
         shift: &Effect,
         layer: &Layer,
         own: &Range<usize>,
-    ) -> (Factor, Effect) {
+    ) -> (Effect, Effect) {
         let mut shift = shift.clone();
         shift.add(&layer.shift, own);
         (factor.clone().times(&layer.share, own), shift)
@@ -447,20 +434,18 @@ impl Term for LorentzPolarization {
         Vec::new()
     }
 
-    fn intensity(&self, ray: &Ray, _: &[f64]) -> Option<Factor> {
+    fn intensity(&self, ray: &Ray, _: &[f64]) -> Option<Effect> {
         let theta = (0.5 * ray.two_theta).to_radians();
         let (sin, cos) = theta.sin_cos();
         let polarization = self.0 + (1.0 - self.0) * (2.0 * theta).cos().powi(2);
         let lorentz = 1.0 / (sin * sin * cos);
         let d_polarization = -2.0 * (1.0 - self.0) * (4.0 * theta).sin();
         let d_lorentz = lorentz * (sin / cos - 2.0 * cos / sin);
-        Some(Factor {
-            effect: Effect {
-                value: polarization * lorentz,
-                by_two_theta: (d_polarization * lorentz + polarization * d_lorentz) * PER_DEGREE,
-                by_parameters: Vec::new(),
-            },
+        Some(Effect {
+            value: polarization * lorentz,
+            by_two_theta: (d_polarization * lorentz + polarization * d_lorentz) * PER_DEGREE,
             by_cell: [0.0; 6],
+            by_parameters: Vec::new(),
         })
     }
 }
@@ -477,6 +462,7 @@ impl Term for Zero {
         Some(Effect {
             value: values[0],
             by_two_theta: 0.0,
+            by_cell: [0.0; 6],
             by_parameters: vec![1.0],
         })
     }
@@ -500,6 +486,7 @@ impl Term for Displacement {
         Some(Effect {
             value: values[0] * unit * cos,
             by_two_theta: -values[0] * unit * sin * PER_DEGREE,
+            by_cell: [0.0; 6],
             by_parameters: vec![unit * cos],
         })
     }
@@ -522,6 +509,7 @@ impl Term for Emission {
             lorentzian: Effect {
                 value: (2.0 * theta.tan() * relative).to_degrees(),
                 by_two_theta: relative / theta.cos().powi(2),
+                by_cell: [0.0; 6],
                 by_parameters: Vec::new(),
             },
         })
@@ -642,11 +630,13 @@ impl Term for Resolution {
             variance: Effect {
                 value: variance.max(0.0),
                 by_two_theta: gauss * (2.0 * u * tan + v) * secant * secant * PER_DEGREE,
+                by_cell: [0.0; 6],
                 by_parameters: by_parameters(gauss, [tan * tan, tan, 1.0, 0.0, 0.0]),
             },
             lorentzian: Effect {
                 value: lorentzian.max(0.0),
                 by_two_theta: lorentz * (x * tan + y * secant) * secant * PER_DEGREE,
+                by_cell: [0.0; 6],
                 by_parameters: by_parameters(lorentz, [0.0, 0.0, 0.0, secant, tan]),
             },
         })
@@ -658,8 +648,9 @@ pub(crate) struct Peaks<'a> {
     pub position: &'a [f64],
     pub intensity: &'a [f64],
     pub widths: &'a [Widths],
-    /// The parameters that change a width.
-    pub broadening: &'a [usize],
+    /// For each parameter that changes a width, the slopes of every peak's variance and Lorentzian
+    /// width.
+    pub broadening: &'a [Vec<[f64; 2]>],
 }
 
 pub(crate) struct Profile {
@@ -779,9 +770,9 @@ impl Shape for PseudoVoigt {
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
         let (count, rows) = (peaks.position.len(), peaks.broadening.len());
         let of = |get: &dyn Fn(&Widths) -> f64| peaks.widths.iter().map(get).collect::<Vec<_>>();
-        let by_parameters = |get: &dyn Fn(&Widths) -> &Effect| {
-            let row = |i: &usize| of(&|w| get(w).by_parameters[*i]);
-            peaks.broadening.iter().flat_map(row).collect::<Vec<_>>()
+        let by_parameters = |part: usize| {
+            let slopes = peaks.broadening.iter().flatten();
+            slopes.map(|slopes| slopes[part]).collect::<Vec<_>>()
         };
         let variance: Vec<[f64; 3]> = peaks.widths.iter().map(|w| self.variance(w)).collect();
         // PhaseSmith wants a positive variance from its instrument alone.
@@ -795,7 +786,7 @@ impl Shape for PseudoVoigt {
                 .collect()
         };
         let lorentzian_by_position = of(&|w| w.lorentzian.by_two_theta);
-        let lorentzian_by_parameters = by_parameters(&|w| &w.lorentzian);
+        let lorentzian_by_parameters = by_parameters(1);
         let contributions = OwnedCwContributions::new(
             count,
             rows,
@@ -810,7 +801,7 @@ impl Shape for PseudoVoigt {
                 d_lorentzian_fwhm_d_position: lorentzian_by_position,
                 d_intensity_multiplier_d_position: vec![0.0; count],
                 d_gaussian_variance_d_parameters: chain(
-                    by_parameters(&|w| &w.variance),
+                    by_parameters(0),
                     &lorentzian_by_parameters,
                 ),
                 d_lorentzian_fwhm_d_parameters: lorentzian_by_parameters,
@@ -883,8 +874,43 @@ pub(crate) mod tests {
         assert!((analytic - numeric).abs() < 1.0e-6 * scale, "{what}");
     }
 
+    /// Of an effect that does not depend on the cell.
     pub(crate) fn check(name: &str, values: &[f64], effect: &dyn Fn(f64, &[f64]) -> Effect) {
+        check_at(name, &RAY, values, &|ray, v| effect(ray.two_theta, v));
+    }
+
+    pub(crate) fn check_at(
+        name: &str,
+        ray: &Ray,
+        values: &[f64],
+        effect: &dyn Fn(&Ray, &[f64]) -> Effect,
+    ) {
         for two_theta in [10.0, 80.0, 150.0] {
+            let ray = Ray {
+                two_theta,
+                ..ray.clone()
+            };
+            for i in 0..6 {
+                let moved = |sign: f64| {
+                    let mut ray = ray.clone();
+                    ray.cell[i] += sign * 1.0e-4;
+                    effect(&ray, values).value
+                };
+                compare(
+                    &format!("{name} by cell {i} at {two_theta}"),
+                    effect(&ray, values).by_cell[i],
+                    moved(1.0),
+                    moved(-1.0),
+                    1.0e-4,
+                );
+            }
+            let effect = |two_theta: f64, values: &[f64]| {
+                let ray = Ray {
+                    two_theta,
+                    ..ray.clone()
+                };
+                effect(&ray, values)
+            };
             let at = effect(two_theta, values);
             assert_eq!(at.by_parameters.len(), values.len());
             let (up, down) = (two_theta + 1.0e-4, two_theta - 1.0e-4);
@@ -917,7 +943,7 @@ pub(crate) mod tests {
         let ray = |two_theta| Ray { two_theta, ..RAY };
         for p in [0.0, 0.5, 0.8, 1.0] {
             check("polarization", &[], &|t, v| {
-                LorentzPolarization(p).intensity(&ray(t), v).unwrap().effect
+                LorentzPolarization(p).intensity(&ray(t), v).unwrap()
             });
         }
         check("zero", &[0.02], &|t, v| Zero.shift(&ray(t), v).unwrap());
@@ -1016,6 +1042,6 @@ pub(crate) mod tests {
         };
         let factor = LorentzPolarization(0.5).intensity(&ray, &[]).unwrap();
         let expected = 0.625 / (0.25 * 0.75f64.sqrt());
-        assert!((factor.effect.value - expected).abs() < 1e-12);
+        assert!((factor.value - expected).abs() < 1e-12);
     }
 }

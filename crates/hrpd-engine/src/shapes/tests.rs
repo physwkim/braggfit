@@ -49,11 +49,13 @@ fn widths(position: f64, [a, b]: [f64; 2]) -> Widths {
         variance: Effect {
             value: 0.002 + a * position * position,
             by_two_theta: 2.0 * a * position,
+            by_cell: [0.0; 6],
             by_parameters: vec![position * position, 0.0],
         },
         lorentzian: Effect {
             value: 0.03 + a + b * position,
             by_two_theta: b,
+            by_cell: [0.0; 6],
             by_parameters: vec![1.0, position],
         },
     }
@@ -70,11 +72,15 @@ fn profile(
 ) -> Profile {
     let [position, intensity] = [0, 1].map(|i| peaks.iter().map(|p| p[i]).collect::<Vec<_>>());
     let widths: Vec<Widths> = position.iter().map(|p| widths(*p, broadening)).collect();
+    let slopes = [0, 1].map(|i| {
+        let of = |w: &Widths| [&w.variance, &w.lorentzian].map(|part| part.by_parameters[i]);
+        widths.iter().map(of).collect::<Vec<_>>()
+    });
     let peaks = Peaks {
         position: &position,
         intensity: &intensity,
         widths: &widths,
-        broadening: &[0, 1],
+        broadening: &slopes,
     };
     shape.profile(x, &peaks, values).unwrap()
 }
@@ -460,11 +466,13 @@ fn slopes_are_finite_without_a_lorentzian_part() {
             variance: Effect {
                 value: 0.002,
                 by_two_theta: 0.0,
+                by_cell: [0.0; 6],
                 by_parameters: Vec::new(),
             },
             lorentzian: Effect {
                 value: 0.0,
                 by_two_theta: 0.0,
+                by_cell: [0.0; 6],
                 by_parameters: Vec::new(),
             },
         };

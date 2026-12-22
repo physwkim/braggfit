@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::Phase;
-use crate::terms::{Effect, Factor, Parameter, Ray};
+use crate::terms::{Effect, Parameter, Ray};
 
 /// Å per electron: the classical electron radius of CODATA 2022.
 pub const ELECTRON: f64 = 2.817_940_320_5e-5;
@@ -40,7 +40,7 @@ pub struct Extinction {
 /// A factor that depends on the reflection it is applied to.
 #[derive(Clone, Debug)]
 pub struct Extinguished {
-    pub factor: Factor,
+    pub factor: Effect,
     /// By |F|², at constant cell.
     pub by_square: f64,
 }
@@ -86,14 +86,12 @@ impl Extinction {
                 // By `base`.
                 let slope = -0.5 * value / base;
                 Extinguished {
-                    factor: Factor {
-                        effect: Effect {
+                    factor: Effect {
                             value,
                             by_two_theta: -slope * (base - 1.0) * cos / sin * degree,
+                            by_cell: [0.0; 6],
                             by_parameters: vec![slope * rate * square],
-                        },
-                        by_cell: [0.0; 6],
-                    },
+},
                     by_square: slope * rate * values[0],
                 }
             }
@@ -107,14 +105,12 @@ impl Extinction {
                 let (along, across) = (0.5 * (1.0 + cos), 0.5 * (1.0 - cos));
                 let slope = along * d_laue + across * d_bragg;
                 Extinguished {
-                    factor: Factor {
-                        effect: Effect {
+                    factor: Effect {
                             value: along * laue + across * bragg,
                             by_two_theta: 0.5 * sin * (bragg - laue) * degree,
+                            by_cell: by_cell.map(|by| -2.0 * slope * x * by / volume),
                             by_parameters: vec![slope * rate * square],
-                        },
-                        by_cell: by_cell.map(|by| -2.0 * slope * x * by / volume),
-                    },
+},
                     by_square: slope * rate * values[0],
                 }
             }
@@ -227,7 +223,7 @@ mod tests {
         let path = volume / (1.3 * ELECTRON * MICROMETRE * 50.0);
         let at = |two_theta, times: f64| {
             let found = sabine.factor(&ray(two_theta), square, &[times * path * path]);
-            found.unwrap().factor.effect.value
+            found.unwrap().factor.value
         };
         assert_eq!(at(40.0, 0.0), 1.0);
         assert!((at(180.0, 1.0) - 0.5f64.sqrt()).abs() < 1.0e-12);
@@ -244,7 +240,7 @@ mod tests {
         let empirical = extinction(ExtinctionModel::Empirical, ELECTRON);
         let own = empirical.factor(&ray(30.0), square, &[0.7]).unwrap();
         let expected = (1.0 + 0.001 * 0.7 * square * 1.3f64.powi(3) / 0.5).powf(-0.5);
-        assert!((own.factor.effect.value - expected).abs() < 1.0e-14);
+        assert!((own.factor.value - expected).abs() < 1.0e-14);
     }
 
     #[test]
@@ -270,7 +266,7 @@ mod tests {
                     own.factor(&ray, all[1], &all[2..3]).unwrap()
                 };
                 let found = at(&all);
-                let effect = &found.factor.effect;
+                let effect = &found.factor;
                 let mut slopes = vec![
                     effect.by_two_theta,
                     found.by_square,
@@ -282,7 +278,7 @@ mod tests {
                     let side = |by: f64| {
                         let mut moved = all.clone();
                         moved[i] += by * h;
-                        at(&moved).factor.effect.value
+                        at(&moved).factor.value
                     };
                     let expected =
                         (side(-2.0) - 8.0 * side(-1.0) + 8.0 * side(1.0) - side(2.0)) / (12.0 * h);

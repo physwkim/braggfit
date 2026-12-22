@@ -20,8 +20,8 @@ use crate::model::{DEFAULT_U_ISO, Line, Params, Phase, Setup, State, cell_array,
 use crate::sampling::{self, Nodes};
 use crate::shapes::{Analytic, PeakShape};
 use crate::terms::{
-    Condition, Effect, Factor, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape,
-    Terms, Widths,
+    Condition, Effect, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape, Terms,
+    Widths,
 };
 use crate::{EngineError, Radiation, anomalous, neutron, upstream};
 
@@ -334,7 +334,7 @@ struct Peaks {
     owner: Vec<(usize, usize)>,
     /// The peak area is phase scale × factor × strength, where strength is multiplicity
     /// times |F|², or the extracted intensity at unit scale.
-    factor: Vec<Factor>,
+    factor: Vec<Effect>,
     strength: Vec<f64>,
     /// One per phase.
     scale: Vec<f64>,
@@ -1000,7 +1000,7 @@ impl<'a> Model<'a> {
             // Area and arc of a line.
             let draw = |r: usize, l: usize, ray: &Ray| -> Result<Option<(f64, Arc)>, EngineError> {
                 let weight = scale * ray.line.weight / reference.weight * strength(l)[r];
-                let area = weight * self.terms.intensity(ray, &at.terms).effect.value;
+                let area = weight * self.terms.intensity(ray, &at.terms).value;
                 let Some(placed) = self.place(ray.clone(), &at) else {
                     return Ok(None);
                 };
@@ -1053,7 +1053,7 @@ impl<'a> Model<'a> {
                         two_theta: high,
                     };
                     let [low, high] = self.fwhm(&ray, &at)?;
-                    let factor = self.terms.intensity(&ray, &at.terms).effect.value;
+                    let factor = self.terms.intensity(&ray, &at.terms).value;
                     let weight = scale * line.weight / reference.weight;
                     strongest.push((ray, weight * top * factor * 0.5 * (low + high)));
                 }
@@ -1539,7 +1539,7 @@ impl<'a> Model<'a> {
                         peaks.widths.push(self.terms.widths(&shifted, &at.terms));
                         peaks.position.push(position);
                         peaks.shift.push(shift);
-                        peaks.intensity.push(scale * factor.effect.value * strength);
+                        peaks.intensity.push(scale * factor.value * strength);
                         peaks.strength.push(strength);
                         peaks.set.push(self.phases[p].set[l]);
                         peaks.owner.push((p, r));
@@ -1696,10 +1696,48 @@ impl<'a> Model<'a> {
             d_spacings.push(derivatives);
         }
         let peaks = self.peaks(params, &spacings, &structures, intensities)?;
-        let broadening: Vec<usize> = (0..self.terms.parameters.len())
-            .filter(|&i| {
-                peaks.widths.iter().any(|w| {
-                    w.variance.by_parameters[i] != 0.0 || w.lorentzian.by_parameters[i] != 0.0
+        let entries = wanted
+            .iter()
+            .map(|name| {
+                self.entries
+                    .get(name)
+                    .map(|e| e.slot)
+                    .ok_or_else(|| EngineError::UnknownParameter(name.clone()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let lattice_jacobians = self
+            .phases
+            .iter()
+            .enumerate()
+            .map(|(p, phase)| {
+                phase
+                    .lattice
+                    .cell_jacobian(&self.lattice_values(p, params)?)
+                    .map_err(upstream)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let by_lattice = |by_cell: &[f64; 6], p: usize, j: usize| -> f64 {
+            let count = self.phases[p].lattice_names.len();
+            let slopes = by_cell.iter().enumerate();
+            slopes
+                .map(|(c, by)| lattice_jacobians[p][c * count + j] * by)
+                .sum()
+        };
+        let mut broadening = Vec::new();
+        let rows: Vec<Option<usize>> = entries
+            .iter()
+            .map(|&slot| {
+                let slope = |effect: &Effect, owner: usize| match slot {
+                    Slot::Term(i) => effect.by_parameters[i],
+                    Slot::Lattice(p, j) if p == owner => by_lattice(&effect.by_cell, p, j),
+                    _ => 0.0,
+                };
+                let slopes: Vec<[f64; 2]> = (peaks.widths.iter().zip(&peaks.owner))
+                    .map(|(w, &(p, _))| [&w.variance, &w.lorentzian].map(|part| slope(part, p)))
+                    .collect();
+                slopes.iter().any(|s| *s != [0.0; 2]).then(|| {
+                    broadening.push(slopes);
+                    broadening.len() - 1
                 })
             })
             .collect();
@@ -1707,6 +1745,9 @@ impl<'a> Model<'a> {
         let mut profiles = Vec::new();
         let mut start = 0;
         for ((shape, values), &end) in self.shapes.iter().zip(&values.shapes).zip(&peaks.ends) {
+            let broadening: Vec<_> = (broadening.iter())
+                .map(|slopes| slopes[start..end].to_vec())
+                .collect();
             let Profile {
                 accumulation,
                 broadening: first_broadening,
@@ -1795,18 +1836,6 @@ impl<'a> Model<'a> {
                 _ => 0.0,
             }
         };
-        // The cell enters |F|² only through sin θ/λ = 1/(2d), via f and the displacement factor.
-        let lattice_jacobians = self
-            .phases
-            .iter()
-            .enumerate()
-            .map(|(p, phase)| {
-                phase
-                    .lattice
-                    .cell_jacobian(&self.lattice_values(p, params)?)
-                    .map_err(upstream)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let accumulate = |of: usize, chain: &dyn Fn(usize, usize, usize) -> (f64, f64)| {
             let mut values = vec![0.0; points];
             for (peak, &(p, r)) in peaks.owner.iter().enumerate() {
@@ -1824,45 +1853,40 @@ impl<'a> Model<'a> {
             }
             values
         };
-        let entries = wanted
-            .iter()
-            .map(|name| {
-                self.entries
-                    .get(name)
-                    .map(|e| e.slot)
-                    .ok_or_else(|| EngineError::UnknownParameter(name.clone()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let widen = |values: &mut [f64], w: usize| {
+            let Some(row) = rows[w] else { return };
+            for (k, (_, first, ..)) in profiles.iter().enumerate() {
+                for (v, width) in values.iter_mut().zip(global(k, first + row)) {
+                    *v += width;
+                }
+            }
+        };
         let columns = execution().map_ordered(entries.len(), 2, |w| {
             let slot = entries[w];
             let values = match slot {
                 Slot::Term(i) => {
                     let mut values = accumulate(usize::MAX, &|peak, p, _| {
-                        let factor = peaks.factor[peak].effect.by_parameters[i];
+                        let factor = peaks.factor[peak].by_parameters[i];
                         (
                             peaks.scale[p] * peaks.strength[peak] * factor,
                             peaks.shift[peak].by_parameters[i],
                         )
                     });
-                    if let Some(row) = broadening.iter().position(|&b| b == i) {
-                        for (k, (_, first, ..)) in profiles.iter().enumerate() {
-                            for (v, width) in values.iter_mut().zip(global(k, first + row)) {
-                                *v += width;
-                            }
-                        }
-                    }
+                    widen(&mut values, w);
                     values
                 }
                 Slot::Shape(k, i) => global(k, profiles[k].2 + i).to_vec(),
                 Slot::Background(i) => self.chebyshev(i),
                 Slot::Scale(p) => accumulate(p, &|peak, _, _| {
-                    (peaks.factor[peak].effect.value * peaks.strength[peak], 0.0)
+                    (peaks.factor[peak].value * peaks.strength[peak], 0.0)
                 }),
                 Slot::Lattice(p, j) => {
                     let independent = self.phases[p].lattice_names.len();
                     let count = self.phases[p].hkl.len();
-                    accumulate(p, &|peak, p, r| {
+                    let mut values = accumulate(p, &|peak, p, r| {
                         let d_spacing = d_spacings[p][r * independent + j];
+                        // The cell enters |F|² only through sin θ/λ = 1/(2d), via f and the
+                        // displacement factor.
                         let structure = match intensities {
                             Intensities::Structure => (0..6)
                                 .map(|c| {
@@ -1874,26 +1898,24 @@ impl<'a> Model<'a> {
                         };
                         let factor = &peaks.factor[peak];
                         let d_bragg = peaks.d_bragg_d_spacing[peak] * d_spacing;
-                        let d_factor = (0..6)
-                            .map(|c| lattice_jacobians[p][c * independent + j] * factor.by_cell[c])
-                            .sum::<f64>()
-                            + factor.effect.by_two_theta * d_bragg;
+                        let shift = &peaks.shift[peak];
+                        let d_factor =
+                            by_lattice(&factor.by_cell, p, j) + factor.by_two_theta * d_bragg;
                         (
                             peaks.scale[p]
-                                * (d_factor * peaks.strength[peak]
-                                    + factor.effect.value * structure),
-                            d_bragg * (1.0 + peaks.shift[peak].by_two_theta),
+                                * (d_factor * peaks.strength[peak] + factor.value * structure),
+                            d_bragg * (1.0 + shift.by_two_theta) + by_lattice(&shift.by_cell, p, j),
                         )
-                    })
+                    });
+                    widen(&mut values, w);
+                    values
                 }
                 Slot::Coordinate(p, ..)
                 | Slot::Occupancy(p, _)
                 | Slot::UIso(p, _)
                 | Slot::UAniso(p, ..) => accumulate(p, &|peak, p, r| {
                     (
-                        peaks.scale[p]
-                            * peaks.factor[peak].effect.value
-                            * structural(peak, p, r, slot),
+                        peaks.scale[p] * peaks.factor[peak].value * structural(peak, p, r, slot),
                         0.0,
                     )
                 }),
@@ -1922,7 +1944,7 @@ impl<'a> Model<'a> {
                         .iter_mut()
                         .zip(samples.as_chunks::<2>().0)
                     {
-                        *v += peaks.factor[peak].effect.value * s[0];
+                        *v += peaks.factor[peak].value * s[0];
                     }
                 }
                 Column { start, values }
@@ -2012,6 +2034,13 @@ mod tests {
         params.get_mut("g/made/k").unwrap().value = 0.3;
         params.get_mut("g/made/shift").unwrap().value = 0.02;
         params.get_mut("g/made/s").unwrap().value = 0.01;
+        // Those that start at zero, where they would hide the slope by the cell.
+        for (i, (_, param)) in (params.iter_mut())
+            .filter(|(name, _)| name.contains("/shift_") || name.contains("/texture_"))
+            .enumerate()
+        {
+            param.value = 0.02 + 0.003 * i as f64;
+        }
         let model = Model::new(setup)
             .unwrap()
             .with_reflections(&params)
@@ -2247,6 +2276,61 @@ mod tests {
             setup.phases.push(second);
             check_setup(&setup, &intensities, structural);
         }
+    }
+
+    fn check_every_term(
+        sampling: Sampling,
+        shape: crate::SizeShape,
+        intensities: &Intensities,
+        structural: bool,
+    ) {
+        let axis = crate::TextureAxis::Spindle;
+        let rule = crate::HklRule::new([1, 1, 0], 2, 1).unwrap();
+        let extra = [
+            crate::ExtraSize::Platelet([1, 0, 2]),
+            crate::ExtraSize::Needle([0, 1, 1]),
+            crate::ExtraSize::Rule(rule),
+        ];
+        let shifts = [
+            crate::HklShift::Cosine([1, 0, 2]),
+            crate::HklShift::Sine([0, 1, 1]),
+            crate::HklShift::Rule(rule),
+            crate::HklShift::Form(2),
+            crate::HklShift::Form(4),
+        ];
+        let mut setup = scattering(setup(sampling));
+        let data = Arc::make_mut(&mut setup.data);
+        data.two_theta.truncate(300);
+        data.intensity.truncate(300);
+        let phase = &setup.phases[0];
+        let terms: [Arc<dyn crate::Term>; 7] = [
+            Arc::new(crate::Strain::new(0, phase, 2.0e-3, 0.4).unwrap()),
+            Arc::new(crate::Size::new(0, phase, 600.0, 0.6, shape, &extra).unwrap()),
+            Arc::new(crate::HklShifts::new(0, phase, &shifts).unwrap()),
+            Arc::new(crate::Harmonics::new(0, phase, 4, axis).unwrap()),
+            Arc::new(crate::March::new(0, phase, [1, 0, 2], axis, 0.6).unwrap()),
+            Arc::new(crate::Plate::new(60.0, Some(0.1), setup.radius_mm).unwrap()),
+            Arc::new(crate::Roughness { p: 0.1, q: 0.2 }),
+        ];
+        setup.terms.extend(terms);
+        let mut second = setup.phases[0].clone();
+        second.name = "h".into();
+        second.own_widths = true;
+        second.shape = Some(PEARSON);
+        setup.phases.push(second);
+        check_setup(&setup, intensities, structural);
+    }
+
+    #[test]
+    fn derivatives_with_every_term_match_finite_differences() {
+        let shape = crate::SizeShape::Harmonics(4);
+        check_every_term(Sampling::Point, shape, &Intensities::Structure, true);
+    }
+
+    #[test]
+    fn extracted_derivatives_with_every_term_match_finite_differences() {
+        let shape = crate::SizeShape::Quadratic;
+        check_every_term(BINS, shape, &Intensities::Extracted(&[]), false);
     }
 
     const SKEWED: Option<Asymmetry> = Some(Asymmetry {

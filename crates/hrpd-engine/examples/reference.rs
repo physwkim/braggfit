@@ -84,7 +84,7 @@ fn main() -> Result<(), Error> {
             table.number(row, "two_theta_deg")?,
         );
         let ours = Capillary::new(mu_r).intensity(&ray(angle), &[mu_r]);
-        let ours = ours.ok_or("no factor")?.effect.value;
+        let ours = ours.ok_or("no factor")?.value;
         let at = format!("muR {mu_r}, {angle}°");
         worst.compare("capillary transmission", ours, table.number(row, "A")?, &at);
     }
@@ -101,7 +101,7 @@ fn main() -> Result<(), Error> {
         let ours = (plate.intensity(&ray(angle), &values)).ok_or("no factor")?;
         let at = format!("mu t {mu_t}, {angle}°");
         let theirs = table.number(row, "intensity_factor")?;
-        worst.compare("plate intensity", ours.effect.value, theirs, &at);
+        worst.compare("plate intensity", ours.value, theirs, &at);
     }
 
     let table = Table::read(&tables.join("plate_transparency.csv"))?;
@@ -154,7 +154,7 @@ fn main() -> Result<(), Error> {
             ("March in a capillary", "P_capillary", TextureAxis::Spindle),
         ] {
             let march = March::new(0, &phase, direction, axis, r)?;
-            let ours = march.intensity(&ray, &[r]).ok_or("no factor")?.effect.value;
+            let ours = march.intensity(&ray, &[r]).ok_or("no factor")?.value;
             let at = format!("{group} {:?}, r {r}", ray.hkl);
             worst.compare(what, ours, table.number(row, column)?, &at);
         }

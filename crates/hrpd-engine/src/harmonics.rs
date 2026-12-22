@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 use crate::model::{Params, Phase, unit_cell};
 use crate::sampling::gauss_legendre;
 use crate::strain::Rotation;
-use crate::terms::{Effect, Factor, Parameter, Ray, Term};
+use crate::terms::{Effect, Parameter, Ray, Term};
 use crate::texture::TextureAxis;
 use crate::{EngineError, upstream};
 
@@ -62,6 +62,40 @@ fn metric(cell: [f64; 6]) -> (Matrix, [Matrix; 6]) {
         }
     }
     (metric, by_cell)
+}
+
+/// Lengths in one cell, with their derivatives by a, b, c, α, β, γ.
+pub(crate) struct Metric {
+    direct: Matrix,
+    by_cell: [Matrix; 6],
+    reciprocal: Matrix,
+}
+
+impl Metric {
+    pub fn new(cell: [f64; 6]) -> Self {
+        let (direct, by_cell) = metric(cell);
+        Self {
+            direct,
+            by_cell,
+            reciprocal: inverse(&direct),
+        }
+    }
+
+    /// The square of the length of a lattice vector (Å²).
+    pub fn length_squared(&self, axis: [i32; 3]) -> (f64, [f64; 6]) {
+        let axis = axis.map(f64::from);
+        let square = |m: &Matrix| dot(axis, m.map(|row| dot(row, axis)));
+        (square(&self.direct), self.by_cell.each_ref().map(square))
+    }
+
+    /// 1/d² (Å⁻²).
+    pub fn q_squared(&self, hkl: [i32; 3]) -> (f64, [f64; 6]) {
+        let hkl = hkl.map(f64::from);
+        let vector = self.reciprocal.map(|row| dot(row, hkl));
+        // d(G⁻¹) = -G⁻¹ dG G⁻¹
+        let slope = |m: &Matrix| -dot(vector, m.map(|row| dot(row, vector)));
+        (dot(hkl, vector), self.by_cell.each_ref().map(slope))
+    }
 }
 
 /// L of A = L Lᵀ, lower triangular.
@@ -519,7 +553,7 @@ impl Term for Harmonics {
         self.names.iter().map(parameter).collect()
     }
 
-    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Factor> {
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
         if ray.phase != self.phase {
             return None;
         }
@@ -535,13 +569,11 @@ impl Term for Harmonics {
                 *total += c * reach * slope;
             }
         }
-        Some(Factor {
-            effect: Effect {
-                value,
-                by_two_theta: 0.0,
-                by_parameters,
-            },
+        Some(Effect {
+            value,
+            by_two_theta: 0.0,
             by_cell,
+            by_parameters,
         })
     }
 }
@@ -707,7 +739,7 @@ mod tests {
             let values = vec![0.0; texture.parameters().len()];
             for hkl in INDICES {
                 let factor = texture.intensity(&Ray { hkl, ..RAY }, &values).unwrap();
-                assert_eq!(factor.effect.value, 1.0);
+                assert_eq!(factor.value, 1.0);
                 assert_eq!(factor.by_cell, [0.0; 6]);
             }
             let none = texture.describe(&values);
@@ -772,7 +804,7 @@ mod tests {
             });
             let expected = turns.sum::<f64>() / TURNS as f64;
             let ray = Ray { hkl, ..RAY };
-            let found = capillary.intensity(&ray, &values).unwrap().effect.value;
+            let found = capillary.intensity(&ray, &values).unwrap().value;
             assert!(
                 (found - expected).abs() < 1e-12,
                 "{hkl:?} {found} {expected}"
@@ -820,17 +852,17 @@ mod tests {
                     assert!(off.abs() < limit, "{file} {what} {analytic} {numeric}");
                 };
                 for i in 0..values.len() {
-                    compare(&texture.names[i], here.effect.by_parameters[i], &|step| {
+                    compare(&texture.names[i], here.by_parameters[i], &|step| {
                         let mut values = values.clone();
                         values[i] += step;
-                        at(cell, &values).effect.value
+                        at(cell, &values).value
                     });
                 }
                 for i in 0..6 {
                     compare(&format!("cell {i}"), here.by_cell[i], &|step| {
                         let mut cell = cell;
                         cell[i] += step;
-                        at(cell, &values).effect.value
+                        at(cell, &values).value
                     });
                 }
             }

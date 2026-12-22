@@ -44,7 +44,7 @@ pub use shapes::{Asymmetry, PeakShape, Split, Symmetric};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, Size, SizeShape};
 pub use stats::RFactors;
 pub use strain::Strain;
-pub use terms::{Condition, Depth, Effect, Factor, Parameter, Ray, Term, TermSpec, Widths};
+pub use terms::{Condition, Depth, Effect, Parameter, Ray, Term, TermSpec, Widths};
 pub use texture::{March, TextureAxis};
 pub use tie::{Formula, check_ties};
 

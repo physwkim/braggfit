@@ -5,6 +5,7 @@ use std::f64::consts::LN_2;
 
 use phasesmith_crystallography::CellGeometry;
 
+use crate::harmonics::Metric;
 use crate::model::{Phase, unit_cell};
 use crate::terms::{Condition, Effect, Parameter, Ray, Term, Widths};
 use crate::{EngineError, upstream};
@@ -256,9 +257,7 @@ impl Term for Strain {
         if ray.phase != self.phase {
             return None;
         }
-        let q = (unit_cell(ray.cell).geometry())
-            .expect("the cell the peaks come from")
-            .q_squared(ray.hkl);
+        let (q, q_by_cell) = Metric::new(ray.cell).q_squared(ray.hkl);
         let theta = (0.5 * ray.two_theta).to_radians();
         // d(2θ) = tan θ d(1/d²) / (1/d²)
         let per_q = theta.tan().to_degrees() / q;
@@ -279,6 +278,7 @@ impl Term for Strain {
             Effect {
                 value,
                 by_two_theta: power * value * by_angle,
+                by_cell: q_by_cell.map(|by| -power * value * by / q),
                 by_parameters: by_s.chain([by_mixing]).collect(),
             }
         };
@@ -307,7 +307,7 @@ pub(crate) mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::terms::tests::{RAY, check};
+    use crate::terms::tests::{RAY, check_at};
 
     pub(crate) const INVERSION: Rotation = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
     const TWO_A: Rotation = [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
@@ -523,12 +523,9 @@ pub(crate) mod tests {
             values[1] *= 1.7;
             values[3] *= 0.4;
             *values.last_mut().unwrap() = mixing;
-            let widths = |two_theta, v: &[f64]| {
-                let ray = Ray { two_theta, ..RAY };
-                strain.widths(&ray, v).unwrap()
-            };
-            check("variance", &values, &|t, v| widths(t, v).variance);
-            check("lorentzian", &values, &|t, v| widths(t, v).lorentzian);
+            let widths = |ray: &Ray, v: &[f64]| strain.widths(ray, v).unwrap();
+            check_at("variance", &RAY, &values, &|r, v| widths(r, v).variance);
+            check_at("lorentzian", &RAY, &values, &|r, v| widths(r, v).lorentzian);
         }
     }
 

@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_2_PI, PI};
 
 use phasesmith_crystallography::CellGeometry;
 
-use crate::harmonics::{Basis, HIGHEST};
+use crate::harmonics::{Basis, HIGHEST, Metric};
 use crate::model::{Phase, unit_cell};
 use crate::strain::{Invariant, Rotation, directions, geometry, invariants};
 use crate::terms::{Condition, Effect, Parameter, Ray, Term, Widths};
@@ -53,6 +53,9 @@ fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
     std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
 }
 
+/// A value and its derivatives by a, b, c, α, β, γ.
+type Sloped = (f64, [f64; 6]);
+
 /// A function of the indices, averaged over the equivalent reflections.
 #[derive(Clone, Debug)]
 enum Selector {
@@ -77,26 +80,44 @@ impl Selector {
         }
     }
 
-    fn value(&self, hkl: [i32; 3], geometry: &CellGeometry, rotations: &[Rotation]) -> f64 {
+    fn value(&self, hkl: [i32; 3], metric: &Metric, rotations: &[Rotation]) -> Sloped {
         let square = |axis: [i32; 3], hkl: [i32; 3]| {
-            let axis = axis.map(f64::from);
-            let along: f64 = axis.iter().zip(hkl).map(|(u, h)| u * f64::from(h)).sum();
-            let length: f64 = (geometry.direct_metric.iter().zip(axis))
-                .map(|(row, u)| u * row.iter().zip(axis).map(|(g, v)| g * v).sum::<f64>())
+            let along: f64 = (axis.iter().zip(hkl))
+                .map(|(&u, h)| f64::from(u) * f64::from(h))
                 .sum();
-            (along * along / (length * geometry.q_squared(hkl))).min(1.0)
+            let (length, length_by_cell) = metric.length_squared(axis);
+            let (q, q_by_cell) = metric.q_squared(hkl);
+            let square = (along * along / (length * q)).min(1.0);
+            let by_cell = |i: usize| -square * (length_by_cell[i] / length + q_by_cell[i] / q);
+            (square, std::array::from_fn(by_cell))
         };
-        let sum: f64 = (rotations.iter())
-            .map(|rotation| {
-                let hkl = image(hkl, rotation);
-                match self {
-                    Self::Cosine(axis) => square(*axis, hkl).sqrt(),
-                    Self::Sine(axis) => (1.0 - square(*axis, hkl)).sqrt(),
-                    Self::Rule(rule) => f64::from(u8::from(rule.holds(hkl))),
+        // Neither root has a slope at zero.
+        let root = |square: f64, by_cell: [f64; 6]| {
+            let root = square.sqrt();
+            let slope = if root > 0.0 { 0.5 / root } else { 0.0 };
+            (root, by_cell.map(|by| slope * by))
+        };
+        let mut sum: Sloped = (0.0, [0.0; 6]);
+        let share = 1.0 / rotations.len() as f64;
+        for rotation in rotations {
+            let hkl = image(hkl, rotation);
+            let (value, by_cell) = match self {
+                Self::Cosine(axis) => {
+                    let (square, by_cell) = square(*axis, hkl);
+                    root(square, by_cell)
                 }
-            })
-            .sum();
-        sum / rotations.len() as f64
+                Self::Sine(axis) => {
+                    let (square, by_cell) = square(*axis, hkl);
+                    root(1.0 - square, by_cell.map(|by| -by))
+                }
+                Self::Rule(rule) => (f64::from(u8::from(rule.holds(hkl))), [0.0; 6]),
+            };
+            sum.0 += share * value;
+            for (total, by) in sum.1.iter_mut().zip(by_cell) {
+                *total += share * by;
+            }
+        }
+        sum
     }
 }
 
@@ -136,15 +157,19 @@ impl Shape {
         }
     }
 
-    fn values(&self, hkl: [i32; 3], cell: [f64; 6], geometry: &CellGeometry) -> Vec<f64> {
+    fn values(&self, hkl: [i32; 3], cell: [f64; 6]) -> Vec<Sloped> {
         match self {
             Self::Harmonics(basis) => {
                 let functions = basis.at(hkl, cell);
-                functions.iter().map(|f| f.value).collect()
+                functions.iter().map(|f| (f.value, f.by_cell)).collect()
             }
             Self::Quadratic(forms) => {
-                let q = geometry.q_squared(hkl);
-                forms.iter().map(|f| f.value(hkl) / q).collect()
+                let (q, q_by_cell) = Metric::new(cell).q_squared(hkl);
+                let value = |form: &Invariant| {
+                    let value = form.value(hkl) / q;
+                    (value, q_by_cell.map(|by| -value * by / q))
+                };
+                forms.iter().map(value).collect()
             }
         }
     }
@@ -241,8 +266,8 @@ impl Size {
             });
         }
         let positive = directions(phase)?.into_iter().map(|hkl| {
-            let values = shape.values(hkl, phase.cell(), &geometry);
-            (hkl, values)
+            let values = shape.values(hkl, phase.cell());
+            (hkl, values.iter().map(|v| v.0).collect())
         });
         Ok(Self {
             phase: index,
@@ -283,14 +308,17 @@ impl Term for Size {
         if ray.phase != self.phase {
             return None;
         }
-        let geometry = unit_cell(ray.cell).geometry();
-        let geometry = geometry.expect("the cell the peaks come from");
-        let mut parts = self.shape.values(ray.hkl, ray.cell, &geometry);
+        let metric = Metric::new(ray.cell);
+        let mut parts = self.shape.values(ray.hkl, ray.cell);
         let extra = self.extra.iter();
-        parts.extend(extra.map(|part| part.value(ray.hkl, &geometry, &self.rotations)));
+        parts.extend(extra.map(|part| part.value(ray.hkl, &metric, &self.rotations)));
         let (inverse, mixing) = values.split_at(parts.len());
         let mixing = mixing[0];
-        let sum: f64 = inverse.iter().zip(&parts).map(|(p, f)| p * f).sum();
+        let sum: f64 = inverse.iter().zip(&parts).map(|(p, f)| p * f.0).sum();
+        let sum_by_cell = |i: usize| -> f64 {
+            let parts = inverse.iter().zip(&parts);
+            parts.map(|(p, f)| p * f.1[i]).sum()
+        };
         let theta = (0.5 * ray.two_theta).to_radians();
         let per_sum = (UNIT * ray.line.wavelength / theta.cos()).to_degrees();
         // Between the directions of the conditions the sum may dip below zero.
@@ -301,10 +329,11 @@ impl Term for Size {
         // d(1/cos θ)/d(2θ) · cos θ, per degree
         let by_angle = 0.5 * theta.tan() * 1.0_f64.to_radians();
         let effect = |value: f64, power: f64, by_breadth: f64, by_mixing: f64| {
-            let by_parts = parts.iter().map(|f| by_breadth * slope * f);
+            let by_parts = parts.iter().map(|f| by_breadth * slope * f.0);
             Effect {
                 value,
                 by_two_theta: power * value * by_angle,
+                by_cell: std::array::from_fn(|i| by_breadth * slope * sum_by_cell(i)),
                 by_parameters: by_parts.chain([by_mixing]).collect(),
             }
         };
@@ -418,31 +447,38 @@ impl Term for HklShifts {
         if ray.phase != self.phase {
             return None;
         }
-        let geometry = unit_cell(ray.cell).geometry();
-        let geometry = geometry.expect("the cell the peaks come from");
+        let metric = Metric::new(ray.cell);
         let theta = (0.5 * ray.two_theta).to_radians();
-        let per_d2 = 0.02 / geometry.q_squared(ray.hkl);
+        let tan = theta.tan();
+        let (q, q_by_cell) = metric.q_squared(ray.hkl);
+        let per_d2 = 0.02 / q;
         let by_angle = 0.5 * 1.0_f64.to_radians() / theta.cos().powi(2);
-        let selected = |s: &Selector| s.value(ray.hkl, &geometry, &self.rotations);
+        let selected = |s: &Selector| s.value(ray.hkl, &metric, &self.rotations);
+        // `unit` d² tan θ
+        let spaced = |unit: f64| {
+            let f = per_d2 * unit;
+            (f * tan, f * by_angle, q_by_cell.map(|by| -f * tan * by / q))
+        };
         let mut effect = Effect {
             value: 0.0,
             by_two_theta: 0.0,
+            by_cell: [0.0; 6],
             by_parameters: Vec::with_capacity(values.len()),
         };
         for (part, p) in self.parts.iter().zip(values) {
-            let (factor, slope) = match part {
-                ShiftPart::Angle(selector) => (selected(selector), 0.0),
-                ShiftPart::Spacing(selector) => {
-                    let f = per_d2 * selected(selector);
-                    (f * theta.tan(), f * by_angle)
+            let (factor, slope, by_cell) = match part {
+                ShiftPart::Angle(selector) => {
+                    let (value, by_cell) = selected(selector);
+                    (value, 0.0, by_cell)
                 }
-                ShiftPart::Form(form) => {
-                    let f = per_d2 * form.value(ray.hkl);
-                    (f * theta.tan(), f * by_angle)
-                }
+                ShiftPart::Spacing(selector) => spaced(selected(selector).0),
+                ShiftPart::Form(form) => spaced(form.value(ray.hkl)),
             };
             effect.value += p * factor;
             effect.by_two_theta += p * slope;
+            for (total, by) in effect.by_cell.iter_mut().zip(by_cell) {
+                *total += p * by;
+            }
             effect.by_parameters.push(factor);
         }
         Some(effect)
@@ -457,7 +493,7 @@ mod tests {
     use super::*;
     use crate::strain::Strain;
     use crate::strain::tests::laue_classes;
-    use crate::terms::tests::{RAY, check};
+    use crate::terms::tests::{RAY, check_at};
 
     const INDICES: [[i32; 3]; 5] = [[1, 2, 3], [5, -2, 1], [0, 3, -4], [7, 7, 2], [0, 0, 1]];
     const FAULT: HklRule = HklRule {
@@ -508,6 +544,7 @@ mod tests {
     fn the_parts_are_the_same_for_equivalent_reflections() {
         for class in laue_classes() {
             let geometry = unit_cell(class.cell).geometry().unwrap();
+            let metric = Metric::new(class.cell);
             let shapes = [
                 Shape::Harmonics(Basis::new(&class.rotations, class.cell, 8)),
                 Shape::Quadratic(invariants(&class.rotations, 2)),
@@ -519,9 +556,10 @@ mod tests {
             ];
             let all = |hkl| {
                 let mut all: Vec<f64> = (shapes.iter())
-                    .flat_map(|s| s.values(hkl, class.cell, &geometry))
+                    .flat_map(|s| s.values(hkl, class.cell))
+                    .map(|(value, _)| value)
                     .collect();
-                let selected = |s: &Selector| s.value(hkl, &geometry, &class.rotations);
+                let selected = |s: &Selector| s.value(hkl, &metric, &class.rotations).0;
                 all.extend(selectors.iter().map(selected));
                 all
             };
@@ -536,8 +574,8 @@ mod tests {
             for shape in &shapes {
                 let one = shape.one(&geometry);
                 for hkl in INDICES {
-                    let values = shape.values(hkl, class.cell, &geometry);
-                    let sum: f64 = one.iter().zip(values).map(|(a, b)| a * b).sum();
+                    let values = shape.values(hkl, class.cell);
+                    let sum: f64 = one.iter().zip(values).map(|(a, (b, _))| a * b).sum();
                     assert!((sum - 1.0).abs() < 1e-12, "{} {hkl:?}", class.name);
                 }
             }
@@ -574,16 +612,10 @@ mod tests {
                         *value += 0.02 * i as f64;
                     }
                     values[count - 1] = mixing;
-                    let widths = |two_theta, v: &[f64]| {
-                        let ray = Ray {
-                            two_theta,
-                            cell,
-                            ..RAY
-                        };
-                        size.widths(&ray, v).unwrap()
-                    };
-                    check("variance", &values, &|t, v| widths(t, v).variance);
-                    check("lorentzian", &values, &|t, v| widths(t, v).lorentzian);
+                    let ray = Ray { cell, ..RAY };
+                    let widths = |ray: &Ray, v: &[f64]| size.widths(ray, v).unwrap();
+                    check_at("variance", &ray, &values, &|r, v| widths(r, v).variance);
+                    check_at("lorentzian", &ray, &values, &|r, v| widths(r, v).lorentzian);
                 }
             }
         }
@@ -602,8 +634,8 @@ mod tests {
         let values: Vec<f64> = (0..shifts.names.len())
             .map(|i| 0.02 + 0.01 * i as f64)
             .collect();
-        check("shift", &values, &|two_theta, v| {
-            shifts.shift(&Ray { two_theta, ..RAY }, v).unwrap()
+        check_at("shift", &RAY, &values, &|ray, v| {
+            shifts.shift(ray, v).unwrap()
         });
         let none = shifts.shift(&RAY, &vec![0.0; values.len()]).unwrap();
         assert_eq!(none.value, 0.0);

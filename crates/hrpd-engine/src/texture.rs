@@ -6,7 +6,7 @@ use phasesmith_crystallography::UnitCell;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Phase;
-use crate::terms::{Effect, Factor, Parameter, Ray, Term, TermSpec};
+use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
 use crate::{EngineError, upstream};
 
 /// What the poles of the preferred planes are distributed about.
@@ -79,7 +79,7 @@ impl Term for March {
         }]
     }
 
-    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Factor> {
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
         if ray.phase != self.phase {
             return None;
         }
@@ -118,13 +118,11 @@ impl Term for March {
         }
         let share = 1.0 / self.equivalents.len() as f64;
         Some(
-            Factor {
-                effect: Effect {
-                    value,
-                    by_two_theta: 0.0,
-                    by_parameters: vec![by_r],
-                },
+            Effect {
+                value,
+                by_two_theta: 0.0,
                 by_cell,
+                by_parameters: vec![by_r],
             }
             .scaled(share),
         )
@@ -245,14 +243,14 @@ mod tests {
                     march.intensity(&ray, &[r]).unwrap()
                 };
                 let here = at(RAY.cell, r);
-                let compare = |analytic: f64, up: Factor, down: Factor, step: f64| {
-                    let numeric = (up.effect.value - down.effect.value) / (2.0 * step);
+                let compare = |analytic: f64, up: Effect, down: Effect, step: f64| {
+                    let numeric = (up.value - down.value) / (2.0 * step);
                     let limit = 1e-6 * analytic.abs().max(1e-2);
                     assert!((analytic - numeric).abs() < limit, "{analytic} {numeric}");
                 };
                 const STEP: f64 = 1.0e-4;
                 compare(
-                    here.effect.by_parameters[0],
+                    here.by_parameters[0],
                     at(RAY.cell, r + STEP),
                     at(RAY.cell, r - STEP),
                     STEP,

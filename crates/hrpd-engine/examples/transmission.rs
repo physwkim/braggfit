@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             two_theta: line?.parse()?,
         };
         let factor = capillary.intensity(&ray, &[mu_r]).ok_or("no factor")?;
-        println!("{:e}", factor.effect.value);
+        println!("{:e}", factor.value);
     }
     Ok(())
 }

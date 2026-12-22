@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::{Arc, Mutex};
 
 use crate::sampling::gauss_legendre;
-use crate::terms::{Effect, Factor, Parameter, Ray, Term, TermSpec};
+use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
 
 /// Transmission of a cylinder bathed in a parallel beam at right angles to its axis:
 /// A = 1/(πR²) ∫ exp(-μ (l_in + l_out)) dS, International Tables C, sec. 6.3.3. A(μR = 0) = 1.
@@ -52,12 +52,8 @@ impl Term for Capillary {
         }]
     }
 
-    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Factor> {
-        let effect = self.table(values[0]).at(ray.two_theta);
-        Some(Factor {
-            effect,
-            by_cell: [0.0; 6],
-        })
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        Some(self.table(values[0]).at(ray.two_theta))
     }
 }
 
@@ -108,6 +104,7 @@ impl Cylinder {
         Effect {
             value,
             by_two_theta: value * by_angle.to_radians(),
+            by_cell: [0.0; 6],
             by_parameters: vec![value * by_mu_r],
         }
     }
@@ -200,7 +197,7 @@ mod tests {
         for mu_r in [0.2, 2.0, 12.0] {
             check("capillary", &[mu_r], &|two_theta, values| {
                 let ray = Ray { two_theta, ..RAY };
-                capillary.intensity(&ray, values).unwrap().effect
+                capillary.intensity(&ray, values).unwrap()
             });
         }
     }

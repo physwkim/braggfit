@@ -717,9 +717,9 @@ impl Shape for Analytic {
                 for (total, slope) in by_position.iter_mut().zip(q.by_position) {
                     *total += slope;
                 }
-                let broadening = peaks.broadening.iter().map(|&i| {
-                    let (variance, lorentzian) = (&widths.variance, &widths.lorentzian);
-                    by_widths(variance.by_parameters[i], lorentzian.by_parameters[i])
+                let broadening = peaks.broadening.iter().map(|slopes| {
+                    let [by_variance, by_lorentzian] = slopes[peak];
+                    by_widths(by_variance, by_lorentzian)
                 });
                 let chains: Vec<(usize, Four)> = broadening
                     .chain(q.by_own.iter().copied())
