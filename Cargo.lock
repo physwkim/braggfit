@@ -1881,6 +1881,7 @@ name = "hrpd-magnetic"
 version = "0.1.0"
 dependencies = [
  "num-complex",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

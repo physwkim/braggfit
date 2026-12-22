@@ -14,11 +14,13 @@ mod form_factor;
 mod operation;
 mod reflection;
 mod structure;
+mod table;
 
 pub use form_factor::{FormFactor, RadialIntegral};
 pub use operation::{Fourth, Operation};
 pub use reflection::{Reflection, Strength};
 pub use structure::{Atom, Displacement, Model, Moment, Parameter, Part, Structure};
+pub use table::Table;
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum Error {
@@ -55,4 +57,12 @@ pub enum Error {
     Forbidden { atom: usize, wave: usize },
     #[error("a smallest spacing of {0} Å gives too many reflections")]
     Range(f64),
+    #[error("the table of magnetic form factors cannot be read at {0}")]
+    Table(String),
+    #[error(
+        "no <j{order}> of {ion} in the table of magnetic form factors: get one with \
+         scripts/fetch-magnetic-form-factors.sh, or give its coefficients in a file with the line \
+         `{ion} {order} A a B b C c D`"
+    )]
+    MissingIntegral { ion: String, order: u8 },
 }
