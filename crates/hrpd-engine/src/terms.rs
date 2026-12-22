@@ -593,6 +593,30 @@ pub(crate) struct PseudoVoigt {
     pub axial: Option<[f64; 2]>,
 }
 
+/// The Thompson-Cox-Hastings width polynomial has a term linear in the Gaussian FWHM, so that its
+/// slope by the variance v grows as 1/√v where the Lorentzian width L is left alone; that of a
+/// Voigt function is finite there, Γ = L + 1.0743 G²/L (Olivero & Longbothum, J. Quant. Spectrosc.
+/// Radiat. Transfer 17 (1977) 233). The variance v²/√(v² + s²) with G² = (κL)² at v = s has
+/// that slope for κ = (0.07842/5)/1.0743, and is v to 1 part in 10⁴ from G = 0.12 L.
+const VOIGT: f64 = 0.07842 / 5.0 / 1.0743;
+
+impl PseudoVoigt {
+    /// The Gaussian variance for the polynomial, and its slopes by the variance above the floor
+    /// and by the Lorentzian FWHM.
+    fn variance(&self, widths: &Widths) -> [f64; 3] {
+        let (v, l) = (widths.variance.value + self.floor, widths.lorentzian.value);
+        let unit = VOIGT * VOIGT / (8.0 * LN_2);
+        let s = unit * l * l;
+        let root = v.hypot(s);
+        let cube = root.powi(3);
+        [
+            v * v / root,
+            v * (v * v + 2.0 * s * s) / cube,
+            -v * v * s / cube * 2.0 * unit * l,
+        ]
+    }
+}
+
 impl Shape for PseudoVoigt {
     fn parameters(&self) -> Vec<Parameter> {
         let names = ["pattern/S_L", "pattern/H_L"];
@@ -615,7 +639,7 @@ impl Shape for PseudoVoigt {
 
     fn fwhm(&self, widths: &Widths) -> Result<f64, EngineError> {
         TchShape::from_component_fwhm(TchWidths {
-            gaussian_fwhm: (8.0 * LN_2 * (widths.variance.value + self.floor)).sqrt(),
+            gaussian_fwhm: (8.0 * LN_2 * self.variance(widths)[0]).sqrt(),
             lorentzian_fwhm: widths.lorentzian.value,
         })
         .map(|shape| shape.total_fwhm)
@@ -638,18 +662,37 @@ impl Shape for PseudoVoigt {
             let row = |i: &usize| of(&|w| get(w).by_parameters[*i]);
             peaks.broadening.iter().flat_map(row).collect::<Vec<_>>()
         };
+        let variance: Vec<[f64; 3]> = peaks.widths.iter().map(|w| self.variance(w)).collect();
+        // PhaseSmith wants a positive variance from its instrument alone.
+        let least = variance.iter().map(|v| v[0]).fold(self.floor, f64::min);
+        let chain = |gaussian: Vec<f64>, lorentzian: &[f64]| -> Vec<f64> {
+            let slopes = variance.iter().cycle();
+            (gaussian.iter().zip(lorentzian).zip(slopes))
+                .map(|((g, l), [_, by_variance, by_lorentzian])| {
+                    by_variance * g + by_lorentzian * l
+                })
+                .collect()
+        };
+        let lorentzian_by_position = of(&|w| w.lorentzian.by_two_theta);
+        let lorentzian_by_parameters = by_parameters(&|w| &w.lorentzian);
         let contributions = OwnedCwContributions::new(
             count,
             rows,
             OwnedCwContributionArrays {
-                gaussian_variance_deg2: of(&|w| w.variance.value),
+                gaussian_variance_deg2: variance.iter().map(|v| v[0] - least).collect(),
                 lorentzian_fwhm_deg: of(&|w| w.lorentzian.value),
                 intensity_multiplier: vec![1.0; count],
-                d_gaussian_variance_d_position: of(&|w| w.variance.by_two_theta),
-                d_lorentzian_fwhm_d_position: of(&|w| w.lorentzian.by_two_theta),
+                d_gaussian_variance_d_position: chain(
+                    of(&|w| w.variance.by_two_theta),
+                    &lorentzian_by_position,
+                ),
+                d_lorentzian_fwhm_d_position: lorentzian_by_position,
                 d_intensity_multiplier_d_position: vec![0.0; count],
-                d_gaussian_variance_d_parameters: by_parameters(&|w| &w.variance),
-                d_lorentzian_fwhm_d_parameters: by_parameters(&|w| &w.lorentzian),
+                d_gaussian_variance_d_parameters: chain(
+                    by_parameters(&|w| &w.variance),
+                    &lorentzian_by_parameters,
+                ),
+                d_lorentzian_fwhm_d_parameters: lorentzian_by_parameters,
                 d_intensity_multiplier_d_parameters: vec![0.0; rows * count],
             },
         )
@@ -669,7 +712,7 @@ impl Shape for PseudoVoigt {
                 wavelength_angstrom: self.wavelength,
                 u_deg2: 0.0,
                 v_deg2: 0.0,
-                w_deg2: self.floor,
+                w_deg2: least,
                 x_deg: 0.0,
                 y_deg: 0.0,
             },
@@ -770,6 +813,40 @@ pub(crate) mod tests {
         check("lorentzian", &values, &|t, v| {
             resolution.widths(&ray(t), v).unwrap().lorentzian
         });
+    }
+
+    /// Tolerances set before the first run: the slope of a Voigt function within 2 % wherever the
+    /// Gaussian part is below 1 % of the Lorentzian, and the derivatives within 1e-6.
+    #[test]
+    fn a_vanishing_gaussian_widens_a_line_as_in_a_voigt_function() {
+        let shape = PseudoVoigt {
+            floor: 1.0e-14,
+            wavelength: 1.5406,
+            axial: None,
+        };
+        let widths = |variance, lorentzian| Widths {
+            variance: Effect::constant(variance, 0),
+            lorentzian: Effect::constant(lorentzian, 0),
+        };
+        let l = 0.5;
+        let fwhm = |g: f64| shape.fwhm(&widths(g * g / (8.0 * LN_2), l)).unwrap();
+        for g in [0.0001, 0.0005, 0.001] {
+            let slope = (fwhm(g) - fwhm(0.0)) * l / (g * g);
+            println!("G {g}: {slope}");
+            assert!((slope / 1.0743 - 1.0).abs() < 0.02);
+        }
+        for g in [0.001, 0.0073, 0.03, 0.5] {
+            let v = g * g / (8.0 * LN_2);
+            let [_, by_v, by_l] = shape.variance(&widths(v, l));
+            let at = |v, l| shape.variance(&widths(v, l))[0];
+            let (dv, dl) = (1.0e-4 * v, 1.0e-4 * l);
+            let numeric = [
+                (at(v + dv, l) - at(v - dv, l)) / (2.0 * dv),
+                (at(v, l + dl) - at(v, l - dl)) / (2.0 * dl),
+            ];
+            assert!((by_v - numeric[0]).abs() < 1.0e-6 * by_v);
+            assert!((by_l - numeric[1]).abs() < 1.0e-6 * (by_l.abs() + v / l));
+        }
     }
 
     /// Bragg-Brentano geometry, Cline et al., eqs. (5) and (6), at 2θ = 60° by hand.

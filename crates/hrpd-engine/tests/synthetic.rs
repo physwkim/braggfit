@@ -483,6 +483,38 @@ fn roughness_pulls_are_standard_normal() {
     pulls_are_standard_normal(&ROUGH, [0.432, 0.705, 1.316]);
 }
 
+/// Noise puts the best U, V, W at the limit where the lines have no Gaussian part at some angle.
+#[test]
+fn lines_without_a_gaussian_part_converge() {
+    let case = Case {
+        cif: LEBAIL_LAB6.cif,
+        prepare: |setup| setup.max_iterations = 30,
+        truth: &[
+            ("g/scale", 1.0e-3),
+            ("g/a", 4.1569),
+            ("pattern/U", 0.0),
+            ("pattern/V", 0.0),
+            ("pattern/W", 1.0e-5),
+            ("pattern/X", 0.05),
+            ("pattern/Y", 0.1),
+            ("pattern/background/0", 80.0),
+        ],
+        ..RIETVELD
+    };
+    let (setup, params) = at_the_truth(&case);
+    let truth = structural_truth(&setup, &params);
+    let ends: Vec<String> = (1..=16u64)
+        .map(|seed| {
+            let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let (setup, params) = setup_and_start(&case, &truth, Some(seed));
+            let outcome = rietveld(&setup, &params, &Cancel::default()).unwrap();
+            format!("{:?} {}", outcome.status, outcome.iterations)
+        })
+        .collect();
+    println!("{ends:#?}");
+    assert!(ends.iter().all(|end| end.starts_with("Converged")));
+}
+
 /// Without f′ and f″, |F|² of a reflection does not depend on the wavelength.
 #[test]
 fn emission_lines_add_up() {
