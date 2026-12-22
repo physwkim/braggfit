@@ -1,0 +1,17 @@
+[package]
+name = "hrpd-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpd-io.workspace = true
+phasesmith-workflows.workspace = true
+phasesmith-model.workspace = true
+phasesmith-core.workspace = true
+phasesmith-engine.workspace = true
+phasesmith-execution.workspace = true
+phasesmith-io.workspace = true
+phasesmith-crystallography.workspace = true
+thiserror.workspace = true

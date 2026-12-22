@@ -1,0 +1,50 @@
+use std::path::Path;
+
+use hrpd_engine::*;
+use hrpd_io::Pattern;
+
+fn setup() -> Setup {
+    let two_theta: Vec<f64> = (0..3000).map(|i| 15.0 + 0.02 * f64::from(i)).collect();
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
+    Setup {
+        data: Pattern {
+            intensity: vec![10.0; two_theta.len()],
+            two_theta,
+            sigma: None,
+        },
+        weighting: Some(Weighting::Sqrt),
+        wavelength: 1.0,
+        polarization: 0.5,
+        kalpha2: None,
+        axial: None,
+        radius_mm: None,
+        phases: vec![Phase::from_cif("g", &cif).unwrap()],
+        background_terms: 1,
+        max_iterations: 100,
+    }
+}
+
+#[test]
+fn one_coordinate_stays_fixed_while_the_others_refine() {
+    let mut setup = setup();
+    let mut truth = initial_parameters(&setup).unwrap();
+    truth.get_mut("g/scale").unwrap().value = 1.0;
+    truth.get_mut("pattern/background/0").unwrap().value = 20.0;
+    setup.data.intensity = calculate(&setup, &truth).unwrap().calculated;
+
+    let mut start = truth.clone();
+    start.get_mut("g/Pb1/x").unwrap().value += 0.004;
+    start.get_mut("g/Pb1/z").unwrap().value -= 0.004;
+    for name in ["g/Pb1/x", "g/Pb1/z", "g/scale"] {
+        start.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    let outcome = rietveld(&setup, &start, &Cancel::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    let value = |name: &str| outcome.params[name].value;
+    assert_eq!(value("g/Pb1/y"), truth["g/Pb1/y"].value);
+    assert!((value("g/Pb1/x") - truth["g/Pb1/x"].value).abs() < 1e-6);
+    assert!((value("g/Pb1/z") - truth["g/Pb1/z"].value).abs() < 1e-6);
+}

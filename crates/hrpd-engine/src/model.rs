@@ -1,0 +1,185 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use hrpd_io::Pattern;
+use phasesmith_io::{CifReadLimits, CifStructure, read_cif_file};
+use phasesmith_workflows::CancellationToken;
+
+use crate::{EngineError, RFactors, upstream};
+
+#[derive(Clone, Debug)]
+pub struct Phase {
+    pub name: String,
+    pub(crate) structure: CifStructure,
+}
+
+impl Phase {
+    pub fn from_cif(name: &str, path: &Path) -> Result<Self, EngineError> {
+        let valid = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);
+        if name.is_empty() || !name.chars().all(valid) || name == "pattern" {
+            return Err(EngineError::Unsupported(format!(
+                "invalid phase name {name:?}"
+            )));
+        }
+        let read = read_cif_file(path, None, false, CifReadLimits::default()).map_err(upstream)?;
+        Ok(Self {
+            name: name.to_owned(),
+            structure: read.structure,
+        })
+    }
+}
+
+impl Phase {
+    /// a, b, c (Å) and α, β, γ (degrees).
+    #[must_use]
+    pub fn cell(&self) -> [f64; 6] {
+        let c = self.structure.cell;
+        [
+            c.a_angstrom,
+            c.b_angstrom,
+            c.c_angstrom,
+            c.alpha_deg,
+            c.beta_deg,
+            c.gamma_deg,
+        ]
+    }
+
+    #[must_use]
+    pub fn sites(&self) -> Vec<Site> {
+        self.structure
+            .sites
+            .iter()
+            .map(|site| Site {
+                label: site.site_id.clone(),
+                element: site.element_symbol.clone(),
+                xyz: site.fractional_xyz,
+                occupancy: site.occupancy,
+                u_iso: site.u_iso_angstrom2,
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Site {
+    pub label: String,
+    pub element: String,
+    pub xyz: [f64; 3],
+    pub occupancy: f64,
+    pub u_iso: Option<f64>,
+}
+
+/// Weighting of a pattern that carries no standard uncertainty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weighting {
+    /// σ = √max(I, 1), for raw counts.
+    Sqrt,
+    /// σ = 1; uncertainties are then scaled by the reduced χ².
+    Unit,
+}
+
+/// Second line of an X-ray doublet, modelled as a companion phase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kalpha2 {
+    pub wavelength: f64,
+    /// Intensity relative to the first line.
+    pub ratio: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Setup {
+    pub data: Pattern,
+    /// Ignored when the data carry σ.
+    pub weighting: Option<Weighting>,
+    pub wavelength: f64,
+    /// Weight of the angle-independent term of the polarization factor
+    /// `p + (1-p) cos² 2θ`; 0.5 is unpolarized.
+    pub polarization: f64,
+    pub kalpha2: Option<Kalpha2>,
+    /// Finger-Cox-Jephcoat sample and receiving-slit half-height over radius; never refined.
+    pub axial: Option<[f64; 2]>,
+    /// Bragg-Brentano radius; enables `pattern/displacement` (mm).
+    pub radius_mm: Option<f64>,
+    pub phases: Vec<Phase>,
+    pub background_terms: usize,
+    pub max_iterations: usize,
+}
+
+impl Setup {
+    /// The σ used in refinement; `None` until a weighting is chosen.
+    #[must_use]
+    pub fn sigma(&self) -> Option<Vec<f64>> {
+        if let Some(sigma) = &self.data.sigma {
+            return Some(sigma.clone());
+        }
+        let y = &self.data.intensity;
+        self.weighting.map(|weighting| match weighting {
+            Weighting::Sqrt => y.iter().map(|value| value.max(1.0).sqrt()).collect(),
+            Weighting::Unit => vec![1.0; y.len()],
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Fixed,
+    Free {
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    /// `value = factor * source + offset`
+    Tied {
+        source: String,
+        factor: f64,
+        offset: f64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    pub value: f64,
+    pub state: State,
+}
+
+pub type Params = BTreeMap<String, Param>;
+
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(pub(crate) CancellationToken);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        let _ = self.0.request("cancelled by caller");
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Converged,
+    NotConverged(String),
+    Cancelled,
+    /// Converged, but these free parameters left their requested bounds.
+    OutOfBounds(Vec<String>),
+}
+
+/// One non-fixed parameter after refinement.
+#[derive(Clone, Debug)]
+pub struct Value {
+    pub name: String,
+    pub value: f64,
+    pub esd: Option<f64>,
+    pub at_bound: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    pub status: Status,
+    pub iterations: usize,
+    pub factors: RFactors,
+    pub values: Vec<Value>,
+    /// Pairs of parameters the engine could not separate.
+    pub unresolved: Vec<(String, String)>,
+    pub params: Params,
+    pub phases: Vec<Phase>,
+    pub calculated: Vec<f64>,
+    pub background: Vec<f64>,
+}
