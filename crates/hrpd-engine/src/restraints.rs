@@ -96,7 +96,7 @@ struct Frame<'a> {
     strains: Vec<(String, Matrix)>,
 }
 
-fn value(params: &Params, name: &str) -> Result<f64, EngineError> {
+pub(crate) fn value(params: &Params, name: &str) -> Result<f64, EngineError> {
     let param = params.get(name);
     param
         .map(|param| param.value)
@@ -105,7 +105,7 @@ fn value(params: &Params, name: &str) -> Result<f64, EngineError> {
 
 /// Reduced echelon form of the row-major N × n `basis`: each direction with the component that
 /// is its parameter, as the model of the pattern names them.
-fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])> {
+pub(crate) fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])> {
     let count = basis.len() / N;
     let mut columns: Vec<[f64; N]> = (0..count)
         .map(|k| std::array::from_fn(|axis| basis[axis * count + k]))
