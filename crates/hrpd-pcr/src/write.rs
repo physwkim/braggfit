@@ -397,9 +397,6 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
             if !moment.values.is_empty() {
                 n_t += 1;
             }
-            if moment.spherical {
-                n_t = -n_t;
-            }
             writeln!(f, " {n_t} {species}")?;
         } else {
             writeln!(f, " {first} {last} {n_t} {species}")?;

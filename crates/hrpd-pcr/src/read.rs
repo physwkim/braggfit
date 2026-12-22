@@ -836,7 +836,9 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         let mut bodies = Vec::new();
         repeat(nat, || rigid_atom(lines, &mut bodies))?
     } else {
-        repeat(nat, || atom(lines, control.jbt.abs() == 10))?
+        repeat(nat, || {
+            atom(lines, control.jbt.abs() == 10, control.jbt < 0)
+        })?
     };
 
     let mut contributions = Vec::new();
@@ -1320,7 +1322,7 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
 }
 
 /// An atom of a phase that is not purely magnetic; with `magnetic` it has `Mag Vek` as well.
-fn atom(lines: &mut Lines, magnetic: bool) -> Result<Atom> {
+fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
     let (line, words) = lines.mixed("atom", 3)?;
     if parse_number(line, "atom", words[0]).is_ok() {
         return Err(Issue::new(
@@ -1367,7 +1369,7 @@ fn atom(lines: &mut Lines, magnetic: bool) -> Result<Atom> {
         ));
     }
     let n_t = int(7)?;
-    let known = matches!(n_t, 0 | 2) || magnetic && matches!(n_t, 1 | -1 | 3 | -3);
+    let known = matches!(n_t, 0 | 2) || magnetic && matches!(n_t, 1 | 3);
     if !known {
         return Err(Issue::new(
             line.number,
@@ -1375,7 +1377,7 @@ fn atom(lines: &mut Lines, magnetic: bool) -> Result<Atom> {
             format!(
                 "{n_t}: only isotropic (0) and anisotropic (2) atoms{} are supported",
                 if magnetic {
-                    " and those with a moment (1, 3, −1, −3)"
+                    " and those with a moment (1, 3)"
                 } else {
                     ""
                 }
@@ -1386,7 +1388,7 @@ fn atom(lines: &mut Lines, magnetic: bool) -> Result<Atom> {
     let (place, pair) = if magnetic { (2..7, 0) } else { (0..5, 5) };
     let site = join(line.at(values[place].to_vec()), codes);
     let pair = [int(pair)?, int(pair + 1)?];
-    let moment = if n_t.abs() % 2 == 1 {
+    let moment = if n_t % 2 == 1 {
         let labels = [&COMPONENTS[..6], &COMPONENTS[9..]].concat();
         coded(lines, "the moment", &labels)?
     } else {
@@ -1395,10 +1397,10 @@ fn atom(lines: &mut Lines, magnetic: bool) -> Result<Atom> {
     let moment = magnetic.then(|| Moment {
         numbers: line.at(pair),
         values: moment,
-        spherical: n_t < 0,
+        spherical,
     });
     let [first, last] = if magnetic { [0, 0] } else { pair };
-    let beta = if matches!(n_t, 2 | 3 | -3) {
+    let beta = if matches!(n_t, 2 | 3) {
         let values = coded(lines, "anisotropic displacement", Beta::LABELS)?;
         Some(Beta::find(lookup(Beta::LABELS, values)))
     } else {

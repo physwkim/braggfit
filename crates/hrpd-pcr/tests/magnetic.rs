@@ -1262,6 +1262,32 @@ fn an_inversion_beside_the_operators_of_a_magnetic_space_group() {
     assert!((short.value(scale) / listed.value(scale) - 1.0).abs() < 1.0e-12);
 }
 
+/// The sign of Jbt decides, as in the program; N_type −1, which the manual names, it cannot read.
+#[test]
+fn spherical_components_beside_nuclei() {
+    let along = of_group(GROUP).replace(CELL, "90.000000  90.000000  90.000000");
+    let size = 5.0_f64.sqrt();
+    let turned = with(
+        &along,
+        &[
+            (" 10   0  2   0", " -10  0  2   0"),
+            (
+                " 2.0 0.0 1.0 0.0",
+                &format!(" {size:?} 0.0 {:?} 0.0", 2.0_f64.atan2(1.0).to_degrees()),
+            ),
+        ],
+    );
+    let pcr = Pcr::parse(&turned).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+    let [along, by_angles] = [&along, &turned].map(|text| project(text));
+    for h in NODES {
+        same(by_angles.sum(0, h), along.sum(0, h));
+    }
+    let marked = turned.replace("0.34 0.3 1.0 1\n", "0.34 0.3 1.0 -1\n");
+    let reason = Pcr::parse(&marked).unwrap_err().to_string();
+    assert!(reason.contains("N_t"), "{reason}");
+}
+
 #[test]
 fn a_magnetic_space_group_without_its_operators_is_refused() {
     let (head, _) = GROUP.split_once("! Nsym").unwrap();
