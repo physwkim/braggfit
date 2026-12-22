@@ -53,6 +53,7 @@ pub enum End {
 #[derive(Clone, Debug)]
 pub struct JobStatus {
     pub id: u64,
+    pub method: Method,
     /// What the job works on; its results belong to it.
     pub snapshot: Arc<Snapshot>,
     /// Of the fit that runs, or ran last.
@@ -87,6 +88,7 @@ impl Job {
             let end = end.unwrap_or_else(|_| End::Failed("the calculation panicked".into()));
             own.done().end = Some(end);
             own.changed.notify_all();
+            project.owned().tell();
         };
         let started = thread.spawn(work);
         started.map_err(|error| ProjectError::Refused(format!("no thread for a job: {error}")))?;
@@ -117,6 +119,7 @@ impl Job {
                 |result| {
                     self.done().files.push(Arc::new(result));
                     self.changed.notify_all();
+                    project.owned().tell();
                 },
             ),
         }
@@ -174,6 +177,10 @@ impl Job {
     fn report(&self, done: &Done) -> JobStatus {
         JobStatus {
             id: self.id,
+            method: match &self.task {
+                Task::Refine(method, _) => *method,
+                Task::Sequence(sequence) => sequence.method,
+            },
             snapshot: Arc::clone(&self.snapshot),
             step: self.control.step(),
             files: done.files.clone(),

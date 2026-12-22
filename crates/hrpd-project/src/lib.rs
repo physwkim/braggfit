@@ -7,12 +7,13 @@ mod job;
 mod sequence;
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
     Background, BackgroundSpec, Calculation, EngineError, Experiment, Fraction, Measured, Member,
-    Outcome, Param, Params, PeakShape, Phase, RFactors, Setup, State, Status, TermSpec, Texture,
-    Value, Weighting,
+    Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Setup, State, Status, TermSpec,
+    Texture, Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -144,6 +145,16 @@ pub enum Command {
     SetWeight {
         pattern: String,
         weight: f64,
+    },
+    /// Of several patterns the largest limit counts, as they are refined together.
+    SetMaxIterations {
+        pattern: String,
+        max_iterations: usize,
+    },
+    /// The wavelengths stay.
+    SetRadiation {
+        pattern: String,
+        radiation: Radiation,
     },
     /// Peak shape of a pattern, or of one of its phases. Without one a pattern has the default and
     /// a phase that of its pattern. The parameters of the new shape start from its values, fixed;
@@ -345,6 +356,7 @@ struct Owned {
     history: Vec<Arc<Snapshot>>,
     /// The last one started.
     job: Option<Arc<Job>>,
+    listeners: Vec<Sender<()>>,
 }
 
 impl Owned {
@@ -364,7 +376,12 @@ impl Owned {
     fn commit(&mut self, mut next: Snapshot) -> Arc<Snapshot> {
         next.revision = self.current().revision + 1;
         self.history.push(Arc::new(next));
+        self.tell();
         Arc::clone(self.current())
+    }
+
+    fn tell(&mut self) {
+        self.listeners.retain(|listener| listener.send(()).is_ok());
     }
 
     fn job(&self, id: u64) -> Result<&Arc<Job>, ProjectError> {
@@ -380,6 +397,7 @@ impl Owned {
 
     fn replace(&mut self, history: Vec<Arc<Snapshot>>) -> Arc<Snapshot> {
         self.history = file::numbered(history, self.current().revision + 1);
+        self.tell();
         Arc::clone(self.current())
     }
 }
@@ -403,7 +421,11 @@ impl Project {
 
     fn with(history: Vec<Arc<Snapshot>>) -> Self {
         Self {
-            state: Arc::new(Mutex::new(Owned { history, job: None })),
+            state: Arc::new(Mutex::new(Owned {
+                history,
+                job: None,
+                listeners: Vec::new(),
+            })),
             saving: Arc::default(),
         }
     }
@@ -429,6 +451,21 @@ impl Project {
         Arc::clone(self.owned().current())
     }
 
+    /// The last one started, by whomever.
+    #[must_use]
+    pub fn job(&self) -> Option<Arc<Job>> {
+        self.owned().job.clone()
+    }
+
+    /// Receives something after every change of the history, every start and end of a job and
+    /// every file of a sequence, until nobody holds the project any more.
+    #[must_use]
+    pub fn changes(&self) -> Receiver<()> {
+        let (sender, receiver) = channel();
+        self.owned().listeners.push(sender);
+        receiver
+    }
+
     /// For a person who sees every change as it happens.
     pub fn execute(&self, command: Command) -> Result<Reply, ProjectError> {
         self.execute_as(Caller::default(), command)
@@ -441,6 +478,8 @@ impl Project {
             | Command::Share { .. }
             | Command::SetWeighting { .. }
             | Command::SetWeight { .. }
+            | Command::SetMaxIterations { .. }
+            | Command::SetRadiation { .. }
             | Command::SetShape { .. }
             | Command::SetTerms { .. }
             | Command::LoadResolution { .. }
@@ -521,6 +560,7 @@ impl Project {
         let id = owned.job.as_ref().map_or(1, |job| job.id() + 1);
         let job = Job::start(id, task, Arc::clone(owned.current()), self.clone())?;
         owned.job = Some(Arc::clone(&job));
+        owned.tell();
         Ok(Reply::Started(job))
     }
 
@@ -589,6 +629,28 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         }
         Command::SetWeight { pattern, weight } => {
             member(&mut next, pattern)?.weight = *weight;
+            hrpd_engine::initial_parameters(&*next.experiment)?;
+        }
+        Command::SetMaxIterations {
+            pattern,
+            max_iterations,
+        } => {
+            if *max_iterations == 0 {
+                return Err(EngineError::Unsupported(
+                    "a refinement needs at least one iteration".into(),
+                ));
+            }
+            member(&mut next, pattern)?.setup.max_iterations = *max_iterations;
+        }
+        Command::SetRadiation { pattern, radiation } => {
+            if let Radiation::XRay { polarization } = radiation
+                && !(0.0..=1.0).contains(polarization)
+            {
+                return Err(EngineError::Unsupported(format!(
+                    "a polarization of {polarization} is not between 0 and 1"
+                )));
+            }
+            member(&mut next, pattern)?.setup.radiation = *radiation;
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::SetShape {

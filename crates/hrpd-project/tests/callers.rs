@@ -5,7 +5,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 
-use hrpd_engine::State;
+use hrpd_engine::{Radiation, State, Status};
 use hrpd_project::{
     Author, Caller, Command, End, Method, Origin, Project, ProjectError, Reply, Sequence, Start,
 };
@@ -227,4 +227,81 @@ fn data_are_replaced_and_a_phase_is_added_with_the_rest_kept() {
     assert_eq!(after.params["h/scale"].state, State::Fixed);
     assert!(now.params.iter().all(|(name, p)| after.params[name] == *p));
     assert_eq!(now.experiment.patterns[0].setup.phases.len(), 1);
+}
+
+#[test]
+fn the_iteration_limit_and_the_radiation_are_changed_and_checked() {
+    let project = project(1);
+    project.execute(sqrt()).unwrap();
+    project.execute(scale(1.0)).unwrap();
+    let limit = |max_iterations| Command::SetMaxIterations {
+        pattern: "pattern".into(),
+        max_iterations,
+    };
+    let radiation = |radiation| Command::SetRadiation {
+        pattern: "pattern".into(),
+        radiation,
+    };
+    let x_ray = |polarization| radiation(Radiation::XRay { polarization });
+    let before = project.snapshot().revision;
+    for refused in [limit(0), x_ray(-0.1), x_ray(1.1), x_ray(f64::NAN)] {
+        assert!(project.execute(refused).is_err());
+    }
+    assert_eq!(project.snapshot().revision, before);
+    match refine(&project, Method::Rietveld) {
+        End::Refined { outcome, committed } => {
+            assert!(matches!(outcome.status, Status::NotConverged(_)));
+            assert!(committed.is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(project.job().unwrap().status().method, Method::Rietveld);
+    project.execute(limit(50)).unwrap();
+    assert!(matches!(
+        refine(&project, Method::Rietveld),
+        End::Refined {
+            committed: Some(_),
+            ..
+        }
+    ));
+    let polarized = |project: &Project| {
+        let snapshot = project.snapshot();
+        hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params).unwrap()[0]
+            .calculated
+            .clone()
+    };
+    let curve = polarized(&project);
+    for accepted in [x_ray(0.0), x_ray(1.0), radiation(Radiation::Neutron)] {
+        project.execute(accepted).unwrap();
+        assert_ne!(polarized(&project), curve);
+    }
+}
+
+#[test]
+fn every_change_and_the_end_of_a_job_are_announced() {
+    let project = project(50);
+    let changes = project.changes();
+    let news = || std::iter::from_fn(|| changes.try_recv().ok()).count();
+    assert!(project.job().is_none());
+    project.execute(sqrt()).unwrap();
+    project
+        .change(ai(project.snapshot().revision), vec![scale(1.0)])
+        .unwrap();
+    assert_eq!(news(), 2);
+    assert!(project.execute(scale(f64::NAN)).is_err());
+    project.execute(Command::History).unwrap();
+    assert_eq!(news(), 0);
+    let revision = project.snapshot().revision;
+    refine(&project, Method::Rietveld);
+    for what in ["start", "snapshot", "end"] {
+        let wait = changes.recv_timeout(std::time::Duration::from_secs(60));
+        wait.unwrap_or_else(|error| panic!("{what}: {error}"));
+    }
+    assert_eq!(news(), 0);
+    assert_eq!(project.snapshot().revision, revision + 1);
+    let other = self::project(50);
+    project.take_over(ai(revision + 1), &other).unwrap();
+    assert_eq!(news(), 1);
+    drop(project);
+    assert!(changes.recv().is_err());
 }

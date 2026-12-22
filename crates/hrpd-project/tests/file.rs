@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use hrpd_engine::{
     Anomalous, BackgroundSpec, ExtinctionModel, ExtraSize, Formula, HklRule, HklShift,
-    Interpolation, Line, Member, SizeShape, State, TermSpec, TextureAxis, Weighting,
+    Interpolation, Line, Member, Radiation, SizeShape, State, TermSpec, TextureAxis, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -154,6 +154,14 @@ fn everything() -> Project {
             pattern: "two".into(),
             phase: Some("g".into()),
             shape: shape(r#"{"name": "thompson_cox_hastings"}"#),
+        },
+        Command::SetMaxIterations {
+            pattern: "one".into(),
+            max_iterations: 60,
+        },
+        Command::SetRadiation {
+            pattern: "one".into(),
+            radiation: Radiation::XRay { polarization: 0.9 },
         },
         Command::Restore { revision: 1 },
     ] {
