@@ -14,6 +14,8 @@ pub struct Phase {
     pub name: String,
     pub(crate) structure: CifStructure,
     pub anomalous: Anomalous,
+    /// Parameters U, V, W, X, Y of this phase alone, which add to those of the pattern.
+    pub own_widths: bool,
 }
 
 impl Phase {
@@ -29,6 +31,7 @@ impl Phase {
             name: name.to_owned(),
             structure: read.structure,
             anomalous: Anomalous::default(),
+            own_widths: false,
         })
     }
 }

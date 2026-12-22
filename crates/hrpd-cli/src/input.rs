@@ -200,6 +200,9 @@ struct PhaseFile {
     cif: PathBuf,
     anomalous: Option<AnomalousEntry>,
     march: Option<MarchEntry>,
+    /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
+    #[serde(default)]
+    own_widths: bool,
 }
 
 #[derive(Deserialize)]
@@ -255,6 +258,7 @@ impl PhaseFile {
                     .collect(),
             },
         };
+        phase.own_widths = self.own_widths;
         Ok(phase)
     }
 }

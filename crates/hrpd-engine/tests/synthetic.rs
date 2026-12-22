@@ -46,7 +46,9 @@ const LAB6_TRUTH: [(&str, f64); 10] = [
 
 fn start_offset(name: &str) -> f64 {
     match name {
-        "g/scale" => 2.0e-5,
+        "g/scale" | "h/scale" => 2.0e-5,
+        "h/a" => 0.001,
+        "h/W" => 0.001,
         "g/a" | "g/b" | "g/c" => 0.003,
         "pattern/U" | "pattern/V" => 0.001,
         "pattern/W" => 0.001,
@@ -62,7 +64,10 @@ fn start_offset(name: &str) -> f64 {
 
 fn exact_tolerance(name: &str, truth: f64) -> f64 {
     match name {
-        "g/scale" => 1e-4 * truth,
+        "g/scale" | "h/scale" => 1e-4 * truth,
+        "h/a" => 1e-6,
+        "h/W" => 1e-5,
+        "h/X" | "h/Y" => 1e-4,
         "g/a" | "g/b" | "g/c" => 1e-6,
         "pattern/U" | "pattern/V" | "pattern/W" => 1e-5,
         "pattern/X" | "pattern/Y" => 1e-4,
@@ -307,6 +312,33 @@ const ROUGH: Case = Case {
     ..RIETVELD
 };
 
+/// h is broader than the pattern's widths by its Gaussian part and Y, and narrower by X.
+const OWN_WIDTHS: Case = Case {
+    prepare: |setup| {
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+        let mut second = Phase::from_cif("h", &cif).unwrap();
+        second.own_widths = true;
+        setup.phases.push(second);
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("h/scale", 1.0e-3),
+        ("h/a", 4.1569),
+        ("h/W", 0.004),
+        ("h/X", -0.01),
+        ("h/Y", 0.08),
+        ("pattern/W", 0.003),
+        ("pattern/X", 0.02),
+        ("pattern/Y", 0.015),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
@@ -471,6 +503,16 @@ fn plate_recovers_the_truth() {
 #[test]
 fn plate_pulls_are_standard_normal() {
     pulls_are_standard_normal(&PLATE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn own_widths_recover_the_truth() {
+    recovers_the_truth(&OWN_WIDTHS);
+}
+
+#[test]
+fn own_widths_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&OWN_WIDTHS, [0.446, 0.696, 1.328]);
 }
 
 #[test]

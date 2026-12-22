@@ -13,7 +13,7 @@ use phasesmith_core::{
     SupportPolicy, TchShape, TchWidths, accumulate_cw_contributions_with_accuracy,
 };
 
-use crate::model::{Line, Setup};
+use crate::model::{Line, Phase, Setup};
 use crate::pattern::execution;
 use crate::{EngineError, upstream};
 
@@ -279,10 +279,11 @@ impl Terms {
             Arc::new(LorentzPolarization(setup.polarization)),
             Arc::new(Zero),
             Arc::new(Emission),
-            Arc::new(Resolution {
+            Arc::new(Resolution::new(
+                &setup.phases,
                 floor,
-                range: [x[0], x[x.len() - 1]],
-            }),
+                [x[0], x[x.len() - 1]],
+            )),
         ];
         if let Some(radius_mm) = setup.radius_mm {
             terms.push(Arc::new(Displacement { radius_mm }));
@@ -476,23 +477,41 @@ struct Resolution {
     floor: f64,
     /// 2θ of the data.
     range: [f64; 2],
+    /// The five of the pattern, then five for every phase with its own, which add to them.
+    names: Vec<[String; 5]>,
+    /// By phase, the place in `names` of its own.
+    own: Vec<Option<usize>>,
 }
 
 impl Resolution {
-    const NAMES: [&str; 5] = [
-        "pattern/U",
-        "pattern/V",
-        "pattern/W",
-        "pattern/X",
-        "pattern/Y",
-    ];
+    fn new(phases: &[Phase], floor: f64, range: [f64; 2]) -> Self {
+        let named = |prefix: &str| ["U", "V", "W", "X", "Y"].map(|name| format!("{prefix}/{name}"));
+        let mut names = vec![named("pattern")];
+        let own = phases.iter().map(|phase| {
+            phase.own_widths.then(|| {
+                names.push(named(&phase.name));
+                names.len() - 1
+            })
+        });
+        let own = own.collect();
+        Self {
+            floor,
+            range,
+            names,
+            own,
+        }
+    }
 }
 
 impl Term for Resolution {
     fn parameters(&self) -> Vec<Parameter> {
         let defaults = [0.0, 0.0, 1.0e-3, 0.01, 0.0];
-        let named = Self::NAMES.iter().zip(defaults);
-        named.map(|(name, v)| Parameter::new(name, v)).collect()
+        let pattern = defaults.into_iter().chain(std::iter::repeat(0.0));
+        let names = self.names.iter().flatten();
+        names
+            .zip(pattern)
+            .map(|(n, v)| Parameter::new(n, v))
+            .collect()
     }
 
     /// Positive widths over the data. X / cos θ + Y tan θ has the sign of X + Y sin θ, so its two
@@ -513,24 +532,38 @@ impl Term for Resolution {
             (two_theta, -self.floor, [a * b, middle, 1.0, 0.0, 0.0])
         });
         let lorentzian = [low, high].map(|t| (t, 0.0, [0.0, 0.0, 0.0, 1.0, half(t).sin()]));
-        let condition = |(two_theta, offset, coefficients): (f64, f64, [f64; 5])| {
-            let terms = Self::NAMES.iter().zip(coefficients);
-            Condition {
-                offset,
-                slack: self.floor,
-                terms: terms.map(|(name, c)| ((*name).to_owned(), c)).collect(),
-                broken: format!(
-                    "U, V, W, X, Y give no positive peak width at 2θ = {two_theta:.2}°"
-                ),
-            }
+        let all: Vec<(f64, f64, [f64; 5])> = gaussian.chain(lorentzian).collect();
+        let shared = self.own.iter().any(Option::is_none).then_some(None);
+        let sums = shared
+            .into_iter()
+            .chain(self.own.iter().filter(|own| own.is_some()).copied());
+        let of = |own: Option<usize>| {
+            let sets = std::iter::once(0).chain(own).map(|i| &self.names[i]);
+            let sets: Vec<_> = sets.collect();
+            let who = own.map_or(String::new(), |i| {
+                let phase = self.names[i][0].trim_end_matches("/U");
+                format!(" of the pattern and {phase} together")
+            });
+            let condition = |&(two_theta, offset, coefficients): &(f64, f64, [f64; 5])| {
+                let terms = sets.iter().flat_map(|names| names.iter().zip(coefficients));
+                Condition {
+                    offset,
+                    slack: self.floor,
+                    terms: terms.map(|(name, c)| (name.clone(), c)).collect(),
+                    broken: format!(
+                        "U, V, W, X, Y{who} give no positive peak width at 2θ = {two_theta:.2}°"
+                    ),
+                }
+            };
+            all.iter().map(condition).collect::<Vec<_>>()
         };
-        gaussian.chain(lorentzian).map(condition).collect()
+        sums.flat_map(of).collect()
     }
 
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
-        let &[u, v, w, x, y] = values else {
-            unreachable!("five parameters")
-        };
+        let sets: Vec<usize> = std::iter::once(0).chain(self.own[ray.phase]).collect();
+        let [u, v, w, x, y] =
+            std::array::from_fn(|i| sets.iter().map(|set| values[5 * set + i]).sum::<f64>());
         let theta = (0.5 * ray.two_theta).to_radians();
         let (tan, secant) = (theta.tan(), 1.0 / theta.cos());
         let variance = u * tan * tan + v * tan + w - self.floor;
@@ -539,16 +572,23 @@ impl Term for Resolution {
         let slope = |inside: bool| f64::from(u8::from(inside));
         let gauss = slope(variance >= -self.floor);
         let lorentz = slope(lorentzian >= -1.0e-9);
+        let by_parameters = |factor: f64, slopes: [f64; 5]| {
+            let mut all = vec![0.0; values.len()];
+            for set in &sets {
+                all[5 * set..5 * set + 5].copy_from_slice(&slopes.map(|c| factor * c));
+            }
+            all
+        };
         Some(Widths {
             variance: Effect {
                 value: variance.max(0.0),
                 by_two_theta: gauss * (2.0 * u * tan + v) * secant * secant * PER_DEGREE,
-                by_parameters: [tan * tan, tan, 1.0, 0.0, 0.0].map(|c| gauss * c).to_vec(),
+                by_parameters: by_parameters(gauss, [tan * tan, tan, 1.0, 0.0, 0.0]),
             },
             lorentzian: Effect {
                 value: lorentzian.max(0.0),
                 by_two_theta: lorentz * (x * tan + y * secant) * secant * PER_DEGREE,
-                by_parameters: [0.0, 0.0, 0.0, secant, tan].map(|c| lorentz * c).to_vec(),
+                by_parameters: by_parameters(lorentz, [0.0, 0.0, 0.0, secant, tan]),
             },
         })
     }
@@ -755,6 +795,11 @@ pub(crate) mod tests {
         two_theta: 0.0,
     };
 
+    fn phase() -> Phase {
+        let cif = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/general.cif");
+        Phase::from_cif("g", cif.as_ref()).unwrap()
+    }
+
     fn compare(what: &str, analytic: f64, up: f64, down: f64, step: f64) {
         let numeric = (up - down) / (2.0 * step);
         let scale = analytic.abs().max(1.0e-9 * up.abs() / step).max(1.0e-12);
@@ -807,25 +852,27 @@ pub(crate) mod tests {
         check("emission", &[], &|t, v| {
             Emission.widths(&ray(t), v).unwrap().lorentzian
         });
-        let resolution = Resolution {
-            floor: 1.0e-6,
-            range: [5.0, 160.0],
-        };
-        let values = [0.03, -0.02, 0.05, 0.04, 0.06];
-        check("variance", &values, &|t, v| {
-            resolution.widths(&ray(t), v).unwrap().variance
-        });
-        check("lorentzian", &values, &|t, v| {
-            resolution.widths(&ray(t), v).unwrap().lorentzian
-        });
+        let mut second = phase();
+        second.own_widths = true;
+        let resolution = Resolution::new(&[phase(), second], 1.0e-6, [5.0, 160.0]);
+        let values = [0.03, -0.02, 0.05, 0.04, 0.06, 0.01, 0.0, 0.02, -0.02, 0.01];
+        for phase in [0, 1] {
+            let ray = |two_theta| Ray {
+                phase,
+                ..ray(two_theta)
+            };
+            check("variance", &values, &|t, v| {
+                resolution.widths(&ray(t), v).unwrap().variance
+            });
+            check("lorentzian", &values, &|t, v| {
+                resolution.widths(&ray(t), v).unwrap().lorentzian
+            });
+        }
     }
 
     #[test]
     fn widths_that_meet_the_conditions_are_positive_between_them() {
-        let resolution = Resolution {
-            floor: 0.0,
-            range: [10.0, 148.0],
-        };
+        let resolution = Resolution::new(&[phase()], 0.0, [10.0, 148.0]);
         for two_theta in (20..=140).step_by(3).map(f64::from) {
             // The least W for a parabola with its minimum at two_theta.
             let (u, v) = (1.0, -2.0 * (0.5 * two_theta).to_radians().tan());

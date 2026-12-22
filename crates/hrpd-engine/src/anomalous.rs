@@ -104,6 +104,7 @@ pub(crate) fn resolve(phase: &Phase, lines: &[Line]) -> Result<Resolved, EngineE
         name,
         structure,
         anomalous,
+        ..
     } = phase;
     for (label, pairs) in &anomalous.sites {
         if !structure.sites.iter().any(|site| site.site_id == *label) {

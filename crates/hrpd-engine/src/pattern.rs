@@ -1552,6 +1552,22 @@ mod tests {
         check_plate(Some(0.01));
     }
 
+    /// One phase with the widths of the pattern and one with its own besides.
+    #[test]
+    fn own_widths_derivatives_match_finite_differences() {
+        for (intensities, structural) in [
+            (Intensities::Structure, true),
+            (Intensities::Extracted(&[]), false),
+        ] {
+            let mut setup = setup(Sampling::Point);
+            let mut second = setup.phases[0].clone();
+            second.name = "h".into();
+            second.own_widths = true;
+            setup.phases.push(second);
+            check_setup(&setup, &intensities, structural);
+        }
+    }
+
     #[test]
     fn texture_derivatives_match_finite_differences() {
         for axis in [
