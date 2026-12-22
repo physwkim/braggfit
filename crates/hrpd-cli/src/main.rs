@@ -1,5 +1,3 @@
-mod input;
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -12,7 +10,8 @@ use hrpd_project::{
     Start, UNEXPLAINED,
 };
 
-use crate::input::{Error, Input};
+use hrpd_cli::input::{Error, Input};
+use hrpd_cli::open;
 
 #[derive(Parser)]
 #[command(
@@ -84,19 +83,6 @@ enum Begin {
     Last,
     /// The values of the input, after its stages.
     Initial,
-}
-
-/// The input is `None` for a saved project, which has no stages.
-fn open(path: &Path) -> Result<(Option<Input>, Project), Error> {
-    if path
-        .extension()
-        .is_some_and(|extension| extension == "json")
-    {
-        return Ok((None, Project::open(path)?));
-    }
-    let input = Input::read(path)?;
-    let project = input.project(path.parent().unwrap_or_else(|| Path::new(".")))?;
-    Ok((Some(input), project))
 }
 
 /// Carries out a request that starts a job and waits for its end.
