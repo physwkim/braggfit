@@ -19,6 +19,12 @@ scripts/validate-reference.sh <dir>  # physics terms against independent tables 
 python3 -I scripts/validate-public.py <dir> [set …]  # published real patterns (local data)
 ```
 
+`hrpd mcp [input] --folder DIR [--export DIR]` serves a project to an AI client over stdio; `--http PORT` serves
+it on localhost with the token in `HRPD_MCP_TOKEN`, or a random one printed on stderr.
+
+`hrpd-gui [input]` opens the project in a window. Its tab AI switches on the same server for the project in the window,
+and shows the address and the token.
+
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
 
