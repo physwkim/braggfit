@@ -309,6 +309,53 @@ fn a_new_shape_starts_from_its_values_and_leaves_the_rest() {
 }
 
 #[test]
+fn the_axial_divergence_starts_from_its_values_and_goes() {
+    let project = project(50);
+    let axial = |axial| {
+        project.execute(Command::SetAxial {
+            pattern: "pattern".into(),
+            axial,
+        })
+    };
+    let shape = |text: &str| {
+        project.execute(Command::SetShape {
+            pattern: "pattern".into(),
+            phase: None,
+            shape: serde_json::from_str(text).unwrap(),
+        })
+    };
+    let before = values(&project, "pattern/");
+    axial(Some([0.01, 0.02])).unwrap();
+    let own = |name: &str| project.snapshot().params[name].value;
+    assert_eq!([own("pattern/S_L"), own("pattern/H_L")], [0.01, 0.02]);
+    axial(Some([0.03, 0.0])).unwrap();
+    assert_eq!([own("pattern/S_L"), own("pattern/H_L")], [0.03, 0.0]);
+
+    let kept = project.snapshot();
+    for wrong in [[-0.01, 0.0], [0.0, f64::NAN]] {
+        let error = axial(Some(wrong)).unwrap_err().to_string();
+        assert!(error.contains("0 or more"), "{error}");
+    }
+    let refused = shape(r#"{ "name": "gaussian" }"#).unwrap_err().to_string();
+    assert!(refused.contains("Thompson-Cox-Hastings"), "{refused}");
+    assert!(Arc::ptr_eq(&kept, &project.snapshot()));
+
+    // It goes together with the asymmetry of the same shape.
+    shape(r#"{ "name": "thompson_cox_hastings", "asymmetry": [-0.05, 0.0, 0.0, 0.0] }"#).unwrap();
+    assert_eq!(
+        [own("pattern/S_L"), own("pattern/asymmetry_1")],
+        [0.03, -0.05]
+    );
+    axial(None).unwrap();
+    assert!(!project.snapshot().params.contains_key("pattern/S_L"));
+    shape("null").unwrap();
+    assert_eq!(values(&project, "pattern/"), before);
+
+    shape(r#"{ "name": "gaussian" }"#).unwrap();
+    assert!(axial(Some([0.01, 0.01])).is_err());
+}
+
+#[test]
 fn a_pattern_gets_its_own_cell_and_gives_it_back() {
     let member = |name: &str| Member {
         name: name.into(),

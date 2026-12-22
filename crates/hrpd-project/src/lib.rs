@@ -217,6 +217,12 @@ pub enum Command {
         phase: Option<String>,
         shape: Option<PeakShape>,
     },
+    /// Axial divergence of a pattern whose shape is that of Thompson, Cox and Hastings: the starting
+    /// values of `pattern/S_L` and `pattern/H_L`, or nothing to take it out.
+    SetAxial {
+        pattern: String,
+        axial: Option<[f64; 2]>,
+    },
     /// Puts these in the place of the terms of a pattern: absorption, texture, size, strain, shifts
     /// by indices and a resolution file. The parameters of a term that was there with the same
     /// values stay; those of a new or changed one start from its values, fixed.
@@ -612,6 +618,7 @@ impl Project {
             | Command::SetLines { .. }
             | Command::SetRadiation { .. }
             | Command::SetShape { .. }
+            | Command::SetAxial { .. }
             | Command::SetTerms { .. }
             | Command::LoadResolution { .. }
             | Command::SetBackground { .. }
@@ -851,6 +858,22 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             *slot(&mut next, pattern, phase.as_deref())? = None;
             let common = Arc::clone(&next.experiment);
             *slot(&mut next, pattern, phase.as_deref())? = shape.clone();
+            renew(&mut next, current, &common)?;
+        }
+        Command::SetAxial { pattern, axial } => {
+            if let Some([s, h]) = axial
+                && !axial
+                    .iter()
+                    .flatten()
+                    .all(|part| part.is_finite() && *part >= 0.0)
+            {
+                return Err(EngineError::Unsupported(format!(
+                    "axial divergence S/L = {s}, H/L = {h}: both have to be 0 or more"
+                )));
+            }
+            member(&mut next, pattern)?.setup.axial = None;
+            let common = Arc::clone(&next.experiment);
+            member(&mut next, pattern)?.setup.axial = *axial;
             renew(&mut next, current, &common)?;
         }
         Command::SetTerms { pattern, terms } => {

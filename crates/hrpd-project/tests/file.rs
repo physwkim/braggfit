@@ -228,6 +228,19 @@ fn everything() -> Project {
             pattern: "two".into(),
             regions: vec![[25.0, 26.0], [25.5, 27.0]],
         },
+        Command::SetAxial {
+            pattern: "one".into(),
+            axial: Some([0.1 + 0.2, 0.02]),
+        },
+        Command::SetRadiation {
+            pattern: "two".into(),
+            radiation: Radiation::Neutron,
+        },
+        Command::SetScatteringLengths {
+            pattern: "two".into(),
+            phase: "g".into(),
+            lengths: [("O1".to_owned(), [5.803, -0.5].into())].into(),
+        },
     ] {
         project.execute(command).unwrap();
     }
