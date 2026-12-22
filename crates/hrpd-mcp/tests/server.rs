@@ -1232,6 +1232,107 @@ fn a_fit_result_names_what_speaks_against_its_moments() {
 }
 
 #[test]
+fn a_moment_is_given_by_components_or_by_size_and_angles() {
+    let shared = project(600, 5);
+    let place = Place::new("angles", Some(shared.clone()));
+    let client = place.client();
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let set = |atom: &Value| {
+        let magnetic = json!({ "waves": [[0.0, 0.0, 0.31]], "moments": { "atoms": [atom] } });
+        let base = shared.snapshot().revision;
+        let asked = json!({ "base_revision": base, "radiation": "neutron", "magnetic": magnetic });
+        client.call("set_model", asked)
+    };
+    let with = |moment: Value| {
+        json!({
+            "name": "Pb", "site": "Pb1", "image": "x,y,z", "moments": [moment],
+            "form_factor": { "table": "ions.txt", "ion": "MX2" },
+        })
+    };
+    let shown = || {
+        let shown = client.call("list_models", json!({})).unwrap();
+        shown["in_use"][0]["phases"][0]["magnetic"]["moments"]["atoms"][0].clone()
+    };
+    let value = |last: &str| shared.snapshot().params[&format!("g/Pb/{last}")].value;
+    let calculated = || match shared.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    #[track_caller]
+    fn near(found: f64, wanted: f64) {
+        assert!((found - wanted).abs() < 1.0e-6, "{found} {wanted}");
+    }
+
+    let real = json!({ "size": 3.8, "theta": 90.0, "phi": 30.0 });
+    set(&with(json!({ "real": real, "imaginary": { "size": 1.0 } }))).unwrap();
+    for (last, wanted) in [
+        ("size", 3.8),
+        ("theta", 90.0),
+        ("phi", 30.0),
+        ("isize", 1.0),
+    ] {
+        near(value(last), wanted);
+    }
+    // The structure as the parameters have it is what changes its form.
+    let base = shared.snapshot().revision;
+    let changes =
+        json!([{ "name": "g/Pb/size", "value": 2.0 }, { "name": "g/Pb/phi", "value": 90.0 }]);
+    client
+        .call(
+            "set_parameters",
+            json!({ "base_revision": base, "changes": changes }),
+        )
+        .unwrap();
+    let before = calculated();
+    let mut atom = shown();
+    assert_eq!(atom["spherical"], true);
+    atom["spherical"] = json!(false);
+    set(&atom).unwrap();
+    assert!(shown().get("spherical").is_none());
+    assert!(!shared.snapshot().params.contains_key("g/Pb/size"));
+    for (last, wanted) in [("mx", 0.0), ("my", 2.0), ("mz", 0.0), ("iz", 1.0)] {
+        near(value(last), wanted);
+    }
+    let mut atom = shown();
+    atom["spherical"] = json!(true);
+    set(&atom).unwrap();
+    for (last, wanted) in [
+        ("size", 2.0),
+        ("theta", 90.0),
+        ("phi", 90.0),
+        ("isize", 1.0),
+    ] {
+        near(value(last), wanted);
+    }
+    let largest = before.iter().copied().fold(0.0, f64::max);
+    for (a, b) in before.iter().zip(calculated()) {
+        assert!((a - b).abs() < 1.0e-6 * largest, "{a} {b}");
+    }
+
+    for (moment, why) in [
+        (
+            json!({ "real": { "size": 1.0 }, "imaginary": [0.0, 0.0, 1.0] }),
+            "all by angles",
+        ),
+        (json!({ "real": { "size": -1.0 } }), "0 or more"),
+        (
+            json!({ "real": { "size": 1.0, "theta": 200.0 } }),
+            "from 0 to 180",
+        ),
+        (json!({ "real": { "size": 1.0, "phi": 30.0 } }), "no phi"),
+        (
+            json!({ "real": { "size": 0.0, "theta": 30.0 } }),
+            "no angles",
+        ),
+        (json!({ "real": { "size": 1.0, "psi": 30.0 } }), "psi"),
+        (json!({ "real": { "theta": 30.0 } }), "size"),
+    ] {
+        let refused = set(&with(moment)).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+}
+
+#[test]
 fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     let shared = project(600, 5);
     let place = Place::new("magnetic", Some(shared.clone()));

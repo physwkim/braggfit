@@ -730,6 +730,100 @@ fn the_result_names_a_moment_above_that_of_the_ion() {
 }
 
 #[test]
+fn a_moment_is_given_by_components_or_by_size_and_angles() {
+    let mut setup = crate::common::setup(800, 1.0);
+    let phase = &mut setup.phases[0];
+    let k = [0.0, 0.0, 0.5];
+    let made = hrpd_mcp::magnetic::with_atom(phase, None, k, "Pb1", [1.2, 1.6, 0.0], None);
+    phase.magnetic = Some(made.unwrap());
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    let real = |screen: &Screen| match structure(screen).moments {
+        hrpd_engine::Moments::Atoms(atoms) => atoms[0].moments[0].real,
+        other => panic!("{other:?}"),
+    };
+    #[track_caller]
+    fn near(found: [f64; 3], wanted: [f64; 3]) {
+        let far = |(a, b): (f64, f64)| (a - b).abs() > 1.0e-6;
+        assert!(!found.into_iter().zip(wanted).any(far), "{found:?}");
+    }
+    let (list, by_angles) = ("given by g/Pb1: given by", "size and angles");
+    let components = "moment (μB) g/Pb1: moment (μB)";
+    let field = "size (μB), θ (°), φ (°)";
+    let field = format!("{field} g/Pb1: {field}");
+    for size in SIZES {
+        let path = folder("size-and-angles").join("p.json");
+        save(&hrpd_project::Project::new(setup.clone()).unwrap(), &path);
+        let mut screen = Screen::opened("", &path, size);
+        screen.click("Model");
+        screen.reach("Magnetic structure of g");
+        // A value of the parameters, not of the structure that they started from.
+        screen.reach(components);
+        takes(&mut screen, |s| s.enter(components, "1.5 2 0"));
+        screen.reach(list);
+        screen.click(list);
+        takes(&mut screen, |s| s.click(by_angles));
+        near(real(&screen), [1.5, 2.0, 0.0]);
+        let value = |screen: &Screen, last: &str| {
+            screen.session().view().snapshot.params[&format!("g/Pb1/{last}")].value
+        };
+        assert!((value(&screen, "size") - 2.5).abs() < 1.0e-6);
+        screen.settle();
+        screen.reach(&field);
+        screen.picture("size-and-angles");
+
+        let before = screen.session().view().snapshot.revision;
+        screen.enter(&field, "3 90");
+        assert!(screen.sees("“3 90” is not size"));
+        assert_eq!(screen.session().view().snapshot.revision, before);
+        takes(&mut screen, |s| s.enter(&field, "3 30 90"));
+        assert_eq!(value(&screen, "theta"), 30.0);
+        let turned = [0.0, 1.5, 3.0 * 0.75_f64.sqrt()];
+        near(real(&screen), turned);
+
+        screen.settle();
+        screen.reach(list);
+        screen.click(list);
+        takes(&mut screen, |s| s.click("components"));
+        near(real(&screen), turned);
+        let snapshot = &screen.session().view().snapshot;
+        assert!(!snapshot.params.contains_key("g/Pb1/size"));
+        assert!((snapshot.params["g/Pb1/my"].value - 1.5).abs() < 1.0e-6);
+    }
+}
+
+#[test]
+fn a_moment_along_an_axis_of_symmetry_has_a_size_alone() {
+    let mut setup = crate::common::setup(800, 1.0);
+    let cif = setup.phases[0]
+        .cif()
+        .replace("0.150 0.220 0.310", "0 0 0.31");
+    let cif = cif.replace("P 21 21 21", "P 2 2 2");
+    let mut phase = hrpd_engine::Phase::from_cif_text("g", cif.into()).unwrap();
+    let k = [0.0; 3];
+    let made = hrpd_mcp::magnetic::with_atom(&phase, None, k, "Pb1", [0.0, 0.0, 2.0], None);
+    let mut made = made.unwrap();
+    made.operations = vec!["-x,-y,z,1".into()];
+    if let hrpd_engine::Moments::Atoms(atoms) = &mut made.moments {
+        atoms[0].spherical = true;
+    }
+    phase.magnetic = Some(made);
+    setup.phases = vec![phase];
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    let path = folder("size-alone").join("p.json");
+    save(&hrpd_project::Project::new(setup).unwrap(), &path);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
+    screen.click("Model");
+    let field = "size (μB) g/Pb1: size (μB)";
+    screen.reach(field);
+    takes(&mut screen, |s| s.enter(field, "-3"));
+    let hrpd_engine::Moments::Atoms(atoms) = structure(&screen).moments else {
+        panic!("moments by atom");
+    };
+    let [x, y, z] = atoms[0].moments[0].real;
+    assert!(x.abs() + y.abs() + (z + 3.0).abs() < 1.0e-6, "{x} {y} {z}");
+}
+
+#[test]
 fn a_representation_becomes_the_moments_of_a_phase() {
     use hrpd_engine::Moments;
 

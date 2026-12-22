@@ -29,12 +29,26 @@ pub fn values(params: &Params, phase: &str, numbers: &[Number], changed: Magneti
     if !numbers.iter().all(known) {
         return vec![set(phase, Some(changed))];
     }
+    moved(phase, numbers)
+}
+
+/// New values for parameters, which there must be.
+pub fn moved(phase: &str, numbers: &[Number]) -> Vec<Command> {
     let moved = numbers.iter().filter(|number| number.was != number.wanted);
     let moved = moved.map(|number| Command::Set {
-        name: name(number),
+        name: format!("{phase}/{}", number.name),
         value: number.wanted,
     });
     moved.collect()
+}
+
+/// The structure with an atom refined by a size and angles, or by components, at the moment that
+/// it has.
+pub fn with_spherical(mut magnetic: Magnetic, index: usize, spherical: bool) -> Magnetic {
+    if let Moments::Atoms(atoms) = &mut magnetic.moments {
+        atoms[index].spherical = spherical;
+    }
+    magnetic
 }
 
 /// `_2` for the second wave vector, as in the names of its parameters.

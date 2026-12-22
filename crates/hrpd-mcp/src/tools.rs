@@ -212,7 +212,11 @@ struct SetModel {
     /// basis vectors ("modes"), or with those of a representation as the tool representations
     /// numbers them ("representations", `vectors` left out for a first choice of them). The moment
     /// in the cell at R is real·cos(2πk·R) + imaginary·sin(2πk·R), along unit vectors parallel to
-    /// a, b and c. `form_factor` is one as shown, or an ion of a table file with c₂ of ⟨j₂⟩.
+    /// a, b and c. An atom with `spherical` true has a size and angles in degrees as parameters in
+    /// place of components (x along a, y in the plane of a and b, z across it; theta from z, phi
+    /// from x towards y) and takes `real` and `imaginary` as {"size", "theta", "phi"} too; add it
+    /// to the structure as shown, or take it away, to change between the two with the moment
+    /// kept. `form_factor` is one as shown, or an ion of a table file with c₂ of ⟨j₂⟩.
     /// Give those of the numbers that stay as list_models shows them.
     magnetic: Option<Value>,
     /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a

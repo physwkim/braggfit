@@ -5,7 +5,7 @@
 
 use hrpd_engine::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite, Moments,
-    Phase,
+    Phase, Spherical, SphericalAxes,
 };
 use hrpd_magnetic::{
     Amplitudes, Complex64, ModeStructure, Operation, Orbit, Reflection, SpaceGroup, Structure,
@@ -466,6 +466,14 @@ pub fn examples() -> Vec<Value> {
         }),
         json!({
             "waves": [[0.0, 0.0, 0.5]],
+            "moments": { "atoms": [{
+                "name": "Mn", "site": "Mn1", "image": "x,y,z", "form_factor": ion,
+                "spherical": true,
+                "moments": [{ "real": { "size": 3.8, "theta": 90.0, "phi": 30.0 } }],
+            }] },
+        }),
+        json!({
+            "waves": [[0.0, 0.0, 0.5]],
             "moments": { "representations": [{
                 "site": "Mn1", "wave": 0, "number": 1, "vectors": [1], "form_factor": ion,
                 "start": 3.8,
@@ -493,8 +501,64 @@ fn one() -> f64 {
     1.0
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SizeAndAngles {
+    size: f64,
+    #[serde(default)]
+    theta: f64,
+    #[serde(default)]
+    phi: f64,
+}
+
+/// An atom with its moments by size and angles is refined by them.
+fn to_components(atom: &mut Value, axes: &SphericalAxes) -> Result<(), String> {
+    let name = atom["name"].as_str().unwrap_or("atom").to_owned();
+    let Some(atom) = atom.as_object_mut() else {
+        return Ok(());
+    };
+    let moments = atom.get_mut("moments").and_then(Value::as_array_mut);
+    let parts = (moments.into_iter().flatten())
+        .filter_map(Value::as_object_mut)
+        .flat_map(|moment| moment.values_mut());
+    let (by_angles, by_components): (Vec<_>, Vec<_>) = parts.partition(|part| part.is_object());
+    if by_angles.is_empty() {
+        // A structure is stored and shown without it.
+        if atom.get("spherical") == Some(&Value::Bool(false)) {
+            atom.remove("spherical");
+        }
+        return Ok(());
+    }
+    if !by_components.is_empty() {
+        return Err(format!(
+            "{name}: give all its moments by components or all by angles"
+        ));
+    }
+    for part in by_angles {
+        let read = serde_json::from_value(part.take());
+        let SizeAndAngles { size, theta, phi } =
+            read.map_err(|error| format!("{name}: {error}"))?;
+        if size < 0.0 || !(0.0..=180.0).contains(&theta) {
+            return Err(format!(
+                "{name}: a size is 0 or more, and theta from 0 to 180"
+            ));
+        }
+        // Components do not keep an angle that means nothing.
+        let along_z = theta == 0.0 || theta == 180.0;
+        if (size == 0.0 && theta != 0.0) || ((size == 0.0 || along_z) && phi != 0.0) {
+            return Err(format!(
+                "{name}: a moment of size 0 has no angles and one along z no phi; leave them out \
+                 here, and set their parameters afterwards"
+            ));
+        }
+        *part = json!(axes.components(Spherical { size, theta, phi }));
+    }
+    atom.insert("spherical".into(), true.into());
+    Ok(())
+}
+
 /// A structure as set_model takes it: that of [`Magnetic`], where a form factor may name an ion of
-/// a table and moments may name a representation. `table` reads the file at a path.
+/// a table, a moment may have a size and angles, and moments may name a representation. `table` reads the file at a path.
 pub fn read(
     mut given: Value,
     phase: &Phase,
@@ -510,6 +574,13 @@ pub fn read(
         for factor in entries.filter_map(|entry| entry.get_mut("form_factor")) {
             let read = form_factor(factor.take(), &table);
             *factor = json!(read.map_err(|error| format!("magnetic: {error}"))?);
+        }
+    }
+    let atoms = given.pointer_mut("/moments/atoms");
+    if let Some(atoms) = atoms.and_then(Value::as_array_mut) {
+        let axes = SphericalAxes::new(phase.cell()).map_err(words)?;
+        for atom in atoms {
+            to_components(atom, &axes).map_err(|error| format!("magnetic: {error}"))?;
         }
     }
     let taken = given.pointer_mut("/moments/representations");
