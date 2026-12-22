@@ -1078,7 +1078,8 @@ fn scans_with_a_number_of_detectors() {
         "  1\ndate\n  1\n{:13}{:9} {:8.3} {:8.3} {:8.3} {:8.3} {:8.3} {:8.3} {:8.3}\n   5\n",
         1000, 300, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1
     );
-    assert_eq!(scan(&format!("{header}{points}"), 3), expected);
+    let wide = " 2     100 4     200 0       0 1      50\n 1    1000\n";
+    assert_eq!(scan(&format!("{header}{wide}"), 3), expected);
     let end = " 0 -1000\n";
     let header = "title\n       1       0   0.100       1\n   5.000\n   2000.   1000.\n";
     let [x, y, variance] = scan(&format!("{header}{points}{end}"), 6);

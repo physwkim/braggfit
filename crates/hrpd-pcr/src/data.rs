@@ -231,7 +231,7 @@ fn several_scans(lines: &[Numbered]) -> Result<Data, Issue> {
     if step <= 0.0 || count < 1.0 {
         return Err(Issue::new(4, "header", "no step or no points"));
     }
-    let mut means = pairs(&lines[5..], [2, 6])?;
+    let mut means = pairs(&lines[5..], [2, 8])?;
     enough(&mut means, count as usize, 5)?;
     Ok(averaged(first, step, &means, 1.0))
 }
