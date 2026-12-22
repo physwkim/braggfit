@@ -5,7 +5,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 
-use hrpd_engine::{Radiation, State, Status};
+use hrpd_engine::{Background, BackgroundSpec, Debye, Line, Radiation, State, Status};
 use hrpd_project::{
     Author, Caller, Command, End, Method, Origin, Project, ProjectError, Reply, Sequence, Start,
 };
@@ -275,6 +275,76 @@ fn the_iteration_limit_and_the_radiation_are_changed_and_checked() {
         project.execute(accepted).unwrap();
         assert_ne!(polarized(&project), curve);
     }
+}
+
+#[test]
+fn changed_lines_act_as_those_of_a_new_project() {
+    let of = |lines: &[Line]| {
+        let mut setup = setup(50);
+        setup.lines = lines.to_vec();
+        let debye = Debye::new(setup.wavelength(), &[1.6]).unwrap();
+        setup.background_parts = vec![Arc::new(debye) as Arc<dyn Background>];
+        let project = Project::new(setup).unwrap();
+        project.execute(scale(2.0)).unwrap();
+        let name = "pattern/background/debye1".into();
+        project.execute(Command::Set { name, value: 9.0 }).unwrap();
+        project
+    };
+    let curve = |project: &Project| {
+        let snapshot = project.snapshot();
+        let curves = hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params);
+        curves.unwrap()[0].calculated.clone()
+    };
+    let line = |wavelength, weight, width| Line {
+        wavelength,
+        weight,
+        width,
+    };
+    let set = |lines: &[Line]| Command::SetLines {
+        pattern: "pattern".into(),
+        lines: lines.to_vec(),
+    };
+    let one = [Line::sharp(1.0)];
+    let two = [line(1.02, 1.0, 0.0), line(1.0225, 0.5, 5.0e-4)];
+    let project = of(&one);
+    let start = project.snapshot();
+    let first = curve(&project);
+
+    project.execute(set(&two)).unwrap();
+    let now = project.snapshot();
+    assert_eq!(now.params, start.params);
+    assert_eq!(curve(&project), curve(&of(&two)));
+    assert_ne!(curve(&project), first);
+    let parts = &now.experiment.patterns[0].setup.background_parts;
+    assert!(matches!(
+        parts[0].spec(),
+        Some(BackgroundSpec::Debye { wavelength, .. }) if wavelength == 1.02
+    ));
+
+    for refused in [
+        &[][..],
+        &[Line::sharp(0.0)],
+        &[Line::sharp(f64::INFINITY)],
+        &[line(1.0, 0.0, 0.0)],
+        &[line(1.0, f64::NAN, 0.0)],
+        &[line(1.0, 1.0, -1.0e-4)],
+        &[one[0], line(1.0, 1.0, f64::NAN)],
+    ] {
+        assert!(project.execute(set(refused)).is_err(), "{refused:?}");
+    }
+    assert_eq!(project.snapshot().revision, now.revision);
+
+    let path = file("lines.json");
+    project
+        .execute(Command::Save { path: path.clone() })
+        .unwrap();
+    let opened = Project::open(&path).unwrap();
+    assert_eq!(opened.snapshot().origin, now.origin);
+    assert_eq!(curve(&opened), curve(&project));
+
+    let revision = start.revision;
+    project.execute(Command::Restore { revision }).unwrap();
+    assert_eq!(curve(&project), first);
 }
 
 #[test]

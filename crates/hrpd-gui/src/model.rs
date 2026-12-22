@@ -1,6 +1,6 @@
 //! Parts of the model as JSON, and the commands that put changed ones in their place.
 
-use hrpd_engine::{Body, Found, Member, PeakShape, Quantity, Tls, Weighting};
+use hrpd_engine::{Body, Found, Line, Member, PeakShape, Quantity, Tls, Weighting};
 use hrpd_mcp::view::{self, Centre, Form, Gathered};
 use hrpd_project::Command;
 use serde_json::{Value, json};
@@ -201,9 +201,56 @@ pub fn region(text: &str) -> Result<[f64; 2], String> {
     }
 }
 
+/// A line of the radiation as [`line`] reads it.
+pub fn line_text(line: &Line) -> String {
+    let Line {
+        wavelength,
+        weight,
+        width,
+    } = line;
+    match *width == 0.0 {
+        true => format!("{wavelength}, {weight}"),
+        false => format!("{wavelength}, {weight}, {width}"),
+    }
+}
+
+/// Wavelength, weight and width; what is not given is as in `now`.
+pub fn line(text: &str, now: Line) -> Result<Line, String> {
+    let numbers = text.split(',').map(crate::cells::parse_value);
+    let numbers = numbers.collect::<Result<Vec<_>, _>>()?;
+    let (wavelength, weight, width) = match numbers[..] {
+        [wavelength] => (wavelength, now.weight, now.width),
+        [wavelength, weight] => (wavelength, weight, now.width),
+        [wavelength, weight, width] => (wavelength, weight, width),
+        _ => return Err("a line is wavelength, weight and width, as in 1.5444, 0.5, 0".into()),
+    };
+    Ok(Line {
+        wavelength,
+        weight,
+        width,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_keeps_what_is_not_given() {
+        let now = Line {
+            wavelength: 1.5406,
+            weight: 2.0,
+            width: 5.0e-4,
+        };
+        assert_eq!(line(&line_text(&now), now), Ok(now));
+        let wavelength = 1.5444;
+        assert_eq!(line("1.5444", now), Ok(Line { wavelength, ..now }));
+        let sharp = Line::sharp(wavelength);
+        assert_eq!(line("1.5444, 1, 0", now), Ok(sharp));
+        assert_eq!(line_text(&sharp), "1.5444, 1");
+        assert!(line("", now).is_err());
+        assert!(line("1, 2, 3, 4", now).is_err());
+    }
 
     #[test]
     fn a_range_may_miss_either_end() {

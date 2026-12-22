@@ -694,7 +694,16 @@ fn the_iteration_limit_and_the_radiation_are_set() {
     assert_eq!(model["weighting"], "likelihood");
     let model = ask(json!({ "radiation": "neutron" })).unwrap()["model"][0].clone();
     assert_eq!(model["radiation"], "neutron");
+    let given = json!([{ "wavelength": 0.7 }, { "wavelength": 0.71, "weight": 0.5 }]);
+    let model = ask(json!({ "lines": given })).unwrap()["model"][0].clone();
+    let lines = json!([
+        { "wavelength": 0.7, "weight": 1.0, "width": 0.0 },
+        { "wavelength": 0.71, "weight": 0.5, "width": 0.0 },
+    ]);
+    assert_eq!(model["lines"], lines);
     let before = shared.snapshot().revision;
+    assert!(ask(json!({ "lines": [] })).is_err());
+    assert!(ask(json!({ "lines": [{ "wavelength": -1.0 }] })).is_err());
     assert!(ask(json!({ "max_iterations": 0 })).is_err());
     assert!(ask(json!({ "radiation": { "x_ray": { "polarization": 2.0 } } })).is_err());
     assert_eq!(shared.snapshot().revision, before);
@@ -1158,6 +1167,7 @@ fn every_command_has_a_tool() {
             "max_iterations": 3,
             "radiation": { "x_ray": { "polarization": 0.9 } },
             "excluded": [[12.0, 12.5]],
+            "lines": [{ "wavelength": 1.1 }],
             "corrections": [],
             "resolution": { "path": "made.irf", "res": 1 },
             "background": { "terms": 1 },

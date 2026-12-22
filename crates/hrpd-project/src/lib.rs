@@ -13,10 +13,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Background, BackgroundSpec, Body, Calculation, Covariance, EngineError, Experiment,
-    FormFactor, Found, Fraction, Listing, Measured, Member, Outcome, Param, Params, PeakShape,
-    Phase, RFactors, Radiation, Restrained, Restraint, Setup, State, Status, TermSpec, Texture,
-    Value, Weighting,
+    Amount, Background, BackgroundSpec, Body, Calculation, Covariance, Debye, EngineError,
+    Experiment, FormFactor, Found, Fraction, Line, Listing, Measured, Member, Outcome, Param,
+    Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Setup, State, Status,
+    TermSpec, Texture, Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -196,6 +196,13 @@ pub enum Command {
     SetMaxIterations {
         pattern: String,
         max_iterations: usize,
+    },
+    /// Puts these emission lines in the place of those of a pattern; the first is the reference, and
+    /// only the ratios of the weights matter. Debye parts of the background take its wavelength. The
+    /// parameters stay.
+    SetLines {
+        pattern: String,
+        lines: Vec<Line>,
     },
     /// The wavelengths stay.
     SetRadiation {
@@ -595,6 +602,7 @@ impl Project {
             | Command::SetWeighting { .. }
             | Command::SetWeight { .. }
             | Command::SetMaxIterations { .. }
+            | Command::SetLines { .. }
             | Command::SetRadiation { .. }
             | Command::SetShape { .. }
             | Command::SetTerms { .. }
@@ -783,6 +791,28 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 ));
             }
             member(&mut next, pattern)?.setup.max_iterations = *max_iterations;
+        }
+        Command::SetLines { pattern, lines } => {
+            let positive = |v: f64| v.is_finite() && v > 0.0;
+            for line in lines {
+                let width = line.width == 0.0 || positive(line.width);
+                if !(positive(line.wavelength) && positive(line.weight) && width) {
+                    return Err(EngineError::Unsupported(
+                        "a line needs a wavelength and a weight above 0 and a width that is not \
+                         negative"
+                            .into(),
+                    ));
+                }
+            }
+            let setup = &mut member(&mut next, pattern)?.setup;
+            setup.lines.clone_from(lines);
+            let reference = setup.wavelength();
+            for part in &mut setup.background_parts {
+                if let Some(BackgroundSpec::Debye { distances, .. }) = part.spec() {
+                    *part = Arc::new(Debye::new(reference, &distances)?);
+                }
+            }
+            hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::SetRadiation { pattern, radiation } => {
             if let Radiation::XRay { polarization } = radiation

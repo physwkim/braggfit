@@ -171,7 +171,7 @@ pub fn model(snapshot: &Snapshot) -> Value {
             "two_theta": [two_theta.first(), two_theta.last()],
             "excluded": snapshot.excluded(&member.name),
             "points_excluded": measured - two_theta.len(),
-            "wavelengths": setup.lines.iter().map(|line| line.wavelength).collect::<Vec<_>>(),
+            "lines": setup.lines,
             "radiation": setup.radiation,
             "shape": setup.shape.as_ref().map_or_else(|| json!("default"), |shape| json!(shape)),
             "sigma_in_data": setup.data.sigma.is_some(),

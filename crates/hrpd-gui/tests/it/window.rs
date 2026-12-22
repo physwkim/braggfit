@@ -374,6 +374,32 @@ fn a_region_is_marked_in_the_curves_and_edited_in_the_model() {
 }
 
 #[test]
+fn wavelengths_are_edited_in_the_model() {
+    let mut screen = open(&input(&folder("lines")));
+    let lines = |s: &Screen| {
+        let setup = &s.session().view().snapshot.experiment.patterns[0].setup;
+        let lines = setup
+            .lines
+            .iter()
+            .map(|l| [l.wavelength, l.weight, l.width]);
+        lines.collect::<Vec<_>>()
+    };
+    screen.click("Model");
+    screen.reach("another line pattern: line");
+    screen.enter("another line pattern: line", "1.0025, 0.5");
+    screen.until("second", |s| lines(s).len() == 2);
+    assert_eq!(lines(&screen)[1], [1.0025, 0.5, 0.0]);
+    screen.enter("pattern: line 1", "0.999");
+    screen.until("edit", |s| lines(s)[0] == [0.999, 1.0, 0.0]);
+    screen.settle();
+    screen.picture("lines");
+    screen.click("Remove line 1");
+    screen.until("removal", |s| lines(s) == [[1.0025, 0.5, 0.0]]);
+    screen.enter("pattern: line 1", "0");
+    screen.until("refusal", |s| s.sees("above 0"));
+}
+
+#[test]
 fn a_sequence_gives_a_table_and_a_trend() {
     let folder = folder("sequence");
     let mut screen = open(&input(&folder));

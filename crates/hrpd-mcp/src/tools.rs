@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, FormFactor, Formula, Listed, Listing, Params, PeakShape, Radiation, State, Weighting,
+    Amount, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation, State,
+    Weighting,
 };
 use hrpd_pcr::Options;
 use hrpd_project::{
@@ -139,6 +140,9 @@ struct SetModel {
     /// Iterations after which a refinement gives up. Of several patterns the largest counts.
     max_iterations: Option<usize>,
     radiation: Option<RadiationName>,
+    /// Replaces all emission lines of the pattern; the first is the reference. A single
+    /// wavelength is one line.
+    lines: Option<Vec<LineName>>,
     /// Replaces all excluded regions of the pattern: [low, high] in 2θ (degrees), both limits
     /// excluded too. Their points stay in the project and count nowhere: not in a fit, its
     /// agreement factors, a plot or an exported file. An empty list brings them back.
@@ -255,6 +259,17 @@ struct BackgroundName {
     /// Shortest wave, in points, that a Fourier filter takes from what the fit leaves; it has to
     /// be much longer than a peak is wide.
     filter: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LineName {
+    /// Å
+    wavelength: f64,
+    /// Integrated intensity, 1 if absent. Only the ratios between the lines matter.
+    weight: Option<f64>,
+    /// Full width at half maximum in Å, 0 (sharp) if absent.
+    width: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -935,6 +950,17 @@ impl Server {
                 commands.push(Command::SetMaxIterations {
                     pattern: pattern.clone(),
                     max_iterations,
+                });
+            }
+            if let Some(lines) = asked.lines {
+                let line = |given: LineName| Line {
+                    wavelength: given.wavelength,
+                    weight: given.weight.unwrap_or(1.0),
+                    width: given.width.unwrap_or(0.0),
+                };
+                commands.push(Command::SetLines {
+                    pattern: pattern.clone(),
+                    lines: lines.into_iter().map(line).collect(),
                 });
             }
             if let Some(radiation) = asked.radiation {

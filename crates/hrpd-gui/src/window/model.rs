@@ -1,5 +1,5 @@
 use egui::{CollapsingHeader, ScrollArea, Ui};
-use hrpd_engine::{Amount, Member, Radiation, Restraint, Weighting};
+use hrpd_engine::{Amount, Line, Member, Radiation, Restraint, Weighting};
 use hrpd_mcp::view;
 use hrpd_project::Command;
 use serde_json::{Value, json};
@@ -101,12 +101,7 @@ impl Model {
             name(ui.ctx(), response.id, "range of new data");
         });
         excluded(ui, desk, member);
-        let lines: Vec<String> = setup
-            .lines
-            .iter()
-            .map(|l| l.wavelength.to_string())
-            .collect();
-        fact(ui, desk.colors, "wavelengths (Å)", &lines.join(", "));
+        lines(ui, desk, member);
 
         let key = |what: &str| format!("{}: {what}", member.name);
         let kinds = ["X-rays".to_owned(), "neutrons".to_owned()];
@@ -408,6 +403,64 @@ impl Model {
     }
 }
 
+/// One field and a button to remove it for each of `shown`; `at` makes the command from the text of
+/// a field and `less` the one without it.
+fn fields(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    [key, caption, what]: [&str; 3],
+    shown: &[String],
+    at: impl Fn(usize, &str) -> Result<Vec<Command>, String>,
+    less: impl Fn(usize) -> Vec<Command>,
+) {
+    for (index, shown) in shown.iter().enumerate() {
+        let number = index + 1;
+        let key = format!("{key} {number}");
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, if index == 0 { caption } else { "" });
+            desk.edit(ui, &key, &key, shown, 150.0, |text| at(index, text));
+            let remove = ui.button("Remove");
+            let label = format!("Remove {what} {number}");
+            name(ui.ctx(), remove.id, &label);
+            if remove.clicked() {
+                desk.change(less(index));
+            }
+        });
+        desk.reason(ui, &key);
+    }
+}
+
+fn lines(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
+    let lines = &member.setup.lines;
+    let set = |lines| {
+        vec![Command::SetLines {
+            pattern: member.name.clone(),
+            lines,
+        }]
+    };
+    let key = format!("{}: line", member.name);
+    let shown: Vec<_> = lines.iter().map(model::line_text).collect();
+    fields(
+        ui,
+        desk,
+        [&key, "wavelengths (Å)", "line"],
+        &shown,
+        |index, text| {
+            let mut changed = lines.clone();
+            changed[index] = model::line(text, lines[index])?;
+            Ok(set(changed))
+        },
+        |index| set(model::without(lines, index)),
+    );
+    desk.line(ui, &key, "another line", "", |text| {
+        let mut more = lines.clone();
+        more.push(model::line(text, Line::sharp(1.0))?);
+        Ok(set(more))
+    });
+    let text = "wavelength, weight and width; the first line is the reference";
+    ui.label(colored(text, desk.colors.muted));
+}
+
 fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
     let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
     let regions = snapshot.excluded(&member.name);
@@ -418,30 +471,20 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
         }]
     };
     let key = format!("{}: excluded", member.name);
-    for (index, [low, high]) in regions.iter().enumerate() {
-        let number = index + 1;
-        let key = format!("{key} {number}");
-        ui.horizontal(|ui| {
-            super::desk::caption(
-                ui,
-                desk.colors,
-                if index == 0 { "excluded (°)" } else { "" },
-            );
-            let shown = format!("{low} to {high}");
-            desk.edit(ui, &key, &key, &shown, 150.0, |text| {
-                let mut changed = regions.to_vec();
-                changed[index] = model::region(text)?;
-                Ok(set(changed))
-            });
-            let remove = ui.button("Remove");
-            let label = format!("Remove excluded region {number}");
-            name(ui.ctx(), remove.id, &label);
-            if remove.clicked() {
-                desk.change(set(model::without(regions, index)));
-            }
-        });
-        desk.reason(ui, &key);
-    }
+    let shown = regions.iter().map(|[low, high]| format!("{low} to {high}"));
+    let shown: Vec<_> = shown.collect();
+    fields(
+        ui,
+        desk,
+        [&key, "excluded (°)", "excluded region"],
+        &shown,
+        |index, text| {
+            let mut changed = regions.to_vec();
+            changed[index] = model::region(text)?;
+            Ok(set(changed))
+        },
+        |index| set(model::without(regions, index)),
+    );
     desk.line(ui, &key, "exclude", "", |text| {
         let mut more = regions.to_vec();
         more.push(model::region(text)?);
