@@ -218,6 +218,39 @@ fn a_pattern_has_one_width_for_all_phases() {
 }
 
 #[test]
+fn extinction_belongs_to_a_phase_in_a_bank() {
+    let mut text = with(BANKS, "   50.000        0.0000", "   50.000        3.0000");
+    for (old, new) in [
+        ("   61.00000      0.00", "   61.00000    141.00"),
+        ("   13    !Number", "   14    !Number"),
+    ] {
+        text = with(&text, old, new);
+    }
+    let p = project(&text);
+    let phase = &p.toml["phase"][0];
+    assert_eq!(phase["extinction"]["model"].as_str(), Some("sabine"));
+    p.is("p1/Nickel_in_both/extinction", 3.0);
+    p.is("p2/Nickel_in_both/extinction", 0.0);
+    assert!(p.is_free("p1/Nickel_in_both/extinction"));
+
+    // Occupancies twice as large make the program's |F|² four times ours.
+    let double = with(
+        &text,
+        "0.30000   0.02083   0   0   0    0",
+        "0.30000   0.04166   0   0   0    0",
+    );
+    let scale = |p: &Project| {
+        p.entry("p1/Nickel_in_both/scale")["value"]
+            .as_float()
+            .unwrap()
+    };
+    let twice = project(&double);
+    let ratio = scale(&twice) / scale(&p);
+    assert!((ratio - 4.0).abs() < 0.01, "{ratio}");
+    twice.is("p1/Nickel_in_both/extinction", 3.0 * ratio);
+}
+
+#[test]
 fn terms_without_a_counterpart_are_left_out_on_request() {
     let sigma = "        2.0000        0.0000        5.0000";
     let pulse = "    0.010000    0.000000    0.000000";
@@ -231,7 +264,7 @@ fn terms_without_a_counterpart_are_left_out_on_request() {
         (pulse, "    0.010000    0.000000    0.100000", "betaQ"),
         (
             "   50.000        0.0000",
-            "   50.000        3.0000",
+            "   50.000       -3.0000",
             "Extinc",
         ),
         ("40.00     1\n", "40.00     3\n", "Iabscor"),

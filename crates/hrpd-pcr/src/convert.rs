@@ -578,6 +578,10 @@ fn pattern_tables(
             peaks::widths(setting, name, contribution, links, log);
         }
         let mut keys: Vec<String> = converted.toml.lines().map(str::to_owned).collect();
+        if !lebail {
+            let extinction = flight::extinction(member, converted.intensity, links, log);
+            keys.extend(extinction.map(str::to_owned));
+        }
         if setting.scope.is_some() {
             // What the pattern can hold need not agree with the others.
             for key in keys.extract_if(.., |key| key.starts_with("anomalous = ")) {

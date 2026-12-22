@@ -141,7 +141,7 @@ impl Links {
     pub fn neutral(&mut self, scopes: &[String], phases: &[String]) {
         let is_term = |label: &str| {
             let coefficient = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
-            ["march", "strain_mixing"].contains(&label)
+            ["march", "strain_mixing", "extinction"].contains(&label)
                 || ["size_", "shift_", "variance_", "lorentzian_"]
                     .iter()
                     .any(|p| label.starts_with(p))

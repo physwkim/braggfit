@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use super::links::{Links, Unit};
-use super::{Log, Setting, is_active, is_shared};
+use super::{Log, Member, Setting, is_active, is_shared};
 use crate::model::{Contribution, Flight, FlightProfile, Param};
 use crate::read::IABSCOR;
 
@@ -151,6 +151,32 @@ fn absorption(
     Some(())
 }
 
+/// The extinction of a phase, as a key of `[[phase]]`. `intensity` is the program's |F|² over ours,
+/// which its parameter multiplies.
+///
+/// The formula is not in the manual. By calculations with the program it is that of T. M. Sabine,
+/// Acta Cryst. A44 (1988) 368.
+pub fn extinction(
+    member: &Member,
+    intensity: f64,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<&'static str> {
+    let param = profile(member.contribution).extinc;
+    if !is_active(param) {
+        return None;
+    }
+    if value(param) < 0.0 {
+        log.drop(param.line, "Extinc", "is negative");
+        return None;
+    }
+    let name = format!("{}/extinction", member.name);
+    let unit = Unit::scale(intensity);
+    links.set(&name, unit.of(value(param)));
+    links.refine(&name, param, unit, log);
+    Some("extinction = { model = \"sabine\" }")
+}
+
 /// Widths of the peaks and of the pulse.
 pub fn widths(setting: &Setting, links: &mut Links, log: &mut Log) {
     // The second is what the sample adds to the first.
@@ -203,7 +229,6 @@ pub fn widths(setting: &Setting, links: &mut Links, log: &mut Log) {
             ("Sigma-Q", own.sigma_q),
             ("alphQ", own.alph_q),
             ("betaQ", own.beta_q),
-            ("Extinc", own.extinc),
         ] {
             if is_active(param) {
                 log.drop(param.line, label, "a term the engine does not have");
