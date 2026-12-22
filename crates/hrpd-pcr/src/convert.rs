@@ -8,9 +8,11 @@ mod restraints;
 mod rigid;
 mod symmetry;
 
+use std::collections::BTreeMap;
 use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
+use hrpd_engine::centring_vectors;
 use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
 use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinateModel};
@@ -43,6 +45,9 @@ pub struct Input {
     pub resolution: Option<String>,
     /// The measured background, which has the name of the control file or the data, with `.bac`.
     pub background: Option<Data>,
+    /// Text of the intensities of a phase, by its number from 1: the file has the name of the
+    /// control file with this number, or `hkl` with it, and the extension `.hkl`.
+    pub intensities: BTreeMap<usize, String>,
 }
 
 impl Options {
@@ -163,6 +168,8 @@ struct Setting<'a> {
 struct Member<'a> {
     phase: &'a Phase,
     contribution: &'a Contribution,
+    /// In the control file, from 1.
+    number: usize,
     /// In the project.
     name: String,
 }
@@ -293,9 +300,11 @@ fn files(
     let none = Input::default();
     let mut settings = Vec::new();
     for (place, &index) in chosen.iter().enumerate() {
-        let phases = pcr.phases.iter().zip(&names).filter_map(|(phase, name)| {
+        let phases = pcr.phases.iter().zip(&names).enumerate();
+        let phases = phases.filter_map(|(i, (phase, name))| {
             Some(Member {
                 phase,
+                number: i + 1,
                 contribution: phase.contributions.get(index)?.as_ref()?,
                 name: name.clone()?,
             })
@@ -508,7 +517,8 @@ fn pattern_tables(
             (Some(scope), Some(before)) if !is_same(before) => format!("{scope}/{name}"),
             _ => name.clone(),
         };
-        let Some(converted) = structure(setting, member, &owner, lebail, links, log) else {
+        let Some(converted) = structure(setting, member, &owner, lebail, intensity, links, log)
+        else {
             continue;
         };
         if !lebail {
@@ -548,6 +558,16 @@ fn pattern_tables(
                     cell,
                 });
                 files.push((format!("{name}.cif"), converted.cif));
+                if listed(member.phase).is_some() {
+                    match setting.input.intensities.get(&member.number) {
+                        Some(text) => files.push((format!("{name}.int"), text.clone())),
+                        None => log.fatal(
+                            member.phase.control.line,
+                            "Irf",
+                            "the file of the intensities is missing",
+                        ),
+                    }
+                }
             }
         }
     }
@@ -572,14 +592,6 @@ fn is_lebail(setting: &Setting, log: &mut Log) -> Option<bool> {
         .iter()
         .map(|p| p.phase.control.item.jbt)
         .collect();
-    if let Some(i) = kinds.iter().position(|k| ![0, 2, 4].contains(k)) {
-        log.fatal(
-            line(i),
-            "Jbt",
-            "profile matching with constant relative intensities",
-        );
-        return None;
-    }
     if let Some(i) = kinds.iter().position(|k| (*k == 2) != (kinds[0] == 2)) {
         let reason = "a project cannot mix profile matching with structures";
         log.fatal(line(i), "Jbt", reason);
@@ -1121,7 +1133,10 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         let reason = format!("{}: not the radiation of the pattern", control.jtyp);
         log.fatal(line, "Jtyp", reason);
     }
-    if control.irf != 0 {
+    if control.irf != 0 && phase.control.item.jbt == 2 {
+        let reason = "extraction starts from equal intensities, for all reflections of the group";
+        log.note(line, "Irf", reason);
+    } else if control.irf != 0 && listed(phase).is_none() {
         log.drop(
             line,
             "Irf",
@@ -1154,6 +1169,15 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     let users = phase.user.iter().filter(|_| phase.control.item.jbt != 4);
     for (name, param) in users {
         log.drop(param.line, name, "a parameter of the user's own");
+    }
+}
+
+/// What the numbers are in the file of a phase of constant relative intensities.
+fn listed(phase: &Phase) -> Option<&'static str> {
+    match phase.control.item.jbt {
+        3 => Some("area"),
+        -3 => Some("reduced_amplitude"),
+        _ => None,
     }
 }
 
@@ -1285,6 +1309,7 @@ fn structure(
     member: &Member,
     cell_owner: &str,
     lebail: bool,
+    polarized: f64,
     links: &mut Links,
     log: &mut Log,
 ) -> Option<Structure> {
@@ -1292,6 +1317,7 @@ fn structure(
         phase,
         contribution,
         name,
+        ..
     } = member;
     let symbol = &phase.space_group;
     let known = space_group(&symbol.item).map(|info| (info, None));
@@ -1426,15 +1452,43 @@ fn structure(
     let mut intensity = 1.0;
     let mut labels = Vec::new();
     let mut tables = Vec::new();
-    if lebail {
-        if !phase.atoms.is_empty() {
-            log.note(
-                phase.control.line,
-                "atoms",
-                "are not used in profile matching",
+    if !phase.atoms.is_empty() && (lebail || listed(phase).is_some()) {
+        let reason = "are not used in profile matching";
+        log.note(phase.control.line, "atoms", reason);
+    }
+    if let Some(amount) = listed(phase) {
+        let line = phase.control.line;
+        if contribution.control.item.irf != 2 {
+            log.fatal(
+                line,
+                "Irf",
+                "constant relative intensities need the value 2",
             );
         }
-    } else {
+        if setting.scope.is_some() {
+            log.fatal(
+                line,
+                "Jbt",
+                "constant relative intensities in several patterns",
+            );
+        }
+        writeln!(
+            toml,
+            "intensities = {{ path = \"{name}.int\", amount = \"{amount}\" }}"
+        )
+        .ok()?;
+        intensity = if amount == "area" {
+            // As observed: the polarisation is in them.
+            1.0 / polarized
+        } else {
+            let turned = group
+                .rotations()
+                .contains(&[[-1, 0, 0], [0, -1, 0], [0, 0, -1]]);
+            let parts = (1 + centring_vectors(group).len()) * if turned { 2 } else { 1 };
+            let unit = if setting.is_neutron() { 100.0 } else { 1.0 };
+            unit / (parts * parts) as f64
+        };
+    } else if !lebail {
         (intensity, labels, tables) = atoms(
             setting,
             member,
@@ -1644,6 +1698,7 @@ fn atoms(
         phase,
         contribution,
         name,
+        ..
     } = member;
     if phase.atoms.is_empty() {
         log.fatal(

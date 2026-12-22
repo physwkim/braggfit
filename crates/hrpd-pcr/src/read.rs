@@ -797,8 +797,8 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
 
 fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
     let kind = match control.jbt {
-        0 | 2 | 3 | 4 => None,
-        -3 | -2 => Some("profile matching with structure factors is"),
+        0 | 2 | 3 | -3 | 4 => None,
+        -2 => Some("profile matching with structure factors is"),
         7 | -7 => Some("superspace structures are"),
         6 | -6 => Some("this kind of phase, which the manual does not describe, is"),
         _ => Some("magnetic structures are"),

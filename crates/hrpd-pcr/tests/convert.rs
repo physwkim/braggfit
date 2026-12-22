@@ -1076,3 +1076,32 @@ fn likelihood_weights() {
     let p = project(&text);
     assert_eq!(p.toml["data"]["weighting"].as_str(), Some("likelihood"));
 }
+
+#[test]
+fn intensities_of_a_list_in_place_of_the_atoms() {
+    let header = "2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c";
+    let list = "one\ntwo\n 1 0 0 6 40.0\n 0 0 2 2 25.0\n";
+    let input = Input {
+        intensities: [(2, list.to_owned())].into(),
+        ..Input::default()
+    };
+    let scale = |name: &str, p: &Project| p.value(&format!("{name}/scale"));
+    let of_atoms = project(SINGLE);
+    // The areas have the polarisation in them.
+    for (jbt, amount, expected) in [(3, "area", 0.0003), (-3, "reduced_amplitude", 0.00027)] {
+        let changed = header.replacen("1.0   0   0", &format!("1.0   {jbt}   2"), 1);
+        let text = with(SINGLE, header, &changed);
+        let missing = refusal(&text);
+        assert!(missing.contains("the file of the intensities"), "{missing}");
+        let p = supplied(&text, &input, &Options::default()).ok().unwrap();
+        let phase = &p.toml["phase"][1];
+        assert_eq!(phase["intensities"]["amount"].as_str(), Some(amount));
+        let path = phase["intensities"]["path"].as_str().unwrap();
+        assert_eq!(p.file(path), list);
+        assert!(p.notes().contains("not used in profile matching"));
+        near(scale("Cubic", &p), scale("Cubic", &of_atoms));
+        near(scale("Hexagonal", &p), expected);
+    }
+    let single = header.replacen("1.0   0", "1.0   3", 1);
+    assert!(refusal(&with(SINGLE, header, &single)).contains("Irf"));
+}

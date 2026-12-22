@@ -77,7 +77,12 @@ fn read(path: &Path) -> Result<String, String> {
     }
 }
 
-fn input(pattern: &Pattern, pcr: &Path, data: Option<&Path>) -> Result<Input, String> {
+fn input(
+    pattern: &Pattern,
+    phases: usize,
+    pcr: &Path,
+    data: Option<&Path>,
+) -> Result<Input, String> {
     let named = |path: &Path, parsed: Result<Data, Issue>| {
         parsed.map_err(|issue| format!("{}: {issue}", path.display()))
     };
@@ -99,6 +104,14 @@ fn input(pattern: &Pattern, pcr: &Path, data: Option<&Path>) -> Result<Input, St
             .find(|p| p.is_file());
         if let Some(path) = path {
             input.background = Some(named(&path, Data::parse_background(&read(&path)?))?);
+        }
+    }
+    let stem = pcr.file_stem().unwrap_or_default().to_string_lossy();
+    for number in 1..=phases {
+        let names = [stem.as_ref(), "hkl", "HKL"].map(|name| format!("{name}{number}.hkl"));
+        let mut paths = names.iter().map(|name| pcr.with_file_name(name));
+        if let Some(path) = paths.find(|path| path.is_file()) {
+            input.intensities.insert(number, read(&path)?);
         }
     }
     Ok(input)
@@ -125,7 +138,12 @@ fn write_project(
     }
     let inputs = chosen.iter().enumerate().map(|(place, &index)| {
         let data = data.get(place).map(PathBuf::as_path);
-        input(&reading.pcr.patterns[index], path, data)
+        input(
+            &reading.pcr.patterns[index],
+            reading.pcr.phases.len(),
+            path,
+            data,
+        )
     });
     let inputs = inputs.collect::<Result<Vec<_>, _>>()?;
     let done = convert_with(&reading.pcr, &inputs, options).map_err(|issues| listed(&issues))?;
