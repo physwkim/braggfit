@@ -134,7 +134,7 @@ fn values_in_the_units_of_a_project() {
         1.0 / 1.8,
     );
     near(p.value("Cubic/scale"), 1.2e-3 * 0.9);
-    assert!(p.notes().contains("S_L D_L: the program computes"));
+    assert!(p.notes().contains("S_L D_L: the program integrates"));
     assert!(p.notes().contains("radius is taken as 200 mm"));
     let sites = p.file("Cubic.cif");
     assert!(sites.contains("Zr Zr 0.0 0.0 0.0 0.72"), "{sites}");
@@ -508,6 +508,24 @@ fn neutrons_have_scattering_lengths_and_no_polarization() {
 /// Polarization factor at 2θ = 0 with the monochromator of the fixture.
 fn polarized() -> f64 {
     0.5 + 0.5 * 0.8
+}
+
+#[test]
+fn axial_divergence_of_the_source_alone() {
+    let text = SINGLE.replace("0.02000  0.03000", "0.03000  0.00000");
+    let free =
+        |row: &str| format!("0.00000\n{row}     0.00     0.00     0.00     0.00   171.00     0.00");
+    let text = ["     0.00     0.00", "   161.00     0.00"]
+        .iter()
+        .fold(text, |text, first| {
+            let row = free(first);
+            with(&text, &row.replace("171.00", "  0.00"), &row)
+        });
+    let p = project(&text);
+    near(p.value("pattern/S_L"), 0.015);
+    near(p.value("pattern/H_L"), 0.015);
+    assert!(p.is_free("pattern/S_L"));
+    assert_eq!(p.tie("pattern/H_L"), ("pattern/S_L", 1.0));
 }
 
 /// The fixture with another function for both phases.

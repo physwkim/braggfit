@@ -11,6 +11,8 @@ const TCH: i32 = 7;
 const PSEUDO_VOIGT: i32 = 5;
 const PEARSON_VII: i32 = 6;
 const SPLIT: i32 = 11;
+/// The program takes an S_L or D_L below this as none.
+const ZERO: f64 = 2.0e-4;
 
 fn value(param: Param) -> f64 {
     param.item.value.get()
@@ -52,23 +54,44 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
                       the first";
         log.drop(other.shape.s_l.line, "S_L D_L", reason);
     }
-    let [s, h] = pair.map(value);
-    writeln!(toml, "axial = [{:?}, {:?}]", s.max(0.0), h.max(0.0)).expect("a String takes all");
-    let reason = "the program computes this asymmetry in another way; the same values give \
-                  somewhat different low-angle peaks, so refine them again";
-    log.note(pair[0].line, "S_L D_L", reason);
+    let [s, h] = pair;
+    // With one of the two at zero the program weights the heights as a triangle, which is what
+    // two equal halves give.
+    let halves = match pair.map(|p| value(p) > ZERO) {
+        [true, false] => Some((s, h)),
+        [false, true] => Some((h, s)),
+        _ => None,
+    };
+    let names = ["pattern/S_L", "pattern/H_L"];
+    let one = Unit::scale(1.0);
+    if let Some((given, none)) = halves {
+        let half = Unit::scale(0.5);
+        let axial = half.of(value(given));
+        writeln!(toml, "axial = [{axial:?}, {axial:?}]").expect("a String takes all");
+        for name in names {
+            links.set(name, axial);
+        }
+        links.refine_together(names.map(|n| (n.into(), half)).into(), given, log);
+        if none.item.is_refined() {
+            let reason = "refined from zero, where the program's profile is another; stays half \
+                          of the sum";
+            log.drop(none.line, "S_L D_L", reason);
+        }
+    } else {
+        let [s, h] = pair.map(|p| value(p).max(0.0));
+        writeln!(toml, "axial = [{s:?}, {h:?}]").expect("a String takes all");
+        for ((name, param), label) in names.into_iter().zip(pair).zip(["S_L", "D_L"]) {
+            links.set(name, nonnegative(value(param), param.line, label, log));
+            links.refine(name, param, one, log);
+        }
+    }
+    let reason = "the program integrates this asymmetry coarsely, which moves narrow peaks at low \
+                  angles by up to 0.01°; refine the zero and these again";
+    log.note(s.line, "S_L D_L", reason);
     let limit = setting.pattern.optics.item.asy_lim.get();
     let reason =
         format!("the program has asymmetric peaks only below {limit}°, a project everywhere");
     log.note(setting.pattern.optics.line, "AsyLim", reason);
-    for ((name, param), label) in ["pattern/S_L", "pattern/H_L"]
-        .into_iter()
-        .zip(pair)
-        .zip(["S_L", "D_L"])
-    {
-        links.set(name, nonnegative(value(param), param.line, label, log));
-        links.refine(name, param, Unit::scale(1.0), log);
-    }
 }
 
 /// `shape` of a phase, if it is not that of the pattern.
