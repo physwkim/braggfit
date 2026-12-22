@@ -2,7 +2,7 @@
 """Refine public patterns, which are not part of the repository, and compare with published values.
 About two minutes for all sets.
 
-  python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd]
+  python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd] [ceo2]
 
 Sources, paths below <directory>, and what is allowed, written down before the first run:
 
@@ -30,6 +30,11 @@ cpd        cpd-qpa-round-robin/data/cpd-2.prn, textured brucite: with March-Doll
            Judged with X and Y of its own for each phase, before and after the Brindley correction
            with the particle sizes the round robin states, Madsen et al. (2001) J. Appl. Cryst. 34,
            409. The same with one peak shape for all is printed.
+ceo2       ceo2-size-strain-round-robin/data, stephsh.xy and stephbr.xy, X3B1: the widths of the instrument from
+           the annealed sample, the rest from the broadened one, against Balzar et al. (2004) J. Appl. Cryst.
+           37, 911, Table 4: size 236 Å ± 5 %, strain (2.3 ± 0.5)e-4, Gaussian to Lorentzian breadth of the
+           size 0.84 ± 0.05. The strain is Lorentzian, as theirs for this instrument. Printed: the same
+           with a Gaussian strain, and the annealed sample without asymmetry.
 
 Weights: PBSO4.XRA and cpd-2.prn hold integers whose variance is their mean (1.02 and 1.02 of it),
 so they are raw counts. PBSO4.CWN gives means Y over N counters, N from 1 to 10, so σ = √(Y/N), as Hill
@@ -48,6 +53,8 @@ The first neutron fits had isotropic displacements, Rwp 3.33 % where 1.94 % is e
 beyond its limit. With anisotropic ones, 2.17 %, they are judged now and miss two limits, O2 x by 0.0001
 and 0.0002 and O3 y by 0.00004 and 0.0001, that is by 0.4 to 2 esd. The range is that of participants who
 mostly had isotropic ones; the number of background terms, 5 to 20, moves O3 y by 0.0003.
+The size ratio of ceo2 was 0.76 in the first run and misses its limit, 0.79. Other backgrounds, ranges and the
+annealed sample without asymmetry move it between 0.755 and 0.80; the instruments of the paper have 0.70 to 1.01.
 """
 
 import argparse
@@ -133,6 +140,7 @@ class Fit:
         self.fraction = {name: float(value) for name, value in re.findall(r"^weight fraction (\S+) +(\S+)%", last, re.M)}
         self.brindley = {name: float(value) for name, value in re.findall(r"^weight fraction (\S+) .*Brindley factor (\S+)$", last, re.M)}
         self.rwp = float((re.findall(r"Rwp (\S+)%", last) or ["nan"])[0])
+        self.chi2 = float((re.findall(r"chi2 (\S+)", last) or ["nan"])[0])
         self.rexp = float((re.findall(r"Rexp (\S+)%", last) or ["nan"])[0])
 
     def summary(self):
@@ -186,6 +194,7 @@ class Run:
         return path
 
     def fit(self, name, text):
+        """A function instead of a text gets the fits that had one."""
         self.jobs[name] = text
 
     def refine(self):
@@ -202,7 +211,9 @@ class Run:
 
         # Each refinement uses up to 8 threads.
         with ThreadPoolExecutor(max(1, os.cpu_count() // 8)) as pool:
-            self.fits = dict(pool.map(one, self.jobs.items()))
+            self.fits = dict(pool.map(one, ((name, text) for name, text in self.jobs.items() if not callable(text))))
+            later = [(name, text(self.fits)) for name, text in self.jobs.items() if callable(text)]
+            self.fits.update(pool.map(one, later))
 
     def check(self, good, text):
         self.failed |= not good
@@ -499,8 +510,54 @@ def cpd(run):
     run.check(run.fits["cpd"].rwp < run.fits["cpd-one-shape"].rwp, "Rwp is lower with widths for each phase")
 
 
+def ceo2(run):
+    source = run.source / "ceo2-size-strain-round-robin/data"
+    sharp, broad = (run.data(f"ceo2-{name}", columns(source / f"steph{name}.xy")) for name in ("sh", "br"))
+    line, table = [(0.6998, 1.0, 0.0)], 'anomalous = "table"\n'
+    first = [["ceria/scale", "pattern/background/*"], ["ceria/a", "pattern/zero"]]
+    uiso = ["ceria/Ce/uiso", "ceria/O/uiso"]
+    start = '"pattern/W" = { value = 1e-5 }\n"pattern/X" = { value = 3e-3 }\n"pattern/Y" = { value = 5e-3 }\n'
+    for name, axial in [("ceo2-annealed", 0.005), ("ceo2-annealed-symmetric", None)]:
+        stages = [*first, WIDTHS, uiso, GAUSS] + ([["pattern/S_L"]] if axial else [])
+        run.fit(name, toml(sharp, [("ceria", table)], line, 0.99, stages, axial=axial, span=(12, 60), parameters=start))
+
+    def broadened(mixing):
+        def text(fits):
+            instrument = fits["ceo2-annealed"].value
+            fixed = [f'"pattern/{key}" = {{ value = {instrument.get(f"pattern/{key}", math.nan)} }}\n' for key in ("U", "V", "W", "X", "Y", "S_L")]
+            # The same strain in every direction.
+            fixed.append('"ceria/s220" = { tie = "2 * {ceria/s400}" }\n')
+            terms = f"size = {{ diameter = 200, mixing = 0.5 }}\nstrain = {{ start = 2e-4, mixing = {mixing} }}\n"
+            return toml(broad, [("ceria", table + terms)], line, 0.99, [*first, ["ceria/size_*"], [*uiso, "ceria/s400"]], axial=0.005,
+                        background=12, span=(10, 79.2), parameters="".join(fixed))
+        return text
+    run.fit("ceo2", broadened(1))
+    run.fit("ceo2-gaussian-strain", broadened(0))
+    yield
+    annealed = run.converged("ceo2-annealed")
+    print(f"        chi2 {annealed.chi2:.2f}, without asymmetry {run.fits['ceo2-annealed-symmetric'].chi2:.2f}")
+    # Integral breadth over FWHM.
+    lorentzian, gaussian = math.pi / 2, math.sqrt(math.pi / math.log(2)) / 2
+
+    def published(fit, shape):
+        """Size, ratio and strain as in equations 9, 10 and 18 of the paper."""
+        value = lambda name: fit.value.get(f"ceria/{name}", math.nan)
+        breadth, mixing = value("size_0_0") / 1000, value("size_mixing")
+        l, g = mixing * breadth, (1 - mixing) * breadth
+        k = l / (math.sqrt(math.pi) * g)
+        strain = math.sqrt(8 * math.log(2) * value("s400") * 1e-8) * value("a") ** 2 / 2 * shape / 2
+        return math.erfc(k) * math.exp(k * k) / g, g / l, strain * 1e4
+    size, ratio, strain = published(run.converged("ceo2"), lorentzian)
+    run.check(abs(size / 236 - 1) <= 0.05, f"size {size:.1f} Å, published 236, allowed ± 5 %")
+    run.check(abs(strain - 2.3) <= 0.5, f"strain {strain:.2f}e-4, published 2.3, allowed ± 0.5")
+    run.check(abs(ratio - 0.84) <= 0.05, f"Gaussian to Lorentzian breadth of the size {ratio:.3f}, published 0.84, allowed ± 0.05")
+    other = run.fits["ceo2-gaussian-strain"]
+    size, ratio, strain = published(other, gaussian)
+    print(f"        with a Gaussian strain: size {size:.1f} Å, strain {strain:.2f}e-4, ratio {ratio:.3f}, chi2 {other.chi2:.2f} instead of {run.fits['ceo2'].chi2:.2f}")
+
+
 def main():
-    sets = {"pbso4": pbso4, "lab6": lab6, "nac": nac, "capillary": capillary, "cpd": cpd}
+    sets = {"pbso4": pbso4, "lab6": lab6, "nac": nac, "capillary": capillary, "cpd": cpd, "ceo2": ceo2}
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("directory", type=pathlib.Path)
     parser.add_argument("--keep", type=pathlib.Path)
