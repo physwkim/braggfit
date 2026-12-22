@@ -24,6 +24,7 @@ impl Term for Made {
         Some(Effect {
             value: 1.0 + part,
             by_two_theta: values[0] * l2 * a / c * sin * cos * 1f64.to_radians(),
+            by_wavelength: 0.0,
             by_cell: [part / a, 0.0, -part / c, 0.0, 0.0, 0.0],
             by_parameters: vec![unit, 0.0, 0.0],
         })
@@ -34,6 +35,7 @@ impl Term for Made {
         Some(Effect {
             value: values[1] * sin,
             by_two_theta: values[1] * cos * 1f64.to_radians(),
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![0.0, sin, 0.0],
         })
@@ -44,6 +46,7 @@ impl Term for Made {
         let constant = |value, by| Effect {
             value,
             by_two_theta: 0.0,
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![0.0, 0.0, by],
         };

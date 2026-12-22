@@ -80,12 +80,14 @@ fn widths(position: f64, [a, b]: [f64; 2]) -> Widths {
         variance: Effect {
             value: 0.002 + a * position * position,
             by_two_theta: 2.0 * a * position,
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![position * position, 0.0],
         },
         lorentzian: Effect {
             value: 0.03 + a + b * position,
             by_two_theta: b,
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![1.0, position],
         },
@@ -552,12 +554,14 @@ fn slopes_are_finite_without_a_lorentzian_part() {
             variance: Effect {
                 value: 0.002,
                 by_two_theta: 0.0,
+                by_wavelength: 0.0,
                 by_cell: [0.0; 6],
                 by_parameters: Vec::new(),
             },
             lorentzian: Effect {
                 value: 0.0,
                 by_two_theta: 0.0,
+                by_wavelength: 0.0,
                 by_cell: [0.0; 6],
                 by_parameters: Vec::new(),
             },

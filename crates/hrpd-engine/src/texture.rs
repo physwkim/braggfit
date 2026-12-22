@@ -121,6 +121,7 @@ impl Term for March {
             Effect {
                 value,
                 by_two_theta: 0.0,
+                by_wavelength: 0.0,
                 by_cell,
                 by_parameters: vec![by_r],
             }

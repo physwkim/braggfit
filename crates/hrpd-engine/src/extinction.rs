@@ -109,6 +109,7 @@ impl Term for Extinction {
                     factor: Effect {
                         value,
                         by_two_theta: -slope * (base - 1.0) * cos / sin * degree,
+                        by_wavelength: 3.0 * slope * (base - 1.0),
                         by_cell: [0.0; 6],
                         by_parameters: vec![slope * rate * square],
                     },
@@ -128,6 +129,7 @@ impl Term for Extinction {
                     factor: Effect {
                         value: along * laue + across * bragg,
                         by_two_theta: 0.5 * sin * (bragg - laue) * degree,
+                        by_wavelength: 2.0 * slope * x,
                         by_cell: by_cell.map(|by| -2.0 * slope * x * by / volume),
                         by_parameters: vec![slope * rate * square],
                     },

@@ -5,7 +5,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 
-use hrpd_engine::{Background, BackgroundSpec, Debye, Line, Radiation, State, Status};
+use hrpd_engine::{Background, BackgroundSpec, Debye, Line, Radiation, State, Status, TermSpec};
 use hrpd_project::{
     Author, Caller, Command, End, Method, Origin, Project, ProjectError, Reply, Sequence, Start,
 };
@@ -320,6 +320,26 @@ fn changed_lines_act_as_those_of_a_new_project() {
         parts[0].spec(),
         Some(BackgroundSpec::Debye { wavelength, .. }) if wavelength == 1.02
     ));
+
+    let refinable = Command::SetTerms {
+        pattern: "pattern".into(),
+        terms: vec![TermSpec::Wavelength],
+    };
+    project.execute(refinable).unwrap();
+    let state = State::Free {
+        min: None,
+        max: None,
+    };
+    let freed = Command::SetState {
+        name: "pattern/wavelength".into(),
+        state: state.clone(),
+    };
+    project.execute(freed).unwrap();
+    project.execute(set(&one)).unwrap();
+    let wavelength = &project.snapshot().params["pattern/wavelength"];
+    assert_eq!((wavelength.value, &wavelength.state), (1.0, &state));
+    project.execute(set(&two)).unwrap();
+    let now = project.snapshot();
 
     for refused in [
         &[][..],

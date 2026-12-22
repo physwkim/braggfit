@@ -261,6 +261,15 @@ impl Line {
             width: 0.0,
         }
     }
+
+    /// With the wavelength and its width times `factor`.
+    pub(crate) fn scaled(self, factor: f64) -> Self {
+        Self {
+            wavelength: self.wavelength * factor,
+            width: self.width * factor,
+            ..self
+        }
+    }
 }
 
 /// What is scattered, and by what in the atom.

@@ -1,7 +1,7 @@
 //! The calculated pattern and its derivatives, shared by Rietveld and Le Bail refinement.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc as Shared, OnceLock};
 
 use phasesmith_crystallography::{
     CellGeometry, P1ParameterLayout, ScatteringAmplitudeUnit, ScatteringBatch,
@@ -23,8 +23,8 @@ use crate::model::{
 use crate::sampling::{self, Nodes};
 use crate::shapes::{Analytic, PeakShape};
 use crate::terms::{
-    Condition, Effect, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape, Terms,
-    Widths,
+    Condition, Effect, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape, Term,
+    TermSpec, Terms, Widths,
 };
 use crate::{ELECTRON, EngineError, FEMTOMETRE, Radiation, anomalous, neutron, upstream};
 
@@ -40,6 +40,8 @@ const HIGHEST: f64 = 179.0;
 /// A reflection outside the data belongs to the model when its tail reaches this fraction of the
 /// highest calculated point inside them.
 const TAIL: f64 = 1.0e-4;
+
+pub(crate) const WAVELENGTH: &str = "pattern/wavelength";
 
 pub(crate) fn execution() -> &'static ExecutionContext {
     static CONTEXT: OnceLock<ExecutionContext> = OnceLock::new();
@@ -66,6 +68,7 @@ enum Slot {
     /// Index in [`Setup::background_parts`] and in the parameters of that part.
     BackgroundPart(usize, usize),
     Lattice(usize, usize),
+    Wavelength,
     Scale(usize),
     /// Phase, site and allowed direction.
     Coordinate(usize, usize, usize),
@@ -678,6 +681,10 @@ impl<'a> Model<'a> {
         if let Some(window) = setup.background_filter {
             evenly_spaced(&setup.data.two_theta, window)?;
         }
+        let refinable = |term: &Shared<dyn Term>| term.spec() == Some(TermSpec::Wavelength);
+        if setup.terms.iter().any(refinable) {
+            add(WAVELENGTH.into(), Slot::Wavelength, setup.wavelength());
+        }
         let mut phases = Vec::new();
         for (p, phase) in setup.phases.iter().enumerate() {
             let model = PhaseModel::new(phase, setup)?;
@@ -873,6 +880,7 @@ impl<'a> Model<'a> {
                 let bounds = self.lattice_bounds(p, params)?;
                 [bounds.lower()[j], bounds.upper()[j]]
             }
+            Some(Slot::Wavelength) => self.wavelength_bounds(params)?,
             Some(Slot::Term(i)) => self.terms.parameters[i].limits,
             Some(Slot::Shape(k, i)) => self.shapes[k].parameters()[i].limits,
             Some(Slot::BackgroundPart(k, i)) => {
@@ -882,6 +890,37 @@ impl<'a> Model<'a> {
             Some(Slot::Scale(_) | Slot::Occupancy(..) | Slot::UIso(..)) => [0.0, f64::INFINITY],
             _ => [f64::NEG_INFINITY, f64::INFINITY],
         })
+    }
+
+    /// The emission lines at the refined wavelength.
+    pub fn lines(&self, params: &Params) -> Result<Vec<Line>, EngineError> {
+        let factor = match self.entries.contains_key(WAVELENGTH) {
+            true => value(params, WAVELENGTH)? / self.setup.wavelength(),
+            false => 1.0,
+        };
+        let lines = self.setup.lines.iter();
+        Ok(lines.map(|line| line.scaled(factor)).collect())
+    }
+
+    /// Between which the wavelength may move. As for the cell a fixed one has a range too, so that
+    /// a calculation and a refinement take the same reflections.
+    fn wavelength_bounds(&self, params: &Params) -> Result<[f64; 2], EngineError> {
+        let now = self.lines(params)?[0].wavelength;
+        if !self.entries.contains_key(WAVELENGTH) {
+            return Ok([now; 2]);
+        }
+        let mut bounds = [now * (1.0 - LATTICE_RANGE), now * (1.0 + LATTICE_RANGE)];
+        if let State::Free { min, max } = params[WAVELENGTH].state {
+            bounds = [min.unwrap_or(bounds[0]), max.unwrap_or(bounds[1])];
+        }
+        Ok(bounds)
+    }
+
+    /// Names of the cell lengths of all phases.
+    pub fn cell_lengths(&self) -> impl Iterator<Item = &str> {
+        let names = self.phases.iter().flat_map(|phase| &phase.lattice_names);
+        let length = |name: &&str| ["/a", "/b", "/c"].iter().any(|end| name.ends_with(end));
+        names.map(String::as_str).filter(length)
     }
 
     fn lattice_bounds(&self, phase: usize, params: &Params) -> Result<LatticeBounds, EngineError> {
@@ -903,8 +942,12 @@ impl<'a> Model<'a> {
 
     /// Every reflection any emission line can bring below 2θ = `high` within the lattice bounds.
     fn generate(&mut self, params: &Params, high: f64) -> Result<(), EngineError> {
-        let wavelengths = self.setup.lines.iter().map(|l| l.wavelength);
-        let shortest = wavelengths.fold(f64::INFINITY, f64::min);
+        let lines = self.lines(params)?;
+        let shortest = lines
+            .iter()
+            .map(|l| l.wavelength)
+            .fold(f64::INFINITY, f64::min);
+        let shortest = shortest * self.wavelength_bounds(params)?[0] / lines[0].wavelength;
         for p in 0..self.phases.len() {
             let bounds = self.lattice_bounds(p, params)?;
             let values = self.lattice_values(p, params)?;
@@ -1010,8 +1053,9 @@ impl<'a> Model<'a> {
         let values = self.values(params)?;
         let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
         let cell = self.cell(p, params)?;
+        let line = self.lines(params)?[0];
         let observed = |(r, &d): (usize, &f64)| {
-            self.ray(p, r, cell, self.setup.lines[0], d)
+            self.ray(p, r, cell, line, d)
                 .and_then(|ray| self.place(ray, &values))
                 .is_some_and(|t| inside.contains(&t.position))
         };
@@ -1033,6 +1077,7 @@ impl<'a> Model<'a> {
     }
 
     /// Shortest and longest d-spacing of every reflection over the corners of the lattice bounds.
+    /// A longer wavelength counts as a shorter spacing.
     fn spacing_ranges(&self, p: usize, params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
         let bounds = self.lattice_bounds(p, params)?;
         let (lower, upper) = (bounds.lower(), bounds.upper());
@@ -1047,6 +1092,11 @@ impl<'a> Model<'a> {
                 *range = [range[0].min(d), range[1].max(d)];
             }
         }
+        let now = self.lines(params)?[0].wavelength;
+        let [low, high] = self.wavelength_bounds(params)?;
+        for range in &mut ranges {
+            *range = [range[0] * now / high, range[1] * now / low];
+        }
         Ok(ranges)
     }
 
@@ -1056,7 +1106,8 @@ impl<'a> Model<'a> {
         let x = &self.setup.data.two_theta;
         let (start, last) = (x[0], x[x.len() - 1]);
         let at = self.values(params)?;
-        let reference = self.setup.lines[0];
+        let lines = self.lines(params)?;
+        let reference = lines[0];
         let scales = (self.setup.phases.iter())
             .map(|phase| value(params, &format!("{}/scale", phase.name)))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1088,7 +1139,7 @@ impl<'a> Model<'a> {
             };
             let mut tail = vec![0.0f64; d.len()];
             for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
-                for (l, &line) in self.setup.lines.iter().enumerate() {
+                for (l, &line) in lines.iter().enumerate() {
                     if let Some(ray) = self.ray(p, r, cell, line, d[r])
                         && let Some((area, arc)) = draw(r, l, &ray)?
                         && start <= arc.low()
@@ -1123,7 +1174,7 @@ impl<'a> Model<'a> {
                 }
             }
             if let Some(&hkl) = self.phases[p].hkl.first() {
-                for (l, &line) in self.setup.lines.iter().enumerate() {
+                for (l, &line) in lines.iter().enumerate() {
                     let top = strength(l).iter().copied().fold(0.0, f64::max);
                     let ray = Ray {
                         phase: p,
@@ -1578,7 +1629,8 @@ impl<'a> Model<'a> {
     ) -> Result<Peaks, EngineError> {
         let mut peaks = Peaks::default();
         let at = self.values(params)?;
-        let reference = self.setup.lines[0];
+        let lines = self.lines(params)?;
+        let reference = lines[0];
         peaks.scale = vec![1.0; d.len()];
         let phases = (0..self.shapes.len())
             .flat_map(|k| (0..d.len()).filter(move |&p| self.shape_of[p] == k));
@@ -1594,7 +1646,7 @@ impl<'a> Model<'a> {
             peaks.scale[p] = scale;
             let areas =
                 matches!(intensities, Intensities::Extracted(_)) || self.phases[p].has_areas();
-            for (l, &line) in self.setup.lines.iter().enumerate() {
+            for (l, &line) in lines.iter().enumerate() {
                 let weight = line.weight / reference.weight;
                 for (r, &d) in spacings.iter().enumerate() {
                     let placed = self
@@ -1711,11 +1763,12 @@ impl<'a> Model<'a> {
     /// Every line of every reflection.
     fn arcs(&self, params: &Params) -> Result<Vec<Arc>, EngineError> {
         let values = self.values(params)?;
+        let lines = self.lines(params)?;
         let mut arcs = Vec::new();
         for (p, phase) in self.phases.iter().enumerate() {
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?)?;
             let cell = self.cell(p, params)?;
-            for &line in &self.setup.lines {
+            for &line in &lines {
                 for (r, &d) in d.iter().enumerate() {
                     let placed = self
                         .ray(p, r, cell, line, d)
@@ -1943,6 +1996,7 @@ impl<'a> Model<'a> {
                 .map(|(c, by)| lattice_jacobians[p][c * count + j] * by)
                 .sum()
         };
+        let wavelength = self.lines(params)?[0].wavelength;
         let mut broadening = Vec::new();
         let rows: Vec<Option<usize>> = entries
             .iter()
@@ -1950,6 +2004,7 @@ impl<'a> Model<'a> {
                 let slope = |effect: &Effect, owner: usize| match slot {
                     Slot::Term(i) => effect.by_parameters[i],
                     Slot::Lattice(p, j) if p == owner => by_lattice(&effect.by_cell, p, j),
+                    Slot::Wavelength => effect.by_wavelength / wavelength,
                     _ => 0.0,
                 };
                 let slopes: Vec<[f64; 2]> = (peaks.widths.iter().zip(&peaks.owner))
@@ -2097,6 +2152,21 @@ impl<'a> Model<'a> {
                         (
                             peaks.scale[p] * peaks.strength[peak] * factor,
                             peaks.shift[peak].by_parameters[i],
+                        )
+                    });
+                    widen(&mut values, w);
+                    values
+                }
+                // |F|² stays: it belongs to the reflection.
+                Slot::Wavelength => {
+                    let mut values = accumulate(usize::MAX, &|peak, p, r| {
+                        let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
+                        let d_bragg = -peaks.d_bragg_d_spacing[peak] * spacings[p][r];
+                        let d_factor = factor.by_wavelength + factor.by_two_theta * d_bragg;
+                        (
+                            peaks.scale[p] * peaks.strength[peak] * d_factor / wavelength,
+                            (d_bragg * (1.0 + shift.by_two_theta) + shift.by_wavelength)
+                                / wavelength,
                         )
                     });
                     widen(&mut values, w);
@@ -2589,6 +2659,7 @@ mod tests {
             Arc::new(crate::ResolutionFile::new(INSTRUMENT, 1, 0, Some([1.0, 1.1])).unwrap()),
         ];
         setup.terms.extend(terms);
+        setup.terms.push(Arc::new(crate::Wavelength));
         let x = &setup.data.two_theta;
         let (first, last) = (x[0], x[x.len() - 1]);
         let at = |i: usize| first + (last - first) * i as f64 / 4.0;

@@ -77,6 +77,8 @@ pub struct Effect {
     pub value: f64,
     /// At a constant cell.
     pub by_two_theta: f64,
+    /// At constant 2θ, by a relative change of all wavelengths and their widths together.
+    pub by_wavelength: f64,
     /// At constant 2θ.
     pub by_cell: [f64; 6],
     /// In the order of [`Term::parameters`].
@@ -122,6 +124,9 @@ pub enum TermSpec {
         p: f64,
         q: f64,
     },
+    /// Makes the wavelength a parameter, `pattern/wavelength`: that of the first line, with which
+    /// the others and all widths change in proportion. f′ and f″ stay those of the given lines.
+    Wavelength,
     /// [`Offset::new`]
     Offset {
         radius_mm: f64,
@@ -190,6 +195,7 @@ impl TermSpec {
                 radius_mm,
             } => Arc::new(Plate::new(mu_per_cm, thickness_mm, radius_mm)?),
             Self::Roughness { p, q } => Arc::new(Roughness { p, q }),
+            Self::Wavelength => Arc::new(Wavelength),
             Self::Offset { radius_mm } => Arc::new(Offset::new(radius_mm)?),
             Self::March {
                 phase: index,
@@ -302,6 +308,7 @@ impl Effect {
         Self {
             value,
             by_two_theta: 0.0,
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![0.0; parameters],
         }
@@ -310,6 +317,7 @@ impl Effect {
     fn add(&mut self, other: &Self, own: &Range<usize>) {
         self.value += other.value;
         self.by_two_theta += other.by_two_theta;
+        self.by_wavelength += other.by_wavelength;
         for (total, own) in self.by_cell.iter_mut().zip(other.by_cell) {
             *total += own;
         }
@@ -323,6 +331,7 @@ impl Effect {
     pub(crate) fn scaled(mut self, by: f64) -> Self {
         self.value *= by;
         self.by_two_theta *= by;
+        self.by_wavelength *= by;
         for v in self.by_cell.iter_mut().chain(&mut self.by_parameters) {
             *v *= by;
         }
@@ -335,6 +344,7 @@ impl Effect {
         let join = |x: f64, y: f64| x * b + a * y;
         self.value = a * b;
         self.by_two_theta = join(self.by_two_theta, other.by_two_theta);
+        self.by_wavelength = join(self.by_wavelength, other.by_wavelength);
         for (x, y) in self.by_cell.iter_mut().zip(other.by_cell) {
             *x = join(*x, y);
         }
@@ -355,6 +365,7 @@ impl Effect {
         let slope = -value * value;
         self.value = value;
         self.by_two_theta *= slope;
+        self.by_wavelength *= slope;
         for v in self.by_cell.iter_mut().chain(&mut self.by_parameters) {
             *v *= slope;
         }
@@ -402,6 +413,7 @@ impl Depth {
             Effect {
                 value,
                 by_two_theta: join(self.shift.by_two_theta, self.lengths.by_two_theta),
+                by_wavelength: join(self.shift.by_wavelength, self.lengths.by_wavelength),
                 by_cell: std::array::from_fn(|i| {
                     join(self.shift.by_cell[i], self.lengths.by_cell[i])
                 }),
@@ -580,6 +592,7 @@ impl Term for LorentzPolarization {
         Some(Effect {
             value: polarization * lorentz,
             by_two_theta: (d_polarization * lorentz + polarization * d_lorentz) * PER_DEGREE,
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: Vec::new(),
         })
@@ -598,6 +611,7 @@ impl Term for Zero {
         Some(Effect {
             value: values[0],
             by_two_theta: 0.0,
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![1.0],
         })
@@ -622,9 +636,25 @@ impl Term for Displacement {
         Some(Effect {
             value: values[0] * unit * cos,
             by_two_theta: -values[0] * unit * sin * PER_DEGREE,
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![unit * cos],
         })
+    }
+}
+
+/// [`TermSpec::Wavelength`]
+#[derive(Debug)]
+pub struct Wavelength;
+
+impl Term for Wavelength {
+    /// None, for no reflection sees it but through its [`Ray::line`].
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::Wavelength)
     }
 }
 
@@ -645,6 +675,7 @@ impl Term for Emission {
             lorentzian: Effect {
                 value: (2.0 * theta.tan() * relative).to_degrees(),
                 by_two_theta: relative / theta.cos().powi(2),
+                by_wavelength: 0.0,
                 by_cell: [0.0; 6],
                 by_parameters: Vec::new(),
             },
@@ -766,12 +797,14 @@ impl Term for Resolution {
             variance: Effect {
                 value: variance.max(0.0),
                 by_two_theta: gauss * (2.0 * u * tan + v) * secant * secant * PER_DEGREE,
+                by_wavelength: 0.0,
                 by_cell: [0.0; 6],
                 by_parameters: by_parameters(gauss, [tan * tan, tan, 1.0, 0.0, 0.0]),
             },
             lorentzian: Effect {
                 value: lorentzian.max(0.0),
                 by_two_theta: lorentz * (x * tan + y * secant) * secant * PER_DEGREE,
+                by_wavelength: 0.0,
                 by_cell: [0.0; 6],
                 by_parameters: by_parameters(lorentz, [0.0, 0.0, 0.0, secant, tan]),
             },
@@ -1010,6 +1043,18 @@ pub(crate) mod tests {
                     1.0e-4,
                 );
             }
+            let moved = |sign: f64| {
+                let mut ray = ray.clone();
+                ray.line = ray.line.scaled(1.0 + sign * 1.0e-4);
+                effect(&ray, values).value
+            };
+            compare(
+                &format!("{name} by wavelength at {two_theta}"),
+                effect(&ray, values).by_wavelength,
+                moved(1.0),
+                moved(-1.0),
+                1.0e-4,
+            );
             let effect = |two_theta: f64, values: &[f64]| {
                 let ray = Ray {
                     two_theta,

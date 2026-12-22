@@ -288,6 +288,7 @@ impl Term for Strain {
             Effect {
                 value,
                 by_two_theta: power * value * by_angle,
+                by_wavelength: 0.0,
                 by_cell: q_by_cell.map(|by| -power * value * by / q),
                 by_parameters: by_s.chain([by_mixing]).collect(),
             }

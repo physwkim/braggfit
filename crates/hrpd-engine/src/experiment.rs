@@ -1,9 +1,11 @@
 //! Patterns refined together, and what a parameter name of the whole means in each of them.
 
+use std::collections::BTreeSet;
+
 use crate::EngineError;
 use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
-use crate::pattern::{Column, Evaluation, Intensities, Model};
+use crate::pattern::{Column, Evaluation, Intensities, Model, WAVELENGTH};
 use crate::restraints::Restraint;
 use crate::rigid::Body;
 use crate::tie::Resolved;
@@ -292,6 +294,47 @@ impl<'a> Stack<'a> {
             let found = names.find(|(local, now)| local == now && part.own_name(local) == name);
             found.map(|(local, _)| &**local)
         })
+    }
+
+    /// Refuse to refine a wavelength that nothing holds. The lines depend on the ratio of the cell
+    /// to the wavelength alone, so a fixed one of either is needed in the pattern, or in others
+    /// that share a cell with it.
+    pub fn check_wavelengths(&self, now: &Resolved) -> Result<(), EngineError> {
+        let moves = |name: &String| now.free.contains(name) || now.slopes.contains_key(name);
+        let global = |part: &Part, local: &str| {
+            let mut names = part.names.iter();
+            names
+                .find(|(l, _)| l == local)
+                .map(|(_, name)| name.clone())
+        };
+        let refined: Vec<Option<String>> = (self.parts.iter())
+            .map(|part| global(part, WAVELENGTH).filter(|name| moves(name)))
+            .collect();
+        let cells: Vec<Vec<String>> = (self.parts.iter())
+            .map(|part| {
+                let names = part.model.cell_lengths();
+                names.filter_map(|name| global(part, name)).collect()
+            })
+            .collect();
+        let mut held: BTreeSet<&String> = cells.iter().flatten().filter(|n| !moves(n)).collect();
+        let mut left: Vec<usize> = (0..self.parts.len()).collect();
+        loop {
+            let holds =
+                |&i: &usize| refined[i].is_none() || cells[i].iter().any(|n| held.contains(n));
+            let (known, rest): (Vec<usize>, Vec<usize>) = left.iter().partition(|i| holds(i));
+            if known.is_empty() {
+                break;
+            }
+            held.extend(known.iter().flat_map(|&i| &cells[i]));
+            left = rest;
+        }
+        let Some(name) = left.first().and_then(|&i| refined[i].as_ref()) else {
+            return Ok(());
+        };
+        Err(EngineError::Unsupported(format!(
+            "{name} cannot be refined with the cell of every phase: the lines give only their \
+             ratio. Fix the wavelength, or the cell of one phase whose cell is known"
+        )))
     }
 
     /// The error for a name that is not a parameter.

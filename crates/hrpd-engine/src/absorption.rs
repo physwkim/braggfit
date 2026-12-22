@@ -104,6 +104,7 @@ impl Cylinder {
         Effect {
             value,
             by_two_theta: value * by_angle.to_radians(),
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![value * by_mu_r],
         }

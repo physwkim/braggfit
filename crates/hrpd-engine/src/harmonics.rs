@@ -572,6 +572,7 @@ impl Term for Harmonics {
             }
         }
         Some(Effect {
+            by_wavelength: 0.0,
             value,
             by_two_theta: 0.0,
             by_cell,

@@ -122,6 +122,7 @@ impl Term for ResolutionFile {
         let effect = |i: usize, unit: f64| Effect {
             value: unit * here[i],
             by_two_theta: unit * (after[i] - before[i]) / (2.0 * STEP),
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: Vec::new(),
         };

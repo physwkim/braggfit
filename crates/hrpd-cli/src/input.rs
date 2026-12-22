@@ -9,7 +9,7 @@ use hrpd_engine::{
     ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image,
     Internal, Interpolation, Line, Link, Listing, March, Measured, Member, Offset, PeakShape,
     Phase, Plate, Points, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling,
-    Setup, Size, SizeShape, State, Strain, Term, TextureAxis, Tls, Weighting,
+    Setup, Size, SizeShape, State, Strain, Term, TextureAxis, Tls, Wavelength, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project, Reply};
@@ -410,6 +410,9 @@ struct Instrument {
     wavelength: Option<f64>,
     #[serde(default, rename = "line")]
     lines: Vec<LineEntry>,
+    /// Adds `pattern/wavelength`, that of the first line, which takes the others with it.
+    #[serde(default)]
+    refine_wavelength: bool,
     #[serde(default)]
     radiation: RadiationEntry,
     /// For X-rays alone, which need it.
@@ -870,6 +873,9 @@ impl Input {
         let mut terms = Vec::new();
         if let Some(specimen) = own.specimen {
             terms.extend(specimen.terms(instrument.radius_mm)?);
+        }
+        if instrument.refine_wavelength {
+            terms.push(Arc::new(Wavelength));
         }
         if let Some(resolution) = &instrument.resolution {
             terms.push(Arc::new(resolution.read(directory)?));
@@ -1502,6 +1508,27 @@ mod tests {
         assert!(project("[specimen.capillary]\nmuR = 0.7").is_err());
         let error = project("[specimen.capillary]\noffset = true").unwrap_err();
         assert!(error.to_string().contains("needs radius_mm"), "{error}");
+    }
+
+    #[test]
+    fn the_wavelength_is_a_parameter_when_asked_for() {
+        let given = |more: &str| {
+            let put = |text: String| {
+                text.replace(
+                    "[instrument]",
+                    &format!(
+                        "[instrument]
+{more}"
+                    ),
+                )
+            };
+            let project = project_with("", put).unwrap();
+            let snapshot = project.snapshot();
+            let param = snapshot.params.get("pattern/wavelength");
+            param.map(|p| (p.value, p.state.clone()))
+        };
+        assert_eq!(given(""), None);
+        assert_eq!(given("refine_wavelength = true"), Some((1.2, State::Fixed)));
     }
 
     #[test]

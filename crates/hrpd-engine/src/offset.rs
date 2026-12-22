@@ -44,6 +44,7 @@ impl Term for Offset {
         Some(Effect {
             value: unit * (across * cos - along * sin),
             by_two_theta: -2.0 * PER_DEGREE * unit * (across * sin + along * cos),
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![unit * cos, -unit * sin],
         })

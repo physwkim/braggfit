@@ -47,6 +47,7 @@ impl Plate {
             return Effect {
                 value: OPAQUE,
                 by_two_theta: 0.0,
+                by_wavelength: 0.0,
                 by_cell: [0.0; 6],
                 by_parameters: vec![0.0],
             };
@@ -56,6 +57,7 @@ impl Plate {
             return Effect {
                 value: OPAQUE,
                 by_two_theta: 0.0,
+                by_wavelength: 0.0,
                 by_cell: [0.0; 6],
                 by_parameters: vec![0.0; 2],
             };
@@ -63,6 +65,7 @@ impl Plate {
         Effect {
             value,
             by_two_theta: -value * cos / sin * PER_DEGREE,
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![value / values[0], value / thickness],
         }
@@ -128,6 +131,7 @@ impl Term for Plate {
             shift: Effect {
                 value,
                 by_two_theta: 0.5 * unit * two_theta.cos().to_radians(),
+                by_wavelength: 0.0,
                 by_cell: [0.0; 6],
                 by_parameters,
             },
@@ -178,6 +182,7 @@ impl Term for Roughness {
         Some(Effect {
             value,
             by_two_theta: (1.0 - p) * here * q * cos / (sin * sin) / below * PER_DEGREE,
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: vec![
                 (1.0 - here - value * (1.0 - top)) / below,

@@ -369,6 +369,7 @@ impl Term for Size {
             Effect {
                 value,
                 by_two_theta: power * value * by_angle,
+                by_wavelength: power * value,
                 by_cell: std::array::from_fn(|i| by_breadth * slope * sum_by_cell(i)),
                 by_parameters: by_parts.chain([by_mixing]).collect(),
             }
@@ -508,6 +509,7 @@ impl Term for HklShifts {
         let mut effect = Effect {
             value: 0.0,
             by_two_theta: 0.0,
+            by_wavelength: 0.0,
             by_cell: [0.0; 6],
             by_parameters: Vec::with_capacity(values.len()),
         };

@@ -385,6 +385,7 @@ fn refine(
     observed.extend(restraints.iter().map(|restraint| restraint.target));
     sigma.extend(restraints.iter().map(|restraint| restraint.sigma));
     let Resolved { free, slopes, .. } = stack.known.resolve(params)?;
+    stack.check_wavelengths(&stack.known.resolve(params)?)?;
     let mut unknowns = Vec::new();
     let mut tied_limits = Vec::new();
     for (name, param) in params {

@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Control, EngineError, Experiment, Formula, Line, Member, Outcome, Param, Params, Phase,
-    Radiation, Sampling, Setup, State, Status, Weighting, calculate_all, initial_parameters,
-    lebail, rietveld,
+    Radiation, Sampling, Setup, State, Status, Wavelength, Weighting, calculate_all,
+    initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -233,6 +233,57 @@ fn le_bail_shares_the_cell() {
     params.get_mut("two/g/scale").unwrap().state = FREE;
     let error = lebail(&both, &params, &Control::default()).unwrap_err();
     assert!(error.to_string().contains("two"), "{error}");
+}
+
+#[test]
+fn a_wavelength_needs_something_that_holds_it() {
+    let (mut both, truth) = exact(XRAY);
+    both.patterns[1].setup.terms = vec![Arc::new(Wavelength)];
+    let start = |freed: &[&str]| {
+        let mut params = initial_parameters(&both).unwrap();
+        for (name, param) in &mut params {
+            if let Some(known) = truth.get(name) {
+                param.value = known.value;
+            }
+        }
+        for &name in freed {
+            params.get_mut(name).unwrap().state = FREE;
+        }
+        params
+    };
+    let cell = ["g/a", "g/b", "g/c", "two/wavelength"];
+    let mut params = start(&cell);
+    params.get_mut("two/wavelength").unwrap().value += 3.0e-4;
+    params.get_mut("g/a").unwrap().value += 4.0e-4;
+    let outcome = rietveld(&both, &params, &Control::default()).unwrap();
+    let found = fitted(&outcome, "two/wavelength");
+    assert!((found.value - 1.4).abs() < 1.0e-6, "{found:?}");
+
+    let refused = |both: &Experiment, params: &Params| {
+        let error = rietveld(both, params, &Control::default()).unwrap_err();
+        assert!(error.to_string().contains("only their ratio"), "{error}");
+    };
+    // The other pattern no longer shares the cell.
+    let mut own = start(&["two/wavelength"]);
+    for name in ["g/a", "g/b", "g/c"] {
+        own.insert(name.replace("g/", "two/g/"), own[name].clone());
+    }
+    for name in ["two/g/a", "two/g/b", "two/g/c"] {
+        own.get_mut(name).unwrap().state = FREE;
+    }
+    refused(&both, &own);
+    own.get_mut("two/g/c").unwrap().state = State::Fixed;
+    rietveld(&both, &own, &Control::default()).unwrap();
+    // Following a free length is moving.
+    own.get_mut("two/g/c").unwrap().state = State::Tied(Formula::parse("{two/g/a} + 2").unwrap());
+    refused(&both, &own);
+
+    both.patterns[0].setup.terms = vec![Arc::new(Wavelength)];
+    let mut params = initial_parameters(&both).unwrap();
+    for name in cell.into_iter().chain(["one/wavelength"]) {
+        params.get_mut(name).unwrap().state = FREE;
+    }
+    refused(&both, &params);
 }
 
 #[test]

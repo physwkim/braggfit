@@ -7,7 +7,7 @@ use hrpd_engine::{
     ExtinctionModel, FormFactor, Formula, Image, Internal, Line, Link, Listed, Listing, March,
     Numerical, Offset, Outcome, Params, PeakShape, Phase, Plate, Quantity, Radiation, Restraint,
     Roughness, Sampling, Setup, Split, State, Status, Symmetric, TextureAxis, Tls, Triple,
-    Weighting, lebail, rietveld,
+    Wavelength, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -60,6 +60,7 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "pattern/m_1" => 2.0,
         "h/W" => 0.001,
         "g/a" | "g/b" | "g/c" => 0.003,
+        "pattern/wavelength" => -2.0e-4,
         "pattern/U" | "pattern/V" => 0.001,
         "pattern/W" => 0.001,
         "pattern/X" | "pattern/Y" => 0.008,
@@ -81,7 +82,7 @@ fn start_offset(name: &str, truth: f64) -> f64 {
 fn exact_tolerance(name: &str, truth: f64) -> f64 {
     match name {
         "g/scale" | "h/scale" | "g/extinction" => 1e-4 * truth,
-        "h/a" => 1e-6,
+        "h/a" | "pattern/wavelength" => 1e-6,
         "h/W" | "h/wider_W" | "pattern/eta_slope" => 1e-5,
         "pattern/eta" | "h/eta" | "h/eta_right" | "pattern/m" => 1e-4,
         "pattern/m_1" => 1e-3,
@@ -333,6 +334,28 @@ const OFFSET: Case = Case {
         ("pattern/offset_across", 0.3),
         ("pattern/offset_along", -0.2),
         ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// The cell of the second phase, which stays fixed, gives the scale.
+const WAVELENGTH: Case = Case {
+    prepare: |setup| {
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+        setup.phases.push(Phase::from_cif("h", &cif).unwrap());
+        setup.terms = vec![Arc::new(Wavelength)];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("h/scale", 1.0e-3),
+        ("pattern/wavelength", 1.2004),
+        ("pattern/W", 0.003),
+        ("pattern/zero", 0.031),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
@@ -978,6 +1001,16 @@ fn an_offset_recovers_the_truth() {
 #[test]
 fn offset_pulls_are_standard_normal() {
     pulls_are_standard_normal(&OFFSET, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn a_wavelength_recovers_the_truth() {
+    recovers_the_truth(&WAVELENGTH);
+}
+
+#[test]
+fn wavelength_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&WAVELENGTH, [0.432, 0.705, 1.316]);
 }
 
 #[test]

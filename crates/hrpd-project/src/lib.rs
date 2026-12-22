@@ -198,8 +198,8 @@ pub enum Command {
         max_iterations: usize,
     },
     /// Puts these emission lines in the place of those of a pattern; the first is the reference, and
-    /// only the ratios of the weights matter. Debye parts of the background take its wavelength. The
-    /// parameters stay.
+    /// only the ratios of the weights matter. Debye parts of the background take its wavelength, as
+    /// does `pattern/wavelength` where there is one. The other parameters stay.
     SetLines {
         pattern: String,
         lines: Vec<Line>,
@@ -805,12 +805,22 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 }
             }
             let setup = &mut member(&mut next, pattern)?.setup;
+            let before = setup.wavelength();
             setup.lines.clone_from(lines);
             let reference = setup.wavelength();
             for part in &mut setup.background_parts {
                 if let Some(BackgroundSpec::Debye { distances, .. }) = part.spec() {
                     *part = Arc::new(Debye::new(reference, &distances)?);
                 }
+            }
+            let own = match &*next.experiment.patterns {
+                [_] => "pattern",
+                _ => pattern.as_str(),
+            };
+            if reference != before
+                && let Some(refined) = next.params.get_mut(&format!("{own}/wavelength"))
+            {
+                refined.value = reference;
             }
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
