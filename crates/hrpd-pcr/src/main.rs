@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use hrpd_pcr::{Background, Data, Input, Issue, Options, Pattern, Pcr, convert_with};
+use hrpd_pcr::{Background, Data, Input, Issue, IssueKind, Options, Pattern, Pcr, convert_with};
 
 /// Reads FullProf control files (PCR) and converts them.
 #[derive(Parser)]
@@ -141,7 +141,14 @@ fn write_project(
 ) -> Result<(), String> {
     let name = path.display();
     let listed = |issues: &[Issue]| {
-        let lines = issues.iter().map(|issue| format!("{name}: {issue}"));
+        let lines = issues.iter().map(|issue| {
+            let remedy = match issue.kind {
+                IssueKind::FormFactorTableMissing => "; give it with --magnetic-form-factors",
+                IssueKind::FormFactorTableUnfit => ", given with --magnetic-form-factors",
+                IssueKind::Other => "",
+            };
+            format!("{name}: {issue}{remedy}")
+        });
         lines.collect::<Vec<_>>().join("\n")
     };
     let reading = Pcr::parse(&read(path)?).map_err(|issue| listed(&[issue]))?;

@@ -103,7 +103,11 @@ pub(crate) struct Log {
 
 impl Log {
     fn fatal(&mut self, line: usize, item: &str, reason: impl Into<String>) {
-        add(&mut self.fatal, Issue::new(line, item, reason));
+        self.refuse(Issue::new(line, item, reason));
+    }
+
+    fn refuse(&mut self, issue: Issue) {
+        add(&mut self.fatal, issue);
     }
 
     fn drop(&mut self, line: usize, item: &str, reason: impl Into<String>) {

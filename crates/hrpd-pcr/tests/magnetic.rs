@@ -1,6 +1,6 @@
 use std::f64::consts::TAU;
 
-use hrpd_pcr::{Input, Options, Pcr, convert_with};
+use hrpd_pcr::{Input, IssueKind, Options, Pcr, convert_with};
 use num_complex::Complex64;
 
 const MOMENTS: &str = include_str!("data/magnetic.pcr");
@@ -552,7 +552,7 @@ fn a_form_factor_that_is_not_there_is_an_error() {
         missing.contains("scripts/fetch-magnetic-form-factors.sh"),
         "{missing}"
     );
-    assert!(missing.contains("--magnetic-form-factors"), "{missing}");
+    assert!(!missing.contains("--"), "{missing}");
     let reason = refusal(&with(MOMENTS, &[("MFE3", "MCO2")]));
     assert!(
         reason.contains("Co2+") && reason.contains("scripts/"),
@@ -561,6 +561,47 @@ fn a_form_factor_that_is_not_there_is_an_error() {
     let project = project(&with(MOMENTS, &[("MFE3", "JHO3")]));
     // g = 5/4 of the ion: c2 = 2/g − 1.
     assert!((number(&project.sites()[0]["form_factor"]["c2"]) - 0.6).abs() < 1.0e-12);
+}
+
+#[test]
+fn a_table_that_is_missing_and_one_that_does_not_fit_are_told_apart() {
+    let kinds = |text: &str, table: Option<&str>| {
+        let input = Input {
+            magnetic_form_factors: table.map(String::from),
+            ..Input::default()
+        };
+        let pcr = Pcr::parse(text).unwrap().pcr;
+        let issues = convert_with(&pcr, &[input], &Options::default()).unwrap_err();
+        issues.iter().map(|issue| issue.kind).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(MOMENTS, None), [IssueKind::FormFactorTableMissing]);
+    let unfit = [IssueKind::FormFactorTableUnfit];
+    assert_eq!(kinds(MOMENTS, Some("{}")), unfit);
+    assert_eq!(kinds(MOMENTS, Some("no table")), unfit);
+    let unknown = with(MOMENTS, &[("MFE3", "MXX3")]);
+    let reasons = kinds(&unknown, Some(TABLE));
+    assert!(reasons.iter().all(|kind| *kind == IssueKind::Other));
+}
+
+#[test]
+fn the_program_names_its_option_for_the_table() {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("table-option");
+    std::fs::create_dir_all(&folder).unwrap();
+    let [pcr, table, out] = ["a.pcr", "table.json", "out"].map(|name| folder.join(name));
+    std::fs::write(&pcr, MOMENTS).unwrap();
+    std::fs::write(&table, "{}").unwrap();
+    let said = |with_table: bool| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hrpd-pcr"));
+        command.arg("convert").arg(&pcr).arg("--out").arg(&out);
+        if with_table {
+            command.arg("--magnetic-form-factors").arg(&table);
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(said(false).contains("give it with --magnetic-form-factors"));
+    assert!(said(true).contains("given with --magnetic-form-factors"));
 }
 
 #[test]

@@ -22,6 +22,18 @@ pub struct Issue {
     pub line: usize,
     pub item: String,
     pub reason: String,
+    pub kind: IssueKind,
+}
+
+/// What a program can offer a remedy for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IssueKind {
+    #[default]
+    Other,
+    /// `Input::magnetic_form_factors` is needed and was not given.
+    FormFactorTableMissing,
+    /// `Input::magnetic_form_factors` cannot be read or lacks the ion.
+    FormFactorTableUnfit,
 }
 
 impl Issue {
@@ -30,7 +42,12 @@ impl Issue {
             line,
             item: item.into(),
             reason: reason.into(),
+            kind: IssueKind::Other,
         }
+    }
+
+    pub(crate) fn of_kind(self, kind: IssueKind) -> Self {
+        Self { kind, ..self }
     }
 }
 

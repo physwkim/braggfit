@@ -12,7 +12,7 @@ use super::links::{Links, Unit};
 use super::symmetry::shub;
 use super::{Log, Member, Setting, species};
 use crate::model::{Atom, Form, Moment, MomentSymmetry, Param, Phase};
-use crate::text::{At, Issue};
+use crate::text::{At, Issue, IssueKind};
 
 pub const TABLE: &str = "magnetic_form_factors.json";
 const SCRIPT: &str = "scripts/fetch-magnetic-form-factors.sh";
@@ -758,16 +758,14 @@ fn form_factor(setting: &Setting, atom: &Atom, label: &str, log: &mut Log) -> Op
         return None;
     };
     let Some(table) = &setting.input.magnetic_form_factors else {
-        let reason = format!(
-            "{ion} needs the table of magnetic form factors, which {SCRIPT} fetches; give it with \
-             --magnetic-form-factors"
-        );
-        log.fatal(line, label, reason);
+        let reason =
+            format!("{ion} needs the table of magnetic form factors, which {SCRIPT} fetches");
+        log.refuse(Issue::new(line, label, reason).of_kind(IssueKind::FormFactorTableMissing));
         return None;
     };
     if let Err(error) = MagneticFormFactor::from_table(table, &ion, c2) {
-        let reason = format!("{error} (table of --magnetic-form-factors, from {SCRIPT})");
-        log.fatal(line, label, reason);
+        let reason = format!("{error} (table of magnetic form factors, from {SCRIPT})");
+        log.refuse(Issue::new(line, label, reason).of_kind(IssueKind::FormFactorTableUnfit));
         return None;
     }
     Some(format!(
@@ -1019,10 +1017,10 @@ pub fn magnetic(
         if site.modes.is_empty() {
             continue;
         }
+        count += 1;
         let Some(form) = form_factor(setting, site.atom, site.label, log) else {
             continue;
         };
-        count += 1;
         let label = site.label;
         let images = &site.images.texts;
         write!(

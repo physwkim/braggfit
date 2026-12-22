@@ -11,4 +11,4 @@ mod write;
 pub use convert::{Conversion, Input, Options, convert, convert_with};
 pub use data::Data;
 pub use model::*;
-pub use text::{At, Issue, Number};
+pub use text::{At, Issue, IssueKind, Number};
