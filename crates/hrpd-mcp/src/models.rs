@@ -7,6 +7,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::restraints;
+
 /// Every correction that set_model takes, as an example.
 pub fn corrections() -> Vec<Value> {
     vec![
@@ -75,6 +77,16 @@ pub fn brief_command(command: &Command) -> Value {
         Command::SetBackground { parts, .. } => {
             shown["set_background"]["parts"] = parts.iter().map(brief).collect();
         }
+        Command::SetIntensities {
+            intensities: Some(listing),
+            ..
+        } => {
+            let count = json!(listing.reflections.len());
+            shown["set_intensities"]["intensities"]["reflections"] = count;
+        }
+        Command::SetRestraints(restraints) => {
+            shown["set_restraints"] = restraints.iter().map(restraints::text).collect();
+        }
         _ => {}
     }
     shown
@@ -116,7 +128,7 @@ fn specs<T: Serialize + DeserializeOwned>(
 }
 
 /// A name in `given` that is not in what was read from it.
-fn unknown<'a>(given: &'a Value, read: &Value) -> Option<&'a str> {
+pub fn unknown<'a>(given: &'a Value, read: &Value) -> Option<&'a str> {
     match (given, read) {
         (Value::Object(given), Value::Object(read)) => {
             given.iter().find_map(|(name, value)| match read.get(name) {

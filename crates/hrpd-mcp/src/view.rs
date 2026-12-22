@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use hrpd_engine::Params;
+use hrpd_engine::{Body, Found as Measured, Params};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Method, Origin, Project, ProjectError, Reply, Report,
     Snapshot,
@@ -11,13 +11,17 @@ use hrpd_project::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
+pub use crate::bodies::{Centre, Form, Gathered, bodies, examples as example_bodies};
 use crate::cif;
 pub use crate::cif::with_esd;
 use crate::curves::of_outcome;
 pub use crate::curves::{Curves, Mark, Region, marks, structures, worst_regions};
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
+use crate::restraints;
 use crate::result::text;
-pub use crate::result::{Factors, Judged, PatternResult, Refined, number, problems, state};
+pub use crate::result::{
+    Factors, Judged, PatternResult, Refined, number, parse_value, problems, state,
+};
 
 pub fn words(error: ProjectError) -> String {
     match error {
@@ -145,7 +149,18 @@ pub fn model(snapshot: &Snapshot) -> Value {
         let two_theta = &setup.data.two_theta;
         let phases = setup.phases.iter().map(|phase| {
             let atoms = phase.sites().len();
-            json!({ "name": phase.name, "atoms": atoms, "own_shape": phase.shape })
+            let mut shown = json!({ "name": phase.name, "atoms": atoms, "own_shape": phase.shape });
+            if !phase.symmetry().is_empty() {
+                shown["symmetry"] = json!(phase.symmetry());
+            }
+            if let Some(listing) = &phase.intensities {
+                let count = listing.reflections.len();
+                shown["intensities"] = json!({ "amount": listing.amount, "reflections": count });
+            }
+            if !phase.form_factors.is_empty() {
+                shown["form_factors"] = json!(phase.form_factors);
+            }
+            shown
         });
         json!({
             "name": member.name,
@@ -167,6 +182,25 @@ pub fn model(snapshot: &Snapshot) -> Value {
         })
     });
     json!(patterns.collect::<Vec<_>>())
+}
+
+/// What the patterns of a snapshot are fitted under together, as set_model takes it.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Together {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub restraints: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<Body>,
+}
+
+impl Together {
+    pub fn of(snapshot: &Snapshot) -> Self {
+        let experiment = &snapshot.experiment;
+        Self {
+            restraints: experiment.restraints.iter().map(restraints::text).collect(),
+            bodies: experiment.bodies.clone(),
+        }
+    }
 }
 
 /// Every peak shape that set_model takes, as an example.
@@ -197,6 +231,37 @@ pub fn shapes() -> Vec<Value> {
             "table": [[-2.0, 0.0, 0.0], [0.0, 1.0, 1.0], [2.0, 0.0, 0.0]],
         }),
     ]
+}
+
+/// Both ways to give the scattering curve of an atom.
+pub fn example_form_factors() -> Value {
+    json!({
+        "O1": { "gaussians": { "terms": [[3.0, 13.3], [2.3, 5.7]], "constant": 0.25 } },
+        "O2": { "table": [[0.0, 8.0], [0.5, 2.3], [1.0, 1.4], [2.0, 0.5]] },
+    })
+}
+
+pub fn example_restraints() -> Vec<&'static str> {
+    vec![
+        "A: Si - O 1-x,y,z = 1.61 ± 0.01",
+        "A: O - Si - O x,-y,z = 109.5 ± 1",
+        "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01",
+    ]
+}
+
+/// The reach (Å) of [`geometry`] when nobody says another.
+pub const REACH: f64 = 2.5;
+
+pub fn geometry(
+    project: &Project,
+    revision: Option<u64>,
+    reach: f64,
+) -> Result<(Arc<Snapshot>, Vec<Measured>), String> {
+    let request = Command::Geometry { revision, reach };
+    match project.execute(request).map_err(words)? {
+        Reply::Geometry { snapshot, found } => Ok((snapshot, found)),
+        _ => unreachable!("the reply to this request"),
+    }
 }
 
 /// A refinement and what it calculated.
@@ -472,6 +537,13 @@ pub fn compare(from: &Snapshot, to: &Snapshot) -> Value {
     if before != after {
         value["model"] = json!({ "from": before, "to": after });
     }
+    let (before, after) = (Together::of(from), Together::of(to));
+    if before.restraints != after.restraints {
+        value["restraints"] = json!({ "from": before.restraints, "to": after.restraints });
+    }
+    if before.bodies != after.bodies {
+        value["bodies"] = json!({ "from": before.bodies, "to": after.bodies });
+    }
     value
 }
 
@@ -561,7 +633,9 @@ pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, S
 
 #[cfg(test)]
 mod tests {
-    use hrpd_engine::PeakShape;
+    use std::collections::BTreeMap;
+
+    use hrpd_engine::{FormFactor, PeakShape};
 
     use super::*;
 
@@ -578,6 +652,16 @@ mod tests {
         ] {
             assert_eq!(matches(pattern, name), expected, "{pattern} {name}");
         }
+    }
+
+    #[test]
+    fn every_restraint_and_form_factor_that_is_offered_is_taken() {
+        for text in example_restraints() {
+            restraints::parse(text).unwrap();
+        }
+        let curves: BTreeMap<String, FormFactor> =
+            serde_json::from_value(example_form_factors()).unwrap();
+        assert_eq!(curves.len(), 2);
     }
 
     #[test]

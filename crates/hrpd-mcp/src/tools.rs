@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use hrpd_engine::{Formula, Params, PeakShape, Radiation, State, Weighting};
+use hrpd_engine::{
+    Amount, FormFactor, Formula, Listed, Listing, Params, PeakShape, Radiation, State, Weighting,
+};
 use hrpd_pcr::Options;
 use hrpd_project::{
     Author, Caller, Command, Method, Project, ProjectError, Reply, Sequence, Snapshot, Start,
@@ -15,8 +18,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::plot::{Figure, draw};
+use crate::restraints;
 use crate::view::{
-    Entry, background_parts, compare, corrections, curves, curves_text, data_text, found, history,
+    Entry, REACH, Together, background_parts, bodies, compare, corrections, curves, curves_text,
+    data_text, example_bodies, example_form_factors, example_restraints, found, geometry, history,
     job_status, mark_rows, matches, model, of_job, one, parts, pattern_name, progress, report_text,
     shapes, shown, structure, terms, words,
 };
@@ -120,7 +125,9 @@ struct SetModel {
     base_revision: u64,
     /// Not needed when there is only one.
     pattern: Option<String>,
-    /// Gives this phase its own peak shape instead of changing that of the pattern.
+    /// The phase that `symmetry`, `intensities` and `form_factors` are for; not needed when there
+    /// is only one. With `shape`, gives this phase its own peak shape instead of changing that of
+    /// the pattern.
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
     /// pattern, that of the pattern for a phase.
@@ -142,6 +149,80 @@ struct SetModel {
     /// A measured background (2θ, intensity), as of an empty holder, that is scaled and added to
     /// the others in place of another measured one.
     background_file: Option<PathBuf>,
+    /// Symmetry operations such as "-x,y+1/2,-z" for the phase, in place of those of its CIF; an
+    /// empty list returns to the CIF.
+    symmetry: Option<Vec<String>>,
+    intensities: Option<IntensitiesName>,
+    /// Replaces all scattering curves given for atoms of the phase, by label: as list_models shows
+    /// them. Not for neutrons.
+    form_factors: Option<BTreeMap<String, Value>>,
+    /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a
+    /// distance in phase A, "A: O - Si - O x,-y,z = 109.5 ± 1" for the angle at the second atom,
+    /// "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01" for parameters. An atom takes a symmetry
+    /// operation, as the tool geometry writes them.
+    restraints: Option<Vec<String>>,
+    /// Replaces all rigid bodies of the project, each as list_models shows it. With `along` and
+    /// `beside` the body is made from its atoms where they stand now. One given back unchanged
+    /// keeps its parameters; those of a new or changed one start from its numbers.
+    bodies: Option<Vec<Value>>,
+}
+
+/// The intensities of the phase: from its atoms, or fixed ones in their place.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum IntensitiesName {
+    Atoms,
+    /// Two title lines, then h k l, multiplicity and value on each line.
+    File {
+        path: PathBuf,
+        amount: AmountName,
+    },
+    List {
+        amount: AmountName,
+        reflections: Vec<ReflectionName>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AmountName {
+    /// Areas as a Le Bail fit gives them, with the corrections in them.
+    Area,
+    /// Multiplicity times |F|².
+    Strength,
+    /// |F| of the conventional cell.
+    Amplitude,
+    /// |F| of the primitive cell, and of one half of it where there is a centre of symmetry.
+    ReducedAmplitude,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReflectionName {
+    hkl: [i32; 3],
+    /// How many equivalent reflections it stands for, Friedel mates among them.
+    multiplicity: u32,
+    value: f64,
+}
+
+impl From<AmountName> for Amount {
+    fn from(name: AmountName) -> Self {
+        match name {
+            AmountName::Area => Self::Area,
+            AmountName::Strength => Self::Strength,
+            AmountName::Amplitude => Self::Amplitude,
+            AmountName::ReducedAmplitude => Self::ReducedAmplitude,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Geometry {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// The longest distance in Å, at most 5; 2.5 if left out.
+    reach: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -427,6 +508,8 @@ struct Changed {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     notes: Vec<String>,
     model: Value,
+    #[serde(flatten)]
+    together: Together,
     /// Each stage as the changes to give to set_parameters before a refinement.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stages: Vec<Vec<Change>>,
@@ -456,6 +539,7 @@ impl Server {
             revision: snapshot.revision,
             notes: Vec::new(),
             model: model(&snapshot),
+            together: Together::of(&snapshot),
             stages: Vec::new(),
         })
     }
@@ -515,6 +599,7 @@ impl Server {
             revision: read.placed.revision,
             notes: read.notes,
             model: model(&read.placed),
+            together: Together::of(&read.placed),
             stages: open_stages(&read.opened),
         })
     }
@@ -652,6 +737,7 @@ impl Server {
                 revision: snapshot.revision,
                 notes: Vec::new(),
                 model: model(&snapshot),
+                together: Together::of(&snapshot),
                 stages: open_stages(&opened),
             })
         })
@@ -777,18 +863,22 @@ impl Server {
             answer(&json!({
                 "revision": snapshot.revision,
                 "in_use": model(&snapshot),
+                "together": Together::of(&snapshot),
                 "shapes": shapes(),
                 "corrections": corrections(),
                 "background_parts": background_parts(),
                 "weightings": ["sqrt", "unit", "likelihood"],
                 "radiations": ["neutron", { "x_ray": { "polarization": 0.95 } }],
+                "form_factors": example_form_factors(),
+                "restraints": example_restraints(),
+                "bodies": example_bodies(),
             }))
         })
         .await
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, its corrections (absorption, texture, strain, size, shifts), resolution file, background, weighting, weight, iteration limit or radiation. New parameters start fixed."
+        description = "Choose the peak shape of a pattern or of one phase, its corrections (absorption, extinction, texture, strain, size, shifts), resolution file, background, weighting, weight, iteration limit or radiation; the symmetry, fixed intensities or scattering curves of a phase; restraints and rigid bodies. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -797,6 +887,14 @@ impl Server {
         self.run(move |server| {
             let project = server.project()?;
             let pattern = pattern_name(&project.snapshot(), asked.pattern.as_deref())?;
+            let of_phase = asked.symmetry.is_some()
+                || asked.intensities.is_some()
+                || asked.form_factors.is_some();
+            if asked.phase.is_some() && asked.shape.is_none() && !of_phase {
+                return Err(
+                    "`phase` needs `shape`, `symmetry`, `intensities` or `form_factors`".into(),
+                );
+            }
             let mut commands = Vec::new();
             if let Some(shape) = asked.shape {
                 let shape = match shape.as_str() {
@@ -806,14 +904,12 @@ impl Server {
                             .map_err(|error| format!("shape: {error}"))?,
                     ),
                 };
-                let (pattern, phase) = (pattern.clone(), asked.phase);
+                let (pattern, phase) = (pattern.clone(), asked.phase.clone());
                 commands.push(Command::SetShape {
                     pattern,
                     phase,
                     shape,
                 });
-            } else if asked.phase.is_some() {
-                return Err("`phase` needs `shape`".into());
             }
             if let Some(weighting) = asked.weighting {
                 commands.push(Command::SetWeighting {
@@ -891,6 +987,80 @@ impl Server {
                     path: server.folders.input(path),
                 });
             }
+            let mut list = None;
+            if of_phase {
+                let names = setup
+                    .phases
+                    .iter()
+                    .map(|phase| phase.name.clone())
+                    .collect();
+                let phase = one(names, asked.phase.as_deref(), "phase", |name| name)?;
+                // A list fits one symmetry and rules out bodies and restraints of the atoms: an old
+                // one goes before these are set, a new one comes after.
+                if let Some(IntensitiesName::Atoms) = asked.intensities {
+                    commands.push(Command::SetIntensities {
+                        pattern: pattern.clone(),
+                        phase: phase.clone(),
+                        intensities: None,
+                    });
+                }
+                if let Some(operations) = asked.symmetry {
+                    commands.push(Command::SetSymmetry {
+                        phase: phase.clone(),
+                        operations,
+                    });
+                }
+                list = match asked.intensities {
+                    None | Some(IntensitiesName::Atoms) => None,
+                    Some(IntensitiesName::File { path, amount }) => {
+                        Some(Command::LoadIntensities {
+                            pattern: pattern.clone(),
+                            phase: phase.clone(),
+                            path: server.folders.input(&path),
+                            amount: amount.into(),
+                        })
+                    }
+                    Some(IntensitiesName::List {
+                        amount,
+                        reflections,
+                    }) => {
+                        let reflections = reflections.iter().map(|one| Listed {
+                            hkl: one.hkl,
+                            multiplicity: one.multiplicity,
+                            value: one.value,
+                        });
+                        Some(Command::SetIntensities {
+                            pattern: pattern.clone(),
+                            phase: phase.clone(),
+                            intensities: Some(Listing {
+                                amount: amount.into(),
+                                reflections: reflections.collect(),
+                            }),
+                        })
+                    }
+                };
+                if let Some(asked) = asked.form_factors {
+                    let read = asked.into_iter().map(|(label, curve)| {
+                        let curve = serde_json::from_value::<FormFactor>(curve);
+                        let curve =
+                            curve.map_err(|error| format!("form_factors: {label}: {error}"));
+                        curve.map(|curve| (label, curve))
+                    });
+                    commands.push(Command::SetFormFactors {
+                        pattern: pattern.clone(),
+                        phase,
+                        form_factors: read.collect::<Result<_, String>>()?,
+                    });
+                }
+            }
+            if let Some(texts) = asked.restraints {
+                let read = texts.iter().map(|text| restraints::parse(text));
+                commands.push(Command::SetRestraints(read.collect::<Result<_, _>>()?));
+            }
+            if let Some(asked) = asked.bodies {
+                commands.push(Command::SetBodies(bodies(&snapshot, asked)?));
+            }
+            commands.extend(list);
             if commands.is_empty() {
                 return Err("nothing to change".into());
             }
@@ -901,6 +1071,7 @@ impl Server {
                 revision: snapshot.revision,
                 notes: Vec::new(),
                 model: model(&snapshot),
+                together: Together::of(&snapshot),
                 stages: Vec::new(),
             })
         })
@@ -995,6 +1166,27 @@ impl Server {
                 shown(&project, Some(asked.to))?,
             );
             answer(&compare(&from, &to))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Distances and angles between the atoms of a snapshot, with uncertainties where a refinement ended. Each is written as set_model takes it for a restraint."
+    )]
+    async fn geometry(
+        &self,
+        Parameters(asked): Parameters<Geometry>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let reach = asked.reach.unwrap_or(REACH);
+            let (snapshot, found) = geometry(&server.project()?, asked.revision, reach)?;
+            let found = found.iter().map(
+                |one| json!({ "of": one.quantity.to_string(), "value": one.value, "esd": one.esd }),
+            );
+            answer(&json!({
+                "revision": snapshot.revision,
+                "found": found.collect::<Vec<_>>(),
+            }))
         })
         .await
     }

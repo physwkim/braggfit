@@ -413,15 +413,15 @@ fn restraints(ui: &mut Ui, desk: &mut Desk<'_>, all: &[Restraint]) {
                 left.remove(index);
                 desk.change(set(left));
             }
-            ui.label(crate::restraints::text(restraint));
+            ui.label(hrpd_mcp::restraints::text(restraint));
         });
     }
     desk.line(ui, "restraint", "add", "", |text| {
         let mut more = all.to_vec();
-        more.push(crate::restraints::parse(text)?);
+        more.push(hrpd_mcp::restraints::parse(text)?);
         Ok(set(more))
     });
-    ui.label(colored(crate::restraints::EXAMPLE, desk.colors.muted));
+    ui.label(colored(hrpd_mcp::restraints::EXAMPLE, desk.colors.muted));
 }
 
 /// Each with its fields and a way to take it out.

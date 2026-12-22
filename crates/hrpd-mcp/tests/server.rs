@@ -1,5 +1,6 @@
 //! The tools, called over HTTP as a client does.
 
+use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -7,11 +8,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hrpd_engine::{
-    BackgroundSpec, Interpolation, Line, Phase, Radiation, Sampling, Setup, TermSpec, Weighting,
+    Amount, BackgroundSpec, Body, Experiment, FormFactor, Interpolation, Line, Listed, Listing,
+    Member, Phase, Quantity, Radiation, Restraint, Sampling, Setup, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::{Folders, Http, Opened, Server};
-use hrpd_project::{Author, Command, Method, Project};
+use hrpd_project::{Author, Command, Method, Origin, Project, Reply};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "a-token-for-tests";
@@ -253,6 +255,7 @@ fn the_tools_are_those_of_the_design() {
             "cancel",
             "compare",
             "export",
+            "geometry",
             "get_result",
             "import_model",
             "job_status",
@@ -908,4 +911,282 @@ fn a_phase_with_its_own_symmetry_is_shown_and_written_with_it() {
     assert_eq!(written.space_group().operations().len(), 2);
     let text = std::fs::read_to_string(path).unwrap();
     assert!(!text.contains("P 21 21 21"), "{text}");
+}
+
+#[test]
+fn a_phase_restraints_and_bodies_are_those_of_the_project() {
+    let (direct, served) = (project(500, 20), project(500, 20));
+    let place = Place::new("phases", Some(served.clone()));
+    let client = place.client();
+    let list = "title\ntitle\n1 1 1 4 120.5\n0 2 1 4 80\n";
+    let file = place.root.join("project").join("made.int");
+    std::fs::write(&file, list).unwrap();
+    let ask = |mut arguments: Value| {
+        arguments["base_revision"] = json!(served.snapshot().revision);
+        client.call("set_model", arguments)
+    };
+    let found = client.call("geometry", json!({ "reach": 4.5 })).unwrap();
+    let found = found["found"].as_array().unwrap();
+    let near = found
+        .iter()
+        .find(|one| one["of"].as_str().unwrap().matches('–').count() == 1);
+    let distance = format!("{} = 3 ± 0.1", near.unwrap()["of"].as_str().unwrap());
+    let sum = "sum: 1 g/Pb1/x + 1 g/S1/x = 0.55 ± 0.01";
+    let curve = json!({ "gaussians": { "terms": [[7.0, 10.0]], "constant": 1.0 } });
+    let p1 = json!(["x,y,z", "-x,y+1/2,-z"]);
+    let gathered = json!({
+        "name": "so", "atoms": ["S1", "O1"], "centre": "S1", "along": "O1", "beside": "Pb1",
+        "form": "spherical",
+    });
+    let answer = ask(json!({
+        "symmetry": p1, "form_factors": { "O1": curve }, "restraints": [distance, sum],
+        "bodies": [gathered],
+    }));
+    let answer = answer.unwrap();
+    let phase = &answer["model"][0]["phases"][0];
+    assert_eq!(phase["symmetry"], p1);
+    assert_eq!(phase["form_factors"]["O1"], curve);
+    assert_eq!(answer["restraints"], json!([distance, sum]));
+    let body = answer["bodies"][0].clone();
+    // One given back as it is shown stays.
+    ask(json!({ "bodies": [body] })).unwrap();
+    let file_of_areas = json!({ "file": { "path": "made.int", "amount": "area" } });
+    let answer = ask(json!({
+        "phase": "g", "intensities": file_of_areas, "restraints": [], "bodies": [],
+    }));
+    let shown = &answer.unwrap()["model"][0]["phases"][0]["intensities"];
+    assert_eq!(*shown, json!({ "amount": "area", "reflections": 2 }));
+    let one = json!({ "hkl": [1, 1, 1], "multiplicity": 4, "value": 10.0 });
+    ask(json!({ "intensities": { "list": { "amount": "amplitude", "reflections": [one] } } }))
+        .unwrap();
+    let last = ask(json!({ "intensities": "atoms", "symmetry": [], "bodies": [body] })).unwrap();
+    assert_eq!(last["bodies"], json!([body]));
+    assert!(last.get("restraints").is_none(), "{last}");
+    let phase = &last["model"][0]["phases"][0];
+    assert!(phase.get("intensities").is_none() && phase.get("symmetry").is_none());
+
+    let (pattern, phase) = (|| "pattern".to_owned(), || "g".to_owned());
+    let start = Arc::clone(&direct.snapshot().experiment);
+    let atoms = &start.patterns[0].setup.phases[0];
+    let place_of = |label: &str| {
+        let mut sites = atoms.sites().into_iter();
+        sites.find(|site| site.label == label).unwrap().xyz
+    };
+    let mut so =
+        Body::from_atoms("so", atoms, &["S1", "O1"], place_of("S1"), ["O1", "Pb1"]).unwrap();
+    so.internal = so.internal.spherical().unwrap();
+    let restraint = |text: &str| hrpd_mcp::restraints::parse(text).unwrap();
+    let restraints: Vec<Restraint> = vec![restraint(&distance), restraint(sum)];
+    assert!(matches!(restraints[0].quantity, Quantity::Distance { .. }));
+    let curve = FormFactor::Gaussians {
+        terms: vec![[7.0, 10.0]],
+        constant: 1.0,
+    };
+    let fixed = |amount, reflections| Command::SetIntensities {
+        pattern: pattern(),
+        phase: phase(),
+        intensities: Some(Listing {
+            amount,
+            reflections,
+        }),
+    };
+    let one = Listed {
+        hkl: [1, 1, 1],
+        multiplicity: 4,
+        value: 10.0,
+    };
+    for command in [
+        Command::SetSymmetry {
+            phase: phase(),
+            operations: vec!["x,y,z".into(), "-x,y+1/2,-z".into()],
+        },
+        Command::SetFormFactors {
+            pattern: pattern(),
+            phase: phase(),
+            form_factors: [("O1".to_owned(), curve)].into(),
+        },
+        Command::SetRestraints(restraints),
+        Command::SetBodies(vec![so.clone()]),
+        Command::SetBodies(vec![so.clone()]),
+        Command::SetRestraints(Vec::new()),
+        Command::SetBodies(Vec::new()),
+        Command::LoadIntensities {
+            pattern: pattern(),
+            phase: phase(),
+            path: file,
+            amount: Amount::Area,
+        },
+        fixed(Amount::Amplitude, vec![one]),
+        Command::SetIntensities {
+            pattern: pattern(),
+            phase: phase(),
+            intensities: None,
+        },
+        Command::SetSymmetry {
+            phase: phase(),
+            operations: Vec::new(),
+        },
+        Command::SetBodies(vec![so]),
+    ] {
+        direct.execute(command).unwrap();
+    }
+    assert!(place.saved(&direct, "direct.json") == place.saved(&served, "served.json"));
+
+    let before = served.snapshot().revision;
+    for (arguments, reason) in [
+        (json!({ "phase": "g" }), "`phase` needs"),
+        (json!({ "phase": "h", "symmetry": [] }), "no phase h"),
+        (json!({ "restraints": ["g: S1 = 1"] }), "not of the form"),
+        (json!({ "form_factors": { "O1": { "sum": [] } } }), "O1"),
+        (json!({ "form_factors": { "O9": curve_of_one() } }), "O9"),
+        (
+            json!({ "bodies": [{ "name": "b", "along": "O1", "atoms": [], "centre": "Q" }] }),
+            "body b",
+        ),
+        (
+            json!({ "bodies": [{
+                "name": "b", "along": "O1", "beside": "Pb1", "atoms": ["S1", "O1"], "centre": "Q",
+            }] }),
+            "no atom Q",
+        ),
+    ] {
+        let refused = ask(arguments.clone()).unwrap_err();
+        assert!(refused.contains(reason), "{arguments}: {refused}");
+    }
+    assert_eq!(served.snapshot().revision, before);
+}
+
+fn curve_of_one() -> Value {
+    json!({ "gaussians": { "terms": [], "constant": 1.0 } })
+}
+
+/// The names of all commands, as serde lists them for one that does not exist.
+fn commands() -> BTreeSet<String> {
+    let error = serde_json::from_value::<Command>(json!("no such")).unwrap_err();
+    let error = error.to_string();
+    let (_, names) = error.split_once("expected one of").unwrap();
+    let names = names.split('`').skip(1).step_by(2);
+    names.map(str::to_owned).collect()
+}
+
+#[test]
+fn every_command_has_a_tool() {
+    let shared = project(300, 5);
+    let mut experiment = Experiment::clone(&shared.snapshot().experiment);
+    let second = Member {
+        name: "second".into(),
+        ..experiment.patterns[0].clone()
+    };
+    experiment.patterns[0].name = "first".into();
+    experiment.patterns.push(second);
+    let shared = Project::new(experiment).unwrap();
+    let place = Place::new("every", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    let lines: String = (0..70).map(|i| format!("{} 5.0 1.0\n", 10 + i)).collect();
+    write("data.xye", &lines);
+    write(
+        "made.irf",
+        "Made up\n0.02 0 0.01 0.01 0.02 0\n0.02 0 0.01 0.01 0.02 0\n",
+    );
+    write("made.int", "title\ntitle\n1 1 1 8 120.5\n");
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
+    std::fs::copy(cif, folder.join("more.cif")).unwrap();
+    let based = |tool: &str, mut arguments: Value| {
+        arguments["base_revision"] = json!(shared.snapshot().revision);
+        let answer = client.call(tool, arguments);
+        answer.unwrap_or_else(|error| panic!("{tool}: {error}"))
+    };
+
+    let own = "second/g/a";
+    based(
+        "set_parameters",
+        json!({ "changes": [
+            { "name": own, "value": 6.01, "refine": true },
+            { "name": own, "share": true },
+        ] }),
+    );
+    based(
+        "set_model",
+        json!({
+            "pattern": "second",
+            "shape": { "name": "gaussian" },
+            "weighting": "unit",
+            "weight": 2.0,
+            "max_iterations": 3,
+            "radiation": { "x_ray": { "polarization": 0.9 } },
+            "corrections": [],
+            "resolution": { "path": "made.irf", "res": 1 },
+            "background": { "terms": 1 },
+            "background_file": "data.xye",
+            "form_factors": {},
+            "restraints": [],
+            "bodies": [],
+        }),
+    );
+    for intensities in [
+        json!({ "file": { "path": "made.int", "amount": "area" } }),
+        json!("atoms"),
+    ] {
+        based(
+            "set_model",
+            json!({ "pattern": "second", "intensities": intensities }),
+        );
+    }
+    let operations = json!(["x,y,z"]);
+    based(
+        "set_model",
+        json!({ "pattern": "second", "symmetry": operations }),
+    );
+    based(
+        "load_data",
+        json!({ "pattern": "second", "path": "data.xye" }),
+    );
+    based(
+        "import_model",
+        json!({ "path": "more.cif", "name": "more" }),
+    );
+    based("revert", json!({ "revision": 0 }));
+    let Reply::History(history) = shared.execute(Command::History).unwrap() else {
+        panic!("no history");
+    };
+    let made = history
+        .iter()
+        .filter_map(|snapshot| match &snapshot.origin {
+            Origin::Changed(command) => json!(command).as_object()?.keys().next().cloned(),
+            _ => None,
+        });
+    let mut reached: BTreeSet<String> = made.collect();
+
+    // Those that leave no snapshot, each with the tool that stands for it.
+    let files = json!(["data.xye"]);
+    let mut asked = |command: &str, tool: &str, arguments: Value| {
+        let answer = client.raw(tool, arguments);
+        answer.unwrap_or_else(|error| panic!("{tool}: {error}"));
+        reached.insert(command.to_owned());
+    };
+    let base = shared.snapshot().revision;
+    let sequence = json!({ "base_revision": base, "pattern": "second", "files": files });
+    asked("sequence", "run_sequence", sequence);
+    let job = json!({ "job": shared.job().unwrap().id() });
+    asked("cancel", "cancel", job.clone());
+    let _ = shared.job().unwrap().wait();
+    asked("job", "job_status", job);
+    asked("refine", "refine", json!({ "base_revision": base }));
+    let _ = shared.job().unwrap().wait();
+    let saved = json!({ "kind": "project", "path": "saved.json" });
+    for (command, tool, arguments) in [
+        ("show", "list_parameters", json!({ "revision": 0 })),
+        ("history", "list_snapshots", json!({})),
+        ("geometry", "geometry", json!({})),
+        ("calculate", "plot", json!({ "pattern": "second" })),
+        ("save", "export", saved),
+    ] {
+        asked(command, tool, arguments);
+    }
+    let base = shared.snapshot().revision;
+    let saved = json!({ "base_revision": base, "path": "saved.json" });
+    asked("open", "open_project", saved);
+    assert_eq!(reached, commands());
 }

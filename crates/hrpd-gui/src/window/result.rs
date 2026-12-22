@@ -108,7 +108,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
             let off = (one.value - one.restraint.target) / one.restraint.sigma;
             let text = format!(
                 "{}: now {}, {off:+.1} σ off",
-                crate::restraints::text(&one.restraint),
+                hrpd_mcp::restraints::text(&one.restraint),
                 cells::number(one.value)
             );
             ui.label(text);

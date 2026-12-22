@@ -215,7 +215,7 @@ pub fn describe(origin: &Origin) -> String {
         Command::AddPhase { name, path } => format!("phase {name} from {}", path.display()),
         Command::SetRestraints(restraints) => match restraints.len() {
             0 => "no restraints".into(),
-            1 => format!("restraint {}", crate::restraints::text(&restraints[0])),
+            1 => format!("restraint {}", hrpd_mcp::restraints::text(&restraints[0])),
             count => format!("{count} restraints"),
         },
         Command::Restore { revision } => format!("back to {revision}"),
@@ -303,7 +303,7 @@ fn fields(path: &str, from: &Value, to: &Value, all: &mut Vec<Difference>) {
         (Value::Array(_), Value::Array(_)) if path == "restraints" => {
             let texts = |value: &Value| {
                 let all: Vec<Restraint> = serde_json::from_value(value.clone()).unwrap_or_default();
-                let texts: Vec<String> = all.iter().map(crate::restraints::text).collect();
+                let texts: Vec<String> = all.iter().map(hrpd_mcp::restraints::text).collect();
                 match texts.is_empty() {
                     true => "none".into(),
                     false => texts.join("; "),

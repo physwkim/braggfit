@@ -1,7 +1,7 @@
 //! Numbers and limits as text, and back.
 
 use hrpd_engine::{Formula, State};
-pub use hrpd_mcp::view::number;
+pub use hrpd_mcp::view::{number, parse_value};
 
 /// Shown where nobody edits: as many digits as the uncertainty leaves.
 pub fn value(value: f64, esd: Option<f64>) -> String {
@@ -21,20 +21,6 @@ pub fn uncertainty(esd: Option<f64>) -> String {
         let rounded: f64 = format!("{esd:.1e}").parse().unwrap_or(esd);
         number(rounded)
     })
-}
-
-/// A number, which may carry its uncertainty in brackets as in 4.1569(3).
-pub fn parse_value(text: &str) -> Result<f64, String> {
-    let text = text.trim();
-    let digits = match text.split_once('(') {
-        Some((digits, esd)) if esd.ends_with(')') => digits,
-        _ => text,
-    };
-    let value: Result<f64, _> = digits.parse();
-    value
-        .ok()
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| format!("“{text}” is not a number"))
 }
 
 /// `None` for an empty text.

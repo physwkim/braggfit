@@ -185,9 +185,10 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 |---|---|
 | `open_project`, `load_data`, `import_model` | 프로젝트, 병합 패턴, CIF·PCR 열기 |
 | `list_parameters`, `set_parameters` | 변수 조회, 값·고정·자유·범위·종속식 변경 |
-| `list_models`, `set_model` | 고를 수 있는 모델 조회, 상·패턴별 모델 변경 |
+| `list_models`, `set_model` | 고를 수 있는 모델 조회, 상·패턴별 모델, 대칭, 고정 강도, 산란 인자, 구속 조건, 강체 변경 |
 | `refine`, `job_status`, `cancel` | 정련 시작(작업 번호를 바로 돌려줌), 진행 확인, 중단 |
 | `get_result` | R 값, 변수와 오차, 큰 상관, 수렴 여부, 잔차가 큰 구간 |
+| `geometry` | 거리와 각도, 오차. 그대로 구속 조건으로 쓸 수 있음 |
 | `plot` | 지정한 각도 범위의 그림(PNG) |
 | `list_snapshots`, `compare`, `revert` | 기록 조회, 비교, 되돌리기 |
 | `run_sequence` | 여러 데이터 순차 정련 |

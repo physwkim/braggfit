@@ -112,6 +112,20 @@ pub fn number(value: f64) -> String {
     }
 }
 
+/// A number, which may carry its uncertainty in brackets as in 4.1569(3).
+pub fn parse_value(text: &str) -> Result<f64, String> {
+    let text = text.trim();
+    let digits = match text.split_once('(') {
+        Some((digits, esd)) if esd.ends_with(')') => digits,
+        _ => text,
+    };
+    let value: Result<f64, _> = digits.parse();
+    value
+        .ok()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| format!("“{text}” is not a number"))
+}
+
 /// What speaks against a result, the gravest first.
 pub fn problems(report: &Report, params: &Params) -> Vec<String> {
     let mut found = Vec::new();

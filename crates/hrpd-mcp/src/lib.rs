@@ -8,6 +8,7 @@ use hrpd_engine::State;
 use hrpd_project::Project;
 use rmcp::ServiceExt as _;
 
+mod bodies;
 mod cif;
 mod curves;
 mod folders;
@@ -15,6 +16,7 @@ mod http;
 mod models;
 mod pcr;
 mod plot;
+pub mod restraints;
 mod result;
 mod tools;
 pub mod view;

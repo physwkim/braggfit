@@ -2,7 +2,7 @@
 
 use hrpd_engine::{Image, Quantity, Restraint};
 
-use crate::cells;
+use crate::result::parse_value;
 
 pub const EXAMPLE: &str = "A: Si - O 1-x,y,z = 1.61 ± 0.01 is a distance in phase A, three atoms \
                            make an angle at the second; sum: 1 A/x + 2 A/y = 1 ± 0.01";
@@ -33,7 +33,7 @@ pub fn parse(text: &str) -> Result<Restraint, String> {
     let quantity = if kind == "sum" {
         let term = |term: &str| {
             let (factor, name) = term.trim().split_once(' ').ok_or_else(form)?;
-            Ok::<_, String>((cells::parse_value(factor)?, name.trim().to_owned()))
+            Ok::<_, String>((parse_value(factor)?, name.trim().to_owned()))
         };
         Quantity::Sum(rest.split(" + ").map(term).collect::<Result<_, _>>()?)
     } else {
@@ -53,8 +53,8 @@ pub fn parse(text: &str) -> Result<Restraint, String> {
     };
     Ok(Restraint {
         quantity,
-        target: cells::parse_value(target)?,
-        sigma: cells::parse_value(sigma)?,
+        target: parse_value(target)?,
+        sigma: parse_value(sigma)?,
     })
 }
 
