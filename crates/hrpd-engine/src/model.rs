@@ -25,6 +25,8 @@ pub struct Phase {
     /// What `structure` was read from, before a refinement moved it.
     cif: Arc<str>,
     pub(crate) structure: CifStructure,
+    /// What the space group was generated from in place of that of the CIF, or nothing.
+    pub(crate) symmetry: Vec<String>,
     pub anomalous: Anomalous,
     /// Coherent neutron scattering lengths (fm) by site label, in place of the tabulated ones.
     pub lengths: BTreeMap<String, f64>,
@@ -66,6 +68,7 @@ impl Phase {
             name: name.to_owned(),
             cif,
             structure: read.structure,
+            symmetry: Vec::new(),
             anomalous: Anomalous::default(),
             lengths: BTreeMap::new(),
             own_widths: false,

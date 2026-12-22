@@ -125,6 +125,9 @@ differ in size or strain. With widths of every phase free, those of the pattern 
 and kept to the site symmetry; a CIF that gives Uani or Bani does so by itself. A tensor that is not positive
 definite is reported.
 
+`symmetry = ["C", "-x,-y,-z", "x,-y,z+1/2"]` under `[[phase]]` gives the phase the smallest space group with these
+operations and lattices in place of that of the CIF, for settings without a symbol.
+
 `intensities = { path = "h.int", amount = "area" }` under `[[phase]]` puts the reflections of a file in the place of its
 atoms, so that only scale, cell and profile are refined: two title lines, then h k l multiplicity value. `amount` is
 `"area"` (as extracted, corrections included), `"strength"` (multiplicity × |F|²), `"amplitude"` (|F|) or

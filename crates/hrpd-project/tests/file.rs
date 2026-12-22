@@ -176,6 +176,11 @@ fn everything() -> Project {
     ] {
         project.execute(command).unwrap();
     }
+    let operations = ["-x,1/2+y,1/2-z".into()].to_vec();
+    let phase = "g".into();
+    project
+        .execute(Command::SetSymmetry { phase, operations })
+        .unwrap();
     let ai = Caller {
         author: Author::Ai,
         base: None,

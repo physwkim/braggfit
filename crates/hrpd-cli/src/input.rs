@@ -392,6 +392,9 @@ struct PhaseFile {
     particle_um: Option<f64>,
     /// In place of that of the instrument.
     shape: Option<PeakShape>,
+    /// Operations and lattices that generate a space group in place of that of the CIF.
+    #[serde(default)]
+    symmetry: Vec<String>,
     /// In place of those of the atoms.
     intensities: Option<IntensitiesEntry>,
 }
@@ -512,6 +515,9 @@ impl PhaseFile {
                 }
             }
             phase.set_anisotropic(|label| patterns.iter().any(|p| matches(p, label)))?;
+        }
+        if !self.symmetry.is_empty() {
+            phase.set_symmetry(&self.symmetry)?;
         }
         if let Some(IntensitiesEntry { path, amount }) = &self.intensities {
             let path = directory.join(path);
@@ -959,6 +965,16 @@ mod tests {
             let error = anomalous(entry).unwrap_err().to_string();
             assert!(error.starts_with(message), "{error}");
         }
+    }
+
+    #[test]
+    fn a_phase_takes_the_space_group_of_its_operations() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let input = format!("{text}\nsymmetry = [\"-x, y+1/2, -z+1/2\"]");
+        let input: Input = toml::from_str(&input).unwrap();
+        let project = input.project(&directory).unwrap();
+        assert!(project.snapshot().params.contains_key("g/beta"));
     }
 
     #[test]

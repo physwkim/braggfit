@@ -204,8 +204,36 @@ impl Phase {
         &self.structure.space_group
     }
 
-    /// Takes the place of the group of the CIF; cell and displacements have to obey it.
-    pub fn set_space_group(&mut self, group: SpaceGroup) -> Result<(), EngineError> {
+    /// What [`Self::set_symmetry`] was given; nothing for the group of the CIF.
+    #[must_use]
+    pub fn symmetry(&self) -> &[String] {
+        &self.symmetry
+    }
+
+    /// Gives the phase the smallest space group with these operations (`x+1/2, -y, z`) and lattices
+    /// (`C`), or without any that of its CIF. Cell and displacements have to obey it.
+    pub fn set_symmetry(&mut self, generators: &[String]) -> Result<(), EngineError> {
+        let group = if generators.is_empty() {
+            Self::from_cif_text(&self.name, self.cif().clone())?
+                .structure
+                .space_group
+        } else {
+            let mut operations = Vec::new();
+            for text in generators {
+                let mut letters = text.trim().chars();
+                match (letters.next(), letters.next()) {
+                    (Some(lattice), None) => operations.extend(centring(lattice)?),
+                    _ => operations.push(parse_operation(text)?),
+                }
+            }
+            space_group(&operations)?
+        };
+        self.set_space_group(group)?;
+        self.symmetry = generators.to_vec();
+        Ok(())
+    }
+
+    fn set_space_group(&mut self, group: SpaceGroup) -> Result<(), EngineError> {
         let cell = self.structure.cell;
         LatticeParameterization::new(group.clone(), cell)
             .map_err(|error| unsupported(format!("{}: {error}", self.name)))?;

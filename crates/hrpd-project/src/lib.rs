@@ -208,6 +208,13 @@ pub enum Command {
         name: String,
         path: PathBuf,
     },
+    /// Gives a phase, in every pattern, the smallest space group with these operations
+    /// (`x+1/2, -y, z`) and lattices (`C`), or without any that of its CIF. Parameters that only the
+    /// new group has start from the CIF.
+    SetSymmetry {
+        phase: String,
+        operations: Vec<String>,
+    },
     /// Gives a phase of a pattern intensities in place of those of its atoms, or the atoms back.
     SetIntensities {
         pattern: String,
@@ -504,6 +511,7 @@ impl Project {
             | Command::LoadBackground { .. }
             | Command::LoadData { .. }
             | Command::AddPhase { .. }
+            | Command::SetSymmetry { .. }
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
@@ -752,6 +760,28 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             for (name, param) in hrpd_engine::initial_parameters(&*next.experiment)? {
                 next.params.entry(name).or_insert(param);
             }
+        }
+        Command::SetSymmetry { phase, operations } => {
+            let mut found = false;
+            for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+                let setup = &mut member.setup;
+                let Ok(own) = phase_mut(setup, phase) else {
+                    continue;
+                };
+                own.set_symmetry(operations)?;
+                found = true;
+                // They hold what the old group allows.
+                let terms = specs(setup)?.into_iter();
+                let terms = terms.map(|spec| spec.build(&setup.phases));
+                setup.terms = terms.collect::<Result<_, _>>()?;
+            }
+            if !found {
+                return Err(EngineError::Unsupported(format!(
+                    "no phase is named {phase}"
+                )));
+            }
+            let common = Arc::clone(&next.experiment);
+            renew(&mut next, current, &common)?;
         }
         Command::SetIntensities {
             pattern,

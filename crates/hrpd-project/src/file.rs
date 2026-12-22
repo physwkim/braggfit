@@ -106,6 +106,9 @@ struct SavedPhase {
     /// Since version 7.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     intensities: Option<Listing>,
+    /// Since version 7.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    symmetry: Vec<String>,
 }
 
 fn by_human(author: &Author) -> bool {
@@ -187,6 +190,7 @@ fn save_member(
         particle_um: phase.particle_um,
         shape: phase.shape,
         intensities: phase.intensities.clone(),
+        symmetry: phase.symmetry().to_vec(),
     });
     Ok(SavedMember {
         name: name.clone(),
@@ -256,6 +260,8 @@ fn load_member(
         let mut phase = phase.map_err(|error| error.to_string())?;
         let restored = phase.restore(own.cell, &own.sites);
         restored.map_err(|error| error.to_string())?;
+        let symmetry = phase.set_symmetry(&own.symmetry);
+        symmetry.map_err(|error| error.to_string())?;
         phase.anomalous = own.anomalous;
         phase.lengths = own.lengths;
         phase.own_widths = own.own_widths;

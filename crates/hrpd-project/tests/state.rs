@@ -83,6 +83,47 @@ fn a_phase_takes_given_intensities_and_its_atoms_back() {
 }
 
 #[test]
+fn a_phase_takes_another_space_group_and_that_of_its_cif_back() {
+    let project = project(50);
+    let strain = TermSpec::Strain {
+        phase: 0,
+        strain: 1.0e-3,
+        mixing: 0.5,
+    };
+    project
+        .execute(Command::SetTerms {
+            pattern: "pattern".into(),
+            terms: vec![strain],
+        })
+        .unwrap();
+    project
+        .execute(Command::Set {
+            name: "g/a".into(),
+            value: 6.01,
+        })
+        .unwrap();
+    let before = values(&project, "g/");
+    let set = |operations: &[&str]| Command::SetSymmetry {
+        phase: "g".into(),
+        operations: operations.iter().map(ToString::to_string).collect(),
+    };
+    for (operations, message) in [
+        (&["-y,x,z"][..], "g: "),
+        (&["x+y,y,z"], "belong to no space group"),
+        (&["Q"], "no lattice"),
+    ] {
+        let error = project.execute(set(operations)).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+    project.execute(set(&["-x,1/2+y,1/2-z"])).unwrap();
+    assert_eq!(values(&project, "g/beta"), [("g/beta".into(), 90.0)]);
+    assert_eq!(values(&project, "g/a")[0].1, 6.01);
+    assert!(values(&project, "g/s").len() > before.iter().filter(|p| p.0.contains("/s")).count());
+    project.execute(set(&[])).unwrap();
+    assert_eq!(values(&project, "g/"), before);
+}
+
+#[test]
 fn only_a_converged_refinement_is_committed() {
     for (max_iterations, converges) in [(1, false), (100, true)] {
         let project = project(max_iterations);

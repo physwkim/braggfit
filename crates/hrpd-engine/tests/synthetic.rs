@@ -440,6 +440,27 @@ const OWN_WIDTHS: Case = Case {
     ..RIETVELD
 };
 
+/// P 21 written down for atoms whose CIF is in P 21 21 21: β is free then.
+const WRITTEN: Case = Case {
+    prepare: |setup| {
+        let operations = ["-x, y+1/2, -z+1/2".to_owned()];
+        setup.phases[0].set_symmetry(&operations).unwrap();
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/beta", 90.313),
+        ("g/Pb1/x", 0.152),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// Areas of LaB6 made up for the test, in the place of its atoms.
 const GIVEN: Case = Case {
     prepare: |setup| {
@@ -774,6 +795,16 @@ fn plate_recovers_the_truth() {
 #[test]
 fn plate_pulls_are_standard_normal() {
     pulls_are_standard_normal(&PLATE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn a_written_group_recovers_the_truth() {
+    recovers_the_truth(&WRITTEN);
+}
+
+#[test]
+fn a_written_group_has_standard_normal_pulls() {
+    pulls_are_standard_normal(&WRITTEN, [0.432, 0.705, 1.316]);
 }
 
 #[test]

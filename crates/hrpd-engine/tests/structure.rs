@@ -56,13 +56,8 @@ fn written_operations_give_the_pattern_of_the_symbol() {
     let named = setup("corundum");
     let params = params(&named, &PROFILE);
     let mut written = named.clone();
-    let mut operations = centring('R').unwrap();
-    operations.push(inversion().unwrap());
-    for text in ["-y,x-y,z", "y,x,-z+1/2"] {
-        operations.push(parse_operation(text).unwrap());
-    }
-    let group = space_group(&operations).unwrap();
-    written.phases[0].set_space_group(group).unwrap();
+    let operations = ["R", "-x,-y,-z", "-y,x-y,z", "y,x,-z+1/2"].map(String::from);
+    written.phases[0].set_symmetry(&operations).unwrap();
     assert_same(
         &calculate(&named, &params).unwrap().calculated,
         &calculate(&written, &params).unwrap().calculated,
