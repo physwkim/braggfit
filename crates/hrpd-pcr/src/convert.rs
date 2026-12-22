@@ -1487,7 +1487,19 @@ fn structure(
             log.fatal(issue.line, &issue.item, issue.reason);
             return None;
         }
-        Some(Ok(average)) => Some(average),
+        Some(Ok(average)) => {
+            let unit = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+            let members = average.1.group.operations();
+            let lattice = members.iter().filter(|o| o.rotation() == unit).count();
+            if lattice == 1 && !symbol.item.starts_with(['P', 'p']) {
+                let reason = format!(
+                    "{}: no centring among the generators, so the lattice is primitive, as in FullProf",
+                    symbol.item
+                );
+                log.note(symbol.line, "superspace group", reason);
+            }
+            Some(average)
+        }
         None => None,
     };
     let known = match average {

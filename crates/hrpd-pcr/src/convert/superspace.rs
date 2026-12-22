@@ -23,15 +23,11 @@ fn written(generator: &str) -> String {
     generator.to_lowercase().replace('t', "x4").replace(' ', "")
 }
 
-/// The space group of the average structure.
+/// The space group of the average structure. The program takes no lattice from the symbol: a centring
+/// is one of the generators.
 pub fn average(superspace: &Superspace, symbol: &str) -> Result<(SpaceGroupInfo, Own), Issue> {
     let line = superspace.generators[0].line;
     let refuse = |reason: &str| Issue::new(line, "superspace group", format!("{symbol}: {reason}"));
-    if !symbol.starts_with(['P', 'p']) {
-        return Err(refuse(
-            "a centred lattice in superspace; give it a primitive cell",
-        ));
-    }
     let mut operators = Vec::new();
     for generator in &superspace.generators {
         let item: Vec<&str> = generator.item.split(',').take(3).collect();

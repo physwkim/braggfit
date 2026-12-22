@@ -2,7 +2,7 @@
 
 use std::f64::consts::TAU;
 
-use hrpd_pcr::{Input, Options, Pcr, convert_with};
+use hrpd_pcr::{Conversion, Input, Options, Pcr, convert_with};
 
 const MADE_UP: &str = include_str!("data/magnetic.pcr");
 const TABLE: &str = r#"{
@@ -92,14 +92,18 @@ impl Phase {
     }
 
     fn convert(&self) -> Result<toml::Table, String> {
+        let made = self.conversion()?;
+        Ok(made.files[0].1.parse().unwrap())
+    }
+
+    fn conversion(&self) -> Result<Conversion, String> {
         let pcr = Pcr::parse(&self.text()).map_err(|e| e.to_string())?.pcr;
         let input = Input {
             magnetic_form_factors: Some(TABLE.to_owned()),
             ..Input::default()
         };
-        let made = convert_with(&pcr, &[input], &Options::default())
-            .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())?;
-        Ok(made.files[0].1.parse().unwrap())
+        convert_with(&pcr, &[input], &Options::default())
+            .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect())
     }
 
     fn project(&self) -> toml::Table {
@@ -193,6 +197,42 @@ fn mean_and_wave_of_a_threefold_axis() {
     }
 }
 
+/// A body centring that shifts the wave by half a turn as well, on a site it moves elsewhere.
+#[test]
+fn a_centring_is_one_of_the_generators() {
+    let notes = |phase: &Phase| {
+        let made = phase.conversion().unwrap_or_else(|e| panic!("{e}"));
+        let notes: Vec<String> = made.notes.iter().map(|n| n.to_string()).collect();
+        (made, notes.concat())
+    };
+    let centred = Phase {
+        symbol: "R3(0,0,g)t",
+        generators: "generators -y,x-y,z,t+1/3,+1;  x+2/3,y+1/3,z+1/3,t+1/2,+1\n",
+        ..Phase::default()
+    };
+    let (made, said) = notes(&centred);
+    assert!(!said.contains("no centring"), "{said}");
+    let project: toml::Table = made.files[0].1.parse().unwrap();
+    let operations = modulated(&project)["operations"].as_array().unwrap();
+    let written = operations
+        .iter()
+        .any(|o| o.as_str() == Some("x+2/3,y+1/3,z+1/3,x4+1/2,+1"));
+    assert!(written, "{operations:?}");
+    let generators = |project: &toml::Table| {
+        let phase = &project["phase"].as_array().unwrap()[1];
+        phase["symmetry"].as_array().unwrap().len()
+    };
+    assert_eq!(generators(&project), 2);
+    let by_name = Phase {
+        symbol: "R3(0,0,g)t",
+        ..Phase::default()
+    };
+    let (made, said) = notes(&by_name);
+    assert!(said.contains("no centring"), "{said}");
+    let project: toml::Table = made.files[0].1.parse().unwrap();
+    assert_eq!(generators(&project), 1);
+}
+
 #[test]
 fn harmonics_that_are_not_given_are_zero() {
     let waves = [
@@ -267,13 +307,6 @@ fn what_has_no_counterpart_is_refused() {
         let reason = phase.refusal();
         assert!(reason.contains(what), "{reason}");
     };
-    refused(
-        Phase {
-            symbol: "R3(0,0,g)t",
-            ..Phase::default()
-        },
-        "centred lattice",
-    );
     refused(
         Phase {
             limit: 0.2,
