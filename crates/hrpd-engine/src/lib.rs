@@ -4,6 +4,7 @@ mod absorption;
 mod anomalous;
 mod displacement;
 mod fit;
+mod form_factors;
 #[cfg(test)]
 #[path = "../tests/made/mod.rs"]
 mod made;
@@ -21,6 +22,7 @@ mod tie;
 
 pub use absorption::Capillary;
 pub use anomalous::Anomalous;
+pub use form_factors::form_factor;
 pub use model::{
     Cancel, Fraction, Line, Outcome, Param, Params, Phase, Sampling, Setup, Site, State, Status,
     Value, Weighting,
