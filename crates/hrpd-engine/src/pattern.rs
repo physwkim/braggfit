@@ -1709,8 +1709,8 @@ impl<'a> Model<'a> {
             )))
         };
         match (widths.variance.value, widths.lorentzian.value) {
-            (variance, _) if variance < 0.0 => refuse("Gaussian variance (deg²)", variance),
-            (_, fwhm) if fwhm < 0.0 => refuse("Lorentzian width (degrees)", fwhm),
+            (variance, _) if variance < 0.0 => refuse("Gaussian variance", variance),
+            (_, fwhm) if fwhm < 0.0 => refuse("Lorentzian width", fwhm),
             _ => Ok(widths),
         }
     }
@@ -2518,8 +2518,8 @@ impl<'a> Model<'a> {
             .filter(|[low, high]| first < *low || *high < last)
             .map(|[low, high]| {
                 format!(
-                    "the background is given from {low:.2} to {high:.2}° and the data go from \
-                     {first:.2} to {last:.2}°: it is a guess beyond"
+                    "the background is given from {low:.2} to {high:.2} and the data go from \
+                     {first:.2} to {last:.2}: it is a guess beyond"
                 )
             })
             .chain(self.terms.warnings([first, last]))
@@ -2955,7 +2955,7 @@ fn evenly_spaced(two_theta: &[f64], window: usize) -> Result<(), EngineError> {
     let refuse = |reason: String| Err(EngineError::Unsupported(reason));
     if let Some((_, x)) = two_theta.iter().enumerate().find(|&point| off(point)) {
         return refuse(format!(
-            "the background filter needs evenly spaced data, which these are not at 2θ = {x:.4}°"
+            "the background filter needs evenly spaced data, which these are not at {x:.4}"
         ));
     }
     // A wave has two points or more; a shorter window would leave nothing to fit.
