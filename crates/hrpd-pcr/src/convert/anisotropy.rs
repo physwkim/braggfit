@@ -1,0 +1,865 @@
+//! Sizes, strains and peak shifts that depend on the direction in the crystal.
+
+use std::collections::BTreeMap;
+
+use phasesmith_crystallography::SpaceGroup;
+
+use super::links::{Links, Unit};
+use super::{Log, Member, is_active};
+use crate::model::{Block, Coded, Param};
+use crate::text::{At, Number};
+
+type Rotation = [[i32; 3]; 3];
+/// Coefficients by the powers of h, k, l.
+type Form = BTreeMap<[u8; 3], f64>;
+
+fn value(param: Param) -> f64 {
+    param.item.value.get()
+}
+
+fn product(a: &Form, b: &Form) -> Form {
+    let mut all = Form::new();
+    for (p, x) in a {
+        for (q, y) in b {
+            *all.entry(std::array::from_fn(|i| p[i] + q[i])).or_default() += x * y;
+        }
+    }
+    all
+}
+
+/// The mean of a form over the equivalent reflections.
+fn mean(form: &Form, rotations: &[Rotation]) -> Form {
+    let mut sum = Form::new();
+    for rotation in rotations {
+        for (powers, x) in form {
+            let mut image = Form::from([([0; 3], x / rotations.len() as f64)]);
+            for (j, &power) in powers.iter().enumerate() {
+                let index = Form::from([
+                    ([1, 0, 0], f64::from(rotation[0][j])),
+                    ([0, 1, 0], f64::from(rotation[1][j])),
+                    ([0, 0, 1], f64::from(rotation[2][j])),
+                ]);
+                for _ in 0..power {
+                    image = product(&image, &index);
+                }
+            }
+            for (powers, x) in image {
+                *sum.entry(powers).or_default() += x;
+            }
+        }
+    }
+    sum.retain(|_, x| x.abs() > 1.0e-9);
+    sum
+}
+
+/// The powers that name the parameters of a project: the first of each independent form with the
+/// symmetry of the crystal, few odd powers and high ones before the others. In the form of one
+/// parameter the powers of the others have the coefficient 0.
+fn names(rotations: &[Rotation], degree: u8) -> Vec<[u8; 3]> {
+    let mut all: Vec<[u8; 3]> = (0..=degree)
+        .flat_map(|h| (0..=degree - h).map(move |k| [h, k, degree - h - k]))
+        .collect();
+    all.sort_by_key(|&powers| {
+        let mut falling = powers;
+        falling.sort_unstable();
+        falling.reverse();
+        let odd = powers.iter().filter(|&p| p % 2 == 1).count();
+        (odd, std::cmp::Reverse((falling, powers)))
+    });
+    let mut forms: Vec<Form> = all
+        .iter()
+        .map(|&powers| mean(&Form::from([(powers, 1.0)]), rotations))
+        .collect();
+    let mut found = Vec::new();
+    for powers in all {
+        let size = |form: &Form| form.get(&powers).map_or(0.0, |x| x.abs());
+        let Some(best) =
+            (0..forms.len()).max_by(|&a, &b| size(&forms[a]).total_cmp(&size(&forms[b])))
+        else {
+            break;
+        };
+        if size(&forms[best]) < 1.0e-9 {
+            continue;
+        }
+        let pivot = forms.swap_remove(best);
+        for form in &mut forms {
+            let factor = form.get(&powers).map_or(0.0, |x| x / pivot[&powers]);
+            for (powers, x) in &pivot {
+                *form.entry(*powers).or_default() -= factor * x;
+            }
+        }
+        found.push(powers);
+    }
+    found
+}
+
+/// The forms of the program's parameters, in its order. A form is written as the powers with their
+/// coefficients.
+type List = &'static [&'static [(&'static str, f64)]];
+
+macro_rules! single {
+    ($($powers:literal)*) => { &[$(&[($powers, 1.0)]),*] };
+}
+
+const TRICLINIC: List = single!(
+    "400" "040" "004" "220" "202" "022" "211" "121" "112" "310" "301" "130" "103" "013" "031"
+);
+const MONOCLINIC_B: List = single!("400" "040" "004" "220" "202" "022" "121" "301" "103");
+const MONOCLINIC_C: List = single!("400" "040" "004" "220" "202" "022" "112" "310" "130");
+const ORTHORHOMBIC: List = single!("400" "040" "004" "220" "202" "022");
+const TETRAGONAL: List = &[
+    &[("400", 1.0), ("040", 1.0)],
+    &[("004", 1.0)],
+    &[("220", 1.0)],
+    &[("202", 1.0), ("022", 1.0)],
+];
+const HEXAGONAL_400: &[(&str, f64)] = &[
+    ("400", 1.0),
+    ("310", 2.0),
+    ("220", 3.0),
+    ("130", 2.0),
+    ("040", 1.0),
+];
+const HEXAGONAL_112: &[(&str, f64)] = &[("202", 1.0), ("112", 1.0), ("022", 1.0)];
+const HEXAGONAL: List = &[HEXAGONAL_400, &[("004", 1.0)], HEXAGONAL_112];
+const TRIGONAL: List = &[
+    HEXAGONAL_400,
+    &[("004", 1.0)],
+    HEXAGONAL_112,
+    &[
+        ("211", 1.0),
+        ("121", -1.0),
+        ("301", 2.0 / 3.0),
+        ("031", -2.0 / 3.0),
+    ],
+];
+const CUBIC: List = &[
+    &[("400", 1.0), ("040", 1.0), ("004", 1.0)],
+    &[("220", 1.0), ("202", 1.0), ("022", 1.0)],
+];
+
+/// By the number of the Laue class, as measured on the widths and angles the program prints.
+fn quartic(model: i32) -> Option<List> {
+    Some(match model {
+        1 => TRICLINIC,
+        2 => MONOCLINIC_B,
+        -2 => MONOCLINIC_C,
+        3 => ORTHORHOMBIC,
+        4 | 5 => TETRAGONAL,
+        6 | 7 => TRIGONAL,
+        8..=12 => HEXAGONAL,
+        13 | 14 => CUBIC,
+        _ => return None,
+    })
+}
+
+fn quadratic(model: i32) -> Option<List> {
+    Some(match model {
+        1 => single!("200" "020" "002" "011" "101" "110"),
+        2 => single!("200" "020" "002" "101"),
+        -2 => single!("200" "020" "002" "110"),
+        3 => single!("200" "020" "002"),
+        4 | 5 => &[&[("200", 1.0), ("020", 1.0)], &[("002", 1.0)]],
+        6..=12 => &[&[("200", 1.0), ("110", 1.0), ("020", 1.0)], &[("002", 1.0)]],
+        // The program adds hk + hl + kl, which is not cubic.
+        13 | 14 => &[&[
+            ("200", 1.0),
+            ("020", 1.0),
+            ("002", 1.0),
+            ("110", 1.0),
+            ("101", 1.0),
+            ("011", 1.0),
+        ]],
+        _ => return None,
+    })
+}
+
+/// The program's generalised size: the products of two indices count twice.
+const SIZES: List = &[
+    &[("200", 1.0)],
+    &[("020", 1.0)],
+    &[("002", 1.0)],
+    &[("011", 2.0)],
+    &[("101", 2.0)],
+    &[("110", 2.0)],
+];
+
+fn powers(text: &str) -> [u8; 3] {
+    let digits = text.as_bytes();
+    std::array::from_fn(|i| digits[i] - b'0')
+}
+
+fn label([h, k, l]: [u8; 3]) -> String {
+    format!("{h}{k}{l}")
+}
+
+/// Harmonics of a size model in the program's order. For 15 that is not the order of the manual.
+fn harmonics(model: i32) -> Option<(usize, &'static [&'static str])> {
+    Some(match model {
+        15 => (
+            4,
+            &[
+                "0_0", "2_0", "2_2+", "2_2-", "4_0", "4_2+", "4_2-", "4_4+", "4_4-",
+            ],
+        ),
+        16 => (6, &["0_0", "2_0", "4_0", "4_3-", "6_0", "6_3-", "6_6+"]),
+        17 => (8, &["0_0", "4_0", "6_0", "6_2+", "8_0"]),
+        18 => (4, &["0_0", "2_0", "2_2+", "4_0", "4_2+", "4_4+"]),
+        19 => (6, &["0_0", "2_0", "4_0", "6_0", "6_6+", "6_6-"]),
+        20 => (4, &["0_0", "2_0", "4_0", "4_3+", "4_3-"]),
+        21 => (
+            6,
+            &["0_0", "2_0", "4_0", "4_4+", "4_4-", "6_0", "6_4+", "6_4-"],
+        ),
+        22 => (2, &["0_0"]),
+        _ => return None,
+    })
+}
+
+/// A harmonic of the program is 1 at its highest, one of the engine has the mean square 1.
+fn highest(model: i32, name: &str) -> Option<f64> {
+    let value = match (model, name) {
+        (_, "0_0") => 1.0,
+        (17, "4_0") => 0.436_435_780,
+        (17, "6_0") => 0.441_261_304,
+        (17, "6_2+") => 0.479_760_180,
+        (17, "8_0") => 0.337_763_681,
+        // The program multiplies these by another function of the azimuth than the manual says.
+        (21, "4_4+" | "6_4+") => return None,
+        // Its azimuth goes the other way round.
+        (15, "2_2+" | "2_2-") => -0.516_397_779,
+        (15, "4_2+" | "4_2-") => -0.463_777_062,
+        (_, "2_0") => 0.447_213_595,
+        (_, "2_2+") => 0.516_397_779,
+        (_, "4_0") => 0.333_333_333,
+        (_, "4_2+") => 0.463_777_062,
+        (_, "4_3+" | "4_3-") => 0.490_713_287,
+        (_, "4_4+" | "4_4-") => 0.450_748_936,
+        (_, "6_0") => 0.277_350_098,
+        (_, "6_3-") => 0.433_872_210,
+        (_, "6_4-") => 0.456_632_875,
+        (_, "6_6+" | "6_6-") => 0.412_911_819,
+        _ => return None,
+    };
+    Some(value)
+}
+
+/// Which reflections a rule chooses: n₁h + n₂k + n₃l = n₄n + n₅.
+struct Rule {
+    coefficients: [i32; 3],
+    modulus: i32,
+    remainder: i32,
+    size: Param,
+}
+
+impl Rule {
+    /// `None` for a line that changes nothing.
+    fn new(line: &At<Vec<Number>>) -> Result<Option<Self>, &'static str> {
+        let items = &line.item;
+        let [n1, n2, n3, n4, n5, value, code] = items[items.len() - 7..] else {
+            unreachable!("seven items")
+        };
+        let size = At {
+            line: line.line,
+            item: Coded { value, code },
+        };
+        if !is_active(size) {
+            return Ok(None);
+        }
+        let whole = |n: Number| match n.get() {
+            n if n.fract() == 0.0 && n.abs() < 1000.0 => Ok(n as i32),
+            _ => Err("a rule with fractions"),
+        };
+        let rule = Self {
+            coefficients: [whole(n1)?, whole(n2)?, whole(n3)?],
+            modulus: whole(n4)?.abs(),
+            remainder: whole(n5)?,
+            size,
+        };
+        match rule.coefficients {
+            [0, 0, 0] => Err("a rule without indices"),
+            _ => Ok(Some(rule)),
+        }
+    }
+
+    fn holds(&self, hkl: [i32; 3]) -> bool {
+        let sum: i32 = self.coefficients.iter().zip(hkl).map(|(n, h)| n * h).sum();
+        match self.modulus {
+            0 => sum == self.remainder,
+            modulus => (sum - self.remainder).rem_euclid(modulus) == 0,
+        }
+    }
+
+    fn toml(&self) -> String {
+        format!(
+            "rule = {{ coefficients = {:?}, modulus = {}, remainder = {} }}",
+            self.coefficients, self.modulus, self.remainder
+        )
+    }
+}
+
+/// Reflections enough to compare rules with numbers up to about 10.
+fn reflections() -> impl Iterator<Item = [i32; 3]> {
+    const FAR: i32 = 12;
+    (-FAR..=FAR)
+        .flat_map(|h| (-FAR..=FAR).flat_map(move |k| (-FAR..=FAR).map(move |l| [h, k, l])))
+        .filter(|&hkl| hkl != [0; 3])
+}
+
+fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
+    std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
+}
+
+/// The program applies a rule to one of the equivalent reflections, the engine to all.
+fn check_rules(rules: &[Rule], rotations: &[Rotation]) -> Result<(), &'static str> {
+    for hkl in reflections() {
+        for rule in rules {
+            let holds = rule.holds(hkl);
+            if rotations.iter().any(|r| rule.holds(image(hkl, r)) != holds) {
+                return Err("a rule that tells equivalent reflections apart");
+            }
+        }
+        if rules.iter().filter(|r| r.holds(hkl)).count() > 1 {
+            return Err("two rules for the same reflections, of which the first counts");
+        }
+    }
+    Ok(())
+}
+
+/// The lattice vector at right angles to the planes, if there is a short one, for a direction that
+/// is the same for all equivalent reflections.
+fn normal(
+    line: &At<Vec<Number>>,
+    metric: &[[f64; 3]; 3],
+    rotations: &[Rotation],
+) -> Result<[i32; 3], &'static str> {
+    let planes: Vec<f64> = line.item.iter().map(|v| v.get()).collect();
+    if planes.iter().any(|v| v.fract() != 0.0) || planes.iter().all(|&v| v == 0.0) {
+        return Err("a direction that is not three integers");
+    }
+    let indices: [i32; 3] = std::array::from_fn(|i| planes[i] as i32);
+    let opposite = indices.map(|v| -v);
+    let same = |r: &Rotation| [indices, opposite].contains(&image(indices, r));
+    if !rotations.iter().all(same) {
+        return Err("a direction that tells equivalent reflections apart");
+    }
+    let vector: [f64; 3] = std::array::from_fn(|i| (0..3).map(|j| metric[i][j] * planes[j]).sum());
+    let longest = vector.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    (1..=12)
+        .map(|n| vector.map(|v| f64::from(n) * v / longest))
+        .find(|v| v.iter().all(|v| (v - v.round()).abs() < 1.0e-4))
+        .map(|v| v.map(|v| v.round() as i32))
+        .ok_or("a direction at right angles to no simple lattice vector")
+}
+
+/// Rows of the lines of a phase about directions, in the order of the file.
+struct Reader<'a> {
+    blocks: std::slice::Iter<'a, Block>,
+}
+
+impl<'a> Reader<'a> {
+    fn coded(&mut self, count: usize) -> Vec<Param> {
+        let mut all = Vec::new();
+        while all.len() < count {
+            let Some(Block::Coded(params)) = self.blocks.next() else {
+                unreachable!("the reader has checked the lines")
+            };
+            all.extend_from_slice(params);
+        }
+        all
+    }
+
+    fn plain(&mut self, count: usize) -> Vec<&'a At<Vec<Number>>> {
+        let next = |_| match self.blocks.next() {
+            Some(Block::Plain(values)) => values,
+            _ => unreachable!("the reader has checked the lines"),
+        };
+        (0..count).map(next).collect()
+    }
+}
+
+/// What the terms of a phase need to know about its crystal.
+pub struct Crystal {
+    /// Of the Laue class.
+    rotations: Vec<Rotation>,
+    /// Reciprocal metric up to a factor.
+    metric: [[f64; 3]; 3],
+}
+
+impl Crystal {
+    /// `cell` is a, b, c, α, β, γ.
+    pub fn new(group: &SpaceGroup, cell: [f64; 6]) -> Self {
+        let mut rotations: Vec<Rotation> = Vec::new();
+        for operation in group.operations() {
+            let r = operation.rotation();
+            for r in [r, r.map(|row| row.map(|x| -x))] {
+                if !rotations.contains(&r) {
+                    rotations.push(r);
+                }
+            }
+        }
+        let [a, b, c, ..] = cell;
+        let [ca, cb, cg] = [cell[3], cell[4], cell[5]].map(|v| v.to_radians().cos());
+        let (ab, ac, bc) = (
+            a * b * (ca * cb - cg),
+            a * c * (ca * cg - cb),
+            b * c * (cb * cg - ca),
+        );
+        let (ab, ac, bc) = (ab * c * c, ac * b * b, bc * a * a);
+        Self {
+            rotations,
+            metric: [
+                [(b * c).powi(2) * (1.0 - ca * ca), ab, ac],
+                [ab, (a * c).powi(2) * (1.0 - cb * cb), bc],
+                [ac, bc, (a * b).powi(2) * (1.0 - cg * cg)],
+            ],
+        }
+    }
+
+    fn has(&self, rotation: Rotation) -> bool {
+        self.rotations.contains(&rotation)
+    }
+
+    /// Whether the harmonics of a size model are those of the Laue class in these axes.
+    fn is_of(&self, model: i32) -> bool {
+        let two = |axis: usize| {
+            self.has(std::array::from_fn(|i| {
+                std::array::from_fn(|j| match (i == j, i == axis) {
+                    (false, _) => 0,
+                    (true, true) => 1,
+                    (true, false) => -1,
+                })
+            }))
+        };
+        let three = self.has([[0, -1, 0], [1, -1, 0], [0, 0, 1]]);
+        let four = self.has([[0, -1, 0], [1, 0, 0], [0, 0, 1]]);
+        let count = self.rotations.len();
+        match model {
+            15 => count == 4 && two(1),
+            16 => count == 12 && three && !two(2),
+            17 => self.has([[0, 0, 1], [1, 0, 0], [0, 1, 0]]) && two(2),
+            18 => count == 8 && two(0) && two(1),
+            19 => three && two(2),
+            20 => count == 6 && three,
+            21 => four && count <= 16,
+            _ => true,
+        }
+    }
+
+    /// Set the parameters `owner``powers` of the engine from the program's.
+    fn forms(
+        &self,
+        owner: &str,
+        list: List,
+        params: &[Param],
+        links: &mut Links,
+        log: &mut Log,
+    ) -> Result<(), &'static str> {
+        let names = names(&self.rotations, powers(list[0][0].0).iter().sum());
+        let sum = |weight: &dyn Fn(usize) -> f64| {
+            let mut sum = Form::new();
+            for (i, form) in list.iter().enumerate() {
+                for &(p, x) in *form {
+                    *sum.entry(powers(p)).or_default() += x * weight(i);
+                }
+            }
+            let image = mean(&sum, &self.rotations);
+            let of = |form: &Form, p| form.get(p).copied().unwrap_or(0.0);
+            let largest = sum.values().fold(0.0_f64, |m, x| m.max(x.abs()));
+            let mut all = sum.keys().chain(image.keys());
+            // Values the file gives with a few digits.
+            all.all(|p| (of(&sum, p) - of(&image, p)).abs() <= 1.0e-3 * largest)
+                .then(|| names.iter().map(|p| of(&sum, p)).collect::<Vec<f64>>())
+                .ok_or("a form without the symmetry of the space group")
+        };
+        let values = sum(&|i| value(params[i]))?;
+        let mut moved = Vec::new();
+        for (i, &param) in params.iter().enumerate() {
+            let number = param.item.parameter();
+            let same = |other: Param| other.item.parameter() == number && number != 0;
+            if !param.item.is_refined() || params[..i].iter().any(|&p| same(p)) {
+                continue;
+            }
+            let own = param.item.multiplier();
+            let gains = sum(&|other| match params[other] {
+                _ if other == i => 1.0,
+                param if same(param) && own != 0.0 => param.item.multiplier() / own,
+                _ => 0.0,
+            })?;
+            let mut parts = Vec::new();
+            for ((name, gain), ours) in names.iter().zip(gains).zip(&values) {
+                if gain != 0.0 {
+                    let shift = ours - gain * value(param);
+                    parts.push((format!("{owner}{}", label(*name)), Unit { gain, shift }));
+                }
+            }
+            moved.push((parts, param));
+        }
+        for (name, value) in names.iter().zip(values) {
+            links.set(format!("{owner}{}", label(*name)), value);
+        }
+        for (parts, param) in moved {
+            links.refine_together(parts, param, log);
+        }
+        Ok(())
+    }
+}
+
+fn active(params: &[Param]) -> Option<&Param> {
+    params.iter().find(|p| is_active(**p))
+}
+
+fn shifts(
+    reader: &mut Reader,
+    crystal: &Crystal,
+    owner: &str,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    let Some(Block::Shifts(first, model)) = reader.blocks.clone().next() else {
+        return None;
+    };
+    reader.blocks.next();
+    let line = model.line;
+    let refuse = |reason: &str, log: &mut Log| {
+        log.drop(line, "hkl-dependent shifts", reason);
+        None
+    };
+    let model = model.item;
+    match model {
+        1 | -1 => {
+            let axis = reader.plain(1)[0];
+            let param = first[0];
+            if !is_active(param) {
+                return None;
+            }
+            let axis = match normal(axis, &crystal.metric, &crystal.rotations) {
+                Ok(axis) => axis,
+                Err(reason) => return refuse(reason, log),
+            };
+            let (key, name) = if model == 1 {
+                ("cosine", "cos")
+            } else {
+                ("sine", "sin")
+            };
+            let name = format!("{owner}/shift_{name}");
+            links.set(&name, value(param));
+            links.refine(&name, param, Unit::scale(1.0), log);
+            Some(format!("shifts = [{{ {key} = {axis:?} }}]"))
+        }
+        -10..=-2 => {
+            let lines = reader.plain(model.unsigned_abs() as usize);
+            let rules = match lines
+                .into_iter()
+                .map(Rule::new)
+                .collect::<Result<Vec<_>, _>>()
+            {
+                Ok(rules) => rules.into_iter().flatten().collect::<Vec<_>>(),
+                Err(reason) => return refuse(reason, log),
+            };
+            let rule = match &rules[..] {
+                [] => return None,
+                [rule] => rule,
+                // Measured: past a rule with a sum below n₅ it does not look at the others.
+                _ => return refuse("the program does not apply several rules as written", log),
+            };
+            if let Err(reason) = check_rules(&rules, &crystal.rotations) {
+                return refuse(reason, log);
+            }
+            let name = format!("{owner}/shift_rule1");
+            links.set(&name, value(rule.size));
+            links.refine(&name, rule.size, Unit::scale(1.0), log);
+            Some(format!("shifts = [{{ {} }}]", rule.toml()))
+        }
+        _ => {
+            let class = model.signum() * (model.abs() - 100);
+            let (Some(two), Some(four)) = (quadratic(class), quartic(class)) else {
+                return refuse(&format!("model {model}"), log);
+            };
+            let two_values = reader.coded(two.len());
+            let four_values = reader.coded(four.len());
+            let mut keys = Vec::new();
+            for (list, values, degree) in [(two, two_values, 2), (four, four_values, 4)] {
+                if active(&values).is_none() {
+                    continue;
+                }
+                let owner = format!("{owner}/shift_");
+                if let Err(reason) = crystal.forms(&owner, list, &values, links, log) {
+                    return refuse(reason, log);
+                }
+                keys.push(format!("{{ form = {degree} }}"));
+            }
+            (!keys.is_empty()).then(|| format!("shifts = [{}]", keys.join(", ")))
+        }
+    }
+}
+
+const SIZE: &str = "hkl-dependent size";
+
+/// The whole of a size is Lorentzian; the engine's value is the program's SZ then.
+fn size(
+    reader: &mut Reader,
+    crystal: &Crystal,
+    member: &Member,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    let owner = &member.name;
+    let At { line, item: model } = member.contribution.size_model;
+    let general = member.contribution.widths.lor_siz;
+    let refuse = |line: usize, reason: &str, log: &mut Log| {
+        log.drop(line, SIZE, reason);
+        None
+    };
+    let entry = |shape: &str, extra: &str, links: &mut Links| {
+        links.set(format!("{owner}/size_mixing"), 1.0);
+        Some(format!(
+            "size = {{ diameter = 1000, mixing = 1{shape}{extra} }}"
+        ))
+    };
+    match model {
+        0 => {
+            if is_active(general) {
+                log.note(
+                    general.line,
+                    "LorSiz",
+                    "has no effect without a model and is left out",
+                );
+            }
+            None
+        }
+        1 | -1 => {
+            let axis = reader.plain(1)[0];
+            if !is_active(general) {
+                return None;
+            }
+            let axis = match normal(axis, &crystal.metric, &crystal.rotations) {
+                Ok(axis) => axis,
+                Err(reason) => return refuse(axis.line, reason, log),
+            };
+            let (key, name) = if model == 1 {
+                ("platelet", "plate")
+            } else {
+                ("needle", "needle")
+            };
+            let name = format!("{owner}/size_{name}");
+            links.set(format!("{owner}/size_0_0"), 0.0);
+            links.set(&name, value(general));
+            links.refine(&name, general, Unit::scale(1.0), log);
+            entry("", &format!(", extra = [{{ {key} = {axis:?} }}]"), links)
+        }
+        -9..=-2 => {
+            let lines = reader.plain(model.unsigned_abs() as usize);
+            let line = lines[0].line;
+            let rules = lines.into_iter().map(Rule::new);
+            let rules = match rules.collect::<Result<Vec<_>, _>>() {
+                Ok(rules) => rules.into_iter().flatten().collect::<Vec<_>>(),
+                Err(reason) => return refuse(line, reason, log),
+            };
+            if rules.is_empty() {
+                return None;
+            }
+            if let Err(reason) = check_rules(&rules, &crystal.rotations) {
+                return refuse(line, reason, log);
+            }
+            links.set(format!("{owner}/size_0_0"), 0.0);
+            for (i, rule) in rules.iter().enumerate() {
+                let name = format!("{owner}/size_rule{}", i + 1);
+                links.set(&name, value(rule.size));
+                links.refine(&name, rule.size, Unit::scale(1.0), log);
+            }
+            let rules: Vec<String> = rules
+                .iter()
+                .map(|r| format!("{{ {} }}", r.toml()))
+                .collect();
+            entry("", &format!(", extra = [{}]", rules.join(", ")), links)
+        }
+        15..=22 => {
+            let (order, labels) = harmonics(model)?;
+            let params = reader.coded(match model {
+                22 => 6,
+                _ => labels.len(),
+            });
+            active(&params)?;
+            let turned = crystal.has([[0, 1, 0], [1, 0, 0], [0, 0, -1]]);
+            if !crystal.is_of(model) {
+                return refuse(line, "the model of another Laue class or setting", log);
+            }
+            let mut parts = Vec::new();
+            for (i, param) in params.iter().enumerate().filter(|(_, p)| is_active(**p)) {
+                let factor = labels.get(i).and_then(|l| Some((l, highest(model, l)?)));
+                let known = match model {
+                    16 => turned || i != 3 && i != 5,
+                    17 => i != 3 || !turned,
+                    19 => i != 5 || !turned,
+                    21 => i != 4 && i != 7 || !turned,
+                    _ => true,
+                };
+                let Some((label, factor)) = factor.filter(|_| known) else {
+                    let reason = format!("harmonic {} of model {model}", i + 1);
+                    return refuse(param.line, &reason, log);
+                };
+                parts.push((format!("{owner}/size_{label}"), factor, *param));
+            }
+            links.set(format!("{owner}/size_0_0"), 0.0);
+            for (name, factor, param) in parts {
+                links.set(&name, factor * value(param));
+                links.refine(&name, param, Unit::scale(factor), log);
+            }
+            entry(&format!(", shape = {{ harmonics = {order} }}"), "", links)
+        }
+        _ => {
+            is_active(general).then_some(())?;
+            refuse(line, &format!("size model {model}"), log)
+        }
+    }
+}
+
+/// SZ(hkl) = d²·(a form of the second degree), wholly Lorentzian.
+fn general_size(
+    reader: &mut Reader,
+    crystal: &Crystal,
+    member: &Member,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    let kind = member.phase.control.item.str;
+    if !matches!(kind, -1 | 2 | 3) {
+        return None;
+    }
+    let params = reader.coded(SIZES.len());
+    let first = active(&params)?;
+    let owner = &member.name;
+    let model = member.contribution.size_model.item;
+    let reason = if kind == -1 {
+        "the program makes no use of the generalised size beside a strain model"
+    } else if model != 0 {
+        "a generalised size beside a size model"
+    } else {
+        match crystal.forms(&format!("{owner}/size_"), SIZES, &params, links, log) {
+            Ok(()) => {
+                links.set(format!("{owner}/size_mixing"), 1.0);
+                return Some(
+                    "size = { diameter = 1000, mixing = 1, shape = \"quadratic\" }".into(),
+                );
+            }
+            Err(reason) => reason,
+        }
+    };
+    log.drop(first.line, SIZE, reason);
+    None
+}
+
+/// The widths of a strain by the program are Gaussian but for a share in the quartic models.
+fn strain(
+    reader: &mut Reader,
+    crystal: &Crystal,
+    member: &Member,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    let owner = &member.name;
+    let contribution = member.contribution;
+    let kind = member.phase.control.item.str;
+    let At { line, item: model } = contribution.strain_model;
+    let sample = contribution.sample;
+    let three = [sample.str1, sample.str2, sample.str3];
+    let refuse = |reason: &str, log: &mut Log| {
+        log.drop(line, "strain by direction", reason);
+        None
+    };
+    let entry = Some("strain = { start = 1e-3, mixing = 0 }".to_owned());
+    let forms = |list, params: &[Param], links: &mut Links, log: &mut Log| {
+        crystal.forms(&format!("{owner}/s"), list, params, links, log)
+    };
+    if matches!(kind, 1 | -1) && model != 0 {
+        let list = quartic(model)?;
+        let params = reader.coded(list.len());
+        active(&params)?;
+        if let Err(reason) = forms(list, &params, links, log) {
+            return refuse(reason, log);
+        }
+        let name = format!("{owner}/strain_mixing");
+        links.set(&name, 0.0);
+        if let Some(Block::Pairs(share)) = reader.blocks.clone().next() {
+            reader.blocks.next();
+            links.set(&name, value(share[0]));
+            links.refine(&name, share[0], Unit::scale(1.0), log);
+        }
+        return entry;
+    }
+    if kind == 0 {
+        let param = active(&three)?;
+        if model == 0 {
+            let reason = "have no effect without a model and are left out";
+            log.note(param.line, "Str1 to Str3", reason);
+            return None;
+        }
+        if model != 8 {
+            if model == 7 || model > 8 {
+                reader.blocks.next();
+            }
+            return refuse(&format!("strain model {model}"), log);
+        }
+        // Variance a²m² + c²l⁴ + 2ac·C·ml² with m = h² + hk + k².
+        let [a, c, correlation] = three;
+        let fixed = |value: f64| At {
+            line,
+            item: Coded {
+                value: Number::new(value).expect("a product of numbers of the file"),
+                code: Number::new(0.0).expect("finite"),
+            },
+        };
+        let products = [
+            value(a) * value(a),
+            value(c) * value(c),
+            2.0 * value(a) * value(c) * value(correlation),
+        ];
+        if let Err(reason) = forms(HEXAGONAL, &products.map(fixed), links, log) {
+            return refuse(reason, log);
+        }
+        for ((name, param), ours) in ["400", "004", "202"].iter().zip(three).zip(products) {
+            links.refine_alone(format!("{owner}/s{name}"), param, ours, log);
+        }
+        links.set(format!("{owner}/strain_mixing"), 0.0);
+        return entry;
+    }
+    None
+}
+
+/// The entries of `[[phase]]` for them.
+pub fn anisotropy(
+    member: &Member,
+    crystal: &Crystal,
+    links: &mut Links,
+    log: &mut Log,
+) -> Vec<String> {
+    let mut reader = Reader {
+        blocks: member.contribution.anisotropic.iter(),
+    };
+    let mut lines = Vec::new();
+    lines.extend(shifts(&mut reader, crystal, &member.name, links, log));
+    lines.extend(size(&mut reader, crystal, member, links, log));
+    lines.extend(general_size(&mut reader, crystal, member, links, log));
+    lines.extend(strain(&mut reader, crystal, member, links, log));
+    for block in reader.blocks {
+        let line = match block {
+            Block::Plain(values) => values
+                .item
+                .iter()
+                .any(|v| v.get() != 0.0)
+                .then_some(values.line),
+            Block::Coded(params) | Block::Shifts(params, _) | Block::Pairs(params) => {
+                active(params).map(|p| p.line)
+            }
+        };
+        if let Some(line) = line {
+            log.drop(
+                line,
+                "hkl-dependent terms",
+                "of a kind the engine does not have",
+            );
+        }
+    }
+    lines
+}

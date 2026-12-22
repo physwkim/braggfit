@@ -1,0 +1,233 @@
+//! Sizes, strains and shifts by direction, in a hexagonal phase (Laue class 6/mmm).
+
+use hrpd_pcr::{Conversion, Options, Pcr, convert};
+
+const TEXT: &str = include_str!("data/two-phases.pcr");
+const LAST: &str = "   161.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
+
+fn with(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old}");
+    text.replace(old, new)
+}
+
+struct Terms {
+    str: i32,
+    strain: (&'static str, i32),
+    size: (&'static str, i32),
+    lines: &'static str,
+}
+
+const NONE: Terms = Terms {
+    str: 0,
+    strain: ("0 0 0", 0),
+    size: ("0", 0),
+    lines: "",
+};
+
+/// The phase in the project, the parameters and what was left out.
+fn converted(terms: &Terms) -> (toml::Table, toml::Table, String) {
+    let (strain, size) = (terms.strain, terms.size);
+    let line = "0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63";
+    let kind = format!("0.0 0.0 1.0 0 0 0 {} 0 0.000 0 7 0\nP 63", terms.str);
+    let text = with(TEXT, line, &kind);
+    let at = text.find("P 63 m c").unwrap();
+    let (cubic, own) = text.split_at(at);
+    let own = with(
+        own,
+        "0.00000   0.00000   0.00000   0.00000   0.00000       0\n",
+        &format!("0 0 {} {}\n", strain.0, strain.1),
+    );
+    let own = with(
+        &own,
+        "0.000000     0.000000       0\n",
+        &format!("0 {} {}\n", size.0, size.1),
+    );
+    let own = with(&own, LAST, &format!("{LAST}{}", terms.lines));
+    let pcr = Pcr::parse(&format!("{cubic}{own}")).unwrap();
+    let options = Options {
+        drop_unsupported: true,
+        ..Options::default()
+    };
+    let result = convert(&pcr.pcr, None, &options).unwrap();
+    let project = &result
+        .files
+        .iter()
+        .find(|f| f.0 == "project.toml")
+        .unwrap()
+        .1;
+    let toml: toml::Table = toml::from_str(project).unwrap();
+    let phase = toml["phase"][1].as_table().unwrap().clone();
+    let dropped: Vec<String> = left_out(&result);
+    let parameters = toml["parameters"].as_table().unwrap().clone();
+    (phase, parameters, dropped.join("\n"))
+}
+
+fn left_out(result: &Conversion) -> Vec<String> {
+    let all = result.notes.iter().map(ToString::to_string);
+    all.filter(|note| note.contains("left out")).collect()
+}
+
+#[track_caller]
+fn check(parameters: &toml::Table, name: &str, expected: f64) {
+    let entry = &parameters[&format!("Hexagonal/{name}")];
+    let value = entry.get("value").unwrap_or(entry);
+    let value = value.as_float().or(value.as_integer().map(|v| v as f64));
+    let value = value.unwrap();
+    assert!((value - expected).abs() < 1.0e-6, "{name}: {value}");
+}
+
+#[test]
+fn quartic_strain() {
+    let (phase, p, dropped) = converted(&Terms {
+        str: 1,
+        strain: ("0 0 0", 9),
+        lines: "60 70 80\n171 0 0\n0.3 0\n",
+        ..NONE
+    });
+    assert_eq!(dropped, "");
+    assert!(phase.contains_key("strain"));
+    check(&p, "s400", 60.0);
+    check(&p, "s004", 70.0);
+    check(&p, "s202", 80.0);
+    check(&p, "strain_mixing", 0.3);
+    let free = |name: &str| p[name].get("refine").and_then(toml::Value::as_bool);
+    assert_eq!(free("Hexagonal/s400"), Some(true));
+    assert_ne!(free("Hexagonal/s004"), Some(true));
+}
+
+#[test]
+fn forms_of_another_symmetry_are_left_out() {
+    let (phase, _, dropped) = converted(&Terms {
+        str: 1,
+        strain: ("0 0 0", 3),
+        lines: "60 70 80 0 0 0\n0 0 0 0 0 0\n0 0\n",
+        ..NONE
+    });
+    assert!(!phase.contains_key("strain"));
+    assert!(dropped.contains("without the symmetry"), "{dropped}");
+}
+
+#[test]
+fn strain_of_two_axes() {
+    let (_, p, _) = converted(&Terms {
+        strain: ("8 7 0.25", 8),
+        lines: "0 0\n",
+        ..NONE
+    });
+    check(&p, "s400", 64.0);
+    check(&p, "s004", 49.0);
+    check(&p, "s202", 28.0);
+    check(&p, "strain_mixing", 0.0);
+}
+
+#[test]
+fn products_of_a_general_size_count_twice() {
+    let (phase, p, _) = converted(&Terms {
+        str: 2,
+        lines: "50 50 70 0 0 25\n171 171 0 0 0 170.5\n",
+        ..NONE
+    });
+    assert_eq!(phase["size"]["shape"].as_str(), Some("quadratic"));
+    check(&p, "size_200", 50.0);
+    check(&p, "size_002", 70.0);
+    check(&p, "size_mixing", 1.0);
+    assert!(p["Hexagonal/size_200"].get("refine").is_some());
+}
+
+#[test]
+fn a_plane_becomes_the_lattice_vector_across_it() {
+    let (phase, p, _) = converted(&Terms {
+        size: ("40", 1),
+        lines: "0 0 2\n",
+        ..NONE
+    });
+    let normal: Vec<i64> = phase["size"]["extra"][0]["platelet"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_integer().unwrap())
+        .collect();
+    assert_eq!(normal, [0, 0, 1]);
+    check(&p, "size_0_0", 0.0);
+    check(&p, "size_plate", 40.0);
+
+    let (_, _, dropped) = converted(&Terms {
+        size: ("40", 1),
+        lines: "1 0 0\n",
+        ..NONE
+    });
+    assert!(dropped.contains("equivalent reflections"), "{dropped}");
+}
+
+#[test]
+fn rules_must_be_disjoint_and_hold_for_equivalent_reflections() {
+    let rules = |lines: &'static str| {
+        converted(&Terms {
+            size: ("0", -2),
+            lines,
+            ..NONE
+        })
+    };
+    let (phase, p, _) = rules("0 0 0 0 0 1 2 1 40 0\n0 0 0 0 0 1 4 2 60 0\n");
+    assert_eq!(phase["size"]["extra"].as_array().unwrap().len(), 2);
+    check(&p, "size_rule1", 40.0);
+    check(&p, "size_rule2", 60.0);
+    let (_, _, dropped) = rules("0 0 0 0 0 1 2 0 40 0\n0 0 0 0 0 1 4 2 60 0\n");
+    assert!(dropped.contains("the first counts"), "{dropped}");
+    let (_, _, dropped) = rules("0 0 0 0 0 1 3 1 40 0\n0 0 0 0 0 0 0 0 0 0\n");
+    assert!(dropped.contains("equivalent reflections"), "{dropped}");
+}
+
+#[test]
+fn harmonics_are_one_at_their_highest() {
+    let harmonics = |model, lines| {
+        converted(&Terms {
+            size: ("0", model),
+            lines,
+            ..NONE
+        })
+    };
+    let (_, p, _) = harmonics(19, "60 10 0 0 10 0\n0 0 0 0 0 0\n");
+    check(&p, "size_0_0", 60.0);
+    // P₂ has the mean square 1/5.
+    check(&p, "size_2_0", 10.0 / 5.0_f64.sqrt());
+    // (1 − z²)³ cos 6φ has the mean square 1024/6006.
+    check(&p, "size_6_6+", 10.0 * (1024.0_f64 / 6006.0).sqrt());
+    let (phase, _, dropped) = harmonics(18, "60 10 0 0 0 0\n0 0 0 0 0 0\n");
+    assert!(!phase.contains_key("size"));
+    assert!(dropped.contains("another Laue class"), "{dropped}");
+}
+
+#[test]
+fn shifts() {
+    let sol = |lines: &str| {
+        let line = "0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63";
+        let more = "0.0 0.0 1.0 0 0 0 0 0 0.000 0 7 1\n0 0 0 1 0 0 1 0 0 0 0 0 0 0\nP 63";
+        let text = with(TEXT, line, more);
+        let at = text.find("P 63 m c").unwrap();
+        let (cubic, own) = text.split_at(at);
+        let own = with(own, LAST, &format!("{LAST}{lines}"));
+        let pcr = Pcr::parse(&format!("{cubic}{own}")).unwrap();
+        let options = Options {
+            drop_unsupported: true,
+            ..Options::default()
+        };
+        let result = convert(&pcr.pcr, None, &options).unwrap();
+        let toml: toml::Table = toml::from_str(&result.files[0].1).unwrap();
+        let dropped: Vec<String> = left_out(&result);
+        (toml, dropped.join("\n"))
+    };
+    let (toml, dropped) = sol("0.1 0 0 1\n0 0 0\n0 0 1\n");
+    assert_eq!(dropped, "");
+    assert_eq!(
+        toml["phase"][1]["shifts"][0]["cosine"][2].as_integer(),
+        Some(1)
+    );
+    check(toml["parameters"].as_table().unwrap(), "shift_cos", 0.1);
+    let (toml, _) = sol("0 0 0 108\n0 0 0\n0.1 0.2\n0 0\n0.01 0.02 0.03\n0 0 0\n");
+    let p = toml["parameters"].as_table().unwrap();
+    check(p, "shift_200", 0.1);
+    check(p, "shift_202", 0.03);
+    let (_, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 4 2 0.3 0\n");
+    assert!(dropped.contains("several rules"), "{dropped}");
+}

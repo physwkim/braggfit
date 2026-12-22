@@ -1,6 +1,8 @@
 //! A control file as a project of `hrpd`.
 
+mod anisotropy;
 mod background;
+
 mod links;
 mod peaks;
 
@@ -12,8 +14,9 @@ use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
 use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinateModel};
 
 use crate::data::Data;
-use crate::model::{Atom, Beta, Block, Contribution, Form, Param, Pattern, Pcr, Phase};
+use crate::model::{Atom, Beta, Contribution, Form, Param, Pattern, Pcr, Phase};
 use crate::text::{At, Issue, Number};
+use anisotropy::{Crystal, anisotropy};
 use links::{Links, Unit};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -736,51 +739,6 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             "absorption of this phase alone",
         );
     }
-    let (sample, widths) = (contribution.sample, contribution.widths);
-    let strains = [sample.str1, sample.str2, sample.str3];
-    for (model, item, params) in [
-        (contribution.strain_model, "Str1 to Str3", &strains[..]),
-        (contribution.size_model, "LorSiz", &[widths.lor_siz][..]),
-    ] {
-        let Some(param) = params.iter().find(|p| is_active(**p)) else {
-            continue;
-        };
-        match model.item {
-            0 => log.note(
-                param.line,
-                item,
-                "has no effect without a model and is left out",
-            ),
-            model => log.drop(
-                param.line,
-                item,
-                format!("broadening by direction, model {model}"),
-            ),
-        }
-    }
-    for block in &contribution.anisotropic {
-        let params = match block {
-            Block::Plain(values) => {
-                let any = values.item.iter().any(|v| v.get() != 0.0);
-                if any {
-                    log.drop(
-                        values.line,
-                        "hkl-dependent terms",
-                        "shifts, sizes or strains by direction",
-                    );
-                }
-                continue;
-            }
-            Block::Coded(params) | Block::Shifts(params, _) | Block::Pairs(params) => params,
-        };
-        if let Some(param) = params.iter().find(|p| is_active(**p)) {
-            log.drop(
-                param.line,
-                "hkl-dependent terms",
-                "shifts, sizes or strains by direction",
-            );
-        }
-    }
     for command in &phase.commands {
         log.drop(command.line, "command", format!("{:?}", command.item));
     }
@@ -998,6 +956,12 @@ fn structure(
                 log.drop(second.line, "Pref2", "an untextured part of the phase");
             }
         }
+    }
+
+    let crystal = Crystal::new(group, std::array::from_fn(|i| value(cell.values()[i])));
+    for line in anisotropy(member, &crystal, links, log) {
+        toml.push_str(&line);
+        toml.push('\n');
     }
 
     let mut cif = format!("data_{name}\n");
