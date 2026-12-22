@@ -23,7 +23,8 @@ use crate::{
     upstream,
 };
 
-pub(crate) const DEFAULT_U_ISO: f64 = 0.005;
+/// Å² of an atom whose CIF gives none.
+pub const DEFAULT_U_ISO: f64 = 0.005;
 
 #[derive(Clone, Debug)]
 pub struct Phase {
@@ -517,6 +518,8 @@ pub struct Fitted {
     /// Of the phases with a [`crate::Harmonics`]; empty for a Le Bail fit.
     pub textures: Vec<Texture>,
     pub phases: Vec<Phase>,
+    /// The reflections of a Le Bail fit; empty for any other.
+    pub extracted: Vec<crate::Extracted>,
     pub calculated: Vec<f64>,
     pub background: Vec<f64>,
 }
