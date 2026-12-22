@@ -470,8 +470,7 @@ impl Term for Emission {
 
 /// Instrument and sample width: Gaussian variance (deg²) U tan² θ + V tan θ + W, Caglioti,
 /// Paoletti & Ricci, Nucl. Instrum. 3 (1958) 223, and Lorentzian FWHM (deg) X / cos θ + Y tan θ,
-/// Thompson, Cox & Hastings, J. Appl. Cryst. 20 (1987) 79. Held at the floor between the angles
-/// of the conditions.
+/// Thompson, Cox & Hastings, J. Appl. Cryst. 20 (1987) 79.
 #[derive(Debug)]
 struct Resolution {
     floor: f64,
@@ -497,15 +496,21 @@ impl Term for Resolution {
     }
 
     /// Positive widths over the data. X / cos θ + Y tan θ has the sign of X + Y sin θ, so its two
-    /// ends suffice.
+    /// ends suffice. A parabola in t = tan θ is nowhere between a and b below the least of its
+    /// values there and U a b + V (a + b) / 2 + W, its middle Bernstein coefficient; its value
+    /// where two intervals meet lies between the coefficients of the two.
     fn conditions(&self) -> Vec<Condition> {
-        const ANGLES: usize = 32;
+        const INTERVALS: usize = 32;
         let [low, high] = self.range;
         let half = |two_theta: f64| (0.5 * two_theta).to_radians();
-        let gaussian = (0..ANGLES).map(|i| {
-            let two_theta = low + (high - low) * i as f64 / (ANGLES - 1) as f64;
-            let tan = half(two_theta).tan();
-            (two_theta, -self.floor, [tan * tan, tan, 1.0, 0.0, 0.0])
+        let [first, last] = [low, high].map(|t| half(t).tan());
+        let knot = |i: usize| first + (last - first) * i as f64 / INTERVALS as f64;
+        let ends = [[first; 2], [last; 2]];
+        let pairs = (0..INTERVALS).map(|i| [knot(i), knot(i + 1)]);
+        let gaussian = ends.into_iter().chain(pairs).map(|[a, b]| {
+            let middle = 0.5 * (a + b);
+            let two_theta = 2.0 * middle.atan().to_degrees();
+            (two_theta, -self.floor, [a * b, middle, 1.0, 0.0, 0.0])
         });
         let lorentzian = [low, high].map(|t| (t, 0.0, [0.0, 0.0, 0.0, 1.0, half(t).sin()]));
         let condition = |(two_theta, offset, coefficients): (f64, f64, [f64; 5])| {
@@ -813,6 +818,32 @@ pub(crate) mod tests {
         check("lorentzian", &values, &|t, v| {
             resolution.widths(&ray(t), v).unwrap().lorentzian
         });
+    }
+
+    #[test]
+    fn widths_that_meet_the_conditions_are_positive_between_them() {
+        let resolution = Resolution {
+            floor: 0.0,
+            range: [10.0, 148.0],
+        };
+        for two_theta in (20..=140).step_by(3).map(f64::from) {
+            // The least W for a parabola with its minimum at two_theta.
+            let (u, v) = (1.0, -2.0 * (0.5 * two_theta).to_radians().tan());
+            let least = |condition: &Condition| {
+                let [a, b] = [0, 1].map(|i| condition.terms[i].1);
+                -(u * a + v * b) * condition.terms[2].1
+            };
+            let w = resolution
+                .conditions()
+                .iter()
+                .map(least)
+                .fold(0.0, f64::max);
+            let lowest = (100..=1480)
+                .map(|i| (0.05 * f64::from(i)).to_radians().tan())
+                .map(|tan| u * tan * tan + v * tan + w)
+                .fold(f64::INFINITY, f64::min);
+            assert!((0.0..3.0e-3).contains(&lowest), "{two_theta}: {lowest}");
+        }
     }
 
     /// Tolerances set before the first run: the slope of a Voigt function within 2 % wherever the
