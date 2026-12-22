@@ -1559,7 +1559,7 @@ impl Input {
 
 #[cfg(test)]
 mod tests {
-    use hrpd_engine::{HklRule, Moments, TermSpec};
+    use hrpd_engine::{HklRule, MagneticCurve, Moments, TermSpec};
 
     use super::*;
 
@@ -2042,13 +2042,18 @@ mod tests {
         let Moments::Atoms(found) = &phase.magnetic.as_ref().unwrap().moments else {
             panic!("no atoms");
         };
-        let terms = &found[0].form_factor.terms;
+        let MagneticCurve::Integrals(terms) = &found[0].form_factor.curve else {
+            panic!("no integrals");
+        };
         assert_eq!(found[0].form_factor.ion.as_deref(), Some("MX2"));
         assert_eq!(terms.len(), 2);
         assert_eq!((terms[0].order, terms[0].constant), (0, 0.125));
         assert_eq!((terms[1].weight, terms[1].gaussians[0]), (0.5, [1.5, 18.0]));
         assert_eq!(snapshot.params["g/m/mz"].value, 3.0);
         assert!(snapshot.params.contains_key("g/magnetic_X"));
+
+        let far = "{ ion = \"Mn3+\", table = [[0, 1], [0.5, 0.4], [2, 0.02]] }";
+        assert!(project(neutron, &atoms(far)).is_ok());
 
         let one = "[{ weight = 1, order = 0, gaussians = [[1, 8], [0, 0], [0, 0]], constant = 0 }]";
         let modes = format!(
@@ -2450,7 +2455,8 @@ mod tests {
             let own = member.setup.phases[0].modulated.as_ref().unwrap();
             let form_factor = &own.atoms[0].moment.as_ref().unwrap().form_factor;
             assert_eq!(form_factor.ion.as_deref(), Some("MX2"));
-            assert_eq!(form_factor.terms.len(), 2);
+            let found = &form_factor.curve;
+            assert!(matches!(found, MagneticCurve::Integrals(terms) if terms.len() == 2));
         }
         let value = |name: &str| snapshot.params[name].value;
         let names = ["g/kz", "g/Pb1/occ_c1", "g/Pb1/y_s1", "g/Pb1/mx_c1"];

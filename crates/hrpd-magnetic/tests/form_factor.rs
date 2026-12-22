@@ -46,8 +46,8 @@ fn gaussian_shells_agree_with_their_integrals() {
         gaussians: [[amplitude, width], [0.0; 2], [0.0; 2]],
         constant: 0.0,
     };
-    let j0 = FormFactor(vec![(1.0, shell(0, 1.0))]);
-    let j2 = FormFactor(vec![(1.0, shell(2, 2.0 / 3.0 * width))]);
+    let j0 = FormFactor::Integrals(vec![(1.0, shell(0, 1.0))]);
+    let j2 = FormFactor::Integrals(vec![(1.0, shell(2, 2.0 / 3.0 * width))]);
     for s in [0.05, 0.2, 0.4, 0.7] {
         assert!((j0.at(s * s).0 - by_quadrature(0, 1, b, s)).abs() < 1.0e-9);
         assert!((j2.at(s * s).0 - by_quadrature(2, 2, b, s)).abs() < 1.0e-9);

@@ -9,26 +9,45 @@ pub struct RadialIntegral {
     pub constant: f64,
 }
 
-/// A weighted sum of radial integrals.
 #[derive(Clone, Debug, PartialEq)]
-pub struct FormFactor(pub Vec<(f64, RadialIntegral)>);
+pub enum FormFactor {
+    /// A weighted sum of radial integrals.
+    Integrals(Vec<(f64, RadialIntegral)>),
+    /// Cubics one after the other, each with the s² where it starts, in increasing order, and its
+    /// coefficients by the power of the distance from there. The first and the last go on beyond
+    /// their ends: whoever makes them has to know how far they hold.
+    Cubics(Vec<(f64, [f64; 4])>),
+}
 
 impl FormFactor {
     /// ⟨j₀⟩ + c₂⟨j₂⟩, where c₂ is the part of the moment that is orbital: 2/g − 1 for a rare
     /// earth with the Landé factor g, 1 − 2/g for a d shell with the measured g.
     pub fn dipole(j0: RadialIntegral, j2: RadialIntegral, c2: f64) -> Self {
-        Self(vec![(1.0, j0), (c2, j2)])
+        Self::Integrals(vec![(1.0, j0), (c2, j2)])
     }
 
     /// The value at s² and its derivative by s².
     pub fn at(&self, square: f64) -> (f64, f64) {
-        let mut sum = (0.0, 0.0);
-        for (weight, integral) in &self.0 {
-            let (value, slope) = integral.at(square);
-            sum.0 += weight * value;
-            sum.1 += weight * slope;
+        match self {
+            Self::Integrals(terms) => {
+                let mut sum = (0.0, 0.0);
+                for (weight, integral) in terms {
+                    let (value, slope) = integral.at(square);
+                    sum.0 += weight * value;
+                    sum.1 += weight * slope;
+                }
+                sum
+            }
+            Self::Cubics(pieces) => {
+                let after = pieces.partition_point(|(start, _)| *start <= square);
+                let (start, [a, b, c, d]) = pieces[after.saturating_sub(1)];
+                let x = square - start;
+                (
+                    a + x * (b + x * (c + x * d)),
+                    b + x * (2.0 * c + x * 3.0 * d),
+                )
+            }
         }
-        sum
     }
 }
 

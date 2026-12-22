@@ -2067,6 +2067,9 @@ impl<'a> Model<'a> {
             let phase = &self.phases[p];
             let satellites = &phase.satellites;
             let s: Vec<f64> = d[phase.hkl.len()..].iter().map(|d| 0.5 / d).collect();
+            if self.setup.radiation == Radiation::Neutron {
+                self.setup.phases[p].check_magnetic_tables(&s)?;
+            }
             let lengths = phase.scattering.evaluate(&s)?;
             for (structure, set) in structures.iter_mut().zip(&phase.anomalous) {
                 let strengths = execution().map_ordered(satellites.len(), 16, |r| {
@@ -4402,6 +4405,50 @@ mod tests {
             check_setup(&setup, &Intensities::Structure, true);
             check_setup(&setup, &Intensities::Extracted(&[]), false);
         }
+    }
+
+    /// Every form factor of the phase as a table with these s.
+    fn with_tables(mut setup: Setup, knots: &[f64]) -> Setup {
+        let table = |factor: &mut crate::MagneticFormFactor| {
+            let points = knots.iter().map(|s| [*s, (-6.0 * s * s).exp()]);
+            factor.curve = crate::MagneticCurve::Table(points.collect());
+        };
+        let phase = &mut setup.phases[0];
+        if let Some(magnetic) = &mut phase.magnetic {
+            let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {
+                unreachable!()
+            };
+            atoms.iter_mut().for_each(|a| table(&mut a.form_factor));
+        }
+        for atom in phase.modulated.iter_mut().flat_map(|m| &mut m.atoms) {
+            let moment = atom.moment.iter_mut();
+            moment.for_each(|moment| table(&mut moment.form_factor));
+        }
+        setup
+    }
+
+    #[test]
+    fn a_table_of_a_magnetic_form_factor_has_its_derivatives_and_its_range() {
+        let magnetic = directional(&[[0.13, 0.21, 0.37]], true);
+        let knots: Vec<f64> = (0..20).map(|i| 0.1 * f64::from(i)).collect();
+        for setup in [&magnetic, &modulated(Radiation::Neutron)] {
+            let given = with_tables(setup.clone(), &knots);
+            check_setup(&given, &Intensities::Structure, true);
+            for short in [&knots[..3], &knots[3..]] {
+                let given = with_tables(setup.clone(), short);
+                let made =
+                    initial_parameters(&given).and_then(|params| crate::calculate(&given, &params));
+                let error = made.unwrap_err().to_string();
+                assert!(error.contains("magnetic form factor of g/"), "{error}");
+                assert!(
+                    error.contains("does not reach the reflection at"),
+                    "{error}"
+                );
+            }
+        }
+        // X-rays see no moments.
+        let given = with_tables(modulated(X_RAYS), &knots[..3]);
+        assert!(crate::calculate(&given, &initial_parameters(&given).unwrap()).is_ok());
     }
 
     /// Of multiplicity × |F|² and of the d-spacings, by every parameter.

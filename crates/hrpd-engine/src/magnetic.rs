@@ -7,9 +7,10 @@ use hrpd_magnetic as magnetic;
 use magnetic::{Complex64, ModeParameter, Operation, Part, SitePart, Spherical, SphericalAxes};
 use serde::{Deserialize, Serialize};
 
+use crate::background::{curvature, increasing};
 use crate::displacement::{self, Displacement};
 use crate::modulated::Satellite;
-use crate::{EngineError, unsupported};
+use crate::{EngineError, Phase, unsupported};
 
 /// Two positions are the same within this part of an axis, as in `hrpd_magnetic`.
 const TOLERANCE: f64 = 1.0e-3;
@@ -133,21 +134,38 @@ pub struct BasisVector {
     pub imaginary: f64,
 }
 
-/// Σ weight · ⟨j_order⟩, with the coefficients themselves: a setup needs no table to be read.
+/// With the numbers themselves: a setup needs no table to be read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "StoredFormFactor", into = "StoredFormFactor")]
 pub struct MagneticFormFactor {
-    pub terms: Vec<RadialTerm>,
+    pub curve: MagneticCurve,
     /// Whose it is, as the table it came from calls it. The calculation does not use it.
     pub ion: Option<String>,
 }
 
-/// The terms alone, as before there was a name, or both.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MagneticCurve {
+    /// Σ weight · ⟨j_order⟩.
+    Integrals(Vec<RadialTerm>),
+    /// Pairs of s = sin θ/λ (Å⁻¹) and the value there, with a natural cubic spline in s² through
+    /// them. They have to reach every magnetic reflection.
+    Table(Vec<[f64; 2]>),
+}
+
+/// The terms alone, as before there was a name, or both, or a table.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum StoredFormFactor {
     Terms(Vec<RadialTerm>),
-    Named { ion: String, terms: Vec<RadialTerm> },
+    Named {
+        ion: String,
+        terms: Vec<RadialTerm>,
+    },
+    Table {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ion: Option<String>,
+        table: Vec<[f64; 2]>,
+    },
 }
 
 impl From<StoredFormFactor> for MagneticFormFactor {
@@ -155,25 +173,33 @@ impl From<StoredFormFactor> for MagneticFormFactor {
         match stored {
             StoredFormFactor::Terms(terms) => terms.into(),
             StoredFormFactor::Named { ion, terms } => Self {
-                terms,
+                curve: MagneticCurve::Integrals(terms),
                 ion: Some(ion),
+            },
+            StoredFormFactor::Table { ion, table } => Self {
+                curve: MagneticCurve::Table(table),
+                ion,
             },
         }
     }
 }
 
 impl From<MagneticFormFactor> for StoredFormFactor {
-    fn from(MagneticFormFactor { terms, ion }: MagneticFormFactor) -> Self {
-        match ion {
-            None => Self::Terms(terms),
-            Some(ion) => Self::Named { ion, terms },
+    fn from(MagneticFormFactor { curve, ion }: MagneticFormFactor) -> Self {
+        match (curve, ion) {
+            (MagneticCurve::Integrals(terms), None) => Self::Terms(terms),
+            (MagneticCurve::Integrals(terms), Some(ion)) => Self::Named { ion, terms },
+            (MagneticCurve::Table(table), ion) => Self::Table { ion, table },
         }
     }
 }
 
 impl From<Vec<RadialTerm>> for MagneticFormFactor {
     fn from(terms: Vec<RadialTerm>) -> Self {
-        Self { terms, ion: None }
+        Self {
+            curve: MagneticCurve::Integrals(terms),
+            ion: None,
+        }
     }
 }
 
@@ -208,21 +234,25 @@ impl MagneticFormFactor {
             terms.push(term(c2, 2)?);
         }
         Ok(Self {
-            terms,
+            curve: MagneticCurve::Integrals(terms),
             ion: Some(ion.to_owned()),
         })
     }
 
     pub(crate) fn prepared(&self) -> Result<magnetic::FormFactor, EngineError> {
+        let terms = match &self.curve {
+            MagneticCurve::Integrals(terms) => terms,
+            MagneticCurve::Table(points) => return cubics(points),
+        };
         let finite = |t: &RadialTerm| {
             let numbers = t.gaussians.as_flattened().iter();
             (numbers.chain([&t.weight, &t.constant])).all(|v| v.is_finite())
         };
-        if self.terms.is_empty() || !self.terms.iter().all(finite) {
+        if terms.is_empty() || !terms.iter().all(finite) {
             return Err(unsupported("a magnetic form factor without numbers".into()));
         }
-        Ok(magnetic::FormFactor(
-            (self.terms.iter())
+        Ok(magnetic::FormFactor::Integrals(
+            (terms.iter())
                 .map(|term| {
                     let integral = magnetic::RadialIntegral {
                         order: term.order,
@@ -233,6 +263,66 @@ impl MagneticFormFactor {
                 })
                 .collect(),
         ))
+    }
+}
+
+/// The natural spline through the points in s². A form factor is even in s, so the spline has the
+/// slope by the cell that it should have down to s = 0, and no kink there.
+fn cubics(points: &[[f64; 2]]) -> Result<magnetic::FormFactor, EngineError> {
+    let squares: Vec<f64> = points.iter().map(|[s, _]| s * s).collect();
+    let values: Vec<f64> = points.iter().map(|[_, value]| *value).collect();
+    let sound = points.len() > 1 && points[0][0] >= 0.0 && increasing(&squares);
+    if !sound || !values.iter().all(|value| value.is_finite()) {
+        return Err(unsupported(
+            "the table of a magnetic form factor needs two or more pairs of sin θ/λ and value, \
+             with sin θ/λ increasing from 0 or above"
+                .into(),
+        ));
+    }
+    let bend = curvature(&squares, &values);
+    let pieces = (0..points.len() - 1).map(|i| {
+        let step = squares[i + 1] - squares[i];
+        let rise = (values[i + 1] - values[i]) / step;
+        let slope = rise - step * (2.0 * bend[i] + bend[i + 1]) / 6.0;
+        let third = (bend[i + 1] - bend[i]) / (6.0 * step);
+        (squares[i], [values[i], slope, 0.5 * bend[i], third])
+    });
+    Ok(magnetic::FormFactor::Cubics(pieces.collect()))
+}
+
+impl Phase {
+    /// Refuses magnetic reflections at `s` (Å⁻¹) that a table of a form factor does not reach.
+    pub(crate) fn check_magnetic_tables(&self, s: &[f64]) -> Result<(), EngineError> {
+        let mut factors: Vec<(&str, &MagneticFormFactor)> = Vec::new();
+        match self.magnetic.as_ref().map(|magnetic| &magnetic.moments) {
+            Some(Moments::Atoms(atoms)) => {
+                factors.extend(atoms.iter().map(|atom| (&*atom.name, &atom.form_factor)));
+            }
+            Some(Moments::Modes(sites)) => {
+                factors.extend(sites.iter().map(|site| (&*site.name, &site.form_factor)));
+            }
+            None => {}
+        }
+        for atom in self.modulated.iter().flat_map(|modulated| &modulated.atoms) {
+            let moment = atom.moment.iter();
+            factors.extend(moment.map(|moment| (&*atom.site, &moment.form_factor)));
+        }
+        for (atom, factor) in factors {
+            let MagneticCurve::Table(points) = &factor.curve else {
+                continue;
+            };
+            let reach = points[0][0]..=points[points.len() - 1][0];
+            if let Some(s) = s.iter().find(|s| !reach.contains(s)) {
+                return Err(unsupported(format!(
+                    "magnetic form factor of {}/{atom}: the table goes from sin θ/λ = {} to {} Å⁻¹ \
+                     and does not reach the reflection at {s:.4}",
+                    self.name,
+                    reach.start(),
+                    reach.end()
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2139,14 +2229,57 @@ mod tests {
         let table = "Xx3 0 0.4 12 0.35 5 0.27 0.8 -0.02\nXx3 2 0.1 20 0.2 6 0.3 2 0.001\n";
         let made = MagneticFormFactor::from_table(table, "Xx3", 0.0).unwrap();
         assert_eq!(
-            (made.terms, made.ion),
-            (made_up().terms, Some("Xx3".into()))
+            (made.curve, made.ion),
+            (made_up().curve, Some("Xx3".into()))
         );
         let made = MagneticFormFactor::from_table(table, "Xx3", -0.3).unwrap();
-        assert_eq!(
-            (made.terms.len(), made.terms[1].weight, made.terms[1].order),
-            (2, -0.3, 2)
-        );
+        let MagneticCurve::Integrals(terms) = made.curve else {
+            panic!("no integrals");
+        };
+        assert_eq!((terms.len(), terms[1].weight, terms[1].order), (2, -0.3, 2));
         assert!(MagneticFormFactor::from_table(table, "Yy2", 0.0).is_err());
+    }
+
+    /// Values of a sum of Gaussians in steps of 0.05 Å⁻¹ give the sum itself back to 1e-3 between
+    /// them, with a value and a slope by s² that go on without a jump, from s = 0.
+    #[test]
+    fn a_table_of_a_form_factor_is_smooth_and_goes_through_its_points() {
+        let exact = made_up().prepared().unwrap();
+        let points = (0..=30).map(|i| 0.05 * f64::from(i));
+        let points: Vec<[f64; 2]> = points.map(|s| [s, exact.at(s * s).0]).collect();
+        let of = |points: &[[f64; 2]]| MagneticFormFactor {
+            curve: MagneticCurve::Table(points.to_vec()),
+            ion: None,
+        };
+        let table = of(&points).prepared().unwrap();
+        for i in 0..=1500 {
+            let square = (0.001 * f64::from(i)).powi(2);
+            let off = table.at(square).0 - exact.at(square).0;
+            assert!(off.abs() < 1.0e-3, "{square} {off}");
+        }
+        for [s, value] in &points {
+            assert!((table.at(s * s).0 - value).abs() < 1.0e-14);
+        }
+        for [s, _] in &points[1..30] {
+            let [below, above] = [-1.0e-12, 1.0e-12].map(|by| table.at(s * s + by));
+            assert!((below.0 - above.0).abs() < 1.0e-10);
+            assert!((below.1 - above.1).abs() < 1.0e-9);
+        }
+        for square in [0.0, 1.0e-4, 0.013, 0.37, 1.9] {
+            let step = 1.0e-5;
+            let [low, high] = [-step, step].map(|by| table.at(square + by).0);
+            let slope = table.at(square).1;
+            assert!(((high - low) / (2.0 * step) - slope).abs() < 1.0e-6 * slope.abs());
+        }
+        for wrong in [
+            &points[..1],
+            &[[0.2, 1.0], [0.1, 1.0]],
+            &[[-0.1, 1.0], [0.2, 1.0]],
+            &[[0.0, 1.0], [0.2, f64::NAN]],
+            &[[0.0, 1.0], [f64::INFINITY, 0.0]],
+        ] {
+            let error = of(wrong).prepared().unwrap_err().to_string();
+            assert!(error.contains("two or more pairs"), "{error}");
+        }
     }
 }

@@ -1,6 +1,6 @@
 use std::f64::consts::TAU;
 
-use hrpd_engine::MagneticFormFactor;
+use hrpd_engine::{MagneticCurve, MagneticFormFactor};
 use hrpd_pcr::{Input, IssueKind, Options, Pcr, convert_with};
 use num_complex::Complex64;
 
@@ -1001,7 +1001,10 @@ fn a_form_factor_by_its_coefficients() {
         let given = project.sites()[0]["form_factor"].clone();
         let read: MagneticFormFactor = given.try_into().unwrap();
         assert_eq!(read.ion.as_deref(), Some("MFE3"));
-        read.terms[0]
+        let MagneticCurve::Integrals(terms) = read.curve else {
+            panic!("no integrals");
+        };
+        terms[0]
     };
     let whole = term("0.5 5.0 0.3 3.0 0.1 1.0 0.1");
     assert_eq!((whole.weight, whole.order, whole.constant), (1.0, 0, 0.1));

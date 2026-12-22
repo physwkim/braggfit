@@ -52,18 +52,19 @@ pub fn form_factor(
     let refused = |error: String| {
         format!(
             "form_factor: {error}; it is {{ table, ion, c2 }} for an ion of a table file, or \
-             {{ ion, terms }} or the terms alone for its coefficients"
+             {{ ion, terms }} or the terms alone for its coefficients, or {{ ion, table }} with \
+             pairs of sin θ/λ and the value in `table`"
         )
     };
     match (given.get("table"), given.get("terms")) {
         (Some(_), Some(_)) => Err(refused("both `table` and `terms`".into())),
         (None, None) if given.is_object() => Err(refused("neither `table` nor `terms`".into())),
-        (Some(_), None) => {
+        (Some(table), None) if table.is_string() => {
             let Ion { table, ion, c2 } =
                 serde_json::from_value(given).map_err(|error| refused(words(error)))?;
             MagneticFormFactor::from_table(&read(&table)?, &ion, c2).map_err(words)
         }
-        (None, _) => serde_json::from_value(given).map_err(|error| refused(words(error))),
+        _ => serde_json::from_value(given).map_err(|error| refused(words(error))),
     }
 }
 
@@ -171,7 +172,7 @@ pub fn mode_model(
             position: site(phase, &own.site)?.xyz,
             occupancy: 1.0,
             displacement: Displacement::Isotropic(0.0),
-            form_factor: FormFactor(vec![(
+            form_factor: FormFactor::Integrals(vec![(
                 1.0,
                 RadialIntegral {
                     order: 0,
@@ -192,12 +193,13 @@ pub fn mode_model(
 
 #[cfg(test)]
 mod tests {
+    use hrpd_engine::MagneticCurve;
     use serde_json::json;
 
     use super::*;
 
     #[test]
-    fn a_form_factor_has_one_of_two_forms() {
+    fn a_form_factor_has_one_of_three_forms() {
         let ions = include_str!("../../hrpd-cli/tests/data/made_up_ions.txt");
         let read = |given: Value| {
             form_factor(given, |path| match path {
@@ -208,7 +210,22 @@ mod tests {
         let named = read(json!({ "table": "ions.txt", "ion": "MX2", "c2": 0.1 })).unwrap();
         assert_eq!(named.ion.as_deref(), Some("MX2"));
         assert_eq!(read(json!(named)).unwrap(), named);
-        let bare = MagneticFormFactor::from(named.terms);
+        let points = json!({ "table": [[0, 1], [0.5, 0.4], [1, 0.1]] });
+        let pairs = MagneticCurve::Table(vec![[0.0, 1.0], [0.5, 0.4], [1.0, 0.1]]);
+        let table = read(points.clone()).unwrap();
+        assert_eq!((&table.curve, &table.ion), (&pairs, &None));
+        assert_eq!(
+            json!(table),
+            json!({ "table": [[0.0, 1.0], [0.5, 0.4], [1.0, 0.1]] })
+        );
+        let table = read(json!({ "ion": "Mn3+", "table": points["table"] })).unwrap();
+        assert_eq!(table.ion.as_deref(), Some("Mn3+"));
+        assert_eq!(read(json!(table)).unwrap(), table);
+
+        let MagneticCurve::Integrals(terms) = named.curve else {
+            panic!("no integrals");
+        };
+        let bare = MagneticFormFactor::from(terms);
         assert!(json!(bare).is_array());
         assert_eq!(read(json!(bare)).unwrap(), bare);
 
@@ -216,6 +233,7 @@ mod tests {
         for (given, why) in [
             (json!({}), "neither"),
             (json!({ "ion": "MX2" }), "neither"),
+            (json!({ "table": [[0, 1, 2]] }), "pairs"),
             (
                 json!({ "table": "ions.txt", "ion": "MX2", "terms": terms }),
                 "both",

@@ -11,9 +11,9 @@ use hrpd_engine::{
     Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, EnergyAbsorption, EnergyDispersive,
     ExtinctionModel, ExtraSize, Formula, FourierMoment, Harmonic, HklRule, HklShift, Image,
     IncidentSpectrum, Internal, Interpolation, Line, Link, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Period,
-    PulseShape, Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape, SpecimenShape,
-    State, StrainComponent, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    MagneticCurve, MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments,
+    Period, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape,
+    SpecimenShape, State, StrainComponent, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -393,12 +393,7 @@ fn modulated() -> Modulated {
             moment: Some(ModulatedMoment {
                 form_factor: MagneticFormFactor {
                     ion: Some("Mn3+".into()),
-                    terms: vec![RadialTerm {
-                        weight: 1.0,
-                        order: 0,
-                        gaussians: [[0.4, 12.0], [0.5, 5.0], [0.1 + 0.2, 0.5]],
-                        constant: -0.2,
-                    }],
+                    curve: MagneticCurve::Table(vec![[0.0, 1.0], [0.1 + 0.2, 0.6], [2.0, 0.01]]),
                 },
                 mean: [0.5, 0.0, 0.1 + 0.2],
                 waves: vec![harmonic([1.0, 0.0, 0.0], [0.0, 2.0, 0.0])],
@@ -414,12 +409,12 @@ fn magnetic() -> Magnetic {
         image: "x,y,z".into(),
         form_factor: MagneticFormFactor {
             ion: Some("Mn3+".into()),
-            terms: vec![RadialTerm {
+            curve: MagneticCurve::Integrals(vec![RadialTerm {
                 weight: 1.0,
                 order: 0,
                 gaussians: [[0.4, 12.0], [0.5, 5.0], [0.1 + 0.2, 0.5]],
                 constant: -0.2,
-            }],
+            }]),
         },
         moments: vec![FourierMoment {
             real: [1.0, 0.0, 0.1 + 0.2],

@@ -209,6 +209,10 @@ form_factor = { table = "../data/magnetic-form-factors/magnetic_form_factors.jso
 moments = [{ real = [0, 0, 3.8], imaginary = [0, 0, 0] }]     # one for each k, in μ_B
 ```
 
+A form factor of one's own is `form_factor = { table = [[0, 1], [0.05, 0.99], …], ion = "Mn3+" }`: pairs of sin θ/λ in Å⁻¹
+and the value, with a natural cubic spline in (sin θ/λ)² through them; `ion` may be left out. The table has to reach every
+magnetic reflection, else the calculation is refused.
+
 The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
 with components along unit vectors parallel to a, b and c. With `real = { size = 3.8, theta = 90, phi = 30 }`, or with
 `spherical = true` beside `moments`, the parameters are the size and the angles in degrees instead:

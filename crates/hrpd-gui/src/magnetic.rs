@@ -1,6 +1,6 @@
 //! Changes of the magnetic structure of a phase, as they are typed.
 
-use hrpd_engine::{FourierMoment, Magnetic, MagneticFormFactor, Moments, Params};
+use hrpd_engine::{FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, Moments, Params};
 use hrpd_project::Command;
 
 use crate::cells;
@@ -115,10 +115,13 @@ pub fn form_factor(of: &MagneticFormFactor) -> String {
     if *of == hrpd_mcp::magnetic::constant() {
         return "1 at every angle".into();
     }
-    let terms = of.terms.iter().map(|term| match term.weight {
-        1.0 => format!("⟨j{}⟩", term.order),
-        weight => format!("{} ⟨j{}⟩", cells::number(weight), term.order),
-    });
+    let terms = match &of.curve {
+        MagneticCurve::Integrals(terms) => terms.iter().map(|term| match term.weight {
+            1.0 => format!("⟨j{}⟩", term.order),
+            weight => format!("{} ⟨j{}⟩", cells::number(weight), term.order),
+        }),
+        MagneticCurve::Table(points) => return format!("table of {} values", points.len()),
+    };
     terms.collect::<Vec<_>>().join(" + ")
 }
 
