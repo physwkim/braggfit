@@ -15,6 +15,7 @@ use phasesmith_workflows::{
 };
 
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
+use crate::form_factors::form_factor;
 use crate::model::{DEFAULT_U_ISO, Line, Params, Phase, Setup, State, cell_array, unit_cell};
 use crate::sampling::{self, Nodes};
 use crate::terms::{
@@ -351,6 +352,27 @@ fn site_tensor(phase: &Phase, tensor: [f64; 6], xyz: [f64; 3]) -> Result<[f64; 6
     Ok(displacement::apply(&projector, tensor))
 }
 
+/// The form factor of every site: that of the ion, or of the neutral atom if the table lacks it.
+fn species(phase: &Phase, warnings: &mut Vec<String>) -> Vec<String> {
+    let sites = phase.structure.sites.iter();
+    sites
+        .map(|site| {
+            let element = &site.element_symbol;
+            form_factor(element, site.charge).unwrap_or_else(|| {
+                // An element the table lacks altogether is an error later.
+                if form_factor(element, None).is_some() {
+                    warnings.push(format!(
+                        "{}/{}: the table has no X-ray form factor for {}; that of neutral \
+                         {element} is used",
+                        phase.name, site.site_id, site.type_symbol
+                    ));
+                }
+                element.clone()
+            })
+        })
+        .collect()
+}
+
 impl PhaseModel {
     fn new(phase: &Phase, setup: &Setup) -> Result<Self, EngineError> {
         let structure = &phase.structure;
@@ -403,9 +425,9 @@ impl PhaseModel {
             })
         });
         let set = set.collect();
-        let species = structure.sites.iter().map(|s| &s.element_symbol);
         let scattering = match setup.radiation {
             Radiation::XRay { .. } => {
+                let species = species(phase, &mut warnings);
                 Scattering::XRay(PreparedXrayScattering::new(species).map_err(upstream)?)
             }
             Radiation::Neutron => Scattering::Neutron(neutron::lengths(phase)?),
