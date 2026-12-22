@@ -2,6 +2,7 @@
 
 mod absorption;
 mod anomalous;
+mod displacement;
 mod fit;
 #[cfg(test)]
 #[path = "../tests/made/mod.rs"]

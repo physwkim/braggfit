@@ -143,6 +143,10 @@ fn structure(phases: &[Phase]) {
                 site.u_iso
                     .map_or_else(|| "-".to_owned(), |u| format!("{u:.5}")),
             );
+            if let Some(u) = site.u_aniso {
+                let [u11, u22, u33, u23, u13, u12] = u.map(|u| format!("{u:.5}"));
+                println!("         u11 {u11} u22 {u22} u33 {u33} u12 {u12} u13 {u13} u23 {u23}");
+            }
         }
     }
 }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use phasesmith_crystallography::{
-    P1ParameterLayout, PreparedXrayScattering, StructureFactorBatchView,
+    CellGeometry, P1ParameterLayout, PreparedXrayScattering, StructureFactorBatchView, UnitCell,
     calculate_powder_structure_factor_selected_with_context,
 };
 use phasesmith_execution::ExecutionContext;
@@ -13,7 +13,8 @@ use phasesmith_workflows::{
     cw_lattice_geometry,
 };
 
-use crate::model::{Line, Params, Phase, Setup, State, cell_array};
+use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
+use crate::model::{DEFAULT_U_ISO, Line, Params, Phase, Setup, State, cell_array, unit_cell};
 use crate::sampling::{self, Nodes};
 use crate::terms::{
     Condition, Effect, Factor, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape,
@@ -24,7 +25,9 @@ use crate::{EngineError, anomalous, upstream};
 /// Free cell lengths stay within this fraction of their value, angles within one degree.
 const LATTICE_RANGE: f64 = 0.01;
 const COORDINATE_TOLERANCE: f64 = 1.0e-4;
-const DEFAULT_U_ISO: f64 = 0.005;
+const EIGHT_PI_SQUARED: f64 = 8.0 * std::f64::consts::PI * std::f64::consts::PI;
+/// U_ij (Å²) of a CIF are taken to be rounded to this.
+const TENSOR_ROUNDING: f64 = 1.0e-4;
 /// Generation starts here (2θ, degrees); every reflection below it lies beyond any real cell.
 const LOWEST: f64 = 0.01;
 const HIGHEST: f64 = 179.0;
@@ -60,6 +63,8 @@ enum Slot {
     Coordinate(usize, usize, usize),
     Occupancy(usize, usize),
     UIso(usize, usize),
+    /// Phase, site and allowed tensor.
+    UAniso(usize, usize, usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +78,9 @@ struct SiteModel {
     /// parameter named after that axis is therefore the coordinate itself.
     directions: Vec<(usize, [f64; 3])>,
     reference: [f64; 3],
+    /// Tensors the site symmetry allows, scaled and named as the directions are; `None` for an
+    /// isotropic site.
+    tensors: Option<Vec<(usize, [f64; 6])>>,
 }
 
 struct PhaseModel {
@@ -137,14 +145,14 @@ const MOST_LAYERS: usize = 500;
 
 const AXES: [&str; 3] = ["x", "y", "z"];
 
-/// Reduced echelon form of PhaseSmith's row-major `3 × n` basis.
-fn directions(basis: &[f64]) -> Vec<(usize, [f64; 3])> {
-    let count = basis.len() / 3;
-    let mut columns: Vec<[f64; 3]> = (0..count)
+/// Reduced echelon form of a row-major `N × n` basis.
+fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])> {
+    let count = basis.len() / N;
+    let mut columns: Vec<[f64; N]> = (0..count)
         .map(|k| std::array::from_fn(|axis| basis[axis * count + k]))
         .collect();
     let mut axes = Vec::new();
-    for axis in 0..3 {
+    for axis in 0..N {
         let done = axes.len();
         let Some(pivot) = (done..count).find(|&k| columns[k][axis].abs() > 1.0e-9) else {
             continue;
@@ -160,6 +168,38 @@ fn directions(basis: &[f64]) -> Vec<(usize, [f64; 3])> {
         axes.push(axis);
     }
     axes.into_iter().zip(columns).collect()
+}
+
+/// The tensors a site allows, which must be the same for every cell the lattice allows.
+fn tensors(
+    lattice: &LatticeParameterization,
+    cell: UnitCell,
+    xyz: [f64; 3],
+) -> Result<Vec<(usize, [f64; 6])>, EngineError> {
+    let at = |cell| {
+        let group = lattice.space_group();
+        displacement::projector(group, xyz, cell, COORDINATE_TOLERANCE)
+            .map(|projector| directions(projector.as_flattened()))
+    };
+    let allowed: Vec<(usize, [f64; 6])> = at(cell)?;
+    let values = lattice.values_from_cell(cell).map_err(upstream)?;
+    for j in 0..values.len() {
+        let mut moved = values.clone();
+        moved[j] *= 1.01;
+        let other = at(lattice.to_cell(&moved).map_err(upstream)?)?;
+        let same = allowed
+            .iter()
+            .zip(&other)
+            .all(|(a, b)| a.0 == b.0 && a.1.iter().zip(b.1).all(|(a, b)| (a - b).abs() < 1.0e-9));
+        if !same || allowed.len() != other.len() {
+            return Err(EngineError::Unsupported(
+                "anisotropic displacement in this setting of the space group, where the site \
+                 symmetry relates axes of different length"
+                    .into(),
+            ));
+        }
+    }
+    Ok(allowed)
 }
 
 /// d-spacings (Å) and their row-major derivatives by the independent lattice parameters.
@@ -243,6 +283,37 @@ struct Structure {
     intensity: Vec<f64>,
     /// Parameter-major.
     derivatives: Vec<f64>,
+    /// By the six U_ij of every site, parameter-major; empty if all sites are isotropic.
+    by_tensor: Vec<f64>,
+}
+
+/// Atoms whose tensor in the CIF is not one their site symmetry allows.
+fn adapted(phase: &Phase) -> Result<Vec<String>, EngineError> {
+    let structure = &phase.structure;
+    let mut warnings = Vec::new();
+    for site in &structure.sites {
+        let Some(tensor) = &site.anisotropic_displacement else {
+            continue;
+        };
+        let allowed = site_tensor(phase, tensor.u_cif_angstrom2, site.fractional_xyz)?;
+        let pairs = allowed.iter().zip(tensor.u_cif_angstrom2);
+        let change = pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        if change > TENSOR_ROUNDING {
+            warnings.push(format!(
+                "{}/{}: the displacement tensor of the CIF breaks the site symmetry; the nearest \
+                 allowed one, up to {change:.4} Å² away, takes its place",
+                phase.name, site.site_id
+            ));
+        }
+    }
+    Ok(warnings)
+}
+
+fn site_tensor(phase: &Phase, tensor: [f64; 6], xyz: [f64; 3]) -> Result<[f64; 6], EngineError> {
+    let structure = &phase.structure;
+    let (group, cell) = (&structure.space_group, structure.cell);
+    let projector = displacement::projector(group, xyz, cell, COORDINATE_TOLERANCE)?;
+    Ok(displacement::apply(&projector, tensor))
 }
 
 impl PhaseModel {
@@ -259,11 +330,16 @@ impl PhaseModel {
                     site.fractional_xyz,
                     COORDINATE_TOLERANCE,
                 )
-                .map(|model| SiteModel {
-                    directions: directions(model.basis()),
-                    reference: site.fractional_xyz,
-                })
                 .map_err(upstream)
+                .and_then(|model| {
+                    let tensors = (site.anisotropic_displacement.as_ref())
+                        .map(|_| tensors(&lattice, structure.cell, site.fractional_xyz));
+                    Ok(SiteModel {
+                        directions: directions(model.basis()),
+                        reference: site.fractional_xyz,
+                        tensors: tensors.transpose()?,
+                    })
+                })
             })
             .collect::<Result<_, _>>()?;
         let lattice_names = lattice
@@ -272,7 +348,11 @@ impl PhaseModel {
             .map(|n| n.trim_end_matches("_angstrom").trim_end_matches("_deg"))
             .map(|n| format!("{}/{n}", phase.name))
             .collect();
-        let anomalous::Resolved { values, warnings } = anomalous::resolve(phase, lines)?;
+        let anomalous::Resolved {
+            values,
+            mut warnings,
+        } = anomalous::resolve(phase, lines)?;
+        warnings.extend(adapted(phase)?);
         let mut anomalous: Vec<Vec<[f64; 2]>> = Vec::new();
         let set = values.into_iter().map(|values| {
             let known = anomalous.iter().position(|other| *other == values);
@@ -297,6 +377,100 @@ impl PhaseModel {
             first: 0,
         })
     }
+}
+
+/// Derivatives of [`displacement::unit`] by one angle (degrees⁻¹).
+fn unit_slopes(cell: &[f64; 6], angle: usize) -> Result<[f64; 6], EngineError> {
+    const STEP: f64 = 1.0e-4;
+    let at = |step: f64| {
+        let mut moved = *cell;
+        moved[angle] += step;
+        let cell = unit_cell(moved);
+        (cell.geometry().map_err(upstream)).map(|geometry| displacement::unit(&geometry))
+    };
+    let (up, down) = (at(STEP)?, at(-STEP)?);
+    Ok(std::array::from_fn(|c| {
+        let slope = (up[c] - down[c]) / (2.0 * STEP);
+        if slope.abs() < 1.0e-10 { 0.0 } else { slope }
+    }))
+}
+
+struct Atoms<'a> {
+    xyz: &'a [[f64; 3]],
+    occupancy: &'a [f64],
+    displacements: &'a [Displacement],
+}
+
+/// Derivatives of the multiplicity times the mean |F|² of the Friedel mates by the U_ij.
+///
+/// With the real and the imaginary parts of the scattering factors summed apart, P and Q, the
+/// mates are P ± iQ but for a conjugation, and the mean of their |F|² is |P|² + |Q|².
+fn by_tensor(
+    phase: &PhaseModel,
+    geometry: &CellGeometry,
+    s: &[f64],
+    atoms: &Atoms,
+    scattering: [&[f64]; 2],
+) -> Result<Vec<f64>, EngineError> {
+    use std::f64::consts::{PI, TAU};
+    let sites = phase.sites.len();
+    let count = s.len();
+    let lengths = displacement::reciprocal_lengths(geometry);
+    let images = (phase.lattice.space_group())
+        .expand_sites(atoms.xyz, COORDINATE_TOLERANCE)
+        .map_err(upstream)?;
+    let rows = execution().map_ordered(count, 16, |r| {
+        let hkl = phase.hkl[r].map(f64::from);
+        let mut sums = [[0.0; 2]; 2];
+        let mut slopes = vec![[[0.0; 2]; 6]; sites];
+        let places = images.source_site.iter().zip(&images.fractional_xyz);
+        for ((&site, xyz), rotation) in places.zip(&images.representative_rotation) {
+            let own: [f64; 3] = std::array::from_fn(|i| {
+                lengths[i]
+                    * (0..3)
+                        .map(|k| hkl[k] * f64::from(rotation[k][i]))
+                        .sum::<f64>()
+            });
+            let products = INDICES.map(|(i, j)| if i == j { 1.0 } else { 2.0 } * own[i] * own[j]);
+            let exponent = match &atoms.displacements[site] {
+                Displacement::Isotropic(u) => EIGHT_PI_SQUARED * u * s[r] * s[r],
+                Displacement::Anisotropic(tensor) => {
+                    let sum: f64 = products.iter().zip(tensor).map(|(h, u)| h * u).sum();
+                    2.0 * PI * PI * sum
+                }
+            };
+            let turns: f64 = hkl.iter().zip(xyz).map(|(h, x)| h * x).sum();
+            let (sin, cos) = (TAU * turns).sin_cos();
+            let weight = atoms.occupancy[site] * (-exponent).exp();
+            let wave = [weight * cos, weight * sin];
+            for (sum, part) in sums.iter_mut().zip(scattering) {
+                for (sum, wave) in sum.iter_mut().zip(wave) {
+                    *sum += part[r * sites + site] * wave;
+                }
+            }
+            if matches!(atoms.displacements[site], Displacement::Anisotropic(_)) {
+                for (slope, product) in slopes[site].iter_mut().zip(products) {
+                    for (slope, wave) in slope.iter_mut().zip(wave) {
+                        *slope -= 2.0 * PI * PI * product * wave;
+                    }
+                }
+            }
+        }
+        let multiplicity = phase.multiplicity[r] as f64;
+        let mut row = Vec::with_capacity(6 * sites);
+        for (site, slopes) in slopes.iter().enumerate() {
+            for slope in slopes {
+                let parts = sums.iter().zip(scattering).map(|(sum, part)| {
+                    part[r * sites + site] * (sum[0] * slope[0] + sum[1] * slope[1])
+                });
+                row.push(2.0 * multiplicity * parts.sum::<f64>());
+            }
+        }
+        row
+    });
+    Ok((0..6 * sites)
+        .flat_map(|c| rows.iter().map(move |row| row[c]))
+        .collect())
 }
 
 impl<'a> Model<'a> {
@@ -353,11 +527,24 @@ impl<'a> Model<'a> {
                     Slot::Occupancy(p, s),
                     site.occupancy,
                 );
-                add(
-                    format!("{prefix}/uiso"),
-                    Slot::UIso(p, s),
-                    site.u_iso_angstrom2.unwrap_or(DEFAULT_U_ISO),
-                );
+                match (&site.anisotropic_displacement, &model.sites[s].tensors) {
+                    (Some(tensor), Some(tensors)) => {
+                        let tensor =
+                            site_tensor(phase, tensor.u_cif_angstrom2, site.fractional_xyz)?;
+                        for (k, (component, _)) in tensors.iter().enumerate() {
+                            add(
+                                format!("{prefix}/{}", COMPONENTS[*component]),
+                                Slot::UAniso(p, s, k),
+                                tensor[*component],
+                            );
+                        }
+                    }
+                    _ => add(
+                        format!("{prefix}/uiso"),
+                        Slot::UIso(p, s),
+                        site.u_iso_angstrom2.unwrap_or(DEFAULT_U_ISO),
+                    ),
+                }
             }
             phases.push(model);
         }
@@ -385,9 +572,11 @@ impl<'a> Model<'a> {
     /// Why a Le Bail extraction cannot determine a parameter.
     pub fn no_lebail(&self, name: &str) -> Option<String> {
         match self.entries.get(name)?.slot {
-            Slot::Scale(_) | Slot::Coordinate(..) | Slot::Occupancy(..) | Slot::UIso(..) => {
-                Some(format!("{name} is not a Le Bail parameter"))
-            }
+            Slot::Scale(_)
+            | Slot::Coordinate(..)
+            | Slot::Occupancy(..)
+            | Slot::UIso(..)
+            | Slot::UAniso(..) => Some(format!("{name} is not a Le Bail parameter")),
             Slot::Term(i) if self.terms.parameters[i].intensity_only => Some(format!(
                 "{name} is not a Le Bail parameter: it changes only the intensities, which the \
                  extraction leaves free"
@@ -425,9 +614,23 @@ impl<'a> Model<'a> {
         let (model, structure) = (&self.phases[p], &self.setup.phases[p].structure);
         let (value, sources): (f64, Vec<String>) = if let Some((label, axis)) = rest.split_once('/')
         {
-            let axis = AXES.iter().position(|other| *other == axis)?;
             let mut sites = structure.sites.iter();
             let s = sites.position(|site| site.site_id.replace('/', "_") == label)?;
+            if let Some(component) = COMPONENTS.iter().position(|other| *other == axis) {
+                let Some(tensors) = &model.sites[s].tensors else {
+                    return Some(format!("{phase}/{label} is isotropic and has uiso alone"));
+                };
+                let moving = (tensors.iter())
+                    .filter(|(_, tensor)| tensor[component] != 0.0)
+                    .map(|(free, _)| format!("{phase}/{label}/{}", COMPONENTS[*free]));
+                return Some(governed(name, 0.0, &moving.collect::<Vec<_>>()));
+            }
+            if axis == "uiso" {
+                return Some(format!(
+                    "{phase}/{label} is anisotropic and has u11 to u12 instead"
+                ));
+            }
+            let axis = AXES.iter().position(|other| *other == axis)?;
             let moving = (model.sites[s].directions.iter())
                 .filter(|(_, direction)| direction[axis] != 0.0)
                 .map(|(free, _)| format!("{phase}/{label}/{}", AXES[*free]));
@@ -442,10 +645,7 @@ impl<'a> Model<'a> {
                 .map(|(name, _)| name.clone());
             (self.setup.phases[p].cell()[row], moving.collect())
         };
-        Some(match sources.is_empty() {
-            true => format!("{name} is fixed at {value}"),
-            false => format!("{name} follows {}", sources.join(" and ")),
-        })
+        Some(governed(name, value, &sources))
     }
 
     fn lattice_values(&self, phase: usize, params: &Params) -> Result<Vec<f64>, EngineError> {
@@ -832,6 +1032,65 @@ impl<'a> Model<'a> {
             .collect()
     }
 
+    fn displacements(
+        &self,
+        phase: usize,
+        params: &Params,
+    ) -> Result<Vec<Displacement>, EngineError> {
+        let Phase {
+            name, structure, ..
+        } = &self.setup.phases[phase];
+        let sites = self.phases[phase].sites.iter().zip(&structure.sites);
+        sites
+            .map(|(site, record)| {
+                let prefix = format!("{name}/{}", record.site_id.replace('/', "_"));
+                let Some(tensors) = &site.tensors else {
+                    let u = value(params, &format!("{prefix}/uiso"))?;
+                    return Ok(Displacement::Isotropic(u));
+                };
+                let mut total = [0.0; 6];
+                for (component, tensor) in tensors {
+                    let u = value(params, &format!("{prefix}/{}", COMPONENTS[*component]))?;
+                    for (total, part) in total.iter_mut().zip(tensor) {
+                        *total += u * part;
+                    }
+                }
+                Ok(Displacement::Anisotropic(total))
+            })
+            .collect()
+    }
+
+    /// Atoms whose tensor describes no real displacement.
+    pub fn displacement_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
+        let mut warnings = Vec::new();
+        for (p, phase) in self.setup.phases.iter().enumerate() {
+            let geometry = self.unit_cell(p, params)?.geometry().map_err(upstream)?;
+            let sites = phase.structure.sites.iter();
+            for (site, displacement) in sites.zip(self.displacements(p, params)?) {
+                let Displacement::Anisotropic(tensor) = displacement else {
+                    continue;
+                };
+                let least = displacement::smallest(tensor, &geometry);
+                if least < -1.0e-9 {
+                    warnings.push(format!(
+                        "{}/{}: the displacement tensor is not positive definite, its smallest \
+                         principal value is {least:.5} Å²",
+                        phase.name, site.site_id
+                    ));
+                }
+            }
+        }
+        Ok(warnings)
+    }
+
+    fn unit_cell(&self, phase: usize, params: &Params) -> Result<UnitCell, EngineError> {
+        let values = self.lattice_values(phase, params)?;
+        self.phases[phase]
+            .lattice
+            .to_cell(&values)
+            .map_err(upstream)
+    }
+
     /// The phases with the refined cell and atoms.
     pub fn phases(&self, params: &Params) -> Result<Vec<Phase>, EngineError> {
         let mut phases = self.setup.phases.clone();
@@ -842,11 +1101,19 @@ impl<'a> Model<'a> {
                 .map_err(upstream)?;
             let xyz = self.coordinates(p, params)?;
             let occupancy = self.site_values(p, params, "occ")?;
-            let u_iso = self.site_values(p, params, "uiso")?;
+            let displacements = self.displacements(p, params)?;
+            let cell = phase.structure.cell;
             for (s, site) in phase.structure.sites.iter_mut().enumerate() {
                 site.fractional_xyz = xyz[s];
                 site.occupancy = occupancy[s];
-                site.u_iso_angstrom2 = Some(u_iso[s]);
+                match (displacements[s], &mut site.anisotropic_displacement) {
+                    (Displacement::Anisotropic(tensor), Some(known)) => {
+                        known.u_cif_angstrom2 = tensor;
+                        site.u_iso_angstrom2 = Some(displacement::equivalent(tensor, cell)?);
+                    }
+                    (Displacement::Isotropic(u), _) => site.u_iso_angstrom2 = Some(u),
+                    (Displacement::Anisotropic(_), None) => {}
+                }
             }
         }
         Ok(phases)
@@ -872,10 +1139,8 @@ impl<'a> Model<'a> {
         anomalous: &[[f64; 2]],
     ) -> Result<Structure, EngineError> {
         let phase = &self.phases[p];
-        let cell = phase
-            .lattice
-            .to_cell(&self.lattice_values(p, params)?)
-            .map_err(upstream)?;
+        let cell = self.unit_cell(p, params)?;
+        let geometry = cell.geometry().map_err(upstream)?;
         let s: Vec<f64> = d.iter().map(|d| 0.5 / d).collect();
         let mut scattering = phase.scattering.evaluate(&s).map_err(upstream)?;
         let rows = (scattering.real.chunks_mut(anomalous.len()))
@@ -886,18 +1151,78 @@ impl<'a> Model<'a> {
                 *g += f2;
             }
         }
+        let xyz = self.coordinates(p, params)?;
+        let occupancy = self.site_values(p, params, "occ")?;
+        let displacements = self.displacements(p, params)?;
+        let by_tensor = match displacements
+            .iter()
+            .any(|u| matches!(u, Displacement::Anisotropic(_)))
+        {
+            true => by_tensor(
+                phase,
+                &geometry,
+                &s,
+                &Atoms {
+                    xyz: &xyz,
+                    occupancy: &occupancy,
+                    displacements: &displacements,
+                },
+                [&scattering.real, &scattering.imag],
+            )?,
+            false => Vec::new(),
+        };
+        // PhaseSmith takes no tensor that is not positive definite. An isotropic part makes it
+        // so, and the scattering factor takes that part out again.
+        let lifts: Vec<f64> = (displacements.iter())
+            .map(|u| match u {
+                Displacement::Isotropic(_) => 0.0,
+                Displacement::Anisotropic(tensor) => displacement::lift(*tensor, &geometry),
+            })
+            .collect();
         let sites = phase.sites.len();
-        let result = calculate_powder_structure_factor_selected_with_context(
+        for (site, &lift) in lifts.iter().enumerate().filter(|(_, lift)| **lift > 0.0) {
+            for (r, s) in s.iter().enumerate() {
+                let i = r * sites + site;
+                let rate = EIGHT_PI_SQUARED * lift;
+                let factor = (rate * s * s).exp();
+                for (f, slope) in [
+                    (&mut scattering.real[i], &mut scattering.d_real_d_s[i]),
+                    (&mut scattering.imag[i], &mut scattering.d_imag_d_s[i]),
+                ] {
+                    *slope = (*slope + 2.0 * rate * s * *f) * factor;
+                    *f *= factor;
+                }
+            }
+        }
+        let unit = displacement::unit(&geometry);
+        let tensors: Vec<[f64; 6]> = (displacements.iter().zip(&lifts))
+            .map(|(u, lift)| match u {
+                Displacement::Isotropic(_) => [0.0; 6],
+                Displacement::Anisotropic(tensor) => {
+                    std::array::from_fn(|c| tensor[c] + lift * unit[c])
+                }
+            })
+            .collect();
+        let mask: Vec<bool> = (displacements.iter())
+            .map(|u| matches!(u, Displacement::Anisotropic(_)))
+            .collect();
+        let isotropic: Vec<f64> = (displacements.iter())
+            .map(|u| match u {
+                Displacement::Isotropic(u) => *u,
+                Displacement::Anisotropic(_) => 0.0,
+            })
+            .collect();
+        let mut result = calculate_powder_structure_factor_selected_with_context(
             cell,
             phase.lattice.space_group(),
             StructureFactorBatchView {
                 hkl: &phase.hkl,
                 multiplicity: &phase.multiplicity,
-                fractional_xyz: &self.coordinates(p, params)?,
-                occupancy: &self.site_values(p, params, "occ")?,
-                u_iso_angstrom2: &self.site_values(p, params, "uiso")?,
-                anisotropic_mask: &vec![false; sites],
-                u_aniso_cif_angstrom2: &vec![[0.0; 6]; sites],
+                fractional_xyz: &xyz,
+                occupancy: &occupancy,
+                u_iso_angstrom2: &isotropic,
+                anisotropic_mask: &mask,
+                u_aniso_cif_angstrom2: &tensors,
                 scattering_real: &scattering.real,
                 scattering_imag: &scattering.imag,
                 d_scattering_real_d_s: &scattering.d_real_d_s,
@@ -911,9 +1236,24 @@ impl<'a> Model<'a> {
             None,
         )
         .map_err(upstream)?;
+        // The part added above follows the angles of the cell, which PhaseSmith does not know.
+        let count = s.len();
+        for angle in 3..6 {
+            let slopes = unit_slopes(&cell_array(&cell), angle)?;
+            for (site, lift) in lifts.iter().enumerate().filter(|(_, lift)| **lift > 0.0) {
+                for (c, slope) in slopes.iter().enumerate().filter(|(_, s)| **s != 0.0) {
+                    let row = &by_tensor[(6 * site + c) * count..][..count];
+                    let target = &mut result.d_intensity[angle * count..][..count];
+                    for (t, d) in target.iter_mut().zip(row) {
+                        *t += lift * slope * d;
+                    }
+                }
+            }
+        }
         Ok(Structure {
             intensity: result.values.intensity,
             derivatives: result.d_intensity,
+            by_tensor,
         })
     }
 
@@ -1067,8 +1407,8 @@ impl<'a> Model<'a> {
         Ok(arcs)
     }
 
-    /// What to say about the scattering factors.
-    pub fn scattering_warnings(&self) -> Vec<String> {
+    /// What to say about the scattering factors and the atoms of the CIFs.
+    pub fn structure_warnings(&self) -> Vec<String> {
         let phases = self.phases.iter();
         phases.flat_map(|phase| phase.warnings.clone()).collect()
     }
@@ -1209,6 +1549,21 @@ impl<'a> Model<'a> {
                     .sum(),
                 Slot::Occupancy(_, s) => row(layout.occupancy(s)),
                 Slot::UIso(_, s) => row(layout.u_iso(s)),
+                Slot::UAniso(_, s, k) => {
+                    let tensors = phase.sites[s].tensors.iter().flatten();
+                    let of = |c: usize| own.map_or(0.0, |o| o.by_tensor[(6 * s + c) * count + r]);
+                    tensors
+                        .skip(k)
+                        .take(1)
+                        .map(|(_, tensor)| {
+                            tensor
+                                .iter()
+                                .enumerate()
+                                .map(|(c, t)| if *t == 0.0 { 0.0 } else { t * of(c) })
+                                .sum::<f64>()
+                        })
+                        .sum()
+                }
                 _ => 0.0,
             }
         };
@@ -1301,16 +1656,17 @@ impl<'a> Model<'a> {
                         )
                     })
                 }
-                Slot::Coordinate(p, ..) | Slot::Occupancy(p, _) | Slot::UIso(p, _) => {
-                    accumulate(p, &|peak, p, r| {
-                        (
-                            peaks.scale[p]
-                                * peaks.factor[peak].effect.value
-                                * structural(peak, p, r, slot),
-                            0.0,
-                        )
-                    })
-                }
+                Slot::Coordinate(p, ..)
+                | Slot::Occupancy(p, _)
+                | Slot::UIso(p, _)
+                | Slot::UAniso(p, ..) => accumulate(p, &|peak, p, r| {
+                    (
+                        peaks.scale[p]
+                            * peaks.factor[peak].effect.value
+                            * structural(peak, p, r, slot),
+                        0.0,
+                    )
+                }),
             };
             Column { start: 0, values }
         });
@@ -1348,6 +1704,14 @@ impl<'a> Model<'a> {
             columns,
             reflections,
         })
+    }
+}
+
+/// What symmetry leaves of a value that is not a parameter.
+fn governed(name: &str, value: f64, sources: &[String]) -> String {
+    match sources.is_empty() {
+        true => format!("{name} is fixed at {value}"),
+        false => format!("{name} follows {}", sources.join(" and ")),
     }
 }
 
@@ -1474,6 +1838,85 @@ mod tests {
     #[test]
     fn binned_extracted_derivatives_match_finite_differences() {
         check(BINS, &Intensities::Extracted(&[]), false);
+    }
+
+    fn tensors_of(cif: &str) -> Setup {
+        let mut setup = scattering(setup(Sampling::Point));
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join(cif);
+        let anomalous = setup.phases[0].anomalous.clone();
+        setup.phases = vec![Phase::from_cif("g", &cif).unwrap()];
+        setup.phases[0].anomalous = anomalous;
+        setup
+    }
+
+    #[test]
+    fn tensor_derivatives_match_finite_differences() {
+        for cif in ["tests/data/oblique.cif", "tests/data/wurtzite.cif"] {
+            check_setup(&tensors_of(cif), &Intensities::Structure, true);
+        }
+        let mut general = scattering(setup(Sampling::Point));
+        general.phases[0]
+            .set_anisotropic(|label| label != "S1")
+            .unwrap();
+        check_setup(&general, &Intensities::Structure, true);
+    }
+
+    /// Two atoms each with a direction of negative mean-square displacement.
+    #[test]
+    fn derivatives_hold_without_a_positive_definite_tensor() {
+        let mut setup = tensors_of("tests/data/oblique.cif");
+        for (site, tensor) in (setup.phases[0].structure.sites.iter_mut()).zip([
+            [0.010, -0.004, 0.018, 0.003, 0.002, 0.004],
+            [0.001, 0.002, 0.001, 0.0, 0.0, 0.006],
+        ]) {
+            let known = site.anisotropic_displacement.as_mut().unwrap();
+            known.u_cif_angstrom2 = tensor;
+        }
+        check_setup(&setup, &Intensities::Structure, true);
+    }
+
+    /// Whether PhaseSmith gets the tensor whole or with a part moved to the scattering factor.
+    #[test]
+    fn a_tensor_evaluates_alike_on_both_sides_of_definiteness() {
+        let setup = tensors_of("tests/data/oblique.cif");
+        let mut params = initial_parameters(&setup).unwrap();
+        for name in ["g/S1/u12", "g/S1/u13", "g/S1/u23"] {
+            params.get_mut(name).unwrap().value = 0.0;
+        }
+        params.get_mut("g/S1/u22").unwrap().value = 0.0;
+        params.get_mut("g/S1/u33").unwrap().value = 0.0;
+        let intensity = |u11: f64| {
+            let mut params = params.clone();
+            params.get_mut("g/S1/u11").unwrap().value = u11;
+            let model = (Model::new(&setup).unwrap())
+                .with_reflections(&params)
+                .unwrap();
+            let lattice = model.lattice_values(0, &params).unwrap();
+            let (d, _) = spacing(&model.phases[0], &lattice).unwrap();
+            model.structures(0, &d, &params).unwrap()[0]
+                .intensity
+                .clone()
+        };
+        let (below, at, above) = (intensity(-2.0e-4), intensity(0.0), intensity(2.0e-4));
+        let top = at.iter().copied().fold(0.0, f64::max);
+        for ((below, at), above) in below.iter().zip(&at).zip(&above) {
+            assert!((0.5 * (below + above) - at).abs() < 1.0e-6 * top);
+        }
+    }
+
+    #[test]
+    fn an_isotropic_tensor_is_the_isotropic_atom() {
+        let mut isotropic = tensors_of("tests/data/oblique.cif");
+        isotropic.phases[0].set_anisotropic(|_| false).unwrap();
+        let mut tensors = isotropic.clone();
+        tensors.phases[0].set_anisotropic(|_| true).unwrap();
+        let y = |setup: &Setup| {
+            let params = initial_parameters(setup).unwrap();
+            calculate(setup, &params).unwrap().calculated
+        };
+        for (a, b) in y(&isotropic).iter().zip(y(&tensors)) {
+            assert!((a - b).abs() < 1.0e-9 * a.abs().max(1.0), "{a} {b}");
+        }
     }
 
     fn scattering(mut setup: Setup) -> Setup {

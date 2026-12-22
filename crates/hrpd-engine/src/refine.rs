@@ -69,10 +69,12 @@ pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineEr
     let params = Resolved::new(params)?.params;
     let model = Model::new(setup)?.with_reflections(&params)?;
     let result = model.evaluate(&params, &Intensities::Structure, &[])?;
+    let mut warnings = model.structure_warnings();
+    warnings.extend(model.displacement_warnings(&params)?);
     Ok(Calculation {
         calculated: result.y,
         background: result.background,
-        warnings: model.scattering_warnings(),
+        warnings,
     })
 }
 
@@ -395,7 +397,8 @@ fn refine(
     let mut warnings: Vec<String> = model.shape_warning(refined)?.into_iter().collect();
     warnings.extend(model.cautions(params));
     if extracted.is_none() {
-        warnings.extend(model.scattering_warnings());
+        warnings.extend(model.structure_warnings());
+        warnings.extend(model.displacement_warnings(refined)?);
     }
     let extracted = &fit.values[named..];
     let zeros = extracted.iter().filter(|&&value| value <= 0.0).count();

@@ -203,6 +203,9 @@ struct PhaseFile {
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
+    /// Atoms with an anisotropic displacement, `*` for any text; left out, those the CIF gives
+    /// a tensor for.
+    anisotropic: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -259,6 +262,18 @@ impl PhaseFile {
             },
         };
         phase.own_widths = self.own_widths;
+        if let Some(patterns) = &self.anisotropic {
+            let sites = phase.sites();
+            for pattern in patterns {
+                if !sites.iter().any(|site| matches(pattern, &site.label)) {
+                    return Err(EngineError::Unsupported(format!(
+                        "{}: no atom matches {pattern}",
+                        self.name
+                    )));
+                }
+            }
+            phase.set_anisotropic(|label| patterns.iter().any(|p| matches(p, label)))?;
+        }
         Ok(phase)
     }
 }

@@ -281,3 +281,85 @@ fn symmetry_removes_what_it_fixes() {
         assert!(method(&setup, &params, &Cancel::default()).is_err());
     }
 }
+
+fn with_cif(cif: &str) -> Setup {
+    let (mut setup, _) = exact();
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join(cif);
+    setup.phases = vec![Phase::from_cif("w", &cif).unwrap()];
+    setup
+}
+
+/// Zn and O of wurtzite sit on 3m: U22 = U11 and U12 = U11 / 2, U13 = U23 = 0. The B12 of O in
+/// the file breaks this.
+#[test]
+fn a_tensor_keeps_the_symmetry_of_its_site() {
+    let setup = with_cif("tests/data/wurtzite.cif");
+    let params = initial_parameters(&setup).unwrap();
+    let names: Vec<&str> = (params.keys())
+        .filter_map(|name| name.strip_prefix("w/Zn1/"))
+        .collect();
+    assert_eq!(names, ["occ", "u11", "u33", "z"]);
+    let b = |value: f64| value / (8.0 * std::f64::consts::PI.powi(2));
+    assert!((params["w/Zn1/u11"].value - b(0.8)).abs() < 1e-12);
+    assert!((params["w/Zn1/u33"].value - b(0.6)).abs() < 1e-12);
+
+    let calculation = calculate(&setup, &params).unwrap();
+    let warned: Vec<_> = (calculation.warnings.iter())
+        .filter(|warning| warning.contains("site symmetry"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].starts_with("w/O1"), "{warned:?}");
+
+    for (name, message) in [
+        ("w/Zn1/u22", "w/Zn1/u22 follows w/Zn1/u11 by symmetry"),
+        ("w/Zn1/u12", "w/Zn1/u12 follows w/Zn1/u11 by symmetry"),
+        ("w/Zn1/u13", "w/Zn1/u13 is fixed at 0 by symmetry"),
+        ("w/Zn1/uiso", "w/Zn1 is anisotropic"),
+    ] {
+        let error = explain(&setup, EngineError::UnknownParameter(name.into()));
+        assert!(error.to_string().starts_with(message), "{error}");
+    }
+    let error = explain(
+        &with_cif("tests/data/general.cif"),
+        EngineError::UnknownParameter("w/Pb1/u11".into()),
+    );
+    assert!(error.to_string().starts_with("w/Pb1 is isotropic"));
+}
+
+#[test]
+fn a_refined_tensor_is_written_back_and_reported_if_not_positive_definite() {
+    let mut setup = with_cif("tests/data/wurtzite.cif");
+    let mut truth = initial_parameters(&setup).unwrap();
+    for (name, value) in [
+        ("w/scale", 1.0),
+        ("w/Zn1/u11", 0.012),
+        ("w/Zn1/u33", -0.002),
+        ("pattern/background/0", 50.0),
+    ] {
+        truth.get_mut(name).unwrap().value = value;
+    }
+    setup.data.intensity = calculate(&setup, &truth).unwrap().calculated;
+    let params = start(
+        &truth,
+        &[
+            ("w/scale", 0.9, FREE),
+            ("w/Zn1/u11", 0.01, FREE),
+            ("w/Zn1/u33", 0.01, FREE),
+        ],
+    );
+    let outcome = fit(&setup, &params);
+    let site = &outcome.phases[0].sites()[0];
+    let expected = [0.012, 0.012, -0.002, 0.0, 0.0, 0.006];
+    for (u, expected) in site.u_aniso.unwrap().into_iter().zip(expected) {
+        assert!((u - expected).abs() < 1e-7, "{u} {expected}");
+    }
+    // A third of the trace: the axes of the plane share U11.
+    assert!((site.u_iso.unwrap() - (2.0 * 0.012 - 0.002) / 3.0).abs() < 1e-7);
+    let warned = (outcome.warnings.iter())
+        .find(|warning| warning.contains("not positive definite"))
+        .unwrap();
+    assert!(
+        warned.starts_with("w/Zn1") && warned.contains("-0.00200"),
+        "{warned}"
+    );
+}

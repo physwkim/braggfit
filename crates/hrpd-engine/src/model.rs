@@ -4,10 +4,15 @@ use std::sync::Arc;
 
 use hrpd_io::Pattern;
 use phasesmith_crystallography::UnitCell;
-use phasesmith_io::{CifReadLimits, CifStructure, read_cif_file};
+use phasesmith_io::{
+    CifAnisotropicDisplacement, CifReadLimits, CifStructure, DisplacementConvention, read_cif_file,
+};
 use phasesmith_workflows::CancellationToken;
 
+use crate::displacement;
 use crate::{Anomalous, EngineError, Formula, RFactors, Term, upstream};
+
+pub(crate) const DEFAULT_U_ISO: f64 = 0.005;
 
 #[derive(Clone, Debug)]
 pub struct Phase {
@@ -26,7 +31,15 @@ impl Phase {
                 "invalid phase name {name:?}"
             )));
         }
-        let read = read_cif_file(path, None, false, CifReadLimits::default()).map_err(upstream)?;
+        let mut read =
+            read_cif_file(path, None, false, CifReadLimits::default()).map_err(upstream)?;
+        let cell = read.structure.cell;
+        for site in &mut read.structure.sites {
+            if let (None, Some(tensor)) = (site.u_iso_angstrom2, &site.anisotropic_displacement) {
+                let equivalent = displacement::equivalent(tensor.u_cif_angstrom2, cell)?;
+                site.u_iso_angstrom2 = Some(equivalent);
+            }
+        }
         Ok(Self {
             name: name.to_owned(),
             structure: read.structure,
@@ -37,6 +50,26 @@ impl Phase {
 }
 
 impl Phase {
+    /// Chooses the atoms, by label, with an anisotropic displacement; from a CIF these are the
+    /// ones it gives a tensor for. An atom that had none starts isotropic, and one that loses it
+    /// keeps its equivalent isotropic value.
+    pub fn set_anisotropic(&mut self, chosen: impl Fn(&str) -> bool) -> Result<(), EngineError> {
+        let cell = self.structure.cell;
+        for site in &mut self.structure.sites {
+            if !chosen(&site.site_id) {
+                site.anisotropic_displacement = None;
+            } else if site.anisotropic_displacement.is_none() {
+                let u = site.u_iso_angstrom2.unwrap_or(DEFAULT_U_ISO);
+                site.anisotropic_displacement = Some(CifAnisotropicDisplacement {
+                    u_cif_angstrom2: displacement::isotropic(u, cell)?,
+                    source_convention: DisplacementConvention::CifU,
+                    standard_uncertainty: [None; 6],
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// a, b, c (Å) and α, β, γ (degrees).
     #[must_use]
     pub fn cell(&self) -> [f64; 6] {
@@ -54,6 +87,7 @@ impl Phase {
                 xyz: site.fractional_xyz,
                 occupancy: site.occupancy,
                 u_iso: site.u_iso_angstrom2,
+                u_aniso: (site.anisotropic_displacement.as_ref()).map(|u| u.u_cif_angstrom2),
             })
             .collect()
     }
@@ -70,13 +104,28 @@ pub(crate) fn cell_array(cell: &UnitCell) -> [f64; 6] {
     ]
 }
 
+/// The inverse of [`cell_array`].
+pub(crate) fn unit_cell([a, b, c, alpha, beta, gamma]: [f64; 6]) -> UnitCell {
+    UnitCell {
+        a_angstrom: a,
+        b_angstrom: b,
+        c_angstrom: c,
+        alpha_deg: alpha,
+        beta_deg: beta,
+        gamma_deg: gamma,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Site {
     pub label: String,
     pub element: String,
     pub xyz: [f64; 3],
     pub occupancy: f64,
+    /// The equivalent one if the atom is anisotropic (Å²).
     pub u_iso: Option<f64>,
+    /// U_ij of a CIF in the order 11, 22, 33, 23, 13, 12 (Å²).
+    pub u_aniso: Option<[f64; 6]>,
 }
 
 /// Weighting of a pattern that carries no standard uncertainty.

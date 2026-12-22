@@ -339,6 +339,36 @@ const OWN_WIDTHS: Case = Case {
     ..RIETVELD
 };
 
+/// In the oblique cell every U_ij of both atoms is free.
+const TENSORS: Case = Case {
+    cif: "tests/data/oblique.cif",
+    truth: &[
+        ("g/scale", 1.0e-2),
+        ("g/a", 5.0021),
+        ("g/b", 5.9987),
+        ("g/c", 7.0013),
+        ("g/alpha", 82.01),
+        ("g/beta", 96.99),
+        ("g/gamma", 108.02),
+        ("g/Pb1/u11", 0.010),
+        ("g/Pb1/u22", 0.014),
+        ("g/Pb1/u33", 0.018),
+        ("g/Pb1/u23", 0.003),
+        ("g/Pb1/u13", 0.002),
+        ("g/Pb1/u12", 0.004),
+        ("g/S1/u11", 0.012),
+        ("g/S1/u22", 0.009),
+        ("g/S1/u33", 0.020),
+        ("g/S1/u23", 0.002),
+        ("g/S1/u13", -0.003),
+        ("g/S1/u12", 0.001),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
@@ -513,6 +543,16 @@ fn own_widths_recover_the_truth() {
 #[test]
 fn own_widths_pulls_are_standard_normal() {
     pulls_are_standard_normal(&OWN_WIDTHS, [0.446, 0.696, 1.328]);
+}
+
+#[test]
+fn tensors_recover_the_truth() {
+    recovers_the_truth(&TENSORS);
+}
+
+#[test]
+fn tensors_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&TENSORS, [0.461, 0.687, 1.339]);
 }
 
 #[test]
