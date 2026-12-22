@@ -9,7 +9,7 @@ use std::sync::Arc;
 use phasesmith_core::{Accumulation, GridView, TchShape, TchWidths};
 use serde::{Deserialize, Serialize};
 
-use crate::axial::Axial;
+use crate::axial::{self, Axial};
 use crate::energy::EnergyDetector;
 use crate::model::{Line, Phase, Setup};
 use crate::shapes::{Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings};
@@ -21,8 +21,8 @@ use crate::{
     Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TimeOfFlight, upstream,
 };
 
-/// Largest axial span, in FWHM, that the 48 nodes of [`Axial`] integrate to 0.1 % of the height.
-const AXIAL_SPAN: f64 = 14.0;
+/// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
+const AXIAL_SPAN: f64 = 24.0;
 const UNLIMITED: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
 
 #[derive(Clone, Debug)]
@@ -1242,12 +1242,8 @@ impl Shape for PseudoVoigt {
         self.axial.into_iter().flat_map(pair).chain(skew).collect()
     }
 
-    /// Finger, Cox & Jephcoat, eq. (4) at h = S + H. The whole arc must lie on one side of 90°
-    /// and between 0 and 180°.
     fn end(&self, position: f64, values: &[f64]) -> Option<f64> {
-        let stretch = 1.0f64.hypot(self.split(values).0.iter().sum());
-        let cosine = position.to_radians().cos() * stretch;
-        (cosine.abs() < 1.0).then(|| cosine.acos().to_degrees())
+        (0.0 < position && position < 180.0).then(|| axial::end(position, self.split(values).0))
     }
 
     fn fwhm(&self, _: f64, widths: &Widths, _: &[f64]) -> Result<[f64; 2], EngineError> {
@@ -1276,7 +1272,7 @@ impl Shape for PseudoVoigt {
         (span > AXIAL_SPAN).then(|| {
             format!(
                 "the axial divergence spreads the line at {position:.3}° over {span:.1} FWHM; above \
-                 {AXIAL_SPAN} its calculated profile is off by more than 0.1 % of the peak height"
+                 {AXIAL_SPAN} its calculated profile may be off by more than 0.1 % of the peak height"
             )
         })
     }
@@ -1328,7 +1324,7 @@ impl PseudoVoigt {
         let accumulation = accumulate::<N>(x.len(), peaks.intensity, rows, |peak| {
             let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
             let end = (self.end(position, values))
-                .filter(|_| 0.0 < position && position < 180.0 && heights.iter().all(|h| *h >= 0.0))
+                .filter(|_| heights.iter().all(|h| *h >= 0.0))
                 .ok_or_else(|| {
                     EngineError::Unsupported(format!(
                         "a peak at {position}° with S/L and H/L of {heights:?}"

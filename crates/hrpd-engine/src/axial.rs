@@ -11,12 +11,13 @@ use crate::sampling::gauss_legendre;
 const GAUSSIAN_REACH: f64 = 6.0;
 const FEW: usize = 8;
 const MANY: usize = 48;
+const MOST: usize = 96;
+/// An arc longer than this many FWHM takes the most.
+const LONG: f64 = 4.0;
 /// Few nodes do for an arc shorter than this many FWHM.
 const SHORT: f64 = 0.2;
-/// They also do for the Lorentzian tail at this many lengths of the arc from it, unless S + H is
-/// above this share of |tan 2θ|, where the density of the arc grows without limit.
+/// They also do for the Lorentzian tail at this many lengths of the arc from it.
 const DISTANT: f64 = 8.0;
-const STEEP: f64 = 0.3;
 const LANES: usize = 4;
 
 /// Value, and slopes by position, S/L, H/L, FWHM and η.
@@ -28,8 +29,8 @@ struct Nodes {
     at: Vec<f64>,
     share: Vec<f64>,
     share_by: [Vec<f64>; 3],
-    /// share × slope of `at`
-    moved_by: [Vec<f64>; 3],
+    /// share × slope of `at` by position; S/L and H/L move no node.
+    moved: Vec<f64>,
 }
 
 pub(crate) struct Axial {
@@ -44,71 +45,96 @@ pub(crate) struct Axial {
 
 /// Nodes on (0, 1) with weights that sum to 1.
 fn rule(n: usize) -> &'static (Vec<f64>, Vec<f64>) {
-    static RULES: [OnceLock<(Vec<f64>, Vec<f64>)>; 2] = [OnceLock::new(), OnceLock::new()];
-    RULES[usize::from(n == MANY)].get_or_init(|| {
+    static RULES: [OnceLock<(Vec<f64>, Vec<f64>)>; 3] =
+        [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    RULES[usize::from(n >= MANY) + usize::from(n >= MOST)].get_or_init(|| {
         let (nodes, weights) = gauss_legendre(n);
         (nodes.iter().map(|t| 0.5 * (1.0 + t)).collect(), weights)
     })
 }
 
+/// Where the arc of a peak at `position` ends, eq. (4) at h = S + H, and at 0 or 180° where the slit
+/// is as high as the whole cone.
+pub(crate) fn end(position: f64, [s, h]: [f64; 2]) -> f64 {
+    let cosine = position.to_radians().cos() * 1.0f64.hypot(s + h);
+    cosine.clamp(-1.0, 1.0).acos().to_degrees()
+}
+
 impl Nodes {
     /// eqs. (4), (6) and (7) over the height z on the detector: the density W(z)/(z cos 2φ) times
     /// d2φ/dz, which is W/((1 + z²) sin 2φ). W is 2·min(S, H) up to |S − H| and falls to 0 at S + H.
+    ///
+    /// The cone of a peak ends at the height T = |tan 2θ|, where sin 2φ = sin 2θ √(1 − z²/T²) takes
+    /// the density to infinity. Even steps of Y = √(1 − z/T) leave it finite.
     fn new(position: f64, [s, h]: [f64; 2], n: usize) -> Self {
         let (sin, cos) = position.to_radians().sin_cos();
         let (major, minor) = (s.max(h), s.min(h));
         let flat = major - minor;
+        // 1/T
+        let low = cos.abs() / sin;
+        let root = |z: f64| (1.0 - low * z).max(0.0).sqrt();
         let (nodes, weights) = rule(n);
-        // Height and weight, each with its slopes by the larger and the smaller of S and H.
-        let mut parts: Vec<[[f64; 3]; 2]> = Vec::with_capacity(2 * n);
-        for (&t, &w) in nodes.iter().zip(weights) {
-            if flat > 0.0 {
-                parts.push([[flat * t, t, -t], [flat * w, w, -w]]);
+        // Height, Y, W/(2·min(S, H)) dz over dY, and slopes of W dz by the larger and the smaller of
+        // S and H and by z.
+        let mut parts: Vec<[f64; 6]> = Vec::with_capacity(2 * n);
+        let ends = [(0.0, flat), (flat, major + minor)];
+        for (falls, (from, to)) in [false, true].into_iter().zip(ends) {
+            let first = root(from);
+            if first == 0.0 || (to == from && !falls) {
+                continue;
             }
-            let w = 2.0 * w * (1.0 - t);
-            parts.push([
-                [flat + 2.0 * minor * t, 1.0, 2.0 * t - 1.0],
-                [minor * w, 0.0, w],
-            ]);
+            let last = root(to);
+            let length = match last > 0.0 {
+                true => to - from,
+                false => 1.0 / low - from,
+            };
+            // Of the part of the height that is inside the cone.
+            let inside = match last > 0.0 {
+                true => 1.0,
+                false => length / (to - from),
+            };
+            for (&t, &w) in nodes.iter().zip(weights) {
+                let y = first + t * (last - first);
+                let along = t * (first + y) / (first + last);
+                let z = from + length * along;
+                let step = 2.0 * w / (first + last);
+                parts.push(match falls {
+                    false => [z, y, length * step, 0.0, 0.0, 0.0],
+                    true => {
+                        let (part, step) = (inside * along, inside * step);
+                        let whole = 2.0 * minor * (1.0 - part) * step;
+                        [z, y, whole, step, (2.0 * part - 1.0) * step, -step]
+                    }
+                });
+            }
         }
         let mut at = Vec::with_capacity(parts.len());
         let mut share = Vec::with_capacity(parts.len());
         let mut share_by: [Vec<f64>; 3] = Default::default();
-        let mut moved_by: [Vec<f64>; 3] = Default::default();
-        for [[z, z_major, z_minor], [w, w_major, w_minor]] in parts {
+        let mut moved = Vec::with_capacity(parts.len());
+        for [z, y, w, w_major, w_minor, w_z] in parts {
             let square = 1.0 + z * z;
-            let cosine = cos * square.sqrt();
-            let sine = ((1.0 - cosine) * (1.0 + cosine)).sqrt();
-            let density = 1.0 / (square * sine);
-            // Radians along the arc by z, and by the position in radians.
-            let by_z = -cos * z / (square.sqrt() * sine);
-            let by_position = sin * square.sqrt() / sine;
-            let cotangent = cosine / sine;
-            let density_by_z = density * (-2.0 * z / square - cotangent * by_z);
-            let density_by_position = -(density * cotangent * by_position).to_radians();
+            let rest = (1.0 + low * z).sqrt();
+            let sine = sin * y * rest;
+            // Without 1/(Y sin 2θ): Y went into the step, and a constant falls out of the shares.
+            let density = 1.0 / (square * rest);
+            // The slopes by S and H are at constant z. With the position z moves by z³ cos/sin³,
+            // which keeps the end of the cone on itself and stays finite at 90°.
+            let pace = z * z * cos / sin.powi(3);
+            let by_position = density * (w * 2.0 * pace / square + w_z * z * pace);
             // Where S = H the slope is that of the mean of both sides.
-            let by_s_and_h = |major: f64, minor: f64| match (s - h).partial_cmp(&0.0) {
-                Some(std::cmp::Ordering::Greater) => [major, minor],
-                Some(std::cmp::Ordering::Less) => [minor, major],
-                _ => [0.5 * (major + minor); 2],
+            let [by_s, by_h] = match (s - h).partial_cmp(&0.0) {
+                Some(std::cmp::Ordering::Greater) => [w_major, w_minor],
+                Some(std::cmp::Ordering::Less) => [w_minor, w_major],
+                _ => [0.5 * (w_major + w_minor); 2],
             };
-            at.push(cosine.acos().to_degrees());
+            at.push(sine.atan2(cos * square.sqrt()).to_degrees());
             share.push(w * density);
-            let [by_s, by_h] = by_s_and_h(
-                w_major * density + w * density_by_z * z_major,
-                w_minor * density + w * density_by_z * z_minor,
-            );
-            let [z_s, z_h] = by_s_and_h(z_major, z_minor);
-            let slopes = [w * density_by_position, by_s, by_h];
-            let moves = [
-                by_position,
-                (by_z * z_s).to_degrees(),
-                (by_z * z_h).to_degrees(),
-            ];
-            for i in 0..3 {
-                share_by[i].push(slopes[i]);
-                moved_by[i].push(moves[i]);
+            let slopes = [by_position.to_radians(), by_s * density, by_h * density];
+            for (all, slope) in share_by.iter_mut().zip(slopes) {
+                all.push(slope);
             }
+            moved.push(y * rest * (1.0 + (z / sin).powi(2)) / square.sqrt());
         }
         let area: f64 = share.iter().sum();
         share.iter_mut().for_each(|share| *share /= area);
@@ -118,14 +144,12 @@ impl Nodes {
                 *by = (*by - share * total) / area;
             }
         }
-        for by in &mut moved_by {
-            by.iter_mut().zip(&share).for_each(|(by, w)| *by *= w);
-        }
+        moved.iter_mut().zip(&share).for_each(|(by, w)| *by *= w);
         Self {
             at,
             share,
             share_by,
-            moved_by,
+            moved,
         }
     }
 
@@ -134,7 +158,7 @@ impl Nodes {
             at: vec![position],
             share: vec![1.0],
             share_by: std::array::from_fn(|_| vec![0.0]),
-            moved_by: [vec![1.0], vec![0.0], vec![0.0]],
+            moved: vec![1.0],
         }
     }
 
@@ -152,10 +176,10 @@ impl Axial {
         let (nodes, few) = if total == 0.0 {
             (Nodes::single(position), None)
         } else if long {
-            let smooth = total < STEEP * position.to_radians().tan().abs();
+            let n = if span > LONG * fwhm { MOST } else { MANY };
             (
-                Nodes::new(position, heights, MANY),
-                smooth.then(|| Nodes::new(position, heights, FEW)),
+                Nodes::new(position, heights, n),
+                Some(Nodes::new(position, heights, FEW)),
             )
         } else {
             (Nodes::new(position, heights, FEW), None)
@@ -196,7 +220,7 @@ impl Axial {
         let n = nodes.len();
         let (at, share) = (&nodes.at[..n], &nodes.share[..n]);
         let share_by = nodes.share_by.each_ref().map(|by| &by[..n]);
-        let moved_by = nodes.moved_by.each_ref().map(|by| &by[..n]);
+        let moved = &nodes.moved[..n];
         let mut value = [0.0; LANES];
         let mut by = [[0.0; LANES]; 3];
         let mut squares = [0.0; LANES];
@@ -208,8 +232,9 @@ impl Axial {
                 value[lane] += share[k] * fall;
                 squares[lane] += share[k] * fall * fall;
                 for i in 0..3 {
-                    by[i][lane] += share_by[i][k] * fall - moved_by[i][k] * slope;
+                    by[i][lane] += share_by[i][k] * fall;
                 }
+                by[0][lane] -= moved[k] * slope;
             }
         }
         std::array::from_fn(|lane| {
@@ -240,9 +265,10 @@ impl Axial {
             let slope = -8.0 * LN_2 * u * inverse * g;
             value += nodes.share[k] * g;
             by_fwhm += nodes.share[k] * g * inverse * (8.0 * LN_2 * u * u - 1.0);
-            for (i, by) in by.iter_mut().enumerate() {
-                *by += nodes.share_by[i][k] * g - nodes.moved_by[i][k] * slope;
+            for (by, share_by) in by.iter_mut().zip(&nodes.share_by) {
+                *by += share_by[k] * g;
             }
+            by[0] -= nodes.moved[k] * slope;
         }
         let part = 1.0 - self.eta;
         for (sum, add) in sums.iter_mut().zip([value, by[0], by[1], by[2], by_fwhm]) {
@@ -259,13 +285,12 @@ mod tests {
 
     use super::*;
 
-    /// Tolerances set before the first run: 10⁻¹² of the largest, and 10⁻⁸ of the value itself in
-    /// the tails.
+    /// Two rules over different variables, for arcs that both integrate to the last digits.
     #[test]
     fn it_is_the_profile_that_phasesmith_sums_in_full() {
         let widths = TchWidths {
-            gaussian_fwhm: 0.02,
-            lorentzian_fwhm: 0.008,
+            gaussian_fwhm: 0.5,
+            lorentzian_fwhm: 0.2,
         };
         let shape = TchShape::from_component_fwhm(widths).unwrap();
         for position in [4.0, 12.0, 60.0, 89.0, 91.0, 150.0] {
@@ -282,9 +307,7 @@ mod tests {
                     detector_over_radius: heights[1],
                 };
                 let full = FcjProfile::new(position, widths, geometry).unwrap();
-                let end = (position.to_radians().cos() * 1.0f64.hypot(heights[0] + heights[1]))
-                    .acos()
-                    .to_degrees();
+                let end = end(position, heights);
                 let x: Vec<f64> = (-4000..4000)
                     .map(|i| f64::from(i) * 0.001)
                     .map(|u| position + if u.abs() < 1.0 { u } else { u.powi(3) })
@@ -332,7 +355,7 @@ mod tests {
                     for i in 0..6 {
                         let off = (found[i] - expected[i]).abs();
                         assert!(
-                            off <= 1.0e-12 * largest[i],
+                            off <= 1.0e-10 * largest[i],
                             "{position}° {heights:?} {i} at {x}: {} is not {}",
                             found[i],
                             expected[i]
@@ -340,6 +363,171 @@ mod tests {
                     }
                     let off = (found[0] / expected[0] - 1.0).abs();
                     assert!(off < 1.0e-8, "{position}° {heights:?} at {x}: {off:e}");
+                }
+            }
+        }
+    }
+
+    /// eq. (6) by Simpson's rule in u, z = zmax sin u, on either side of the kink of W: where the
+    /// peak appears, and the share of its area there.
+    fn arc(position: f64, [s, h]: [f64; 2]) -> Vec<[f64; 2]> {
+        const STEPS: i32 = 1000;
+        let (sin, cos) = position.to_radians().sin_cos();
+        let most = (s + h).min((sin / cos).abs());
+        let kink = ((s - h).abs() / most).min(1.0).asin();
+        let mut nodes = Vec::new();
+        for [from, to] in [[0.0, kink], [kink, 0.5 * PI]] {
+            for i in 0..=STEPS {
+                let u = from + (to - from) * f64::from(i) / f64::from(STEPS);
+                let z = most * u.sin();
+                // cos u / sin 2φ keeps its limit at the end of the cone.
+                let ratio = match most < s + h {
+                    true => 1.0 / sin,
+                    false => u.cos() / (sin * sin - (cos * z).powi(2)).sqrt(),
+                };
+                let simpson = match i {
+                    0 | STEPS => 1.0,
+                    _ => f64::from(2 + 2 * (i % 2)),
+                };
+                let height = match s.min(h) {
+                    0.0 => 1.0,
+                    least => ((s + h - z) / least).min(2.0),
+                };
+                let cosine = (cos * 1.0f64.hypot(z)).clamp(-1.0, 1.0);
+                nodes.push([
+                    cosine.acos().to_degrees(),
+                    simpson * (to - from) * height * ratio / (1.0 + z * z),
+                ]);
+            }
+        }
+        let area: f64 = nodes.iter().map(|node| node[1]).sum();
+        nodes.iter_mut().for_each(|node| node[1] /= area);
+        nodes
+    }
+
+    fn in_full(x: &[f64], position: f64, heights: [f64; 2], fwhm: f64, eta: f64) -> Vec<f64> {
+        let arc = arc(position, heights);
+        let at = |x: &f64| {
+            let part = |[at, share]: &[f64; 2]| {
+                let t = 2.0 * (x - at) / fwhm;
+                let gauss = (LN_2 * PI).sqrt() * (-LN_2 * t * t).exp();
+                share * (eta / (1.0 + t * t) + (1.0 - eta) * gauss)
+            };
+            2.0 / (PI * fwhm) * arc.iter().map(part).sum::<f64>()
+        };
+        x.iter().map(at).collect()
+    }
+
+    /// The largest difference of the value and every slope, over the largest itself.
+    fn off(position: f64, heights: [f64; 2], fwhm: f64) -> Row {
+        let eta = 0.4;
+        let x: Vec<f64> = (-40..=40)
+            .map(|i| position + 0.3 * fwhm * f64::from(i))
+            .collect();
+        let rows = Axial::new(position, end(position, heights), heights, fwhm, eta).at(&x);
+        let steps = [0.0, 1.0e-5, 1.0e-6, 1.0e-6, 1.0e-5, 1.0e-4];
+        let value = in_full(&x, position, heights, fwhm, eta);
+        let highest = value.iter().copied().fold(0.0, f64::max);
+        std::array::from_fn(|i| {
+            let side = |sign: f64| {
+                let d = |of: usize| if i == of { sign * steps[i] } else { 0.0 };
+                let heights = [heights[0] + d(2), heights[1] + d(3)];
+                in_full(&x, position + d(1), heights, fwhm + d(4), eta + d(5))
+            };
+            let (expected, least) = match i {
+                0 => (value.clone(), highest),
+                // No slit has less than no height.
+                2 | 3 if heights[i - 2] == 0.0 => {
+                    let sides = value.iter().zip(side(1.0)).zip(side(2.0));
+                    let slope = sides
+                        .map(|((at, one), two)| (4.0 * one - 3.0 * at - two) / (2.0 * steps[i]));
+                    (slope.collect(), highest / (heights[0] + heights[1]))
+                }
+                _ => {
+                    let both = side(1.0).into_iter().zip(side(-1.0));
+                    let slope = both.map(|(up, down)| (up - down) / (2.0 * steps[i]));
+                    // A slit that reaches past the cone changes nothing.
+                    let least = [2, 3]
+                        .contains(&i)
+                        .then(|| highest / (heights[0] + heights[1]));
+                    (slope.collect(), least.unwrap_or(0.0))
+                }
+            };
+            let largest = expected.iter().fold(least, |a, b| a.max(b.abs()));
+            let off = expected
+                .iter()
+                .zip(&rows)
+                .map(|(a, row)| (a - row[i]).abs());
+            off.fold(0.0, f64::max) / largest
+        })
+    }
+
+    /// Tolerance set before the first run: 10⁻⁴ of the largest, for the value and every slope.
+    #[test]
+    fn the_arc_ends_with_the_cone() {
+        let slit = [0.02495f64, 0.03168];
+        let border = (slit[0] + slit[1]).atan().to_degrees();
+        let flat = (slit[1] - slit[0]).atan().to_degrees();
+        let low = [0.3, 0.99 * flat, 1.01 * flat, 1.0, 1.972, 2.8];
+        let near = [-0.1, -1.0e-3, -1.0e-9, 1.0e-9, 1.0e-3, 0.1, 1.0].map(|d| border + d);
+        for position in low.into_iter().chain(near) {
+            for heights in [
+                slit,
+                [slit[1], slit[0]],
+                [0.02; 2],
+                [0.05, 0.001],
+                [0.05, 0.0],
+            ] {
+                for position in [position, 180.0 - position] {
+                    for fwhm in [0.2, 0.5] {
+                        let off = off(position, heights, fwhm);
+                        // A difference across the border itself is no slope: there they turn
+                        // vertically.
+                        let border = (position.min(180.0 - position) - border).abs() < 1.0e-6;
+                        let tested = if border { 1 } else { 6 };
+                        assert!(
+                            off[..tested].iter().all(|off| *off < 1.0e-4),
+                            "{position}° {heights:?} {fwhm}: {off:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The border of the accuracy that `AXIAL_SPAN` promises; a Lorentzian is the hardest.
+    #[test]
+    fn an_arc_of_24_fwhm_is_within_a_thousandth_of_the_height() {
+        for heights in [[0.02495, 0.03168], [0.05, 0.001], [0.05, 0.0], [0.03, 0.03]] {
+            for position in [0.1, 1.0, 2.0, 3.0, 4.0, 10.0, 40.0, 178.0] {
+                let end = end(position, heights);
+                let fwhm = (end - position).abs() / 24.0;
+                let x: Vec<f64> = (-10..=210)
+                    .map(|i| position + (end - position) * 0.005 * f64::from(i))
+                    .collect();
+                let rows = Axial::new(position, end, heights, fwhm, 1.0).at(&x);
+                let full = in_full(&x, position, heights, fwhm, 1.0);
+                let highest = full.iter().copied().fold(0.0, f64::max);
+                for (full, row) in full.iter().zip(&rows) {
+                    let off = (full - row[0]).abs() / highest;
+                    assert!(off < 1.0e-3, "{position}° {heights:?}: {off:e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn few_nodes_do_far_from_the_arc() {
+        for heights in [[0.02495, 0.03168], [0.05, 0.0], [0.03, 0.03]] {
+            for position in [0.3, 1.972, 3.2, 4.0, 40.0, 178.0] {
+                let end = end(position, heights);
+                let span = (end - position).abs();
+                let x = [-9.0, 9.0, 40.0].map(|far| position + far * span);
+                let rows = Axial::new(position, end, heights, span, 1.0).at(&x);
+                let full = in_full(&x, position, heights, span, 1.0);
+                for (full, row) in full.iter().zip(&rows) {
+                    let off = (row[0] / full - 1.0).abs();
+                    assert!(off < 1.0e-8, "{position}° {heights:?}: {off:e}");
                 }
             }
         }

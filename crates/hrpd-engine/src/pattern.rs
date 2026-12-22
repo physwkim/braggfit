@@ -157,6 +157,9 @@ struct PhaseModel {
     listed: Vec<Option<f64>>,
     /// Reflections inside the data that `fixed` does not have.
     lacking: Vec<[i32; 3]>,
+    /// Without an intensity of their own, since their reference line is outside the data, which a
+    /// line of theirs reaches all the same.
+    beside: Vec<[f64; 3]>,
     lattice: LatticeParameterization,
     lattice_names: Vec<String>,
     sites: Vec<SiteModel>,
@@ -499,6 +502,22 @@ struct Structure {
     by_own: Vec<f64>,
 }
 
+/// The first of `reflections`, for a message.
+fn listed(reflections: &[[f64; 3]]) -> String {
+    let index = |v: f64| (1.0e3 * v).round() / 1.0e3 + 0.0;
+    let some = reflections.iter().take(5).map(|hkl| {
+        let [h, k, l] = hkl.map(index);
+        format!("{h} {k} {l}")
+    });
+    let some: Vec<_> = some.collect();
+    let more = if reflections.len() > some.len() {
+        ", …"
+    } else {
+        ""
+    };
+    some.join(", ") + more
+}
+
 /// Atoms whose tensor in the CIF is not one their site symmetry allows.
 fn adapted(phase: &Phase) -> Result<Vec<String>, EngineError> {
     let mut warnings = Vec::new();
@@ -653,6 +672,7 @@ impl PhaseModel {
             fixed: fixed.transpose()?,
             listed: Vec::new(),
             lacking: Vec::new(),
+            beside: Vec::new(),
             lattice,
             lattice_names,
             sites,
@@ -1451,14 +1471,15 @@ impl<'a> Model<'a> {
         };
         let (lines, high) = self.edge(params, margin)?;
         self.generate(params, (&lines, high))?;
-        let keep = (0..self.phases.len()).map(|p| {
-            let kept = self.inside(p, params)?.into_iter();
-            Ok(kept
-                .zip(self.apart(p, params)?)
-                .map(|(a, b)| a && b)
-                .collect())
-        });
-        let keep = keep.collect::<Result<Vec<_>, EngineError>>()?;
+        let mut keep: Vec<Vec<bool>> = Vec::new();
+        for p in 0..self.phases.len() {
+            let inside = self.inside(p, params)?;
+            let beside = self.reaching(p, params)?.into_iter().zip(&inside);
+            let beside = beside.filter(|((_, reaches), inside)| *reaches && !**inside);
+            self.phases[p].beside = beside.map(|((hkl, _), _)| hkl).collect();
+            let apart = self.apart(p, params)?;
+            keep.push(inside.into_iter().zip(apart).map(|(a, b)| a && b).collect());
+        }
         self.retain(&keep);
         self.with_nodes(params)
     }
@@ -1503,6 +1524,29 @@ impl<'a> Model<'a> {
                 .is_some_and(|t| inside.contains(&t.position))
         };
         Ok(d.iter().enumerate().map(observed).collect())
+    }
+
+    /// Every reflection, and whether one of its lines comes within its width of the data.
+    fn reaching(&self, p: usize, params: &Params) -> Result<Vec<([f64; 3], bool)>, EngineError> {
+        let x = &self.setup.data.two_theta;
+        let values = self.values(params)?;
+        let indices = self.indices(p, params)?;
+        let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?, &indices)?;
+        let cell = self.cell(p, params)?;
+        let mut all: Vec<_> = indices.into_iter().map(|hkl| (hkl, false)).collect();
+        for (l, &line) in self.lines(params)?.iter().enumerate() {
+            for (r, (hkl, reaches)) in all.iter_mut().enumerate() {
+                let placed = self
+                    .ray(p, (*hkl, self.kind(p, r)), cell, (l, line), d[r])
+                    .and_then(|ray| self.place(ray, &values));
+                if let Some(placed) = placed {
+                    let arc = self.arc(placed, &values)?;
+                    let width = arc.wide();
+                    *reaches |= arc.low() - width <= x[x.len() - 1] && x[0] <= arc.high() + width;
+                }
+            }
+        }
+        Ok(all)
     }
 
     fn with_nodes(mut self, params: &Params) -> Result<Self, EngineError> {
@@ -2562,20 +2606,82 @@ impl<'a> Model<'a> {
         let phases = self.phases.iter();
         let mut warnings: Vec<_> = phases.flat_map(|phase| phase.warnings.clone()).collect();
         for (phase, model) in self.setup.phases.iter().zip(&self.phases) {
-            let count = model.lacking.len();
-            if count > 0 {
-                let some = model.lacking.iter().take(5);
-                let some: Vec<_> = some.map(|[h, k, l]| format!("{h} {k} {l}")).collect();
-                let more = if count > some.len() { ", …" } else { "" };
+            if !model.lacking.is_empty() {
+                let lacking = model.lacking.iter().map(|hkl| hkl.map(f64::from));
                 warnings.push(format!(
-                    "{}: the list of intensities lacks {count} of the reflections in the range, which \
-                     count as zero: {}{more}",
+                    "{}: the list of intensities lacks {} of the reflections in the range, which \
+                     count as zero: {}",
                     phase.name,
-                    some.join(", "),
+                    model.lacking.len(),
+                    listed(&lacking.collect::<Vec<_>>()),
                 ));
             }
         }
         warnings
+    }
+
+    /// The reflections that the calculated pattern is without, though they have a Bragg angle.
+    /// `extracted` are intensities from the data, given for the reference line.
+    pub fn left_out(&self, params: &Params, extracted: bool) -> Result<Vec<String>, EngineError> {
+        let at = self.values(params)?;
+        let lines = self.lines(params)?;
+        let mut found = Vec::new();
+        for (p, phase) in self.phases.iter().enumerate() {
+            let cell = self.cell(p, params)?;
+            let indices = self.indices(p, params)?;
+            let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
+            let areas = extracted || phase.has_areas();
+            let (mut lost, mut without) = (Vec::new(), Vec::new());
+            for (r, &hkl) in indices.iter().enumerate() {
+                let ray = |l: usize| self.ray(p, (hkl, self.kind(p, r)), cell, (l, lines[l]), d[r]);
+                let rays: Vec<Ray> = (0..lines.len()).filter_map(ray).collect();
+                if rays.iter().any(|ray| !self.has_place(ray, &at)) {
+                    lost.push(hkl);
+                }
+                if areas && !rays.is_empty() && ray(0).is_none() {
+                    without.push(hkl);
+                }
+            }
+            let name = &self.setup.phases[p].name;
+            for (hkl, why) in [
+                (
+                    &lost,
+                    "the shifts take them off the scale, or their profile is not defined there",
+                ),
+                (
+                    &without,
+                    "their areas belong to the first wavelength, which has no angle for them",
+                ),
+                (
+                    &phase.beside,
+                    "they reach into the data, but their lines of the first wavelength are outside",
+                ),
+            ] {
+                if !hkl.is_empty() {
+                    let (count, some) = (hkl.len(), listed(hkl));
+                    found.push(format!(
+                        "{name}: left out, whole or in part, {count} of the reflections, as {why}: \
+                         {some}"
+                    ));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn has_place(&self, ray: &Ray, at: &Values) -> bool {
+        let shift = self.terms.shift(ray, &at.terms);
+        let inside = |shift: &Effect| {
+            let position = self.base(ray) + shift.value;
+            self.span(ray, position, at).is_some()
+        };
+        let layered = self.terms.depth(ray, &at.terms).is_none_or(|(depth, own)| {
+            let factor = self.terms.unit();
+            (self.layers.iter()).all(|&(x, w)| {
+                inside(&Terms::in_layer(&factor, &shift, &depth.layer(x, w), &own).1)
+            })
+        });
+        inside(&shift) && layered
     }
 
     /// What the shapes have to say about the line in the data that they spread the most.

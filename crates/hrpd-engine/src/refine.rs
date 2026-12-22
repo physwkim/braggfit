@@ -107,6 +107,7 @@ fn calculated(setup: &Setup, params: &Params) -> Result<Calculation, EngineError
     let mut warnings = model.structure_warnings();
     warnings.extend(model.displacement_warnings(params)?);
     warnings.extend(model.range_warnings());
+    warnings.extend(model.left_out(params, false)?);
     warnings.extend(texture_warnings(&model.textures(params)?));
     Ok(Calculation {
         calculated: result.y,
@@ -616,6 +617,7 @@ fn refine(
         let mut found: Vec<String> = model.shape_warning(&local)?.into_iter().collect();
         found.extend(model.cautions(&local));
         found.extend(model.range_warnings());
+        found.extend(model.left_out(&local, extracted.is_some())?);
         let mut fractions = Vec::new();
         let mut textures = Vec::new();
         if extracted.is_none() {
