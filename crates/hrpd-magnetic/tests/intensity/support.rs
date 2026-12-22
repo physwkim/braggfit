@@ -241,7 +241,7 @@ fn collect(list: &[Reflection], evaluate: impl Fn(&Reflection) -> Strength) -> V
     merge(list.iter().map(line).collect())
 }
 
-fn merge(mut lines: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+pub fn merge(mut lines: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     lines.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut merged: Vec<(f64, f64)> = Vec::new();
     for (square, intensity) in lines {

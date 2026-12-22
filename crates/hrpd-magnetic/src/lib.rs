@@ -11,24 +11,35 @@
 //!
 //! The moments follow from operations with time reversal ([`Model`]), or are sums of basis
 //! vectors ([`ModeModel`]), which a [`Star`] computes from the space group and the wave vector.
+//!
+//! In a [`ModulatedStructure`] positions, occupancies and moments are waves with harmonics, under
+//! operations of superspace. It gives nuclear and magnetic intensity together, and its waves run
+//! with the position of the atom, not with that of its cell.
 
 mod basis;
 mod cell;
 mod factor;
 mod form_factor;
 mod mode;
+mod modulated;
 mod operation;
 mod polarization;
 mod reflection;
 mod representation;
+mod satellite;
 mod star;
 mod structure;
+mod superspace;
 mod table;
 
 pub use basis::Amplitudes;
 pub use factor::LENGTH_PER_MAGNETON;
 pub use form_factor::{FormFactor, RadialIntegral};
 pub use mode::{Mode, ModeModel, ModeParameter, ModeStructure, Site, SitePart};
+pub use modulated::{
+    Harmonic, Magnetism, ModulatedAtom, ModulatedModel, ModulatedParameter, ModulatedPart,
+    ModulatedStructure, Period, Satellite, Term,
+};
 pub use num_complex::Complex64;
 pub use operation::{Fourth, Operation};
 pub use polarization::{helix, sine_wave};
@@ -77,6 +88,10 @@ pub enum Error {
     Direction([f64; 3]),
     #[error("the symmetry of its site does not allow the moment of atom {atom} in wave {wave}")]
     Forbidden { atom: usize, wave: usize },
+    #[error("the symmetry of its site does not allow the modulation of the {what} of atom {atom}")]
+    Modulation { atom: usize, what: &'static str },
+    #[error("wave vector {0:?} is not a fraction with a denominator up to 1000")]
+    Fraction([f64; 3]),
     #[error("a smallest spacing of {0} Å gives too many reflections")]
     Range(f64),
     #[error("the table of magnetic form factors cannot be read at {0}")]
