@@ -849,19 +849,12 @@ fn optics(
         }
     };
     let [offset, depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !setting.is_round());
-    if setting.is_round() {
-        for (param, item, law) in [
-            (shifts.sycos, "SyCos", "cos 2θ"),
-            (shifts.sysin, "SySin", "sin 2θ"),
-        ] {
-            if is_active(param) {
-                let reason =
-                    format!("a shift by {law}, of a specimen off the centre of a cylinder");
-                log.drop(param.line, item, reason);
-            }
-        }
-    }
-    if options.radius_mm.is_some() || offset || depth {
+    let mu_r = optics.mu_r.get();
+    let textured = setting.is_textured();
+    let beside_axis = setting.is_round()
+        && (is_active(shifts.sycos) || is_active(shifts.sysin))
+        && (mu_r > 0.0 || !(textured || setting.textured));
+    if options.radius_mm.is_some() || offset || depth || beside_axis {
         writeln!(toml, "radius_mm = {radius:?}").ok()?;
         let unit = Unit::scale(-radius * PI / 360.0);
         let name = "pattern/displacement";
@@ -870,6 +863,26 @@ fn optics(
             links.set(name, unit.of(shifts.sycos.item.value.get()));
             links.refine(name, shifts.sycos, unit, log);
             assumed(log, shifts.sycos.line, "SyCos");
+        }
+    }
+    if setting.is_round() {
+        let per_mm = radius * PI / 180.0;
+        for (param, item, name, unit) in [
+            (shifts.sycos, "SyCos", "pattern/offset_across", per_mm),
+            (shifts.sysin, "SySin", "pattern/offset_along", -per_mm),
+        ] {
+            if beside_axis {
+                let unit = Unit::scale(unit);
+                links.set(name, unit.of(param.item.value.get()));
+                links.refine(name, param, unit, log);
+            }
+            if is_active(param) && beside_axis {
+                assumed(log, param.line, item);
+            } else if is_active(param) {
+                let reason = "the shift of a cylinder off the axis, together with preferred \
+                              orientation about the scattering vector";
+                log.drop(param.line, item, reason);
+            }
         }
     }
     if split {
@@ -883,7 +896,6 @@ fn optics(
         }
     }
 
-    let mu_r = optics.mu_r.get();
     let other = optics.second_mu_r.get();
     if split && other != 0.0 && other != mu_r {
         log.drop(
@@ -892,10 +904,15 @@ fn optics(
             "an absorption of its own for the second wavelength",
         );
     }
-    let textured = setting.is_textured();
-    if mu_r > 0.0 {
+    if mu_r > 0.0 || beside_axis {
         let table = setting.table("specimen.capillary");
-        writeln!(toml, "\n[{table}]\nmu_r = {mu_r:?}").ok()?;
+        writeln!(toml, "\n[{table}]").ok()?;
+    }
+    if beside_axis {
+        writeln!(toml, "offset = true").ok()?;
+    }
+    if mu_r > 0.0 {
+        writeln!(toml, "mu_r = {mu_r:?}").ok()?;
         log.note(
             line,
             "muR",

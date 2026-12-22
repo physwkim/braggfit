@@ -677,10 +677,34 @@ fn what_cannot_be_held_is_refused_or_left_out() {
     assert!(refusal(&unknown).contains("line 51: Zn: \"QQ\" is not a known kind"));
 }
 
+fn neutrons() -> String {
+    let text = with(SINGLE, "   0   7   2   4", "   1   7   2   4");
+    let text = with(&text, "-0.18600    2.24500", "-0.18600    0.00000");
+    with(&text, "Zn      ZN  ", "Zn      D   ")
+}
+
+#[test]
+fn shifts_of_a_cylinder_are_offsets_from_the_axis() {
+    assert!(refusal(&neutrons()).contains("line 23: SyCos: the shift of a cylinder"));
+    let untextured = with(&neutrons(), "  0.90000  0.00000", "  1.00000  0.00000");
+    let untextured = with(&untextured, "   161.00     0.00", "     0.00     0.00");
+    let untextured = with(&untextured, "     16    !", "     15    !");
+    let p = project(&untextured);
+    let capillary = p.toml["specimen"]["capillary"].as_table().unwrap();
+    assert_eq!(capillary["offset"].as_bool(), Some(true));
+    let radius = p.toml["instrument"]["radius_mm"].as_float().unwrap();
+    near(
+        p.value("pattern/offset_across"),
+        -0.03 * radius * std::f64::consts::PI / 180.0,
+    );
+    near(p.value("pattern/offset_along"), 0.0);
+    assert!(p.is_free("pattern/offset_across"));
+    assert!(!p.is_free("pattern/offset_along"));
+}
+
 #[test]
 fn neutrons_have_scattering_lengths_and_no_polarization() {
     let neutrons = with(SINGLE, "   0   7   2   4", "   1   7   2   4");
-    assert!(refusal(&neutrons).contains("line 23: SyCos: a shift by cos 2θ"));
     let neutrons = with(&neutrons, "-0.03000   31.0", " 0.00000    0.0");
     assert!(refusal(&neutrons).contains("DFPP: the imaginary part"));
     let neutrons = with(&neutrons, "-0.18600    2.24500", "-0.18600    0.00000");
