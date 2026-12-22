@@ -1193,9 +1193,8 @@ fn a_curve_that_leaves_the_view_is_told() {
     for size in SIZES {
         let mut screen = Screen::opened("left-view", &path, size);
         let set = |screen: &mut Screen, scale| {
-            screen.enter("g/scale value", scale);
+            takes(screen, |s| s.enter("g/scale value", scale));
             screen.settle();
-            screen.harness.run_steps(3);
         };
         screen.settle();
         screen.enter("filter", "g/scale");
