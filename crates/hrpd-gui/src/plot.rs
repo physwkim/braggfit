@@ -144,7 +144,7 @@ pub struct PatternPlot {
     pub scale: Scale,
     pub pattern: usize,
     /// Name and length of the pattern whose ranges are kept.
-    framed: Option<(String, usize)>,
+    framed: Option<(String, Axis, usize)>,
     x: (f64, f64),
     next: Option<(f64, f64)>,
     pub visible: [bool; 3],
@@ -339,7 +339,7 @@ impl PatternPlot {
         };
         self.lower.set_graph_y_label(label, YAxis::Left);
         let points = self.data.two_theta.len() + self.data.excluded.two_theta.len();
-        let framed = Some((member.name.clone(), points));
+        let framed = Some((member.name.clone(), self.data.axis, points));
         if self.framed != framed {
             self.framed = framed;
             self.whole();
