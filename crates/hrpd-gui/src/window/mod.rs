@@ -604,6 +604,11 @@ impl App {
                 None => ui.label(""),
             };
         });
+    }
+
+    /// At the foot of the window: they come and go by themselves, and nothing above may move away
+    /// from under the pointer.
+    fn messages(&mut self, ui: &mut Ui, colors: &Colors) {
         if let Some((failed, words)) = self.notice.clone() {
             ui.horizontal(|ui| {
                 let close = ui.button("×");
@@ -1084,6 +1089,14 @@ impl eframe::App for App {
             self.state(ui, shown.as_deref(), &colors);
             ui.add_space(2.0);
         });
+        if self.notice.is_some() || !self.notes.is_empty() {
+            let foot = egui::Panel::bottom("messages").resizable(false);
+            foot.show(ui, |ui| {
+                ui.add_space(2.0);
+                self.messages(ui, &colors);
+                ui.add_space(2.0);
+            });
+        }
         let side = egui::Panel::right("side");
         side.default_size(580.0).min_size(420.0).show(ui, |ui| {
             ui.add_space(4.0);

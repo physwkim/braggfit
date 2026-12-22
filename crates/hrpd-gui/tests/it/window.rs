@@ -185,6 +185,24 @@ fn of_two_changes_on_one_base_the_later_is_told() {
 }
 
 #[test]
+fn a_message_that_goes_moves_nothing_away_from_the_pointer() {
+    let path = folder("message").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.click("AI");
+    assert!(screen.sees("opened "));
+    screen.node("Let an AI client in").click();
+    screen.harness.step();
+    // The answer takes the message away, but not on the screen that the next click aims at.
+    until("answer", || (!screen.session().pending()).then_some(()));
+    assert!(screen.sees("opened "));
+    screen.click("Parameters");
+    assert!(!screen.sees("opened "));
+    screen.typed("g/a value", "7.1");
+    assert_eq!(screen.node("g/a value").value().as_deref(), Some("7.1"));
+}
+
+#[test]
 fn closing_during_a_fit_asks_and_ends_it() {
     let path = folder("closing-window").join("p.json");
     save(&project(40_000), &path);
