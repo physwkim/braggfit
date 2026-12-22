@@ -2,7 +2,8 @@
 //! Cartesian axes, one term for each atom.
 
 use hrpd_magnetic::{
-    Displacement, FormFactor, LENGTH_PER_MAGNETON, Model, RadialIntegral, Structure,
+    Displacement, FormFactor, LENGTH_PER_MAGNETON, ModeStructure, Model, RadialIntegral,
+    Reflection, Strength, Structure,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -73,17 +74,17 @@ pub struct Op {
     pub shift: f64,
 }
 
-pub struct Site {
-    place: V,
-    moment: V,
-    atom: usize,
+pub struct Point {
+    pub place: V,
+    pub moment: V,
+    pub atom: usize,
     /// U in Cartesian axes.
-    spread: M,
-    weight: f64,
+    pub spread: M,
+    pub weight: f64,
 }
 
 /// All atoms of `size` cells for a model with one wave and the whole group `ops`.
-pub fn block(model: &Model, ops: &[Op], size: [i32; 3]) -> Vec<Site> {
+pub fn block(model: &Model, ops: &[Op], size: [i32; 3]) -> Vec<Point> {
     let axes = axes(model.cell);
     let inverse = reciprocal(&axes);
     let edges: V = std::array::from_fn(|i| dot(axes[i], axes[i]).sqrt());
@@ -142,7 +143,7 @@ pub fn block(model: &Model, ops: &[Op], size: [i32; 3]) -> Vec<Site> {
                 let component =
                     |i: usize| wave.real[i] * angle.cos() + wave.imaginary[i] * angle.sin();
                 let moment = combine(&axes, std::array::from_fn(|i| component(i) / edges[i]));
-                sites.push(Site {
+                sites.push(Point {
                     place: combine(&axes, new),
                     moment: turn(moment).map(|m| m * determinant * op.time),
                     atom: number,
@@ -156,7 +157,7 @@ pub fn block(model: &Model, ops: &[Op], size: [i32; 3]) -> Vec<Site> {
 }
 
 /// |F⊥|² in fm² for one cell of the model, at q in 1/Å.
-pub fn intensity(sites: &[Site], cells: i32, factors: &[FormFactor], q: V) -> f64 {
+pub fn intensity(sites: &[Point], cells: i32, factors: &[FormFactor], q: V) -> f64 {
     let square = dot(q, q);
     let factors: Vec<f64> = factors.iter().map(|f| f.at(square / 4.0).0).collect();
     let mut sum = [[0.0; 3]; 2];
@@ -178,10 +179,25 @@ pub fn intensity(sites: &[Site], cells: i32, factors: &[FormFactor], q: V) -> f6
 /// Lines (1/d², intensity) of the powder of the block with 1/d² up to `radius`², from every
 /// vector of its reciprocal lattice.
 pub fn powder(model: &Model, ops: &[Op], size: [i32; 3], smallest: f64) -> Vec<(f64, f64)> {
-    let axes = axes(model.cell);
-    let stars = reciprocal(&axes);
-    let sites = block(model, ops, size);
     let factors: Vec<FormFactor> = model.atoms.iter().map(|a| a.form_factor.clone()).collect();
+    scan(
+        model.cell,
+        &block(model, ops, size),
+        &factors,
+        size,
+        smallest,
+    )
+}
+
+pub fn scan(
+    cell: [f64; 6],
+    sites: &[Point],
+    factors: &[FormFactor],
+    size: [i32; 3],
+    smallest: f64,
+) -> Vec<(f64, f64)> {
+    let axes = axes(cell);
+    let stars = reciprocal(&axes);
     let ends: [i32; 3] = std::array::from_fn(|i| {
         (dot(axes[i], axes[i]).sqrt() * f64::from(size[i]) / smallest).ceil() as i32
     });
@@ -197,7 +213,7 @@ pub fn powder(model: &Model, ops: &[Op], size: [i32; 3], smallest: f64) -> Vec<(
                 let square = dot(q, q);
                 if index != [0; 3] && square <= smallest.powi(-2) {
                     let cells = size.iter().product();
-                    lines.push((square, intensity(&sites, cells, &factors, q)));
+                    lines.push((square, intensity(sites, cells, factors, q)));
                 }
             }
         }
@@ -208,15 +224,21 @@ pub fn powder(model: &Model, ops: &[Op], size: [i32; 3], smallest: f64) -> Vec<(
 /// The same lines from the crate.
 pub fn lines(structure: &Structure, smallest: f64) -> Vec<(f64, f64)> {
     let list = structure.reflections(smallest).unwrap();
-    merge(
-        list.iter()
-            .map(|r| {
-                let strength = structure.evaluate(r);
-                assert!((strength.spacing - r.spacing).abs() < 1.0e-12 * r.spacing);
-                (strength.spacing.powi(-2), strength.intensity)
-            })
-            .collect(),
-    )
+    collect(&list, |r| structure.evaluate(r))
+}
+
+pub fn mode_lines(structure: &ModeStructure, smallest: f64) -> Vec<(f64, f64)> {
+    let list = structure.reflections(smallest).unwrap();
+    collect(&list, |r| structure.evaluate(r))
+}
+
+fn collect(list: &[Reflection], evaluate: impl Fn(&Reflection) -> Strength) -> Vec<(f64, f64)> {
+    let line = |r| {
+        let strength = evaluate(r);
+        assert!((strength.spacing - r.spacing).abs() < 1.0e-12 * r.spacing);
+        (strength.spacing.powi(-2), strength.intensity)
+    };
+    merge(list.iter().map(line).collect())
 }
 
 fn merge(mut lines: Vec<(f64, f64)>) -> Vec<(f64, f64)> {

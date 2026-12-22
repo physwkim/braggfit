@@ -1,0 +1,332 @@
+use crate::cell::Cell;
+use crate::operation::is_self_opposite;
+use crate::structure::fits;
+use crate::{
+    Amplitudes, Atom, Displacement, Error, FormFactor, Model, Moment, Operation, Parameter, Part,
+    Reflection, Strength, Structure,
+};
+use num_complex::Complex64;
+
+/// A magnetic structure as a sum of basis vectors. It needs no operations with time reversal: the
+/// basis vectors hold the symmetry of the moments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModeModel {
+    /// a, b, c in Å and α, β, γ in degrees.
+    pub cell: [f64; 6],
+    /// As in [`Model::waves`]. Arms of a star that differ by a vector of the reciprocal lattice of
+    /// the given cell, which a centring forbids, are one wave here.
+    pub waves: Vec<[f64; 3]>,
+    pub sites: Vec<Site>,
+}
+
+/// Atoms that one operation or another makes of the first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Site {
+    pub position: [f64; 3],
+    /// The filled part, 1 for a full site.
+    pub occupancy: f64,
+    pub displacement: Displacement,
+    pub form_factor: FormFactor,
+    /// Takes `position` to each atom of the cell once, as [`crate::Orbit::images`]; centring
+    /// translations count as operations. Time reversal has no meaning here.
+    pub images: Vec<Operation>,
+    pub modes: Vec<Mode>,
+}
+
+/// A basis vector with its coefficient. The amplitude of an atom is the sum over the modes of
+/// (`real` + i·`imaginary`)·`amplitudes`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mode {
+    pub wave: usize,
+    /// One for each image, computed or given.
+    pub amplitudes: Amplitudes,
+    pub real: f64,
+    pub imaginary: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModeParameter {
+    /// a, b, c, α, β, γ; by Å or by degree.
+    Cell(usize),
+    WaveVector {
+        wave: usize,
+        axis: usize,
+    },
+    Site {
+        site: usize,
+        part: SitePart,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SitePart {
+    Position(usize),
+    Occupancy,
+    /// The index in [`Displacement::Anisotropic`], or 0.
+    Displacement(usize),
+    /// Of a mode. A coefficient that cannot change the moments is not in the list: the imaginary
+    /// one of a real basis vector where 2k is a reciprocal lattice vector.
+    Real(usize),
+    Imaginary(usize),
+}
+
+/// The atoms of the cell written out. Reflections that a symmetry makes equal are separate: only
+/// ±(hkl + k) are taken together.
+pub struct ModeStructure {
+    model: ModeModel,
+    structure: Structure,
+    parameters: Vec<ModeParameter>,
+    /// For each parameter of `structure`, how it moves with those here.
+    links: Vec<Vec<(usize, f64)>>,
+}
+
+impl ModeStructure {
+    pub fn new(model: ModeModel) -> Result<Self, Error> {
+        let cell = Cell::new(model.cell)?;
+        let mut atoms = Vec::new();
+        let mut origins = Vec::new();
+        for (number, site) in model.sites.iter().enumerate() {
+            for (mode, given) in site.modes.iter().enumerate() {
+                let is_complete = given.amplitudes.len() == site.images.len();
+                if !is_complete || given.wave >= model.waves.len() {
+                    return Err(Error::Mode { site: number, mode });
+                }
+            }
+            for (image, operation) in site.images.iter().enumerate() {
+                if !fits(operation, &cell) {
+                    return Err(Error::Metric { operation: image });
+                }
+                atoms.push(site.atom(image, model.waves.len(), &cell));
+                origins.push((number, image));
+            }
+        }
+        let structure = Structure::new(Model {
+            cell: model.cell,
+            operations: Vec::new(),
+            waves: model.waves.clone(),
+            atoms,
+        })?;
+        let parameters = parameters(&model);
+        let links = structure
+            .parameters()
+            .iter()
+            .map(|&parameter| {
+                let mut link = Vec::new();
+                let mut add = |target: ModeParameter, weight: f64| {
+                    if let Some(at) = parameters.iter().position(|p| *p == target) {
+                        link.push((at, weight));
+                    }
+                };
+                match parameter {
+                    Parameter::Cell(i) => add(ModeParameter::Cell(i), 1.0),
+                    Parameter::WaveVector { wave, axis } => {
+                        add(ModeParameter::WaveVector { wave, axis }, 1.0);
+                    }
+                    Parameter::Atom { atom, part } => {
+                        let (site, image) = origins[atom];
+                        model.sites[site].link(image, part, &cell, &mut |target, weight| {
+                            add(target.on(site), weight);
+                        });
+                    }
+                }
+                link
+            })
+            .collect();
+        Ok(Self {
+            model,
+            structure,
+            parameters,
+            links,
+        })
+    }
+
+    pub fn model(&self) -> &ModeModel {
+        &self.model
+    }
+
+    /// The structure with every atom of the cell and its moments.
+    pub fn atoms(&self) -> &Model {
+        self.structure.model()
+    }
+
+    /// In the order of every list of derivatives.
+    pub fn parameters(&self) -> &[ModeParameter] {
+        &self.parameters
+    }
+
+    pub fn reflections(&self, smallest: f64) -> Result<Vec<Reflection>, Error> {
+        self.structure.reflections(smallest)
+    }
+
+    pub fn evaluate(&self, reflection: &Reflection) -> Strength {
+        let full = self.structure.evaluate(reflection);
+        Strength {
+            spacing: full.spacing,
+            spacing_by: self.gather(&full.spacing_by),
+            intensity: full.intensity,
+            intensity_by: self.gather(&full.intensity_by),
+        }
+    }
+
+    fn gather(&self, by: &[f64]) -> Vec<f64> {
+        let mut sum = vec![0.0; self.parameters.len()];
+        for (value, link) in by.iter().zip(&self.links) {
+            for (target, weight) in link {
+                sum[*target] += value * weight;
+            }
+        }
+        sum
+    }
+}
+
+fn parameters(model: &ModeModel) -> Vec<ModeParameter> {
+    let mut list: Vec<ModeParameter> = (0..6).map(ModeParameter::Cell).collect();
+    for wave in 0..model.waves.len() {
+        list.extend((0..3).map(|axis| ModeParameter::WaveVector { wave, axis }));
+    }
+    for (number, site) in model.sites.iter().enumerate() {
+        let mut parts: Vec<SitePart> = (0..3).map(SitePart::Position).collect();
+        parts.push(SitePart::Occupancy);
+        let components = match site.displacement {
+            Displacement::Isotropic(_) => 1,
+            Displacement::Anisotropic(_) => 6,
+        };
+        parts.extend((0..components).map(SitePart::Displacement));
+        for (index, mode) in site.modes.iter().enumerate() {
+            let complex = !is_self_opposite(model.waves[mode.wave]);
+            let mut components = mode.amplitudes.iter().flatten();
+            if complex || components.clone().any(|c| c.re != 0.0) {
+                parts.push(SitePart::Real(index));
+            }
+            if complex || components.any(|c| c.im != 0.0) {
+                parts.push(SitePart::Imaginary(index));
+            }
+        }
+        list.extend(parts.into_iter().map(|part| part.on(number)));
+    }
+    list
+}
+
+impl SitePart {
+    fn on(self, site: usize) -> ModeParameter {
+        ModeParameter::Site { site, part: self }
+    }
+}
+
+/// The two indices of a component of [`Displacement::Anisotropic`].
+const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
+
+impl Site {
+    fn atom(&self, image: usize, waves: usize, cell: &Cell) -> Atom {
+        let operation = &self.images[image];
+        let mut moments = vec![Moment::default(); waves];
+        for mode in &self.modes {
+            let coefficient = Complex64::new(mode.real, mode.imaginary);
+            let moment = &mut moments[mode.wave];
+            for (axis, basis) in mode.amplitudes[image].iter().enumerate() {
+                let amplitude = coefficient * basis;
+                moment.real[axis] += amplitude.re;
+                moment.imaginary[axis] += amplitude.im;
+            }
+        }
+        let displacement = match self.displacement {
+            Displacement::Isotropic(u) => Displacement::Isotropic(u),
+            Displacement::Anisotropic(u) => Displacement::Anisotropic(std::array::from_fn(|c| {
+                let terms = turned(operation, c, cell);
+                terms.iter().map(|&(from, weight)| weight * u[from]).sum()
+            })),
+        };
+        Atom {
+            position: std::array::from_fn(|a| {
+                let row = operation.rotation[a].iter().zip(self.position);
+                row.map(|(&r, x)| f64::from(r) * x).sum::<f64>() + operation.translation[a]
+            }),
+            occupancy: self.occupancy,
+            displacement,
+            form_factor: self.form_factor.clone(),
+            moments,
+        }
+    }
+
+    /// Gives `add` each parameter that moves this part of the image, with the derivative.
+    fn link(&self, image: usize, part: Part, cell: &Cell, add: &mut impl FnMut(Target, f64)) {
+        let operation = &self.images[image];
+        match part {
+            Part::Position(a) => {
+                for (b, &r) in operation.rotation[a].iter().enumerate() {
+                    add(Target::Part(SitePart::Position(b)), f64::from(r));
+                }
+            }
+            Part::Occupancy => add(Target::Part(SitePart::Occupancy), 1.0),
+            Part::Displacement(c) => match self.displacement {
+                Displacement::Isotropic(_) => add(Target::Part(SitePart::Displacement(c)), 1.0),
+                Displacement::Anisotropic(u) => {
+                    for (from, weight) in turned(operation, c, cell) {
+                        add(Target::Part(SitePart::Displacement(from)), weight);
+                        for p in 0..6 {
+                            let by =
+                                weight * u[from] * (stretch(from, p, cell) - stretch(c, p, cell));
+                            add(Target::Cell(p), by);
+                        }
+                    }
+                }
+            },
+            Part::Real { wave, axis } | Part::Imaginary { wave, axis } => {
+                let is_real = matches!(part, Part::Real { .. });
+                for (index, mode) in self.modes.iter().enumerate() {
+                    if mode.wave != wave {
+                        continue;
+                    }
+                    let basis = mode.amplitudes[image][axis];
+                    let (by_real, by_imaginary) = if is_real {
+                        (basis.re, -basis.im)
+                    } else {
+                        (basis.im, basis.re)
+                    };
+                    add(Target::Part(SitePart::Real(index)), by_real);
+                    add(Target::Part(SitePart::Imaginary(index)), by_imaginary);
+                }
+            }
+        }
+    }
+}
+
+enum Target {
+    Cell(usize),
+    Part(SitePart),
+}
+
+impl Target {
+    fn on(self, site: usize) -> ModeParameter {
+        match self {
+            Self::Cell(i) => ModeParameter::Cell(i),
+            Self::Part(part) => part.on(site),
+        }
+    }
+}
+
+/// Component `c` of the turned tensor as a sum over those of the first. The components are in
+/// units of the reciprocal edges, which an operation may mix.
+fn turned(operation: &Operation, c: usize, cell: &Cell) -> Vec<(usize, f64)> {
+    let r = |i: usize, m: usize| f64::from(operation.rotation[i][m]);
+    let edge = |i: usize| cell.reciprocal[i][i].sqrt();
+    let (i, j) = PAIRS[c];
+    PAIRS
+        .iter()
+        .enumerate()
+        .map(|(from, &(m, n))| {
+            let mut weight = r(i, m) * r(j, n);
+            if m != n {
+                weight += r(i, n) * r(j, m);
+            }
+            (from, weight * edge(m) * edge(n) / (edge(i) * edge(j)))
+        })
+        .collect()
+}
+
+/// The derivative by cell parameter `p` of the logarithm of the two reciprocal edges of `c`.
+fn stretch(c: usize, p: usize, cell: &Cell) -> f64 {
+    let one = |i: usize| cell.reciprocal_derivatives[p][i][i] / (2.0 * cell.reciprocal[i][i]);
+    let (i, j) = PAIRS[c];
+    one(i) + one(j)
+}

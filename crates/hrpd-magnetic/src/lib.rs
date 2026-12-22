@@ -8,11 +8,15 @@
 //! Vectors are in the axes of the given cell; moments are in Bohr magnetons along unit vectors
 //! parallel to a, b and c. The moment of an atom in the cell at R is the sum over the waves of
 //! `real·cos(2πk·R) + imaginary·sin(2πk·R)`.
+//!
+//! The moments follow from operations with time reversal ([`Model`]), or are sums of basis
+//! vectors ([`ModeModel`]), which a [`Star`] computes from the space group and the wave vector.
 
 mod basis;
 mod cell;
 mod factor;
 mod form_factor;
+mod mode;
 mod operation;
 mod reflection;
 mod representation;
@@ -23,6 +27,7 @@ mod table;
 pub use basis::Amplitudes;
 pub use factor::LENGTH_PER_MAGNETON;
 pub use form_factor::{FormFactor, RadialIntegral};
+pub use mode::{Mode, ModeModel, ModeParameter, ModeStructure, Site, SitePart};
 pub use num_complex::Complex64;
 pub use operation::{Fourth, Operation};
 pub use reflection::{Reflection, Strength};
@@ -64,6 +69,8 @@ pub enum Error {
         found: usize,
         expected: usize,
     },
+    #[error("mode {mode} of site {site} has no wave, or not one amplitude for each atom")]
+    Mode { site: usize, mode: usize },
     #[error("the symmetry of its site does not allow the moment of atom {atom} in wave {wave}")]
     Forbidden { atom: usize, wave: usize },
     #[error("a smallest spacing of {0} Å gives too many reflections")]
