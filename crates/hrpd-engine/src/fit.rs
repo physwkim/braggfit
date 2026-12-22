@@ -314,7 +314,7 @@ impl Problem<'_> {
         loop {
             let normal = self.normal(&point);
             self.control.report(Step {
-                iteration: iterations,
+                iteration: self.control.total(iterations),
                 chi2: normal.chi2 / freedom,
             });
             let constraints = point.constraints.clone();

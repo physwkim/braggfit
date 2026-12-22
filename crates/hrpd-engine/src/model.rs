@@ -374,6 +374,7 @@ pub struct Setup {
     /// Shortest wave of the background, in points, that [`crate::fourier_filter`] takes from what
     /// the fit leaves. The data have to be evenly spaced.
     pub background_filter: Option<usize>,
+    /// Of one fit; see [`Outcome::iterations`].
     pub max_iterations: usize,
     /// Effects on the peaks besides those the fields above describe.
     pub terms: Vec<Arc<dyn Term>>,
@@ -422,7 +423,7 @@ pub type Params = BTreeMap<String, Param>;
 /// Where a running refinement is.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Step {
-    /// Starts again when a fit is repeated for other reflections.
+    /// Goes on when a fit is repeated for other reflections or weights.
     pub iteration: usize,
     /// Reduced χ².
     pub chi2: f64,
@@ -433,6 +434,8 @@ pub struct Step {
 pub struct Control {
     cancel: CancellationToken,
     step: Arc<Mutex<Option<Step>>>,
+    /// Iterations of the fits before the present one.
+    before: usize,
 }
 
 impl Control {
@@ -449,6 +452,19 @@ impl Control {
     #[must_use]
     pub fn step(&self) -> Option<Step> {
         *self.step.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For a fit that follows others with that many iterations in all.
+    pub(crate) fn following(&self, before: usize) -> Self {
+        Self {
+            before,
+            ..self.clone()
+        }
+    }
+
+    /// With the `iterations` of the present fit.
+    pub(crate) fn total(&self, iterations: usize) -> usize {
+        self.before + iterations
     }
 
     pub(crate) fn report(&self, step: Step) {
@@ -508,6 +524,7 @@ pub struct Fitted {
 #[derive(Clone, Debug)]
 pub struct Outcome {
     pub status: Status,
+    /// Of all fits when it was repeated for other reflections or weights.
     pub iterations: usize,
     /// Of the patterns with [`Weighting::Likelihood`]: 2 Σ (y ln(y/c) - (y - c)) in counts.
     pub deviance: Option<f64>,

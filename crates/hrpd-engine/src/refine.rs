@@ -152,7 +152,8 @@ pub fn shared<'a>(
 fn weighted(
     patterns: &Patterns,
     params: &Params,
-    fit: impl Fn(&Patterns, &Params) -> Result<Outcome, EngineError>,
+    control: &Control,
+    fit: impl Fn(&Patterns, &Params, &Control) -> Result<Outcome, EngineError>,
 ) -> Result<Outcome, EngineError> {
     let mut setups: Vec<Setup> = patterns.setups().cloned().collect();
     let chosen: Vec<usize> = (setups.iter().enumerate())
@@ -165,7 +166,7 @@ fn weighted(
     });
     let own = own.collect::<Result<Vec<_>, _>>()?;
     let Some(counts) = own.into_iter().reduce(Counts::followed_by) else {
-        return fit(patterns, params);
+        return fit(patterns, params, control);
     };
     let start: Vec<f64> = (chosen.iter())
         .flat_map(|&i| setups[i].sigma().expect("a weighting is chosen"))
@@ -180,9 +181,9 @@ fn weighted(
             Arc::make_mut(&mut setups[i].data).sigma = Some(own.to_vec());
             rest = others;
         }
-        let mut outcome = fit(&patterns.with_setups(&setups), &params)?;
-        iterations += outcome.iterations;
-        outcome.iterations = iterations;
+        let control = control.following(iterations);
+        let outcome = fit(&patterns.with_setups(&setups), &params, &control)?;
+        iterations = outcome.iterations;
         if outcome.status != Status::Converged {
             unfinished = Some(outcome);
             return Err(EngineError::Unsupported("the fit has not converged".into()));
@@ -212,9 +213,7 @@ pub fn rietveld<'a>(
     control: &Control,
 ) -> Result<Outcome, EngineError> {
     check_bounds(params)?;
-    weighted(&patterns.into(), params, |patterns, params| {
-        rietveld_once(patterns, params, control)
-    })
+    weighted(&patterns.into(), params, control, rietveld_once)
 }
 
 fn rietveld_once(
@@ -225,7 +224,8 @@ fn rietveld_once(
     settle(
         &resolve(patterns.clone(), params)?,
         |params| Stack::new(patterns, &Reflections::Calculated(params)),
-        |stack, params| refine(stack, params, None, control),
+        control,
+        |stack, params, control| refine(stack, params, None, control),
     )
 }
 
@@ -248,10 +248,11 @@ fn check_bounds(params: &Params) -> Result<(), EngineError> {
 fn settle<'a>(
     params: &Params,
     build: impl Fn(&Params) -> Result<Stack<'a>, EngineError>,
-    fit: impl Fn(&Stack, &Params) -> Result<Outcome, EngineError>,
+    control: &Control,
+    fit: impl Fn(&Stack, &Params, &Control) -> Result<Outcome, EngineError>,
 ) -> Result<Outcome, EngineError> {
     let model = build(params)?;
-    let outcome = fit(&model, params)?;
+    let outcome = fit(&model, params, control)?;
     if outcome.status != Status::Converged {
         return Ok(outcome);
     }
@@ -259,7 +260,8 @@ fn settle<'a>(
     if model.same_reflections(&again) && model.nodes_serve(&outcome.params)? {
         return Ok(outcome);
     }
-    fit(&again, &outcome.params)
+    let control = control.following(outcome.iterations);
+    fit(&again, &outcome.params, &control)
 }
 
 /// Le Bail extraction: the intensity of every reflection inside the data is an unknown
@@ -277,9 +279,7 @@ pub fn lebail<'a>(
         return Err(EngineError::NoWeighting);
     }
     check_bounds(params)?;
-    weighted(&patterns, params, |patterns, params| {
-        lebail_once(patterns, params, control)
-    })
+    weighted(&patterns, params, control, lebail_once)
 }
 
 fn lebail_once(
@@ -297,7 +297,7 @@ fn lebail_once(
             return Err(EngineError::Unsupported(reason));
         }
     }
-    settle(&params, build, |stack, params| {
+    settle(&params, build, control, |stack, params, control| {
         let mut start = Vec::new();
         for part in &stack.parts {
             start.extend(partition(part.setup, &part.model, &part.local(params)?)?);
@@ -711,7 +711,7 @@ fn refine(
     };
     Ok(Outcome {
         status,
-        iterations: fit.iterations,
+        iterations: control.total(fit.iterations),
         deviance: None,
         factors,
         values,

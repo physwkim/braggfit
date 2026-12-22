@@ -2324,3 +2324,24 @@ fn mode_pulls_are_standard_normal() {
 fn magnetic_phase_pulls_are_standard_normal() {
     pulls_are_standard_normal(&APART, [0.427, 0.708, 1.313]);
 }
+
+/// The cell moves reflections across the end of the data, so that the fit is repeated.
+#[test]
+fn iterations_of_a_repeated_fit_count_together() {
+    let case = Case {
+        cif: "../../examples/LaB6.cif",
+        truth: &[
+            ("g/scale", 1.0e-4),
+            ("g/a", 4.1563),
+            ("pattern/W", 0.003),
+            ("pattern/background/0", 80.0),
+        ],
+        ..RIETVELD
+    };
+    let (experiment, truth) = at_the_truth(&case);
+    let (experiment, start) = with_start(&case, &(case.pattern)(&experiment, &truth), None);
+    let whole = rietveld(&experiment, &start, &Control::default()).unwrap();
+    let rest = rietveld(&experiment, &whole.params, &Control::default()).unwrap();
+    println!("{} then {}", whole.iterations, rest.iterations);
+    assert!(whole.iterations > rest.iterations + 2);
+}
