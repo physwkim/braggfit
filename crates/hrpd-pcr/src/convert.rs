@@ -360,13 +360,22 @@ struct Entry {
     name: String,
     /// Lines `key = value`.
     keys: Vec<String>,
+    /// By radiation, the lines of `keys` with what the first pattern gives of its own instead of
+    /// the tables.
+    scattering: [Option<Vec<String>>; 2],
     /// Cell of the first pattern with the phase.
     cell: Vec<Param>,
 }
 
 impl Entry {
     /// Add what another pattern gives the phase.
-    fn join(&mut self, keys: Vec<String>, line: usize, log: &mut Log) {
+    fn join(&mut self, keys: Vec<String>, is_neutron: bool, line: usize, log: &mut Log) {
+        let own = own_scattering(&keys);
+        let before = self.scattering[usize::from(is_neutron)].get_or_insert_with(|| own.clone());
+        if *before != own {
+            let reason = "of an atom differs between the patterns, and a project has one for all";
+            log.fatal(line, "scattering length or form factor", reason);
+        }
         // The start of March's coefficient stands also in `[parameters]`, for each pattern.
         let meaning = |key: &str| match key.starts_with("march") {
             true => key.split(", r =").next().map(str::to_owned),
@@ -389,6 +398,11 @@ impl Entry {
             }
         }
     }
+}
+
+fn own_scattering(keys: &[String]) -> Vec<String> {
+    let is_own = |key: &&String| key.starts_with("lengths") || key.starts_with("form_factors");
+    keys.iter().filter(is_own).cloned().collect()
 }
 
 /// The tables of one pattern; its phases go to `entries` and `files`.
@@ -498,10 +512,13 @@ fn pattern_tables(
             keys.push(format!("shape = {shape}"));
         }
         match place {
-            Some(place) => entries[place].join(keys, line, log),
+            Some(place) => entries[place].join(keys, setting.is_neutron(), line, log),
             None => {
+                let mut scattering = [None, None];
+                scattering[usize::from(setting.is_neutron())] = Some(own_scattering(&keys));
                 entries.push(Entry {
                     name: name.clone(),
+                    scattering,
                     keys,
                     cell,
                 });
@@ -614,12 +631,6 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
             "Sent0",
             "the correction for a beam wider than the sample",
         );
-    }
-    for scattering in pattern.scattering.iter().filter(|_| !setting.is_neutron()) {
-        if !matches!(scattering.item.form, Form::Tabulated) {
-            let reason = "own form factor; the table of the engine takes its place";
-            log.drop(scattering.line, &scattering.item.name, reason);
-        }
     }
 }
 
@@ -1191,6 +1202,29 @@ fn species(kind: &str) -> Option<String> {
     }
 }
 
+/// f₀ of an atom that does not take it from the tables.
+fn form_factor(form: &Form) -> Option<String> {
+    match form {
+        Form::Tabulated => None,
+        Form::Gaussians(values) => {
+            let value = |i: usize| values.item.get(i).map_or(0.0, |v| v.get());
+            let terms: Vec<_> = (0..4)
+                .map(|i| format!("[{:?}, {:?}]", value(2 * i), value(2 * i + 1)))
+                .collect();
+            let (terms, constant) = (terms.join(", "), value(8));
+            Some(format!(
+                "{{ gaussians = {{ terms = [{terms}], constant = {constant:?} }} }}"
+            ))
+        }
+        Form::Table(points) => {
+            let points: Vec<_> = (points.iter())
+                .map(|p| format!("[{:?}, {:?}]", p.item[0].get(), p.item[1].get()))
+                .collect();
+            Some(format!("{{ table = [{}] }}", points.join(", ")))
+        }
+    }
+}
+
 /// Where the program puts the origin: at a centre of symmetry, if it has a choice.
 fn space_group(symbol: &str) -> Option<SpaceGroupInfo> {
     let symbol = symbol.trim();
@@ -1652,6 +1686,7 @@ fn atoms(
         && cell.gamma_deg != 120.0;
     let mut anomalous = Vec::new();
     let mut lengths = Vec::new();
+    let mut forms = Vec::new();
     let mut together = Vec::new();
     let mut tensor_loop = Vec::new();
     for Placed {
@@ -1663,14 +1698,24 @@ fn atoms(
     } in &placed
     {
         let line = atom.numbers.line;
-        let Some(kind) = species(&atom.kind) else {
-            let own = (setting.pattern.scattering.iter())
-                .any(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
-            let reason = match own {
-                true => "has a form factor of its own in this file, which a project cannot hold",
-                false => "is not a known kind of atom",
-            };
-            log.fatal(line, label, format!("{:?} {reason}", atom.kind));
+        let given = (setting.pattern.scattering.iter())
+            .find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
+        let form = given.and_then(|s| form_factor(&s.item.form));
+        let mut guess = || {
+            // Only the start of a free name can tell the element: OIN, CAIN.
+            let start = |n| atom.kind.get(..n).and_then(species);
+            let kind = [2, 1].into_iter().find_map(start)?;
+            let reason = format!(
+                "{:?} is taken for {kind}, with its own form factor",
+                atom.kind
+            );
+            log.note(line, label, reason);
+            Some(kind)
+        };
+        let known = species(&atom.kind);
+        let Some(kind) = known.or_else(|| form.as_ref().and_then(|_| guess())) else {
+            let reason = format!("{:?} is not a known kind of atom", atom.kind);
+            log.fatal(line, label, reason);
             continue;
         };
         let prefix = format!("{name}/{label}");
@@ -1755,8 +1800,6 @@ fn atoms(
         let [x, y, z] = xyz;
         writeln!(cif, "{label} {kind} {x:?} {y:?} {z:?} {occupancy:?} {u:?}").ok()?;
 
-        let given = (setting.pattern.scattering.iter())
-            .find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
         if setting.is_neutron() {
             match given {
                 Some(given) => {
@@ -1778,6 +1821,7 @@ fn atoms(
         } else if let Some(given) = given {
             let [real, imaginary] = [given.item.dfp, given.item.dfpp].map(Number::get);
             anomalous.push(format!("{label} = [{real:?}, {imaginary:?}]"));
+            forms.extend(form.map(|form| format!("{label} = {form}")));
         } else {
             let reason = "f′ and f″ come from the table of the engine, not of the program";
             log.note(setting.pattern.optics.line, "scattering factors", reason);
@@ -1796,6 +1840,9 @@ fn atoms(
     links.refine_together(together, bov, log);
     if !lengths.is_empty() {
         writeln!(toml, "lengths = {{ {} }}", lengths.join(", ")).ok()?;
+    }
+    if !forms.is_empty() {
+        writeln!(toml, "form_factors = {{ {} }}", forms.join(", ")).ok()?;
     }
     match anomalous.is_empty() {
         true if setting.is_neutron() => {}

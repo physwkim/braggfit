@@ -589,6 +589,30 @@ fn excluded_regions_hold_both_edges() {
 }
 
 #[test]
+fn an_atom_can_have_a_form_factor_of_its_own() {
+    let given = "zr     -0.18600    2.24500   2\n";
+    let named = with(SINGLE, "Zr      ZR  ", "Zr      ZRX ");
+    let own = "zrx    -0.18600    2.24500   0\n 17.0 1.0 10.0 9.0 1.0 0.2 0.5 90.0 11.5\n";
+    let p = project(&with(&named, given, own));
+    let cubic = &p.toml["phase"][0];
+    let terms = &cubic["form_factors"]["Zr"]["gaussians"];
+    assert_eq!(terms["constant"].as_float(), Some(11.5));
+    assert_eq!(terms["terms"][3][1].as_float(), Some(90.0));
+    assert_eq!(cubic["anomalous"]["Zr"][1].as_float(), Some(2.245));
+    assert!(p.notes().contains("taken for Zr"));
+    assert!(refusal(&named).contains("\"ZRX\" is not a known kind"));
+
+    // A count of tables below 0 asks for pairs of sinθ/λ and f, up to −100.
+    let pairs = "zrx    -0.18600    2.24500   0\n 0.0 40.0\n 1.0 10.0\n 2.0 5.0\n -100\n";
+    let table = with(&named, given, pairs);
+    let control = "   0   7   2   4   1   1   1 ";
+    let p = project(&with(&table, control, "   0   7   2   4   1  -1   1 "));
+    let own = &p.toml["phase"][0]["form_factors"]["Zr"]["table"];
+    assert_eq!(own[1][0].as_float(), Some(1.0));
+    assert_eq!(own[2][1].as_float(), Some(5.0));
+}
+
+#[test]
 fn a_correction_below_a_negative_angle_is_none() {
     let start = "     20.0000   0.020000   100.0000   0.000   0.000";
     let text = with(
@@ -821,6 +845,20 @@ fn several_patterns_share_the_structure() {
     let shared = p.toml["parameters"].as_table().unwrap().keys();
     let shared = shared.filter(|name| name.ends_with("/uiso"));
     assert_eq!(shared.count(), 2);
+}
+
+#[test]
+fn patterns_have_to_agree_on_a_form_factor() {
+    let text = joint("P m -3 m", "P m -3 m");
+    let text = with(
+        &text,
+        "   0   7   2   1   0   0",
+        "   0   7   2   1   1   0",
+    );
+    let excluded = "        0.00       12.00\n";
+    let own = format!("{excluded}ni -3.0 0.5 0\n 12.8 3.9 7.3 0.3 4.4 10.3 2.3 38.5 1.0\n");
+    let refused = refusal(&with(&text, excluded, &own));
+    assert!(refused.contains("one for all"), "{refused}");
 }
 
 #[test]
