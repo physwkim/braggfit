@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, Experiment, Fraction, Outcome, Phase, RFactors, Radiation, State, Status, Texture,
+    Anomalous, Experiment, Found, Fraction, Outcome, Phase, RFactors, Radiation, State, Status,
+    Texture,
 };
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::{
@@ -38,6 +39,13 @@ enum Action {
         /// Also export the observed data and weights.
         #[arg(long)]
         data: Option<PathBuf>,
+    },
+    /// List distances and angles, with esds when a saved project ends in a fit.
+    Geometry {
+        input: PathBuf,
+        /// Å, up to 5
+        #[arg(long, default_value_t = 2.5)]
+        reach: f64,
     },
     /// Rietveld refinement.
     Rietveld(Refine),
@@ -287,6 +295,16 @@ fn report(outcome: &Outcome) {
             .map_or_else(|| "-".to_owned(), |e| format!("{e:.3e}"));
         println!("{:<28} {:>16.8}  esd {esd}", value.name, value.value);
     }
+    for own in &outcome.restraints {
+        println!(
+            "restraint {}: {:.5}  target {} ± {}  chi2 {:.2}",
+            own.restraint.quantity,
+            own.value,
+            own.restraint.target,
+            own.restraint.sigma,
+            own.chi2()
+        );
+    }
     for pattern in &outcome.patterns {
         let empty = pattern.fractions.is_empty() && pattern.textures.is_empty();
         if outcome.patterns.len() > 1 && !empty {
@@ -528,6 +546,24 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             write_calculated(out, &snapshot.experiment, curves)?;
             if let Some(path) = data {
                 write_data(path, &snapshot.experiment)?;
+            }
+        }
+        Action::Geometry { input, reach } => {
+            let request = Request::Geometry {
+                revision: None,
+                reach: *reach,
+            };
+            let Reply::Geometry { found, .. } = open(input)?.1.execute(request)? else {
+                unreachable!("the reply to this request");
+            };
+            for Found {
+                quantity,
+                value,
+                esd,
+            } in found
+            {
+                let esd = esd.map_or_else(|| "-".to_owned(), |e| format!("{e:.4}"));
+                println!("{value:>10.4}  esd {esd:<8} {quantity}");
             }
         }
         Action::Rietveld(args) => return refine(Method::Rietveld, args),

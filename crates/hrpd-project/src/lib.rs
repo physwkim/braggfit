@@ -11,9 +11,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Background, BackgroundSpec, Calculation, EngineError, Experiment, Fraction, Listing,
-    Measured, Member, Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Setup, State,
-    Status, TermSpec, Texture, Value, Weighting,
+    Amount, Background, BackgroundSpec, Calculation, Covariance, EngineError, Experiment, Found,
+    Fraction, Listing, Measured, Member, Outcome, Param, Params, PeakShape, Phase, RFactors,
+    Radiation, Restrained, Restraint, Setup, State, Status, TermSpec, Texture, Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,19 @@ pub struct Snapshot {
     pub origin: Origin,
     pub experiment: Arc<Experiment>,
     pub params: Params,
+    /// Of the fit that ended at these values. The next change drops it.
+    pub fit: Option<Arc<Fit>>,
+}
+
+/// What a fit says beside its [`Report`]. Since version 7 of the project file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deviance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restraints: Vec<Restrained>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covariance: Option<Covariance>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +242,8 @@ pub enum Command {
         path: PathBuf,
         amount: Amount,
     },
+    /// Every restraint, in place of those there are.
+    SetRestraints(Vec<Restraint>),
     /// Makes an earlier snapshot the current one again; those since then stay in the history.
     Restore {
         revision: u64,
@@ -241,6 +256,12 @@ pub enum Command {
     /// The calculated patterns of the current snapshot, or of an earlier one.
     Calculate {
         revision: Option<u64>,
+    },
+    /// The distances up to `reach` (Å) from every atom of the current snapshot, or of an earlier
+    /// one, and the angles between them; with esds where a fit ended.
+    Geometry {
+        revision: Option<u64>,
+        reach: f64,
     },
     /// Starts a job. Until it ends the project refuses changes; it is changed by the result if
     /// this converges.
@@ -273,6 +294,10 @@ pub enum Reply {
     Calculated {
         snapshot: Arc<Snapshot>,
         patterns: Vec<Calculation>,
+    },
+    Geometry {
+        snapshot: Arc<Snapshot>,
+        found: Vec<Found>,
     },
     Started(Arc<Job>),
     Job(JobStatus),
@@ -437,6 +462,7 @@ impl Project {
             origin: Origin::Start,
             experiment: Arc::new(experiment),
             params,
+            fit: None,
         })]))
     }
 
@@ -515,6 +541,7 @@ impl Project {
             | Command::SetSymmetry { .. }
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
+            | Command::SetRestraints(_)
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
             Command::Show { revision } => self.owned().at(revision).map(Reply::Snapshot),
             Command::History => Ok(Reply::History(self.owned().history.clone())),
@@ -522,6 +549,20 @@ impl Project {
                 let snapshot = self.owned().at(revision)?;
                 let patterns = hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params)?;
                 Ok(Reply::Calculated { snapshot, patterns })
+            }
+            Command::Geometry { revision, reach } => {
+                let snapshot = self.owned().at(revision)?;
+                let covariance = snapshot
+                    .fit
+                    .as_ref()
+                    .and_then(|fit| fit.covariance.as_ref());
+                let found = hrpd_engine::geometry(
+                    &*snapshot.experiment,
+                    &snapshot.params,
+                    covariance,
+                    reach,
+                )?;
+                Ok(Reply::Geometry { snapshot, found })
             }
             Command::Refine { method } => {
                 self.start(caller, job::Task::Refine(method, caller.author))
@@ -630,6 +671,7 @@ impl Project {
 
 fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError> {
     let mut next = current.clone();
+    next.fit = None;
     match &change.command {
         Command::Set { name, value } => {
             if !value.is_finite() {
@@ -808,12 +850,19 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             };
             set_intensities(&mut next, current, pattern, phase, Some(listing))?;
         }
+        Command::SetRestraints(restraints) => {
+            Arc::make_mut(&mut next.experiment)
+                .restraints
+                .clone_from(restraints);
+        }
         other => {
             return Err(EngineError::Unsupported(format!(
                 "{other:?} is not a change of the current snapshot"
             )));
         }
     }
+    // Any change can take away what a restraint is about.
+    hrpd_engine::restrained(&*next.experiment, &next.params)?;
     Ok(next)
 }
 
@@ -825,6 +874,11 @@ fn refined(from: &Snapshot, method: Method, outcome: &Outcome) -> Snapshot {
         report: outcome.into(),
     };
     next.params.clone_from(&outcome.params);
+    next.fit = Some(Arc::new(Fit {
+        deviance: outcome.deviance,
+        restraints: outcome.restraints.clone(),
+        covariance: outcome.covariance.clone(),
+    }));
     let members = &mut Arc::make_mut(&mut next.experiment).patterns;
     for (member, fitted) in members.iter_mut().zip(&outcome.patterns) {
         member.setup.phases.clone_from(&fitted.phases);

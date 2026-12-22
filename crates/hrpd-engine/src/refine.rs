@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use crate::experiment::{Patterns, Reflections, Stack};
+use crate::experiment::{Patterns, Reflections, Stack, add};
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
 use crate::likelihood::Counts;
 use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
-use crate::pattern::{Intensities, Model};
+use crate::pattern::{Column, Intensities, Model};
 use crate::quantity::Quantities;
+use crate::restraints::Covariance;
 use crate::tie::Resolved;
 use crate::{EngineError, RFactors, Weighting};
 
@@ -366,6 +367,20 @@ fn refine(
         observed.extend_from_slice(&part.setup.data.intensity);
         sigma.extend(own.iter().map(|sigma| sigma / part.weight.sqrt()));
     }
+    let points = observed.len();
+    let restraints = match extracted {
+        Some(_) => &[],
+        None => stack.known.restraints,
+    };
+    if relative && !restraints.is_empty() {
+        return Err(EngineError::Unsupported(
+            "unit weights do not say how much a restraint counts against the pattern: give it σ \
+             or another weighting"
+                .into(),
+        ));
+    }
+    observed.extend(restraints.iter().map(|restraint| restraint.target));
+    sigma.extend(restraints.iter().map(|restraint| restraint.sigma));
     let mut unknowns = Vec::new();
     let mut tied_limits = Vec::new();
     for (name, param) in params {
@@ -455,8 +470,22 @@ fn refine(
     let evaluate = |values: &[f64]| {
         let now = at(values)?;
         let intensities = extracted.as_ref().map(|_| &values[named..]);
-        let all = stack.evaluate(&now, named, intensities)?;
+        let mut all = stack.evaluate(&now, named, intensities)?;
         let mut columns = all.columns;
+        if !restraints.is_empty() {
+            for (restrained, slopes) in stack.known.restrain(&now)? {
+                for (column, slope) in columns.iter_mut().zip(slopes) {
+                    if slope != 0.0 {
+                        let own = Column {
+                            start: 0,
+                            values: vec![slope],
+                        };
+                        add(column, all.y.len(), &own, 1.0);
+                    }
+                }
+                all.y.push(restrained.value);
+            }
+        }
         columns.extend(all.reflections);
         Ok(Point {
             y: all.y,
@@ -478,6 +507,7 @@ fn refine(
         let parts = stack.parts.iter();
         let scale: Vec<f64> = parts
             .flat_map(|part| part.range().map(|i| sigma[i] / part.weight.sqrt()))
+            .chain(restraints.iter().map(|restraint| restraint.sigma))
             .collect();
         fit.covariance = problem.sandwich(&fit, &scale);
     }
@@ -485,10 +515,10 @@ fn refine(
     let now = at(&fit.values)?;
     let refined = &now.params;
     let factors = RFactors::new(
-        &observed,
-        &fit.point.y,
+        &observed[..points],
+        &fit.point.y[..points],
         &fit.point.detail,
-        &sigma,
+        &sigma[..points],
         relative,
         fit.active.len(),
     );
@@ -623,6 +653,18 @@ fn refine(
             extracted.len()
         ));
     }
+    let restrained = if restraints.is_empty() {
+        Vec::new()
+    } else {
+        stack.known.restrain(&now)?
+    };
+    let rows: Vec<usize> = (0..size).filter(|&row| fit.active[row] < named).collect();
+    let covariance = (!fit.covariance.is_empty()).then(|| {
+        let names = rows.iter().map(|&row| free[fit.active[row]].clone());
+        let pairs = rows.iter().flat_map(|a| rows.iter().map(move |b| (a, b)));
+        let matrix = pairs.map(|(a, b)| unit * fit.covariance[a * size + b]);
+        Covariance::new(names.collect(), matrix.collect())
+    });
     let status = match fit.end {
         End::Converged => Status::Converged,
         End::Cancelled => Status::Cancelled,
@@ -646,6 +688,10 @@ fn refine(
         values,
         unresolved,
         warnings,
+        restraints: (restrained.into_iter())
+            .map(|(restrained, _)| restrained)
+            .collect(),
+        covariance: covariance.transpose()?,
         params: now.params,
         patterns,
     })

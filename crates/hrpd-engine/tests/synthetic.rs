@@ -3,10 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Amount, Anomalous, Asymmetry, Capillary, Control, EngineError, Extinction, ExtinctionModel,
-    Formula, Line, Listed, Listing, March, Outcome, Params, PeakShape, Phase, Plate, Radiation,
-    Roughness, Sampling, Setup, Split, State, Status, Symmetric, TextureAxis, Weighting, lebail,
-    rietveld,
+    Amount, Anomalous, Asymmetry, Capillary, Control, EngineError, Experiment, Extinction,
+    ExtinctionModel, Formula, Image, Line, Listed, Listing, March, Outcome, Params, PeakShape,
+    Phase, Plate, Quantity, Radiation, Restraint, Roughness, Sampling, Setup, Split, State, Status,
+    Symmetric, TextureAxis, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -131,16 +131,21 @@ fn normals(seed: u64) -> impl FnMut() -> f64 {
     move || (-2.0 * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos()
 }
 
-fn structural_truth(setup: &Setup, params: &Params) -> Vec<f64> {
-    hrpd_engine::calculate(setup, params).unwrap().calculated
+fn structural_truth(experiment: &Experiment, params: &Params) -> Vec<f64> {
+    let mut patterns = hrpd_engine::calculate_all(experiment, params).unwrap();
+    patterns.remove(0).calculated
+}
+
+fn data(experiment: &mut Experiment) -> &mut Pattern {
+    Arc::make_mut(&mut experiment.patterns[0].setup.data)
 }
 
 /// The structural pattern without the tails of the reflections that lie outside the data, which
 /// a Le Bail extraction has no term for.
-fn extracted_truth(setup: &Setup, params: &Params) -> Vec<f64> {
-    let mut setup = setup.clone();
-    Arc::make_mut(&mut setup.data).intensity = structural_truth(&setup, params);
-    let mut outcome = lebail(&setup, params, &Control::default()).unwrap();
+fn extracted_truth(experiment: &Experiment, params: &Params) -> Vec<f64> {
+    let mut experiment = experiment.clone();
+    data(&mut experiment).intensity = structural_truth(&experiment, params);
+    let mut outcome = lebail(&experiment, params, &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     outcome.patterns.remove(0).calculated
 }
@@ -164,12 +169,12 @@ fn counts(means: &[f64], seed: u64) -> Vec<f64> {
     means.iter().map(draw).collect()
 }
 
-/// The true pattern, with the normal noise of `seed` added at its known σ, and a start off the
-/// truth with every parameter that `case.free` accepts refined.
-fn setup_and_start(case: &Case, truth: &[f64], seed: Option<u64>) -> (Setup, Params) {
-    let (mut setup, mut params) = at_the_truth(case);
+/// The true pattern and restraints, with the normal noise of `seed` added at their known σ, and
+/// a start off the truth with every parameter that `case.free` accepts refined.
+fn with_start(case: &Case, truth: &[f64], seed: Option<u64>) -> (Experiment, Params) {
+    let (mut experiment, mut params) = at_the_truth(case);
     let mut y = truth.to_vec();
-    let counted = setup.weighting == Some(Weighting::Likelihood);
+    let counted = experiment.patterns[0].setup.weighting == Some(Weighting::Likelihood);
     if let (Some(seed), true) = (seed, counted) {
         y = counts(&y, seed);
     } else if let Some(seed) = seed {
@@ -178,9 +183,12 @@ fn setup_and_start(case: &Case, truth: &[f64], seed: Option<u64>) -> (Setup, Par
         for (value, sigma) in y.iter_mut().zip(&sigma) {
             *value += sigma * normal();
         }
-        Arc::make_mut(&mut setup.data).sigma = Some(sigma);
+        for restraint in &mut experiment.restraints {
+            restraint.target += restraint.sigma * normal();
+        }
+        data(&mut experiment).sigma = Some(sigma);
     }
-    Arc::make_mut(&mut setup.data).intensity = y;
+    data(&mut experiment).intensity = y;
     for (name, value) in case.refined() {
         let param = params.get_mut(name).unwrap();
         if matches!(param.state, State::Tied(_)) {
@@ -192,28 +200,41 @@ fn setup_and_start(case: &Case, truth: &[f64], seed: Option<u64>) -> (Setup, Par
             max: None,
         };
     }
-    (setup, params)
+    (experiment, params)
 }
 
-fn at_the_truth(case: &Case) -> (Setup, Params) {
+fn at_the_truth(case: &Case) -> (Experiment, Params) {
     let mut setup = blank_setup(case.cif);
     (case.prepare)(&mut setup);
-    let mut params = hrpd_engine::initial_parameters(&setup).unwrap();
+    let mut experiment = Experiment::from(setup);
+    let mut params = hrpd_engine::initial_parameters(&experiment).unwrap();
     for &(name, value) in case.truth {
         params.get_mut(name).unwrap().value = value;
     }
     for (name, formula) in case.ties {
         params.get_mut(*name).unwrap().state = State::Tied(Formula::parse(formula).unwrap());
     }
-    (setup, params)
+    let phases = &experiment.patterns[0].setup.phases;
+    let restraints = (case.restraints)().into_iter().map(|(quantity, sigma)| {
+        let target = quantity.measure(phases, &params).unwrap().value;
+        Restraint {
+            quantity,
+            target,
+            sigma,
+        }
+    });
+    experiment.restraints = restraints.collect();
+    (experiment, params)
 }
 
 struct Case {
     cif: &'static str,
     prepare: fn(&mut Setup),
     truth: &'static [(&'static str, f64)],
-    method: fn(&Setup, &Params, &Control) -> Result<Outcome, EngineError>,
-    pattern: fn(&Setup, &Params) -> Vec<f64>,
+    /// With their σ.
+    restraints: fn() -> Vec<(Quantity, f64)>,
+    method: fn(&Experiment, &Params, &Control) -> Result<Outcome, EngineError>,
+    pattern: fn(&Experiment, &Params) -> Vec<f64>,
     free: fn(&str) -> bool,
     /// True at the truth.
     ties: &'static [(&'static str, &'static str)],
@@ -232,7 +253,8 @@ const RIETVELD: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
     truth: &TRUTH,
-    method: |setup, params, cancel| rietveld(setup, params, cancel),
+    restraints: Vec::new,
+    method: |experiment, params, cancel| rietveld(experiment, params, cancel),
     pattern: structural_truth,
     free: |_| true,
     ties: &[],
@@ -596,11 +618,67 @@ const PEARSON: Case = Case {
     ..LEBAIL_LAB6
 };
 
+/// The oxygen, which the lead outshines, held by its distances, an angle and its occupancy.
+const RESTRAINED: Case = Case {
+    truth: &[
+        ("g/scale", 1.0e-4),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/z", 0.31),
+        ("g/Pb1/uiso", 0.012),
+        ("g/S1/x", 0.40),
+        ("g/S1/occ", 0.9),
+        ("g/O1/x", 0.605),
+        ("g/O1/y", 0.345),
+        ("g/O1/z", 0.123),
+        ("g/O1/occ", 0.8),
+        ("pattern/W", 0.003),
+        ("pattern/zero", 0.031),
+    ],
+    restraints: || {
+        let phase = || "g".to_owned();
+        let above = Image {
+            translation: [0.0, 0.0, -1.0],
+            ..Image::new("S1")
+        };
+        let turned = Image {
+            label: "Pb1".into(),
+            rotation: [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
+            translation: [0.5, 0.5, 0.0],
+        };
+        let distance = |atoms| Quantity::Distance {
+            phase: phase(),
+            atoms,
+        };
+        let atoms = [above.clone(), Image::new("O1"), turned.clone()];
+        vec![
+            (distance([Image::new("Pb1"), Image::new("O1")]), 0.004),
+            (distance([Image::new("O1"), turned]), 0.004),
+            (distance([above, Image::new("O1")]), 0.004),
+            (
+                Quantity::Angle {
+                    phase: phase(),
+                    atoms,
+                },
+                0.1,
+            ),
+            (
+                Quantity::Sum(vec![(1.0, "g/S1/occ".into()), (-0.5, "g/O1/occ".into())]),
+                0.003,
+            ),
+        ]
+    },
+    ..RIETVELD
+};
+
 const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
     truth: &TRUTH,
-    method: |setup, params, cancel| lebail(setup, params, cancel),
+    restraints: Vec::new,
+    method: |experiment, params, cancel| lebail(experiment, params, cancel),
     pattern: extracted_truth,
     free: |name| name.starts_with("pattern/") || matches!(name, "g/a" | "g/b" | "g/c"),
     ties: &[],
@@ -616,9 +694,9 @@ fn recovers_the_truth(case: &Case) {
     let Case {
         method, pattern, ..
     } = *case;
-    let (setup, params) = at_the_truth(case);
-    let (setup, params) = setup_and_start(case, &pattern(&setup, &params), None);
-    let outcome = method(&setup, &params, &Control::default()).unwrap();
+    let (experiment, params) = at_the_truth(case);
+    let (experiment, params) = with_start(case, &pattern(&experiment, &params), None);
+    let outcome = method(&experiment, &params, &Control::default()).unwrap();
     assert_eq!(
         outcome.status,
         Status::Converged,
@@ -645,12 +723,12 @@ fn pulls_are_standard_normal(case: &Case, limits: [f64; 3]) {
     let Case {
         method, pattern, ..
     } = *case;
-    let (setup, params) = at_the_truth(case);
-    let truth = pattern(&setup, &params);
+    let (experiment, params) = at_the_truth(case);
+    let truth = pattern(&experiment, &params);
     // The first of a mixture's fractions; for two phases the other one has the same pull.
     let first = |outcome: &Outcome| outcome.patterns[0].fractions.first().cloned();
-    let (mut exact, params_exact) = setup_and_start(case, &truth, None);
-    Arc::make_mut(&mut exact.data).sigma = Some(truth.iter().map(|value| value.sqrt()).collect());
+    let (mut exact, params_exact) = with_start(case, &truth, None);
+    data(&mut exact).sigma = Some(truth.iter().map(|value| value.sqrt()).collect());
     let mixed = method(&exact, &params_exact, &Control::default()).unwrap();
     let true_fraction = first(&mixed).map(|fraction| fraction.value);
     let next = AtomicU64::new(1);
@@ -663,9 +741,9 @@ fn pulls_are_standard_normal(case: &Case, limits: [f64; 3]) {
                 if seed > SEEDS {
                     return rows;
                 }
-                let (setup, params) =
-                    setup_and_start(case, &truth, Some(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
-                let outcome = method(&setup, &params, &Control::default()).unwrap();
+                let (experiment, params) =
+                    with_start(case, &truth, Some(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+                let outcome = method(&experiment, &params, &Control::default()).unwrap();
                 assert_eq!(outcome.status, Status::Converged, "seed {seed}");
                 let pull = |(name, truth): (&str, f64)| {
                     let value = outcome.values.iter().find(|v| v.name == name).unwrap();
@@ -818,6 +896,101 @@ fn given_intensities_pulls_are_standard_normal() {
 }
 
 #[test]
+fn restrained_atoms_recover_the_truth() {
+    recovers_the_truth(&RESTRAINED);
+}
+
+#[test]
+fn restrained_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&RESTRAINED, [0.446, 0.696, 1.328]);
+}
+
+/// The restraints of the case are worth something, and are the only thing said of the pattern's
+/// factors.
+#[test]
+fn restraints_narrow_what_they_hold() {
+    let (experiment, params) = at_the_truth(&RESTRAINED);
+    let truth = structural_truth(&experiment, &params);
+    let (held, start) = with_start(&RESTRAINED, &truth, Some(5));
+    let mut alone = held.clone();
+    alone.restraints.clear();
+    let fit = |experiment: &Experiment| rietveld(experiment, &start, &Control::default()).unwrap();
+    let (held, alone) = (fit(&held), fit(&alone));
+    let esd = |outcome: &Outcome, name: &str| {
+        let value = outcome.values.iter().find(|value| value.name == name);
+        value.unwrap().esd.unwrap()
+    };
+    for name in ["g/O1/x", "g/O1/y", "g/O1/z", "g/O1/occ"] {
+        let [held, alone] = [&held, &alone].map(|fit| esd(fit, name));
+        println!("{name} {held} {alone}");
+        assert!(held < alone, "{name}");
+    }
+    assert_eq!(held.factors.points, truth.len());
+    assert_eq!(held.restraints.len(), 5);
+    assert!(alone.restraints.is_empty());
+    assert!(esd(&held, "g/O1/x") < 0.6 * esd(&alone, "g/O1/x"));
+    let covariance = held.covariance.as_ref().unwrap();
+    let found = hrpd_engine::geometry(&experiment, &held.params, Some(covariance), 4.0).unwrap();
+    for restrained in &held.restraints[..4] {
+        let listed = found
+            .iter()
+            .find(|f| (f.value - restrained.value).abs() < 1e-9);
+        let esd = listed.unwrap().esd.unwrap();
+        assert!(esd > 0.0 && esd < restrained.restraint.sigma, "{esd}");
+        assert!(restrained.chi2() < 16.0);
+    }
+}
+
+#[test]
+fn a_restraint_reaches_through_ties_and_is_checked() {
+    let (mut experiment, mut start) = at_the_truth(&RIETVELD);
+    data(&mut experiment).intensity = structural_truth(&experiment, &start);
+    start.get_mut("g/S1/occ").unwrap().state =
+        State::Tied(Formula::parse("1.5 - {g/O1/occ}").unwrap());
+    start.get_mut("g/O1/occ").unwrap().state = State::Free {
+        min: None,
+        max: None,
+    };
+    let fit = |experiment: &Experiment| rietveld(experiment, &start, &Control::default());
+    let quantity = Quantity::Sum(vec![(1.0, "g/S1/occ".into()), (3.0, "g/O1/occ".into())]);
+    let restraint = Restraint {
+        quantity,
+        target: 3.0,
+        sigma: 1e-6,
+    };
+    experiment.restraints = vec![restraint.clone()];
+    // 1.5 + 2 O1/occ = 3
+    let refined = fit(&experiment).unwrap();
+    assert!((fitted(&refined, "g/O1/occ") - 0.75).abs() < 1e-5);
+    assert!((refined.restraints[0].value - 3.0).abs() < 1e-5);
+
+    let distance = |atoms: [&str; 2], phase: &str| Quantity::Distance {
+        phase: phase.into(),
+        atoms: atoms.map(Image::new),
+    };
+    let refused = [
+        (distance(["Pb1", "S1"], "g"), 0.0, "± 0"),
+        (distance(["S1", "S1"], "g"), 0.1, "S1"),
+        (distance(["S1", "S2"], "g"), 0.1, "S2"),
+        (distance(["Pb1", "S1"], "h"), 0.1, "no phase h"),
+        (Quantity::Sum(vec![(1.0, "g/no".into())]), 0.1, "g/no"),
+    ];
+    for (quantity, sigma, reason) in refused {
+        experiment.restraints = vec![Restraint {
+            quantity,
+            target: 1.0,
+            sigma,
+        }];
+        let error = fit(&experiment).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
+    experiment.restraints = vec![restraint];
+    experiment.patterns[0].setup.weighting = Some(Weighting::Unit);
+    let error = fit(&experiment).unwrap_err().to_string();
+    assert!(error.contains("unit weights"), "{error}");
+}
+
+#[test]
 fn own_widths_recover_the_truth() {
     recovers_the_truth(&OWN_WIDTHS);
 }
@@ -881,13 +1054,13 @@ fn lines_without_a_gaussian_part_converge() {
         ],
         ..RIETVELD
     };
-    let (setup, params) = at_the_truth(&case);
-    let truth = structural_truth(&setup, &params);
+    let (experiment, params) = at_the_truth(&case);
+    let truth = structural_truth(&experiment, &params);
     let ends: Vec<String> = (1..=16u64)
         .map(|seed| {
             let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            let (setup, params) = setup_and_start(&case, &truth, Some(seed));
-            let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
+            let (experiment, params) = with_start(&case, &truth, Some(seed));
+            let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
             format!("{:?} {}", outcome.status, outcome.iterations)
         })
         .collect();

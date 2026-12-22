@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Anomalous, BackgroundSpec, Experiment, Line, Listing, Member, Params, PeakShape, Phase,
-    Radiation, Sampling, Setup, Site, TermSpec, Weighting,
+    Radiation, Restraint, Sampling, Setup, Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
-use crate::{Author, Command, Origin, ProjectError, Snapshot};
+use crate::{Author, Command, Fit, Origin, ProjectError, Snapshot};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
 pub const VERSION: u32 = 7;
@@ -36,6 +36,9 @@ struct Saved {
     data: Vec<SavedData>,
     cifs: Vec<String>,
     experiments: Vec<Vec<SavedMember>>,
+    /// By position in [`Self::experiments`]. Since version 7.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    restraints: BTreeMap<usize, Vec<Restraint>>,
     /// In the order of their revisions, from 0.
     history: Vec<SavedSnapshot>,
 }
@@ -58,6 +61,9 @@ struct SavedSnapshot {
     /// Position in [`Saved::experiments`].
     experiment: usize,
     params: Params,
+    /// Since version 7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fit: Option<Fit>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -219,8 +225,13 @@ fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
         origin: snapshot.origin.clone(),
         experiment: position(&mut experiments, &snapshot.experiment),
         params: snapshot.params.clone(),
+        fit: snapshot.fit.as_deref().cloned(),
     });
     let history = snapshots.collect();
+    let restraints = (experiments.iter().enumerate())
+        .filter(|(_, experiment)| !experiment.restraints.is_empty())
+        .map(|(index, experiment)| (index, experiment.restraints.clone()));
+    let restraints = restraints.collect();
     let experiments = experiments.iter().map(|experiment| {
         let members = experiment.patterns.iter();
         members
@@ -239,6 +250,7 @@ fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
         data: data.collect(),
         cifs: cifs.iter().map(|text| text.to_string()).collect(),
         experiments,
+        restraints,
         history,
     })
 }
@@ -309,7 +321,7 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
             header.format_version
         ));
     }
-    let saved: Saved = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let mut saved: Saved = serde_json::from_str(text).map_err(|error| error.to_string())?;
     let data = saved.data.into_iter().map(|data| {
         let SavedData {
             two_theta,
@@ -334,10 +346,11 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
     let data = data.collect::<Result<Vec<_>, _>>()?;
     let cifs: Vec<Arc<str>> = saved.cifs.into_iter().map(Into::into).collect();
     let mut experiments = Vec::new();
-    for members in saved.experiments {
+    for (index, members) in saved.experiments.into_iter().enumerate() {
         let members = members.into_iter().map(|m| load_member(m, &data, &cifs));
         let experiment = Experiment {
             patterns: members.collect::<Result<_, _>>()?,
+            restraints: saved.restraints.remove(&index).unwrap_or_default(),
         };
         let needed = crate::initial(&experiment);
         experiments.push((
@@ -345,19 +358,25 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
             needed.map_err(|error| error.to_string())?,
         ));
     }
+    if let Some(index) = saved.restraints.keys().next() {
+        return Err(format!("experiment {index} is missing"));
+    }
     let mut history = Vec::new();
     for (revision, saved) in saved.history.into_iter().enumerate() {
         let (experiment, needed) = at(&experiments, saved.experiment, "experiment")?;
         if let Some(name) = needed.keys().find(|name| !saved.params.contains_key(*name)) {
             return Err(format!("revision {revision} has no {name}"));
         }
-        hrpd_engine::check_ties(&saved.params).map_err(|error| error.to_string())?;
+        hrpd_engine::check_ties(&saved.params)
+            .and_then(|()| hrpd_engine::restrained(&**experiment, &saved.params))
+            .map_err(|error| error.to_string())?;
         history.push(Arc::new(Snapshot {
             revision: revision as u64,
             author: saved.author,
             origin: saved.origin,
             experiment: Arc::clone(experiment),
             params: saved.params,
+            fit: saved.fit.map(Arc::new),
         }));
     }
     if history.is_empty() {

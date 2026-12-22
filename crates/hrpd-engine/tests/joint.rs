@@ -74,6 +74,7 @@ const TRUTH: [(&str, f64, f64); 15] = [
 fn exact(second: Radiation) -> (Experiment, Params) {
     let mut both = Experiment {
         patterns: vec![member("one", 0.9, XRAY), member("two", 1.4, second)],
+        restraints: Vec::new(),
     };
     let mut params = initial_parameters(&both).unwrap();
     for (name, value, _) in TRUTH.iter().filter(|t| !t.0.ends_with("scale")) {
@@ -127,6 +128,7 @@ fn one_pattern_gives_what_its_setup_gives() {
     let alone = rietveld(&one.setup, &params, &Control::default()).unwrap();
     let wrapped = Experiment {
         patterns: vec![one],
+        restraints: Vec::new(),
     };
     let member = rietveld(&wrapped, &params, &Control::default()).unwrap();
     assert_eq!(alone.params, member.params);

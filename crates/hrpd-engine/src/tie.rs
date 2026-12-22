@@ -308,6 +308,20 @@ impl Resolved {
             self.free.iter().map(own).collect()
         })
     }
+
+    /// The derivatives `by` any parameters as derivatives by the free ones.
+    pub fn gradient(&self, by: &BTreeMap<String, f64>) -> Result<Vec<f64>, EngineError> {
+        let mut sum = vec![0.0; self.free.len()];
+        for (name, slope) in by {
+            if !self.params.contains_key(name) {
+                return Err(EngineError::UnknownParameter(name.clone()));
+            }
+            for (sum, by_free) in sum.iter_mut().zip(self.slopes(name)) {
+                *sum += slope * by_free;
+            }
+        }
+        Ok(sum)
+    }
 }
 
 #[cfg(test)]

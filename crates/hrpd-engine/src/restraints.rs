@@ -1,14 +1,16 @@
 //! Distances and angles between atoms, their uncertainties, and what is known of them beforehand.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use phasesmith_crystallography::SymmetryOperation;
 use phasesmith_workflows::{LatticeParameterization, SiteCoordinateModel};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Params, Phase, unit_cell};
+use crate::symmetry::{operation, read_operation};
 use crate::tie::Resolved;
-use crate::{EngineError, upstream};
+use crate::{EngineError, unsupported, upstream};
 
 const COORDINATE_TOLERANCE: f64 = 1.0e-4;
 /// Atoms closer than this (Å) are the same one.
@@ -16,10 +18,6 @@ const COINCIDENT: f64 = 1.0e-3;
 
 type Vector = [f64; 3];
 type Matrix = [[f64; 3]; 3];
-
-fn unsupported(text: String) -> EngineError {
-    EngineError::Unsupported(text)
-}
 
 /// An atom of the list or one of its images, at `rotation · x + translation`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,6 +45,19 @@ impl Image {
         }
     }
 
+    /// From a label, alone or with an operation after it: `O3 x,1/2-y,z+1`.
+    pub fn parse(text: &str) -> Result<Self, EngineError> {
+        let text = text.trim();
+        let Some((label, own)) = text.split_once(char::is_whitespace) else {
+            return Ok(Self::new(text));
+        };
+        let (rotation, translation) = read_operation(own)?;
+        let operation = operation(rotation, translation)?;
+        let within = operation.translation();
+        let cells = std::array::from_fn(|i| (translation[i] - within[i].as_f64()).round() as i32);
+        Ok(Self::moved(label, &operation, cells))
+    }
+
     fn place(&self, xyz: Vector) -> Vector {
         std::array::from_fn(|i| {
             let turned = (0..3).map(|k| f64::from(self.rotation[i][k]) * xyz[k]);
@@ -55,16 +66,71 @@ impl Image {
     }
 }
 
-/// `phase` is the position in [`crate::Setup::phases`].
+/// As [`Image::parse`] reads it.
+impl fmt::Display for Image {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}", self.label)?;
+        if *self == Self::new(&self.label) {
+            return Ok(());
+        }
+        for (i, row) in self.rotation.iter().enumerate() {
+            write!(f, "{}", if i == 0 { " " } else { "," })?;
+            let mut first = true;
+            for (factor, axis) in row.iter().zip(["x", "y", "z"]) {
+                let sign = match factor {
+                    0 => continue,
+                    1.. if first => "",
+                    1.. => "+",
+                    _ => "-",
+                };
+                write!(f, "{sign}{axis}")?;
+                first = false;
+            }
+            // Those of space groups are multiples of 1/8 or 1/12.
+            let mut parts = [(self.translation[i] * 24.0).round() as i64, 24];
+            for prime in [2, 2, 2, 3] {
+                if parts.iter().all(|part| part % prime == 0) {
+                    parts = parts.map(|part| part / prime);
+                }
+            }
+            match parts {
+                [0, _] => {}
+                [top, 1] => write!(f, "{top:+}")?,
+                [top, bottom] => write!(f, "{top:+}/{bottom}")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `phase` is the name of one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Quantity {
     /// Å
-    Distance { phase: usize, atoms: [Image; 2] },
+    Distance { phase: String, atoms: [Image; 2] },
     /// At the second atom, degrees.
-    Angle { phase: usize, atoms: [Image; 3] },
+    Angle { phase: String, atoms: [Image; 3] },
     /// Σ factor × parameter
     Sum(Vec<(f64, String)>),
+}
+
+impl fmt::Display for Quantity {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Distance { phase, atoms } => write!(f, "{phase}: {} – {}", atoms[0], atoms[1]),
+            Self::Angle { phase, atoms } => {
+                write!(f, "{phase}: {} – {} – {}", atoms[0], atoms[1], atoms[2])
+            }
+            Self::Sum(terms) => {
+                for (i, (factor, name)) in terms.iter().enumerate() {
+                    let plus = if i == 0 { "" } else { " + " };
+                    write!(f, "{plus}{factor} {name}")?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -376,16 +442,23 @@ impl Quantity {
         self.at(phases, &Resolved::new(params)?.params)
     }
 
-    fn at(&self, phases: &[Phase], params: &Params) -> Result<Estimate, EngineError> {
-        let frame = |index: usize| {
-            let phase = phases
-                .get(index)
-                .ok_or_else(|| unsupported(format!("no phase {index}")))?;
+    /// `params` with the tied ones calculated.
+    pub(crate) fn at(&self, phases: &[Phase], params: &Params) -> Result<Estimate, EngineError> {
+        let frame = |name: &str| {
+            let mut own = phases.iter().filter(|phase| phase.name == name);
+            let phase = own
+                .next()
+                .ok_or_else(|| unsupported(format!("no phase {name}")))?;
+            if phase.atoms().is_empty() {
+                return Err(unsupported(format!(
+                    "{name} has intensities in place of atoms, or none"
+                )));
+            }
             Frame::new(phase, params)
         };
         match self {
-            Self::Distance { phase, atoms } => frame(*phase)?.distance(atoms),
-            Self::Angle { phase, atoms } => frame(*phase)?.angle(atoms),
+            Self::Distance { phase, atoms } => frame(phase)?.distance(atoms),
+            Self::Angle { phase, atoms } => frame(phase)?.angle(atoms),
             Self::Sum(terms) => {
                 let mut sum = Estimate {
                     value: 0.0,
@@ -401,62 +474,50 @@ impl Quantity {
     }
 }
 
-/// The distances (Å) up to `reach` from every atom of the list. A pair of listed atoms comes
-/// twice, once from each.
-pub fn distances(
-    phases: &[Phase],
-    phase: usize,
+/// The distances up to `reach` (Å) from every atom of the list and the angles at it between two
+/// atoms so near. A pair of listed atoms comes twice, once from each. `params` with the tied ones
+/// calculated.
+pub(crate) fn around(
+    phase: &Phase,
     params: &Params,
     reach: f64,
-) -> Result<Vec<Quantity>, EngineError> {
-    around(phases, phase, params, reach, |centre, neighbours, found| {
-        found.extend(neighbours.iter().map(|other| Quantity::Distance {
-            phase,
-            atoms: [centre.clone(), other.clone()],
-        }));
-    })
-}
-
-/// The angles at every atom of the list between two atoms up to `reach` (Å) from it.
-pub fn angles(
-    phases: &[Phase],
-    phase: usize,
-    params: &Params,
-    reach: f64,
-) -> Result<Vec<Quantity>, EngineError> {
-    around(phases, phase, params, reach, |centre, neighbours, found| {
-        for (i, one) in neighbours.iter().enumerate() {
-            found.extend(neighbours[i + 1..].iter().map(|other| Quantity::Angle {
-                phase,
-                atoms: [one.clone(), centre.clone(), other.clone()],
-            }));
-        }
-    })
-}
-
-fn around(
-    phases: &[Phase],
-    phase: usize,
-    params: &Params,
-    reach: f64,
-    add: impl Fn(&Image, &[Image], &mut Vec<Quantity>),
-) -> Result<Vec<Quantity>, EngineError> {
-    let own = phases
-        .get(phase)
-        .ok_or_else(|| unsupported(format!("no phase {phase}")))?;
-    let frame = Frame::new(own, &Resolved::new(params)?.params)?;
-    let mut found = Vec::new();
-    for (i, site) in own.structure.sites.iter().enumerate() {
+) -> Result<[Vec<(Quantity, Estimate)>; 2], EngineError> {
+    let frame = Frame::new(phase, params)?;
+    let (mut distances, mut angles) = (Vec::new(), Vec::new());
+    for (i, site) in phase.structure.sites.iter().enumerate() {
+        let centre = Image::new(&site.site_id);
         let neighbours: Vec<Image> = (frame.neighbours(i, reach)?.into_iter())
             .map(|(_, image)| image)
             .collect();
-        add(&Image::new(&site.site_id), &neighbours, &mut found);
+        for (i, one) in neighbours.iter().enumerate() {
+            let name = || phase.name.clone();
+            let atoms = [centre.clone(), one.clone()];
+            let estimate = frame.distance(&atoms)?;
+            distances.push((
+                Quantity::Distance {
+                    phase: name(),
+                    atoms,
+                },
+                estimate,
+            ));
+            for other in &neighbours[i + 1..] {
+                let atoms = [one.clone(), centre.clone(), other.clone()];
+                let estimate = frame.angle(&atoms)?;
+                angles.push((
+                    Quantity::Angle {
+                        phase: name(),
+                        atoms,
+                    },
+                    estimate,
+                ));
+            }
+        }
     }
-    Ok(found)
+    Ok([distances, angles])
 }
 
 /// Variances and covariances of the free parameters, scaled as their esds are.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Covariance {
     names: Vec<String>,
     /// Row-major.
@@ -475,91 +536,69 @@ impl Covariance {
         Ok(Self { names, matrix })
     }
 
-    /// Standard uncertainty of `estimate`. A free parameter that is not among the names counts
-    /// as known exactly, and so do the fixed ones; the tied ones follow the free ones. An angle
-    /// of 180° gets 0: to first order nothing changes it.
-    pub fn esd(&self, estimate: &Estimate, params: &Params) -> Result<f64, EngineError> {
-        let resolved = Resolved::new(params)?;
-        let by_free = gradient(estimate, &resolved)?;
-        let slopes: Vec<f64> = (self.names.iter())
-            .map(|name| {
-                let place = resolved.free.iter().position(|free| free == name);
-                place.map_or(0.0, |i| by_free[i])
-            })
+    /// Standard uncertainty of a quantity with the derivatives `slopes` by the parameters `free`.
+    /// One that is not among the names counts as known exactly. An angle of 180° gets 0: to first
+    /// order nothing changes it.
+    pub(crate) fn esd(&self, free: &[String], slopes: &[f64]) -> f64 {
+        let own: Vec<f64> = (self.names.iter())
+            .map(|name| free.iter().position(|free| free == name))
+            .map(|place| place.map_or(0.0, |i| slopes[i]))
             .collect();
         let rows = self.matrix.chunks(self.names.len().max(1));
-        let variance: f64 = (rows.zip(&slopes))
-            .map(|(row, a)| a * row.iter().zip(&slopes).map(|(c, b)| c * b).sum::<f64>())
+        let variance: f64 = (rows.zip(&own))
+            .map(|(row, a)| a * row.iter().zip(&own).map(|(c, b)| c * b).sum::<f64>())
             .sum();
-        Ok(variance.max(0.0).sqrt())
+        variance.max(0.0).sqrt()
     }
 }
 
-/// By the free parameters, in the order of `resolved.free`.
-fn gradient(estimate: &Estimate, resolved: &Resolved) -> Result<Vec<f64>, EngineError> {
-    let mut sum = vec![0.0; resolved.free.len()];
-    for (name, slope) in &estimate.by {
-        if !resolved.params.contains_key(name) {
-            return Err(EngineError::UnknownParameter(name.clone()));
+impl Restraint {
+    pub fn check(&self) -> Result<(), EngineError> {
+        let Self { target, sigma, .. } = self;
+        if target.is_finite() && sigma.is_finite() && *sigma > 0.0 {
+            return Ok(());
         }
-        for (sum, by_free) in sum.iter_mut().zip(resolved.slopes(name)) {
-            *sum += slope * by_free;
-        }
+        Err(unsupported(format!("a restraint to {target} ± {sigma}")))
     }
-    Ok(sum)
 }
 
-/// One restraint at given parameters: an observation `target` ± `sigma` calculated as `value`.
-#[derive(Clone, Debug, PartialEq)]
+/// A restraint after a refinement: an observation calculated as `value`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Restrained {
+    pub restraint: Restraint,
     pub value: f64,
-    pub target: f64,
-    pub sigma: f64,
-    /// By the free parameters, in the order of their names.
-    pub by_free: Vec<f64>,
 }
 
 impl Restrained {
-    /// Its part of χ².
+    /// Its part of χ², which is not the profile's.
     #[must_use]
     pub fn chi2(&self) -> f64 {
-        ((self.value - self.target) / self.sigma).powi(2)
+        ((self.value - self.restraint.target) / self.restraint.sigma).powi(2)
     }
-}
-
-/// The restraints as observations; the sum of their [`Restrained::chi2`] is the part of χ² that
-/// is not the profile's.
-pub fn restrain(
-    phases: &[Phase],
-    restraints: &[Restraint],
-    params: &Params,
-) -> Result<Vec<Restrained>, EngineError> {
-    let resolved = Resolved::new(params)?;
-    (restraints.iter())
-        .map(|restraint| {
-            let Restraint {
-                quantity,
-                target,
-                sigma,
-            } = restraint;
-            if !target.is_finite() || !(sigma.is_finite() && *sigma > 0.0) {
-                return Err(unsupported(format!("a restraint to {target} ± {sigma}")));
-            }
-            let estimate = quantity.at(phases, &resolved.params)?;
-            Ok(Restrained {
-                value: estimate.value,
-                target: *target,
-                sigma: *sigma,
-                by_free: gradient(&estimate, &resolved)?,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Formula, Param, State};
+
+    #[test]
+    fn an_image_is_written_as_it_is_read() {
+        for (text, translation) in [
+            ("O3", [0.0; 3]),
+            ("O3 x,-y+1/2,z", [0.0, 0.5, 0.0]),
+            ("O3 -y,x-y-1,z+4/3", [0.0, -1.0, 4.0 / 3.0]),
+            ("O3 x+1,y,z", [1.0, 0.0, 0.0]),
+            ("O3 -x-3/8,-y,-z", [-0.375, 0.0, 0.0]),
+        ] {
+            let image = Image::parse(text).unwrap();
+            assert_eq!(image.to_string(), text);
+            for (a, b) in image.translation.iter().zip(translation) {
+                assert!((a - b).abs() < 1.0e-12, "{text}: {a} {b}");
+            }
+        }
+        assert!(Image::parse("O3 x,y").is_err());
+    }
 
     const FREE: State = State::Free {
         min: None,
@@ -604,11 +643,8 @@ mod tests {
     }
 
     fn all(phase: &Phase, params: &Params, reach: f64) -> [Vec<Quantity>; 2] {
-        let phases = std::slice::from_ref(phase);
-        [
-            distances(phases, 0, params, reach).unwrap(),
-            angles(phases, 0, params, reach).unwrap(),
-        ]
+        let found = around(phase, &Resolved::new(params).unwrap().params, reach).unwrap();
+        found.map(|list| list.into_iter().map(|(quantity, _)| quantity).collect())
     }
 
     #[test]
@@ -791,68 +827,14 @@ mod tests {
                 let trials = f64::from(trials);
                 let sampled = (square / trials - (mean / trials).powi(2)).sqrt();
                 let own = quantity.measure(phases, &params).unwrap();
-                let esd = covariance.esd(&own, &params).unwrap();
+                let resolved = Resolved::new(&params).unwrap();
+                let slopes = resolved.gradient(&own.by).unwrap();
+                let esd = covariance.esd(&resolved.free, &slopes);
                 assert!(
                     (esd / sampled - 1.0).abs() < 0.03,
                     "{file} {quantity:?}: {esd} {sampled}"
                 );
             }
         }
-    }
-
-    #[test]
-    fn a_restraint_is_an_observation() {
-        let phase = phase("general");
-        let mut params = params(&phase);
-        params.get_mut("p/S1/occ").unwrap().state =
-            State::Tied(Formula::parse("1.5 - {p/O1/occ}").unwrap());
-        params.get_mut("p/a").unwrap().state = State::Fixed;
-        let restraints = [
-            Restraint {
-                quantity: Quantity::Sum(vec![(1.0, "p/S1/occ".into()), (3.0, "p/O1/occ".into())]),
-                target: 3.0,
-                sigma: 0.25,
-            },
-            Restraint {
-                quantity: Quantity::Distance {
-                    phase: 0,
-                    atoms: [Image::new("Pb1"), Image::new("S1")],
-                },
-                target: 2.0,
-                sigma: 0.01,
-            },
-        ];
-        let phases = [phase];
-        let rows = restrain(&phases, &restraints, &params).unwrap();
-        let free = Resolved::new(&params).unwrap().free;
-        // S1/occ follows to 0.5, and the sum by O1/occ is -1 + 3.
-        assert!((rows[0].value - 3.5).abs() < 1.0e-14);
-        assert!((rows[0].chi2() - 4.0).abs() < 1.0e-12);
-        for (name, slope) in free.iter().zip(&rows[0].by_free) {
-            let expected = if name == "p/O1/occ" { 2.0 } else { 0.0 };
-            assert!((slope - expected).abs() < 1.0e-14, "{name}");
-        }
-        assert_eq!(rows[1].by_free.len(), free.len());
-        assert!(!free.contains(&"p/a".to_owned()));
-        let refused = |restraint: Restraint| restrain(&phases, &[restraint], &params).is_err();
-        let distance = |atoms: [Image; 2]| Quantity::Distance { phase: 0, atoms };
-        let with = |quantity, sigma| Restraint {
-            quantity,
-            target: 1.0,
-            sigma,
-        };
-        assert!(refused(with(restraints[1].quantity.clone(), 0.0)));
-        assert!(refused(with(
-            distance([Image::new("S1"), Image::new("S1")]),
-            0.1
-        )));
-        assert!(refused(with(
-            distance([Image::new("S1"), Image::new("S2")]),
-            0.1
-        )));
-        assert!(refused(with(
-            Quantity::Sum(vec![(1.0, "p/no".into())]),
-            0.1
-        )));
     }
 }

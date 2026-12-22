@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use hrpd_engine::{
     Amount, Anomalous, BackgroundSpec, ExtinctionModel, ExtraSize, Formula, HklRule, HklShift,
-    Interpolation, Line, Listed, Listing, Member, Radiation, SizeShape, State, TermSpec,
-    TextureAxis, Weighting,
+    Image, Interpolation, Line, Listed, Listing, Member, Quantity, Radiation, Restraint, SizeShape,
+    State, TermSpec, TextureAxis, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -138,7 +138,11 @@ fn everything() -> Project {
         setup,
     };
     let patterns = vec![member("one", 1.0, first), member("two", 2.5, second)];
-    let project = Project::new(hrpd_engine::Experiment { patterns }).unwrap();
+    let project = Project::new(hrpd_engine::Experiment {
+        patterns,
+        restraints: Vec::new(),
+    })
+    .unwrap();
     let tie = Formula::parse("g/a")
         .unwrap()
         .linear(1.0, 1.0 / 3.0)
@@ -181,6 +185,7 @@ fn everything() -> Project {
     project
         .execute(Command::SetSymmetry { phase, operations })
         .unwrap();
+    project.execute(restrained()).unwrap();
     let ai = Caller {
         author: Author::Ai,
         base: None,
@@ -204,6 +209,95 @@ fn everything() -> Project {
     project
 }
 
+fn restrained() -> Command {
+    let turned = Image {
+        rotation: [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
+        translation: [0.5, 0.5, 1.0],
+        ..Image::new("O1")
+    };
+    let restraint = |quantity, target, sigma| Restraint {
+        quantity,
+        target,
+        sigma,
+    };
+    let phase = || "g".to_owned();
+    let bond = Quantity::Distance {
+        phase: phase(),
+        atoms: [Image::new("S1"), turned.clone()],
+    };
+    let angle = Quantity::Angle {
+        phase: phase(),
+        atoms: [Image::new("Pb1"), Image::new("S1"), turned],
+    };
+    let sum = Quantity::Sum(vec![(1.0, "g/S1/occ".into()), (-0.5, "g/O1/occ".into())]);
+    Command::SetRestraints(vec![
+        restraint(bond, 1.5, 0.1 + 0.2),
+        restraint(angle, 109.5, 20.0),
+        restraint(sum, 0.5, 0.01),
+    ])
+}
+
+#[test]
+fn restraints_and_what_a_fit_says_of_them_survive() {
+    let path = directory("restraints").join("p.json");
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let free = Command::SetState {
+        name: "g/O1/occ".into(),
+        state: State::Free {
+            min: None,
+            max: None,
+        },
+    };
+    project.execute(free).unwrap();
+    let geometry = |project: &Project, revision| {
+        let request = Command::Geometry {
+            revision,
+            reach: 3.5,
+        };
+        match project.execute(request) {
+            Ok(Reply::Geometry { found, .. }) => found,
+            other => panic!("{other:?}"),
+        }
+    };
+    let Command::SetRestraints(mut wrong) = restrained() else {
+        unreachable!()
+    };
+    let before = project.snapshot();
+    wrong[0].quantity = Quantity::Distance {
+        phase: "g".into(),
+        atoms: [Image::new("S1"), Image::new("S9")],
+    };
+    let error = project.execute(Command::SetRestraints(wrong)).unwrap_err();
+    assert!(error.to_string().contains("S9"), "{error}");
+    assert!(Arc::ptr_eq(&before, &project.snapshot()));
+
+    project.execute(restrained()).unwrap();
+    refine(&project, Method::Rietveld);
+    let fitted = project.snapshot();
+    let fit = fitted.fit.as_ref().unwrap();
+    assert_eq!(fit.restraints.len(), 3);
+    assert!(fit.covariance.is_some());
+    let found = geometry(&project, None);
+    assert!(!found.is_empty() && found.iter().all(|f| f.esd.is_some()));
+
+    save(&project, &path).unwrap();
+    let opened = Project::open(&path).unwrap();
+    assert_eq!(opened.snapshot().fit, fitted.fit);
+    let restraints = |project: &Project| project.snapshot().experiment.restraints.clone();
+    assert_eq!(restraints(&opened), restraints(&project));
+    assert_eq!(geometry(&opened, None), found);
+
+    // Another value has no esd; the fitted one gets its own back.
+    let value = fitted.params["g/a"].value + 0.1;
+    let name = "g/a".into();
+    opened.execute(Command::Set { name, value }).unwrap();
+    assert!(geometry(&opened, None).iter().all(|f| f.esd.is_none()));
+    let revision = fitted.revision;
+    opened.execute(Command::Restore { revision }).unwrap();
+    assert_eq!(geometry(&opened, None), found);
+}
+
 #[test]
 fn a_reloaded_project_is_the_same_and_refines_the_same() {
     let path = directory("reload").join("p.json");
@@ -219,6 +313,7 @@ fn a_reloaded_project_is_the_same_and_refines_the_same() {
     let opened = Project::open(&path).unwrap();
     for (a, b) in history(&project).iter().zip(&history(&opened)) {
         assert_eq!(a.params, b.params);
+        assert_eq!(a.fit, b.fit);
         assert_eq!((a.revision, &a.origin), (b.revision, &b.origin));
     }
     let fits = [&project, &opened].map(|project| match refine(project, Method::Rietveld) {
@@ -376,6 +471,7 @@ fn a_killed_save_leaves_a_whole_file() {
 #[test]
 fn an_empty_project_waits_for_its_model() {
     let project = Project::new(hrpd_engine::Experiment {
+        restraints: Vec::new(),
         patterns: Vec::new(),
     })
     .unwrap();

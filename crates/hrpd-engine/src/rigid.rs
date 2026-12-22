@@ -11,7 +11,7 @@ use crate::displacement::{self, COMPONENTS, INDICES};
 use crate::model::{Params, Phase, cell_array};
 use crate::restraints::{Estimate, directions, value};
 use crate::terms::Parameter;
-use crate::{EngineError, upstream};
+use crate::{EngineError, unsupported, upstream};
 
 const COORDINATE_TOLERANCE: f64 = 1.0e-4;
 /// U_ij (Å²) of a CIF are taken to be rounded to this.
@@ -26,10 +26,6 @@ type Vector = [f64; 3];
 type Matrix = [[f64; 3]; 3];
 /// Free directions, each with the component that is its parameter.
 type Basis<const N: usize> = Vec<(usize, [f64; N])>;
-
-fn unsupported(text: String) -> EngineError {
-    EngineError::Unsupported(text)
-}
 
 /// Where the atoms are in the axes of the body: Å and degrees.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

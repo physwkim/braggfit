@@ -1,8 +1,10 @@
 //! Patterns refined together, and what a parameter name of the whole means in each of them.
 
 use crate::EngineError;
+use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
 use crate::pattern::{Column, Evaluation, Intensities, Model};
+use crate::restraints::Restraint;
 use crate::tie::Resolved;
 
 /// One pattern of an [`Experiment`].
@@ -21,6 +23,9 @@ pub struct Member {
 #[derive(Clone, Debug)]
 pub struct Experiment {
     pub patterns: Vec<Member>,
+    /// Observations beside the patterns. A distance or angle in a phase whose every pattern has
+    /// its own parameters is that of the first of them. A Le Bail fit has no use for them.
+    pub restraints: Vec<Restraint>,
 }
 
 impl From<Setup> for Experiment {
@@ -31,30 +36,44 @@ impl From<Setup> for Experiment {
                 weight: 1.0,
                 setup,
             }],
+            restraints: Vec::new(),
         }
     }
 }
 
 /// A borrowed [`Experiment`], or a [`Setup`] as one.
 #[derive(Clone, Debug)]
-pub struct Patterns<'a>(Vec<(&'a str, f64, &'a Setup)>);
+pub struct Patterns<'a> {
+    members: Vec<(&'a str, f64, &'a Setup)>,
+    pub(crate) restraints: &'a [Restraint],
+}
 
 impl<'a> From<&'a Setup> for Patterns<'a> {
     fn from(setup: &'a Setup) -> Self {
-        Self(vec![("pattern", 1.0, setup)])
+        Self {
+            members: vec![("pattern", 1.0, setup)],
+            restraints: &[],
+        }
     }
 }
 
 impl<'a> From<&'a Experiment> for Patterns<'a> {
     fn from(experiment: &'a Experiment) -> Self {
         let members = experiment.patterns.iter();
-        Self(members.map(|m| (&*m.name, m.weight, &m.setup)).collect())
+        Self {
+            members: members.map(|m| (&*m.name, m.weight, &m.setup)).collect(),
+            restraints: &experiment.restraints,
+        }
     }
 }
 
 impl<'a> Patterns<'a> {
     pub(crate) fn setups(&self) -> impl Iterator<Item = &'a Setup> {
-        self.0.iter().map(|&(_, _, setup)| setup)
+        self.members.iter().map(|&(_, _, setup)| setup)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &'a str> {
+        self.members.iter().map(|&(name, _, _)| name)
     }
 
     /// The same patterns with other setups, one for each.
@@ -62,20 +81,21 @@ impl<'a> Patterns<'a> {
     where
         'a: 'b,
     {
-        let members = self.0.iter().zip(setups);
-        Patterns(
-            members
+        let members = self.members.iter().zip(setups);
+        Patterns {
+            members: members
                 .map(|(&(name, weight, _), setup)| (name, weight, setup))
                 .collect(),
-        )
+            restraints: self.restraints,
+        }
     }
 
     fn check(&self) -> Result<(), EngineError> {
         let refuse = |reason: String| Err(EngineError::Unsupported(reason));
-        if self.0.is_empty() {
+        if self.members.is_empty() {
             return refuse("no pattern".into());
         }
-        if self.0.len() == 1 {
+        if self.members.len() == 1 {
             return Ok(());
         }
         let mut phases: Vec<&Phase> = Vec::new();
@@ -91,10 +111,10 @@ impl<'a> Patterns<'a> {
                 }
             }
         }
-        for (i, &(name, weight, _)) in self.0.iter().enumerate() {
+        for (i, &(name, weight, _)) in self.members.iter().enumerate() {
             if !Phase::valid_name(name)
                 || phases.iter().any(|phase| phase.name == name)
-                || self.0[..i].iter().any(|other| other.0 == name)
+                || self.members[..i].iter().any(|other| other.0 == name)
             {
                 return refuse(format!(
                     "invalid pattern name {name:?}: letters, digits, _ and -, not that of a phase \
@@ -187,14 +207,15 @@ impl Part<'_> {
 /// The models of all patterns, whose points follow each other.
 pub(crate) struct Stack<'a> {
     pub parts: Vec<Part<'a>>,
+    pub known: Known<'a>,
 }
 
 impl<'a> Stack<'a> {
     pub fn new(patterns: &Patterns<'a>, reflections: &Reflections) -> Result<Self, EngineError> {
         patterns.check()?;
-        let alone = patterns.0.len() == 1;
+        let alone = patterns.members.len() == 1;
         let mut parts: Vec<Part> = Vec::new();
-        for &(name, weight, setup) in &patterns.0 {
+        for &(name, weight, setup) in &patterns.members {
             let mut part = Part {
                 name,
                 weight: if alone { 1.0 } else { weight },
@@ -230,7 +251,10 @@ impl<'a> Stack<'a> {
             part.model = model?;
             parts.push(part);
         }
-        Ok(Self { parts })
+        Ok(Self {
+            parts,
+            known: Known::new(patterns)?,
+        })
     }
 
     pub fn defaults(&self) -> Params {
@@ -389,7 +413,7 @@ impl<'a> Stack<'a> {
 }
 
 /// Patterns come in order, so a target grows at its end only.
-fn add(target: &mut Column, offset: usize, source: &Column, factor: f64) {
+pub(crate) fn add(target: &mut Column, offset: usize, source: &Column, factor: f64) {
     let start = offset + source.start;
     if target.values.is_empty() {
         target.start = start;

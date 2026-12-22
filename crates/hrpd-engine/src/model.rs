@@ -12,6 +12,7 @@ use phasesmith_workflows::CancellationToken;
 use serde::{Deserialize, Serialize};
 
 use crate::displacement;
+use crate::restraints::{Covariance, Restrained};
 use crate::{
     Anomalous, Background, Distribution, EngineError, Formula, Listing, PeakShape, RFactors, Term,
     upstream,
@@ -439,6 +440,10 @@ pub struct Outcome {
     pub unresolved: Vec<(String, String)>,
     /// Reasons the values can be further off than their esds say.
     pub warnings: Vec<String>,
+    /// Beside the patterns, whose factors leave them out.
+    pub restraints: Vec<Restrained>,
+    /// Scaled as the esds are. Without a free parameter there is none.
+    pub covariance: Option<Covariance>,
     pub params: Params,
     pub patterns: Vec<Fitted>,
 }

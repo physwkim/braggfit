@@ -247,6 +247,7 @@ fn a_pattern_gets_its_own_cell_and_gives_it_back() {
     };
     let project = Project::new(Experiment {
         patterns: vec![member("one"), member("two")],
+        restraints: Vec::new(),
     })
     .unwrap();
     let shared = project.snapshot().params["g/a"].value;
@@ -352,7 +353,11 @@ fn a_term_that_goes_takes_the_values_of_single_patterns_along() {
         setup: setup(10),
     };
     let patterns = vec![member("one"), member("two")];
-    let project = Project::new(Experiment { patterns }).unwrap();
+    let project = Project::new(Experiment {
+        patterns,
+        restraints: Vec::new(),
+    })
+    .unwrap();
     let before = project.snapshot().params.clone();
     let terms = |pattern: &str, terms: Vec<TermSpec>| {
         let pattern = pattern.into();

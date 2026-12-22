@@ -134,6 +134,27 @@ atoms, so that only scale, cell and profile are refined: two title lines, then h
 `"reduced_amplitude"` (|F| of the primitive cell without the centre of symmetry). A fit names the reflections the
 file lacks; a mixture with such a phase has no weight fractions.
 
+What is known beforehand goes in as further observations, each with its own uncertainty:
+
+```toml
+[[restraint]]
+distance = ["S", "O3"]             # the image of O3 nearest to S at the starting values
+target = 1.473
+sigma = 0.01
+[[restraint]]
+angle = ["O1", "S", "O3 x,1/2-y,z"]   # at S, degrees; an operation picks the image
+target = 109.5
+sigma = 1.0
+[[restraint]]
+sum = [[1.0, "A/M1/occ"], [1.0, "A/N1/occ"]]
+target = 1.0
+sigma = 0.001
+```
+
+With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
+each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
+`hrpd geometry lab6.json --reach 2.5` lists distances and angles, with esds after a fit.
+
 Mixtures print weight fractions. `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption
 (Brindley 1945). The sizes are never refined and change neither the fit nor any other value, so an assumed one goes
 straight into the fractions. The correction holds for small contrast only; a warning says when it depends on the angle.

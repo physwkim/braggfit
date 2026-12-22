@@ -6,12 +6,13 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, Anomalous, Background, Capillary, Debye, EngineError, Experiment, Extinction,
-    ExtinctionModel, ExtraSize, Formula, Harmonics, HklShift, HklShifts, Interpolation, Line,
-    Listing, March, Measured, Member, PeakShape, Phase, Plate, Points, Radiation, ResolutionFile,
-    Roughness, Sampling, Setup, Size, SizeShape, State, Strain, Term, TextureAxis, Weighting,
+    ExtinctionModel, ExtraSize, Formula, Harmonics, HklShift, HklShifts, Image, Interpolation,
+    Line, Listing, March, Measured, Member, PeakShape, Phase, Plate, Points, Quantity, Radiation,
+    ResolutionFile, Restraint, Roughness, Sampling, Setup, Size, SizeShape, State, Strain, Term,
+    TextureAxis, Weighting,
 };
 use hrpd_io::Pattern;
-use hrpd_project::{Command, Project};
+use hrpd_project::{Command, Project, Reply};
 use serde::Deserialize;
 
 pub type Error = Box<dyn std::error::Error>;
@@ -33,8 +34,105 @@ pub struct Input {
     /// By name or pattern; see [`Input::entry`].
     #[serde(default)]
     parameters: BTreeMap<String, Entry>,
+    #[serde(default, rename = "restraint")]
+    restraints: Vec<RestraintEntry>,
     #[serde(default, rename = "stage")]
     pub stages: Vec<Stage>,
+}
+
+/// One of `distance`, `angle` and `sum`. An atom is a label with an operation after it, or without
+/// one the image nearest to the first atom of a distance or the second of an angle.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestraintEntry {
+    /// Needed with more than one.
+    phase: Option<String>,
+    distance: Option<[String; 2]>,
+    angle: Option<[String; 3]>,
+    sum: Option<Vec<(f64, String)>>,
+    target: f64,
+    sigma: f64,
+}
+
+/// Where the nearest image of an atom is looked for (Å).
+const NEAREST: f64 = 5.0;
+
+impl RestraintEntry {
+    fn read(&self, phases: &[PhaseFile], project: &Project) -> Result<Restraint, Error> {
+        let phase = || match (&self.phase, phases) {
+            (Some(name), _) => Ok(name.clone()),
+            (None, [only]) => Ok(only.name.clone()),
+            _ => Err("a restraint needs the phase its atoms belong to"),
+        };
+        let quantity = match (&self.distance, &self.angle, &self.sum) {
+            (Some([from, to]), None, None) => {
+                let phase = phase()?;
+                let [to] = images(project, &phase, from, [to])?;
+                let atoms = [Image::parse(from)?, to];
+                Quantity::Distance { phase, atoms }
+            }
+            (None, Some([a, centre, b]), None) => {
+                let phase = phase()?;
+                let [a, b] = images(project, &phase, centre, [a, b])?;
+                let atoms = [a, Image::parse(centre)?, b];
+                Quantity::Angle { phase, atoms }
+            }
+            (None, None, Some(terms)) => Quantity::Sum(terms.clone()),
+            _ => return Err("a restraint is of one of distance, angle and sum".into()),
+        };
+        Ok(Restraint {
+            quantity,
+            target: self.target,
+            sigma: self.sigma,
+        })
+    }
+}
+
+/// The atoms `texts` around `centre`, each in a place of its own.
+fn images<const N: usize>(
+    project: &Project,
+    phase: &str,
+    centre: &str,
+    texts: [&String; N],
+) -> Result<[Image; N], Error> {
+    let origin = Image::parse(centre)?;
+    let mut found = texts.map(|_| origin.clone());
+    let mut near = None;
+    for i in 0..N {
+        found[i] = Image::parse(texts[i])?;
+        let label = texts[i].trim();
+        if found[i].label != label {
+            continue;
+        }
+        if origin.label != centre.trim() {
+            return Err(format!("{label}: with an operation on {centre} it needs its own").into());
+        }
+        if near.is_none() {
+            let request = Command::Geometry {
+                revision: None,
+                reach: NEAREST,
+            };
+            let Reply::Geometry { found, .. } = project.execute(request)? else {
+                unreachable!("the reply to this request");
+            };
+            near = Some(found);
+        }
+        // Nearest first.
+        let image = near.iter().flatten().find_map(|own| match &own.quantity {
+            Quantity::Distance { phase: own, atoms }
+                if own == phase
+                    && atoms[0] == origin
+                    && atoms[1].label == label
+                    && !found[..i].contains(&atoms[1]) =>
+            {
+                Some(atoms[1].clone())
+            }
+            _ => None,
+        });
+        found[i] =
+            image.ok_or_else(|| format!("{phase}: no {label} within {NEAREST} Å of {centre}"))?;
+    }
+    Ok(found)
 }
 
 #[derive(Deserialize)]
@@ -731,6 +829,7 @@ impl Input {
         });
         Ok(Experiment {
             patterns: members.collect::<Result<_, Error>>()?,
+            restraints: Vec::new(),
         })
     }
 
@@ -793,6 +892,12 @@ impl Input {
                 name: name.clone(),
                 state,
             })?;
+        }
+        if !self.restraints.is_empty() {
+            let restraints = self.restraints.iter();
+            let restraints = restraints.map(|own| own.read(&self.phases, &project));
+            let restraints = restraints.collect::<Result<_, _>>()?;
+            project.execute(Command::SetRestraints(restraints))?;
         }
         Ok(project)
     }
@@ -975,6 +1080,62 @@ mod tests {
         let input: Input = toml::from_str(&input).unwrap();
         let project = input.project(&directory).unwrap();
         assert!(project.snapshot().params.contains_key("g/beta"));
+    }
+
+    #[test]
+    fn a_restraint_finds_the_nearest_atom() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let project = |more: &str| -> Result<Project, Error> {
+            let own = format!("{text}\n[[restraint]]\ntarget = 1.5\nsigma = 0.01\n{more}");
+            toml::from_str::<Input>(&own)?.project(&directory)
+        };
+        let given = project(r#"distance = ["S1", "O1"]"#).unwrap();
+        let snapshot = given.snapshot();
+        let own = &snapshot.experiment.restraints[0];
+        let nearest = own.quantity.measure(
+            &snapshot.experiment.patterns[0].setup.phases,
+            &snapshot.params,
+        );
+        let request = Command::Geometry {
+            revision: None,
+            reach: 5.0,
+        };
+        let Reply::Geometry { found, .. } = given.execute(request).unwrap() else {
+            panic!("the reply to this request")
+        };
+        let lengths = found.iter().filter_map(|own| match &own.quantity {
+            Quantity::Distance { atoms: [a, b], .. } if a.label == "S1" && b.label == "O1" => {
+                Some(own.value)
+            }
+            _ => None,
+        });
+        assert_eq!(
+            nearest.unwrap().value,
+            lengths.fold(f64::INFINITY, f64::min)
+        );
+
+        let angle = project(r#"angle = ["O1", "S1", "O1"]"#).unwrap();
+        let Quantity::Angle {
+            atoms: [a, _, b], ..
+        } = &angle.snapshot().experiment.restraints[0].quantity
+        else {
+            panic!("an angle")
+        };
+        assert_ne!(a, b);
+        project(r#"sum = [[1.0, "g/O1/x"], [-1.0, "g/S1/x"]]"#).unwrap();
+        for (more, message) in [
+            ("", "a restraint is of one of"),
+            (r#"distance = ["S1", "Q"]"#, "g: no Q within 5 Å of S1"),
+            (
+                r#"distance = ["S1 -x,-y,-z", "O1"]"#,
+                "O1: with an operation",
+            ),
+            (r#"sum = [[1.0, "g/Q/x"]]"#, "unknown parameter g/Q/x"),
+        ] {
+            let error = project(more).err().unwrap().to_string();
+            assert!(error.starts_with(message), "{error}");
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ mod fixed;
 mod form_factors;
 mod harmonics;
 mod instrument;
+mod known;
 mod likelihood;
 #[cfg(test)]
 #[path = "../tests/made/mod.rs"]
@@ -44,6 +45,7 @@ pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::form_factor;
 pub use harmonics::{Distribution, Harmonics};
 pub use instrument::ResolutionFile;
+pub use known::{Found, geometry, restrained};
 pub use likelihood::{Counts, Maximum};
 pub use model::{
     Control, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,
@@ -53,9 +55,7 @@ pub use plate::{Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, explain, initial_parameters, lebail, rietveld, shared,
 };
-pub use restraints::{
-    Covariance, Estimate, Image, Quantity, Restrained, Restraint, angles, distances, restrain,
-};
+pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
 pub use shapes::{Asymmetry, PeakShape, Split, Symmetric};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, Size, SizeShape};
@@ -81,6 +81,10 @@ pub enum EngineError {
     Unsupported(String),
     #[error("PhaseSmith: {0}")]
     PhaseSmith(String),
+}
+
+pub(crate) fn unsupported(text: String) -> EngineError {
+    EngineError::Unsupported(text)
 }
 
 pub(crate) fn upstream(error: impl std::fmt::Display) -> EngineError {

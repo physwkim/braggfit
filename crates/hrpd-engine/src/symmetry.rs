@@ -3,7 +3,7 @@
 use phasesmith_crystallography::{CrystalSystem, Rational, SpaceGroup, SymmetryOperation};
 use phasesmith_workflows::LatticeParameterization;
 
-use crate::{EngineError, Phase, displacement, upstream};
+use crate::{EngineError, Phase, displacement, unsupported, upstream};
 
 /// 48 rotations with the four points of a face-centred lattice.
 const LARGEST: usize = 192;
@@ -17,12 +17,14 @@ const TENSOR_ROUNDING: f64 = 1.0e-4;
 
 type Rotation = [[i32; 3]; 3];
 
-fn unsupported(text: String) -> EngineError {
-    EngineError::Unsupported(text)
-}
-
 /// From `x+1/2, -y, z`, in either case, with or without `SYMM` in front.
 pub fn parse_operation(text: &str) -> Result<SymmetryOperation, EngineError> {
+    let (rotation, translation) = read_operation(text)?;
+    operation(rotation, translation)
+}
+
+/// The rotation by rows and the translation as it is written, whole cells included.
+pub(crate) fn read_operation(text: &str) -> Result<(Rotation, [f64; 3]), EngineError> {
     let refuse = || unsupported(format!("{text:?} is not a symmetry operation"));
     let compact: String = text
         .to_ascii_lowercase()
@@ -54,7 +56,7 @@ pub fn parse_operation(text: &str) -> Result<SymmetryOperation, EngineError> {
             }
         }
     }
-    operation(rotation, translation)
+    Ok((rotation, translation))
 }
 
 fn number(text: &str) -> Option<f64> {
