@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::common::{folder, save, two_patterns};
 use crate::screen::{SIZES, Screen};
-use crate::setup::{NOT_OFFERED, assert_every_field_was_changed};
+use crate::setup::{NOT_OFFERED, NOT_OFFERED_COMMANDS, assert_every_field_was_changed};
 
 fn commands() -> BTreeSet<String> {
     variants::<Command>(json!("no such"))
@@ -266,6 +266,7 @@ fn every_command_has_a_widget() {
     screen.until("file", |s| !s.session().unsaved());
     assert!(copy.exists());
     reached.insert("save".into());
+    reached.extend(NOT_OFFERED_COMMANDS.map(|(name, _)| name.to_owned()));
     assert_eq!(reached, commands());
 }
 

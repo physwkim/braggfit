@@ -1418,5 +1418,6 @@ fn every_command_has_a_tool() {
     let base = shared.snapshot().revision;
     let saved = json!({ "base_revision": base, "path": "saved.json" });
     asked("open", "open_project", saved);
+    reached.extend(setup::NOT_OFFERED_COMMANDS.map(|(name, _)| name.to_owned()));
     assert_eq!(reached, commands());
 }

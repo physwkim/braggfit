@@ -9,10 +9,7 @@ use hrpd_project::{Origin, Snapshot};
 
 /// Fields that neither the tools nor the window change on purpose, each with the reason.
 const NOT_REACHED: [(&str, &str); 4] = [
-    (
-        "phase magnetic",
-        "no command yet; the window for it is designed",
-    ),
+    ("phase magnetic", "set_magnetic is not offered yet"),
     ("phase name", "parameters, restraints and bodies go by it"),
     ("phase cif", "comes with a new phase"),
     (
@@ -25,6 +22,12 @@ const NOT_REACHED: [(&str, &str); 4] = [
 pub const NOT_OFFERED: [(&str, &str); 1] = [(
     "magnetic_lines",
     "needs a phase with a magnetic structure, which no tool or widget makes yet",
+)];
+
+/// Commands without a tool or a widget, each with the reason.
+pub const NOT_OFFERED_COMMANDS: [(&str, &str); 1] = [(
+    "set_magnetic",
+    "the window for magnetic phases is only designed",
 )];
 
 /// Without `..`, so that a new field does not compile until it is written down here. The tests then
@@ -91,7 +94,8 @@ pub fn assert_every_field_was_changed(history: &[Arc<Snapshot>]) {
         let [before, after] = [&pair[0], &pair[1]].map(|s| &s.experiment.patterns);
         for (before, after) in before.iter().zip(after) {
             let [mut old, mut new] = [before, after].map(|member| fields(&member.setup));
-            for (before, after) in before.setup.phases.iter().zip(&after.setup.phases) {
+            let phases = before.setup.phases.iter().zip(&after.setup.phases);
+            for (before, after) in phases.filter(|(before, after)| before.name == after.name) {
                 old.extend(phase_fields(before));
                 new.extend(phase_fields(after));
             }
