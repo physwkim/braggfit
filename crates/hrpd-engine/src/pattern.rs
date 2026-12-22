@@ -477,6 +477,8 @@ impl<'a> Model<'a> {
             }
             Some(Slot::Term(i)) => self.terms.parameters[i].limits,
             Some(Slot::Shape(i)) => self.shape.parameters()[i].limits,
+            // PhaseSmith evaluates no negative ones.
+            Some(Slot::Scale(_) | Slot::Occupancy(..) | Slot::UIso(..)) => [0.0, f64::INFINITY],
             _ => [f64::NEG_INFINITY, f64::INFINITY],
         })
     }

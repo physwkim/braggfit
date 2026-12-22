@@ -157,11 +157,6 @@ fn report(outcome: &Outcome) {
     for value in outcome.values.iter().filter(|v| v.at_bound) {
         println!("at bound: {}", value.name);
     }
-    for value in &outcome.values {
-        if value.name.ends_with("/uiso") && value.value < 0.0 {
-            println!("negative displacement: {}", value.name);
-        }
-    }
     for (a, b) in &outcome.unresolved {
         println!("unresolved correlation: {a} / {b}");
     }

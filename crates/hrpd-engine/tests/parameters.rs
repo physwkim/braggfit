@@ -122,6 +122,51 @@ fn a_parameter_stops_at_its_bound() {
     }
 }
 
+/// Data that ask for a negative value: PhaseSmith refuses one, so the fit has to end at zero.
+#[test]
+fn scale_occupancy_and_displacement_stop_at_zero() {
+    let (mut setup, truth) = exact();
+    setup.phases.push(setup.phases[0].clone());
+    setup.phases[1].name = "h".into();
+    let mut truth = {
+        let mut both = initial_parameters(&setup).unwrap();
+        both.extend(truth);
+        both
+    };
+    truth.get_mut("h/scale").unwrap().value = 0.0;
+    truth.get_mut("h/a").unwrap().value *= 1.02;
+    let clean = setup.data.intensity.clone();
+    let mut parameters = truth.clone();
+    parameters.get_mut("h/scale").unwrap().value = 0.001;
+    let impurity = calculate(&setup, &parameters).unwrap().calculated;
+    for (name, begin) in [("g/Pb1/uiso", 0.005), ("g/O1/occ", 0.5), ("h/scale", 0.001)] {
+        setup.data.intensity = match name {
+            "h/scale" => clean
+                .iter()
+                .zip(&impurity)
+                .map(|(c, i)| 1.1 * c - 0.1 * i)
+                .collect(),
+            "g/Pb1/uiso" => (clean.iter().zip(&setup.data.two_theta))
+                .map(|(c, t)| c * (0.04 * (t / 2.0).to_radians().sin().powi(2) * 79.0).exp())
+                .collect(),
+            _ => {
+                let mut absent = truth.clone();
+                absent.get_mut(name).unwrap().value = 0.0;
+                let without = calculate(&setup, &absent).unwrap().calculated;
+                clean
+                    .iter()
+                    .zip(&without)
+                    .map(|(c, w)| 1.1 * w - 0.1 * c)
+                    .collect()
+            }
+        };
+        let changes = [("g/scale", 0.011, FREE), (name, begin, FREE)];
+        let outcome = fit(&setup, &start(&truth, &changes));
+        let held = result(&outcome, name);
+        assert_eq!((held.value, held.at_bound), (0.0, true), "{name}");
+    }
+}
+
 #[test]
 fn bounds_without_the_start_value_are_rejected() {
     let (setup, truth) = exact();
