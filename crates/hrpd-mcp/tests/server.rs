@@ -67,6 +67,8 @@ impl Place {
             .join(name);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("project")).unwrap();
+        // The server names files by the path with links and `..` resolved.
+        let root = root.canonicalize().unwrap();
         let folders = Folders::new(&root.join("project"), None).unwrap();
         let reader = |path: &Path| {
             let project = Project::open(path).map_err(|error| error.to_string())?;
