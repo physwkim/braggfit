@@ -117,6 +117,11 @@ struct Member<'a> {
 }
 
 impl Setting<'_> {
+    /// Whether the detector stands around the specimen, not in focusing geometry.
+    fn is_round(&self) -> bool {
+        self.is_neutron() || self.pattern.control.item.ilo == 3
+    }
+
     fn line(&self) -> usize {
         self.pattern.control.line
     }
@@ -516,15 +521,27 @@ fn optics(
             log.note(line, item, reason);
         }
     };
-    if options.radius_mm.is_some() || is_active(shifts.sycos) || is_active(shifts.sysin) {
+    let [offset, depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !setting.is_round());
+    if setting.is_round() {
+        for (param, item, law) in [
+            (shifts.sycos, "SyCos", "cos 2θ"),
+            (shifts.sysin, "SySin", "sin 2θ"),
+        ] {
+            if is_active(param) {
+                let reason =
+                    format!("a shift by {law}, of a specimen off the centre of a cylinder");
+                log.drop(param.line, item, reason);
+            }
+        }
+    }
+    if options.radius_mm.is_some() || offset || depth {
         writeln!(toml, "radius_mm = {radius:?}").ok()?;
         let unit = Unit::scale(-radius * PI / 360.0);
-        links.set(
-            "pattern/displacement",
-            unit.of(shifts.sycos.item.value.get()),
-        );
-        links.refine("pattern/displacement", shifts.sycos, unit, log);
-        if is_active(shifts.sycos) {
+        let name = "pattern/displacement";
+        links.set(name, 0.0);
+        if offset {
+            links.set(name, unit.of(shifts.sycos.item.value.get()));
+            links.refine(name, shifts.sycos, unit, log);
             assumed(log, shifts.sycos.line, "SyCos");
         }
     }

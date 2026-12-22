@@ -359,6 +359,7 @@ fn a_rhombohedral_cell_counts_as_the_hexagonal_one() {
 fn polarization_and_wavelengths_in_the_scale() {
     let optics = |ilo: &str, line: &str| {
         let text = with(SINGLE, "1   0   0   0   0   0   0   1   0", ilo);
+        let text = with(&text, "-0.03000   31.0", " 0.00000    0.0");
         with(
             &text,
             " 1.540600 1.544400  0.50000   50.000  20.000  0.8000  0.0000   60.00    0.0000",
@@ -491,6 +492,8 @@ fn what_cannot_be_held_is_refused_or_left_out() {
 #[test]
 fn neutrons_have_scattering_lengths_and_no_polarization() {
     let neutrons = with(SINGLE, "   0   7   2   4", "   1   7   2   4");
+    assert!(refusal(&neutrons).contains("line 23: SyCos: a shift by cos 2θ"));
+    let neutrons = with(&neutrons, "-0.03000   31.0", " 0.00000    0.0");
     let p = project(&with(&neutrons, "Zn      ZN  ", "Zn      D   "));
     let instrument = &p.toml["instrument"];
     assert_eq!(instrument["radiation"].as_str(), Some("neutron"));
