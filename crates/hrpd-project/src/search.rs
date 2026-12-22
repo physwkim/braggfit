@@ -1,17 +1,36 @@
 //! The structure of a phase searched from its intensities, without a change of the project.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use hrpd_engine::{
-    Body, Control, Outcome, Params, Phase, RFactors, Restraint, Setup, State, Status,
+    Body, Control, EngineError, Image, Outcome, Params, Phase, Quantity, RFactors, Restraint,
+    Setup, State, Status,
 };
 use hrpd_search::{
     Contact, Observed, Options, Overlap, Problem, Run, group, positions, read_intensities,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Change, Command, Content, ProjectError, Snapshot, UNEXPLAINED, changed};
+use crate::{Change, Command, Content, Origin, ProjectError, Snapshot, UNEXPLAINED, changed};
+
+/// What a Le Bail fit refines to put the lines where they are, next to the cell.
+const SHIFTS: [&str; 12] = [
+    "zero",
+    "zero_e",
+    "displacement",
+    "offset_across",
+    "offset_along",
+    "wavelength",
+    "difC",
+    "difC_e",
+    "difA",
+    "difB",
+    "gain",
+    "gain2",
+];
+const CELL: [&str; 6] = ["a", "b", "c", "alpha", "beta", "gamma"];
 
 /// Every position of the phase is searched, whatever its state in the project. Ties of the project
 /// hold, and limits of free parameters bound them.
@@ -40,11 +59,14 @@ pub struct Search {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Solved {
+    /// Of the positions, and of what the Le Bail fit of the search refined of the cells, the zero
+    /// and other shifts of the lines.
     pub values: BTreeMap<String, f64>,
     /// As in [`Command::SetBodies`]; `None` leaves them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Vec<Body>>,
-    /// As in [`Command::SetRestraints`]; `None` leaves them.
+    /// What the contacts of the search come to. They join the restraints of the project, in place
+    /// of those of the same distances and of a solution of this phase that was taken before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restraints: Option<Vec<Restraint>>,
 }
@@ -73,6 +95,107 @@ pub struct Found {
     /// Of the Le Bail fit.
     pub factors: Option<RFactors>,
     pub warnings: Vec<String>,
+}
+
+fn places_lines(name: &str) -> bool {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    SHIFTS.contains(&last) || CELL.contains(&last) || last.starts_with("shift_")
+}
+
+impl Solved {
+    /// The phases whose atoms it moves.
+    pub(crate) fn phases(&self) -> BTreeSet<&str> {
+        let atoms = self.values.keys().filter(|name| !places_lines(name));
+        atoms.filter_map(|name| name.split('/').next()).collect()
+    }
+
+    /// The restraints of `next`, which has the values, with those of the solution.
+    pub(crate) fn join(&self, next: &Snapshot) -> Result<Vec<Restraint>, EngineError> {
+        let mut all = next.experiment.restraints.clone();
+        let Some(own) = &self.restraints else {
+            return Ok(all);
+        };
+        let mut kept = Vec::new();
+        for old in all.drain(..) {
+            let mut same = false;
+            for new in own {
+                same = same || same_distance(&old.quantity, &new.quantity, next)?;
+            }
+            if !same {
+                kept.push(old);
+            }
+        }
+        kept.extend(own.iter().cloned());
+        Ok(kept)
+    }
+
+    /// `current` without the restraints that solutions taken on the way to it brought for the same
+    /// phases: their images are those nearest in another structure.
+    pub(crate) fn instead(&self, history: &[&Snapshot], current: &Snapshot) -> Snapshot {
+        let phases = self.phases();
+        let mut brought: Vec<&Restraint> = Vec::new();
+        let mut at = history.len().saturating_sub(1);
+        while at > 0 {
+            let before = history[at - 1];
+            at = match &history[at].origin {
+                Origin::Changed(Command::Restore { revision }) => {
+                    match history[..at].iter().position(|s| s.revision == *revision) {
+                        Some(back) => back,
+                        None => break,
+                    }
+                }
+                Origin::Changed(Command::TakeSolution(_)) => {
+                    let new = history[at].experiment.restraints.iter();
+                    brought.extend(new.filter(|r| !before.experiment.restraints.contains(r)));
+                    at - 1
+                }
+                _ => at - 1,
+            };
+        }
+        let gone = |restraint: &Restraint| {
+            matches!(&restraint.quantity, Quantity::Distance { phase, .. }
+                if phases.contains(phase.as_str()))
+                && brought.contains(&restraint)
+        };
+        let mut cleared = current.clone();
+        if cleared.experiment.restraints.iter().any(gone) {
+            let experiment = Arc::make_mut(&mut cleared.experiment);
+            experiment.restraints.retain(|restraint| !gone(restraint));
+        }
+        cleared
+    }
+}
+
+/// Whether symmetry makes two distances one, whichever atom of the pair comes first.
+fn same_distance(a: &Quantity, b: &Quantity, of: &Snapshot) -> Result<bool, EngineError> {
+    let (
+        Quantity::Distance { phase, atoms },
+        Quantity::Distance {
+            phase: other_phase,
+            atoms: others,
+        },
+    ) = (a, b)
+    else {
+        return Ok(false);
+    };
+    let pair = |[a, b]: &[Image; 2]| {
+        let mut labels = [a.label.clone(), b.label.clone()];
+        labels.sort();
+        labels
+    };
+    if a == b {
+        return Ok(true);
+    }
+    if phase != other_phase || pair(atoms) != pair(others) {
+        return Ok(false);
+    }
+    let mut setups = of.experiment.patterns.iter().map(|member| &member.setup);
+    let Some(setup) = setups.find(|setup| setup.phases.iter().any(|own| own.name == *phase)) else {
+        return Ok(false);
+    };
+    let length = |quantity: &Quantity| quantity.measure(&setup.phases, &of.params);
+    let (a, b) = (length(a)?, length(b)?);
+    Ok((a.value - b.value).abs() < 1.0e-6)
 }
 
 fn refuse<T>(reason: String) -> Result<T, String> {
@@ -184,6 +307,7 @@ impl Search {
         let name = self.phase(&setup)?.name.clone();
         let params = self.params(&start, self.phase(&setup)?)?;
         let mut factors = None;
+        let mut lines = BTreeMap::new();
         let observed: Vec<Observed> = if let Some(path) = &self.intensities {
             let text = std::fs::read_to_string(path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -206,6 +330,10 @@ impl Search {
                 }
                 Status::Converged => {}
             }
+            lines = (start.params.iter())
+                .filter(|(name, own)| places_lines(name) && matches!(own.state, State::Free { .. }))
+                .filter_map(|(name, _)| Some((name.clone(), outcome.params.get(name)?.value)))
+                .collect();
             let fitted = outcome.patterns.swap_remove(member);
             if fitted.factors.unexplained > UNEXPLAINED {
                 return refuse(format!(
@@ -226,16 +354,16 @@ impl Search {
         let candidates = (report.solutions.into_iter())
             .map(|solution| {
                 let values = &report.runs[solution.runs[0]].values;
-                let mut restraints = None;
-                if !self.contacts.is_empty() {
-                    let mut all = start.experiment.restraints.clone();
-                    all.extend(problem.restraints(values)?);
-                    restraints = Some(all);
-                }
+                let restraints = match self.contacts.is_empty() {
+                    true => None,
+                    false => Some(problem.restraints(values)?),
+                };
+                let mut all = lines.clone();
+                all.extend(values.clone());
                 Ok(Candidate {
                     atoms: problem.atoms(values)?,
                     solved: Solved {
-                        values: values.clone(),
+                        values: all,
                         bodies: self.bodies.clone(),
                         restraints,
                     },

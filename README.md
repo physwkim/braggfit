@@ -457,7 +457,9 @@ gives its fields.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,
-as one step of the history, `nearest` contacts become restraints, and the phase gets the scale that fits. The positions stay fixed until a stage frees them:
+as one step of the history, and the phase gets the scale that fits. `nearest` contacts become restraints, in place of those
+of a solution taken before; your own stay, unless they are of the same distance. What the Le Bail stages refined of the
+cell, the zero and the displacement comes along. The positions stay fixed until a stage frees them:
 `hrpd rietveld solved.json --stages FILE` takes a TOML file with only `[[stage]]`.
 
 Over MCP `search` starts it and `take_solution` takes a solution over. The stages are not run there: do that with `refine`

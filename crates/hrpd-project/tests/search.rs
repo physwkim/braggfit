@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Experiment, Formula, Member, Quantity, State};
+use hrpd_engine::{Body, Experiment, Formula, Image, Member, Quantity, Restraint, State};
 use hrpd_project::search::Found;
 use hrpd_project::{Command, End, Job, Method, Project, ProjectError, Search, Solved};
 use hrpd_search::{Contact, Options};
@@ -236,6 +236,147 @@ fn bodies_and_contacts_come_with_the_solution() {
     let back = project.snapshot();
     assert!(Arc::ptr_eq(&back.experiment, &before.experiment));
     assert_eq!(back.params, before.params);
+}
+
+fn oxygen_at(image: &str, target: f64) -> Restraint {
+    Restraint {
+        quantity: Quantity::Distance {
+            phase: "g".into(),
+            atoms: ["Pb1", image].map(|text| Image::parse(text).unwrap()),
+        },
+        target,
+        sigma: 0.1,
+    }
+}
+
+fn restraints(project: &Project) -> Vec<Restraint> {
+    project.snapshot().experiment.restraints.clone()
+}
+
+fn restrain(project: &Project, all: &[Restraint]) {
+    let all = Command::SetRestraints(all.to_vec());
+    project.execute(all).unwrap();
+}
+
+#[test]
+fn restraints_from_elsewhere_stay_with_a_solution() {
+    let project = unsolved();
+    let sum = |target| Restraint {
+        quantity: Quantity::Sum(vec![(1.0, "g/Pb1/x".into())]),
+        target,
+        sigma: 0.1,
+    };
+    let [before, during] = [sum(0.1), sum(0.2)];
+    restrain(&project, std::slice::from_ref(&before));
+    let search = Search {
+        contacts: vec![Contact::Nearest {
+            atom: "Pb1".into(),
+            to: vec!["O1".into()],
+            number: 1,
+            distance: LEAD_OXYGEN,
+            sigma: 0.1,
+        }],
+        options: options(1),
+        ..Search::default()
+    };
+    let found = found(&project, search);
+    let solved = &found.candidates[0].solved;
+    let [contact] = &solved.restraints.as_ref().unwrap()[..] else {
+        panic!("{:?}", solved.restraints);
+    };
+
+    let far = oxygen_at("O1 x+3,y,z", 9.0);
+    let mut reversed = contact.clone();
+    let Quantity::Distance { atoms, .. } = &mut reversed.quantity else {
+        panic!("{contact:?}");
+    };
+    // The rotations of 2₁2₁2₁ are their own inverses, and diagonal.
+    let there = atoms[1].clone();
+    let mut back = Image::new("Pb1");
+    back.rotation = there.rotation;
+    back.translation = std::array::from_fn(|i| {
+        let along = there.rotation[i][i] as f64;
+        -along * there.translation[i]
+    });
+    *atoms = [Image::new("O1"), back];
+    reversed.target = 1.0;
+    let own = [before, during, far, reversed];
+    restrain(&project, &own);
+    let revision = project.snapshot().revision;
+    let take = |solved: &Solved| {
+        let solved = Command::TakeSolution(solved.clone());
+        project.execute(solved).unwrap();
+        restraints(&project)
+    };
+    let mut wanted = own[..3].to_vec();
+    wanted.push(contact.clone());
+    assert_eq!(take(solved), wanted);
+    project.execute(Command::Restore { revision }).unwrap();
+    assert_eq!(restraints(&project), own);
+}
+
+#[test]
+fn the_contacts_of_a_solution_go_with_the_next_one() {
+    let project = unsolved();
+    let user = oxygen_at("O1 x+3,y,z", 9.0);
+    restrain(&project, std::slice::from_ref(&user));
+    let solved = |image: Option<&str>| Solved {
+        values: BTreeMap::from([("g/Pb1/x".into(), 0.15)]),
+        bodies: None,
+        restraints: image.map(|image| vec![oxygen_at(image, LEAD_OXYGEN)]),
+    };
+    let take = |image: Option<&str>| {
+        let solved = Command::TakeSolution(solved(image));
+        project.execute(solved).unwrap();
+        restraints(&project)
+    };
+    let [first, second] = ["O1 x-1,y,z", "O1 x,y-1,z"].map(|image| oxygen_at(image, LEAD_OXYGEN));
+    assert_eq!(take(Some("O1 x-1,y,z")), [user.clone(), first.clone()]);
+    let taken = project.snapshot().revision;
+    set(&project, "g/Pb1/y", 0.3);
+    assert_eq!(take(Some("O1 x,y-1,z")), [user.clone(), second]);
+    assert_eq!(take(None), std::slice::from_ref(&user));
+
+    let revision = taken;
+    project.execute(Command::Restore { revision }).unwrap();
+    assert_eq!(restraints(&project), [user.clone(), first]);
+    assert_eq!(take(None), [user]);
+}
+
+#[test]
+fn the_cell_and_the_zero_of_the_fit_come_with_the_solution() {
+    let project = unsolved();
+    let truth = project.snapshot().params["g/a"].value;
+    set(&project, "g/a", truth + 0.002);
+    for name in ["g/a", "pattern/zero"] {
+        free(&project, name);
+    }
+    let before = project.snapshot();
+    let found = found(
+        &project,
+        Search {
+            options: options(1),
+            ..Search::default()
+        },
+    );
+    let solved = &found.candidates[0].solved;
+    assert_eq!(solved.values.len(), 11);
+    project
+        .execute(Command::TakeSolution(solved.clone()))
+        .unwrap();
+    let taken = project.snapshot();
+    assert_eq!(taken.revision, before.revision + 1);
+    let a = &taken.params["g/a"];
+    assert!((a.value - truth).abs() < 2.0e-4, "{} {truth}", a.value);
+    assert_eq!(a.state, before.params["g/a"].state);
+    let zero = taken.params["pattern/zero"].value;
+    assert_eq!(zero, solved.values["pattern/zero"]);
+    assert_eq!(taken.params["g/b"], before.params["g/b"]);
+    let background = "pattern/background/0";
+    assert_eq!(taken.params[background], before.params[background]);
+    let revision = before.revision;
+    project.execute(Command::Restore { revision }).unwrap();
+    assert_eq!(project.snapshot().params, before.params);
 }
 
 #[test]

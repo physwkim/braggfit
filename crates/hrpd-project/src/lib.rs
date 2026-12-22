@@ -407,7 +407,8 @@ pub enum Command {
     /// it was start with its own numbers; atoms no body has any more stay where they are.
     SetBodies(Vec<Body>),
     /// Puts the atoms where a [`Command::Search`] found them, with its rigid bodies and its contacts
-    /// as restraints, in one step, and gives the phase the scale that fits. The states of the
+    /// as restraints next to those there are, in one step, and gives the phase the scale that fits.
+    /// The cell and the zero of the Le Bail fit in the search come along. The states of the
     /// parameters stay.
     TakeSolution(Solved),
     /// Makes an earlier snapshot the current one again; those since then stay in the history.
@@ -855,7 +856,13 @@ impl Project {
             let mut next = match change.command {
                 Command::Restore { revision } => (*owned.at(Some(revision))?).clone(),
                 _ => {
-                    let current = made.last().unwrap_or(owned.current());
+                    let mut current = made.last().unwrap_or(owned.current());
+                    let cleared;
+                    if let Command::TakeSolution(solved) = &change.command {
+                        let past = owned.history.iter().map(AsRef::as_ref).chain(&made);
+                        cleared = solved.instead(&past.collect::<Vec<_>>(), current);
+                        current = &cleared;
+                    }
                     changed(current, &change)
                         .map_err(|error| hrpd_engine::explain(&*current.experiment, error))?
                 }
@@ -1288,16 +1295,11 @@ fn take_solution(
         }
         param.value = *value;
     }
-    if let Some(restraints) = &solved.restraints {
-        Arc::make_mut(&mut next.experiment)
-            .restraints
-            .clone_from(restraints);
+    let restraints = solved.join(next)?;
+    if restraints != next.experiment.restraints {
+        Arc::make_mut(&mut next.experiment).restraints = restraints;
     }
-    let phases = solved
-        .values
-        .keys()
-        .filter_map(|name| name.split('/').next());
-    for phase in phases.collect::<BTreeSet<_>>() {
+    for phase in solved.phases() {
         rescale(next, phase)?;
     }
     Ok(())
