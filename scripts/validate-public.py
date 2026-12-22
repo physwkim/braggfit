@@ -2,7 +2,7 @@
 """Refine public patterns, which are not part of the repository, and compare with published values.
 About one minute for all sets on 32 cores.
 
-  python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd] [ceo2]
+  python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd] [ceo2] [ndb4]
 
 Sources, paths below <directory>, and what is allowed, written down before the first run:
 
@@ -41,6 +41,11 @@ ceo2       ceo2-size-strain-round-robin/data, stephsh.xy and stephbr.xy, X3B1: t
            size 0.84 ± 0.05. The strain is Lorentzian, as theirs for this instrument. Printed: the same
            with a Gaussian strain, and the annealed sample without asymmetry. As in the paper: three
            background terms, surface roughness, fully polarized beam.
+ndb4       ndb4-zenodo11297311/data, WISH at ISIS, times of flight, run 48231 at 25 K without magnetic order,
+           Khalyavin et al. (2024) Phys. Rev. B 109, L220411. Banks at 58, 90, 122 and 153°, 11B, a second phase NdB6. Refined
+           together: Nd x within 0.001 and the B coordinates within 0.003 of the single crystal of
+           Salamakha et al. (2001) J. Alloys Compd. 316, 4 (COD 1511491), a and c within 0.5 % of it, every
+           bank with Rwp of 10 % at most. Each bank alone: coordinates within 0.003 of the joint ones.
 
 Weights: PBSO4.XRA and cpd-2.prn hold integers whose variance is their mean (1.02 and 1.02 of it),
 so they are raw counts. PBSO4.CWN gives means Y over N counters, N from 1 to 10, so σ = √(Y/N), as Hill
@@ -65,6 +70,9 @@ It then had 8 and 12 background terms and no roughness, and U(Ce) of the anneale
 refinement of the paper lifts that and gives about 0.77. Its sample shift does not change the ratio, and its
 transparency refines to none. A third of the χ² of the annealed sample comes from lines up to 0.003° off their
 places, most at 43 to 46°, which no parameter of the model describes.
+The a of ndb4 misses its limit in the first run: 7.218 Å, which is 0.56 % above that of the single crystal, 7.1775 Å.
+Brunt et al. (2019) Crystals 9, 211 have 7.21993(3) and 4.10330(2) Å at room temperature. The calibration of the
+other banks is refined against that of the one at 153°, the only one given out that can be held.
 """
 
 import argparse
@@ -114,6 +122,11 @@ CIFS = {
     "hafnia": cif("hafnia", "P 1 21/c 1", (5.1156, 5.1722, 5.2948, 90, 99.18, 90),
                   [("Hf", "Hf", 0.2759, 0.0412, 0.2078, 0.8), ("O1", "O", 0.073, 0.346, 0.332, 0.8),
                    ("O2", "O", 0.446, 0.748, 0.488, 0.8)]),
+    # Salamakha et al. (2001) J. Alloys Compd. 316, 4, from COD 1511491.
+    "ndb4": cif("ndb4", "P 4/m b m", (7.1775, 7.1775, 4.0996, 90, 90, 90),
+                [("Nd1", "Nd", 0.18306, 0.68306, 0, 0.24), ("B1", "B", 0, 0, 0.2053, 0.24),
+                 ("B2", "B", 0.0392, 0.1749, 0.5, 0.24), ("B3", "B", 0.5886, 0.0886, 0.5, 0.24)]),
+    "ndb6": cif("ndb6", "P m -3 m", (4.1269, 4.1269, 4.1269, *CUBIC), [("Nd1", "Nd", 0, 0, 0, 0.24), ("B1", "B", 0.1989, 0.5, 0.5, 0.24)]),
 }
 # Cu Kα: Mendenhall et al. (2017) J. Phys. B 50, 115004, Table IV.
 COPPER = [(1.5405925, 3.91, 4.36e-4), (1.5410769, 0.474, 5.58e-4), (1.5443873, 1.53, 4.87e-4), (1.5446782, 0.754, 6.30e-4)]
@@ -607,8 +620,61 @@ def ceo2(run):
     print(f"        with a Gaussian strain: size {size:.1f} Å, strain {strain:.2f}e-4, ratio {ratio:.3f}, chi2 {other.chi2:.2f} instead of {run.fits['ceo2'].chi2:.2f}")
 
 
+def ndb4(run):
+    # Angle, difC, Δt/t, shortest d, starting values of sigma1, alpha1, beta0 and beta1.
+    banks = {
+        "5_6": (152.911, 20752.1, 0.00064, 0.8, (32, 0.056, 0.0046, 0.0049)),
+        "4_7": (121.683, 18640.7, 0.00066, 0.8, (63, 0.057, 0.0045, 0.0068)),
+        "3_8": (89.9996, 15093.7, 0.00069, 0.8, (113, 0.057, 0.0043, 0.014)),
+        "2_9": (58.308, 10398.8, 0.00074, 1.0, (241, 0.064, 0.0039, 0.052)),
+    }
+    sites = {"Nd1/x": (0.18306, 0.001), "B1/z": (0.2053, 0.003), "B2/x": (0.0392, 0.003), "B2/y": (0.1749, 0.003), "B3/x": (0.5886, 0.003)}
+
+    def model(names):
+        joint = len(names) > 1
+        own = {name: f"b{name}" if joint else "pattern" for name in names}
+        table, text = "pattern." if joint else "", ""
+        start = {"ndb4/a": 7.218, "ndb4/c": 4.1, "ndb6/a": 4.125, "ndb4/*/uiso": 0.004}
+        for name in names:
+            angle, scale, bins, shortest, pulse = banks[name]
+            data = run.source / f"ndb4-zenodo11297311/data/48231-{name}raw-0.dat"
+            text += f'[[pattern]]\nname = "b{name}"\n' if joint else ""
+            text += f'[{table}data]\nfile = "{data}"\nsampling = {{ relative_bin_width = {bins} }}\n'
+            text += f'min = {scale * shortest:.0f}\nmax = {scale * 4.5:.0f}\n[{table}instrument]\nradiation = "neutron"\n'
+            text += f'[{table}instrument.time_of_flight]\ntwo_theta = {angle}\ndif_c = {scale}\npulse = "back_to_back"\n'
+            text += "absorption = { cylinder = { per_angstrom = 0.16 } }\n"
+            start.update(zip((f"{own[name]}/{key}" for key in ("sigma1", "alpha1", "beta0", "beta1")), pulse))
+        text += "[model]\nbackground_terms = 10\nmax_iterations = 100\n"
+        for phase, borons in (("ndb4", ("B1", "B2", "B3")), ("ndb6", ("B1",))):
+            lengths = ", ".join(["Nd1 = 7.69", *(f"{boron} = 6.582" for boron in borons)])
+            text += f'[[phase]]\nname = "{phase}"\ncif = "{phase}.cif"\nlengths = {{ {lengths} }}\n'
+        widths = [f"{prefix}/{key}" for prefix in own.values() for key in ("sigma1", "alpha1", "beta0", "beta1")]
+        calibration = [f"{own[name]}/difC" for name in names[1:]]
+        for free in (["*/scale", "*/background/*"], ["ndb4/a", "ndb4/c", "ndb6/a", *calibration, *widths],
+                     ["ndb4/*/uiso", *(f"ndb4/{site}" for site in sites)]):
+            text += "[[stage]]\nfree = [" + ", ".join(f'"{name}"' for name in free) + "]\n"
+        return text + "[parameters]\n" + "".join(f'"{name}" = {{ value = {value} }}\n' for name, value in start.items())
+    run.fit("ndb4", model(list(banks)))
+    for name in banks:
+        run.fit(f"ndb4-{name}", model([name]))
+    yield
+    fit = run.converged("ndb4")
+    for site, (published, allowed) in sites.items():
+        run.within(fit, f"ndb4/{site}", published - allowed, published + allowed)
+    for axis, published in (("a", 7.1775), ("c", 4.0996)):
+        run.within(fit, f"ndb4/{axis}", published * 0.995, published * 1.005, 1.0, "Å")
+    last = fit.text.split("== stage")[-1]
+    for name, rwp in re.findall(r"^pattern (\S+): .*?Rwp (\S+)%", last, re.M):
+        run.check(float(rwp) <= 10, f"{name}: Rwp {rwp} %, allowed 10 %")
+    for name in banks:
+        alone = run.converged(f"ndb4-{name}")
+        far = {site: abs(alone.value.get(f"ndb4/{site}", math.nan) - fit.value.get(f"ndb4/{site}", math.nan)) for site in sites}
+        run.check(all(value <= 0.003 for value in far.values()),
+                  "from the joint fit: " + ", ".join(f"{site} {value:.4f}" for site, value in far.items()) + ", allowed 0.003")
+
+
 def main():
-    sets = {"pbso4": pbso4, "lab6": lab6, "nac": nac, "capillary": capillary, "cpd": cpd, "ceo2": ceo2}
+    sets = {"pbso4": pbso4, "lab6": lab6, "nac": nac, "capillary": capillary, "cpd": cpd, "ceo2": ceo2, "ndb4": ndb4}
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("directory", type=pathlib.Path)
     parser.add_argument("--keep", type=pathlib.Path)
