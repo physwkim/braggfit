@@ -48,6 +48,9 @@ pub struct Input {
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
     /// control file with this number, or `hkl` with it, and the extension `.hkl`.
     pub intensities: BTreeMap<usize, String>,
+    /// Table of the peak shape for `Npr` 8: the name of the control file with `.shp`, or
+    /// `global.shp`.
+    pub profile: Option<String>,
 }
 
 impl Options {

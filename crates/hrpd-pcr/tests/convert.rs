@@ -666,7 +666,7 @@ fn what_cannot_be_held_is_refused_or_left_out() {
     // Each phase has one more line with this function.
     let codes = "     0.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
     let numerical = shaped("8").replace(codes, &format!("{codes} 0.0 0.0 0.0 0.0\n"));
-    assert!(refusal(&numerical).contains("Npr: 8: a project has no such peak shape"));
+    assert!(refusal(&numerical).contains("Npr: 8: the file of the peak shape is missing"));
     let unknown = with(SINGLE, "Zn      ZN  ", "Zn      QQ  ");
     assert!(refusal(&unknown).contains("line 51: Zn: \"QQ\" is not a known kind"));
 }
@@ -1104,4 +1104,82 @@ fn intensities_of_a_list_in_place_of_the_atoms() {
     }
     let single = header.replacen("1.0   0", "1.0   3", 1);
     assert!(refusal(&with(SINGLE, header, &single)).contains("Irf"));
+}
+
+const HEXAGONAL: &str = "0.000   0   7   0\nP 63 m c";
+const HEXAGONAL_END: &str =
+    "   161.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
+
+fn hexagonal_with(npr: i32, shape: &str) -> String {
+    let text = with(SINGLE, HEXAGONAL, &HEXAGONAL.replace('7', &npr.to_string()));
+    with(&text, HEXAGONAL_END, &format!("{HEXAGONAL_END}{shape}"))
+}
+
+#[test]
+fn satellites_of_the_triple_pseudo_voigt() {
+    let text = hexagonal_with(4, "  0.00800   191.00   0.00000   0.00\n");
+    let p = project(&with(&text, "16    !", "19    !"));
+    let shape = &p.toml["phase"][1]["shape"];
+    assert_eq!(shape["name"].as_str(), Some("triple_pseudo_voigt"));
+    near(shape["offset"].as_float().unwrap(), 0.004);
+    let shares = shape["satellites"].as_array().unwrap();
+    near(shares[0].as_float().unwrap(), 0.04);
+    near(shares[1].as_float().unwrap(), 0.05);
+    near(p.value("Hexagonal/satellite_below"), 0.05);
+    near(p.value("Hexagonal/satellite_above"), 0.04);
+    near(p.value("Hexagonal/satellite_offset"), 0.004);
+    assert!(p.is_free("Hexagonal/satellite_offset"));
+    assert_eq!(p.tie("Hexagonal/satellite_below"), ("Cubic/Y", 1.0));
+    assert!(!p.is_free("Hexagonal/satellite_above"));
+}
+
+#[test]
+fn table_of_the_peak_shape() {
+    let text = hexagonal_with(8, "  0.00000     0.00   0.00000   0.00\n");
+    assert!(refusal(&text).contains("the file of the peak shape is missing"));
+    let of = |profile: &str| {
+        let profile = Some(profile.to_owned());
+        let input = Input {
+            profile,
+            ..Input::default()
+        };
+        supplied(&text, &input, &Options::default())
+    };
+    let one = of("a triangle\n3 1 50.0\n-1 0 1\n 0 1 0\n 1 0 -1\n")
+        .ok()
+        .unwrap();
+    let shape = &one.toml["phase"][1]["shape"];
+    assert_eq!(shape["name"].as_str(), Some("numerical"));
+    assert_eq!(numbers(&shape["angles"]), [50.0]);
+    assert_eq!(numbers(&shape["table"][1]), [0.0, 1.0]);
+    assert!(!one.notes().contains("area 1"));
+
+    let two = "two\n5 2 40 80\n-1 0 0 0 0\n-0.5 0.5 0 0.4 0\n 0 1 0 1.2 0\n\
+               0.5 0.5 0 0.4 0\n 1 0 0 0 0\n";
+    let two = of(two).ok().unwrap();
+    let shape = &two.toml["phase"][1]["shape"];
+    assert_eq!(numbers(&shape["angles"]), [0.0, 40.0, 80.0]);
+    let peak = numbers(&shape["table"][2]);
+    near(peak[1], 0.8);
+    near(peak[3], 1.2);
+    assert!(two.notes().contains("above 80°"));
+
+    let wide = of("height 2\n3 1 50.0\n-1 0 1\n 0 2 0\n 1 0 -1\n")
+        .ok()
+        .unwrap();
+    assert!(wide.notes().contains("area 1"));
+    for (broken, reason) in [
+        ("x\n3 1 50\n-1 0 1\n", "fewer than 3 rows"),
+        ("x\n3 2 50 40\n", "fewer than"),
+        ("x\n3 one\n", "not a number"),
+        ("x\n", "second line"),
+    ] {
+        let refused = of(broken).err().unwrap();
+        assert!(refused.contains(reason), "{refused}");
+    }
+}
+
+fn numbers(array: &toml::Value) -> Vec<f64> {
+    let values = array.as_array().unwrap().iter();
+    values.map(|v| v.as_float().unwrap()).collect()
 }

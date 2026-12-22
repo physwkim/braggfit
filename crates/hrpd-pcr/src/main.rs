@@ -20,8 +20,8 @@ enum Command {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
-    /// Write a project of hrpd: project.toml, data.xye and a CIF per phase. A resolution file and a
-    /// measured background are looked for beside the control file and the data.
+    /// Write a project of hrpd: project.toml, data.xye and a CIF per phase. The files a control
+    /// file needs (.irf, .bac, .shp, .hkl) are looked for beside it.
     Convert {
         pcr: PathBuf,
         /// The data file, in the format the control file names; without it the observed
@@ -105,6 +105,10 @@ fn input(
         if let Some(path) = path {
             input.background = Some(named(&path, Data::parse_background(&read(&path)?))?);
         }
+    }
+    let shapes = [pcr.with_extension("shp"), pcr.with_file_name("global.shp")];
+    if let Some(path) = shapes.iter().find(|path| path.is_file()) {
+        input.profile = Some(read(path)?);
     }
     let stem = pcr.file_stem().unwrap_or_default().to_string_lossy();
     for number in 1..=phases {

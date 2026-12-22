@@ -11,6 +11,8 @@ const TCH: i32 = 7;
 const PSEUDO_VOIGT: i32 = 5;
 const PEARSON_VII: i32 = 6;
 const SPLIT: i32 = 11;
+const TRIPLE: i32 = 4;
+const NUMERICAL: i32 = 8;
 /// The program takes an S_L or D_L below this as none.
 const ZERO: f64 = 2.0e-4;
 
@@ -134,6 +136,47 @@ pub fn shape(
             split(contribution, name, links, log);
             return Some("{ name = \"split_pseudo_voigt\" }".into());
         }
+        TRIPLE => {
+            let Some(&[distance, _]) = contribution.shape_more.first_chunk() else {
+                let reason = "the line of SHP1 is missing";
+                log.fatal(contribution.control.line, "SHP1", reason);
+                return None;
+            };
+            // The satellites are those of a wavelength changed by the share SHP1/2, X at the
+            // lower angle; the manual has neither.
+            let half = Unit::scale(0.5);
+            let (eta, x, y) = (value(sample.shape1), value(widths.x), value(widths.y));
+            let offset = half.of(value(distance));
+            free("eta", sample.shape1, one, log);
+            free("satellite_below", widths.x, one, log);
+            free("satellite_above", widths.y, one, log);
+            free("satellite_offset", distance, half, log);
+            without_asymmetry(contribution, log);
+            return Some(format!(
+                "{{ name = \"triple_pseudo_voigt\", eta = [{eta:?}, 0.0], satellites = [{y:?}, {x:?}], \
+                 offset = {offset:?} }}"
+            ));
+        }
+        NUMERICAL => {
+            without_asymmetry(contribution, log);
+            let line = contribution.control.line;
+            let Some(text) = &setting.input.profile else {
+                log.fatal(line, "Npr", "8: the file of the peak shape is missing");
+                return None;
+            };
+            return match numerical(text) {
+                Ok((shape, notes)) => {
+                    for note in notes {
+                        log.note(line, "Npr", format!("8: file of the peak shape: {note}"));
+                    }
+                    Some(shape)
+                }
+                Err(reason) => {
+                    log.fatal(line, "Npr", format!("8: file of the peak shape: {reason}"));
+                    None
+                }
+            };
+        }
         _ => {
             let reason = format!("{number}: a project has no such peak shape");
             log.fatal(contribution.control.line, "Npr", reason);
@@ -164,6 +207,83 @@ pub fn shape(
     let others = setting.phases.iter().map(|m| m.contribution);
     let is_plain = number == TCH && !others.into_iter().any(is_axial);
     (!is_plain).then(|| format!("{{ {text} }}"))
+}
+
+fn without_asymmetry(contribution: &Contribution, log: &mut Log) {
+    if has_asymmetry(contribution) {
+        let reason = "asymmetry of a function that a project has without";
+        log.drop(contribution.shape.asy1.line, "Asy1 to Asy4", reason);
+    }
+}
+
+/// A title, the numbers of points and of angles with the angles, and rows of x and at each angle
+/// the height and its slope. The result is the shape, and what the user should know.
+fn numerical(text: &str) -> Result<(String, Vec<String>), String> {
+    let mut numbers = Vec::new();
+    for word in text.lines().skip(1).flat_map(str::split_whitespace) {
+        let number = word.parse::<f64>().ok().filter(|v| v.is_finite());
+        numbers.push(number.ok_or_else(|| format!("{word:?} is not a number"))?);
+    }
+    let counted = |i: usize| {
+        let number = numbers.get(i).copied()?;
+        (number.fract() == 0.0 && (1.0..1e5).contains(&number)).then_some(number as usize)
+    };
+    let (Some(points), Some(angles)) = (counted(0), counted(1)) else {
+        return Err("the second line needs the numbers of points and of angles".into());
+    };
+    let columns = 1 + 2 * angles;
+    let Some((head, rows)) = numbers.split_at_checked(2 + angles) else {
+        return Err(format!("{angles} angles do not follow"));
+    };
+    if rows.len() < points * columns {
+        return Err(format!("fewer than {points} rows of {columns} numbers"));
+    }
+    let mut table: Vec<Vec<f64>> = Vec::new();
+    for row in rows.chunks(columns).take(points) {
+        table.push(
+            [0].into_iter()
+                .chain((1..columns).step_by(2))
+                .map(|i| row[i])
+                .collect(),
+        );
+    }
+    let mut angles = head[2..].to_vec();
+    if angles.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err("the angles do not increase".into());
+    }
+    // Below the first angle the program goes on along the straight line of the first two, a
+    // project stays at the nearest one.
+    if let [first, second, ..] = angles[..] {
+        for row in &mut table {
+            let start = row[1] - first / (second - first) * (row[2] - row[1]);
+            row.insert(1, start);
+        }
+        angles.insert(0, 0.0);
+    }
+    let area = |column: usize| -> f64 {
+        let pieces =
+            (table.windows(2)).map(|r| 0.5 * (r[1][0] - r[0][0]) * (r[0][column] + r[1][column]));
+        pieces.sum()
+    };
+    let is_unit = (1..=angles.len()).all(|column| (area(column) - 1.0).abs() < 0.01);
+    let rows: Vec<String> = table.iter().map(|row| format!("{row:?}")).collect();
+    let shape = format!(
+        "{{ name = \"numerical\", angles = {angles:?}, table = [{}] }}",
+        rows.join(", ")
+    );
+    let mut notes = Vec::new();
+    if !is_unit {
+        notes.push(
+            "a profile has not the area 1, which a project gives it; the scale differs".into(),
+        );
+    }
+    if let [.., _, last] = angles[..] {
+        notes.push(format!(
+            "above {last}°, its last angle, the program multiplies the peaks by 2θ/{last}°, a \
+             project does not"
+        ));
+    }
+    Ok((shape, notes))
 }
 
 /// The program writes the two functions of each angle as sums of ours.
