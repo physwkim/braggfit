@@ -18,7 +18,9 @@ use hrpd_engine::{
 use hrpd_io::{Intensities, Pattern};
 use hrpd_project::magnetic::form_factor;
 use hrpd_project::{Command, Project, Reply};
-use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 pub type Error = Box<dyn std::error::Error>;
 
@@ -37,7 +39,7 @@ pub struct Input {
     #[serde(rename = "phase")]
     phases: Vec<PhaseFile>,
     /// By name or pattern; see [`Input::entry`].
-    #[serde(default)]
+    #[serde(default, deserialize_with = "entries")]
     parameters: BTreeMap<String, Entry>,
     #[serde(default, rename = "body")]
     bodies: Vec<BodyEntry>,
@@ -1166,7 +1168,7 @@ fn to_components(atom: &mut toml::Table, axes: &SphericalAxes) -> Result<(), Err
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     value: Option<f64>,
@@ -1177,6 +1179,50 @@ struct Entry {
     tie: Option<String>,
     factor: Option<f64>,
     offset: Option<f64>,
+}
+
+/// A bare number is the value alone.
+struct Given(Entry);
+
+impl<'de> Deserialize<'de> for Given {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Either;
+
+        impl<'de> Visitor<'de> for Either {
+            type Value = Given;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a number or a table such as { value = 0.5, refine = true }")
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Given, E> {
+                Ok(Given(Entry {
+                    value: Some(value),
+                    ..Entry::default()
+                }))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Given, E> {
+                self.visit_f64(value as f64)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Given, A::Error> {
+                Entry::deserialize(MapAccessDeserializer::new(map)).map(Given)
+            }
+        }
+
+        deserializer.deserialize_any(Either)
+    }
+}
+
+fn entries<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Entry>, D::Error> {
+    let given = BTreeMap::<String, Given>::deserialize(deserializer)?;
+    Ok(given
+        .into_iter()
+        .map(|(name, given)| (name, given.0))
+        .collect())
 }
 
 /// Parameters freed in addition to those of earlier stages.
@@ -1649,6 +1695,30 @@ mod tests {
             input.free_stage(&project, stage)?;
         }
         Ok(project)
+    }
+
+    #[test]
+    fn a_bare_number_is_the_value_of_a_parameter() {
+        let of = |text: &str| project(&format!("[parameters]\n\"pattern/zero\" = {text}"));
+        for (short, long) in [("0.02", "{ value = 0.02 }"), ("1", "{ value = 1.0 }")] {
+            let [short, long] = [short, long].map(|text| of(text).unwrap().snapshot());
+            assert_eq!(short.params, long.params);
+            assert_ne!(short.params["pattern/zero"].value, 0.0);
+        }
+        for (wrong, told) in [
+            (
+                "\"0.02\"",
+                "expected a number or a table such as { value = 0.5",
+            ),
+            (
+                "[0.02]",
+                "expected a number or a table such as { value = 0.5",
+            ),
+            ("{ valeu = 0.02 }", "unknown field `valeu`"),
+        ] {
+            let error = of(wrong).err().unwrap().to_string();
+            assert!(error.contains(told), "{error}");
+        }
     }
 
     #[test]

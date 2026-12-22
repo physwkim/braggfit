@@ -55,6 +55,7 @@ A PCR file with moments needs the table of magnetic form factors (see below): "C
 [parameters]
 "LaB6/*/uiso" = { min = 0.0, max = 0.05 }   # used when a stage frees it; `refine = true` frees it at once
 "LaB6/B/x"    = { value = 0.1975, refine = true }
+"pattern/X"   = 0.012                       # the value alone
 "pattern/H_L" = { tie = "pattern/S_L" }     # one name, times `factor`, plus `offset`
 "CaF2/F/occ"  = { tie = "2 * {CaF2/Ca/occ} - 1" }
 ```
