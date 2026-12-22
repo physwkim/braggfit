@@ -19,7 +19,8 @@ use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Covariance, Debye,
     EngineError, Experiment, FormFactor, Found, Fraction, Line, Listing, Magnetic, Measured,
     Member, Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint,
-    Sampling, ScatteringLength, Setup, State, Status, TermSpec, Texture, Value, Weighting,
+    Sampling, ScatteringLength, Setup, State, Status, TermSpec, Texture, TimeOfFlight, Value,
+    Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -271,13 +272,18 @@ pub enum Command {
         pattern: String,
         path: PathBuf,
     },
-    /// Puts the data of a file in the place of those of a pattern, cut to a range of 2θ or time of flight. The excluded
-    /// regions stay.
+    /// Puts the data of a file in the place of those of a pattern, cut to a range of 2θ or time of
+    /// flight. The excluded regions stay.
     LoadData {
         pattern: String,
         path: PathBuf,
         min: Option<f64>,
         max: Option<f64>,
+        /// Makes the pattern that of this neutron bank. Of what it had, only the phases, its weight
+        /// and the terms that go with a bank stay; its scales, background and instrument start
+        /// anew, without excluded regions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_of_flight: Option<TimeOfFlight>,
     },
     /// Leaves the points in these regions out of a pattern, `low <= 2θ or time <= high`, in place of the
     /// regions given before. The project keeps the points. Regions may overlap.
@@ -992,10 +998,27 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             parts.push(Arc::new(Measured::new((**data).clone())?));
             set_background(&mut next, current, pattern, terms, parts, filter)?;
         }
+        Command::LoadData {
+            pattern,
+            time_of_flight: Some(bank),
+            ..
+        } => {
+            let Content::Data(data) = &change.content else {
+                unreachable!("read before");
+            };
+            set_bank(&mut next, pattern, Arc::clone(data), bank)?;
+        }
         Command::LoadData { pattern, .. } => {
             let Content::Data(data) = &change.content else {
                 unreachable!("read before");
             };
+            if !are_angles(data) && TimeOfFlight::of(&member(&mut next, pattern)?.setup).is_none() {
+                return Err(EngineError::Unsupported(
+                    "these are times of flight, not angles: load them together with \
+                     their detector bank"
+                        .into(),
+                ));
+            }
             next.observe(
                 pattern,
                 Arc::clone(data),
@@ -1243,6 +1266,14 @@ fn set_terms(
     terms: &[TermSpec],
 ) -> Result<(), EngineError> {
     let setup = &mut member(next, pattern)?.setup;
+    let bank = |term: &TermSpec| matches!(term, TermSpec::TimeOfFlight(_));
+    if terms.iter().any(bank) && TimeOfFlight::of(setup).is_none() && are_angles(&setup.data) {
+        return Err(EngineError::Unsupported(
+            "the data of this pattern are angles: load the times of flight together with \
+             their detector bank"
+                .into(),
+        ));
+    }
     let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
     let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
     setup.terms.retain(|term| {
@@ -1252,6 +1283,68 @@ fn set_terms(
     let common = Arc::clone(&next.experiment);
     member(next, pattern)?.setup.terms = wanted;
     renew(next, current, &common)
+}
+
+/// No angle is above 180°, and no time of flight ends below 180 µs.
+#[must_use]
+pub fn are_angles(data: &Pattern) -> bool {
+    data.two_theta.last().is_none_or(|last| *last <= 180.0)
+}
+
+fn set_bank(
+    next: &mut Snapshot,
+    pattern: &str,
+    data: Arc<Pattern>,
+    bank: &TimeOfFlight,
+) -> Result<(), EngineError> {
+    let setup = &mut member(next, pattern)?.setup;
+    let before = std::mem::take(&mut setup.terms);
+    setup.radiation = Radiation::Neutron;
+    setup.lines = vec![Line::sharp(1.0)];
+    (setup.shape, setup.axial, setup.radius_mm) = (None, None, None);
+    setup.sampling = Sampling::Point;
+    setup.background_parts.clear();
+    setup.background_filter = None;
+    for phase in &mut setup.phases {
+        phase.shape = None;
+        phase.own_widths = false;
+    }
+    let bank = TermSpec::TimeOfFlight(bank.clone()).build(&setup.phases)?;
+    setup.terms.push(bank);
+    next.observe(pattern, data, Vec::new())?;
+    let mut wanted = hrpd_engine::initial_parameters(&*next.experiment)?;
+    // Whether a term goes with a bank is for the engine to say.
+    for term in before {
+        if matches!(term.spec(), Some(TermSpec::TimeOfFlight(_))) {
+            continue;
+        }
+        member(next, pattern)?.setup.terms.push(term);
+        match hrpd_engine::initial_parameters(&*next.experiment) {
+            Ok(params) => wanted = params,
+            Err(_) => drop(member(next, pattern)?.setup.terms.pop()),
+        }
+    }
+    let alone = next.experiment.patterns.len() == 1;
+    let own = if alone { "pattern" } else { pattern };
+    let experiment = &*next.experiment;
+    let stays = |name: &String| -> Result<bool, EngineError> {
+        if let Some(shared) = hrpd_engine::shared(experiment, name)? {
+            return Ok(wanted.contains_key(&shared));
+        }
+        let anew = name.split('/').next() == Some(own) || (alone && name.ends_with("/scale"));
+        Ok(wanted.contains_key(name) && !anew)
+    };
+    let mut params = Params::new();
+    for (name, param) in &next.params {
+        if stays(name)? {
+            params.insert(name.clone(), param.clone());
+        }
+    }
+    for (name, param) in wanted {
+        params.entry(name).or_insert(param);
+    }
+    next.params = params;
+    hrpd_engine::check_ties(&next.params)
 }
 
 fn set_magnetic(

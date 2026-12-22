@@ -317,6 +317,7 @@ fn everything() -> Project {
             path: "../hrpd-cli/tests/data/tiny.xye".into(),
             min: Some(20.0),
             max: None,
+            time_of_flight: None,
         },
         Command::AddPhase {
             name: "k".into(),
@@ -324,6 +325,21 @@ fn everything() -> Project {
         },
     ];
     project.change(ai, commands).unwrap();
+    let revision = project.snapshot().revision;
+    let bank = TimeOfFlight {
+        relative_bins: Some(0.001 / 3.0),
+        ..TimeOfFlight::new(90.0, 5000.0, PulseShape::Crossover)
+    };
+    project
+        .execute(Command::LoadData {
+            pattern: "two".into(),
+            path: "tests/data/times.xy".into(),
+            min: None,
+            max: None,
+            time_of_flight: Some(bank),
+        })
+        .unwrap();
+    project.execute(Command::Restore { revision }).unwrap();
     let other = Project::new(setup(30)).unwrap();
     project.import(ai, general, &other).unwrap();
     project

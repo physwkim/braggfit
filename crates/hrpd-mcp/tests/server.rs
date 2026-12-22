@@ -1425,9 +1425,14 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
         "background": { "terms": 1, "parts": [] },
     }));
     std::fs::write(folder.join("times.xy"), times_of_flight()).unwrap();
-    let load = json!({ "base_revision": shared.snapshot().revision, "path": "times.xy" });
-    client.call("load_data", load).unwrap();
     for example in times {
+        let load = json!({
+            "base_revision": shared.snapshot().revision, "path": "times.xy",
+            "time_of_flight": example["time_of_flight"],
+        });
+        client.call("load_data", load).unwrap();
+        let shown = client.call("list_models", json!({})).unwrap();
+        assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
         let shown = set(json!({ "corrections": [example] }));
         assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
         corrections.insert(kind(&example));
@@ -1453,13 +1458,21 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
         fields.extend(change.as_object().unwrap().clone());
         client.call(tool, asked)
     };
-    call("set_model", json!({ "radiation": "neutron" })).unwrap();
     std::fs::write(folder.join("times.xy"), times_of_flight()).unwrap();
-    call("load_data", json!({ "path": "times.xy", "max": 23000 })).unwrap();
-    let bank = json!({ "time_of_flight": {
-        "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back",
-    } });
-    call("set_model", json!({ "corrections": [bank] })).unwrap();
+    let bank = json!({ "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back" });
+    let alone = json!({ "corrections": [{ "time_of_flight": bank }] });
+    let refused = call("set_model", alone).unwrap_err();
+    assert!(
+        refused.contains("load the times of flight together"),
+        "{refused}"
+    );
+    let refused = call("load_data", json!({ "path": "times.xy" })).unwrap_err();
+    assert!(refused.contains("not angles"), "{refused}");
+    let wrong = json!({ "path": "times.xy", "time_of_flight": { "dif_c": 5000.0 } });
+    let refused = call("load_data", wrong).unwrap_err();
+    assert!(refused.contains("two_theta"), "{refused}");
+    let load = json!({ "path": "times.xy", "max": 23000, "time_of_flight": bank });
+    call("load_data", load).unwrap();
     let changes = json!([
         { "name": "pattern/zero", "value": 20.0 },
         { "name": "pattern/difA", "value": -3.0 },

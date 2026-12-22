@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use egui::{
     Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, Ui, ViewportCommand,
 };
-use hrpd_engine::Amount;
+use hrpd_engine::{Amount, TimeOfFlight};
 use hrpd_mcp::Reader;
 use hrpd_project::{Command, Method};
 
@@ -45,6 +45,8 @@ pub enum Purpose {
         pattern: String,
         min: Option<f64>,
         max: Option<f64>,
+        /// The bank of times of flight.
+        bank: Option<Box<TimeOfFlight>>,
     },
     Resolution {
         pattern: String,
@@ -292,11 +294,17 @@ impl App {
                 self.sequence.table = Some(path);
                 return;
             }
-            Purpose::Data { pattern, min, max } => change(Command::LoadData {
+            Purpose::Data {
+                pattern,
+                min,
+                max,
+                bank,
+            } => change(Command::LoadData {
                 pattern,
                 path,
                 min,
                 max,
+                time_of_flight: bank.map(|bank| *bank),
             }),
             Purpose::Resolution { pattern, res, bank } => change(Command::LoadResolution {
                 pattern,

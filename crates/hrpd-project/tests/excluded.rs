@@ -64,6 +64,7 @@ fn load(path: &Path) -> Command {
         path: path.to_owned(),
         min: None,
         max: None,
+        time_of_flight: None,
     }
 }
 

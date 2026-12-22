@@ -1,9 +1,9 @@
 //! A pattern of times of flight.
 
-use hrpd_engine::Sampling;
+use hrpd_engine::{PulseShape, Sampling, TimeOfFlight};
 use hrpd_gui::window::Tab;
 
-use crate::common::{folder, save, times};
+use crate::common::{folder, project, save, times};
 use crate::screen::{SIZES, Screen};
 
 /// Nothing on the screen speaks of angles.
@@ -90,5 +90,56 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
         screen.click("History");
         assert!(screen.sees("pattern is in bins of width 4"));
         of_times(&screen);
+    }
+}
+
+#[test]
+fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
+    let folder = folder("times-loaded");
+    let path = folder.join("angles.json");
+    save(&project(1500), &path);
+    let times = (0..900).map(|i| 10_000.0 * 1.001f64.powi(i));
+    let lines: String = times.map(|time| format!("{time:.3} 7\n")).collect();
+    std::fs::write(folder.join("times.xy"), lines).unwrap();
+    for size in SIZES {
+        let mut screen = Screen::opened("times-loaded", &path, size);
+        screen.click("Model");
+        screen.reach("Load data…");
+        screen.pick(&folder.join("times.xy"));
+        screen.click("Load data…");
+        screen.until("refusal", |s| s.sees("not angles"));
+        screen.reach("Load times of flight…");
+        screen.click("Load times of flight…");
+        screen.settle();
+        screen.enter("angle of the bank", "90");
+        screen.reach("Choose the times…");
+        screen.click("Choose the times…");
+        screen.until("refusal", |s| s.sees("difC: “” is not a number"));
+        screen.enter("difC of the bank", "5000");
+        screen.enter("range of new data", "11000 to 20000");
+        screen.reach("pulse of the bank");
+        screen.click("pulse of the bank");
+        screen.click("Ikeda and Carpenter");
+        screen.reach("Choose the times…");
+        screen.settle();
+        screen.picture("times-load");
+        screen.pick(&folder.join("times.xy"));
+        screen.click("Choose the times…");
+        screen.until("times", |s| {
+            let experiment = &s.session().view().snapshot.experiment;
+            TimeOfFlight::of(&experiment.patterns[0].setup).is_some()
+        });
+        screen.settle();
+        let snapshot = std::sync::Arc::clone(&screen.session().view().snapshot);
+        let setup = &snapshot.experiment.patterns[0].setup;
+        let wanted = TimeOfFlight::new(90.0, 5000.0, PulseShape::IkedaCarpenter);
+        assert_eq!(TimeOfFlight::of(setup), Some(wanted));
+        let data = &setup.data.two_theta;
+        assert!(data[0] >= 11_000.0 && data[data.len() - 1] <= 20_000.0);
+        of_times(&screen);
+        assert!(!screen.sees("Load times of flight…"));
+        screen.picture("times-loaded");
+        screen.click("History");
+        assert!(screen.sees("times of flight of pattern from "));
     }
 }

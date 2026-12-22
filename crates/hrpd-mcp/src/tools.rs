@@ -5,7 +5,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, Magnetic, Params, PeakShape,
-    Radiation, Sampling, ScatteringLength, State, Weighting,
+    Radiation, Sampling, ScatteringLength, State, TermSpec, Weighting,
 };
 use hrpd_pcr::Options;
 use hrpd_project::{
@@ -52,6 +52,13 @@ struct LoadData {
     min: Option<f64>,
     /// Leaves out the points above this 2θ or time.
     max: Option<f64>,
+    /// The neutron detector bank of the file, whose first column are then times in µs: as in
+    /// `time_of_flight` of the corrections that list_models offers, of which `two_theta` (angle in
+    /// degrees), `dif_c` (µs/Å) and `pulse` are needed. In this one step a pattern of angles becomes
+    /// one of times, whatever it was before: neutrons, no wavelength, radius, peak shape or
+    /// excluded regions; its scales, background and instrument start anew, and corrections
+    /// that a bank cannot have go. Without it a pattern of times keeps its bank.
+    time_of_flight: Option<Value>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -170,9 +177,8 @@ struct SetModel {
     /// those that stay, as list_models shows them. `phase` in one is the position in the phases of
     /// the pattern, `line` that in its emission lines, both from 0. `time_of_flight` makes the
     /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,
-    /// excluded regions, bins, background points and plots are then times in µs. It wants neutrons
-    /// and a single line, which is not used, and neither a radius nor a peak shape; load the data
-    /// before it. A spectrum has to cover the data.
+    /// excluded regions, bins, background points and plots are then times in µs. A pattern of
+    /// angles gets one with its data, by load_data. A spectrum has to cover the data.
     corrections: Option<Vec<Value>>,
     /// Adds the widths of the instrument from a file, in place of those of another file.
     resolution: Option<ResolutionName>,
@@ -859,7 +865,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Put the merged data of a file (2theta or time of flight, intensity, optional sigma) in the place of those of a pattern."
+        description = "Put the merged data of a file (2theta or time of flight, intensity, optional sigma) in the place of those of a pattern. With `time_of_flight` it becomes the pattern of a neutron detector bank."
     )]
     async fn load_data(
         &self,
@@ -867,7 +873,15 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let snapshot = server.project()?.snapshot();
+            let bank = asked.time_of_flight.map(|bank| {
+                let read = terms(vec![json!({ "time_of_flight": bank })], Vec::new())?;
+                match read.into_iter().next() {
+                    Some(TermSpec::TimeOfFlight(bank)) => Ok(bank),
+                    _ => Err("time_of_flight is not one detector bank".to_owned()),
+                }
+            });
             let command = Command::LoadData {
+                time_of_flight: bank.transpose()?,
                 pattern: pattern_name(&snapshot, asked.pattern.as_deref())?,
                 path: server.folders.input(&asked.path),
                 min: asked.min,

@@ -203,8 +203,17 @@ pub fn describe(origin: &Origin) -> String {
             pattern,
             max_iterations,
         } => format!("{pattern}: at most {max_iterations} iterations"),
-        Command::LoadData { pattern, path, .. } => {
-            format!("data of {pattern} from {}", path.display())
+        Command::LoadData {
+            pattern,
+            path,
+            time_of_flight,
+            ..
+        } => {
+            let what = match time_of_flight {
+                Some(_) => "times of flight",
+                None => "data",
+            };
+            format!("{what} of {pattern} from {}", path.display())
         }
         Command::SetLines { pattern, lines } => {
             let lines = lines.iter().map(crate::model::line_text);

@@ -1,5 +1,7 @@
 use egui::{CollapsingHeader, ScrollArea, Ui};
-use hrpd_engine::{Amount, Line, Member, Radiation, Restraint, Sampling, Weighting};
+use hrpd_engine::{
+    Amount, Line, Member, PulseShape, Radiation, Restraint, Sampling, TimeOfFlight, Weighting,
+};
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::Command;
 use serde_json::{Value, json};
@@ -14,6 +16,7 @@ use crate::model::{self, Background};
 pub struct Model {
     /// Range that new data are cut to.
     pub range: String,
+    pub bank: BankForm,
     pub phase_name: String,
     pub resolution: Resolution,
     atoms: Atoms,
@@ -25,10 +28,86 @@ pub struct Resolution {
     pub bank: String,
 }
 
+/// The detector bank of the times of flight to load.
+pub struct BankForm {
+    pub open: bool,
+    pub two_theta: String,
+    pub dif_c: String,
+    pub bins: String,
+    pub pulse: PulseShape,
+}
+
+const PULSES: [(PulseShape, &str); 3] = [
+    (PulseShape::BackToBack, "back to back exponentials"),
+    (PulseShape::IkedaCarpenter, "Ikeda and Carpenter"),
+    (PulseShape::Crossover, "epithermal and thermal"),
+];
+
+impl BankForm {
+    fn read(&self) -> Result<TimeOfFlight, String> {
+        let number = |text: &str, what: &str| {
+            cells::parse_value(text.trim()).map_err(|_| format!("{what}: “{text}” is not a number"))
+        };
+        let angle = number(&self.two_theta, "angle")?;
+        let dif_c = number(&self.dif_c, "difC")?;
+        let bins = match self.bins.trim() {
+            "" => None,
+            text => Some(number(text, "bin width Δt/t")?),
+        };
+        Ok(TimeOfFlight {
+            relative_bins: bins,
+            ..TimeOfFlight::new(angle, dif_c, self.pulse)
+        })
+    }
+
+    /// The bank once its file is to be chosen.
+    fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>) -> Option<Result<TimeOfFlight, String>> {
+        for (label, text, hint) in [
+            ("angle", &mut self.two_theta, "2θ in degrees"),
+            ("difC", &mut self.dif_c, "µs/Å"),
+            ("bin width Δt/t", &mut self.bins, "none: single points"),
+        ] {
+            ui.horizontal(|ui| {
+                super::desk::caption(ui, desk.colors, label);
+                let edit = egui::TextEdit::singleline(text).hint_text(hint);
+                let response = ui.add(edit.desired_width(150.0));
+                name(ui.ctx(), response.id, &format!("{label} of the bank"));
+            });
+        }
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "pulse");
+            let now = PULSES.iter().find(|(pulse, _)| *pulse == self.pulse);
+            let combo = egui::ComboBox::from_id_salt("pulse of the bank");
+            let combo = combo.selected_text(now.map_or("", |(_, text)| text));
+            let response = combo.width(200.0).show_ui(ui, |ui| {
+                for (pulse, text) in PULSES {
+                    ui.selectable_value(&mut self.pulse, pulse, text);
+                }
+            });
+            name(ui.ctx(), response.response.id, "pulse of the bank");
+        });
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "");
+            if ui.button("Choose the times…").clicked() {
+                chosen = Some(self.read());
+            }
+        });
+        chosen
+    }
+}
+
 impl Default for Model {
     fn default() -> Self {
         Self {
             range: String::new(),
+            bank: BankForm {
+                open: false,
+                two_theta: String::new(),
+                dif_c: String::new(),
+                bins: String::new(),
+                pulse: PulseShape::BackToBack,
+            },
             phase_name: "phase2".into(),
             resolution: Resolution {
                 res: "1".into(),
@@ -94,17 +173,11 @@ impl Model {
             let text = format!("{} points, {range}", angles.len());
             fact(ui, desk.colors, "data in use", &text);
         }
+        let mut load = None;
         ui.horizontal(|ui| {
             super::desk::caption(ui, desk.colors, "");
             if ui.button("Load data…").clicked() {
-                match model::range(&self.range) {
-                    Ok([min, max]) => requests.push(Request::Files(Purpose::Data {
-                        pattern: pattern(),
-                        min,
-                        max,
-                    })),
-                    Err(reason) => requests.push(Request::Refuse(reason)),
-                }
+                load = Some(Ok(None));
             }
             let edit = egui::TextEdit::singleline(&mut self.range);
             let hint = match axis {
@@ -115,6 +188,29 @@ impl Model {
             let response = ui.add(edit);
             name(ui.ctx(), response.id, "range of new data");
         });
+        if axis == Axis::Angle {
+            ui.horizontal(|ui| {
+                super::desk::caption(ui, desk.colors, "");
+                ui.toggle_value(&mut self.bank.open, "Load times of flight…");
+            });
+            if self.bank.open
+                && let Some(bank) = self.bank.show(ui, desk)
+            {
+                load = Some(bank.map(|bank| Some(Box::new(bank))));
+            }
+        }
+        if let Some(bank) = load {
+            let wanted = bank.and_then(|bank| Ok((bank, model::range(&self.range)?)));
+            requests.push(match wanted {
+                Ok((bank, [min, max])) => Request::Files(Purpose::Data {
+                    pattern: pattern(),
+                    min,
+                    max,
+                    bank,
+                }),
+                Err(reason) => Request::Refuse(reason),
+            });
+        }
         excluded(ui, desk, member);
         if axis == Axis::Angle {
             lines(ui, desk, member);
@@ -369,15 +465,11 @@ impl Model {
         list(ui, desk, &key, &now, &phases, set);
         let snapshot = &desk.view.snapshot;
         let fitted = |example: &Value| model::fitted(example, snapshot, member);
-        add(
-            ui,
-            desk,
-            "Add correction",
-            &now,
-            &view::corrections(),
-            fitted,
-            set,
-        );
+        // A pattern of angles becomes one of times with its data.
+        let of_times = !hrpd_project::are_angles(&member.setup.data);
+        let mut offered = view::corrections();
+        offered.retain(|example| of_times || example.get("time_of_flight").is_none());
+        add(ui, desk, "Add correction", &now, &offered, fitted, set);
     }
 
     fn phases(

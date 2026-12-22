@@ -37,13 +37,10 @@ as the size of one count. The output then has the deviance.
 included. They stay in the project, count nowhere, and come back when the region is taken out.
 
 The axis of a pattern of times of flight is the time in µs everywhere: excluded regions, bin width, nodes of the
-background, plots and exports. In the window and by MCP the bank is the correction `time_of_flight`, which also holds the
-shape of the peaks, and the order of the steps matters:
-
-1. set the radiation to neutrons and leave one wavelength, without `radius_mm`, axial divergence, a peak shape or widths of
-   a phase of its own;
-2. load the file of the times: "Load data…" in the tab Model, `load_data` by MCP;
-3. add the bank: "Add correction" in the tab Model, or `set_model` with one of the examples that `list_models` gives.
+background, plots and exports. A pattern of angles becomes one of times in one step, with the file and its detector bank:
+"Load times of flight…" in the tab Model, or `load_data` with `time_of_flight` by MCP. The phases with their parameters stay
+except their scales; the radiation, instrument, background and excluded regions start anew. The bank is then the correction
+`time_of_flight`, which also holds the shape of the peaks.
 
 A PCR file with moments needs the table of magnetic form factors (see below): "Choose table…" in the window's form for a PCR file,
 `magnetic_form_factors` in `import_model`.

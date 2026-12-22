@@ -206,6 +206,7 @@ fn data_are_replaced_and_a_phase_is_added_with_the_rest_kept() {
         path: path.clone(),
         min,
         max: Some(35.0),
+        time_of_flight: None,
     };
     assert!(project.execute(load("other", None)).is_err());
     let error = project.execute(load("pattern", Some(25.0))).unwrap_err();

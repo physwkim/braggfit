@@ -1,0 +1,214 @@
+//! Times of flight loaded into a pattern of angles.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use hrpd_engine::{
+    Experiment, Line, Member, PulseShape, Radiation, Sampling, State, TermSpec, TextureAxis,
+    TimeOfFlight,
+};
+use hrpd_project::{Command, Method, Project, Snapshot};
+
+use common::{project, refine, setup, sqrt};
+
+fn write(name: &str, step: f64) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("times-{name}"));
+    let times = (0..900).map(|i| step * 1000.0 * 1.001f64.powi(i));
+    let lines: String = times.map(|time| format!("{time:.3} 7\n")).collect();
+    std::fs::write(&path, lines).unwrap();
+    path
+}
+
+fn load(pattern: &str, path: &Path, bank: Option<TimeOfFlight>) -> Command {
+    Command::LoadData {
+        pattern: pattern.into(),
+        path: path.to_owned(),
+        min: None,
+        max: None,
+        time_of_flight: bank,
+    }
+}
+
+fn bank(dif_c: f64) -> TimeOfFlight {
+    TimeOfFlight::new(90.0, dif_c, PulseShape::BackToBack)
+}
+
+fn set(project: &Project, name: &str, value: f64) {
+    let name = name.into();
+    project.execute(Command::Set { name, value }).unwrap();
+}
+
+/// The model can be calculated with exactly the parameters it has.
+fn calculates(now: &Snapshot) {
+    let wanted = hrpd_engine::initial_parameters(&*now.experiment).unwrap();
+    assert!(wanted.keys().eq(now.params.keys()), "{:?}", now.params);
+    hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+}
+
+#[test]
+fn a_pattern_of_angles_becomes_one_of_times_in_one_step() {
+    let project = project(50);
+    let pattern = || "pattern".to_owned();
+    let march = TermSpec::March {
+        phase: 0,
+        direction: [0, 0, 1],
+        axis: TextureAxis::ScatteringVector,
+        r: 0.9,
+    };
+    let offset = TermSpec::Offset { radius_mm: 200.0 };
+    for command in [
+        Command::SetTerms {
+            pattern: pattern(),
+            terms: vec![offset, march.clone()],
+        },
+        Command::SetAxial {
+            pattern: pattern(),
+            axial: Some([0.01, 0.01]),
+        },
+        Command::SetRadius {
+            pattern: pattern(),
+            radius_mm: Some(200.0),
+        },
+        Command::SetLines {
+            pattern: pattern(),
+            lines: vec![Line::sharp(1.5), Line::sharp(1.6)],
+        },
+        Command::SetSampling {
+            pattern: pattern(),
+            sampling: Sampling::Bins { width: 0.02 },
+        },
+        Command::SetOwnWidths {
+            pattern: pattern(),
+            phase: "g".into(),
+            own_widths: true,
+        },
+        Command::SetExcluded {
+            pattern: pattern(),
+            regions: vec![[20.0, 21.0]],
+        },
+    ] {
+        project.execute(command).unwrap();
+    }
+    for (name, value) in [("g/a", 6.01), ("g/S1/x", 0.41), ("pattern/zero", 0.02)] {
+        set(&project, name, value);
+    }
+    let before = project.snapshot();
+    let march_name = (before.params.keys())
+        .find(|name| name.starts_with("g/") && before.params[*name].value == 0.9)
+        .unwrap()
+        .clone();
+    set(&project, &march_name, 0.8);
+    let before = project.snapshot();
+
+    let path = write("one", 10.0);
+    project
+        .execute(load("pattern", &path, Some(bank(5000.0))))
+        .unwrap();
+    let now = project.snapshot();
+    calculates(&now);
+    let setup = &now.experiment.patterns[0].setup;
+    assert_eq!(setup.radiation, Radiation::Neutron);
+    assert_eq!(TimeOfFlight::of(setup), Some(bank(5000.0)));
+    assert_eq!(setup.terms.len(), 2);
+    assert_eq!(setup.data.two_theta.len(), 900);
+    assert!(now.excluded("pattern").is_empty());
+    for (name, value) in [("g/a", 6.01), ("g/S1/x", 0.41), (&*march_name, 0.8)] {
+        assert_eq!(now.params[name].value, value, "{name}");
+    }
+    assert_eq!(now.params["pattern/difC"].value, 5000.0);
+    assert_eq!(now.params["pattern/zero"].value, 0.0);
+    assert_eq!(now.params["g/scale"].state, State::Fixed);
+    project.execute(sqrt()).unwrap();
+    project
+        .execute(Command::SetState {
+            name: "pattern/background/0".into(),
+            state: State::Free {
+                min: None,
+                max: None,
+            },
+        })
+        .unwrap();
+    set(&project, "g/scale", 0.0);
+    refine(&project, Method::Rietveld);
+    let fitted = project.snapshot().params["pattern/background/0"].value;
+    assert!((fitted - 7.0).abs() < 1e-3, "{fitted}");
+
+    // Another bank takes the place of the first.
+    set(&project, "pattern/difC", 5003.0);
+    project
+        .execute(load("pattern", &path, Some(bank(4000.0))))
+        .unwrap();
+    let other = project.snapshot();
+    calculates(&other);
+    assert_eq!(other.params["pattern/difC"].value, 4000.0);
+    assert_eq!(other.experiment.patterns[0].setup.terms.len(), 2);
+    // Without one it stays, with its values.
+    set(&project, "pattern/difC", 4003.0);
+    project.execute(load("pattern", &path, None)).unwrap();
+    let again = project.snapshot();
+    assert_eq!(again.params["pattern/difC"].value, 4003.0);
+
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("times-one.json");
+    let _ = std::fs::remove_file(&file);
+    project
+        .execute(Command::Save { path: file.clone() })
+        .unwrap();
+    let opened = Project::open(&file).unwrap().snapshot();
+    assert_eq!(opened.params, again.params);
+    let revision = before.revision;
+    project.execute(Command::Restore { revision }).unwrap();
+    assert_eq!(project.snapshot().params, before.params);
+}
+
+#[test]
+fn a_pattern_of_several_becomes_one_of_times_and_leaves_the_others() {
+    let member = |name: &str| Member {
+        name: name.into(),
+        setup: setup(20),
+        weight: 1.0,
+    };
+    let experiment = Experiment {
+        patterns: vec![member("first"), member("second")],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    };
+    let project = Project::new(experiment).unwrap();
+    for (name, value) in [("g/a", 6.01), ("first/zero", 0.02), ("first/g/scale", 3.0)] {
+        set(&project, name, value);
+    }
+    let path = write("two", 10.0);
+    project
+        .execute(load("second", &path, Some(bank(5000.0))))
+        .unwrap();
+    let now = project.snapshot();
+    calculates(&now);
+    for (name, value) in [
+        ("g/a", 6.01),
+        ("first/zero", 0.02),
+        ("first/g/scale", 3.0),
+        ("second/difC", 5000.0),
+    ] {
+        assert_eq!(now.params[name].value, value, "{name}");
+    }
+    assert!(TimeOfFlight::of(&now.experiment.patterns[0].setup).is_none());
+}
+
+#[test]
+fn times_and_their_bank_come_together() {
+    let project = project(50);
+    let before = project.snapshot();
+    let path = write("refused", 10.0);
+    let error = project.execute(load("pattern", &path, None)).unwrap_err();
+    assert!(error.to_string().contains("not angles"), "{error}");
+    let alone = Command::SetTerms {
+        pattern: "pattern".into(),
+        terms: vec![TermSpec::TimeOfFlight(bank(5000.0))],
+    };
+    let error = project.execute(alone).unwrap_err();
+    assert!(error.to_string().contains("are angles"), "{error}");
+    let wrong = load("pattern", &path, Some(bank(-1.0)));
+    let error = project.execute(wrong).unwrap_err();
+    assert!(error.to_string().contains("difC"), "{error}");
+    assert!(std::sync::Arc::ptr_eq(&before, &project.snapshot()));
+}

@@ -366,22 +366,19 @@ fn every_correction_shape_and_background_has_a_widget() {
         }
     }
 
-    // A bank has none of what belongs to angles.
-    for remove in ["Remove line 2", "Remove the magnetic structure of g"] {
-        changes(&mut screen, remove, |s| {
-            s.reach(remove);
-            s.click(remove);
-        });
-    }
-    chooses(&mut screen, "shape first: shape", "default");
     let lines = (0..600).map(|i| format!("{:.3} 5\n", 8000.0 * 1.001f64.powi(i)));
     let file = folder.join("times.xy");
     std::fs::write(&file, lines.collect::<String>()).unwrap();
-    loads(&mut screen, "Load data…", &file);
+    screen.reach("Load times of flight…");
+    screen.click("Load times of flight…");
+    screen.settle();
+    screen.enter("angle of the bank", "90");
+    screen.enter("difC of the bank", "5000");
+    loads(&mut screen, "Choose the times…", &file);
     for example in times {
+        removes(&mut screen, kind(&example));
         chooses(&mut screen, "Add correction", &example_name(&example));
         note(&screen);
-        removes(&mut screen, kind(&example));
     }
     assert_eq!(
         reached,
