@@ -6,6 +6,7 @@ mod links;
 mod peaks;
 mod restraints;
 mod rigid;
+mod symmetry;
 
 use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
@@ -21,6 +22,7 @@ use anisotropy::{Crystal, anisotropy};
 use links::{Links, Unit};
 use restraints::restraints;
 use rigid::{Bodies, Place, bodies};
+use symmetry::{centred_triclinic, own_group};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -1149,13 +1151,6 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     for command in &phase.commands {
         log.drop(command.line, "command", format!("{:?}", command.item));
     }
-    if let Some(user) = &phase.symmetry {
-        log.fatal(
-            user.header.line,
-            "Nsym",
-            "symmetry operators in the file are not supported",
-        );
-    }
     let users = phase.user.iter().filter(|_| phase.control.item.jbt != 4);
     for (name, param) in users {
         log.drop(param.line, name, "a parameter of the user's own");
@@ -1299,7 +1294,11 @@ fn structure(
         name,
     } = member;
     let symbol = &phase.space_group;
-    let Some(info) = space_group(&symbol.item) else {
+    let known = space_group(&symbol.item).map(|info| (info, None));
+    let Some((info, mut own)) = known.or_else(|| {
+        let (primitive, own) = centred_triclinic(&symbol.item)?;
+        Some((space_group(primitive)?, Some(own)))
+    }) else {
         log.fatal(
             symbol.line,
             "space group",
@@ -1307,7 +1306,17 @@ fn structure(
         );
         return None;
     };
-    let group = &info.space_group;
+    if let Some(user) = &phase.symmetry {
+        let of_symbol = own.as_ref().map_or(&info.space_group, |own| &own.group);
+        match own_group(user, &symbol.item, of_symbol) {
+            Ok(given) => own = Some(given),
+            Err(issue) => {
+                log.fatal(issue.line, &issue.item, issue.reason);
+                return None;
+            }
+        }
+    }
+    let group = own.as_ref().map_or(&info.space_group, |own| &own.group);
     let cell = contribution.cell;
     let [a, b, c, alpha, beta, gamma] = cell.values()[..] else {
         unreachable!("six items")
@@ -1387,6 +1396,9 @@ fn structure(
         }
     }
 
+    if let Some(own) = &own {
+        writeln!(toml, "symmetry = {:?}", own.entries).ok()?;
+    }
     let crystal = Crystal::new(group, std::array::from_fn(|i| value(cell.values()[i])));
     for line in anisotropy(member, &crystal, links, log) {
         toml.push_str(&line);
