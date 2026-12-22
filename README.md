@@ -139,7 +139,7 @@ distribution, with a warning if that is negative. Terms that act alike must not 
 
 `single = [[1, 0, 1], [2, 0, -1]]` gives these reflections and their equivalents parameters of their own:
 `<phase>/variance_1_0_1` (deg², Gaussian) and `<phase>/lorentzian_1_0_1` (FWHM in degrees), which add to the widths and
-are never negative, and `<phase>/shift_1_0_1` (degrees 2θ), up to 1° either way. They show what a rule has to describe.
+may be negative while the widths of the reflection in total are not, and `<phase>/shift_1_0_1` (degrees 2θ), up to 1° either way. They show what a rule has to describe.
 
 `extinction` divides |F|² by (1 + 0.001 X |F|² λ³ / sin 2θ)^½ with `model = "empirical"`. `model = "sabine"` is the
 formula of Sabine (1988), whose parameter is the squared path through a crystallite (µm²); it has not been compared with

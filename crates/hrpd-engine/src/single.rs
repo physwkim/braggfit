@@ -8,7 +8,8 @@ use crate::{EngineError, upstream};
 
 /// `<phase>/variance_h_k_l` (deg²) adds to the Gaussian variance of a reflection and its
 /// equivalents, `<phase>/lorentzian_h_k_l` (degrees) to its Lorentzian FWHM and
-/// `<phase>/shift_h_k_l` (degrees) to its 2θ.
+/// `<phase>/shift_h_k_l` (degrees) to its 2θ. The widths may be negative as long as those of the
+/// reflection are not in total.
 #[derive(Debug)]
 pub struct Single {
     spec: TermSpec,
@@ -68,7 +69,8 @@ impl Term for Single {
     }
 
     fn parameters(&self) -> Vec<Parameter> {
-        let limits = [[0.0, f64::INFINITY], [0.0, f64::INFINITY], [-1.0, 1.0]];
+        let any = [f64::NEG_INFINITY, f64::INFINITY];
+        let limits = [any, any, [-1.0, 1.0]];
         (self.names.iter().zip(limits.into_iter().cycle()))
             .map(|(name, limits)| Parameter {
                 limits,

@@ -553,6 +553,25 @@ const SINGLE: Case = Case {
     ..RIETVELD
 };
 
+const NARROWER: Case = Case {
+    prepare: |setup| {
+        let single = Single::new(0, &setup.phases[0], &[[0, 2, 0]]).unwrap();
+        setup.terms = vec![Arc::new(single)];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/c", 8.0013),
+        ("g/variance_0_2_0", -0.002),
+        ("g/lorentzian_0_2_0", -0.04),
+        ("pattern/W", 0.004),
+        ("pattern/X", 0.08),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// The second line is broader by U and W and narrower by V.
 const LINE_WIDTHS: Case = Case {
     prepare: |setup| {
@@ -1472,6 +1491,16 @@ fn pitschke_roughness_pulls_are_standard_normal() {
 #[test]
 fn single_reflections_recover_the_truth() {
     recovers_the_truth(&SINGLE);
+}
+
+#[test]
+fn a_narrower_reflection_recovers_the_truth() {
+    recovers_the_truth(&NARROWER);
+}
+
+#[test]
+fn a_narrower_reflection_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&NARROWER, [0.432, 0.705, 1.316]);
 }
 
 #[test]

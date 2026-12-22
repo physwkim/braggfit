@@ -1462,12 +1462,12 @@ impl<'a> Model<'a> {
             }
             // One of each kind, which can have their own widths.
             for first in [0, self.phases[p].hkl.len()] {
-                let Some(&hkl) = indices.get(first) else {
+                if first >= indices.len() {
                     continue;
-                };
+                }
                 for (l, &line) in lines.iter().enumerate() {
                     let top = strength(l).iter().copied().fold(0.0, f64::max);
-                    let ray = Ray {
+                    let ray = |hkl| Ray {
                         phase: p,
                         hkl,
                         magnetic: self.is_magnetic(p, first),
@@ -1476,6 +1476,12 @@ impl<'a> Model<'a> {
                         source: l,
                         two_theta: high,
                     };
+                    // What narrows one reflection at its own angle can be too much at this one.
+                    let mut same = (indices.iter().enumerate())
+                        .filter(|(r, _)| self.is_magnetic(p, *r) == self.is_magnetic(p, first));
+                    let hkl = (same.find(|(_, hkl)| self.fwhm(&ray(**hkl), &at).is_ok()))
+                        .map_or(indices[first], |(_, &hkl)| hkl);
+                    let ray = ray(hkl);
                     let [low, high] = self.fwhm(&ray, &at)?;
                     let factor = match areas {
                         true => 1.0,
@@ -1579,17 +1585,34 @@ impl<'a> Model<'a> {
             .flatten()
     }
 
+    /// Of a line at the angle of `ray`, from all terms together: one alone may be negative.
+    fn widths(&self, ray: &Ray, values: &Values) -> Result<Widths, EngineError> {
+        let widths = self.terms.widths(ray, &values.terms);
+        let refuse = |what: &str, value: f64| {
+            let phase = &self.setup.phases[ray.phase].name;
+            let [h, k, l] = ray.hkl;
+            Err(EngineError::Unsupported(format!(
+                "{phase}: the {what} of {h} {k} {l} and its equivalents is not positive in total: {value:.3e}"
+            )))
+        };
+        match (widths.variance.value, widths.lorentzian.value) {
+            (variance, _) if variance < 0.0 => refuse("Gaussian variance (deg²)", variance),
+            (_, fwhm) if fwhm < 0.0 => refuse("Lorentzian width (degrees)", fwhm),
+            _ => Ok(widths),
+        }
+    }
+
     /// Of both halves of a line that is at the angle of `ray`.
     fn fwhm(&self, ray: &Ray, values: &Values) -> Result<[f64; 2], EngineError> {
         let k = self.shape_of[ray.phase];
-        let widths = self.terms.widths(ray, &values.terms);
+        let widths = self.widths(ray, values)?;
         self.shapes[k].fwhm(ray.two_theta, &widths, &values.shapes[k])
     }
 
     /// [`Shape::excess`] of a line that is at the angle of `ray`.
     fn excess(&self, ray: &Ray, distance: f64, values: &Values) -> Result<f64, EngineError> {
         let k = self.shape_of[ray.phase];
-        let widths = self.terms.widths(ray, &values.terms);
+        let widths = self.widths(ray, values)?;
         self.shapes[k].excess(distance, ray.two_theta, &widths, &values.shapes[k])
     }
 
@@ -2081,7 +2104,7 @@ impl<'a> Model<'a> {
                             two_theta: position,
                             ..ray.clone()
                         };
-                        peaks.widths.push(self.terms.widths(&shifted, &at.terms));
+                        peaks.widths.push(self.widths(&shifted, &at)?);
                         peaks.position.push(position);
                         peaks.shift.push(shift);
                         peaks.intensity.push(scale * factor.value * strength);

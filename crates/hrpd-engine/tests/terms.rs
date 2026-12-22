@@ -201,3 +201,58 @@ fn a_written_rule_needs_coefficients() {
     assert_eq!(Some(rule), HklRule::new([1, -1, 0], 3, 0));
     assert!(read(r#"{"coefficients": [0, 0, 0], "modulus": 3}"#).is_err());
 }
+
+#[test]
+fn a_reflection_is_refused_when_its_width_in_total_is_not_positive() {
+    let mut setup = setup(Vec::new());
+    let single = Single::new(0, &setup.phases[0], &[[1, 1, 1]]).unwrap();
+    setup.terms.push(Arc::new(single));
+    let with = |values: &[(&str, f64)]| {
+        let mut params = initial_parameters(&setup).unwrap();
+        for name in ["U", "V", "X", "Y"] {
+            params.get_mut(&format!("pattern/{name}")).unwrap().value = 0.0;
+        }
+        params.get_mut("pattern/W").unwrap().value = 0.004;
+        for &(name, value) in values {
+            params.get_mut(name).unwrap().value = value;
+        }
+        calculate(&setup, &params).map_err(|error| error.to_string())
+    };
+    let variance = "g/variance_1_1_1";
+    let lorentzian = "g/lorentzian_1_1_1";
+    assert!(with(&[(variance, -0.0039)]).is_ok());
+    assert!(with(&[(lorentzian, -0.0499), ("pattern/X", 0.05)]).is_ok());
+    for (values, what) in [
+        (&[(variance, -0.0041)][..], "Gaussian variance"),
+        (&[(lorentzian, -1.0e-4)], "Lorentzian width"),
+    ] {
+        let error = with(values).unwrap_err();
+        assert!(error.contains(what) && error.contains("g: "), "{error}");
+        assert!(error.contains("of 1 -1 -1 and its equivalents"), "{error}");
+    }
+}
+
+/// From each of these starts the fit tries a variance that is below 0 in total.
+#[test]
+fn a_step_to_a_width_that_is_not_positive_is_rejected() {
+    let mut setup = setup(Vec::new());
+    let single = Single::new(0, &setup.phases[0], &[[1, 1, 1]]).unwrap();
+    setup.terms.push(Arc::new(single));
+    let mut truth = initial_parameters(&setup).unwrap();
+    truth.get_mut("pattern/W").unwrap().value = 0.004;
+    truth.get_mut("g/variance_1_1_1").unwrap().value = -0.0039;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
+    for value in [-0.003, 0.004, 0.3] {
+        let mut start = truth.clone();
+        let param = start.get_mut("g/variance_1_1_1").unwrap();
+        param.value = value;
+        param.state = State::Free {
+            min: None,
+            max: None,
+        };
+        let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        let found = outcome.params["g/variance_1_1_1"].value;
+        assert!((found + 0.0039).abs() < 1.0e-7, "{value}: {found}");
+    }
+}
