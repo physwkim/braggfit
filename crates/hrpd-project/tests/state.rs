@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{Cancel, EngineError, Phase, Setup, State, Status, Weighting};
+use hrpd_engine::{Cancel, EngineError, Line, Phase, Setup, State, Status, Weighting};
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Method, Project};
 
@@ -15,9 +15,8 @@ fn project(max_iterations: usize) -> Project {
             sigma: None,
         },
         weighting: None,
-        wavelength: 1.0,
+        lines: vec![Line::sharp(1.0)],
         polarization: 0.5,
-        kalpha2: None,
         axial: None,
         radius_mm: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],

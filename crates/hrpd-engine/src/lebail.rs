@@ -26,7 +26,7 @@ fn unsupported(reason: impl Into<String>) -> EngineError {
 pub fn lebail(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome, EngineError> {
     let sigma = setup.sigma().ok_or(EngineError::NoWeighting)?;
     let params = apply_ties(params)?;
-    if setup.kalpha2.is_some() {
+    if setup.lines.len() != 1 || setup.lines[0].width > 0.0 {
         return Err(unsupported("Le Bail takes a single wavelength"));
     }
     if setup.axial.is_some() || value_or(&params, "pattern/displacement", 0.0) != 0.0 {
@@ -81,7 +81,7 @@ pub fn lebail(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome
     )
     .map_err(upstream)?;
     let instrument = ConstantWavelengthInstrument {
-        wavelength_angstrom: setup.wavelength,
+        wavelength_angstrom: setup.wavelength(),
         u_deg2: value_or(&params, "pattern/U", 0.0),
         v_deg2: value_or(&params, "pattern/V", 0.0),
         w_deg2: value_or(&params, "pattern/W", 1.0e-3),
@@ -94,7 +94,7 @@ pub fn lebail(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome
         let domain = LatticeReflectionDomain::new(
             current(phase, cell)?,
             lattice_bounds(phase, &params)?,
-            setup.wavelength,
+            setup.wavelength(),
             range(&shifted),
             1.0,
             true,

@@ -78,12 +78,25 @@ pub enum Weighting {
     Unit,
 }
 
-/// Second line of an X-ray doublet, modelled as a companion phase.
+/// One Lorentzian component of the source spectrum.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Kalpha2 {
+pub struct Line {
     pub wavelength: f64,
-    /// Intensity relative to the first line.
-    pub ratio: f64,
+    /// Integrated intensity; only ratios between lines matter.
+    pub weight: f64,
+    /// FWHM in Å; zero for a sharp line.
+    pub width: f64,
+}
+
+impl Line {
+    #[must_use]
+    pub fn sharp(wavelength: f64) -> Self {
+        Self {
+            wavelength,
+            weight: 1.0,
+            width: 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -91,11 +104,12 @@ pub struct Setup {
     pub data: Pattern,
     /// Ignored when the data carry σ.
     pub weighting: Option<Weighting>,
-    pub wavelength: f64,
+    /// Source spectrum, never refined. The first line is the reference: scales, positions
+    /// and Lorentz-polarization factors are expressed at its wavelength.
+    pub lines: Vec<Line>,
     /// Weight of the angle-independent term of the polarization factor
     /// `p + (1-p) cos² 2θ`; 0.5 is unpolarized.
     pub polarization: f64,
-    pub kalpha2: Option<Kalpha2>,
     /// Finger-Cox-Jephcoat sample and receiving-slit half-height over radius; never refined.
     pub axial: Option<[f64; 2]>,
     /// Bragg-Brentano radius; enables `pattern/displacement` (mm).
@@ -106,6 +120,12 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// Wavelength of the reference line.
+    #[must_use]
+    pub fn wavelength(&self) -> f64 {
+        self.lines.first().map_or(f64::NAN, |line| line.wavelength)
+    }
+
     /// The σ used in refinement; `None` until a weighting is chosen.
     #[must_use]
     pub fn sigma(&self) -> Option<Vec<f64>> {

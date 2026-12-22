@@ -8,10 +8,12 @@ use phasesmith_execution::ExecutionPolicy;
 use phasesmith_model::{PatternRecord, RecordId};
 use phasesmith_workflows::*;
 
-use crate::model::{Cancel, Outcome, Param, Params, Phase, Setup, State, Status, Value};
+use crate::model::{Cancel, Line, Outcome, Param, Params, Phase, Setup, State, Status, Value};
 use crate::{EngineError, RFactors, upstream};
 
-const COMPANION: &str = ".ka2";
+/// Separates a phase name from the number of the emission line it is calculated for;
+/// phase names cannot contain it, and the reference line carries no suffix.
+const LINE: char = '.';
 /// Profiles are not truncated: samples entering and leaving a finite support make the
 /// objective discontinuous and stall the refinement on measured data.
 pub(crate) const SUPPORT_FWHM: f64 = 1.0e4;
@@ -31,6 +33,10 @@ pub(crate) fn lattice_name(name: &str) -> &str {
 
 pub(crate) fn value_or(params: &Params, name: &str, default: f64) -> f64 {
     params.get(name).map_or(default, |param| param.value)
+}
+
+fn is_reference(phase_id: &str) -> bool {
+    !phase_id.contains(LINE)
 }
 
 fn parameterization(phase: &Phase) -> Result<LatticeParameterization, EngineError> {
@@ -137,7 +143,7 @@ fn definition(
         coordinate_tolerance: 1.0e-4,
         scattering_model: BuiltInScatteringModel::XrayNonResonant,
         correction_model: IntegratedIntensityCorrectionModel::BraggBrentanoPolarizedLp {
-            wavelength_angstrom: setup.wavelength,
+            wavelength_angstrom: setup.wavelength(),
             polarization: setup.polarization,
         },
     }
@@ -145,6 +151,15 @@ fn definition(
 
 pub(crate) fn range(data: &Pattern) -> [f64; 2] {
     [data.two_theta[0], data.two_theta[data.two_theta.len() - 1]]
+}
+
+/// Cell-length and scale factors that place a phase of the reference wavelength at `line`.
+fn relative(setup: &Setup, line: &Line) -> (f64, f64) {
+    let reference = &setup.lines[0];
+    (
+        reference.wavelength / line.wavelength,
+        line.weight / reference.weight,
+    )
 }
 
 struct Built {
@@ -167,7 +182,7 @@ fn build(setup: &Setup, params: &Params) -> Result<Built, EngineError> {
         pattern.uncertainty = None;
     }
     let instrument = ConstantWavelengthInstrument {
-        wavelength_angstrom: setup.wavelength,
+        wavelength_angstrom: setup.wavelength(),
         u_deg2: value_or(params, "pattern/U", 0.0),
         v_deg2: value_or(params, "pattern/V", 0.0),
         w_deg2: value_or(params, "pattern/W", 1.0e-3),
@@ -187,17 +202,17 @@ fn build(setup: &Setup, params: &Params) -> Result<Built, EngineError> {
             sample_over_radius: sample,
             detector_over_radius: detector,
         });
-    let lambda_ratio = setup.kalpha2.map(|k| setup.wavelength / k.wavelength);
     let mut phases = Vec::new();
     let mut bounds = Vec::new();
     for phase in &setup.phases {
-        let mut companions = vec![(String::new(), 1.0, 1.0)];
-        if let (Some(ratio), Some(kalpha2)) = (lambda_ratio, setup.kalpha2) {
-            companions.push((COMPANION.to_owned(), ratio, kalpha2.ratio));
-        }
         let primary_cell = cell(phase, params)?;
         let primary_bounds = lattice_bounds(phase, params)?;
-        for (suffix, length, intensity) in companions {
+        for (number, line) in setup.lines.iter().enumerate() {
+            let suffix = match number {
+                0 => String::new(),
+                _ => format!("{LINE}{number}"),
+            };
+            let (length, intensity) = relative(setup, line);
             let shifted = current(phase, scaled(primary_cell, length))?;
             let lengths = |values: &[f64]| {
                 values
@@ -221,7 +236,7 @@ fn build(setup: &Setup, params: &Params) -> Result<Built, EngineError> {
             let domain = LatticeReflectionDomain::new(
                 shifted,
                 limit.clone(),
-                setup.wavelength,
+                setup.wavelength(),
                 range(data),
                 1.0,
                 true,
@@ -237,22 +252,29 @@ fn build(setup: &Setup, params: &Params) -> Result<Built, EngineError> {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(upstream)?;
             let id = format!("{}{suffix}", phase.name);
-            phases.push(
-                RietveldPhase::from_lattice_domain(
-                    RecordId::new(&id).map_err(upstream)?,
-                    id,
-                    ids,
-                    definition(
-                        setup,
-                        phase,
-                        params,
-                        scaled(primary_cell, length),
-                        intensity,
-                    ),
-                    domain,
-                )
-                .map_err(upstream)?,
-            );
+            let mut built = RietveldPhase::from_lattice_domain(
+                RecordId::new(&id).map_err(upstream)?,
+                id,
+                ids,
+                definition(
+                    setup,
+                    phase,
+                    params,
+                    scaled(primary_cell, length),
+                    intensity,
+                ),
+                domain,
+            )
+            .map_err(upstream)?;
+            if line.width > 0.0 {
+                // Bragg's law differentiated: Δ(2θ) = 2 tan θ Δλ/λ, a Lorentzian width in tan θ.
+                built = built.with_sample_physics(
+                    RietveldSamplePhysicsModel::IsotropicLorentzianMicrostrain {
+                        microstrain: 2.0 * line.width / line.wavelength,
+                    },
+                );
+            }
+            phases.push(built);
             bounds.push(Some(limit));
         }
     }
@@ -325,7 +347,7 @@ const INSTRUMENT: [(&str, RietveldInstrumentParameter); 7] = [
 fn name_of(key: &ParameterKey, background: &mut usize) -> Result<(String, String), EngineError> {
     let owner = key.owner_id();
     let name = key.name();
-    let split = |phase: &str| phase.strip_suffix(COMPANION).unwrap_or(phase).to_owned();
+    let split = |phase: &str| phase.split(LINE).next().unwrap_or(phase).to_owned();
     Ok(match key.module() {
         "instrument" => {
             let parameter = INSTRUMENT
@@ -431,7 +453,7 @@ pub fn initial_parameters(setup: &Setup) -> Result<Params, EngineError> {
     let mut background = 0;
     for spec in layout.parameters().specs() {
         let (name, phase) = name_of(spec.key(), &mut background)?;
-        if !phase.ends_with(COMPANION) {
+        if is_reference(&phase) {
             params.insert(
                 name,
                 Param {
@@ -568,7 +590,7 @@ pub fn rietveld(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outco
     let primary = |name: &str| {
         names
             .iter()
-            .position(|(n, phase)| n == name && !phase.ends_with(COMPANION))
+            .position(|(n, phase)| n == name && is_reference(phase))
     };
     for name in params.keys().filter(|name| used(name)) {
         if primary(name).is_none() {
@@ -583,12 +605,15 @@ pub fn rietveld(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outco
         let param = params
             .get(name)
             .ok_or_else(|| EngineError::UnknownParameter(name.clone()))?;
-        let companion = phase.ends_with(COMPANION);
-        let factor = match (companion, setup.kalpha2) {
-            (true, Some(k)) if ["a", "b", "c"].contains(&&*field(name)) => {
-                setup.wavelength / k.wavelength
-            }
-            (true, Some(k)) if field(name) == "scale" => k.ratio,
+        let companion = !is_reference(phase);
+        let number = phase
+            .split_once(LINE)
+            .map_or(Ok(0), |(_, number)| number.parse::<usize>())
+            .map_err(upstream)?;
+        let (length, intensity) = relative(setup, &setup.lines[number]);
+        let factor = match &*field(name) {
+            "a" | "b" | "c" => length,
+            "scale" => intensity,
             _ => 1.0,
         };
         let fixed = || -> Result<Constraint, EngineError> {
@@ -654,8 +679,7 @@ pub fn rietveld(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outco
     let mut refined = params.clone();
     let mut phases = setup.phases.clone();
     for (number, phase) in phases.iter_mut().enumerate() {
-        let step = if setup.kalpha2.is_some() { 2 } else { 1 };
-        let definition = &result.input.phases[number * step].definition();
+        let definition = &result.input.phases[number * setup.lines.len()].definition();
         phase.structure.cell = definition.cell;
         for (index, site) in phase.structure.sites.iter_mut().enumerate() {
             site.fractional_xyz = definition.fractional_xyz[index];

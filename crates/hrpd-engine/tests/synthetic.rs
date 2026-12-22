@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use hrpd_engine::{Cancel, Params, Phase, Setup, State, Status, Weighting, lebail, rietveld};
+use hrpd_engine::{Cancel, Line, Params, Phase, Setup, State, Status, Weighting, lebail, rietveld};
 use hrpd_io::Pattern;
 
 const TRUTH: [(&str, f64); 19] = [
@@ -71,9 +71,8 @@ fn blank_setup() -> Setup {
             sigma: None,
         },
         weighting: Some(Weighting::Sqrt),
-        wavelength: 1.2,
+        lines: vec![Line::sharp(1.2)],
         polarization: 0.5,
-        kalpha2: None,
         axial: None,
         radius_mm: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],

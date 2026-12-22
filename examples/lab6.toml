@@ -5,14 +5,33 @@
 file = "../data/nist660c/100a.xye"
 
 [instrument]
-# Cu Kα1 and Kα2, Hölzer et al., Phys. Rev. A 56 (1997) 4554.
-wavelength = 1.5405929
-kalpha2 = { wavelength = 1.5444140, ratio = 0.5 }
 # cos²(2·26.6°) graphite monochromator: p = 1 / (1 + cos² 2θm).
 polarization = 0.5557
 # Finger-Cox-Jephcoat S/L and H/L, held fixed.
 axial = [0.02, 0.02]
 radius_mm = 217.5
+
+# Cu Kα as four Lorentzian lines: Mendenhall et al., J. Phys. B 50 (2017) 115004, Table IV.
+# Weight is the integrated area, width the FWHM in Å.
+[[instrument.line]]
+wavelength = 1.5405925
+weight = 3.91
+width = 4.36e-4
+
+[[instrument.line]]
+wavelength = 1.5410769
+weight = 0.474
+width = 5.58e-4
+
+[[instrument.line]]
+wavelength = 1.5443873
+weight = 1.53
+width = 4.87e-4
+
+[[instrument.line]]
+wavelength = 1.5446782
+weight = 0.754
+width = 6.30e-4
 
 [model]
 background_terms = 8

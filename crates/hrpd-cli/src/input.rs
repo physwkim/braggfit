@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hrpd_engine::{Kalpha2, Phase, Setup, State, Weighting};
+use hrpd_engine::{Line, Phase, Setup, State, Weighting};
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
 use serde::Deserialize;
@@ -37,9 +37,11 @@ struct Data {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Instrument {
-    wavelength: f64,
+    /// A single sharp line; exclusive with `lines`.
+    wavelength: Option<f64>,
+    #[serde(default, rename = "line")]
+    lines: Vec<LineEntry>,
     polarization: Polarization,
-    kalpha2: Option<Doublet>,
     axial: Option<[f64; 2]>,
     radius_mm: Option<f64>,
 }
@@ -61,9 +63,38 @@ enum Applied {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Doublet {
+struct LineEntry {
     wavelength: f64,
-    ratio: f64,
+    weight: f64,
+    #[serde(default)]
+    width: f64,
+}
+
+impl Instrument {
+    fn lines(&self) -> Result<Vec<Line>, Error> {
+        let positive = |v: f64| v.is_finite() && v > 0.0;
+        match (self.wavelength, self.lines.as_slice()) {
+            (Some(wavelength), []) if positive(wavelength) => Ok(vec![Line::sharp(wavelength)]),
+            (None, [_, ..]) => self
+                .lines
+                .iter()
+                .map(|l| {
+                    if !positive(l.wavelength)
+                        || !positive(l.weight)
+                        || !(l.width == 0.0 || positive(l.width))
+                    {
+                        return Err("an instrument.line needs a positive wavelength and weight and a non-negative width".into());
+                    }
+                    Ok(Line {
+                        wavelength: l.wavelength,
+                        weight: l.weight,
+                        width: l.width,
+                    })
+                })
+                .collect(),
+            _ => Err("instrument needs a positive wavelength or one or more lines, not both".into()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -133,16 +164,12 @@ impl Input {
         let mut project = Project::new(Setup {
             data,
             weighting: None,
-            wavelength: instrument.wavelength,
+            lines: instrument.lines()?,
             // p = 1 leaves the Lorentz factor alone.
             polarization: match instrument.polarization {
                 Polarization::Fraction(p) => p,
                 Polarization::Applied(Applied::Corrected) => 1.0,
             },
-            kalpha2: instrument.kalpha2.as_ref().map(|k| Kalpha2 {
-                wavelength: k.wavelength,
-                ratio: k.ratio,
-            }),
             axial: instrument.axial,
             radius_mm: instrument.radius_mm,
             phases,

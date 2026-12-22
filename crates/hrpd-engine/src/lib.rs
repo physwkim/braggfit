@@ -7,7 +7,7 @@ mod stats;
 
 pub use lebail::lebail;
 pub use model::{
-    Cancel, Kalpha2, Outcome, Param, Params, Phase, Setup, Site, State, Status, Value, Weighting,
+    Cancel, Line, Outcome, Param, Params, Phase, Setup, Site, State, Status, Value, Weighting,
 };
 pub use rietveld::{Calculation, calculate, initial_parameters, rietveld};
 pub use stats::RFactors;
