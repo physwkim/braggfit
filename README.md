@@ -306,6 +306,27 @@ and `<phase>/<atom>/occ_c1`, `occ_s1`, `x_c1`, `x_s1` and so on, `mx` to `mz` fo
 its waves; only those that the operations leave free exist. Without an operation that turns x₄ round, the data do not
 determine where an incommensurate wave starts: fix one of its parts.
 
+Integrated intensities, of a single crystal or a powder, take the place of a pattern, alone or beside patterns:
+
+```toml
+[data]                               # or [pattern.data]; no sampling
+file = "crystal.hkl"
+weighting = { shelx = { a = 0.05, b = 0.2 } }   # w = 1 / (σ² + (aP)² + bP), P = (max(I, 0) + 2 I_calc) / 3
+excluded = [[17, 17]]                # like min and max, places in the list, from 1
+[data.intensities]
+format = "hklf4"                     # "hklf3", "hklf5", "fullprof", or "columns": h k l I σ
+twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of domain 2, 3, …
+# kind = "powder"                    # with the multiplicity and Lorentz factor of a powder; "crystal" without it
+# phase = "PbSO4"                    # needed with several phases
+```
+
+Without `weighting` the weights are 1/σ². The wavelength is that of the file unless `[instrument]` has one.
+X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
+the domains, the first being the rest; `hklf5` brings the domains itself. Equivalent reflections are not merged.
+`extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
+phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
+on patterns and powder lists.
+
 X-ray form factors come from the table of Waasmaier and Kirfel, by element and charge. `form_factors` under `[[phase]]`
 sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
 s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.
@@ -463,6 +484,7 @@ Known limits:
   allowed. Another published sample has the refined `a` within 0.03 %. The size ratio of the CeO2 round robin is
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
+- Lists of intensities know no λ/2 share, no white beam, no flipping ratios and none of the terms c, d, e of SHELX weights.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.
 
