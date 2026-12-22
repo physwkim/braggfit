@@ -23,13 +23,14 @@ fn read(text: &str) {
     if let Ok(reading) = Pcr::parse(text) {
         let again = Pcr::parse(&reading.pcr.to_string());
         assert!(again.is_ok_and(|a| a.pcr == reading.pcr), "{text}");
-        let two_theta: Vec<f64> = (1..160).map(f64::from).collect();
-        let data = Data {
-            intensity: vec![1.0; two_theta.len()],
-            two_theta,
-            sigma: None,
-        };
-        for pattern in 1..=reading.pcr.patterns.len() {
+        for (pattern, of) in (1..).zip(&reading.pcr.patterns) {
+            let unit = if of.flight.is_some() { 100.0 } else { 1.0 };
+            let two_theta: Vec<f64> = (1..160).map(|i| unit * f64::from(i)).collect();
+            let data = Data {
+                intensity: vec![1.0; two_theta.len()],
+                two_theta,
+                sigma: None,
+            };
             for drop_unsupported in [false, true] {
                 let options = Options {
                     pattern: Some(pattern),
@@ -111,6 +112,13 @@ fn single_pattern() {
 #[test]
 fn several_patterns() {
     let text = include_str!("data/two-patterns.pcr");
+    read_all(&damage(text, 1));
+    read_all(&garble(text));
+}
+
+#[test]
+fn times_of_flight() {
+    let text = include_str!("data/flight.pcr");
     read_all(&damage(text, 1));
     read_all(&garble(text));
 }

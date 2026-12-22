@@ -1,4 +1,4 @@
-//! What a control file says, for constant wavelength powder patterns.
+//! What a control file says, for powder patterns with constant wavelengths or by time of flight.
 //!
 //! The numbers of patterns, phases, atoms and so on are the lengths of the lists. Fields bear
 //! the names of the FullProf manual.
@@ -124,6 +124,12 @@ record! {
     }
 }
 record! {
+    /// Line 14 of a pattern by time of flight: t = Zero + Dtt1 d + Dtt2 d² + Dtt_1overd/d (µs).
+    FlightLaw: Param {
+        zero "Zero", dtt1 "Dtt1", dtt2 "Dtt2", dtt_1overd "Dtt_1overd",
+    }
+}
+record! {
     /// Line 15.
     Microabsorption: Param {
         p0 "P0", cp "Cp", tau "Tau",
@@ -177,6 +183,18 @@ record! {
     Shape: Param {
         pref1 "Pref1", pref2 "Pref2", asy1 "Asy1", asy2 "Asy2", asy3 "Asy3", asy4 "Asy4",
         s_l "S_L", d_l "D_L",
+    }
+}
+record! {
+    /// What lines 26 to 33 have for time of flight alone.
+    FlightProfile: Param {
+        extinc "Extinc",
+        sigma2 "Sigma-2", sigma1 "Sigma-1", sigma0 "Sigma-0", sigma_q "Sigma-Q",
+        g_strain "Iso-GStrain", g_size "Iso-GSize", l_size "Ani-LSize",
+        gamma2 "Gamma-2", gamma1 "Gamma-1", gamma0 "Gamma-0", l_str "LStr", l_siz "LSiz",
+        alph0 "alph0", beta0 "beta0", alph1 "alph1", beta1 "beta1", alph_q "alphQ",
+        beta_q "betaQ",
+        abs1 "ABS1", abs2 "ABS2",
     }
 }
 record! {
@@ -239,7 +257,10 @@ pub struct Pattern {
     pub output: At<PatternOutput>,
     /// Name of a file with points of the profile, there when `Ipr` is −2.
     pub points: Option<At<String>>,
+    /// With time of flight there are only `Bkpos` and `Wdt`.
     pub optics: At<Optics>,
+    /// There when `Uni` is 1; `shifts` are then zero.
+    pub flight: Option<Flight>,
     /// All zero when the file leaves it to the data.
     pub range: At<Range>,
     pub background: Background,
@@ -251,12 +272,21 @@ pub struct Pattern {
     pub plot: Option<At<Vec<i32>>>,
 }
 
+/// A detector bank at a pulsed neutron source.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flight {
+    pub iabscor: At<i32>,
+    pub law: FlightLaw,
+    /// Scattering angle (degrees).
+    pub two_theta: At<Number>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Background {
     /// In powers of 2θ/Bkpos − 1: 6 coefficients; with `Nba` = −3 the powers up to 8, 1/T, 1/T²
     /// and 1/T³.
     Polynomial(Vec<Param>),
-    /// `Nba` = −4: Σ cₖ cos(k·2θ), 18 coefficients.
+    /// `Nba` = −4: Σ cₖ cos(k·2θ), 18 coefficients; with time of flight cos(k·πt/t_last).
     Cosine(Vec<Param>),
     /// `Nba` = −5, 24 coefficients; T₁ runs from −1 at the first point to 1 at the last.
     Chebyshev(Vec<Param>),
@@ -440,6 +470,8 @@ pub struct Contribution {
     pub right: Vec<Param>,
     pub cell: Cell,
     pub shape: Shape,
+    /// There with time of flight; `widths` are then zero, and `shape` but for the orientation.
+    pub flight: Option<FlightProfile>,
     /// Whether the file has `S_L D_L`, which are zero otherwise.
     pub axial: bool,
     /// U2, V2, W2, there when `Ratio` is negative.

@@ -1031,6 +1031,8 @@ fn single(
         let hkl: [i32; 3] = std::array::from_fn(|i| given[i] as i32);
         let refused = if given.iter().any(|v| v.fract() != 0.0) || hkl == [0; 3] {
             Some("its indices are not three integers")
+        } else if npr == 9 {
+            Some("is not supported with time of flight")
         } else if npr != 7 {
             Some("counts with Npr = 7 only")
         } else if given[3] != 0.0 {

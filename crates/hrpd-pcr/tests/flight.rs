@@ -1,0 +1,268 @@
+//! Neutron times of flight.
+
+use std::f64::consts::PI;
+
+use hrpd_pcr::{Conversion, Input, Options, Pcr, convert_with};
+
+const BANKS: &str = include_str!("data/flight.pcr");
+
+fn with(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old}");
+    text.replace(old, new)
+}
+
+fn read(text: &str) -> Pcr {
+    let reading = Pcr::parse(text).unwrap_or_else(|issue| panic!("{issue}"));
+    assert_eq!(
+        Pcr::parse(&reading.pcr.to_string()).unwrap().pcr,
+        reading.pcr
+    );
+    reading.pcr
+}
+
+fn unread(text: &str) -> String {
+    Pcr::parse(text).unwrap_err().to_string()
+}
+
+struct Project {
+    conversion: Conversion,
+    toml: toml::Table,
+}
+
+impl Project {
+    fn notes(&self) -> String {
+        let notes = self.conversion.notes.iter();
+        notes.map(|n| format!("{n}\n")).collect()
+    }
+
+    fn entry(&self, name: &str) -> &toml::Value {
+        let parameters = &self.toml["parameters"];
+        parameters.get(name).unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    #[track_caller]
+    fn is(&self, name: &str, value: f64) {
+        let ours = self.entry(name)["value"].as_float().unwrap();
+        assert!((ours - value).abs() < 1.0e-9, "{name}: {ours} for {value}");
+    }
+
+    fn is_free(&self, name: &str) -> bool {
+        self.entry(name).get("refine").is_some()
+    }
+}
+
+fn attempt(text: &str, options: &Options) -> Result<Project, String> {
+    let conversion = convert_with(&read(text), &[Input::default()], options)
+        .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())?;
+    let toml = conversion.files[0].1.parse().unwrap();
+    Ok(Project { conversion, toml })
+}
+
+fn project(text: &str) -> Project {
+    attempt(text, &Options::default()).unwrap_or_else(|reasons| panic!("{reasons}"))
+}
+
+fn dropping(text: &str) -> Project {
+    let options = Options {
+        drop_unsupported: true,
+        ..Options::default()
+    };
+    attempt(text, &options).unwrap_or_else(|reasons| panic!("{reasons}"))
+}
+
+fn refusal(text: &str) -> String {
+    attempt(text, &Options::default()).err().expect("converted")
+}
+
+#[test]
+fn both_banks_are_read() {
+    let pcr = read(BANKS);
+    let flight = pcr.patterns[0].flight.unwrap();
+    assert_eq!(flight.law.dtt_1overd.item.value.get(), 0.25);
+    assert_eq!(flight.two_theta.item.get(), 150.0);
+    assert_eq!(flight.iabscor.item, 1);
+    let phase = |phase: usize, pattern: usize| {
+        let contribution = pcr.phases[phase].contributions[pattern].as_ref().unwrap();
+        contribution.flight.unwrap()
+    };
+    assert_eq!(phase(0, 0).alph1.item.parameter(), 10);
+    assert_eq!(phase(0, 0).l_siz.item.value.get(), 0.125);
+    // Without alphQ and betaQ.
+    assert_eq!(phase(0, 1).beta1.item.value.get(), 0.015);
+}
+
+#[test]
+fn an_older_calibration_has_no_term_in_1_over_d() {
+    let old = "    -1.000    0.00  4500.000   41.00     0.000    0.00     0.000   0.00    90.000\n";
+    let line = "    -1.000    0.00  4500.000   41.00     0.000    0.00    90.000\n";
+    assert_eq!(read(&with(BANKS, old, line)), read(BANKS));
+    let line = "    -1.000    0.00  4500.000   41.00     0.000    0.00    0.0  90.000\n";
+    assert!(unread(&with(BANKS, old, line)).contains("2ThetaBank"));
+}
+
+#[test]
+fn banks_have_a_calibration_in_place_of_a_wavelength() {
+    let p = project(BANKS);
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    let instrument = &patterns[1]["instrument"];
+    assert_eq!(instrument["radiation"].as_str(), Some("neutron"));
+    assert!(instrument.get("wavelength").is_none());
+    let bank = &instrument["time_of_flight"];
+    assert_eq!(bank["two_theta"].as_float(), Some(90.0));
+    assert_eq!(bank["dif_c"].as_float(), Some(4500.0));
+    for (name, value) in [
+        ("p1/zero", 2.5),
+        ("p1/difC", 6000.0),
+        ("p1/difA", -1.5),
+        ("p1/difB", 0.25),
+        ("p2/difC", 4500.0),
+    ] {
+        p.is(name, value);
+    }
+    let free = ["p1/zero", "p1/difA", "p2/difC"];
+    assert!(free.iter().all(|name| p.is_free(name)));
+    assert!(!p.is_free("p1/difC"));
+}
+
+#[test]
+fn widths_of_the_sample_add_to_those_of_the_instrument() {
+    let p = project(BANKS);
+    for (name, value) in [
+        ("sigma2", 5.0),
+        ("sigma1", 35.0),
+        ("sigma0", 2.0),
+        ("gamma2", 0.625),
+        ("gamma1", 4.0),
+        ("gamma0", 0.25),
+        ("alpha0", 0.1),
+        ("alpha1", 0.2),
+        ("beta0", 0.03),
+        ("beta1", 0.01),
+    ] {
+        p.is(&format!("p1/{name}"), value);
+    }
+    let free = ["p1/sigma1", "p1/gamma1", "p1/alpha1"];
+    assert!(free.iter().all(|name| p.is_free(name)));
+    assert!(!p.is_free("p1/sigma2"));
+}
+
+#[test]
+fn scales_are_a_hundredth() {
+    let p = project(BANKS);
+    p.is("p1/Nickel_in_both/scale", 0.5);
+    p.is("p2/Nickel_in_both/scale", 0.2);
+    p.is("p1/Cubic_in_the_second/scale", 0.0);
+}
+
+#[test]
+fn absorption_depends_on_the_wavelength() {
+    let p = project(BANKS);
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    let bank = |i: usize| &patterns[i]["instrument"]["time_of_flight"]["absorption"];
+    assert!(bank(0).get("plate").is_some());
+    // The way through a plate at 150° is 1 + 1/|cos 150°| times its thickness.
+    let part = 2.0 / (1.0 + 2.0 / 3.0f64.sqrt());
+    p.is("p1/muT", 0.02 * part);
+    p.is("p1/muT_per_A", 0.05 * part);
+    assert!(p.is_free("p1/muT_per_A") && !p.is_free("p1/muT"));
+    assert_eq!(bank(1)["cylinder"]["per_angstrom"].as_float(), Some(0.06));
+    p.is("p2/muR_per_A", 0.06);
+    assert!(p.is_free("p2/muR_per_A"));
+}
+
+#[test]
+fn a_cosine_background_ends_at_half_a_turn() {
+    let text = with(
+        BANKS,
+        "  -1   9   0   0   0   1",
+        "  -1   9  -4   0   0   1",
+    );
+    let zeros = "0.0 0.0 0.0 0.0 0.0 0.0\n";
+    let more = format!("{}\n", [zeros; 4].concat());
+    let text = with(
+        &text,
+        "       31.00        0.00        0.00        0.00        0.00        0.00\n",
+        &format!("{zeros}{more}"),
+    );
+    let options = Options {
+        pattern: Some(1),
+        ..Options::default()
+    };
+    let p = attempt(&text, &options).unwrap_or_else(|reasons| panic!("{reasons}"));
+    let background = |t: f64| {
+        let x = (2.0 * t - 21000.0) / 15000.0;
+        let terms = p.toml["model"]["background_terms"].as_integer().unwrap();
+        let term = |k: i64| {
+            let name = format!("pattern/background/{k}");
+            p.entry(&name)["value"].as_float().unwrap() * (k as f64 * x.acos()).cos()
+        };
+        (0..terms).map(term).sum::<f64>()
+    };
+    for t in [3000.0, 7000.0, 12000.0, 18000.0] {
+        let turn = PI * t / 18000.0;
+        let program = 30.0 - 5.0 * turn.cos() + 2.0 * (2.0 * turn).cos();
+        assert!((background(t) - program).abs() < 0.1, "{t}");
+    }
+}
+
+#[test]
+fn a_pattern_has_one_width_for_all_phases() {
+    let phase = BANKS.find("Cubic in the second").unwrap();
+    let (before, after) = BANKS.split_at(phase);
+    let text = format!(
+        "{before}{}",
+        with(after, "       60.0000", "       70.0000")
+    );
+    assert!(refusal(&text).contains("Sigma-1: differs between the phases"));
+    dropping(&text).is("p2/sigma1", 60.0);
+}
+
+#[test]
+fn terms_without_a_counterpart_are_left_out_on_request() {
+    let sigma = "        2.0000        0.0000        5.0000";
+    let pulse = "    0.010000    0.000000    0.000000";
+    for (old, new, item) in [
+        (
+            sigma,
+            "        2.0000        9.0000        5.0000",
+            "Sigma-Q",
+        ),
+        (pulse, "    0.010000    0.100000    0.000000", "alphQ"),
+        (pulse, "    0.010000    0.000000    0.100000", "betaQ"),
+        (
+            "   50.000        0.0000",
+            "   50.000        3.0000",
+            "Extinc",
+        ),
+        ("40.00     1\n", "40.00     3\n", "Iabscor"),
+        (
+            "0.250   0.00   150.000",
+            "0.250   0.00    60.000",
+            "Iabscor",
+        ),
+    ] {
+        let text = with(BANKS, old, new);
+        assert!(refusal(&text).contains(item), "{item}");
+        assert!(dropping(&text).notes().contains(item), "{item}");
+    }
+}
+
+#[test]
+fn other_kinds_of_pattern_are_refused() {
+    let first = "  -1   9   0   0   0   1   0   0   0   0   1";
+    for (new, item) in [
+        ("  -1  10   0   0   0   1   0   0   0   0   1", "Npr"),
+        ("  -1  13   0   0   0   1   0   0   0   0   1", "Npr"),
+        ("   1   9   0   0   0   1   0   0   0   0   1", "Job"),
+        ("  -1   9   0   0   0   1   0   0   0   0   0", "Job"),
+        ("  -1   9   0   0   0   1   0   0   0   0   2", "Uni"),
+        ("   1   9   0   0   0   1   0   0   0   0   0", "Npr"),
+    ] {
+        let reason = unread(&with(BANKS, first, new));
+        assert!(reason.contains(item), "{reason}");
+    }
+    let size = "        4.0000       30.0000        2.0000        0.0000        5.0000        \
+                1.0000        0.0000    0";
+    let text = with(BANKS, size, &format!("{}1", &size[..size.len() - 1]));
+    assert!(unread(&text).contains("Size-Model"));
+}

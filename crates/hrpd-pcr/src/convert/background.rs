@@ -57,8 +57,8 @@ impl Background {
     }
 
     /// The function of 2θ and, where it is a polynomial, its number of terms. `scan` is the range
-    /// of the data the program reads.
-    fn function(&self, origin: f64, scan: [f64; 2]) -> (Function, Option<usize>) {
+    /// of the data the program reads, `half` where the first cosine is −1.
+    fn function(&self, origin: f64, half: f64, scan: [f64; 2]) -> (Function, Option<usize>) {
         let parameters = self.smooth();
         let c = values(parameters);
         let terms = used(parameters);
@@ -67,7 +67,7 @@ impl Background {
                 let function = move |x: f64| {
                     let terms = c.iter().enumerate();
                     terms
-                        .map(|(k, c)| c * (k as f64 * x.to_radians()).cos())
+                        .map(|(k, c)| c * (k as f64 * PI * x / half).cos())
                         .sum()
                 };
                 (Box::new(function), None)
@@ -88,8 +88,8 @@ impl Background {
     }
 
     /// Series over `range` of what is not a term of the engine by itself.
-    pub fn series(&self, origin: f64, scan: [f64; 2], range: [f64; 2]) -> Series {
-        let (function, terms) = self.function(origin, scan);
+    pub fn series(&self, origin: f64, half: f64, scan: [f64; 2], range: [f64; 2]) -> Series {
+        let (function, terms) = self.function(origin, half, scan);
         let [low, high] = range;
         let nodes: Vec<(f64, f64)> = (0..NODES)
             .map(|i| {

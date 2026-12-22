@@ -4,7 +4,8 @@ use std::fmt::{self, Display, Formatter};
 
 use crate::model::*;
 use crate::read::{
-    LINE_4, LINE_4_COMMON, LINE_4_PATTERN, LINE_7, LINE_9, LINE_19, LINE_19_1, LINE_19_COMMON,
+    FLIGHT_OPTICS, IABSCOR, LINE_4, LINE_4_COMMON, LINE_4_PATTERN, LINE_7, LINE_9, LINE_19,
+    LINE_19_1, LINE_19_COMMON,
 };
 use crate::text::Number;
 
@@ -101,7 +102,14 @@ impl Display for Pcr {
             writeln!(f, "{}", name.item)?;
         }
         for p in patterns {
-            row(f, Optics::LABELS, |name| string(p.optics.item.get(name)))?;
+            let own = |name: &str| string(p.optics.item.get(name));
+            match &p.flight {
+                None => row(f, Optics::LABELS, own)?,
+                Some(flight) => row(f, FLIGHT_OPTICS, |name| match name {
+                    IABSCOR => string(Some(flight.iabscor.item)),
+                    _ => own(name),
+                })?,
+            }
         }
         for command in &self.commands {
             writeln!(f, "{}", command.item)?;
@@ -133,11 +141,17 @@ impl Display for Pcr {
         }
         writeln!(f, "{}", self.refined.item)?;
         for p in patterns {
-            let shifts = p.shifts.values();
+            let shifts = match &p.flight {
+                None => p.shifts.values(),
+                Some(flight) => flight.law.values(),
+            };
             for value in pairs(&shifts) {
                 write!(f, " {value}")?;
             }
-            writeln!(f, " {}", i32::from(p.microabsorption.is_some()))?;
+            match &p.flight {
+                None => writeln!(f, " {}", i32::from(p.microabsorption.is_some()))?,
+                Some(flight) => writeln!(f, " {}", flight.two_theta.item)?,
+            }
             if let Some(values) = p.microabsorption {
                 line(f, pairs(&values.values()))?;
             }
@@ -428,13 +442,25 @@ fn rigid_atom(f: &mut Formatter, atom: &Atom) -> fmt::Result {
 }
 
 fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
-    coded_with(f, &c.sample.values(), c.strain_model.item)?;
-    coded_with(f, &c.widths.values(), c.size_model.item)?;
-    if !c.right.is_empty() {
-        coded(f, &c.right)?;
+    let mut sample = c.sample.values();
+    if let Some(flight) = &c.flight {
+        let own = flight.values();
+        sample[1] = own[0];
+        coded_with(f, &sample, c.strain_model.item)?;
+        coded_with(f, &own[1..8], c.size_model.item)?;
+        coded(f, &own[8..13])?;
+        coded(f, &c.cell.values())?;
+        coded(f, &[&[c.shape.pref1, c.shape.pref2], &own[13..19]].concat())?;
+        line(f, pairs(&own[19..]))?;
+    } else {
+        coded_with(f, &sample, c.strain_model.item)?;
+        coded_with(f, &c.widths.values(), c.size_model.item)?;
+        if !c.right.is_empty() {
+            coded(f, &c.right)?;
+        }
+        coded(f, &c.cell.values())?;
+        coded(f, &c.shape.values()[..if c.axial { 8 } else { 6 }])?;
     }
-    coded(f, &c.cell.values())?;
-    coded(f, &c.shape.values()[..if c.axial { 8 } else { 6 }])?;
     if !c.second.is_empty() {
         coded(f, &c.second)?;
     }

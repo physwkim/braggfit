@@ -2,6 +2,7 @@
 
 mod anisotropy;
 mod background;
+mod flight;
 mod links;
 mod magnetic;
 mod peaks;
@@ -235,7 +236,7 @@ impl Setting<'_> {
     }
 
     fn is_neutron(&self) -> bool {
-        [1, 3].contains(&self.pattern.control.item.job)
+        [1, 3].contains(&self.pattern.control.item.job.abs())
     }
 }
 
@@ -347,6 +348,12 @@ fn files(
         settings.push(setting);
     }
     let own_widths = settings.iter().any(peaks::own_widths);
+    if own_widths && let Some(bank) = settings.iter().find(|s| s.pattern.flight.is_some()) {
+        let reason = "phases with widths of their own in another pattern, which a project cannot \
+                      have beside time of flight";
+        log.fatal(bank.line(), "Uni", reason);
+        return None;
+    }
 
     let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item);
     if !links.is_active() {
@@ -500,7 +507,10 @@ fn pattern_tables(
         _ => {}
     }
     write!(tables, "\n[{}]\n", setting.table("instrument")).ok()?;
-    let intensity = optics(setting, options, &mut tables, links, log)?;
+    let intensity = match &setting.pattern.flight {
+        Some(flight) => flight::optics(setting, flight, &mut tables, links, log)?,
+        None => optics(setting, options, &mut tables, links, log)?,
+    };
     let mut terms = 1;
     let parts = background(setting, &data, &mut terms, links, log);
     if setting.scope.is_none() {
@@ -509,7 +519,9 @@ fn pattern_tables(
     if !parts.is_empty() {
         write!(tables, "\n[{}]\n{parts}", setting.table("background")).ok()?;
     }
-    if own_widths {
+    if setting.pattern.flight.is_some() {
+        flight::widths(setting, links, log);
+    } else if own_widths {
         for label in ["U", "V", "W", "X", "Y"] {
             links.set(format!("pattern/{label}"), 0.0);
         }
@@ -555,7 +567,10 @@ fn pattern_tables(
             links.set(&name, unit.of(scale.item.value.get()));
             links.refine(&name, scale, unit, log);
         }
-        let shape = peaks::shape(setting, member, links, log);
+        let shape = match setting.pattern.flight {
+            Some(_) => None,
+            None => peaks::shape(setting, member, links, log),
+        };
         if own_widths {
             peaks::widths(setting, name, contribution, links, log);
         }
@@ -638,7 +653,7 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
         line,
         item: control,
     } = pattern.control;
-    if !(0..=3).contains(&control.job) {
+    if pattern.flight.is_none() && !(0..=3).contains(&control.job) {
         let reason = format!("{}: only constant wavelengths, 0 to 3", control.job);
         log.fatal(line, "Job", reason);
     }
@@ -1087,6 +1102,10 @@ fn background(
         _ => {}
     }
     let mut keys = String::new();
+    if let (Some(_), Background::Debye { .. }) = (&setting.pattern.flight, given) {
+        log.fatal(line, "Nba", "a diffuse background with time of flight");
+        return keys;
+    }
     if let Background::Debye {
         amplitudes,
         distances,
@@ -1120,7 +1139,11 @@ fn background(
         log.fatal(setting.pattern.optics.line, "Bkpos", "is zero");
         return keys;
     }
-    let series = given.series(origin, data.scan, range);
+    let half = match setting.pattern.flight {
+        Some(_) => data.scan[1],
+        None => 180.0,
+    };
+    let series = given.series(origin, half, data.scan, range);
     if series.deviation > 0.0 {
         let reason = format!(
             "fitted with {} Chebyshev terms, off by up to {:.3}",
@@ -1240,7 +1263,9 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         line,
         item: control,
     } = contribution.control;
-    let own: &[i32] = if setting.is_neutron() {
+    let own: &[i32] = if setting.pattern.flight.is_some() {
+        &[0, -1, -3]
+    } else if setting.is_neutron() {
         &[0, 1, 3]
     } else {
         &[0, 2]
@@ -1590,6 +1615,10 @@ fn structure(
     }
     if let Some(amount) = listed(phase) {
         let line = phase.control.line;
+        if setting.pattern.flight.is_some() {
+            let reason = "constant relative intensities with time of flight";
+            log.fatal(line, "Jbt", reason);
+        }
         if contribution.control.item.irf != 2 {
             log.fatal(
                 line,

@@ -45,11 +45,18 @@ pub(crate) const LINE_19_1: &[&str] = &[
     "N_Domains",
 ];
 
+pub(crate) const IABSCOR: &str = "Iabscor";
+pub(crate) const FLIGHT_OPTICS: &[&str] = &["Bkpos", "Wdt", IABSCOR];
+const FLIGHT_SAMPLE: &[&str] = &["Scale", "Extinc", "Bov", "Str1", "Str2", "Str3"];
+
 /// Items that need not be whole numbers.
 const REAL: &[&str] = &[
     "Eps", "R_at", "R_an", "R_pr", "R_gl", "Thmin", "Step", "Thmax", "PSD", "Sent0", "Pr1", "Pr2",
     "Pr3", "ATZ", "Brind", "RMua", "RMub", "RMuc", "Ph_Shift",
 ];
+
+/// `Npr` of the pseudo-Voigt function convoluted with back-to-back exponentials.
+const BACK_TO_BACK: i32 = 9;
 
 struct Row {
     line: usize,
@@ -243,21 +250,27 @@ fn head(row: &Row) -> Result<Head> {
             "refinement of integrated intensities is not supported",
         ));
     }
-    if control.uni != 0 {
-        let what = if control.uni == 1 {
-            "time of flight"
-        } else {
-            "energy"
-        };
-        return Err(row.issue("Uni", format!("{what} patterns are not supported")));
-    }
-    if !(0..=3).contains(&control.job) {
+    if control.uni == 1 {
+        if ![-1, -3].contains(&control.job) {
+            let reason = format!("{} is not neutron time of flight", control.job);
+            return Err(row.issue("Job", reason));
+        }
+        if control.npr != BACK_TO_BACK {
+            let reason = format!(
+                "{}: of the time of flight functions only 9 is supported",
+                control.npr
+            );
+            return Err(row.issue("Npr", reason));
+        }
+    } else if control.uni != 0 {
+        return Err(row.issue("Uni", "energy patterns are not supported"));
+    } else if !(0..=3).contains(&control.job) {
         return Err(row.issue(
             "Job",
             format!("{} is not constant wavelength diffraction", control.job),
         ));
     }
-    if control.npr == 9 || control.npr == 10 || control.npr == 13 {
+    if control.uni == 0 && [BACK_TO_BACK, 10, 13].contains(&control.npr) {
         return Err(row.issue(
             "Npr",
             format!("{} is a time of flight function", control.npr),
@@ -362,15 +375,25 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         });
     }
 
-    let optics = repeat(count, || {
-        let read = lines.numbers("line of Lambda1", Optics::LABELS, 1)?;
+    let mut optics = Vec::new();
+    for head in &heads {
+        let (what, names, optional) = if head.control.item.uni == 1 {
+            ("line of Bkpos", FLIGHT_OPTICS, 0)
+        } else {
+            ("line of Lambda1", Optics::LABELS, 1)
+        };
+        let read = lines.numbers(what, names, optional)?;
         let row = Row {
             line: read.line,
-            names: Optics::LABELS,
+            names,
             values: read.item,
         };
-        Ok(row.at(Optics::find(|name| row.real(name))))
-    })?;
+        let absorption = match row.real(IABSCOR) {
+            Some(kind) => Some(row.at(whole(row.line, IABSCOR, kind)?)),
+            None => None,
+        };
+        optics.push((row.at(Optics::find(|name| row.real(name))), absorption));
+    }
 
     let mut commands = Vec::new();
     while let Some(line) = lines.peek().filter(|line| !line.is_numeric()) {
@@ -447,7 +470,14 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         .zip(tables);
     for (item, scattering) in all.zip(factors) {
         let ((((((((flag, head), data), resolution), output), file), optics), range), table) = item;
-        let (shifts, more) = shifts(lines)?;
+        let (optics, absorption) = optics;
+        let (shifts, flight, more) = match absorption {
+            Some(iabscor) => (Shifts::default(), Some(flight(lines, iabscor)?), false),
+            None => {
+                let (shifts, more) = shifts(lines)?;
+                (shifts, None, more)
+            }
+        };
         let microabsorption = if more {
             let values = pairs(lines, "line of P0", Microabsorption::LABELS)?;
             Some(Microabsorption::find(lookup(
@@ -467,6 +497,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             output,
             points: file,
             optics,
+            flight,
             range,
             background: background(lines, head.nba, points)?,
             excluded,
@@ -625,6 +656,34 @@ fn shifts(lines: &mut Lines) -> Result<(Shifts, bool)> {
     };
     let shifts = Shifts::find(lookup(Shifts::LABELS, pair_up(&read)));
     Ok((shifts, more))
+}
+
+/// Line 14 of a pattern by time of flight; older files have no `Dtt_1overd`.
+fn flight(lines: &mut Lines, iabscor: At<i32>) -> Result<Flight> {
+    let names = [
+        "Zero",
+        "code",
+        "Dtt1",
+        "code",
+        "Dtt2",
+        "code",
+        "Dtt_1overd",
+        "code",
+        "2ThetaBank",
+    ];
+    let mut read = lines.numbers("line of Zero", &names, 2)?;
+    if read.item.len() == 8 {
+        return Err(Issue::new(read.line, "2ThetaBank", "is missing"));
+    }
+    let two_theta = At {
+        line: read.line,
+        item: read.item.pop().unwrap_or_default(),
+    };
+    Ok(Flight {
+        iabscor,
+        law: FlightLaw::find(lookup(FlightLaw::LABELS, pair_up(&read))),
+        two_theta,
+    })
 }
 
 const TERMS: [&str; 6] = ["1st", "2nd", "3rd", "4th", "5th", "6th"];
@@ -1269,6 +1328,9 @@ fn contribution(
         0 => pattern.control.item.npr,
         npr => npr,
     };
+    if pattern.flight.is_some() {
+        return flight_contribution(lines, control, orientation, phase, (npr, sol));
+    }
     let (sample, strain_model) = coded_with(lines, "scale", Sample::LABELS, "Strain-Model")?;
     let (widths, size_model) = coded_with(lines, "widths", Widths::LABELS, "Size-Model")?;
     let right = if npr == 11 {
@@ -1307,15 +1369,7 @@ fn contribution(
     }
     size_blocks(lines, size_model, &mut anisotropic)?;
     strain_blocks(lines, phase.str, strain_model, npr, &mut anisotropic)?;
-    for _ in 0..control.item.nsp_ref {
-        // Older files end at the shift.
-        let mut read = lines.numbers("special reflection", &SPECIAL, 4)?;
-        let own = At {
-            line: read.line,
-            item: read.item.split_off(4),
-        };
-        anisotropic.push(Block::Special(read, pair_up(&own)));
-    }
+    anisotropic.extend(special(lines, control.item.nsp_ref)?);
 
     Ok(Contribution {
         control,
@@ -1327,10 +1381,83 @@ fn contribution(
         right,
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape: Shape::find(lookup(Shape::LABELS, shape)),
+        flight: None,
         axial,
         second,
         shape_more,
         anisotropic,
+    })
+}
+
+fn special(lines: &mut Lines, count: i32) -> Result<Vec<Block>> {
+    let mut blocks = Vec::new();
+    for _ in 0..count {
+        // Older files end at the shift.
+        let mut read = lines.numbers("special reflection", &SPECIAL, 4)?;
+        let own = At {
+            line: read.line,
+            item: read.item.split_off(4),
+        };
+        blocks.push(Block::Special(read, pair_up(&own)));
+    }
+    Ok(blocks)
+}
+
+/// Lines 26 to 33 for time of flight.
+fn flight_contribution(
+    lines: &mut Lines,
+    control: At<ContributionControl>,
+    orientation: At<Orientation>,
+    phase: &PhaseControl,
+    (npr, sol): (i32, i32),
+) -> Result<Contribution> {
+    if npr != BACK_TO_BACK {
+        let reason = format!("{npr}: of the time of flight functions only 9 is supported");
+        return Err(Issue::new(control.line, "Npr", reason));
+    }
+    let (sample, strain_model) = coded_with(lines, "scale", FLIGHT_SAMPLE, "Strain-Model")?;
+    let own = FlightProfile::LABELS;
+    let (gaussian, size_model) = coded_with(lines, "widths", &own[1..8], "Size-Model")?;
+    let depends = [
+        (phase.str, control.line, "Str"),
+        (strain_model.item, strain_model.line, "Strain-Model"),
+        (size_model.item, size_model.line, "Size-Model"),
+        (sol, control.line, "Sol"),
+    ];
+    if let Some((model, line, item)) = depends.into_iter().find(|(model, ..)| *model != 0) {
+        let reason = format!("{model}: not supported with time of flight");
+        return Err(Issue::new(line, item, reason));
+    }
+    let lorentzian = coded(lines, "Lorentzian widths", &own[8..13])?;
+    let cell = coded(lines, "cell", Cell::LABELS)?;
+    let mut labels = Shape::LABELS[..2].to_vec();
+    labels.extend(&own[13..19]);
+    let values = lines.numbers("preferred orientation", &labels, 2)?;
+    let count = values.item.len();
+    if count == 7 {
+        return Err(Issue::new(values.line, "betaQ", "missing after alphQ"));
+    }
+    let codes = codes(lines, "preferred orientation", &labels[..count])?;
+    let mut pulse = join(values, codes);
+    let shape = Shape::find(lookup(Shape::LABELS, pulse.drain(..2).collect()));
+    pulse.resize(6, Param::default());
+    let absorption = pairs(lines, "absorption", &own[19..])?;
+    let profile = [vec![sample[1]], gaussian, lorentzian, pulse, absorption].concat();
+    Ok(Contribution {
+        control,
+        orientation,
+        sample: Sample::find(lookup(FLIGHT_SAMPLE, sample)),
+        strain_model,
+        widths: Widths::default(),
+        size_model,
+        right: Vec::new(),
+        cell: Cell::find(lookup(Cell::LABELS, cell)),
+        shape,
+        flight: Some(FlightProfile::find(lookup(own, profile))),
+        axial: false,
+        second: Vec::new(),
+        shape_more: Vec::new(),
+        anisotropic: special(lines, control.item.nsp_ref)?,
     })
 }
 

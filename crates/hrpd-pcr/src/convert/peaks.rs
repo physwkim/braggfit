@@ -367,6 +367,9 @@ fn terms(setting: &Setting, contribution: &Contribution) -> [Option<Param>; 5] {
 
 /// Whether the phases need widths of their own.
 pub fn own_widths(setting: &Setting) -> bool {
+    if setting.pattern.flight.is_some() {
+        return false;
+    }
     let functions = setting
         .phases
         .iter()
