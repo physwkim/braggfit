@@ -5,6 +5,9 @@
 mod cut;
 mod file;
 mod job;
+pub mod magnetic;
+pub mod moments;
+pub mod numbers;
 mod sequence;
 
 use std::collections::BTreeMap;
@@ -25,6 +28,7 @@ use cut::Cuts;
 
 pub use file::VERSION;
 pub use job::{End, Job, JobStatus};
+pub use moments::read_cif;
 pub use sequence::{FileEnd, FileFit, FileResult, Sequence, Start};
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum

@@ -4,7 +4,9 @@ use std::sync::Arc;
 use hrpd_engine::Phase;
 use phasesmith_crystallography::{Rational, SymmetryOperation};
 
-use crate::curves::read_cif;
+use hrpd_project::numbers::rounded;
+pub use hrpd_project::numbers::with_esd;
+use hrpd_project::read_cif;
 
 const CELL: [(&str, &str); 6] = [
     ("length_a", "a"),
@@ -15,25 +17,6 @@ const CELL: [(&str, &str); 6] = [
     ("angle_gamma", "gamma"),
 ];
 const TENSOR: [&str; 6] = ["11", "22", "33", "23", "13", "12"];
-
-/// `value` with its uncertainty in brackets, to two digits of the uncertainty below 20.
-pub fn with_esd(value: f64, esd: Option<f64>) -> String {
-    rounded(value, esd, 0)
-}
-
-/// With `least` or more decimal places if there is an uncertainty.
-fn rounded(value: f64, esd: Option<f64>, least: i32) -> String {
-    let Some(esd) = esd.filter(|esd| esd.is_finite() && *esd > 0.0) else {
-        return value.to_string();
-    };
-    let mut places = -(esd.log10().floor() as i32);
-    let digits = |places: i32| (esd * 10f64.powi(places)).round();
-    if digits(places) < 2.0 || digits(places) >= 10.0 {
-        places += 1;
-    }
-    let places = places.max(least);
-    format!("{value:.*}({})", places as usize, digits(places))
-}
 
 /// Values with the names that `esd` takes. Those equal by symmetry are written the same.
 fn tied(named: &[(&str, f64)], esd: impl Fn(&str) -> Option<f64>, least: i32) -> Vec<String> {

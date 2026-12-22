@@ -1,0 +1,186 @@
+//! The moments that a magnetic structure gives to the atoms of a phase.
+
+use hrpd_engine::{
+    BasisVector, FourierMoment, Magnetic, MagneticFormFactor, MagneticSite, Moments, Phase,
+    RadialTerm, Site,
+};
+use hrpd_magnetic::{
+    Complex64, Displacement, FormFactor, Mode, ModeModel, ModeStructure, Operation, RadialIntegral,
+};
+
+fn words(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// The site of a phase with this label.
+pub fn site(phase: &Phase, label: &str) -> Result<Site, String> {
+    let sites = phase.sites();
+    let labels: Vec<String> = sites.iter().map(|site| site.label.clone()).collect();
+    let found = sites.into_iter().find(|site| site.label == label);
+    found.ok_or_else(|| {
+        let labels = labels.join(", ");
+        format!("{} has no atom {label}; it has {labels}", phase.name)
+    })
+}
+
+/// In place of a form factor that nobody has given yet: 1 at every angle.
+pub fn constant() -> MagneticFormFactor {
+    MagneticFormFactor(vec![RadialTerm {
+        weight: 1.0,
+        order: 0,
+        gaussians: [[0.0; 2]; 3],
+        constant: 1.0,
+    }])
+}
+
+pub fn applied(operation: &Operation, x: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| {
+        let turned = (0..3).map(|j| f64::from(operation.rotation[i][j]) * x[j]);
+        turned.sum::<f64>() + operation.translation[i]
+    })
+}
+
+/// An atom with a moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moment {
+    pub position: [f64; 3],
+    /// One for each wave vector.
+    pub moments: Vec<FourierMoment>,
+    /// The largest that each wave alone gives in any cell.
+    pub sizes: Vec<f64>,
+}
+
+/// The moments of every entry of a structure: of the atom that is given, or of all that basis
+/// vectors are for.
+pub fn moments(phase: &Phase, magnetic: &Magnetic) -> Result<Vec<(String, Vec<Moment>)>, String> {
+    let cell = phase.cell();
+    let made = |position, moments: Vec<FourierMoment>| Moment {
+        position,
+        sizes: (moments.iter().zip(&magnetic.waves))
+            .map(|(moment, k)| size(cell, moment, *k))
+            .collect(),
+        moments,
+    };
+    match &magnetic.moments {
+        Moments::Atoms(atoms) => (atoms.iter())
+            .map(|own| {
+                let image = Operation::parse(&own.image).map_err(words)?;
+                let position = applied(&image, site(phase, &own.site)?.xyz);
+                Ok((own.name.clone(), vec![made(position, own.moments.clone())]))
+            })
+            .collect(),
+        Moments::Modes(sites) => {
+            let model = mode_model(phase, magnetic, sites, |mode, _| {
+                [mode.real, mode.imaginary]
+            })?;
+            let built = ModeStructure::new(model).map_err(words)?;
+            let mut atoms = built.atoms().atoms.iter().map(|atom| {
+                let moments = atom.moments.iter().map(|moment| FourierMoment {
+                    real: moment.real,
+                    imaginary: moment.imaginary,
+                });
+                made(atom.position, moments.collect())
+            });
+            let own = |own: &MagneticSite| {
+                let count = own.images.len();
+                (own.name.clone(), atoms.by_ref().take(count).collect())
+            };
+            Ok(sites.iter().map(own).collect())
+        }
+    }
+}
+
+/// The largest size of real·cos(φ) + imaginary·sin(φ) over the phase angles of the cells.
+pub fn size([_, _, _, alpha, beta, gamma]: [f64; 6], moment: &FourierMoment, k: [f64; 3]) -> f64 {
+    let [yz, xz, xy] = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
+    let product = |u: [f64; 3], v: [f64; 3]| {
+        (u[0] * v[0] + u[1] * v[1] + u[2] * v[2])
+            + yz * (u[1] * v[2] + u[2] * v[1])
+            + xz * (u[0] * v[2] + u[2] * v[0])
+            + xy * (u[0] * v[1] + u[1] * v[0])
+    };
+    let cosine = product(moment.real, moment.real);
+    if k.iter()
+        .all(|c| (2.0 * c - (2.0 * c).round()).abs() < 1.0e-6)
+    {
+        return cosine.max(0.0).sqrt();
+    }
+    let sine = product(moment.imaginary, moment.imaginary);
+    let mixed = product(moment.real, moment.imaginary);
+    let half = 0.5 * (cosine - sine);
+    (0.5 * (cosine + sine) + half.hypot(mixed)).sqrt()
+}
+
+/// With the real and the imaginary coefficient that `coefficient` gives to each mode, by its
+/// number in the structure.
+pub fn mode_model(
+    phase: &Phase,
+    magnetic: &Magnetic,
+    sites: &[MagneticSite],
+    coefficient: impl Fn(&BasisVector, usize) -> [f64; 2],
+) -> Result<ModeModel, String> {
+    let mut count = 0;
+    let sites = sites.iter().map(|own| {
+        let images = own.images.iter().map(|image| Operation::parse(image));
+        let modes = own.modes.iter().map(|mode| {
+            let [real, imaginary] = coefficient(mode, count);
+            count += 1;
+            let complex = |[re, im]: [f64; 2]| Complex64::new(re, im);
+            Mode {
+                wave: mode.wave,
+                amplitudes: mode.amplitudes.iter().map(|a| a.map(complex)).collect(),
+                real,
+                imaginary,
+            }
+        });
+        Ok(hrpd_magnetic::Site {
+            position: site(phase, &own.site)?.xyz,
+            occupancy: 1.0,
+            displacement: Displacement::Isotropic(0.0),
+            form_factor: FormFactor(vec![(
+                1.0,
+                RadialIntegral {
+                    order: 0,
+                    gaussians: [[0.0; 2]; 3],
+                    constant: 1.0,
+                },
+            )]),
+            modes: modes.collect(),
+            images: images.collect::<Result<_, _>>().map_err(words)?,
+        })
+    });
+    Ok(ModeModel {
+        cell: phase.cell(),
+        waves: magnetic.waves.clone(),
+        sites: sites.collect::<Result<_, String>>()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_counts_the_angles_of_the_cell_and_the_turn_of_the_wave() {
+        let hexagonal = [5.0, 5.0, 9.0, 90.0, 90.0, 120.0];
+        let moment = |real, imaginary| FourierMoment { real, imaginary };
+        let general = [0.1, 0.2, 0.3];
+        for (cell, moment, k, wanted) in [
+            (hexagonal, moment([1.0, 1.0, 0.0], [0.0; 3]), [0.0; 3], 1.0),
+            (
+                [5.0, 5.0, 5.0, 90.0, 90.0, 90.0],
+                moment([3.0, 0.0, 0.0], [0.0, 3.0, 0.0]),
+                general,
+                3.0,
+            ),
+            (
+                hexagonal,
+                moment([3.0, 0.0, 0.0], [4.0, 0.0, 0.0]),
+                general,
+                5.0,
+            ),
+        ] {
+            assert!((size(cell, &moment, k) - wanted).abs() < 1.0e-9);
+        }
+    }
+}

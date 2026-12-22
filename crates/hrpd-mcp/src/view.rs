@@ -6,7 +6,7 @@ use std::sync::Arc;
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Method, Origin, Project, ProjectError, Reply, Report,
-    Snapshot,
+    Snapshot, moments,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -332,13 +332,9 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         Some(End::Sequence { .. }) => Err(format!("job {id} is a sequence: see job_status")),
         Some(End::Refined { outcome, committed }) => {
             let curves = of_outcome(&status.snapshot.experiment, outcome);
-            let report = Report::from(&**outcome);
-            let mut judged = Judged::new(&report, &outcome.params);
+            let mut judged = Judged::new(&Report::from(&**outcome), &outcome.params);
             if status.method == Method::Rietveld {
-                let phases = outcome.patterns.iter().flat_map(|fitted| &fitted.phases);
-                let phases: Vec<Phase> = phases.cloned().collect();
-                let covariance = outcome.covariance.as_ref();
-                judged.check_moments(&phases, &outcome.params, &report, covariance);
+                (judged.problems).extend(moments::problems_of(outcome));
             }
             judged.job = Some(id);
             judged.revision = committed.as_ref().map(|snapshot| snapshot.revision);
@@ -437,7 +433,9 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
             match structures(snapshot) {
                 Ok(all) => {
                     let phases: Vec<Phase> = all.into_iter().flat_map(|(_, own)| own).collect();
-                    judged.check_moments(&phases, &snapshot.params, report, covariance);
+                    let found =
+                        moments::problems(&phases, &snapshot.params, &report.values, covariance);
+                    judged.problems.extend(found);
                 }
                 Err(reason) => (judged.problems).push(format!("moments not checked: {reason}")),
             }

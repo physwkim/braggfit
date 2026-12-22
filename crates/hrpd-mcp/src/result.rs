@@ -1,12 +1,12 @@
 use std::fmt::Write as _;
 
-use hrpd_engine::{Covariance, Params, Phase, RFactors, State, Status};
+use hrpd_engine::{Params, RFactors, State, Status};
 use hrpd_project::{Method, PatternReport, Report, UNEXPLAINED};
 use serde::Serialize;
 
-use crate::cif::with_esd;
 use crate::curves::Region;
-use crate::moments;
+pub use hrpd_project::numbers::number;
+use hrpd_project::numbers::with_esd;
 
 /// The result of a refinement. The order of the fields is that of the text a client reads: what
 /// speaks against the result comes before every R value.
@@ -101,18 +101,6 @@ fn negative(params: &Params) -> impl Iterator<Item = String> {
     })
 }
 
-/// For people: seven significant digits at most.
-pub fn number(value: f64) -> String {
-    if value == 0.0 || !value.is_finite() {
-        return value.to_string();
-    }
-    let rounded: f64 = format!("{value:.6e}").parse().unwrap_or(value);
-    match rounded.abs() {
-        1e-4..1e9 => rounded.to_string(),
-        _ => format!("{rounded:e}"),
-    }
-}
-
 /// A number, which may carry its uncertainty in brackets as in 4.1569(3).
 pub fn parse_value(text: &str) -> Result<f64, String> {
     let text = text.trim();
@@ -167,21 +155,6 @@ pub fn problems(report: &Report, params: &Params) -> Vec<String> {
 }
 
 impl Judged {
-    /// Beside [`problems`], those of the moments, for which the phases have to stand where the
-    /// refinement put them.
-    pub fn check_moments(
-        &mut self,
-        phases: &[Phase],
-        params: &Params,
-        report: &Report,
-        covariance: Option<&Covariance>,
-    ) {
-        match moments::problems(phases, params, &report.values, covariance) {
-            Ok(found) => self.problems.extend(found),
-            Err(reason) => (self.problems).push(format!("moments not checked: {reason}")),
-        }
-    }
-
     pub fn new(report: &Report, params: &Params) -> Self {
         let values = report.values.iter().map(|value| Refined {
             name: value.name.clone(),

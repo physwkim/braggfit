@@ -1932,6 +1932,9 @@ version = "0.1.0"
 dependencies = [
  "hrpd-engine",
  "hrpd-io",
+ "hrpd-magnetic",
+ "phasesmith-crystallography",
+ "phasesmith-io",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

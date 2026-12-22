@@ -8,6 +8,9 @@ license.workspace = true
 [dependencies]
 hrpd-io.workspace = true
 hrpd-engine.workspace = true
+hrpd-magnetic.workspace = true
+phasesmith-crystallography.workspace = true
+phasesmith-io.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

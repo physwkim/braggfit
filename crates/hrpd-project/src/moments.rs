@@ -3,20 +3,40 @@
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
-use hrpd_engine::{Covariance, FourierMoment, Magnetic, Moments, Params, Phase, Value};
+use hrpd_engine::{Covariance, FourierMoment, Magnetic, Moments, Outcome, Params, Phase, Value};
 use phasesmith_crystallography::xray_species_metadata;
+use phasesmith_io::{CifReadLimits, CifStructure, parse_cif_text};
 use serde::Deserialize;
 
-use crate::cif::with_esd;
-use crate::curves::read_cif;
-use crate::magnetic::{moments, size};
-use crate::result::number;
+use crate::magnetic::{Moment, moments, size};
+use crate::numbers::{number, with_esd};
 
 /// Correlation from which on the esds of two coefficients say little about either.
 const STRONG: f64 = 0.9;
 
-/// Of phases that stand where the refinement put them.
+/// What speaks against the moments of a Rietveld refinement, a line for each. Nothing without a
+/// magnetic phase.
+#[must_use]
+pub fn problems_of(outcome: &Outcome) -> Vec<String> {
+    let phases = outcome.patterns.iter().flat_map(|fitted| &fitted.phases);
+    let phases: Vec<Phase> = phases.cloned().collect();
+    let covariance = outcome.covariance.as_ref();
+    problems(&phases, &outcome.params, &outcome.values, covariance)
+}
+
+/// As [`problems_of`], for phases that stand where the refinement put them.
+#[must_use]
 pub fn problems(
+    phases: &[Phase],
+    params: &Params,
+    values: &[Value],
+    covariance: Option<&Covariance>,
+) -> Vec<String> {
+    check(phases, params, values, covariance)
+        .unwrap_or_else(|reason| vec![format!("moments not checked: {reason}")])
+}
+
+fn check(
     phases: &[Phase],
     params: &Params,
     values: &[Value],
@@ -163,7 +183,7 @@ fn largest(phase: &Phase, magnetic: &Magnetic) -> Result<Vec<f64>, String> {
         }
         size(cell, &total, [0.0; 3])
     };
-    let entry = |(_, atoms): (String, Vec<crate::magnetic::Moment>)| {
+    let entry = |(_, atoms): (String, Vec<Moment>)| {
         let all = (atoms.iter()).flat_map(|atom| angles.iter().map(|at| there(&atom.moments, at)));
         all.fold(0.0, f64::max)
     };
@@ -205,6 +225,13 @@ struct Ion {
     /// μ_B
     moment: f64,
     rule: &'static str,
+}
+
+/// What the CIF of a phase says, before the parameters moved anything.
+pub fn read_cif(phase: &Phase) -> Result<CifStructure, String> {
+    parse_cif_text(phase.cif(), None, false, CifReadLimits::default())
+        .map(|read| read.structure)
+        .map_err(|error| error.to_string())
 }
 
 /// The ion at a site, if its charge is known: that in the CIF.
@@ -252,6 +279,8 @@ fn free_ion(element: &str, charge: i32) -> Option<Ion> {
 
 #[cfg(test)]
 mod tests {
+    use hrpd_engine::MagneticFormFactor;
+
     use super::*;
 
     /// By hand from the terms of the ions: ⁵D₀ to ⁶S for 3d, ²F₅⸝₂ and so on for f.
@@ -291,23 +320,28 @@ mod tests {
     /// Atoms at the place of one Mn3+, whose free ion has 4 μB, with these moments along a, b, c.
     fn phase(waves: Vec<[f64; 3]>, moments: &[Vec<FourierMoment>]) -> Phase {
         let cif = include_str!("../../hrpd-engine/tests/data/general.cif");
-        let cif = cif.replace("Pb1 Pb ", "Pb1 Mn3+ ");
+        let cif = cif.replace("Pb1 Pb ", "Mn1 Mn3+ ");
         let mut phase = Phase::from_cif_text("g", cif.into()).unwrap();
-        let mut magnetic = None;
-        for _ in moments {
-            let before = magnetic.as_ref();
-            let next = crate::magnetic::with_atom(&phase, before, [0.0; 3], "Pb1", [0.0; 3], None);
-            magnetic = Some(next.unwrap());
-        }
-        let mut magnetic = magnetic.unwrap();
-        magnetic.waves = waves;
-        if let Moments::Atoms(atoms) = &mut magnetic.moments {
-            for (atom, own) in atoms.iter_mut().zip(moments) {
-                atom.moments = own.clone();
-            }
-        }
+        let atom = |moments: &Vec<FourierMoment>| hrpd_engine::MagneticAtom {
+            name: "Mn".into(),
+            site: "Mn1".into(),
+            image: "x,y,z".into(),
+            form_factor: given(),
+            moments: moments.clone(),
+        };
+        let magnetic = Magnetic {
+            nuclear: true,
+            waves,
+            operations: Vec::new(),
+            moments: Moments::Atoms(moments.iter().map(atom).collect()),
+        };
         phase.magnetic = Some(magnetic);
         phase
+    }
+
+    fn given() -> MagneticFormFactor {
+        let table = include_str!("../../hrpd-cli/tests/data/made_up_ions.txt");
+        MagneticFormFactor::from_table(table, "MX2", 0.0).unwrap()
     }
 
     fn real(real: [f64; 3]) -> FourierMoment {
@@ -339,10 +373,10 @@ mod tests {
     fn a_moment_is_zero_when_all_its_coefficients_are_within_their_esds() {
         for (x, y, zero) in [(0.3, 0.1, true), (0.31, 0.1, false), (-0.31, 0.0, false)] {
             let phase = phase(vec![[0.0; 3]], &[vec![real([x, y, 0.0])]]);
-            let (params, values) = refined(&[("g/Pb1/mx", x, 0.3), ("g/Pb1/my", y, 0.2)]);
-            let found = problems(&[phase], &params, &values, None).unwrap();
+            let (params, values) = refined(&[("g/Mn/mx", x, 0.3), ("g/Mn/my", y, 0.2)]);
+            let found = problems(&[phase], &params, &values, None);
             let wanted: &[&str] = if zero {
-                &["moment is zero within its esd: g/Pb1"]
+                &["moment is zero within its esd: g/Mn"]
             } else {
                 &[]
             };
@@ -361,12 +395,12 @@ mod tests {
             // Of two components with a right angle between them.
             let phase = phase(vec![[0.0; 3]], &[vec![real([0.6 * size, 0.0, 0.8 * size])]]);
             let (params, values) =
-                refined(&[("g/Pb1/mx", 0.6 * size, esd), ("g/Pb1/mz", 0.8 * size, esd)]);
+                refined(&[("g/Mn/mx", 0.6 * size, esd), ("g/Mn/mz", 0.8 * size, esd)]);
             // Also when two patterns have the phase.
-            let found = problems(&[phase.clone(), phase], &params, &values, None).unwrap();
+            let found = problems(&[phase.clone(), phase], &params, &values, None);
             assert_eq!(found.len(), usize::from(large), "{size} {esd}: {found:?}");
             if large {
-                assert!(found[0].contains("g/Pb1 reaches 4.2"), "{found:?}");
+                assert!(found[0].contains("g/Mn reaches 4.2"), "{found:?}");
                 assert!(found[0].contains("Mn3+ has 4 μB (2S"), "{found:?}");
             }
         }
@@ -396,7 +430,7 @@ mod tests {
             let phase = phase(waves, &[moments]);
             let found = largest(&phase, phase.magnetic.as_ref().unwrap()).unwrap();
             assert!((found[0] - size).abs() < 1.0e-9, "{found:?}");
-            let found = problems(&[phase], &Params::new(), &[], None).unwrap();
+            let found = problems(&[phase], &Params::new(), &[], None);
             assert_eq!(found.len(), usize::from(size > 4.0));
         }
     }
@@ -406,14 +440,14 @@ mod tests {
         let mut phase = phase(vec![[0.0; 3]], &[vec![real([50.0, 0.0, 0.0])]]);
         let none = |phase: &Phase| {
             let found = problems(std::slice::from_ref(phase), &Params::new(), &[], None);
-            found.unwrap().is_empty()
+            found.is_empty()
         };
         assert!(!none(&phase));
         let magnetic = phase.magnetic.take();
         assert!(none(&phase));
         let cif = include_str!("../../hrpd-engine/tests/data/general.cif");
         let mut uncharged =
-            Phase::from_cif_text("g", cif.replace("Pb1 Pb ", "Pb1 Mn ").into()).unwrap();
+            Phase::from_cif_text("g", cif.replace("Pb1 Pb ", "Mn1 Mn ").into()).unwrap();
         uncharged.magnetic = magnetic;
         assert!(none(&uncharged));
     }
@@ -422,14 +456,14 @@ mod tests {
     fn correlated_coefficients_are_named_with_the_number() {
         let phase = phase(vec![[0.0; 3]], &[vec![real([1.0, 1.0, 1.0])]]);
         let (params, values) = refined(&[
-            ("g/Pb1/mx", 1.0, 0.1),
-            ("g/Pb1/my", 1.0, 0.1),
-            ("g/Pb1/mz", 1.0, 0.2),
+            ("g/Mn/mx", 1.0, 0.1),
+            ("g/Mn/my", 1.0, 0.1),
+            ("g/Mn/mz", 1.0, 0.2),
             ("g/scale", 1.0, 0.1),
         ]);
         // Correlations: x and y 0.89, x and z −0.95, all others 0 but that of x with the scale.
         let covariance = serde_json::json!({
-            "names": ["g/Pb1/mx", "g/Pb1/my", "g/Pb1/mz", "g/scale"],
+            "names": ["g/Mn/mx", "g/Mn/my", "g/Mn/mz", "g/scale"],
             "matrix": [
                 0.01, 0.0089, -0.019, 0.0097,
                 0.0089, 0.01, 0.0, 0.0,
@@ -438,8 +472,8 @@ mod tests {
             ],
         });
         let covariance = serde_json::from_value(covariance).unwrap();
-        let found = problems(&[phase], &params, &values, Some(&covariance)).unwrap();
-        let wanted = "moment coefficients correlated by -0.95: g/Pb1/mx and g/Pb1/mz";
+        let found = problems(&[phase], &params, &values, Some(&covariance));
+        let wanted = "moment coefficients correlated by -0.95: g/Mn/mx and g/Mn/mz";
         assert_eq!(found, [wanted]);
     }
 }

@@ -4,7 +4,6 @@ use hrpd_engine::{Control, Experiment, Outcome, Params, Phase, Setup, State, leb
 use hrpd_io::Pattern;
 use hrpd_project::Snapshot;
 use phasesmith_crystallography::{PreparedReflectionGenerator, ReflectionRange, UnitCell};
-use phasesmith_io::{CifReadLimits, CifStructure, parse_cif_text};
 use serde::Serialize;
 
 use crate::magnetic;
@@ -168,12 +167,6 @@ pub fn structures(snapshot: &Snapshot) -> Result<Vec<(String, Vec<Phase>)>, Stri
     Ok(names
         .zip(outcome.patterns.into_iter().map(|fitted| fitted.phases))
         .collect())
-}
-
-pub fn read_cif(phase: &Phase) -> Result<CifStructure, String> {
-    parse_cif_text(phase.cif(), None, false, CifReadLimits::default())
-        .map(|read| read.structure)
-        .map_err(|error| error.to_string())
 }
 
 /// Where a reflection stands in a pattern.
