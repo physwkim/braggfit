@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Formula, Quantity, State};
+use hrpd_engine::{Body, Experiment, Formula, Member, Quantity, State};
 use hrpd_project::search::Found;
 use hrpd_project::{Command, End, Job, Method, Project, ProjectError, Search, Solved};
 use hrpd_search::{Contact, Options};
@@ -88,6 +88,7 @@ fn unexplained(project: &Project) -> f64 {
 #[test]
 fn a_solution_is_taken_over_in_one_step_and_back() {
     let project = unsolved();
+    set(&project, "g/scale", 0.01);
     let before = project.snapshot();
     let job = start(
         &project,
@@ -135,8 +136,53 @@ fn a_solution_is_taken_over_in_one_step_and_back() {
     project
         .execute(Command::TakeSolution(best.solved.clone()))
         .unwrap();
+    let scale = || project.snapshot().params["g/scale"].value;
+    let taken = scale();
     let left = unexplained(&project);
     assert!(left < 0.01, "{left}");
+    assert!((taken / scale() - 1.0).abs() < 0.05, "{taken} {}", scale());
+}
+
+#[test]
+fn every_pattern_gets_its_scale_but_for_a_tied_one() {
+    let member = |name: &str, factor: f64| {
+        let mut setup = setup(1);
+        for y in &mut Arc::make_mut(&mut setup.data).intensity {
+            *y *= factor;
+        }
+        Member {
+            name: name.into(),
+            weight: 1.0,
+            setup,
+        }
+    };
+    let project = Project::new(Experiment {
+        patterns: vec![member("a", 1.0), member("b", 3.0), member("c", 1.0)],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+    .unwrap();
+    let scales = || {
+        let snapshot = project.snapshot();
+        ["a/g/scale", "b/g/scale", "c/g/scale"].map(|name| snapshot.params[name].value)
+    };
+    let truth = scales();
+    set(&project, "a/g/scale", 0.01);
+    set(&project, "b/g/scale", 0.01);
+    let (name, formula) = ("c/g/scale".into(), Formula::parse("2 * {a/g/scale}"));
+    let state = State::Tied(formula.unwrap());
+    project.execute(Command::SetState { name, state }).unwrap();
+    let solved = Solved {
+        values: BTreeMap::from([("g/Pb1/x".into(), TRUTH[0].1[0])]),
+        bodies: None,
+        restraints: None,
+    };
+    project.execute(Command::TakeSolution(solved)).unwrap();
+    let state = &project.snapshot().params["c/g/scale"].state;
+    assert!(matches!(state, State::Tied(_)));
+    for (taken, truth) in scales().into_iter().zip(truth) {
+        assert!((taken / truth - 1.0).abs() < 1.0e-6, "{taken} {truth}");
+    }
 }
 
 #[test]

@@ -407,7 +407,8 @@ pub enum Command {
     /// it was start with its own numbers; atoms no body has any more stay where they are.
     SetBodies(Vec<Body>),
     /// Puts the atoms where a [`Command::Search`] found them, with its rigid bodies and its contacts
-    /// as restraints, in one step. The states of the parameters stay.
+    /// as restraints, in one step, and gives the phase the scale that fits. The states of the
+    /// parameters stay.
     TakeSolution(Solved),
     /// Makes an earlier snapshot the current one again; those since then stay in the history.
     Restore {
@@ -1291,6 +1292,49 @@ fn take_solution(
         Arc::make_mut(&mut next.experiment)
             .restraints
             .clone_from(restraints);
+    }
+    let phases = solved
+        .values
+        .keys()
+        .filter_map(|name| name.split('/').next());
+    for phase in phases.collect::<BTreeSet<_>>() {
+        rescale(next, phase)?;
+    }
+    Ok(())
+}
+
+/// The scale of a phase in every pattern, by linear least squares with everything else as it is. The
+/// one there was belongs to where the atoms were, and a refinement that starts far off can lose the
+/// shape of the peaks before it has found the scale.
+fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
+    let experiment = Arc::clone(&next.experiment);
+    for (i, member) in experiment.patterns.iter().enumerate() {
+        let name = match experiment.patterns.len() {
+            1 => format!("{phase}/scale"),
+            _ => format!("{}/{phase}/scale", member.name),
+        };
+        let Some(own) = next.params.get(&name).cloned() else {
+            continue;
+        };
+        if matches!(own.state, State::Tied(_)) {
+            continue;
+        }
+        let mut with = |value| {
+            parameter(next, &name)?.value = value;
+            let mut all = hrpd_engine::calculate_all(&*experiment, &next.params)?;
+            Ok::<_, EngineError>(all.swap_remove(i).calculated)
+        };
+        let (whole, rest) = (with(1.0)?, with(0.0)?);
+        let sigma = member.setup.sigma();
+        let (mut both, mut square) = (0.0, 0.0);
+        for (k, (whole, rest)) in whole.iter().zip(&rest).enumerate() {
+            let weight = sigma.as_ref().map_or(1.0, |s| 1.0 / (s[k] * s[k]));
+            both += weight * (whole - rest) * (member.setup.data.intensity[k] - rest);
+            square += weight * (whole - rest).powi(2);
+        }
+        let best = both / square;
+        let found = best.is_finite() && best > 0.0;
+        parameter(next, &name)?.value = if found { best } else { own.value };
     }
     Ok(())
 }
