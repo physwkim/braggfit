@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Calculation, EngineError, Experiment, Fraction, Member, Outcome, Param, Params, RFactors,
-    State, Status, Value, Weighting,
+    Calculation, EngineError, Experiment, Fraction, Member, Outcome, Param, Params, PeakShape,
+    RFactors, State, Status, Value, Weighting,
 };
 use serde::{Deserialize, Serialize};
 
@@ -112,6 +112,14 @@ pub enum Command {
     SetWeight {
         pattern: String,
         weight: f64,
+    },
+    /// Peak shape of a pattern, or of one of its phases. Without one a pattern has the default and
+    /// a phase that of its pattern. The parameters of the new shape start from its values, fixed;
+    /// those of the old one are gone.
+    SetShape {
+        pattern: String,
+        phase: Option<String>,
+        shape: Option<PeakShape>,
     },
     /// Makes an earlier snapshot the current one again; those since then stay in the history.
     Restore {
@@ -283,6 +291,7 @@ impl Project {
             | Command::Share { .. }
             | Command::SetWeighting { .. }
             | Command::SetWeight { .. }
+            | Command::SetShape { .. }
             | Command::Restore { .. } => self.change(command).map(Reply::Snapshot),
             Command::Show { revision } => self.owned().at(revision).map(Reply::Snapshot),
             Command::History => Ok(Reply::History(self.owned().history.clone())),
@@ -380,6 +389,28 @@ fn changed(current: &Snapshot, command: &Command) -> Result<Snapshot, EngineErro
             member(&mut next, pattern)?.weight = *weight;
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
+        Command::SetShape {
+            pattern,
+            phase,
+            shape,
+        } => {
+            let mut with = |shape| {
+                *slot(&mut next, pattern, phase.as_deref())? = shape;
+                hrpd_engine::initial_parameters(&*next.experiment)
+            };
+            // The names that are there whatever the shape.
+            let others = with(None)?;
+            let wanted = with(*shape)?;
+            let before = hrpd_engine::initial_parameters(&*current.experiment)?;
+            next.params.retain(|name, _| {
+                let stays = others.contains_key(name) && wanted.contains_key(name);
+                stays || !before.contains_key(name)
+            });
+            for (name, param) in wanted {
+                next.params.entry(name).or_insert(param);
+            }
+            hrpd_engine::check_ties(&next.params)?;
+        }
         _ => unreachable!("not a change of the current snapshot"),
     }
     Ok(next)
@@ -409,6 +440,20 @@ fn parameter<'a>(snapshot: &'a mut Snapshot, name: &str) -> Result<&'a mut Param
         (snapshot.params).insert(name.to_owned(), Param { value, state });
     }
     Ok(snapshot.params.get_mut(name).expect("inserted above"))
+}
+
+fn slot<'a>(
+    snapshot: &'a mut Snapshot,
+    pattern: &str,
+    phase: Option<&str>,
+) -> Result<&'a mut Option<PeakShape>, EngineError> {
+    let setup = &mut member(snapshot, pattern)?.setup;
+    let Some(name) = phase else {
+        return Ok(&mut setup.shape);
+    };
+    let found = setup.phases.iter_mut().find(|phase| phase.name == name);
+    let found = found.map(|phase| &mut phase.shape);
+    found.ok_or_else(|| EngineError::Unsupported(format!("no phase is named {name}")))
 }
 
 fn member<'a>(snapshot: &'a mut Snapshot, name: &str) -> Result<&'a mut Member, EngineError> {

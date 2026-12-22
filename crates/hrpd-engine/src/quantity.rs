@@ -221,6 +221,7 @@ mod tests {
             radiation: Radiation::XRay { polarization: 0.5 },
             axial: None,
             radius_mm: None,
+            shape: None,
             phases: phases.collect(),
             background_terms: 0,
             max_iterations: 1,

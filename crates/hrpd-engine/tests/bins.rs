@@ -37,6 +37,7 @@ fn setup(two_theta: Vec<f64>, sampling: Sampling) -> Setup {
         radiation: Radiation::XRay { polarization: 1.0 },
         axial: None,
         radius_mm: None,
+        shape: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 1,
         max_iterations: 100,

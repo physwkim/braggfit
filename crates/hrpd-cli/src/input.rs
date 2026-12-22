@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Anomalous, Capillary, EngineError, Experiment, Formula, Line, March, Member, Phase, Plate,
-    Radiation, Roughness, Sampling, Setup, State, Term, TextureAxis, Weighting,
+    Anomalous, Capillary, EngineError, Experiment, Formula, Line, March, Member, PeakShape, Phase,
+    Plate, Radiation, Roughness, Sampling, Setup, State, Term, TextureAxis, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
@@ -49,6 +49,9 @@ struct PatternFile {
     /// By phase, in place of that of the phase.
     #[serde(default)]
     anomalous: BTreeMap<String, AnomalousEntry>,
+    /// By phase, in place of that of the phase.
+    #[serde(default)]
+    shapes: BTreeMap<String, PeakShape>,
 }
 
 fn one() -> f64 {
@@ -62,6 +65,7 @@ struct Own<'a> {
     specimen: Option<&'a Specimen>,
     background_terms: usize,
     anomalous: Option<&'a BTreeMap<String, AnomalousEntry>>,
+    shapes: Option<&'a BTreeMap<String, PeakShape>>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +135,7 @@ struct Instrument {
     polarization: Option<Polarization>,
     axial: Option<[f64; 2]>,
     radius_mm: Option<f64>,
+    shape: Option<PeakShape>,
 }
 
 #[derive(Deserialize)]
@@ -302,6 +307,8 @@ struct PhaseFile {
     anisotropic: Option<Vec<String>>,
     /// Diameter, for the weight fractions; in every phase or in none.
     particle_um: Option<f64>,
+    /// In place of that of the instrument.
+    shape: Option<PeakShape>,
 }
 
 #[derive(Deserialize)]
@@ -364,6 +371,7 @@ impl PhaseFile {
         let mut phase = Phase::from_cif(&self.name, &directory.join(&self.cif))?;
         phase.own_widths = self.own_widths;
         phase.particle_um = self.particle_um;
+        phase.shape = self.shape;
         if let Some(patterns) = &self.anisotropic {
             let sites = phase.sites();
             for pattern in patterns {
@@ -447,6 +455,8 @@ impl Input {
                 let axis = specimen.texture_axis();
                 terms.push(Arc::new(March::new(index, phase, direction, axis, r)?));
             }
+            let shape = own.shapes.and_then(|given| given.get(&entry.name));
+            phase.shape = shape.copied().or(phase.shape);
             match instrument.radiation {
                 RadiationEntry::Xray => {
                     let given = own.anomalous.and_then(|given| given.get(&entry.name));
@@ -466,6 +476,11 @@ impl Input {
                 return Err(format!("anomalous: no phase is named {name}").into());
             }
         }
+        for name in own.shapes.into_iter().flat_map(BTreeMap::keys) {
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("shapes: no phase is named {name}").into());
+            }
+        }
         let data = own.data.read(directory)?;
         let weighting = own.data.weighting()?;
         if weighting.is_some() && data.sigma.is_some() {
@@ -479,6 +494,7 @@ impl Input {
             radiation: instrument.radiation()?,
             axial: instrument.axial,
             radius_mm: instrument.radius_mm,
+            shape: instrument.shape,
             phases,
             background_terms: own.background_terms,
             max_iterations: self.model.max_iterations,
@@ -502,6 +518,7 @@ impl Input {
                 specimen: self.specimen.as_ref(),
                 background_terms,
                 anomalous: None,
+                shapes: None,
             };
             return Ok(self.setup(&own, &phases, directory)?.into());
         }
@@ -517,6 +534,7 @@ impl Input {
                 specimen: pattern.specimen.as_ref(),
                 background_terms: pattern.background_terms.unwrap_or(background_terms),
                 anomalous: Some(&pattern.anomalous),
+                shapes: Some(&pattern.shapes),
             };
             let setup = self.setup(&own, &phases, directory);
             Ok(Member {
@@ -893,6 +911,73 @@ mod tests {
         let (x, n) = (&x.setup.phases[0], &n.setup.phases[0]);
         assert!(x.anomalous.table && x.lengths.is_empty());
         assert!(!n.anomalous.table && n.lengths["Pb1"] == 9.5);
+    }
+
+    #[test]
+    fn a_shape_is_that_of_the_pattern_the_phase_or_the_phase_in_a_pattern() {
+        let own = |project: &Project| {
+            let params = project.snapshot().params.clone();
+            let of_shape = params.into_iter().filter(|(name, _)| {
+                let last = name.split('/').next_back().unwrap();
+                ["eta", "m", "asymmetry"].iter().any(|start| {
+                    let rest = last.strip_prefix(start);
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+                })
+            });
+            of_shape
+                .map(|(n, param)| (n, param.value))
+                .collect::<Vec<_>>()
+        };
+        let named = |names: &[(&str, f64)]| {
+            let names = names.iter().map(|(name, value)| (name.to_string(), *value));
+            names.collect::<Vec<_>>()
+        };
+        let of_phase = r#"shape = { name = "pseudo_voigt", eta = [0.3, 0.001] }"#;
+        assert!(own(&two("").unwrap()).is_empty());
+        assert_eq!(
+            own(&two(of_phase).unwrap()),
+            named(&[
+                ("n/g/eta", 0.3),
+                ("n/g/eta_slope", 0.001),
+                ("x/g/eta", 0.3),
+                ("x/g/eta_slope", 0.001),
+            ])
+        );
+        let mixed = TWO
+            .replace("wavelength = 1.2", "wavelength = 1.2\nshape = { name = \"pearson_vii\" }")
+            .replace(
+                "background_terms = 4",
+                r#"background_terms = 4
+                shapes.g = { name = "gaussian", asymmetry = [-0.1, 0, 0, 0], asymmetry_below = 50 }"#,
+            );
+        let input: Input = toml::from_str(&mixed).unwrap();
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        assert_eq!(
+            own(&input.project(&directory).unwrap()),
+            named(&[
+                ("n/g/asymmetry_1", -0.1),
+                ("n/g/asymmetry_2", 0.0),
+                ("n/g/asymmetry_3", 0.0),
+                ("n/g/asymmetry_4", 0.0),
+                ("x/m", 2.0),
+                ("x/m_1", 0.0),
+                ("x/m_2", 0.0),
+            ])
+        );
+        for (shape, message) in [
+            (r#"{ name = "voigt" }"#, "unknown variant `voigt`"),
+            (
+                r#"{ name = "gaussian", m = [1, 0, 0] }"#,
+                "m does not belong",
+            ),
+            (
+                r#"{ name = "gaussian", asymmetry_below = 9 }"#,
+                "asymmetry_below needs",
+            ),
+        ] {
+            let error = two(&format!("shape = {shape}")).err().unwrap().to_string();
+            assert!(error.contains(message), "{error}");
+        }
     }
 
     #[test]

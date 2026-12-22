@@ -34,7 +34,7 @@ pub use plate::{Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, explain, initial_parameters, lebail, rietveld, shared,
 };
-pub use shapes::{Analytic, Asymmetry, PeakShape, Split, Symmetric};
+pub use shapes::{Asymmetry, PeakShape, Split, Symmetric};
 pub use stats::RFactors;
 pub use terms::{Condition, Depth, Effect, Factor, Parameter, Ray, Term, TermSpec, Widths};
 pub use texture::{March, TextureAxis};

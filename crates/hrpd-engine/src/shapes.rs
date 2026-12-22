@@ -4,6 +4,7 @@ use std::f64::consts::{LN_2, PI};
 
 use phasesmith_core::profile::{DenseJacobian, PatternDerivatives, SupportJacobian};
 use phasesmith_core::{Accumulation, TchShape, TchWidths};
+use serde::{Deserialize, Serialize};
 
 use crate::pattern::execution;
 use crate::terms::{Parameter, Peaks, Profile, Shape, Widths, voigt_variance};
@@ -67,16 +68,156 @@ pub struct Split {
     pub wider: [f64; 3],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Written as a [`Named`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Named", into = "Named")]
 pub enum PeakShape {
     Symmetric(Symmetric, Option<Asymmetry>),
     Split(Split),
 }
 
-/// A [`PeakShape`] for the peaks of a pattern.
-#[derive(Clone, Copy, Debug)]
-pub struct Analytic {
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Name {
+    Gaussian,
+    Lorentzian,
+    ModifiedLorentzian,
+    IntermediateLorentzian,
+    PseudoVoigt,
+    PearsonVii,
+    ThompsonCoxHastings,
+    SplitPseudoVoigt,
+}
+
+/// A [`PeakShape`] in a file: its name, and the starting values that it takes.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    name: Name,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eta: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    m: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eta_right: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wider: Option<[f64; 3]>,
+    /// Makes a symmetric shape asymmetric.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asymmetry: Option<[f64; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asymmetry_below: Option<f64>,
+}
+
+const HALF_LORENTZIAN: [f64; 2] = [0.5, 0.0];
+
+impl TryFrom<Named> for PeakShape {
+    type Error = String;
+
+    fn try_from(named: Named) -> Result<Self, String> {
+        let Named {
+            name,
+            eta,
+            m,
+            eta_right,
+            wider,
+            asymmetry,
+            asymmetry_below,
+        } = named;
+        let split = name == Name::SplitPseudoVoigt;
+        let given =
+            |key, values: Option<&[f64]>, belongs| (key, values.map(<[f64]>::to_vec), belongs);
+        for (key, values, belongs) in [
+            given(
+                "eta",
+                eta.as_ref().map(|v| &v[..]),
+                split || name == Name::PseudoVoigt,
+            ),
+            given("m", m.as_ref().map(|v| &v[..]), name == Name::PearsonVii),
+            given("eta_right", eta_right.as_ref().map(|v| &v[..]), split),
+            given("wider", wider.as_ref().map(|v| &v[..]), split),
+            given("asymmetry", asymmetry.as_ref().map(|v| &v[..]), !split),
+            given(
+                "asymmetry_below",
+                asymmetry_below.as_ref().map(std::slice::from_ref),
+                asymmetry.is_some(),
+            ),
+        ] {
+            let Some(values) = values else { continue };
+            if !belongs {
+                return Err(match key {
+                    "asymmetry_below" => "asymmetry_below needs asymmetry".into(),
+                    _ => format!("{key} does not belong to this peak shape"),
+                });
+            }
+            if values.iter().any(|value| !value.is_finite()) {
+                return Err(format!("{key} is not a finite number"));
+            }
+        }
+        let symmetric = match name {
+            Name::Gaussian => Symmetric::Gaussian,
+            Name::Lorentzian => Symmetric::Lorentzian,
+            Name::ModifiedLorentzian => Symmetric::ModifiedLorentzian,
+            Name::IntermediateLorentzian => Symmetric::IntermediateLorentzian,
+            Name::PseudoVoigt => Symmetric::PseudoVoigt {
+                eta: eta.unwrap_or(HALF_LORENTZIAN),
+            },
+            Name::PearsonVii => Symmetric::PearsonVii {
+                m: m.unwrap_or([2.0, 0.0, 0.0]),
+            },
+            Name::ThompsonCoxHastings => Symmetric::ThompsonCoxHastings,
+            Name::SplitPseudoVoigt => {
+                return Ok(Self::Split(Split {
+                    eta: eta.unwrap_or(HALF_LORENTZIAN),
+                    eta_right: eta_right.unwrap_or(HALF_LORENTZIAN),
+                    wider: wider.unwrap_or_default(),
+                }));
+            }
+        };
+        let asymmetry = asymmetry.map(|p| Asymmetry {
+            p,
+            below: asymmetry_below.unwrap_or(180.0),
+        });
+        Ok(Self::Symmetric(symmetric, asymmetry))
+    }
+}
+
+impl From<PeakShape> for Named {
+    fn from(shape: PeakShape) -> Self {
+        let (name, eta, m) = match shape {
+            PeakShape::Symmetric(symmetric, _) => match symmetric {
+                Symmetric::Gaussian => (Name::Gaussian, None, None),
+                Symmetric::Lorentzian => (Name::Lorentzian, None, None),
+                Symmetric::ModifiedLorentzian => (Name::ModifiedLorentzian, None, None),
+                Symmetric::IntermediateLorentzian => (Name::IntermediateLorentzian, None, None),
+                Symmetric::PseudoVoigt { eta } => (Name::PseudoVoigt, Some(eta), None),
+                Symmetric::PearsonVii { m } => (Name::PearsonVii, None, Some(m)),
+                Symmetric::ThompsonCoxHastings => (Name::ThompsonCoxHastings, None, None),
+            },
+            PeakShape::Split(split) => (Name::SplitPseudoVoigt, Some(split.eta), None),
+        };
+        let (asymmetry, split) = match shape {
+            PeakShape::Symmetric(_, asymmetry) => (asymmetry, None),
+            PeakShape::Split(split) => (None, Some(split)),
+        };
+        Self {
+            name,
+            eta,
+            m,
+            eta_right: split.map(|split| split.eta_right),
+            wider: split.map(|split| split.wider),
+            asymmetry: asymmetry.map(|asymmetry| asymmetry.p),
+            asymmetry_below: asymmetry.map(|asymmetry| asymmetry.below),
+        }
+    }
+}
+
+/// A [`PeakShape`] for the peaks of a pattern or of one phase.
+#[derive(Clone, Debug)]
+pub(crate) struct Analytic {
     pub shape: PeakShape,
+    /// First part of the names of its parameters.
+    pub owner: String,
     /// Variance (deg²) every peak has besides its own.
     pub floor: f64,
 }
@@ -416,18 +557,18 @@ impl Symmetric {
     fn parameters(self) -> Vec<Parameter> {
         match self {
             Self::PseudoVoigt { eta } => vec![
-                Parameter::new("pattern/eta", eta[0]),
-                Parameter::new("pattern/eta_slope", eta[1]),
+                Parameter::new("eta", eta[0]),
+                Parameter::new("eta_slope", eta[1]),
             ],
             Self::PearsonVii { m } => {
                 let limits = [0.5, LARGEST_EXPONENT];
                 vec![
                     Parameter {
                         limits,
-                        ..Parameter::new("pattern/m", m[0])
+                        ..Parameter::new("m", m[0])
                     },
-                    Parameter::new("pattern/m_1", m[1]),
-                    Parameter::new("pattern/m_2", m[2]),
+                    Parameter::new("m_1", m[1]),
+                    Parameter::new("m_2", m[2]),
                 ]
             }
             _ => Vec::new(),
@@ -484,13 +625,12 @@ struct Part {
 
 impl Shape for Analytic {
     fn parameters(&self) -> Vec<Parameter> {
-        match self.shape {
+        let mut parameters = match self.shape {
             PeakShape::Symmetric(symmetric, asymmetry) => {
                 let mut parameters = symmetric.parameters();
                 let p = asymmetry.iter().flat_map(|a| a.p).enumerate();
-                parameters.extend(
-                    p.map(|(i, p)| Parameter::new(&format!("pattern/asymmetry_{}", i + 1), p)),
-                );
+                parameters
+                    .extend(p.map(|(i, p)| Parameter::new(&format!("asymmetry_{}", i + 1), p)));
                 parameters
             }
             PeakShape::Split(Split {
@@ -506,23 +646,46 @@ impl Shape for Analytic {
                 ("wider_V", wider[1]),
                 ("wider_W", wider[2]),
             ]
-            .map(|(name, value)| Parameter::new(&format!("pattern/{name}"), value))
+            .map(|(name, value)| Parameter::new(name, value))
             .into(),
+        };
+        for parameter in &mut parameters {
+            parameter.name = format!("{}/{}", self.owner, parameter.name);
         }
+        parameters
     }
 
     fn end(&self, position: f64, _values: &[f64]) -> Option<f64> {
         (position > 0.0 && position < 180.0).then_some(position)
     }
 
-    /// Of the low-angle half, for a split shape.
-    fn fwhm(&self, widths: &Widths) -> Result<f64, EngineError> {
-        let (v, l) = (self.variance(widths), widths.lorentzian.value);
+    fn fwhm(
+        &self,
+        position: f64,
+        widths: &Widths,
+        values: &[f64],
+    ) -> Result<[f64; 2], EngineError> {
+        let q = self.quantities(position, widths, values)?.value;
         Ok(match self.shape {
-            PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, _) => {
-                thompson_cox_hastings(v, l)?[0][0]
-            }
-            _ => single_width(v, l)?[0],
+            PeakShape::Symmetric(..) => [q[0]; 2],
+            PeakShape::Split(_) => [q[0], q[2]],
+        })
+    }
+
+    fn excess(
+        &self,
+        distance: f64,
+        position: f64,
+        widths: &Widths,
+        values: &[f64],
+    ) -> Result<f64, EngineError> {
+        let [low, high] = self.fwhm(position, widths, values)?;
+        let half = 0.25 * (low + high);
+        let shape = self.at(&self.quantities(position, widths, values)?.value);
+        let ratio = |x: f64| shape(x).value * PI * (x * x + half * half) / half;
+        Ok(match distance == 0.0 {
+            true => ratio(0.0).min(1.0),
+            false => ratio(-distance).max(ratio(distance)).max(1.0),
         })
     }
 

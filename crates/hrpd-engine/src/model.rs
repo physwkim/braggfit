@@ -12,7 +12,7 @@ use phasesmith_workflows::CancellationToken;
 use serde::{Deserialize, Serialize};
 
 use crate::displacement;
-use crate::{Anomalous, EngineError, Formula, RFactors, Term, upstream};
+use crate::{Anomalous, EngineError, Formula, PeakShape, RFactors, Term, upstream};
 
 pub(crate) const DEFAULT_U_ISO: f64 = 0.005;
 
@@ -30,6 +30,8 @@ pub struct Phase {
     /// Diameter of the particles, taken as uniform spheres. Given for every phase of a mixture it
     /// corrects the weight fractions for microabsorption.
     pub particle_um: Option<f64>,
+    /// `None` for that of the pattern. The parameters of its own one are named after the phase.
+    pub shape: Option<PeakShape>,
 }
 
 impl Phase {
@@ -62,6 +64,7 @@ impl Phase {
             lengths: BTreeMap::new(),
             own_widths: false,
             particle_um: None,
+            shape: None,
         })
     }
 }
@@ -260,6 +263,8 @@ pub struct Setup {
     /// Finger-Cox-Jephcoat sample and receiving-slit half-height over radius, the starting
     /// values of `pattern/S_L` and `pattern/H_L`.
     pub axial: Option<[f64; 2]>,
+    /// `None` for the Thompson-Cox-Hastings function, the only one that takes `axial`.
+    pub shape: Option<PeakShape>,
     /// Bragg-Brentano radius; enables `pattern/displacement` (mm).
     pub radius_mm: Option<f64>,
     pub phases: Vec<Phase>,

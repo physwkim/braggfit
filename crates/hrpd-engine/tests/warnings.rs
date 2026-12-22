@@ -26,6 +26,7 @@ fn pattern(span: f64, axial: Option<[f64; 2]>) -> (Setup, Params) {
         radiation: Radiation::XRay { polarization: 1.0 },
         axial,
         radius_mm: None,
+        shape: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 1,
         max_iterations: 50,

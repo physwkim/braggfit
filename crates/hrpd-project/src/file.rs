@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Experiment, Line, Member, Params, Phase, Radiation, Sampling, Setup, Site, TermSpec,
-    Weighting,
+    Anomalous, Experiment, Line, Member, Params, PeakShape, Phase, Radiation, Sampling, Setup,
+    Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Origin, ProjectError, Snapshot};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -70,6 +70,9 @@ struct SavedMember {
     radiation: Radiation,
     axial: Option<[f64; 2]>,
     radius_mm: Option<f64>,
+    /// Since version 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape: Option<PeakShape>,
     phases: Vec<SavedPhase>,
     background_terms: usize,
     max_iterations: usize,
@@ -88,6 +91,9 @@ struct SavedPhase {
     lengths: BTreeMap<String, f64>,
     own_widths: bool,
     particle_um: Option<f64>,
+    /// Since version 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape: Option<PeakShape>,
 }
 
 /// Position of a shared value among those kept so far.
@@ -118,6 +124,7 @@ fn save_member(
         radiation,
         axial,
         radius_mm,
+        shape,
         phases,
         background_terms,
         max_iterations,
@@ -136,6 +143,7 @@ fn save_member(
         lengths: phase.lengths.clone(),
         own_widths: phase.own_widths,
         particle_um: phase.particle_um,
+        shape: phase.shape,
     });
     Ok(SavedMember {
         name: name.clone(),
@@ -147,6 +155,7 @@ fn save_member(
         radiation: *radiation,
         axial: *axial,
         radius_mm: *radius_mm,
+        shape: *shape,
         phases: phases.collect(),
         background_terms: *background_terms,
         max_iterations: *max_iterations,
@@ -205,6 +214,7 @@ fn load_member(
         phase.lengths = own.lengths;
         phase.own_widths = own.own_widths;
         phase.particle_um = own.particle_um;
+        phase.shape = own.shape;
         phases.push(phase);
     }
     let terms = saved.terms.iter().map(|spec| spec.build(&phases));
@@ -220,6 +230,7 @@ fn load_member(
             radiation: saved.radiation,
             axial: saved.axial,
             radius_mm: saved.radius_mm,
+            shape: saved.shape,
             terms: terms.map_err(|error| error.to_string())?,
             phases,
             background_terms: saved.background_terms,

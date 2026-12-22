@@ -670,8 +670,8 @@ pub(crate) struct Profile {
     pub own: usize,
 }
 
-/// The function that turns the widths and the shape's own parameters into peaks. Unlike the
-/// terms there is one per pattern.
+/// The function that turns the widths and the shape's own parameters into peaks. Phases share one
+/// or have their own.
 pub(crate) trait Shape: Send + Sync {
     fn parameters(&self) -> Vec<Parameter>;
 
@@ -679,7 +679,21 @@ pub(crate) trait Shape: Send + Sync {
     /// defined.
     fn end(&self, position: f64, values: &[f64]) -> Option<f64>;
 
-    fn fwhm(&self, widths: &Widths) -> Result<f64, EngineError>;
+    /// FWHM that the low- and the high-angle half would have on both sides.
+    fn fwhm(&self, position: f64, widths: &Widths, values: &[f64])
+    -> Result<[f64; 2], EngineError>;
+
+    /// Height at `distance` from a peak over that of a Lorentzian of the same area and mean FWHM:
+    /// at the centre 1 or the least it can be, elsewhere 1 or the most.
+    fn excess(
+        &self,
+        _distance: f64,
+        _position: f64,
+        _widths: &Widths,
+        _values: &[f64],
+    ) -> Result<f64, EngineError> {
+        Ok(1.0)
+    }
 
     /// What to say about a peak spread over `span` FWHM.
     fn warning(&self, span: f64, position: f64) -> Option<String>;
@@ -744,12 +758,12 @@ impl Shape for PseudoVoigt {
         (cosine.abs() < 1.0).then(|| cosine.acos().to_degrees())
     }
 
-    fn fwhm(&self, widths: &Widths) -> Result<f64, EngineError> {
+    fn fwhm(&self, _: f64, widths: &Widths, _: &[f64]) -> Result<[f64; 2], EngineError> {
         TchShape::from_component_fwhm(TchWidths {
             gaussian_fwhm: (8.0 * LN_2 * self.variance(widths)[0]).sqrt(),
             lorentzian_fwhm: widths.lorentzian.value,
         })
-        .map(|shape| shape.total_fwhm)
+        .map(|shape| [shape.total_fwhm; 2])
         .map_err(upstream)
     }
 
@@ -969,7 +983,11 @@ pub(crate) mod tests {
             lorentzian: Effect::constant(lorentzian, 0),
         };
         let l = 0.5;
-        let fwhm = |g: f64| shape.fwhm(&widths(g * g / (8.0 * LN_2), l)).unwrap();
+        let fwhm = |g: f64| {
+            shape
+                .fwhm(90.0, &widths(g * g / (8.0 * LN_2), l), &[])
+                .unwrap()[0]
+        };
         for g in [0.0001, 0.0005, 0.001] {
             let slope = (fwhm(g) - fwhm(0.0)) * l / (g * g);
             println!("G {g}: {slope}");

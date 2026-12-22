@@ -31,6 +31,7 @@ fn history(project: &Project) -> Vec<Arc<Snapshot>> {
 
 /// Two patterns with everything a file has to hold away from its default.
 fn everything() -> Project {
+    let shape = |text| Some(serde_json::from_str(text).unwrap());
     let mut first = setup(50);
     first.phases[0].particle_um = Some(3.0);
     first.phases[0].anomalous = Anomalous {
@@ -55,6 +56,14 @@ fn everything() -> Project {
     first.terms = (specs.iter().map(|spec| spec.build(&first.phases).unwrap())).collect();
     let mut second = setup(40);
     second.phases[0].own_widths = true;
+    let mut beside = second.phases[0].clone();
+    beside.name = "h".into();
+    beside.shape = shape(r#"{"name": "split_pseudo_voigt", "eta_right": [0.7, 0.001]}"#);
+    second.phases.push(beside);
+    second.shape = shape(
+        r#"{"name": "pearson_vii", "m": [2.0, 1.0, 5.0], "asymmetry": [-0.01, 0.0, 0.0, 0.0],
+            "asymmetry_below": 40.0}"#,
+    );
     let member = |name: &str, weight, setup| Member {
         name: name.into(),
         weight,
@@ -81,6 +90,11 @@ fn everything() -> Project {
                 min: Some(-0.1),
                 max: None,
             },
+        },
+        Command::SetShape {
+            pattern: "two".into(),
+            phase: Some("g".into()),
+            shape: shape(r#"{"name": "thompson_cox_hastings"}"#),
         },
         Command::Restore { revision: 1 },
     ] {
@@ -145,16 +159,24 @@ fn everything_in_a_project_survives() {
     assert_eq!(calculate(&project), calculate(&opened));
 }
 
-/// If this fails, what a file holds has changed: raise `VERSION`, keep reading the old one, and
-/// add a file of the new one beside it.
+/// If this fails, what a file holds has changed: raise `VERSION`, keep reading the old ones, and
+/// add a file of the new one beside them.
 #[test]
-fn a_file_of_version_1_can_still_be_read() {
-    let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/version-1.json");
-    let opened = Project::open(&kept).unwrap();
-    let again = directory("kept").join("p.json");
-    save(&opened, &again).unwrap();
-    let texts = [&kept, &again].map(|path| std::fs::read_to_string(path).unwrap());
-    assert!(texts[0].trim_end() == texts[1], "the format has changed");
+fn a_file_of_every_version_can_still_be_read() {
+    let directory = directory("kept");
+    for version in 1..=VERSION {
+        let kept = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/data/version-{version}.json"));
+        let opened = Project::open(&kept).unwrap();
+        let again = directory.join("p.json");
+        save(&opened, &again).unwrap();
+        let [old, new] = [&kept, &again].map(|path| std::fs::read_to_string(path).unwrap());
+        let numbered = |number| format!("\"format_version\":{number},");
+        let old = old
+            .trim_end()
+            .replacen(&numbered(version), &numbered(VERSION), 1);
+        assert!(old == new, "the format has changed since version {version}");
+    }
 }
 
 #[test]

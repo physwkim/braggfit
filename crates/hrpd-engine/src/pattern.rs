@@ -18,6 +18,7 @@ use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::form_factors::form_factor;
 use crate::model::{DEFAULT_U_ISO, Line, Params, Phase, Setup, State, cell_array, unit_cell};
 use crate::sampling::{self, Nodes};
+use crate::shapes::{Analytic, PeakShape};
 use crate::terms::{
     Condition, Effect, Factor, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape,
     Terms, Widths,
@@ -56,8 +57,8 @@ pub(crate) struct Column {
 enum Slot {
     /// Index in [`Terms::parameters`].
     Term(usize),
-    /// Index in [`Shape::parameters`].
-    Shape(usize),
+    /// Index in [`Model::shapes`] and in its [`Shape::parameters`].
+    Shape(usize, usize),
     Background(usize),
     Lattice(usize, usize),
     Scale(usize),
@@ -168,7 +169,9 @@ pub(crate) struct Model<'a> {
     setup: &'a Setup,
     phases: Vec<PhaseModel>,
     terms: Terms,
-    shape: Box<dyn Shape>,
+    shapes: Vec<Box<dyn Shape>>,
+    /// Index in `shapes` for every phase.
+    shape_of: Vec<usize>,
     entries: BTreeMap<String, Entry>,
     nodes: Nodes,
     dense: Dense,
@@ -253,7 +256,8 @@ fn spacing(phase: &PhaseModel, values: &[f64]) -> Result<(Vec<f64>, Vec<f64>), E
 /// The values of the parameters of [`Terms`] and [`Shape`], in their order.
 struct Values {
     terms: Vec<f64>,
-    shape: Vec<f64>,
+    /// One list per shape.
+    shapes: Vec<Vec<f64>>,
 }
 
 /// One line at its observed place.
@@ -273,8 +277,53 @@ fn variance_floor(setup: &Setup) -> f64 {
     (0.1 * step).powi(2) / (8.0 * std::f64::consts::LN_2)
 }
 
+/// That of the pattern, if a phase uses it, and those of the phases; and which one each phase has.
+type Shapes = (Vec<Box<dyn Shape>>, Vec<usize>);
+
+fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
+    let analytic = |shape: PeakShape, owner: &str| -> Box<dyn Shape> {
+        Box::new(Analytic {
+            shape,
+            floor,
+            owner: owner.to_owned(),
+        })
+    };
+    let shared = setup.phases.iter().any(|phase| phase.shape.is_none());
+    if setup.axial.is_some() && (setup.shape.is_some() || !shared) {
+        return Err(EngineError::Unsupported(
+            "the axial divergence belongs to the peak shape a pattern has by default, which no \
+             phase of this one uses"
+                .into(),
+        ));
+    }
+    let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
+    if shared {
+        shapes.push(match setup.shape {
+            Some(shape) => analytic(shape, "pattern"),
+            None => Box::new(PseudoVoigt {
+                floor,
+                wavelength: setup.wavelength(),
+                axial: setup.axial,
+            }),
+        });
+    }
+    let mut of = Vec::new();
+    for phase in &setup.phases {
+        of.push(match phase.shape {
+            None => 0,
+            Some(shape) => {
+                shapes.push(analytic(shape, &phase.name));
+                shapes.len() - 1
+            }
+        });
+    }
+    Ok((shapes, of))
+}
+
 #[derive(Default)]
 struct Peaks {
+    /// Those of every shape are together: one end per shape.
+    ends: Vec<usize>,
     position: Vec<f64>,
     intensity: Vec<f64>,
     widths: Vec<Widths>,
@@ -297,7 +346,8 @@ struct Peaks {
 struct Arc {
     position: f64,
     end: f64,
-    fwhm: f64,
+    /// Of both halves.
+    fwhm: [f64; 2],
     /// How far the depth of the specimen takes it further, with its sign.
     depth: f64,
     /// Layers that takes.
@@ -305,6 +355,18 @@ struct Arc {
 }
 
 impl Arc {
+    fn mean(&self) -> f64 {
+        0.5 * (self.fwhm[0] + self.fwhm[1])
+    }
+
+    fn narrow(&self) -> f64 {
+        self.fwhm[0].min(self.fwhm[1])
+    }
+
+    fn wide(&self) -> f64 {
+        self.fwhm[0].max(self.fwhm[1])
+    }
+
     fn low(&self) -> f64 {
         self.position.min(self.end) + self.depth.min(0.0)
     }
@@ -557,11 +619,7 @@ impl<'a> Model<'a> {
         }
         let floor = variance_floor(setup);
         let terms = Terms::new(setup, floor);
-        let shape: Box<dyn Shape> = Box::new(PseudoVoigt {
-            floor,
-            wavelength: setup.wavelength(),
-            axial: setup.axial,
-        });
+        let (shapes, shape_of) = shapes(setup, floor)?;
         let mut entries = BTreeMap::new();
         let mut twice = None;
         let mut add = |name: String, slot, default| {
@@ -575,8 +633,10 @@ impl<'a> Model<'a> {
         for (i, parameter) in terms.parameters.iter().enumerate() {
             add(parameter.name.clone(), Slot::Term(i), parameter.default);
         }
-        for (i, parameter) in shape.parameters().into_iter().enumerate() {
-            add(parameter.name, Slot::Shape(i), parameter.default);
+        for (k, shape) in shapes.iter().enumerate() {
+            for (i, parameter) in shape.parameters().into_iter().enumerate() {
+                add(parameter.name, Slot::Shape(k, i), parameter.default);
+            }
         }
         for i in 0..setup.background_terms {
             add(format!("pattern/background/{i}"), Slot::Background(i), 0.0);
@@ -636,7 +696,8 @@ impl<'a> Model<'a> {
             setup,
             phases,
             terms,
-            shape,
+            shapes,
+            shape_of,
             entries,
             nodes: Nodes::default(),
             dense: Dense::default(),
@@ -752,12 +813,14 @@ impl<'a> Model<'a> {
         };
         Ok(Values {
             terms: all(&self.terms.parameters)?,
-            shape: all(&self.shape.parameters())?,
+            shapes: (self.shapes.iter())
+                .map(|shape| all(&shape.parameters()))
+                .collect::<Result<_, _>>()?,
         })
     }
 
     /// Limits the fit must respect: the lattice range the reflections were generated for, and
-    /// what the terms and the shape declare.
+    /// what the terms and the shapes declare.
     pub fn limits(&self, name: &str, params: &Params) -> Result<[f64; 2], EngineError> {
         Ok(match self.entries.get(name).map(|e| e.slot) {
             Some(Slot::Lattice(p, j)) => {
@@ -765,7 +828,7 @@ impl<'a> Model<'a> {
                 [bounds.lower()[j], bounds.upper()[j]]
             }
             Some(Slot::Term(i)) => self.terms.parameters[i].limits,
-            Some(Slot::Shape(i)) => self.shape.parameters()[i].limits,
+            Some(Slot::Shape(k, i)) => self.shapes[k].parameters()[i].limits,
             // PhaseSmith evaluates no negative ones.
             Some(Slot::Scale(_) | Slot::Occupancy(..) | Slot::UIso(..)) => [0.0, f64::INFINITY],
             _ => [f64::NEG_INFINITY, f64::INFINITY],
@@ -926,7 +989,7 @@ impl<'a> Model<'a> {
             .map(|phase| value(params, &format!("{}/scale", phase.name)))
             .collect::<Result<Vec<_>, _>>()?;
         let blank = scales.iter().all(|&scale| scale == 0.0);
-        let (mut highest, mut strongest) = (0.0f64, 0.0f64);
+        let (mut highest, mut strongest) = (0.0f64, Vec::new());
         let mut tails = Vec::new();
         for (p, scale) in scales.into_iter().enumerate() {
             let scale = if blank { 1.0 } else { scale.abs() };
@@ -934,30 +997,27 @@ impl<'a> Model<'a> {
             let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
             let structures = self.structures(p, &d, params)?;
             let strength = |l: usize| &structures[self.phases[p].set[l]].intensity;
-            // Area, FWHM and arc of a line.
-            let draw = |r: usize,
-                        l: usize,
-                        ray: Ray|
-             -> Result<Option<(f64, f64, [f64; 2])>, EngineError> {
+            // Area and arc of a line.
+            let draw = |r: usize, l: usize, ray: &Ray| -> Result<Option<(f64, Arc)>, EngineError> {
                 let weight = scale * ray.line.weight / reference.weight * strength(l)[r];
-                let area = weight * self.terms.intensity(&ray, &at.terms).effect.value;
-                let Some(placed) = self.place(ray, &at) else {
+                let area = weight * self.terms.intensity(ray, &at.terms).effect.value;
+                let Some(placed) = self.place(ray.clone(), &at) else {
                     return Ok(None);
                 };
-                let arc = self.arc(placed, &at)?;
-                Ok(Some((area, arc.fwhm, [arc.low(), arc.high()])))
+                Ok(Some((area, self.arc(placed, &at)?)))
             };
             let mut tail = vec![0.0f64; d.len()];
             for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
                 for (l, &line) in self.setup.lines.iter().enumerate() {
                     if let Some(ray) = self.ray(p, r, cell, line, d[r])
-                        && let Some((area, fwhm, arc)) = draw(r, l, ray)?
-                        && start <= arc[0]
-                        && arc[1] <= last
+                        && let Some((area, arc)) = draw(r, l, &ray)?
+                        && start <= arc.low()
+                        && arc.high() <= last
                     {
                         // No mixture of a Gaussian and a Lorentzian is lower.
-                        let width = fwhm + arc[1] - arc[0];
-                        highest = highest.max(2.0 * area / (std::f64::consts::PI * width));
+                        let width = arc.mean() + arc.high() - arc.low();
+                        let height = 2.0 * area / (std::f64::consts::PI * width);
+                        highest = highest.max(height * self.excess(&ray, 0.0, &at)?);
                     }
                     let angle = |d| self.ray(p, r, cell, line, d).map(|ray| ray.two_theta);
                     // Where the line is nearest to the data. Beyond 180° it does not exist.
@@ -973,11 +1033,12 @@ impl<'a> Model<'a> {
                         }
                     };
                     let ray = self.ray(p, r, cell, line, nearest).expect("has an angle");
-                    if let Some((area, fwhm, arc)) = draw(r, l, ray)? {
-                        let distance = (arc[0] - last).max(start - arc[1]).max(0.0);
+                    if let Some((area, arc)) = draw(r, l, &ray)? {
+                        let distance = (arc.low() - last).max(start - arc.high()).max(0.0);
                         // A Lorentzian this far from its centre.
-                        let height = area * fwhm / (2.0 * std::f64::consts::PI * distance.powi(2));
-                        tail[r] = tail[r].max(height);
+                        let height =
+                            area * arc.mean() / (2.0 * std::f64::consts::PI * distance.powi(2));
+                        tail[r] = tail[r].max(height * self.excess(&ray, distance, &at)?);
                     }
                 }
             }
@@ -991,10 +1052,10 @@ impl<'a> Model<'a> {
                         line,
                         two_theta: high,
                     };
-                    let fwhm = self.shape.fwhm(&self.terms.widths(&ray, &at.terms))?;
+                    let [low, high] = self.fwhm(&ray, &at)?;
                     let factor = self.terms.intensity(&ray, &at.terms).effect.value;
                     let weight = scale * line.weight / reference.weight;
-                    strongest = strongest.max(weight * top * factor * fwhm);
+                    strongest.push((ray, weight * top * factor * 0.5 * (low + high)));
                 }
             }
             tails.push(tail);
@@ -1002,7 +1063,21 @@ impl<'a> Model<'a> {
         for (phase, tail) in self.phases.iter_mut().zip(tails) {
             phase.tails = tail.into_iter().map(|height| height / highest).collect();
         }
-        Ok((strongest / (std::f64::consts::PI * TAIL * highest)).sqrt())
+        if highest == 0.0 {
+            return Ok(f64::INFINITY);
+        }
+        let mut furthest = 0.0f64;
+        for (ray, area) in strongest {
+            let square = area / (std::f64::consts::PI * TAIL * highest);
+            let (mut reach, mut before) = (square.sqrt(), 0.0);
+            // Heavier tails reach further, where they exceed a Lorentzian by more.
+            while reach > 1.001 * before && reach < HIGHEST {
+                before = reach;
+                reach = (square * self.excess(&ray, reach, &at)?).sqrt();
+            }
+            furthest = furthest.max(reach);
+        }
+        Ok(furthest)
     }
 
     /// Whether this model holds every reflection that `other` finds above the limit.
@@ -1046,7 +1121,7 @@ impl<'a> Model<'a> {
     fn place(&self, ray: Ray, values: &Values) -> Option<Placed> {
         let shift = self.terms.shift(&ray, &values.terms);
         let position = ray.two_theta + shift.value;
-        self.end(position, values).map(|end| Placed {
+        self.end(ray.phase, position, values).map(|end| Placed {
             ray,
             shift,
             position,
@@ -1055,11 +1130,26 @@ impl<'a> Model<'a> {
     }
 
     /// How far the profile shape spreads a line at `position`; `None` where it is not defined.
-    fn end(&self, position: f64, values: &Values) -> Option<f64> {
+    fn end(&self, phase: usize, position: f64, values: &Values) -> Option<f64> {
         let inside = position > 0.0 && position < 180.0;
+        let k = self.shape_of[phase];
         inside
-            .then(|| self.shape.end(position, &values.shape))
+            .then(|| self.shapes[k].end(position, &values.shapes[k]))
             .flatten()
+    }
+
+    /// Of both halves of a line that is at the angle of `ray`.
+    fn fwhm(&self, ray: &Ray, values: &Values) -> Result<[f64; 2], EngineError> {
+        let k = self.shape_of[ray.phase];
+        let widths = self.terms.widths(ray, &values.terms);
+        self.shapes[k].fwhm(ray.two_theta, &widths, &values.shapes[k])
+    }
+
+    /// [`Shape::excess`] of a line that is at the angle of `ray`.
+    fn excess(&self, ray: &Ray, distance: f64, values: &Values) -> Result<f64, EngineError> {
+        let k = self.shape_of[ray.phase];
+        let widths = self.terms.widths(ray, &values.terms);
+        self.shapes[k].excess(distance, ray.two_theta, &widths, &values.shapes[k])
     }
 
     fn arc(&self, placed: Placed, values: &Values) -> Result<Arc, EngineError> {
@@ -1071,13 +1161,14 @@ impl<'a> Model<'a> {
             two_theta: position,
             ..ray
         };
-        let fwhm = (self.shape).fwhm(&self.terms.widths(&shifted, &values.terms))?;
+        let fwhm = self.fwhm(&shifted, values)?;
+        let narrow = fwhm[0].min(fwhm[1]);
         Ok(Arc {
             position,
             end,
             fwhm,
             depth: depth.as_ref().map_or(0.0, |(depth, _)| depth.reach()),
-            layers: depth.map_or(0.0, |(depth, _)| depth.layers(fwhm)),
+            layers: depth.map_or(0.0, |(depth, _)| depth.layers(narrow)),
         })
     }
 
@@ -1382,14 +1473,19 @@ impl<'a> Model<'a> {
         let mut peaks = Peaks::default();
         let at = self.values(params)?;
         let reference = self.setup.lines[0];
-        for (p, spacings) in d.iter().enumerate() {
+        peaks.scale = vec![1.0; d.len()];
+        let phases = (0..self.shapes.len())
+            .flat_map(|k| (0..d.len()).filter(move |&p| self.shape_of[p] == k));
+        peaks.ends = vec![0; self.shapes.len()];
+        for p in phases {
+            let spacings = &d[p];
             let name = &self.setup.phases[p].name;
             let cell = self.cell(p, params)?;
             let scale = match intensities {
                 Intensities::Structure => value(params, &format!("{name}/scale"))?,
                 Intensities::Extracted(_) => 1.0,
             };
-            peaks.scale.push(scale);
+            peaks.scale[p] = scale;
             for (l, &line) in self.setup.lines.iter().enumerate() {
                 let weight = line.weight / reference.weight;
                 for (r, &d) in spacings.iter().enumerate() {
@@ -1430,7 +1526,7 @@ impl<'a> Model<'a> {
                     };
                     for (factor, shift) in layers {
                         let position = ray.two_theta + shift.value;
-                        if self.end(position, &at).is_none() {
+                        if self.end(p, position, &at).is_none() {
                             continue;
                         }
                         peaks
@@ -1451,6 +1547,7 @@ impl<'a> Model<'a> {
                     }
                 }
             }
+            peaks.ends[self.shape_of[p]] = peaks.position.len();
         }
         Ok(peaks)
     }
@@ -1464,10 +1561,7 @@ impl<'a> Model<'a> {
         let sampling = self.setup.sampling;
         let x = &self.setup.data.two_theta;
         let arcs = self.arcs(params)?;
-        let narrowest = arcs
-            .iter()
-            .map(|arc| arc.fwhm)
-            .fold(f64::INFINITY, f64::min);
+        let narrowest = arcs.iter().map(Arc::narrow).fold(f64::INFINITY, f64::min);
         let layers = arcs.iter().map(|arc| arc.layers).fold(0.0, f64::max);
         let layers = (layers * (1.0 + 0.25 * margin)).ceil() as usize;
         if layers > MOST_LAYERS {
@@ -1483,7 +1577,7 @@ impl<'a> Model<'a> {
         };
         if dense.count > 1 {
             for line in arcs {
-                let reach = sampling::reach(sampling, line.fwhm) + margin * line.fwhm;
+                let reach = sampling::reach(sampling, line.wide()) + margin * line.wide();
                 let first = x.partition_point(|&x| x < line.low() - reach);
                 let end = x.partition_point(|&x| x <= line.high() + reach);
                 dense.points[first..end].fill(true);
@@ -1528,7 +1622,7 @@ impl<'a> Model<'a> {
         phases.flat_map(|phase| phase.warnings.clone()).collect()
     }
 
-    /// What the shape has to say about the line in the data that it spreads the most.
+    /// What the shapes have to say about the line in the data that they spread the most.
     pub fn shape_warning(&self, params: &Params) -> Result<Option<String>, EngineError> {
         let x = &self.setup.data.two_theta;
         let inside = x[0]..=x[x.len() - 1];
@@ -1536,17 +1630,24 @@ impl<'a> Model<'a> {
             .arcs(params)?
             .into_iter()
             .filter(|arc| inside.contains(&arc.position))
-            .map(|arc| ((arc.end - arc.position).abs() / arc.fwhm, arc.position))
+            .map(|arc| {
+                let span = (arc.end - arc.position).abs() / arc.narrow();
+                (span, arc.position)
+            })
             .max_by(|a, b| a.0.total_cmp(&b.0));
-        Ok(widest.and_then(|(span, position)| self.shape.warning(span, position)))
+        Ok(widest.and_then(|(span, position)| {
+            let mut shapes = self.shapes.iter();
+            shapes.find_map(|shape| shape.warning(span, position))
+        }))
     }
 
-    /// Reject parameters that a term does not allow.
+    /// Reject parameters that a term or a shape does not allow.
     pub fn check_conditions(&self, params: &Params) -> Result<(), EngineError> {
-        for Parameter { name, limits, .. } in &self.terms.parameters {
-            let value = value(params, name)?;
+        let shapes = self.shapes.iter().flat_map(|shape| shape.parameters());
+        for Parameter { name, limits, .. } in self.terms.parameters.iter().cloned().chain(shapes) {
+            let value = value(params, &name)?;
             // The fit keeps the others within them, up to rounding.
-            if params[name].state == State::Fixed && !(limits[0]..=limits[1]).contains(&value) {
+            if params[&name].state == State::Fixed && !(limits[0]..=limits[1]).contains(&value) {
                 return Err(EngineError::Unsupported(format!(
                     "{name} = {value} is outside {} to {}",
                     limits[0], limits[1]
@@ -1602,31 +1703,41 @@ impl<'a> Model<'a> {
                 })
             })
             .collect();
-        let Profile {
-            accumulation,
-            broadening: first_broadening,
-            own: first_own,
-        } = self.shape.profile(
-            &self.nodes.x,
-            &ShapePeaks {
-                position: &peaks.position,
-                intensity: &peaks.intensity,
-                widths: &peaks.widths,
-                broadening: &broadening,
-            },
-            &self.values(params)?.shape,
-        )?;
-        let profile = self.nodes.mean_profile(accumulation);
-        let global = |row: usize| {
-            let rows = &profile.derivatives.global;
+        let values = self.values(params)?;
+        let mut profiles = Vec::new();
+        let mut start = 0;
+        for ((shape, values), &end) in self.shapes.iter().zip(&values.shapes).zip(&peaks.ends) {
+            let Profile {
+                accumulation,
+                broadening: first_broadening,
+                own,
+            } = shape.profile(
+                &self.nodes.x,
+                &ShapePeaks {
+                    position: &peaks.position[start..end],
+                    intensity: &peaks.intensity[start..end],
+                    widths: &peaks.widths[start..end],
+                    broadening: &broadening,
+                },
+                values,
+            )?;
+            let profile = self.nodes.mean_profile(accumulation);
+            profiles.push((profile, first_broadening, own, start..end));
+            start = end;
+        }
+        let global = |k: usize, row: usize| {
+            let rows = &profiles[k].0.derivatives.global;
             let values = &rows.as_ref().expect("instrument rows").values;
             &values[row * points..(row + 1) * points]
         };
-        let local = &profile.derivatives.local;
         let samples = |peak: usize| {
-            let active = local.offsets[peak]..local.offsets[peak + 1];
+            let mut profiles = profiles.iter();
+            let found = profiles.find(|(.., run)| run.contains(&peak));
+            let (profile, .., run) = found.expect("every peak has a shape");
+            let (local, i) = (&profile.derivatives.local, peak - run.start);
+            let active = local.offsets[i]..local.offsets[i + 1];
             (
-                local.starts[peak],
+                local.starts[i],
                 &local.values[2 * active.start..2 * active.end],
             )
         };
@@ -1638,12 +1749,14 @@ impl<'a> Model<'a> {
                 *b += coefficient * t;
             }
         }
-        let y = profile
-            .y
+        let mut y = profiles[0].0.y.clone();
+        for other in profiles[1..]
             .iter()
-            .zip(&background)
-            .map(|(p, b)| p + b)
-            .collect();
+            .map(|(profile, ..)| &profile.y)
+            .chain([&background])
+        {
+            y.iter_mut().zip(other).for_each(|(y, other)| *y += other);
+        }
 
         // Derivatives of |F|² (times multiplicity) by one structural parameter.
         let structural = |peak: usize, p: usize, r: usize, slot: Slot| -> f64 {
@@ -1732,13 +1845,15 @@ impl<'a> Model<'a> {
                         )
                     });
                     if let Some(row) = broadening.iter().position(|&b| b == i) {
-                        for (v, width) in values.iter_mut().zip(global(first_broadening + row)) {
-                            *v += width;
+                        for (k, (_, first, ..)) in profiles.iter().enumerate() {
+                            for (v, width) in values.iter_mut().zip(global(k, first + row)) {
+                                *v += width;
+                            }
                         }
                     }
                     values
                 }
-                Slot::Shape(i) => global(first_own + i).to_vec(),
+                Slot::Shape(k, i) => global(k, profiles[k].2 + i).to_vec(),
                 Slot::Background(i) => self.chebyshev(i),
                 Slot::Scale(p) => accumulate(p, &|peak, _, _| {
                     (peaks.factor[peak].effect.value * peaks.strength[peak], 0.0)
@@ -1844,6 +1959,7 @@ mod tests {
 
     use super::*;
     use crate::made::Made;
+    use crate::shapes::{Asymmetry, Split, Symmetric};
     use crate::{Line, Sampling, Weighting, calculate, initial_parameters};
 
     fn setup(sampling: Sampling) -> Setup {
@@ -1871,6 +1987,7 @@ mod tests {
             radiation: Radiation::XRay { polarization: 0.55 },
             axial: Some([0.02, 0.03]),
             radius_mm: Some(217.5),
+            shape: None,
             phases: vec![Phase::from_cif("g", &cif).unwrap()],
             background_terms: 3,
             max_iterations: 1,
@@ -1884,7 +2001,12 @@ mod tests {
 
     fn check_setup(setup: &Setup, intensities: &Intensities, structural: bool) {
         let mut params = initial_parameters(setup).unwrap();
-        params.get_mut("g/scale").unwrap().value = 1.0;
+        for phase in &setup.phases {
+            params
+                .get_mut(&format!("{}/scale", phase.name))
+                .unwrap()
+                .value = 1.0;
+        }
         params.get_mut("pattern/displacement").unwrap().value = 0.1;
         params.get_mut("pattern/W").unwrap().value = 0.01;
         params.get_mut("g/made/k").unwrap().value = 0.3;
@@ -2127,6 +2249,151 @@ mod tests {
         }
     }
 
+    const SKEWED: Option<Asymmetry> = Some(Asymmetry {
+        p: [-0.05, 0.01, -0.04, 0.02],
+        below: 40.0,
+    });
+    const PEARSON: PeakShape = PeakShape::Symmetric(
+        Symmetric::PearsonVii {
+            m: [1.1, 8.0, 90.0],
+        },
+        SKEWED,
+    );
+    const SPLIT: PeakShape = PeakShape::Split(Split {
+        eta: [0.2, 0.003],
+        eta_right: [0.6, -0.002],
+        wider: [0.02, -0.01, 0.01],
+    });
+
+    /// The same crystal under each name, with the shape given.
+    fn shaped(sampling: Sampling, shape: Option<PeakShape>, own: &[Option<PeakShape>]) -> Setup {
+        let mut setup = setup(sampling);
+        setup.axial = None;
+        setup.shape = shape;
+        let phase = setup.phases.remove(0);
+        for (own, name) in own.iter().zip(["g", "h", "i"]) {
+            let mut phase = phase.clone();
+            phase.name = name.into();
+            phase.shape = *own;
+            setup.phases.push(phase);
+        }
+        setup
+    }
+
+    #[test]
+    fn shape_derivatives_match_finite_differences() {
+        let mixed = PeakShape::Symmetric(Symmetric::PseudoVoigt { eta: [0.3, 0.004] }, SKEWED);
+        for (sampling, intensities, structural) in [
+            (Sampling::Point, Intensities::Structure, true),
+            (Sampling::Point, Intensities::Extracted(&[]), false),
+            (BINS, Intensities::Structure, true),
+        ] {
+            let own = [Some(SPLIT), None, Some(PEARSON)];
+            let of_three = shaped(sampling, Some(mixed), &own);
+            check_setup(&of_three, &intensities, structural);
+        }
+        let mut beside_the_default = shaped(Sampling::Point, None, &[None, Some(PEARSON)]);
+        beside_the_default.axial = Some([0.02, 0.03]);
+        check_setup(&beside_the_default, &Intensities::Structure, true);
+    }
+
+    fn started(setup: &Setup) -> Params {
+        let mut params = initial_parameters(setup).unwrap();
+        for (name, param) in &mut params {
+            match name.split_once('/').unwrap().1 {
+                "scale" => param.value = 1.0,
+                "W" => param.value = 0.01,
+                _ => {}
+            }
+        }
+        params
+    }
+
+    #[test]
+    fn every_phase_has_the_shape_it_names() {
+        let y = |shape, own: &[Option<PeakShape>]| {
+            let setup = shaped(Sampling::Point, shape, own);
+            calculate(&setup, &started(&setup)).unwrap().calculated
+        };
+        let near = |a: &[f64], b: &[f64], limit: f64| {
+            let top = b.iter().copied().fold(0.0, f64::max);
+            let pairs = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+            let worst = pairs.fold(0.0, f64::max) / top;
+            assert!(worst < limit, "{worst:.1e}");
+        };
+        let alone = [None, Some(PEARSON), Some(SPLIT)].map(|shape| y(shape, &[None]));
+        let sum: Vec<f64> = (0..alone[0].len())
+            .map(|i| alone.iter().map(|y| y[i]).sum())
+            .collect();
+        // The limit for a tail from outside the data is relative to the highest point of all.
+        near(
+            &y(None, &[Some(PEARSON), None, Some(SPLIT)]),
+            &sum,
+            50.0 * TAIL,
+        );
+        near(
+            &y(Some(SPLIT), &[None, None]),
+            &y(None, &[Some(SPLIT), Some(SPLIT)]),
+            1.0e-12,
+        );
+    }
+
+    #[test]
+    fn axial_divergence_needs_a_phase_with_the_default_shape() {
+        for (shape, own) in [(Some(SPLIT), None), (None, Some(SPLIT))] {
+            let mut setup = shaped(Sampling::Point, shape, &[own]);
+            setup.axial = Some([0.02, 0.03]);
+            let error = Model::new(&setup).err().unwrap().to_string();
+            assert!(error.contains("axial divergence"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_shape_parameter_outside_its_limits_is_refused() {
+        let setup = shaped(Sampling::Point, Some(PEARSON), &[None]);
+        let mut params = started(&setup);
+        params.get_mut("pattern/m").unwrap().value = 200.0;
+        let error = calculate(&setup, &params).unwrap_err().to_string();
+        assert_eq!(error, "pattern/m = 200 is outside 0.5 to 100");
+    }
+
+    /// A window of a pattern holds what the lines beside it put there, also with tails far
+    /// heavier than those of a Lorentzian.
+    #[test]
+    fn a_window_holds_the_tails_from_outside() {
+        for m in [0.6, 0.8, 1.0, 5.0] {
+            let shape = PeakShape::Symmetric(Symmetric::PearsonVii { m: [m, 0.0, 0.0] }, None);
+            let mut wide = shaped(Sampling::Point, Some(shape), &[None]);
+            let data = Arc::make_mut(&mut wide.data);
+            data.two_theta = (0..3500).map(|i| 5.0 + 0.04 * f64::from(i)).collect();
+            data.intensity = vec![100.0; 3500];
+            let mut narrow = wide.clone();
+            let inside = 675..775;
+            let data = Arc::make_mut(&mut narrow.data);
+            data.two_theta = data.two_theta[inside.clone()].to_vec();
+            data.intensity = data.intensity[inside.clone()].to_vec();
+            let params = started(&wide);
+            let model = |setup| {
+                (Model::new(setup).unwrap())
+                    .with_reflections(&params)
+                    .unwrap()
+            };
+            let y = |model: &Model| {
+                let made = model.evaluate(&params, &Intensities::Structure, &[]);
+                made.unwrap().y
+            };
+            let (all, some) = (model(&wide), model(&narrow));
+            let (whole, own) = (y(&all), y(&some));
+            let top = own.iter().copied().fold(0.0, f64::max);
+            let pairs = whole[inside].iter().zip(&own);
+            let worst = pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / top;
+            let [have, of] = [&some, &all].map(Model::reflection_count);
+            println!("m {m}: {have} of {of} reflections, {worst:.1e} off");
+            // Each of the two lines of a reflection left out is below the limit.
+            assert!(worst < 2.0 * TAIL * (of - have + 1) as f64);
+        }
+    }
+
     #[test]
     fn texture_derivatives_match_finite_differences() {
         for axis in [
@@ -2227,6 +2494,7 @@ mod tests {
             }),
             lines: vec![Line::sharp(0.62)],
             radius_mm: None,
+            shape: None,
             axial,
             phases: vec![phase.clone()],
             background_terms: 2,

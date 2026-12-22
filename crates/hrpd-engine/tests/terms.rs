@@ -24,6 +24,7 @@ fn setup(terms: Vec<Arc<dyn Term>>) -> Setup {
         radiation: Radiation::XRay { polarization: 0.5 },
         axial: None,
         radius_mm: None,
+        shape: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 1,
         max_iterations: 100,

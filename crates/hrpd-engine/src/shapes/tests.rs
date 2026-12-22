@@ -34,6 +34,7 @@ fn every() -> Vec<Analytic> {
         .map(|shape| Analytic {
             shape,
             floor: FLOOR,
+            owner: "pattern".into(),
         })
         .collect()
 }
@@ -282,6 +283,7 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
     let shape = Analytic {
         shape: PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None),
         floor: FLOOR,
+        owner: "pattern".into(),
     };
     let engine = PseudoVoigt {
         floor: FLOOR,
@@ -305,7 +307,10 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
         &theirs.derivatives.local.values,
     );
     let w = widths(48.0, BROADENING);
-    assert!((shape.fwhm(&w).unwrap() - engine.fwhm(&w).unwrap()).abs() < 1.0e-12);
+    assert!(
+        (shape.fwhm(90.0, &w, &[]).unwrap()[0] - engine.fwhm(90.0, &w, &[]).unwrap()[0]).abs()
+            < 1.0e-12
+    );
 }
 
 /// One more peak than one task sums, and one fewer.
@@ -332,12 +337,49 @@ fn a_pattern_is_the_sum_of_its_peaks() {
     }
 }
 
+/// What decides which reflections outside the data are kept.
+#[test]
+fn no_tail_is_above_a_lorentzian_times_its_excess() {
+    let position = 40.0;
+    let mut heavier = 0;
+    for m in [0.6, 1.0, 3.0] {
+        let pearson = PeakShape::Symmetric(Symmetric::PearsonVii { m: [m, 0.0, 0.0] }, None);
+        let own = Analytic {
+            shape: pearson,
+            floor: FLOOR,
+            owner: "pattern".into(),
+        };
+        for shape in every().into_iter().chain([own]) {
+            let values = values(&shape);
+            let widths = widths(position, BROADENING);
+            let [low, high] = shape.fwhm(position, &widths, &values).unwrap();
+            let half = 0.25 * (low + high);
+            for distance in [2.0, 10.0, 50.0] {
+                let excess = shape.excess(distance, position, &widths, &values).unwrap();
+                let x = [position - distance, position + distance];
+                let y = profile(&shape, &x, &[[position, 1.0]], BROADENING, &values)
+                    .accumulation
+                    .y;
+                let lorentzian = half / PI / (distance * distance + half * half);
+                let highest = y[0].max(y[1]);
+                assert!(highest <= lorentzian * excess * (1.0 + 1.0e-9), "{shape:?}");
+                if excess > 1.0 {
+                    heavier += 1;
+                    assert!(highest > lorentzian * excess * (1.0 - 1.0e-9), "{shape:?}");
+                }
+            }
+        }
+    }
+    assert!(heavier > 0);
+}
+
 #[test]
 fn asymmetry_ends_at_its_limit() {
     let below = ASYMMETRY.below;
     let of = |asymmetry| Analytic {
         shape: PeakShape::Symmetric(Symmetric::PseudoVoigt { eta: [0.4, 0.0] }, asymmetry),
         floor: FLOOR,
+        owner: "pattern".into(),
     };
     let (skewed, plain) = (of(Some(ASYMMETRY)), of(None));
     let same = |position: f64| {
@@ -365,6 +407,7 @@ fn a_negative_first_parameter_widens_the_low_angle_side() {
             }),
         ),
         floor: FLOOR,
+        owner: "pattern".into(),
     };
     let x = [29.9, 30.1];
     let y = profile(&shape, &x, &[[30.0, 1.0]], BROADENING, &values(&shape))
@@ -379,6 +422,7 @@ fn a_pearson_function_without_an_area_is_refused() {
         let shape = Analytic {
             shape: PeakShape::Symmetric(Symmetric::PearsonVii { m: [m, 0.0, 0.0] }, None),
             floor: FLOOR,
+            owner: "pattern".into(),
         };
         shape
             .quantities(40.0, &widths(40.0, BROADENING), &[m, 0.0, 0.0])

@@ -57,6 +57,24 @@ and a FWHM of 0.11°, by 19 % at 20 cm⁻¹, and by less than 0.1 % only above s
 beam at the lowest angle. `roughness = [0.4, 0.1]` adds `pattern/roughness_p` and `pattern/roughness_q`, the loss at
 low angles by Suortti (1972); without it the surface is smooth.
 
+The peak shape is that of Thompson, Cox and Hastings, with the axial divergence of `axial`. Under `[instrument]`,
+`shape = { name = "pearson_vii", m = [2.0, 0, 0] }` takes another one; under `[[phase]]` it is that of one phase,
+and `shapes.<phase> = { … }` under `[[pattern]]` that of one phase in one pattern. The values are starting values of
+parameters `pattern/m`, or `<phase>/m` for a shape of the phase:
+
+| `name` | keys and their defaults | parameters |
+|---|---|---|
+| `thompson_cox_hastings`, `gaussian`, `lorentzian` | | |
+| `modified_lorentzian`, `intermediate_lorentzian` | (powers 2 and 3/2 of a Lorentzian) | |
+| `pseudo_voigt` | `eta = [0.5, 0]` | `eta`, `eta_slope` (per degree 2θ) |
+| `pearson_vii` | `m = [2, 0, 0]` | `m`, `m_1`, `m_2`: m + m_1/2θ + m_2/(2θ)², 0.5 to 100 |
+| `split_pseudo_voigt` | `eta`, `eta_right = [0.5, 0]`, `wider = [0, 0, 0]` | also `eta_right`, `eta_right_slope`, `wider_U`, `wider_V`, `wider_W` |
+
+All but the split one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to `asymmetry_4` (Bérar and
+Baldinozzi 1993; the first is negative for a tail towards low angles), which act below `asymmetry_below` (degrees
+2θ, 180 without it). `axial` acts on the phases without a shape of their own under an instrument without one, and
+is an error if there are none.
+
 `march = { direction = [0, 0, 1], r = 0.8 }` under `[[phase]]` adds March-Dollase preferred orientation as
 `<phase>/march`. `direction` is the normal of the planes (h k l), and r describes the distribution of these normals
 about the surface normal with `[specimen.plate]`, about the capillary axis with `[specimen.capillary]`. So r < 1

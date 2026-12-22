@@ -73,6 +73,69 @@ fn a_rejected_command_changes_nothing() {
 }
 
 #[test]
+fn a_new_shape_starts_from_its_values_and_leaves_the_rest() {
+    let project = project(50);
+    let shape = |phase: Option<&str>, text: &str| {
+        let shape = (!text.is_empty()).then(|| serde_json::from_str(text).unwrap());
+        project.execute(Command::SetShape {
+            pattern: "pattern".into(),
+            phase: phase.map(Into::into),
+            shape,
+        })
+    };
+    let state = |name: &str, state| {
+        let name = name.into();
+        project.execute(Command::SetState { name, state }).unwrap();
+    };
+    let own = || {
+        let snapshot = project.snapshot();
+        let names = snapshot.params.iter().filter_map(|(name, param)| {
+            let last = name.split('/').next_back().unwrap();
+            let of_shape = last.starts_with("eta") || last.starts_with('m');
+            of_shape.then(|| (name.clone(), param.value))
+        });
+        names.collect::<Vec<_>>()
+    };
+    let before = project.snapshot().params.clone();
+    assert!(own().is_empty());
+
+    shape(None, r#"{"name": "pseudo_voigt", "eta": [0.3, 0.0]}"#).unwrap();
+    let of = |owner: &str, eta: f64| {
+        [
+            (format!("{owner}/eta"), eta),
+            (format!("{owner}/eta_slope"), 0.0),
+        ]
+    };
+    assert_eq!(own(), of("pattern", 0.3));
+    for name in ["g/scale", "pattern/background/0"] {
+        assert_eq!(project.snapshot().params[name], before[name]);
+    }
+
+    // The same name with another starting value.
+    let name = "pattern/eta".into();
+    project.execute(Command::Set { name, value: 0.9 }).unwrap();
+    shape(None, r#"{"name": "pseudo_voigt", "eta": [0.4, 0.0]}"#).unwrap();
+    assert_eq!(own(), of("pattern", 0.4));
+
+    // The shape of the pattern has no parameters while no phase has it.
+    shape(Some("g"), r#"{"name": "pseudo_voigt", "eta": [0.6, 0.0]}"#).unwrap();
+    assert_eq!(own(), of("g", 0.6));
+    let tie = State::Tied(Formula::parse("0.1 * {g/eta}").unwrap());
+    state("pattern/zero", tie);
+    let refused = project.snapshot();
+    let error = shape(Some("g"), "").unwrap_err().to_string();
+    assert!(error.starts_with("unknown parameter g/eta"), "{error}");
+    assert!(shape(Some("h"), "").is_err());
+    assert!(Arc::ptr_eq(&refused, &project.snapshot()));
+    state("pattern/zero", State::Fixed);
+    shape(Some("g"), "").unwrap();
+    assert_eq!(own(), of("pattern", 0.4));
+    shape(None, "").unwrap();
+    let after = project.snapshot().params.clone();
+    assert!(after.keys().eq(before.keys()));
+}
+
+#[test]
 fn a_pattern_gets_its_own_cell_and_gives_it_back() {
     let member = |name: &str| Member {
         name: name.into(),

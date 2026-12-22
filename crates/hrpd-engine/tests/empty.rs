@@ -24,6 +24,7 @@ fn setup(low: f64, high: f64) -> Setup {
         radiation: Radiation::XRay { polarization: 0.5 },
         axial: None,
         radius_mm: None,
+        shape: None,
         phases: vec![cif(low, high, true)],
         background_terms: 1,
         max_iterations: 5,

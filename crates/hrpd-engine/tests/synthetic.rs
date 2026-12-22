@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Capillary, Control, EngineError, Formula, Line, March, Outcome, Params, Phase,
-    Plate, Radiation, Roughness, Sampling, Setup, State, Status, TextureAxis, Weighting, lebail,
-    rietveld,
+    Anomalous, Asymmetry, Capillary, Control, EngineError, Formula, Line, March, Outcome, Params,
+    PeakShape, Phase, Plate, Radiation, Roughness, Sampling, Setup, Split, State, Status,
+    Symmetric, TextureAxis, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -49,6 +49,11 @@ fn start_offset(name: &str) -> f64 {
     match name {
         "g/scale" | "h/scale" => 2.0e-5,
         "h/a" => 0.001,
+        "pattern/eta" | "h/eta" | "h/eta_right" => 0.1,
+        "pattern/eta_slope" | "h/wider_W" => 0.001,
+        "pattern/asymmetry_1" => 0.03,
+        "pattern/m" => 0.3,
+        "pattern/m_1" => 2.0,
         "h/W" => 0.001,
         "g/a" | "g/b" | "g/c" => 0.003,
         "pattern/U" | "pattern/V" => 0.001,
@@ -67,7 +72,9 @@ fn exact_tolerance(name: &str, truth: f64) -> f64 {
     match name {
         "g/scale" | "h/scale" => 1e-4 * truth,
         "h/a" => 1e-6,
-        "h/W" => 1e-5,
+        "h/W" | "h/wider_W" | "pattern/eta_slope" => 1e-5,
+        "pattern/eta" | "h/eta" | "h/eta_right" | "pattern/m" => 1e-4,
+        "pattern/m_1" => 1e-3,
         "h/X" | "h/Y" => 1e-4,
         "g/a" | "g/b" | "g/c" => 1e-6,
         "pattern/U" | "pattern/V" | "pattern/W" => 1e-5,
@@ -95,6 +102,7 @@ fn blank_setup(cif: &str) -> Setup {
         radiation: Radiation::XRay { polarization: 0.5 },
         axial: None,
         radius_mm: None,
+        shape: None,
         phases: vec![Phase::from_cif("g", &cif).unwrap()],
         background_terms: 2,
         max_iterations: 200,
@@ -372,6 +380,69 @@ const TENSORS: Case = Case {
     ..RIETVELD
 };
 
+/// g has the shape of the pattern, with its share of a Lorentzian, its slope and the asymmetry of
+/// the low angles; h has its own, wider on the high-angle side.
+const SHAPES: Case = Case {
+    prepare: |setup| {
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+        let mut second = Phase::from_cif("h", &cif).unwrap();
+        second.shape = Some(PeakShape::Split(Split {
+            eta: [0.5, 0.0],
+            eta_right: [0.5, 0.0],
+            wider: [0.0; 3],
+        }));
+        setup.phases.push(second);
+        setup.shape = Some(PeakShape::Symmetric(
+            Symmetric::PseudoVoigt { eta: [0.5, 0.0] },
+            Some(Asymmetry {
+                p: [0.0; 4],
+                below: 60.0,
+            }),
+        ));
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("h/scale", 1.0e-3),
+        ("h/a", 4.1569),
+        ("pattern/W", 0.003),
+        ("pattern/eta", 0.3),
+        ("pattern/eta_slope", 0.004),
+        ("pattern/asymmetry_1", -0.03),
+        ("h/eta", 0.2),
+        ("h/eta_right", 0.7),
+        ("h/wider_W", 0.002),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// The tails fall as 1/x^2.6 at low and as 1/x^3.2 at high angles.
+const PEARSON: Case = Case {
+    prepare: |setup| {
+        setup.shape = Some(PeakShape::Symmetric(
+            Symmetric::PearsonVii { m: [2.0, 0.0, 0.0] },
+            None,
+        ));
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 4.1569),
+        ("pattern/U", 0.004),
+        ("pattern/V", -0.003),
+        ("pattern/W", 0.003),
+        ("pattern/m", 1.7),
+        ("pattern/m_1", -8.0),
+        ("pattern/zero", 0.031),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..LEBAIL_LAB6
+};
+
 const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
@@ -555,6 +626,22 @@ fn own_widths_recover_the_truth() {
 #[test]
 fn own_widths_pulls_are_standard_normal() {
     pulls_are_standard_normal(&OWN_WIDTHS, [0.446, 0.696, 1.328]);
+}
+
+#[test]
+fn shapes_recover_the_truth() {
+    recovers_the_truth(&SHAPES);
+    recovers_the_truth(&PEARSON);
+}
+
+#[test]
+fn shapes_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&SHAPES, [0.448, 0.693, 1.330]);
+}
+
+#[test]
+fn pearson_lebail_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&PEARSON, [0.432, 0.704, 1.317]);
 }
 
 #[test]
