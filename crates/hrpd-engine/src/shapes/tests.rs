@@ -380,7 +380,6 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
     };
     let engine = PseudoVoigt {
         floor: FLOOR,
-        wavelength: 1.5406,
         axial: None,
     };
     let x = grid(50.0, 0.05, 400);

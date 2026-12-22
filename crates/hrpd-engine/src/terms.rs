@@ -6,27 +6,20 @@ use std::fmt::Debug;
 use std::ops::Range;
 use std::sync::Arc;
 
-use phasesmith_core::cw::ConstantWavelengthInstrument;
-use phasesmith_core::fcj::FcjGeometry;
-use phasesmith_core::{
-    Accumulation, GridView, OwnedCwContributionArrays, OwnedCwContributions, ProfileAccuracy,
-    SupportPolicy, TchShape, TchWidths, accumulate_cw_contributions_with_accuracy,
-};
+use phasesmith_core::{Accumulation, GridView, TchShape, TchWidths};
 use serde::{Deserialize, Serialize};
 
+use crate::axial::Axial;
 use crate::model::{Line, Phase, Setup};
-use crate::pattern::execution;
+use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::{
     Capillary, Distribution, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize,
     Harmonics, HklShift, HklShifts, March, Plate, Radiation, ResolutionFile, Roughness, Size,
     SizeShape, Strain, TextureAxis, upstream,
 };
 
-/// Largest axial span, in FWHM, that PhaseSmith's fixed 48-point quadrature of the
-/// Finger-Cox-Jephcoat profile integrates to 0.1 % of the peak height.
+/// Largest axial span, in FWHM, that the 48 nodes of [`Axial`] integrate to 0.1 % of the height.
 const AXIAL_SPAN: f64 = 14.0;
-/// Truncating the Lorentzian tails biases weak high-angle lines, so nothing is cut off.
-const SUPPORT_FWHM: f64 = 1.0e4;
 const UNLIMITED: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
 
 #[derive(Clone, Debug)]
@@ -835,7 +828,6 @@ pub(crate) trait Shape: Send + Sync {
 pub(crate) struct PseudoVoigt {
     /// Variance (deg²) every peak has besides its own.
     pub floor: f64,
-    pub wavelength: f64,
     /// Starting values of S/L and H/L.
     pub axial: Option<[f64; 2]>,
 }
@@ -906,80 +898,51 @@ impl Shape for PseudoVoigt {
     }
 
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
-        let (count, rows) = (peaks.position.len(), peaks.broadening.len());
-        let of = |get: &dyn Fn(&Widths) -> f64| peaks.widths.iter().map(get).collect::<Vec<_>>();
-        let by_parameters = |part: usize| {
-            let slopes = peaks.broadening.iter().flatten();
-            slopes.map(|slopes| slopes[part]).collect::<Vec<_>>()
+        GridView::new(x).map_err(upstream)?;
+        let heights = match *values {
+            [sample, detector] => [sample, detector],
+            _ => [0.0; 2],
         };
-        let variance: Vec<[f64; 3]> = peaks.widths.iter().map(|w| self.variance(w)).collect();
-        // PhaseSmith wants a positive variance from its instrument alone.
-        let least = variance.iter().map(|v| v[0]).fold(self.floor, f64::min);
-        let chain = |gaussian: Vec<f64>, lorentzian: &[f64]| -> Vec<f64> {
-            let slopes = variance.iter().cycle();
-            (gaussian.iter().zip(lorentzian).zip(slopes))
-                .map(|((g, l), [_, by_variance, by_lorentzian])| {
-                    by_variance * g + by_lorentzian * l
-                })
-                .collect()
-        };
-        let lorentzian_by_position = of(&|w| w.lorentzian.by_two_theta);
-        let lorentzian_by_parameters = by_parameters(1);
-        let contributions = OwnedCwContributions::new(
-            count,
-            rows,
-            OwnedCwContributionArrays {
-                gaussian_variance_deg2: variance.iter().map(|v| v[0] - least).collect(),
-                lorentzian_fwhm_deg: of(&|w| w.lorentzian.value),
-                intensity_multiplier: vec![1.0; count],
-                d_gaussian_variance_d_position: chain(
-                    of(&|w| w.variance.by_two_theta),
-                    &lorentzian_by_position,
-                ),
-                d_lorentzian_fwhm_d_position: lorentzian_by_position,
-                d_intensity_multiplier_d_position: vec![0.0; count],
-                d_gaussian_variance_d_parameters: chain(
-                    by_parameters(0),
-                    &lorentzian_by_parameters,
-                ),
-                d_lorentzian_fwhm_d_parameters: lorentzian_by_parameters,
-                d_intensity_multiplier_d_parameters: vec![0.0; rows * count],
-            },
-        )
-        .map_err(upstream)?;
-        let geometry = match *values {
-            [sample, detector] => Some(FcjGeometry {
-                sample_over_radius: sample,
-                detector_over_radius: detector,
-            }),
-            _ => None,
-        };
-        let accumulation = accumulate_cw_contributions_with_accuracy(
-            GridView::new(x).map_err(upstream)?,
-            peaks.position,
-            peaks.intensity,
-            ConstantWavelengthInstrument {
-                wavelength_angstrom: self.wavelength,
-                u_deg2: 0.0,
-                v_deg2: 0.0,
-                w_deg2: least,
-                x_deg: 0.0,
-                y_deg: 0.0,
-            },
-            contributions.as_view(),
-            geometry,
-            SupportPolicy::FwhmMultiple(SUPPORT_FWHM),
-            ProfileAccuracy::default(),
-            geometry.is_some(),
-            execution(),
-        )
-        .map_err(upstream)?;
-        // PhaseSmith's own five widths come first, then the axial pair if any.
-        const INSTRUMENT: usize = 5;
+        let own = peaks.broadening.len();
+        let rows = own + values.len();
+        let accumulation = accumulate::<5>(x.len(), peaks.intensity, rows, |peak| {
+            let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
+            let end = (self.end(position, values))
+                .filter(|_| 0.0 < position && position < 180.0 && heights.iter().all(|h| *h >= 0.0))
+                .ok_or_else(|| {
+                    EngineError::Unsupported(format!(
+                        "a peak at {position}° with S/L and H/L of {heights:?}"
+                    ))
+                })?;
+            let [fwhm, eta] =
+                thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
+            let by_widths = |[by_variance, by_lorentzian]: [f64; 2]| {
+                [fwhm, eta].map(|q| q[1] * by_variance + q[2] * by_lorentzian)
+            };
+            let [by_fwhm, by_eta] =
+                by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta]);
+            let broadening = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
+                let [by_fwhm, by_eta] = by_widths(slopes[peak]);
+                (row, [0.0, 0.0, 0.0, by_fwhm, by_eta])
+            });
+            let axial = (0..values.len()).map(|i| {
+                let mut chain = [0.0; 5];
+                chain[1 + i] = 1.0;
+                (own + i, chain)
+            });
+            let points = Axial::new(position, end, heights, fwhm[0], eta[0]).at(x);
+            Ok(Drawn {
+                start: 0,
+                value: points.iter().map(|point| point[0]).collect(),
+                slopes: std::array::from_fn(|i| points.iter().map(|point| point[i + 1]).collect()),
+                by_position: [1.0, 0.0, 0.0, by_fwhm, by_eta],
+                chains: broadening.chain(axial).collect(),
+            })
+        })?;
         Ok(Profile {
             accumulation,
-            broadening: INSTRUMENT + values.len(),
-            own: INSTRUMENT,
+            broadening: 0,
+            own,
         })
     }
 }
@@ -1139,7 +1102,6 @@ pub(crate) mod tests {
     fn a_vanishing_gaussian_widens_a_line_as_in_a_voigt_function() {
         let shape = PseudoVoigt {
             floor: 1.0e-14,
-            wavelength: 1.5406,
             axial: None,
         };
         let widths = |variance, lorentzian| Widths {

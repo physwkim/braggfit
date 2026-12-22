@@ -312,7 +312,6 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
             Some(shape) => analytic(shape, "pattern"),
             None => Box::new(PseudoVoigt {
                 floor,
-                wavelength: setup.wavelength(),
                 axial: setup.axial,
             }),
         });

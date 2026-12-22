@@ -586,7 +586,7 @@ fn skew(point: Point, x: f64, quantities: &Five) -> Point {
 }
 
 /// H and η with their slopes by the variance and by the Lorentzian FWHM.
-fn thompson_cox_hastings(v: f64, l: f64) -> Result<[[f64; 3]; 2], EngineError> {
+pub(crate) fn thompson_cox_hastings(v: f64, l: f64) -> Result<[[f64; 3]; 2], EngineError> {
     let [variance, by_v, by_l] = voigt_variance(v, l);
     let gaussian = (8.0 * LN_2 * variance).sqrt();
     let shape = TchShape::from_component_fwhm(TchWidths {
@@ -837,6 +837,88 @@ struct Part {
     local: Vec<Vec<f64>>,
 }
 
+/// One peak of unit area at the points from `start` on, with its slopes by N numbers.
+pub(crate) struct Drawn<const N: usize> {
+    pub start: usize,
+    pub value: Vec<f64>,
+    pub slopes: [Vec<f64>; N],
+    /// Slopes of the N numbers by the position, and by the global parameters they depend on.
+    pub by_position: [f64; N],
+    pub chains: Vec<(usize, [f64; N])>,
+}
+
+/// The sum of the peaks, with `rows` global derivatives.
+pub(crate) fn accumulate<const N: usize>(
+    points: usize,
+    intensity: &[f64],
+    rows: usize,
+    draw: impl Fn(usize) -> Result<Drawn<N>, EngineError> + Sync,
+) -> Result<Accumulation, EngineError> {
+    let count = intensity.len();
+    let parts = execution().map_ordered(count.div_ceil(CHUNK), 1, |chunk| {
+        let mut part = Part {
+            y: vec![0.0; points],
+            global: vec![0.0; rows * points],
+            starts: Vec::new(),
+            local: Vec::new(),
+        };
+        for peak in chunk * CHUNK..((chunk + 1) * CHUNK).min(count) {
+            let intensity = intensity[peak];
+            let drawn = draw(peak)?;
+            let support = drawn.start..drawn.start + drawn.value.len();
+            let add = |target: &mut [f64], chain: &[f64; N]| {
+                for (c, slopes) in chain.iter().zip(&drawn.slopes).filter(|(c, _)| **c != 0.0) {
+                    let c = intensity * c;
+                    (target.iter_mut().zip(slopes)).for_each(|(t, slope)| *t += c * slope);
+                }
+            };
+            for (y, value) in part.y[support.clone()].iter_mut().zip(&drawn.value) {
+                *y += intensity * value;
+            }
+            let mut by_position = vec![0.0; support.len()];
+            add(&mut by_position, &drawn.by_position);
+            for (row, chain) in &drawn.chains {
+                add(&mut part.global[row * points..][support.clone()], chain);
+            }
+            part.starts.push(support.start);
+            let pairs = drawn.value.iter().zip(&by_position);
+            part.local.push(pairs.flat_map(|(a, b)| [*a, *b]).collect());
+        }
+        Ok(part)
+    });
+    let mut y = vec![0.0; points];
+    let mut global = vec![0.0; rows * points];
+    let mut local = SupportJacobian {
+        starts: Vec::with_capacity(count),
+        offsets: vec![0],
+        values: Vec::new(),
+        parameter_count: 2,
+    };
+    for part in parts {
+        let part: Part = part?;
+        y.iter_mut().zip(part.y).for_each(|(a, b)| *a += b);
+        let sum = global.iter_mut().zip(part.global);
+        sum.for_each(|(a, b)| *a += b);
+        local.starts.extend(part.starts);
+        for values in part.local {
+            local.values.extend(values);
+            local.offsets.push(local.values.len() / 2);
+        }
+    }
+    Ok(Accumulation {
+        y,
+        derivatives: PatternDerivatives {
+            local,
+            global: Some(DenseJacobian {
+                values: global,
+                parameter_count: rows,
+                sample_count: points,
+            }),
+        },
+        sample_count: points,
+    })
+}
+
 impl Shape for Analytic {
     fn parameters(&self) -> Vec<Parameter> {
         let mut parameters = match &self.shape {
@@ -922,90 +1004,54 @@ impl Shape for Analytic {
     }
 
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
-        let (count, points) = (peaks.position.len(), x.len());
         let rows = peaks.broadening.len() + values.len();
-        let parts = execution().map_ordered(count.div_ceil(CHUNK), 1, |chunk| {
-            let mut part = Part {
-                y: vec![0.0; points],
-                global: vec![0.0; rows * points],
-                starts: Vec::new(),
-                local: Vec::new(),
+        let accumulation = accumulate::<6>(x.len(), peaks.intensity, rows, |peak| {
+            let position = peaks.position[peak];
+            let widths = &peaks.widths[peak];
+            let q = self.quantities(position, widths, values)?;
+            let by_widths = |by_variance: f64, by_lorentzian: f64| -> Five {
+                std::array::from_fn(|i| {
+                    q.by_variance[i] * by_variance + q.by_lorentzian[i] * by_lorentzian
+                })
             };
-            for peak in chunk * CHUNK..((chunk + 1) * CHUNK).min(count) {
-                let (position, intensity) = (peaks.position[peak], peaks.intensity[peak]);
-                let widths = &peaks.widths[peak];
-                let q = self.quantities(position, widths, values)?;
-                let by_widths = |by_variance: f64, by_lorentzian: f64| -> Five {
-                    std::array::from_fn(|i| {
-                        q.by_variance[i] * by_variance + q.by_lorentzian[i] * by_lorentzian
-                    })
-                };
-                let mut by_position =
-                    by_widths(widths.variance.by_two_theta, widths.lorentzian.by_two_theta);
-                for (total, slope) in by_position.iter_mut().zip(q.by_position) {
-                    *total += slope;
-                }
-                let broadening = peaks.broadening.iter().map(|slopes| {
-                    let [by_variance, by_lorentzian] = slopes[peak];
-                    by_widths(by_variance, by_lorentzian)
-                });
-                let chains: Vec<(usize, Five)> = broadening
+            let mut by_position =
+                by_widths(widths.variance.by_two_theta, widths.lorentzian.by_two_theta);
+            for (total, slope) in by_position.iter_mut().zip(q.by_position) {
+                *total += slope;
+            }
+            let broadening = peaks.broadening.iter().map(|slopes| {
+                let [by_variance, by_lorentzian] = slopes[peak];
+                by_widths(by_variance, by_lorentzian)
+            });
+            // The sixth is the distance from the peak.
+            let with = |[a, b, c, d, e]: Five, by_x: f64| [a, b, c, d, e, by_x];
+            let shape = self.at(&q.value);
+            let support = self.support(x, position, q.value[0]);
+            let mut drawn = Drawn {
+                start: support.start,
+                value: Vec::with_capacity(support.len()),
+                slopes: std::array::from_fn(|_| Vec::with_capacity(support.len())),
+                by_position: with(by_position, -1.0),
+                chains: broadening
                     .chain(q.by_own.iter().copied())
+                    .map(|chain| with(chain, 0.0))
                     .enumerate()
-                    .filter(|(_, chain)| *chain != [0.0; 5])
-                    .collect();
-                let shape = self.at(&q.value);
-                let support = self.support(x, position, q.value[0]);
-                let mut local = Vec::with_capacity(2 * support.len());
-                for i in support.clone() {
-                    let point = shape(x[i] - position);
-                    let along = |chain: &Five| -> f64 {
-                        chain.iter().zip(point.by).map(|(c, d)| c * d).sum()
-                    };
-                    part.y[i] += intensity * point.value;
-                    local.push(point.value);
-                    local.push(intensity * (along(&by_position) - point.by_x));
-                    for (row, chain) in &chains {
-                        part.global[row * points + i] += intensity * along(chain);
-                    }
-                }
-                part.starts.push(support.start);
-                part.local.push(local);
+                    .collect(),
+            };
+            for x in &x[support] {
+                let point = shape(x - position);
+                drawn.value.push(point.value);
+                let slopes = with(point.by, point.by_x);
+                drawn
+                    .slopes
+                    .iter_mut()
+                    .zip(slopes)
+                    .for_each(|(all, s)| all.push(s));
             }
-            Ok(part)
-        });
-        let mut y = vec![0.0; points];
-        let mut global = vec![0.0; rows * points];
-        let mut local = SupportJacobian {
-            starts: Vec::with_capacity(count),
-            offsets: vec![0],
-            values: Vec::new(),
-            parameter_count: 2,
-        };
-        for part in parts {
-            let part: Part = part?;
-            y.iter_mut().zip(part.y).for_each(|(a, b)| *a += b);
-            let sum = global.iter_mut().zip(part.global);
-            sum.for_each(|(a, b)| *a += b);
-            local.starts.extend(part.starts);
-            for values in part.local {
-                local.values.extend(values);
-                local.offsets.push(local.values.len() / 2);
-            }
-        }
+            Ok(drawn)
+        })?;
         Ok(Profile {
-            accumulation: Accumulation {
-                y,
-                derivatives: PatternDerivatives {
-                    local,
-                    global: Some(DenseJacobian {
-                        values: global,
-                        parameter_count: rows,
-                        sample_count: points,
-                    }),
-                },
-                sample_count: points,
-            },
+            accumulation,
             broadening: 0,
             own: peaks.broadening.len(),
         })

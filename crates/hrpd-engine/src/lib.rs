@@ -2,6 +2,7 @@
 
 mod absorption;
 mod anomalous;
+mod axial;
 mod background;
 mod displacement;
 mod experiment;

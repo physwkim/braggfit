@@ -243,7 +243,7 @@ Known limits:
   that limit the incident beam, as on the SRM 660c diffractometer, `a` comes out about
   0.00017 Å high; simulation assigns 0.00013 Å of it to the incident beam.
 - The axial profile is accurate to 0.1 % of the peak height only while its span at the lowest line is
-  below 14 times the FWHM (PhaseSmith integrates it with a fixed 48 points). A refinement
+  below 14 times the FWHM (it is integrated with a fixed 48 points). A refinement
   above that prints a warning.
 - Esds assume independent bins and are not scaled for correlation.
 - mythen-reduce shifts single lines by about 0.05–0.1 mdeg, depending on where its grid starts. In the
