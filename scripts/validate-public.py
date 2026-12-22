@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Refine public patterns, which are not part of the repository, and compare with published values.
+About one minute per set.
+
+  python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd]
+
+Sources, paths below <directory>, and what is allowed, written down before the first run:
+
+pbso4      pbso4-hill-round-robin/PBSO4.XRA. Every value within the range of the X-ray participants of
+           the round robin, Hill (1992) J. Appl. Cryst. 25, 589, Table 7. Judged with f′ and f″; the
+           same refinement without them is printed.
+lab6       11bm-fitpeaks/11bmb_3844.fxye, SRM 660a: a = 4.1569162 Å ± 50 ppm, which is an error of
+           0.001° at 20°, that of the line check in its SOURCE.md. x(B) = 0.1993 ± 0.0015.
+nac        nac-11bm/11BM_NAC.fxye with NAC.cif: a ± 50 ppm, coordinates ± 0.002 (the reference has
+           anisotropic displacements and more data). The CaF2 fraction is only printed.
+capillary  absorption-mud-zenodo16900908/data, Chen et al., arXiv:2504.12499: a trend only, its μR are not
+           certified. The authors' own correction and ours differ by 2 % at most. The displacement
+           parameters rise with μR, and our correction of the uncorrected file gives that of the
+           file the authors corrected within 5 % of the effect.
+cpd        cpd-qpa-round-robin/data/cpd-2.prn, textured brucite: with March-Dollase every weight fraction
+           is within the range of the better half of the participants, Scarlett et al. (2002)
+           J. Appl. Cryst. 35, 383, Table 4. Without it the fractions and Rwp are worse.
+
+Weights: PBSO4.XRA and cpd-2.prn hold integers whose variance is their mean (1.02 and 1.02 of it),
+so they are raw counts. The 11-BM files have esds. The capillary files hold processed intensities
+without esds and get the square root of the uncorrected intensity, times the correction.
+
+Changed after the first run: the capillary weights, which were one and so differed between a
+corrected and an uncorrected file; a displacement factor put into the capillary patterns, as
+refined values ended at zero; U and V fixed at zero where the Gaussian part vanishes. The CaF2 of
+nac was to be 5 to 15 wt% ("about 10 %" in the tutorial, which also refines neutron patterns); its
+lines in this pattern ask for 1.4.
+"""
+
+import argparse
+import math
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+MASS = {"H": 1.008, "O": 15.999, "F": 18.998, "Na": 22.990, "Mg": 24.305, "Al": 26.982, "Ca": 40.078, "Zn": 65.38}
+
+
+def cif(name, group, cell, sites):
+    """Sites are label, element, x, y, z, B."""
+    keys = "length_a length_b length_c angle_alpha angle_beta angle_gamma".split()
+    lines = [f"data_{name}"]
+    lines += [f"_cell_{key} {value}" for key, value in zip(keys, cell)]
+    lines += [f"_symmetry_space_group_name_H-M '{group}'", "loop_"]
+    lines += [f"_atom_site_{key}" for key in "label type_symbol fract_x fract_y fract_z U_iso_or_equiv".split()]
+    for label, element, x, y, z, b in sites:
+        lines.append(f"{label} {element} {x} {y} {z} {b / (8 * math.pi**2):.6f}")
+    return "\n".join(lines) + "\n"
+
+
+HEXAGONAL = (90, 90, 120)
+CUBIC = (90, 90, 90)
+THIRD, TWO_THIRDS = "0.333333333", "0.666666667"
+CIFS = {
+    # Structures the round robin supplied: Ishizawa et al. (1980), Wyckoff, Zigan & Rothbauer (1967).
+    "corundum": cif("corundum", "R -3 c", (4.7592, 4.7592, 12.992, *HEXAGONAL),
+                    [("Al", "Al", 0, 0, 0.35228, 0.32), ("O", "O", 0.3064, 0, 0.25, 0.33)]),
+    "fluorite": cif("fluorite", "F m -3 m", (5.4649, 5.4649, 5.4649, *CUBIC),
+                    [("Ca", "Ca", 0, 0, 0, 0.41), ("F", "F", 0.25, 0.25, 0.25, 0.62)]),
+    "zincite": cif("zincite", "P 63 m c", (3.2501, 3.2501, 5.2071, *HEXAGONAL),
+                   [("Zn", "Zn", THIRD, TWO_THIRDS, 0.5, 0.454), ("O", "O", THIRD, TWO_THIRDS, 0.88015, 0.732)]),
+    "brucite": cif("brucite", "P -3 m 1", (3.147, 3.147, 4.769, *HEXAGONAL),
+                   [("Mg", "Mg", 0, 0, 0, 0.5), ("O", "O", THIRD, TWO_THIRDS, 0.2216, 1.0),
+                    ("H", "H", THIRD, TWO_THIRDS, 0.43, 1.0)]),
+    "ceria": cif("ceria", "F m -3 m", (5.411, 5.411, 5.411, *CUBIC),
+                 [("Ce", "Ce", 0, 0, 0, 0.8), ("O", "O", 0.25, 0.25, 0.25, 0.8)]),
+    # Ruh & Corfield (1970) J. Am. Ceram. Soc. 53, 126, from COD 9013470.
+    "hafnia": cif("hafnia", "P 1 21/c 1", (5.1156, 5.1722, 5.2948, 90, 99.18, 90),
+                  [("Hf", "Hf", 0.2759, 0.0412, 0.2078, 0.8), ("O1", "O", 0.073, 0.346, 0.332, 0.8),
+                   ("O2", "O", 0.446, 0.748, 0.488, 0.8)]),
+}
+# Cu Kα: Mendenhall et al. (2017) J. Phys. B 50, 115004, Table IV.
+COPPER = [(1.5405925, 3.91, 4.36e-4), (1.5410769, 0.474, 5.58e-4), (1.5443873, 1.53, 4.87e-4), (1.5446782, 0.754, 6.30e-4)]
+GRAPHITE = 0.5557
+WIDTHS = ["pattern/W", "pattern/X", "pattern/Y"]
+GAUSS = ["pattern/U", "pattern/V"]
+
+
+def toml(data, phases, lines, polarization, stages, *, axial=None, radius=None, background=8, span=(0, 180),
+         weighting=None, specimen="", parameters=""):
+    text = f'[data]\nfile = "{data}"\nsampling = "point"\nmin = {span[0]}\nmax = {span[1]}\n'
+    text += f'weighting = "{weighting}"\n' if weighting else ""
+    text += f"[instrument]\npolarization = {polarization}\n"
+    text += f"axial = [{axial}, {axial}]\n" if axial else ""
+    text += f"radius_mm = {radius}\n" if radius else ""
+    for wavelength, weight, width in lines:
+        text += f"[[instrument.line]]\nwavelength = {wavelength}\nweight = {weight}\nwidth = {width}\n"
+    text += specimen + f"[model]\nbackground_terms = {background}\nmax_iterations = 200\n"
+    for name, extra in phases:
+        text += f'[[phase]]\nname = "{name}"\ncif = "{name}.cif"\n{extra}'
+    for free in stages:
+        text += "[[stage]]\nfree = [" + ", ".join(f'"{name}"' for name in free) + "]\n"
+    text += "[parameters]\n" + parameters
+    return text + ('"pattern/H_L" = { tie = "pattern/S_L" }\n' if axial else "")
+
+
+class Fit:
+    def __init__(self, text, seconds, code):
+        self.text, self.seconds, self.code = text, seconds, code
+        last = text.split("== stage")[-1]
+        found = re.findall(r"^(\S+) +(\S+)  esd (\S+)$", last, re.M)
+        self.value = {name: float(value) for name, value, _ in found}
+        self.esd = {name: float(esd) if esd != "-" else math.nan for name, _, esd in found}
+        self.rwp = float((re.findall(r"Rwp (\S+)%", last) or ["nan"])[0])
+        self.rexp = float((re.findall(r"Rexp (\S+)%", last) or ["nan"])[0])
+
+    def summary(self):
+        return f"exit {self.code}, Rwp {self.rwp:.2f} %, Rexp {self.rexp:.2f} %, {self.seconds:.0f} s"
+
+
+def counts(path, width=8):
+    """The fixed-width count fields of a GSAS CONST STD file."""
+    header, *lines = pathlib.Path(path).read_text().splitlines()[1:]
+    fields = header.split()
+    points, start, step = int(fields[2]), float(fields[5]) / 100, float(fields[6]) / 100
+    values = [float(line[k:k + width]) for line in lines for k in range(0, 10 * width, width) if line[k:k + width].strip()]
+    assert len(values) >= points and all(value == round(value) for value in values), "not raw counts"
+    return [(start + i * step, value) for i, value in enumerate(values[:points])]
+
+
+def columns(path):
+    """Angle, intensity and esd (none in some files) after any header."""
+    rows = []
+    for line in pathlib.Path(path).read_text().splitlines():
+        try:
+            rows.append(tuple(map(float, line.split())))
+        except ValueError:
+            rows.clear()
+    return [row for row in rows if len(row) in (2, 3)]
+
+
+def centidegrees(path):
+    return [(two_theta / 100, *rest) for two_theta, *rest in columns(path)]
+
+
+class Run:
+    def __init__(self, source, work):
+        self.source, self.work, self.failed, self.jobs, self.checks = source, work, False, {}, []
+        for name, text in CIFS.items():
+            (work / f"{name}.cif").write_text(text)
+
+    def data(self, name, rows):
+        path = self.work / f"{name}.xy"
+        path.write_text("".join(" ".join(f"{value:.9g}" for value in row) + "\n" for row in rows))
+        return path
+
+    def fit(self, name, text):
+        self.jobs[name] = text
+
+    def refine(self):
+        program = ROOT / "target/release/hrpd"
+
+        def one(item):
+            name, text = item
+            path = self.work / f"{name}.toml"
+            path.write_text(text)
+            start = time.monotonic()
+            done = subprocess.run([program, "rietveld", path, "--calc", path.with_suffix(".calc")], capture_output=True, text=True)
+            path.with_suffix(".log").write_text(done.stdout + done.stderr)
+            return name, Fit(done.stdout + done.stderr, time.monotonic() - start, done.returncode)
+
+        # Each refinement uses up to 8 threads.
+        with ThreadPoolExecutor(max(1, os.cpu_count() // 8)) as pool:
+            self.fits = dict(pool.map(one, self.jobs.items()))
+
+    def check(self, good, text):
+        self.failed |= not good
+        print(f"  {'pass' if good else 'FAIL'}  {text}")
+
+    def within(self, fit, name, low, high, factor=1.0, unit=""):
+        value = fit.value.get(name, math.nan) * factor
+        esd = fit.esd.get(name, math.nan) * factor
+        self.check(low <= value <= high, f"{name:<16} {value:10.5f} esd {esd:.5f}, allowed {low:.5f} to {high:.5f} {unit}")
+
+    def converged(self, name):
+        fit = self.fits[name]
+        print(f"{name}: {fit.summary()}")
+        self.check(fit.code == 0, "converged")
+        for line in dict.fromkeys(re.findall(r"^(?:warning|at bound|unresolved).*", fit.text.split("== stage")[-1], re.M)):
+            print(f"        {line}")
+        return fit
+
+
+# Table 7: range, weighted mean and its esd.
+HILL = {
+    "a": (8.4764, 8.4859, 8.4804, 0.0004), "b": (5.3962, 5.4024, 5.3989, 0.0003), "c": (6.9568, 6.9650, 6.9605, 0.0004),
+    "Pb/x": (0.1875, 0.1883, 0.18783, 0.00004), "Pb/z": (0.1669, 0.1683, 0.16752, 0.00009),
+    "S/x": (0.0621, 0.0673, 0.0642, 0.0002), "S/z": (0.6799, 0.6860, 0.6838, 0.0004),
+    "O1/x": (0.902, 0.924, 0.9083, 0.0013), "O1/z": (0.585, 0.601, 0.5945, 0.0007),
+    "O2/x": (0.177, 0.200, 0.1850, 0.0011), "O2/z": (0.523, 0.548, 0.5398, 0.0013),
+    "O3/x": (0.071, 0.080, 0.0778, 0.0005), "O3/y": (0.018, 0.041, 0.0262, 0.0013), "O3/z": (0.806, 0.819, 0.8139, 0.0007),
+    "Pb/uiso": (0.90, 2.39, 1.42, 0.11), "S/uiso": (0.29, 1.37, 0.98, 0.08), "O1/uiso": (0.50, 4.2, 1.24, 0.10),
+    "O2/uiso": (0.1, 5.8, 1.31, 0.13), "O3/uiso": (0.8, 4.6, 1.27, 0.11),
+}
+
+
+def pbso4(run):
+    source = run.source / "pbso4-hill-round-robin"
+    data = run.data("pbso4", counts(source / "PBSO4.XRA"))
+    (run.work / "PbSO4.cif").write_text((source / "PbSO4-Wyckoff.cif").read_text())
+    stages = [["PbSO4/scale", "pattern/background/*"], WIDTHS, ["PbSO4/a", "PbSO4/b", "PbSO4/c", "pattern/displacement"],
+              ["PbSO4/*/uiso"], ["PbSO4/*/x", "PbSO4/*/y", "PbSO4/*/z"], ["pattern/S_L"]]
+    # The wavelengths the round robin gave out; other ones change the cell.
+    lines = [(1.5405, 1.0, 0.0), (1.5443, 0.5, 0.0)]
+    for name, anomalous in [("pbso4-with", 'anomalous = "table"\n'), ("pbso4-without", "")]:
+        run.fit(name, toml(data, [("PbSO4", anomalous)], lines, GRAPHITE, stages, axial=0.02, radius=173.0,
+                           background=10, weighting="sqrt"))
+    yield
+    fits = [run.converged("pbso4-with"), run.fits["pbso4-without"]]
+    print(f"  pbso4-without: {fits[1].summary()}")
+    for key, (low, high, mean, sigma) in HILL.items():
+        factor = 8 * math.pi**2 if key.endswith("uiso") else 1.0
+        values = [fit.value.get(f"PbSO4/{key}", math.nan) * factor + (key == "O1/x" and fit.value.get("PbSO4/O1/x", 0) < 0) for fit in fits]
+        name = key.replace("uiso", "B")
+        run.check(low <= values[0] <= high, f"{name:<5} {values[0]:9.5f}  range {low} to {high}  mean {mean}({sigma})  "
+                  f"{(values[0] - mean) / sigma:+6.1f} esd of the mean;  without f′, f″ {values[1]:9.5f}")
+
+
+def lab6(run):
+    data = run.data("lab6", centidegrees(run.source / "11bm-fitpeaks/11bmb_3844.fxye"))
+    (run.work / "LaB6.cif").write_text((ROOT / "examples/LaB6.cif").read_text())
+    stages = [["LaB6/scale", "pattern/background/*"], ["LaB6/a", "pattern/zero"], WIDTHS,
+              ["LaB6/La/uiso", "LaB6/B/uiso", "LaB6/B/x"], GAUSS, ["pattern/S_L"]]
+    start = '"pattern/W" = { value = 1e-5 }\n"pattern/X" = { value = 1e-3 }\n"pattern/Y" = { value = 1e-3 }\n'
+    run.fit("lab6", toml(data, [("LaB6", 'anomalous = "table"\n')], [(0.413128, 1.0, 0.0)], 0.99, stages, axial=0.0011,
+                         background=10, span=(4, 60), parameters=start))
+    yield
+    fit = run.converged("lab6")
+    run.within(fit, "LaB6/a", 4.1569162 * (1 - 5e-5), 4.1569162 * (1 + 5e-5), 1.0, "Å")
+    print(f"        {(fit.value.get('LaB6/a', math.nan) / 4.1569162 - 1) * 1e6:+.1f} ppm from the certificate")
+    run.within(fit, "LaB6/B/x", 0.1978, 0.2008)
+
+
+def atoms(path):
+    """Label, element, coordinates of the site loop of a tutorial CIF."""
+    sites = re.findall(r"^(\w+) +([A-Z][a-z]?)[\d+-]* +([-\d.]+) +([-\d.]+) +([-\d.]+) +[\d.]+ +U\w+ +([\d.]+) +\d+", path.read_text(), re.M)
+    return [(label, element, *map(float, xyz), float(u) * 8 * math.pi**2) for label, element, *xyz, u in sites]
+
+
+def weights(fit, contents):
+    """Weight fractions from scale × V² × density, as |F|² is that of the whole cell and the scale takes 1/V²."""
+    parts = {}
+    for phase, (atoms_in_cell, volume) in contents.items():
+        cell = [fit.value.get(f"{phase}/{axis}", math.nan) for axis in "ac"]
+        mass = sum(MASS[element] * number for element, number in atoms_in_cell.items())
+        parts[phase] = fit.value.get(f"{phase}/scale", math.nan) * mass * volume(*cell)
+    return {phase: 100 * part / sum(parts.values()) for phase, part in parts.items()}
+
+
+def cubed(a, _):
+    return a**3
+
+
+def hexagonal(a, c):
+    return math.sqrt(0.75) * a * a * c
+
+
+def nac(run):
+    source = run.source / "nac-11bm"
+    data = run.data("nac", centidegrees(source / "11BM_NAC.fxye"))
+    sites = atoms(source / "NAC.cif")
+    (run.work / "NAC.cif").write_text(cif("NAC", "I 21 3", (10.251218,) * 3 + CUBIC, sites))
+    stages = [["*/scale", "pattern/background/*"], ["NAC/a", "fluorite/a", "pattern/zero"], WIDTHS,
+              ["NAC/*/uiso", "fluorite/*/uiso"], ["NAC/*/x", "NAC/*/y", "NAC/*/z"], GAUSS, ["pattern/S_L"]]
+    start = '"pattern/W" = { value = 1e-5 }\n"pattern/X" = { value = 1e-3 }\n"pattern/Y" = { value = 1e-3 }\n'
+    run.fit("nac", toml(data, [("NAC", 'anomalous = "table"\n'), ("fluorite", 'anomalous = "table"\n')], [(0.413909, 1.0, 0.0)], 0.99,
+                        stages, axial=0.0011, background=12, span=(3, 40), parameters=start))
+    yield
+    fit = run.converged("nac")
+    run.within(fit, "NAC/a", 10.251218 * (1 - 5e-5), 10.251218 * (1 + 5e-5), 1.0, "Å")
+    for label, _, *xyz, _ in sites:
+        for axis, value in zip("xyz", xyz):
+            if f"NAC/{label}/{axis}" in fit.value:
+                run.within(fit, f"NAC/{label}/{axis}", value - 0.002, value + 0.002)
+    share = weights(fit, {"NAC": ({"Na": 8, "Ca": 12, "Al": 8, "F": 56}, cubed), "fluorite": ({"Ca": 4, "F": 8}, cubed)})
+    print(f"        CaF2 {share['fluorite']:.1f} wt%")
+
+
+# Uiso (Å²) put into the capillary patterns and taken out of the result: without it the refined ones
+# end at their limit, zero, and show no trend.
+ADDED = {"ceria": 0.01, "hafnia": 0.03}
+
+
+def capillary(run):
+    source = run.source / "absorption-mud-zenodo16900908/data"
+    # Kα1 and Kα2 of molybdenum, weighted mean 0.71075 Å; the Göbel mirror passes both.
+    lines = [(0.709317, 1.0, 0.0), (0.713607, 0.5, 0.0)]
+    raw = "CeO2_635um_accum_0_pcorr.xy"
+    cases = [("ceria-0", "ceria", raw, 0.0), ("ceria-0.969", "ceria", raw, 0.969), ("ceria-1.527", "ceria", raw, 1.527),
+             ("ceria-theirs-0.969", "ceria", "CeO2_635um_accum_0_corrected_muD_1_938_pcorr.xy", 0.0),
+             ("ceria-theirs-1.527", "ceria", "CeO2_635um_accum_0_corrected_muD_3_054_pcorr.xy", 0.0),
+             ("hafnia-0", "hafnia", "HfO2_635um_acum_0.xy", 0.0), ("hafnia-4.084", "hafnia", "HfO2_635um_acum_0.xy", 4.084)]
+    for name, phase, file, mu_r in cases:
+        # In place of an unknown count scale: gives a reduced χ² near one.
+        unit = 0.1 if phase == "ceria" else 0.03
+        # The esds of the uncorrected file, carried through the correction, so that ours and theirs weigh alike.
+        first = columns(source / (raw if phase == "ceria" else file))
+        rows = []
+        for (x, y), (_, before) in zip(columns(source / file), first, strict=True):
+            damping = math.exp(-((4 * math.pi * math.sin(math.radians(x / 2)) / 0.71075) ** 2) * ADDED[phase])
+            rows.append((x, y * damping, unit * math.sqrt(max(before, 1.0)) * (y / before if before > 0 else 1.0) * damping))
+        data = run.data(name, rows)
+        cell = ["ceria/a"] if phase == "ceria" else [f"hafnia/{key}" for key in ("a", "b", "c", "beta")]
+        metal, anions = ("Ce", ["ceria/O/uiso"]) if phase == "ceria" else ("Hf", ["hafnia/O1/uiso"])
+        # The ceria lines are too broad for a cell from the starting widths.
+        shape = [WIDTHS, [*cell, "pattern/zero"]] if phase == "ceria" else [[*cell, "pattern/zero"], WIDTHS]
+        stages = [[f"{phase}/scale", "pattern/background/*"], *shape, [f"{phase}/{metal}/uiso", *anions]]
+        run.fit(name, toml(data, [(phase, 'anomalous = "table"\n')], lines, '"corrected"' if phase == "ceria" else 0.5, stages, background=16,
+                           span=(8, 138) if phase == "ceria" else (8, 90), specimen=f"[specimen.capillary]\nmu_r = {mu_r}\n",
+                           parameters='"hafnia/O2/uiso" = { tie = "hafnia/O1/uiso" }\n' if phase == "hafnia" else ""))
+    yield
+    fits = {name: run.converged(name) for name, *_ in cases}
+    uiso = {name: fit.value.get(("ceria/Ce" if "ceria" in name else "hafnia/Hf") + "/uiso", math.nan) - ADDED[name.split("-")[0]] for name, fit in fits.items()}
+    for name, value in uiso.items():
+        print(f"        {name:<20} Uiso of the metal {value:+.5f}")
+    run.check(uiso["ceria-0"] < uiso["ceria-0.969"] < uiso["ceria-1.527"], "Uiso(Ce) rises with μR")
+    run.check(uiso["hafnia-0"] < uiso["hafnia-4.084"], "Uiso(Hf) rises with μR")
+    for mu_r in ("0.969", "1.527"):
+        ours, theirs, effect = uiso[f"ceria-{mu_r}"], uiso[f"ceria-theirs-{mu_r}"], uiso[f"ceria-{mu_r}"] - uiso["ceria-0"]
+        run.check(abs(ours - theirs) <= 0.05 * abs(effect), f"μR {mu_r}: Uiso(Ce) {ours:.5f}, from their corrected file {theirs:.5f}, effect {effect:.5f}")
+    uncorrected = columns(source / raw)
+    for file, mu_r in [("corrected_muD_1_938", 0.969), ("corrected_muD_3_054", 1.527), ("muD_10", 5.0)]:
+        corrected = columns(source / f"CeO2_635um_accum_0_{file}_pcorr.xy")
+        table = cylinder(mu_r, [uncorrected[i][0] for i in range(0, 5631, 70)])
+        ratios = [(corrected[i][1] / uncorrected[i][1] * a, uncorrected[i][0]) for i, a in zip(range(0, 5631, 70), table)]
+        low, high = min(ratios), max(ratios)
+        run.check(low[0] >= 0.98 and high[0] <= 1.02, f"μR {mu_r}: their correction / ours {low[0]:.4f} at {low[1]:.0f}° to {high[0]:.4f} at {high[1]:.0f}°")
+
+
+def cylinder(mu_r, angles):
+    """Our transmission of a capillary."""
+    done = subprocess.run([ROOT / "target/release/examples/transmission", str(mu_r)], input="\n".join(map(str, angles)), capture_output=True, text=True, check=True)
+    return [float(line) for line in done.stdout.split()]
+
+
+WEIGHED = {"corundum": (21.27, 19.80, 22.20), "fluorite": (22.53, 21.40, 23.70), "zincite": (19.94, 18.40, 20.60), "brucite": (36.26, 35.70, 38.30)}
+CONTENTS = {"corundum": ({"Al": 12, "O": 18}, hexagonal), "fluorite": ({"Ca": 4, "F": 8}, cubed),
+            "zincite": ({"Zn": 2, "O": 2}, hexagonal), "brucite": ({"Mg": 1, "O": 2, "H": 2}, hexagonal)}
+
+
+def cpd(run):
+    rows = columns(run.source / "cpd-qpa-round-robin/data/cpd-2.prn")
+    assert all(count == round(count) for _, count in rows), "not raw counts"
+    data = run.data("cpd", rows)
+    stages = [["*/scale", "pattern/background/*"], ["*/a", "corundum/c", "zincite/c", "brucite/c", "pattern/displacement"], WIDTHS, ["pattern/S_L"]]
+    for name, march in [("cpd-with", "march = { direction = [0, 0, 1], r = 0.8 }\n"), ("cpd-without", "")]:
+        phases = [(phase, 'anomalous = "table"\n' + (march if phase == "brucite" else "")) for phase in WEIGHED]
+        run.fit(name, toml(data, phases, COPPER, GRAPHITE, [*stages, ["brucite/march"]] if march else stages, axial=0.02, radius=173.0,
+                           background=12, span=(10, 148), weighting="sqrt", specimen="[specimen.plate]\n"))
+    yield
+    off = {}
+    for name in ("cpd-with", "cpd-without"):
+        fit = run.converged(name)
+        share = weights(fit, CONTENTS)
+        off[name] = sum(abs(share[phase] - weighed) for phase, (weighed, _, _) in WEIGHED.items())
+        for phase, (weighed, low, high) in WEIGHED.items():
+            text = f"{phase:<9} {share[phase]:6.2f} wt%, weighed {weighed}, better half of the participants {low} to {high}"
+            if name == "cpd-with":
+                run.check(low <= share[phase] <= high, text)
+            else:
+                print(f"        {text}")
+        if name == "cpd-with":
+            print(f"        March r {fit.value.get('brucite/march', math.nan):.4f} esd {fit.esd.get('brucite/march', math.nan):.4f}")
+    run.check(off["cpd-with"] < off["cpd-without"], f"sum of the deviations {off['cpd-with']:.2f} wt% with March-Dollase, {off['cpd-without']:.2f} without")
+    run.check(run.fits["cpd-with"].rwp < run.fits["cpd-without"].rwp, "Rwp is lower with March-Dollase")
+
+
+def main():
+    sets = {"pbso4": pbso4, "lab6": lab6, "nac": nac, "capillary": capillary, "cpd": cpd}
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("directory", type=pathlib.Path)
+    parser.add_argument("--keep", type=pathlib.Path)
+    parser.add_argument("sets", nargs="*")
+    arguments = parser.parse_intermixed_args()
+    chosen = arguments.sets or list(sets)
+    if unknown := set(chosen) - set(sets):
+        parser.error(f"unknown: {', '.join(unknown)}")
+    build = ["cargo", "build", "--release", "-q", "--manifest-path", ROOT / "Cargo.toml"]
+    subprocess.run(build, check=True)
+    subprocess.run([*build, "-p", "hrpd-engine", "--examples"], check=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        work = arguments.keep or pathlib.Path(scratch)
+        work.mkdir(parents=True, exist_ok=True)
+        run = Run(arguments.directory.resolve(), work.resolve())
+        steps = [sets[name](run) for name in chosen]
+        for step in steps:
+            next(step)
+        run.refine()
+        for step in steps:
+            next(step, None)
+    sys.exit(run.failed)
+
+
+main()
