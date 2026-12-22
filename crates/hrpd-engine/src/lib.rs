@@ -8,6 +8,7 @@ mod experiment;
 mod fit;
 mod form_factors;
 mod harmonics;
+mod instrument;
 #[cfg(test)]
 #[path = "../tests/made/mod.rs"]
 mod made;
@@ -32,6 +33,7 @@ pub use background::{Background, Curve, Debye, Interpolation, Measured, Points, 
 pub use experiment::{Experiment, Member, Patterns};
 pub use form_factors::form_factor;
 pub use harmonics::{Distribution, Harmonics};
+pub use instrument::ResolutionFile;
 pub use model::{
     Control, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,
     Site, State, Status, Step, Texture, Value, Weighting,

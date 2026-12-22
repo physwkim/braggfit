@@ -1752,6 +1752,7 @@ impl<'a> Model<'a> {
                      {first:.2} to {last:.2}°: it is a guess beyond"
                 )
             })
+            .chain(self.terms.warnings([first, last]))
             .collect()
     }
 
@@ -2436,6 +2437,9 @@ mod tests {
         }
     }
 
+    const INSTRUMENT: &str = "Two lines\n0.02 -0.01 0.01 0.01 0.02 0\n\
+                              0.03 -0.01 0.02 0.02 0.03 0\n";
+
     fn check_every_term(
         sampling: Sampling,
         shape: crate::SizeShape,
@@ -2462,7 +2466,7 @@ mod tests {
         data.two_theta.truncate(300);
         data.intensity.truncate(300);
         let phase = &setup.phases[0];
-        let terms: [Arc<dyn crate::Term>; 7] = [
+        let terms: [Arc<dyn crate::Term>; 8] = [
             Arc::new(crate::Strain::new(0, phase, 2.0e-3, 0.4).unwrap()),
             Arc::new(crate::Size::new(0, phase, 600.0, 0.6, shape, &extra).unwrap()),
             Arc::new(crate::HklShifts::new(0, phase, &shifts).unwrap()),
@@ -2470,6 +2474,7 @@ mod tests {
             Arc::new(crate::March::new(0, phase, [1, 0, 2], axis, 0.6).unwrap()),
             Arc::new(crate::Plate::new(60.0, Some(0.1), setup.radius_mm).unwrap()),
             Arc::new(crate::Roughness { p: 0.1, q: 0.2 }),
+            Arc::new(crate::ResolutionFile::new(INSTRUMENT, 1, 0, Some([1.0, 1.1])).unwrap()),
         ];
         setup.terms.extend(terms);
         let x = &setup.data.two_theta;

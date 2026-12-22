@@ -185,6 +185,11 @@ pub trait Term: Debug + Send + Sync {
         None
     }
 
+    /// What the user has to know about it for data over this range of 2θ.
+    fn warnings(&self, _range: [f64; 2]) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Added to 2θ (degrees).
     fn shift(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
         None
@@ -377,6 +382,11 @@ impl Terms {
                 None => total,
             }
         })
+    }
+
+    pub fn warnings(&self, range: [f64; 2]) -> Vec<String> {
+        let terms = self.terms.iter();
+        terms.flat_map(|(term, _)| term.warnings(range)).collect()
     }
 
     pub fn textures(&self, values: &[f64]) -> Vec<(usize, Distribution)> {
