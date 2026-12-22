@@ -1,16 +1,12 @@
 use std::f64::consts::TAU;
 
-use hrpd_engine::{FormFactor, Phase, Radiation, ScatteringLength, form_factor};
-use phasesmith_crystallography::{PreparedNeutronScattering, PreparedXrayScattering};
+use hrpd_engine::{DEFAULT_U_ISO, Phase, Setup};
 
 use crate::data::cell;
 use crate::geometry::{Cell, Vector, waves};
-use crate::{Observed, SearchError, input, upstream};
+use crate::{Observed, SearchError};
 
 pub type Complex = [f64; 2];
-
-/// Å² of an atom without a displacement of its own.
-const USUAL_U: f64 = 0.0127;
 
 /// The images with the same hR: together they give `cosine` cos 2πhRx + `sine` sin 2πhRx.
 struct Term {
@@ -32,6 +28,7 @@ pub struct Scattering {
     /// By atom and row, with occupancy and displacement: f₀ + f′ or b′, and f″ or b″.
     amplitudes: Vec<Vec<Complex>>,
     reach: usize,
+    pub warnings: Vec<String>,
 }
 
 fn terms(hkl: [i32; 3], cell: &Cell) -> Vec<Term> {
@@ -67,24 +64,11 @@ fn terms(hkl: [i32; 3], cell: &Cell) -> Vec<Term> {
     list
 }
 
-/// f₀ of a table given for one atom. Between two entries a straight line will do for a search.
-fn given(factor: &FormFactor, s: f64) -> Option<f64> {
-    match factor {
-        FormFactor::Gaussians { terms, constant } => {
-            Some((terms.iter()).fold(*constant, |sum, [a, b]| sum + a * (-b * s * s).exp()))
-        }
-        FormFactor::Table(pairs) => pairs.windows(2).find_map(|pair| {
-            let ([a, f], [b, g]) = (pair[0], pair[1]);
-            (a <= s && s <= b && a < b).then(|| f + (g - f) * (s - a) / (b - a))
-        }),
-    }
-}
-
 impl Scattering {
-    /// `shares` is the part of an atom that each operation gives.
+    /// `phase` is one of `setup`, and `shares` is the part of an atom that each operation gives.
     pub fn new(
+        setup: &Setup,
         phase: &Phase,
-        radiation: Radiation,
         observed: &[Observed],
         symmetry: &Cell,
         shares: &[f64],
@@ -103,58 +87,25 @@ impl Scattering {
                 s.push(0.5 * geometry.q_squared(reflection.hkl).sqrt());
             }
         }
-        let mut amplitudes = Vec::new();
-        for (site, share) in phase.sites().iter().zip(shares) {
-            let name = format!("{}/{}", phase.name, site.label);
-            let bare: Vec<Complex> = match radiation {
-                Radiation::Neutron => {
-                    let length = match phase.lengths.get(&site.label) {
-                        Some(own) => *own,
-                        None => {
-                            let table = PreparedNeutronScattering::new([&site.element]);
-                            let found = table.and_then(|table| table.evaluate(&[0.0]));
-                            let found = found.map_err(|error| {
-                                input(format!(
-                                    "no scattering length of {name} in the table ({error}); give \
-                                     it with the phase"
-                                ))
-                            })?;
-                            ScatteringLength::from(found.real[0])
-                        }
-                    };
-                    vec![[length.real, length.imaginary.abs()]; s.len()]
-                }
-                Radiation::XRay { .. } => {
-                    let electrons = match phase.form_factors.get(&site.label) {
-                        Some(own) => (s.iter().map(|&s| given(own, s)).collect::<Option<Vec<_>>>())
-                            .ok_or_else(|| {
-                                input(format!(
-                                    "the form factor of {name} does not reach every reflection"
-                                ))
-                            })?,
-                        None => {
-                            let key = form_factor(&site.element, None).ok_or_else(|| {
-                                input(format!("no X-ray form factor of {name} in the table"))
-                            })?;
-                            let table = PreparedXrayScattering::new([key]).map_err(upstream)?;
-                            table.evaluate(&s).map_err(upstream)?.real
-                        }
-                    };
-                    let resonant = phase.anomalous.sites.get(&site.label);
-                    let [f1, f2] = resonant
-                        .and_then(|own| own.first().copied())
-                        .unwrap_or_default();
-                    electrons.into_iter().map(|f| [f + f1, f2]).collect()
-                }
-            };
-            let u = site.u_iso.unwrap_or(USUAL_U);
-            let part = site.occupancy * share;
-            amplitudes.push(
-                (bare.into_iter().zip(&s))
-                    .map(|(f, s)| f.map(|f| f * part * (-2.0 * TAU * TAU * u * s * s).exp()))
-                    .collect(),
-            );
-        }
+        // The engine has nothing to say where nothing is asked.
+        let (bare, warnings) = match s[..] {
+            [] => (Vec::new(), Vec::new()),
+            _ => {
+                let found = hrpd_engine::amplitudes(setup, &phase.name, &s)?;
+                (found.values, found.warnings)
+            }
+        };
+        let amplitudes = (phase.sites().iter().zip(shares).enumerate())
+            .map(|(atom, (site, share))| {
+                let u = site.u_iso.unwrap_or(DEFAULT_U_ISO);
+                let part = site.occupancy * share;
+                (bare.iter().zip(&s))
+                    .map(|(row, s)| {
+                        row[atom].map(|f| f * part * (-2.0 * TAU * TAU * u * s * s).exp())
+                    })
+                    .collect()
+            })
+            .collect();
         let most = list
             .iter()
             .flat_map(|term| term.index)
@@ -164,6 +115,7 @@ impl Scattering {
             rows,
             terms: list,
             amplitudes,
+            warnings,
         })
     }
 

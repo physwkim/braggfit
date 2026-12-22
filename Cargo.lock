@@ -1947,6 +1947,7 @@ name = "hrpd-search"
 version = "0.1.0"
 dependencies = [
  "hrpd-engine",
+ "hrpd-io",
  "phasesmith-crystallography",
  "phasesmith-workflows",
  "serde",

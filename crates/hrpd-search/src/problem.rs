@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use hrpd_engine::{
-    Body, Internal, Link, Param, Params, Phase, Quantity, Radiation, Restraint, State,
-};
+use hrpd_engine::{Body, Internal, Link, Param, Params, Phase, Quantity, Restraint, Setup, State};
 use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::contacts::Rule;
@@ -357,15 +355,25 @@ fn period(slopes: &[(Role, f64)]) -> Option<f64> {
 impl Problem {
     /// Searches the free ones among the position parameters in `params`, within their limits;
     /// tied ones follow and the others stay. What `params` lacks is taken from the phase and the
-    /// bodies and stays too. Limits as wide as the cell, or a whole turn, are none.
+    /// bodies and stays too. Limits as wide as the cell, or a whole turn, are none. The atoms
+    /// scatter as in a pattern of `setup`, whose data do not count.
     pub fn new(
-        phase: &Phase,
+        setup: &Setup,
+        phase: &str,
         bodies: &[Body],
         params: &Params,
-        radiation: Radiation,
         observed: &[Observed],
         contacts: &[Contact],
     ) -> Result<Self, SearchError> {
+        let phase = (setup.phases.iter())
+            .find(|own| own.name == phase)
+            .ok_or_else(|| input(format!("no phase is named {phase}")))?;
+        if phase.magnetic.is_some() || phase.modulated.is_some() {
+            return Err(input(format!(
+                "{} has magnetic moments or a modulation, which the search does not calculate",
+                phase.name
+            )));
+        }
         let (mut units, mut list) = units(phase, bodies)?;
         let mut all = params.clone();
         for own in &list {
@@ -474,7 +482,7 @@ impl Problem {
         check(observed)?;
         let same = Same::new(phase, &symmetry, observed)?;
         let mut problem = Self {
-            scattering: Scattering::new(phase, radiation, &[], &symmetry, &[])?,
+            scattering: Scattering::new(setup, phase, &[], &symmetry, &[])?,
             observed: observed.to_vec(),
             rules,
             cell: symmetry,
@@ -493,7 +501,7 @@ impl Problem {
         let shares: Vec<f64> = (problem.images.iter())
             .map(|images| images.len() as f64 / order)
             .collect();
-        problem.scattering = Scattering::new(phase, radiation, observed, &problem.cell, &shares)?;
+        problem.scattering = Scattering::new(setup, phase, observed, &problem.cell, &shares)?;
         Ok(problem)
     }
 
@@ -643,6 +651,12 @@ impl Problem {
             scalars: self.scalars.iter().map(value).collect::<Result<_, _>>()?,
             turns,
         })
+    }
+
+    /// What the engine has to say about the scattering of the atoms.
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        &self.scattering.warnings
     }
 
     /// The atoms, by label, where these values of the free parameters put them.
