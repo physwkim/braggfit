@@ -2,7 +2,7 @@
 """Refine public patterns, which are not part of the repository, and compare with published values.
 About one minute for all sets on 32 cores.
 
-  python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd] [ceo2] [ndb4] [feso4]
+  python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd] [ceo2] [ndb4] [feso4] [nacl] [ba2coge2o7]
 
 Sources, paths below <directory>, and what is allowed, written down before the first run:
 

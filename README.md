@@ -318,9 +318,15 @@ format = "hklf4"                     # "hklf3", "hklf5", "fullprof", or "columns
 twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of domain 2, 3, …
 # kind = "powder"                    # with the multiplicity and Lorentz factor of a powder; "crystal" without it
 # phase = "PbSO4"                    # needed with several phases
+# half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2
+# min_over_sigma = 3                 # leaves out what is below 3 σ
+# partial = 1                        # adds the partial structure factors of a FullProf file, times this
 ```
 
-Without `weighting` the weights are 1/σ². The wavelength is that of the file unless `[instrument]` has one.
+Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ², and `shelx` also takes `c`, `d`, `e`
+and `f` of WGHT. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
+polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
+R(F) of each list. The wavelength is that of the file unless `[instrument]` has one.
 X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
 the domains, the first being the rest; `hklf5` brings the domains itself. Equivalent reflections are not merged.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
@@ -484,7 +490,8 @@ Known limits:
   allowed. Another published sample has the refined `a` within 0.03 %. The size ratio of the CeO2 round robin is
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
-- Lists of intensities know no λ/2 share, no white beam, no flipping ratios and none of the terms c, d, e of SHELX weights.
+- Lists of intensities know no white beam, no flipping ratios, no multipoles and no symmetry-adapted harmonics. Of the
+  extinction models they have that of SHELXL and its anisotropic form, not those of Becker and Coppens.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.
 
