@@ -58,6 +58,39 @@ impl Group<'_> {
     fn degree(&self) -> f64 {
         if self.head.degrees { 1.0 } else { 180.0 / PI }
     }
+
+    /// In degrees. Radians with five decimals miss a right angle, and an atom that stands beside
+    /// its mirror plane by that much cannot be refined.
+    fn angle(&self, value: f64) -> f64 {
+        const ROUNDING: f64 = 0.6e-5;
+        if self.head.degrees {
+            return value;
+        }
+        // Fractions of a turn, and the diagonal of a cube with its edges and with itself.
+        let edge = (1.0 / 3.0_f64.sqrt()).acos();
+        let steps = [
+            (0.0, PI / 12.0),
+            (edge, PI),
+            (-edge, PI),
+            (2.0 * edge, PI),
+            (-2.0 * edge, PI),
+        ];
+        let exact = steps.map(|(from, step)| from + step * ((value - from) / step).round());
+        let mut near = exact
+            .into_iter()
+            .filter(|exact| (value - exact).abs() < ROUNDING);
+        near.next().unwrap_or(value).to_degrees()
+    }
+
+    /// The three numbers that place an atom, with angles in degrees.
+    fn own_values(&self, own: &[Param; 3]) -> Vector {
+        let [a, b, c] = own.map(|p| p.item.value.get());
+        match self.head.kind {
+            Internal::Cartesian => [a, b, c],
+            Internal::Cylindrical => [a, self.angle(b), c],
+            Internal::Spherical | Internal::ZMatrix => [a, self.angle(b), self.angle(c)],
+        }
+    }
 }
 
 struct Tls {
@@ -297,16 +330,6 @@ impl Shape {
     }
 }
 
-/// The three numbers that place an atom, with angles in degrees.
-fn own_values(own: &[Param; 3], kind: Internal, degree: f64) -> Vector {
-    let units = match kind {
-        Internal::Cartesian => [1.0; 3],
-        Internal::Cylindrical => [1.0, degree, 1.0],
-        Internal::Spherical | Internal::ZMatrix => [1.0, degree, degree],
-    };
-    std::array::from_fn(|k| own[k].item.value.get() * units[k])
-}
-
 /// Distance and angles from the origin of what is not a Z-matrix.
 fn as_spherical(values: Vector, kind: Internal) -> Vector {
     let xyz = match kind {
@@ -368,7 +391,7 @@ impl Builder<'_, '_> {
         let mut places: Vec<Vector> = Vec::new();
         for (i, &atom) in group.members.iter().enumerate() {
             let own = self.own(atom);
-            let values = own_values(&own, kind, degree);
+            let values = group.own_values(&own);
             let label = &self.labels[atom];
             if kind != Internal::ZMatrix {
                 let place = spherical(as_spherical(values, kind));
@@ -383,10 +406,11 @@ impl Builder<'_, '_> {
                 } else {
                     degree
                 };
-                let units = [1.0, unit, unit].map(Unit::scale);
+                let gains = [1.0, unit, unit];
                 for k in 0..3 {
                     let name = format!("{}/{body}/{label}/{}", self.name, names[k]);
-                    self.refine(name, own[k], units[k]);
+                    let unit = Unit::meeting(gains[k], own[k].item.value.get(), values[k]);
+                    self.refine(name, own[k], unit);
                 }
                 continue;
             }
@@ -435,9 +459,9 @@ impl Builder<'_, '_> {
             let own = self.own(atom);
             let label = &self.labels[atom];
             let prefix = format!("{}/{body}/{label}", self.name);
-            let values = own_values(&own, kind, degree);
+            let values = group.own_values(&own);
             let place = axis(spherical(as_spherical(values, kind)));
-            let back = Unit::scale(-degree);
+            let [_, second, third] = own.map(|p| p.item.value.get());
             if kind == Internal::Cylindrical {
                 let [across, phi, z] = values;
                 let foot = shape.rows.len();
@@ -446,15 +470,27 @@ impl Builder<'_, '_> {
                 let height = format!("{}/{body}/{foot}/distance", self.name);
                 self.refine(height, own[2], Unit::scale(1.0));
                 self.refine(format!("{prefix}/distance"), own[0], Unit::scale(1.0));
-                self.refine(format!("{prefix}/torsion"), own[1], back);
+                self.refine(
+                    format!("{prefix}/torsion"),
+                    own[1],
+                    Unit::meeting(-degree, second, -phi),
+                );
                 continue;
             }
             let [r, theta, phi] = as_spherical(values, kind);
             shape.push(label, place, &[r, theta, -phi], &[0, 1, 2]);
             if kind == Internal::Spherical {
                 self.refine(format!("{prefix}/distance"), own[0], Unit::scale(1.0));
-                self.refine(format!("{prefix}/angle"), own[1], Unit::scale(degree));
-                self.refine(format!("{prefix}/torsion"), own[2], back);
+                self.refine(
+                    format!("{prefix}/angle"),
+                    own[1],
+                    Unit::meeting(degree, second, theta),
+                );
+                self.refine(
+                    format!("{prefix}/torsion"),
+                    own[2],
+                    Unit::meeting(-degree, third, -phi),
+                );
             } else {
                 self.fixed(&own, "a cartesian coordinate in a body with satellites");
             }
@@ -522,7 +558,7 @@ impl Builder<'_, '_> {
             self.log.fatal(line, "P6", reason);
             return None;
         }
-        let chi = placement.chi.item.value.get() * degree;
+        let chi = group.angle(placement.chi.item.value.get());
         let start = shape.arms[first];
         let mut turns = Vec::new();
         let turns_as_one = self.links.refines(placement.chi);
@@ -530,7 +566,7 @@ impl Builder<'_, '_> {
             let own = self.own(atom);
             let label = &self.labels[atom];
             let prefix = format!("{}/{body}/{label}", self.name);
-            let values = as_spherical(own_values(&own, kind, degree), kind);
+            let values = as_spherical(group.own_values(&own), kind);
             let [r, theta, phi] = values;
             let place = sum(start, apply(&frame(chi), spherical(values)));
             let torsion = phi + chi - zero;
@@ -540,14 +576,8 @@ impl Builder<'_, '_> {
                 &[r, 180.0 - theta, torsion],
                 &[first, second, third],
             );
-            let bend = Unit {
-                gain: -degree,
-                shift: 180.0,
-            };
-            let torsion_unit = |shift: f64| Unit {
-                gain: degree,
-                shift: shift - zero,
-            };
+            let [_, own_theta, own_phi] = own.map(|p| p.item.value.get());
+            let bend = Unit::meeting(-degree, own_theta, 180.0 - theta);
             if kind != Internal::Spherical {
                 let reason = "a cartesian or cylindrical coordinate in a satellite";
                 self.fixed(&own, reason);
@@ -557,12 +587,17 @@ impl Builder<'_, '_> {
                 if turns_as_one {
                     self.fixed(&own[2..], "φ of an atom next to CHI of its satellite");
                 } else {
-                    self.refine(format!("{prefix}/torsion"), own[2], torsion_unit(chi));
+                    self.refine(
+                        format!("{prefix}/torsion"),
+                        own[2],
+                        Unit::meeting(degree, own_phi, torsion),
+                    );
                 }
             }
             if turns_as_one {
                 self.links.set(format!("{prefix}/torsion"), torsion);
-                turns.push((format!("{prefix}/torsion"), torsion_unit(phi)));
+                let unit = Unit::meeting(degree, placement.chi.item.value.get(), torsion);
+                turns.push((format!("{prefix}/torsion"), unit));
             }
         }
         self.links.refine_together(turns, placement.chi, self.log);
@@ -671,7 +706,7 @@ pub fn bodies(
         let origin = centre.map(|p| super::exact(p.item.value.get()));
         let angles = [placement.theta, placement.phi, placement.chi];
         let degree = main.degree();
-        let turned = turn(angles.map(|p| p.item.value.get() * degree));
+        let turned = turn(angles.map(|p| main.angle(p.item.value.get())));
         let mut builder = Builder {
             phase,
             name,
@@ -680,7 +715,9 @@ pub fn bodies(
             log,
         };
         for (param, own) in angles.into_iter().zip(["theta", "phi", "chi"]) {
-            builder.refine(format!("{name}/{body}/{own}"), param, Unit::scale(degree));
+            let value = param.item.value.get();
+            let unit = Unit::meeting(degree, value, main.angle(value));
+            builder.refine(format!("{name}/{body}/{own}"), param, unit);
         }
         let shape = if satellites.is_empty() && main.head.kind != Internal::Cylindrical {
             builder.plain(main, &body, &turned)?
@@ -710,7 +747,7 @@ pub fn bodies(
         let mut toml = format!("[[body]]\nname = {body:?}\nphase = {name:?}\n");
         writeln!(toml, "atoms = {:?}", shape.labels).ok()?;
         writeln!(toml, "centre = {origin:?}").ok()?;
-        let angles = angles.map(|p| p.item.value.get() * degree);
+        let angles = angles.map(|p| main.angle(p.item.value.get()));
         writeln!(toml, "angles = {angles:?}").ok()?;
         toml.push_str(&shape.toml());
         let has_tls = main.option().trunc() == 5.0;

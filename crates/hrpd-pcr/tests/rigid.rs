@@ -212,3 +212,23 @@ fn bodies_that_cannot_be_converted() {
     let text = with(BODIES, "1.00000    3   2   1", "1.00000    3   2   4");
     assert!(refusal(&text).contains("two or three earlier ones"));
 }
+
+#[test]
+fn radians_with_five_decimals_are_the_angle_they_round() {
+    let head = "-5.00000  0.70000  0.40000    0";
+    let text = with(BODIES, head, "-5.00000  1.57080 -0.78540    0");
+    let text = with(
+        &text,
+        "1.35000  2.10000  0.50000",
+        "1.35000  2.18628  0.50000",
+    );
+    let p = attempt(&text).unwrap();
+    let near = |name: &str, degrees: f64| {
+        let value = p.entry(name)["value"].as_float().unwrap();
+        assert!((value - degrees).abs() < 1e-9, "{name} {value}");
+    };
+    near("Ma/theta", 90.0);
+    near("Ma/phi", -45.0);
+    let diagonal = (1.0 / 3.0_f64.sqrt()).acos().to_degrees();
+    near("Ma/Ma3/angle", 180.0 - diagonal);
+}

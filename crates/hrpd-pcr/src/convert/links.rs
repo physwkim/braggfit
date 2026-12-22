@@ -40,6 +40,14 @@ impl Unit {
         Self { gain, shift: 0.0 }
     }
 
+    /// The one that makes `value` into `ours`.
+    pub fn meeting(gain: f64, value: f64, ours: f64) -> Self {
+        Self {
+            gain,
+            shift: ours - gain * value,
+        }
+    }
+
     pub fn of(self, value: f64) -> f64 {
         self.gain * value + self.shift
     }
