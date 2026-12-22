@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::curves::{Curves, Region, marks, of_outcome, structures, worst_regions};
+use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
 use crate::plot::{Figure, draw};
 use crate::result::{Factors, Judged, state, text};
 use crate::{Opened, Server, cif};
@@ -128,6 +129,44 @@ struct SetModel {
     weighting: Option<WeightingName>,
     /// How much the pattern counts among several.
     weight: Option<f64>,
+    /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts); write
+    /// out those that stay, as list_models shows them. `phase` in one is the position in the
+    /// phases of the pattern, from 0.
+    corrections: Option<Vec<Value>>,
+    /// Adds the widths of the instrument from a file, in place of those of another file.
+    resolution: Option<ResolutionName>,
+    background: Option<BackgroundName>,
+    /// A measured background (2θ, intensity), as of an empty holder, that is scaled and added to
+    /// the others in place of another measured one.
+    background_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ResolutionName {
+    /// An instrumental resolution file of FullProf (.irf).
+    path: PathBuf,
+    /// The kind of the file, as Res in a control file of FullProf.
+    res: i32,
+    /// Which bank of the file, from 0.
+    #[serde(default)]
+    bank: usize,
+    /// Those of the file where it holds one law for each.
+    wavelengths: Option<[f64; 2]>,
+}
+
+/// Replaces the whole background of the pattern.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BackgroundName {
+    /// Terms of the polynomial, at most 100.
+    terms: usize,
+    /// Parts on top of it, as list_models shows them.
+    #[serde(default)]
+    parts: Vec<Value>,
+    /// Shortest wave, in points, that a Fourier filter takes from what the fit leaves; it has to
+    /// be much longer than a peak is wide.
+    filter: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -395,7 +434,7 @@ impl Change {
 fn origin(origin: &Origin) -> Value {
     match origin {
         Origin::Start => json!("start"),
-        Origin::Changed(command) => json!(command),
+        Origin::Changed(command) => brief_command(command),
         Origin::Refined { method, .. } => json!({ "refine": { "method": method } }),
         Origin::Imported { from } => json!({ "imported": from }),
     }
@@ -501,7 +540,10 @@ fn model(snapshot: &Snapshot) -> Value {
             "weighting": setup.weighting,
             "weight": member.weight,
             "background_terms": setup.background_terms,
-            "corrections": setup.terms.iter().map(|term| term.spec()).collect::<Vec<_>>(),
+            "background_parts":
+                setup.background_parts.iter().map(|part| brief(&part.spec())).collect::<Vec<_>>(),
+            "background_filter": setup.background_filter,
+            "corrections": setup.terms.iter().map(|term| brief(&term.spec())).collect::<Vec<_>>(),
             "max_iterations": setup.max_iterations,
             "phases": phases.collect::<Vec<_>>(),
         })
@@ -1234,6 +1276,8 @@ impl Server {
                 "revision": snapshot.revision,
                 "in_use": model(&snapshot),
                 "shapes": shapes(),
+                "corrections": corrections(),
+                "background_parts": background_parts(),
                 "weightings": ["sqrt", "unit"],
             }))
         })
@@ -1241,7 +1285,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, the weighting, or the weight of a pattern."
+        description = "Choose the peak shape of a pattern or of one phase, its corrections (absorption, texture, strain, size, shifts), resolution file, background, weighting or weight. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -1278,7 +1322,55 @@ impl Server {
                 });
             }
             if let Some(weight) = asked.weight {
-                commands.push(Command::SetWeight { pattern, weight });
+                commands.push(Command::SetWeight {
+                    pattern: pattern.clone(),
+                    weight,
+                });
+            }
+            let snapshot = project.snapshot();
+            let members = &snapshot.experiment.patterns;
+            let setup = members.iter().find(|member| member.name == pattern);
+            let setup = &setup.ok_or("the project was changed meanwhile")?.setup;
+            if let Some(asked) = asked.corrections {
+                let loaded = setup.terms.iter().filter_map(|term| term.spec());
+                commands.push(Command::SetTerms {
+                    pattern: pattern.clone(),
+                    terms: terms(asked, loaded.collect())?,
+                });
+            }
+            if let Some(file) = asked.resolution {
+                commands.push(Command::LoadResolution {
+                    pattern: pattern.clone(),
+                    path: server.folders.input(&file.path),
+                    res: file.res,
+                    bank: file.bank,
+                    wavelengths: file.wavelengths,
+                });
+            }
+            if let Some(asked) = asked.background {
+                if asked.terms > 100 {
+                    return Err("background: at most 100 terms".into());
+                }
+                let points = setup.data.two_theta.len();
+                if asked
+                    .filter
+                    .is_some_and(|window| !(1..=points).contains(&window))
+                {
+                    return Err(format!("background: a filter from 1 to {points} points"));
+                }
+                let loaded = setup.background_parts.iter().filter_map(|part| part.spec());
+                commands.push(Command::SetBackground {
+                    pattern: pattern.clone(),
+                    terms: asked.terms,
+                    parts: parts(asked.parts, loaded.collect())?,
+                    filter: asked.filter,
+                });
+            }
+            if let Some(path) = &asked.background_file {
+                commands.push(Command::LoadBackground {
+                    pattern: pattern.clone(),
+                    path: server.folders.input(path),
+                });
             }
             if commands.is_empty() {
                 return Err("nothing to change".into());

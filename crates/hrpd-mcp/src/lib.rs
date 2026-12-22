@@ -12,6 +12,7 @@ mod cif;
 mod curves;
 mod folders;
 mod http;
+mod models;
 mod plot;
 mod result;
 mod tools;

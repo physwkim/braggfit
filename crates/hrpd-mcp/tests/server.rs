@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hrpd_engine::{Line, Phase, Radiation, Sampling, Setup, Weighting};
+use hrpd_engine::{
+    BackgroundSpec, Interpolation, Line, Phase, Radiation, Sampling, Setup, TermSpec, Weighting,
+};
 use hrpd_io::Pattern;
 use hrpd_mcp::{Folders, Http, Opened, Server};
 use hrpd_project::{Author, Command, Method, Project};
@@ -73,6 +75,20 @@ impl Place {
 
     fn client(&self) -> Client {
         Client::new(self.http.port())
+    }
+
+    /// The file of `project`, without who made its snapshots.
+    fn saved(&self, project: &Project, name: &str) -> Value {
+        let path = self.root.join(name);
+        project
+            .execute(Command::Save { path: path.clone() })
+            .unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut saved: Value = serde_json::from_str(&text).unwrap();
+        for entry in saved["history"].as_array_mut().unwrap() {
+            entry.as_object_mut().unwrap().remove("author");
+        }
+        saved
     }
 }
 
@@ -324,6 +340,44 @@ fn malformed_input_is_an_error_and_the_server_goes_on() {
         ("set_model", json!({ "base_revision": 0, "shape": 3 })),
         (
             "set_model",
+            json!({ "base_revision": 0, "corrections": [3] }),
+        ),
+        (
+            "set_model",
+            json!({ "base_revision": 0, "corrections": [{ "strain": {
+                "phase": 7, "strain": 0.001, "mixing": 0.5,
+            } }] }),
+        ),
+        (
+            "set_model",
+            json!({ "base_revision": 0, "corrections": [{ "plate": {
+                "mu_per_cm": 1.0, "thickness": 1.0,
+            } }] }),
+        ),
+        (
+            "set_model",
+            json!({ "base_revision": 0, "corrections": [{ "harmonics": {
+                "phase": 0, "order": 4_000_000_000_u32, "axis": "spindle",
+            } }] }),
+        ),
+        (
+            "set_model",
+            json!({ "base_revision": 0, "background": { "terms": 4_000_000_000_u32 } }),
+        ),
+        (
+            "set_model",
+            json!({ "base_revision": 0, "background": { "terms": 1, "filter": u64::MAX } }),
+        ),
+        (
+            "set_model",
+            json!({ "base_revision": 0, "resolution": { "path": "no.irf", "res": 1 } }),
+        ),
+        (
+            "set_model",
+            json!({ "base_revision": 0, "background_file": "no.xye" }),
+        ),
+        (
+            "set_model",
             json!({ "base_revision": 0, "pattern": "x", "weight": 1 }),
         ),
         ("job_status", json!({ "job": 99 })),
@@ -472,19 +526,106 @@ fn the_same_commands_make_the_same_snapshots() {
     assert!(started.job().unwrap().wait().end.is_some());
     direct.execute(Command::Restore { revision: base }).unwrap();
 
-    let save = |project: &Project, name: &str| {
-        let path = place.root.join(name);
-        project
-            .execute(Command::Save { path: path.clone() })
-            .unwrap();
-        let text = std::fs::read_to_string(path).unwrap();
-        let mut saved: Value = serde_json::from_str(&text).unwrap();
-        for entry in saved["history"].as_array_mut().unwrap() {
-            entry.as_object_mut().unwrap().remove("author");
-        }
-        saved
+    assert!(place.saved(&direct, "direct.json") == place.saved(&served, "served.json"));
+}
+
+#[test]
+fn corrections_and_backgrounds_are_those_of_the_project() {
+    let (direct, served) = (project(500, 20), project(500, 20));
+    let place = Place::new("models", Some(served.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    let (law, empty) = (folder.join("made.irf"), folder.join("empty.xye"));
+    let made = "Made up\n0.02 0 0.01 0.01 0.02 0\n0.02 0 0.01 0.01 0.02 0\n";
+    std::fs::write(&law, made).unwrap();
+    let lines: String = (0..70).map(|i| format!("{} 5.0 1.0\n", 10 + i)).collect();
+    std::fs::write(&empty, lines).unwrap();
+    let ask = |mut arguments: Value| {
+        arguments["base_revision"] = json!(served.snapshot().revision);
+        client.call("set_model", arguments).unwrap()["model"][0].clone()
     };
-    assert!(save(&direct, "direct.json") == save(&served, "served.json"));
+
+    let strain = json!({ "strain": { "phase": 0, "strain": 0.001, "mixing": 0.5 } });
+    let points = json!({ "points": {
+        "points": [[15.0, 1.0], [75.0, 2.0]], "interpolation": "linear",
+    } });
+    let model = ask(json!({
+        "corrections": [strain],
+        "resolution": { "path": "made.irf", "res": 1 },
+        "background": { "terms": 1, "parts": [points], "filter": 300 },
+        "background_file": "empty.xye",
+    }));
+    assert_eq!(model["corrections"][0], strain);
+    assert_eq!(model["background_filter"], 300);
+    // What list_models shows, given back, keeps the files.
+    let mut kept = model["corrections"].clone();
+    kept[0] = json!({ "capillary": { "mu_r": 0.3 } });
+    let parts = model["background_parts"].clone();
+    assert_eq!(parts.as_array().unwrap().len(), 2);
+    ask(json!({ "corrections": kept, "background": { "terms": 2, "parts": parts } }));
+    let list = client
+        .call("list_snapshots", json!({}))
+        .unwrap()
+        .to_string();
+    assert!(!list.contains("Made up"), "{list}");
+
+    let pattern = || "pattern".to_owned();
+    let text = made.to_owned();
+    let file = TermSpec::ResolutionFile {
+        text,
+        res: 1,
+        bank: 0,
+        wavelengths: None,
+    };
+    let points = BackgroundSpec::Points {
+        points: vec![[15.0, 1.0], [75.0, 2.0]],
+        interpolation: Interpolation::Linear,
+    };
+    let measured = BackgroundSpec::Measured {
+        two_theta: (0..70).map(|i| f64::from(10 + i)).collect(),
+        intensity: vec![5.0; 70],
+    };
+    let strain = TermSpec::Strain {
+        phase: 0,
+        strain: 0.001,
+        mixing: 0.5,
+    };
+    for command in [
+        Command::SetTerms {
+            pattern: pattern(),
+            terms: vec![strain],
+        },
+        Command::LoadResolution {
+            pattern: pattern(),
+            path: law,
+            res: 1,
+            bank: 0,
+            wavelengths: None,
+        },
+        Command::SetBackground {
+            pattern: pattern(),
+            terms: 1,
+            parts: vec![points.clone()],
+            filter: Some(300),
+        },
+        Command::LoadBackground {
+            pattern: pattern(),
+            path: empty,
+        },
+        Command::SetTerms {
+            pattern: pattern(),
+            terms: vec![TermSpec::Capillary { mu_r: 0.3 }, file],
+        },
+        Command::SetBackground {
+            pattern: pattern(),
+            terms: 2,
+            parts: vec![points, measured],
+            filter: None,
+        },
+    ] {
+        direct.execute(command).unwrap();
+    }
+    assert!(place.saved(&direct, "direct.json") == place.saved(&served, "served.json"));
 }
 
 #[test]
