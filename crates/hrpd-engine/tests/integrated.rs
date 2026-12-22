@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel,
-    IntensityList, Line, ListKind, Member, Outcome, Param, Params, Phase, Radiation, Sampling,
-    Setup, State, Status, TermSpec, Weighting, calculate_all, initial_parameters, lebail, rietveld,
+    IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, Param, Params,
+    Phase, Radiation, Sampling, Setup, State, Status, TermSpec, Weighting, calculate_all,
+    initial_parameters, lebail, rietveld,
 };
-use hrpd_io::Pattern;
+use hrpd_io::{Intensities, Pattern};
 
 const FREE: State = State::Free {
     min: None,
@@ -491,4 +492,78 @@ fn shelx_weights_are_refused_where_they_mean_nothing() {
     assert!(said(&pattern).contains("are for a list of intensities"));
     let text = serde_json::from_str(r#"{"shelx": {"a": 0.1}}"#).unwrap();
     assert_eq!(weights(0.1, 1.0 / 3.0), Some(text));
+}
+
+fn taken(
+    text: &str,
+    format: IntensityFormat,
+    change: impl FnOnce(&mut ListFile),
+) -> Result<(IntensityList, Pattern), EngineError> {
+    let mut own = ListFile {
+        format,
+        phase: None,
+        kind: None,
+        twins: Vec::new(),
+    };
+    change(&mut own);
+    let phases = setup("general.cif", vec![1.0]).phases;
+    own.take(&Intensities::parse(text, format).unwrap(), &phases)
+}
+
+#[test]
+fn the_matrix_of_a_twin_gives_the_reflections_of_its_domain() {
+    let text = "1 2 0 5 1\n0 2 1 6 1\n1 1 2 7 2\n";
+    // The second domain is half as long along c*.
+    let twin = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -0.5]];
+    let (list, data) = taken(text, IntensityFormat::Columns, |own| own.twins = vec![twin]).unwrap();
+    let second = |hkl| Component {
+        domain: 1,
+        ..single(hkl)
+    };
+    assert_eq!(
+        *list.observations,
+        [
+            vec![single([1, 2, 0]), second([2, 1, 0])],
+            vec![single([0, 2, 1])],
+            vec![single([1, 1, 2]), second([1, 1, -1])],
+        ]
+    );
+    assert_eq!(list.kind, ListKind::Crystal);
+    assert_eq!(data.two_theta, [1.0, 2.0, 3.0]);
+    assert_eq!(data.intensity, [5.0, 6.0, 7.0]);
+    assert_eq!(data.sigma, Some(vec![1.0, 1.0, 2.0]));
+}
+
+#[test]
+fn what_a_file_is_taken_for_has_to_fit_it() {
+    let text = "1 2 0 5 1\n0 2 1 6 1 2\n";
+    let of = |text: &str, change: &dyn Fn(&mut ListFile)| {
+        reason(taken(text, IntensityFormat::Columns, change))
+    };
+    let unit = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let named = of(text, &|own| own.phase = Some("h".into()));
+    assert!(named.contains("no phase is named h"), "{named}");
+    let twice = of(text, &|own| own.twins = vec![unit]);
+    assert!(twice.contains("the file has the domains"), "{twice}");
+    let one = "1 2 0 5 1\n0 2 1 6 1\n";
+    let flat = of(one, &|own| own.twins = vec![[[0.0; 3]; 3]]);
+    assert!(flat.contains("no inverse"), "{flat}");
+    let powder = of(one, &|own| {
+        (own.kind, own.twins) = (Some(ListKind::Powder), vec![unit]);
+    });
+    assert!(powder.contains("a powder has no twins"), "{powder}");
+    let away = of(one, &|own| {
+        own.twins = vec![unit.map(|row| row.map(|c| 0.3 * c))];
+    });
+    assert!(away.contains("domain 2 has no reflection"), "{away}");
+    let fullprof = "t\n(4i4,2f8.2)\n1 0 0\n1\n1 0.5 0 0\n   1   0   0   1    1.00    1.00\n   1   1   0   1    1.00    1.00\n";
+    let wave = reason(taken(fullprof, IntensityFormat::Fullprof, |_| ()));
+    assert!(wave.contains("0.5 0 0 of the file is none"), "{wave}");
+    let kind = fullprof
+        .replace("1\n1 0.5 0 0\n", "")
+        .replace("(4i4", "(3i4,x,x,x,x");
+    let kind = reason(taken(&kind, IntensityFormat::Fullprof, |own| {
+        own.kind = Some(ListKind::Powder);
+    }));
+    assert!(kind.contains("the file says whether"), "{kind}");
 }

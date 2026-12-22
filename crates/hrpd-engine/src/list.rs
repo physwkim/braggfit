@@ -1,5 +1,7 @@
 //! Integrated intensities, of a crystal or of groups of powder lines, in the place of a pattern.
 
+mod file;
+
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -7,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Phase, Setup, Weighting};
 use crate::terms::{Condition, Effect, Parameter, Term, TermSpec};
 use crate::{EngineError, unsupported};
+
+pub use file::ListFile;
 
 const MOST_DOMAINS: usize = 100;
 

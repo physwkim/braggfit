@@ -55,11 +55,12 @@ pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOM
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::{FormFactor, form_factor};
 pub use harmonics::{Distribution, Harmonics};
+pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{Found, geometry, placed, resolve, restrained};
 pub use likelihood::{Counts, Maximum};
-pub use list::{Component, Integrated, IntensityList, ListKind};
+pub use list::{Component, Integrated, IntensityList, ListFile, ListKind};
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
     MagneticSite, Moments, RadialTerm,

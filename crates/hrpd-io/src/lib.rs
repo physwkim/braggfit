@@ -4,8 +4,10 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+mod intensities;
 mod irf;
 
+pub use intensities::{Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TimeOfFlight};
 
 #[derive(Clone, Debug, PartialEq)]
