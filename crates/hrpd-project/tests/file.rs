@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, Anomalous, BackgroundSpec, Body, ExtinctionModel, ExtraSize, Formula, HklRule,
-    HklShift, Image, Internal, Interpolation, Line, Link, Listed, Listing, Member, Quantity,
-    Radiation, Restraint, Sampling, SizeShape, State, TermSpec, TextureAxis, Tls, Weighting,
+    Amount, Anomalous, BackgroundSpec, Body, ExtinctionModel, ExtraSize, Formula, FourierMoment,
+    HklRule, HklShift, Image, Internal, Interpolation, Line, Link, Listed, Listing, Magnetic,
+    MagneticAtom, MagneticFormFactor, Member, Moments, Quantity, RadialTerm, Radiation, Restraint,
+    Sampling, SizeShape, State, TermSpec, TextureAxis, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -249,6 +250,21 @@ fn everything() -> Project {
             phase: "g".into(),
             lengths: [("O1".to_owned(), [5.803, -0.5].into())].into(),
         },
+        Command::SetMagnetic {
+            phase: "g".into(),
+            magnetic: Some(magnetic()),
+        },
+        Command::SetTerms {
+            pattern: "two".into(),
+            terms: vec![TermSpec::MagneticLines { phase: 0 }],
+        },
+        Command::SetState {
+            name: "g/kx".into(),
+            state: State::Free {
+                min: None,
+                max: None,
+            },
+        },
     ] {
         project.execute(command).unwrap();
     }
@@ -280,6 +296,29 @@ fn everything() -> Project {
     let other = Project::new(setup(30)).unwrap();
     project.import(ai, general, &other).unwrap();
     project
+}
+
+fn magnetic() -> Magnetic {
+    Magnetic {
+        nuclear: true,
+        waves: vec![[0.1 + 0.2, 0.0, 0.0]],
+        operations: vec!["x1,x2,x3,x4,1".into()],
+        moments: Moments::Atoms(vec![MagneticAtom {
+            name: "m".into(),
+            site: "Pb1".into(),
+            image: "x,y,z".into(),
+            form_factor: MagneticFormFactor(vec![RadialTerm {
+                weight: 1.0,
+                order: 0,
+                gaussians: [[0.4, 12.0], [0.5, 5.0], [0.1 + 0.2, 0.5]],
+                constant: -0.2,
+            }]),
+            moments: vec![FourierMoment {
+                real: [1.0, 0.0, 0.1 + 0.2],
+                imaginary: [0.0, 2.0, 0.0],
+            }],
+        }]),
+    }
 }
 
 /// With every key a body can have in a file.

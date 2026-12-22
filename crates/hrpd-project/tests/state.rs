@@ -5,8 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, BackgroundSpec, EngineError, Experiment, FormFactor, Formula, Interpolation, Listed,
-    Listing, Member, Radiation, Sampling, ScatteringLength, State, Status, TermSpec, Weighting,
+    Amount, BackgroundSpec, EngineError, Experiment, FormFactor, Formula, FourierMoment,
+    Interpolation, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments,
+    RadialTerm, Radiation, Sampling, ScatteringLength, State, Status, TermSpec, Weighting,
 };
 use hrpd_project::{Command, End, Method, Project, Reply};
 
@@ -150,6 +151,109 @@ fn a_nucleus_takes_a_given_length_and_that_of_the_table_back() {
     };
     project.execute(none).unwrap();
     assert_eq!(calculated(), before);
+}
+
+#[test]
+fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
+    let magnetic = |x: f64| Magnetic {
+        nuclear: true,
+        waves: vec![[0.0; 3]],
+        operations: Vec::new(),
+        moments: Moments::Atoms(vec![MagneticAtom {
+            name: "m".into(),
+            site: "Pb1".into(),
+            image: "x,y,z".into(),
+            form_factor: MagneticFormFactor(vec![RadialTerm {
+                weight: 1.0,
+                order: 0,
+                gaussians: [[1.0, 8.0], [0.0; 2], [0.0; 2]],
+                constant: 0.0,
+            }]),
+            moments: vec![FourierMoment {
+                real: [x, 0.0, 0.0],
+                imaginary: [0.0; 3],
+            }],
+        }]),
+    };
+    let set = |magnetic| Command::SetMagnetic {
+        phase: "g".into(),
+        magnetic,
+    };
+    let mut patterns = Vec::new();
+    for (name, radiation) in [
+        ("n", Radiation::Neutron),
+        ("x", Radiation::XRay { polarization: 0.5 }),
+        ("m", Radiation::Neutron),
+    ] {
+        let mut setup = setup(50);
+        setup.radiation = radiation;
+        patterns.push(Member {
+            name: name.into(),
+            weight: 1.0,
+            setup,
+        });
+    }
+    let project = Project::new(Experiment {
+        patterns,
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+    .unwrap();
+    let calculated = || match project.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns,
+        other => panic!("{other:?}"),
+    };
+    let before = calculated();
+    project.execute(set(Some(magnetic(3.0)))).unwrap();
+    let with = calculated();
+    let same = |i: usize| before[i].calculated == with[i].calculated;
+    assert_eq!([same(0), same(1), same(2)], [false, true, false]);
+
+    let moment = |value| Command::Set {
+        name: "g/m/mx".into(),
+        value,
+    };
+    project.execute(moment(2.5)).unwrap();
+    // The same again changes nothing; another one starts with its own numbers.
+    project.execute(set(Some(magnetic(3.0)))).unwrap();
+    assert_eq!(project.snapshot().params["g/m/mx"].value, 2.5);
+    project.execute(set(Some(magnetic(3.5)))).unwrap();
+    assert_eq!(project.snapshot().params["g/m/mx"].value, 3.5);
+
+    let lines = |terms| Command::SetTerms {
+        pattern: "n".into(),
+        terms,
+    };
+    let own = vec![TermSpec::MagneticLines { phase: 0 }];
+    project.execute(lines(own)).unwrap();
+    let mut alone = magnetic(3.0);
+    alone.nuclear = false;
+    for (command, why) in [
+        (set(None), "widths of magnetic lines"),
+        (set(Some(alone)), "x has X-rays"),
+        (
+            Command::SetMagnetic {
+                phase: "q".into(),
+                magnetic: None,
+            },
+            "no phase is named q",
+        ),
+        (
+            Command::SetRadiation {
+                pattern: "n".into(),
+                radiation: Radiation::XRay { polarization: 0.5 },
+            },
+            "not for X-rays",
+        ),
+    ] {
+        let refused = project.execute(command).unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+    }
+    project.execute(lines(Vec::new())).unwrap();
+    project.execute(set(None)).unwrap();
+    let now = calculated();
+    assert!((0..3).all(|i| before[i].calculated == now[i].calculated));
+    assert!(!project.snapshot().params.contains_key("g/m/mx"));
 }
 
 #[test]

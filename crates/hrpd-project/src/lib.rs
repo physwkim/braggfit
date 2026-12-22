@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
     Amount, Background, BackgroundSpec, Body, Calculation, Covariance, Debye, EngineError,
-    Experiment, FormFactor, Found, Fraction, Line, Listing, Measured, Member, Outcome, Param,
-    Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
+    Experiment, FormFactor, Found, Fraction, Line, Listing, Magnetic, Measured, Member, Outcome,
+    Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
     ScatteringLength, Setup, State, Status, TermSpec, Texture, Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
@@ -320,6 +320,12 @@ pub enum Command {
         pattern: String,
         phase: String,
         lengths: BTreeMap<String, ScatteringLength>,
+    },
+    /// The magnetic structure of a phase in every neutron pattern that has the phase, or none. The
+    /// moments and k of one that is not as it was start with its own numbers.
+    SetMagnetic {
+        phase: String,
+        magnetic: Option<Magnetic>,
     },
     /// Every restraint, in place of those there are.
     SetRestraints(Vec<Restraint>),
@@ -645,6 +651,7 @@ impl Project {
             | Command::LoadIntensities { .. }
             | Command::SetFormFactors { .. }
             | Command::SetScatteringLengths { .. }
+            | Command::SetMagnetic { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
@@ -1065,6 +1072,9 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             let common = Arc::clone(&next.experiment);
             renew(&mut next, current, &common)?;
         }
+        Command::SetMagnetic { phase, magnetic } => {
+            set_magnetic(&mut next, current, phase, magnetic.as_ref())?;
+        }
         Command::SetRestraints(restraints) => {
             Arc::make_mut(&mut next.experiment)
                 .restraints
@@ -1189,6 +1199,56 @@ fn set_terms(
     });
     let common = Arc::clone(&next.experiment);
     member(next, pattern)?.setup.terms = wanted;
+    renew(next, current, &common)
+}
+
+fn set_magnetic(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    name: &str,
+    magnetic: Option<&Magnetic>,
+) -> Result<(), EngineError> {
+    let refuse = |reason: String| Err(EngineError::Unsupported(reason));
+    let alone = magnetic.is_some_and(|magnetic| !magnetic.nuclear);
+    let (mut known, mut found) = (false, false);
+    for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+        let Ok(phase) = phase_mut(&mut member.setup, name) else {
+            continue;
+        };
+        known = true;
+        // What is not as it was is no part of what the two experiments share.
+        phase.magnetic = phase.magnetic.take().filter(|own| Some(own) == magnetic);
+        if member.setup.radiation == Radiation::Neutron {
+            found = true;
+        } else if alone {
+            return refuse(format!(
+                "{name}: magnetic reflections alone are for neutrons, and {} has X-rays",
+                member.name
+            ));
+        }
+    }
+    if !known {
+        return refuse(format!("no phase is named {name}"));
+    }
+    if !found {
+        return refuse(format!(
+            "{name}: a magnetic structure is for neutrons, not for X-rays"
+        ));
+    }
+    let common = Arc::clone(&next.experiment);
+    for member in &mut Arc::make_mut(&mut next.experiment).patterns {
+        let setup = &mut member.setup;
+        if setup.radiation != Radiation::Neutron {
+            continue;
+        }
+        if let Ok(phase) = phase_mut(setup, name) {
+            phase.magnetic = magnetic.cloned();
+            // One can be about the magnetic lines.
+            let terms = specs(setup)?.into_iter();
+            let terms = terms.map(|spec| spec.build(&setup.phases));
+            setup.terms = terms.collect::<Result<_, _>>()?;
+        }
+    }
     renew(next, current, &common)
 }
 
