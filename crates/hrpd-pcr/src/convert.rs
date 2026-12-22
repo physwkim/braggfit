@@ -457,14 +457,17 @@ fn pattern_tables(
         "[{}]\nfile = \"{measured}\"\nsampling = \"point\"\n",
         setting.table("data")
     );
+    if !data.regions.is_empty() {
+        writeln!(tables, "excluded = {:?}", data.regions).ok()?;
+    }
     let control = &setting.pattern.control;
-    if control.item.iwg == 1 && data.observed.intensity.iter().any(|y| *y < 0.0) {
+    if control.item.iwg == 1 && data.kept.intensity.iter().any(|y| *y < 0.0) {
         let reason = "negative intensities have no likelihood; the weights are those of the data";
         log.note(control.line, "Iwg", reason);
     }
-    match (control.item.iwg, &data.observed.sigma) {
+    match (control.item.iwg, &data.kept.sigma) {
         (2, _) => tables.push_str("weighting = \"unit\"\n"),
-        (1, _) if data.observed.intensity.iter().all(|y| *y >= 0.0) => {
+        (1, _) if data.kept.intensity.iter().all(|y| *y >= 0.0) => {
             tables.push_str("weighting = \"likelihood\"\n");
         }
         (_, None) => tables.push_str("weighting = \"sqrt\"\n"),
@@ -488,7 +491,7 @@ fn pattern_tables(
         let first = setting.phases[0].contribution;
         peaks::widths(setting, "pattern", first, links, log);
     }
-    files.push((measured, data.observed.text()));
+    files.push((measured, data.whole.text()));
     if let Some(text) = &setting.input.resolution
         && setting.pattern.control.item.res != 0
     {
@@ -668,7 +671,10 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
 }
 
 struct Observed {
-    observed: Data,
+    /// With the points in excluded regions.
+    whole: Data,
+    regions: Vec<[f64; 2]>,
+    kept: Data,
     /// First and last angle before regions were taken out.
     scan: [f64; 2],
 }
@@ -698,16 +704,27 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
     let every = setting.pattern.control.item.ste.max(1) as usize;
     let within = |x: f64| max <= min || (min - 1.0e-6..=max + 1.0e-6).contains(&x);
     let scan = data.only(|i, x| within(x) && i % every == 0);
-    let excluded = |x: f64| {
-        let regions = setting.pattern.excluded.iter();
-        regions
-            .map(|r| r.item.map(Number::get))
-            .any(|[a, b]| (a..=b).contains(&x))
-    };
-    let mut kept = scan.only(|_, x| !excluded(x));
     let ends = |data: &Data| Some([*data.two_theta.first()?, *data.two_theta.last()?]);
-    let (Some(scan), Some([first, last])) = (ends(&scan), ends(&kept).filter(|e| e[0] < e[1]))
-    else {
+    let scan_ends = ends(&scan);
+    let whole = weighted(setting, scan, log)?;
+    let mut regions = Vec::new();
+    for region in &setting.pattern.excluded {
+        let [a, b] = region.item.map(Number::get);
+        if a > b {
+            log.note(
+                region.line,
+                "excluded region",
+                "is reversed and excludes nothing",
+            );
+        } else {
+            regions.push([a, b]);
+        }
+    }
+    let kept = whole.only(|_, x| {
+        let written = (x * 1.0e6).round() / 1.0e6;
+        !regions.iter().any(|[a, b]| (*a..=*b).contains(&written))
+    });
+    let (Some(scan), Some([first, last])) = (scan_ends, ends(&kept).filter(|e| e[0] < e[1])) else {
         log.fatal(
             range.line,
             "range",
@@ -722,48 +739,56 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
             log.note(region.line, "excluded region", reason);
         }
     }
-    if kept
+    Some(Observed {
+        whole,
+        regions,
+        kept,
+        scan,
+    })
+}
+
+/// Without the points that have no uncertainty, and with one reading at every angle.
+fn weighted(setting: &Setting, mut data: Data, log: &mut Log) -> Option<Data> {
+    let line = setting.pattern.range.line;
+    if data
         .sigma
         .as_ref()
         .is_some_and(|s| s.iter().any(|s| *s <= 0.0))
     {
-        let sigma = kept.sigma.take().expect("just seen");
+        let sigma = data.sigma.take().expect("just seen");
         let before = sigma.len();
-        kept.sigma = Some(sigma.clone());
-        kept = kept.only(|i, _| sigma[i] > 0.0);
+        data.sigma = Some(sigma.clone());
+        data = data.only(|i, _| sigma[i] > 0.0);
         let reason = format!(
             "{} points without an uncertainty are left out",
-            before - kept.two_theta.len()
+            before - data.two_theta.len()
         );
-        log.note(range.line, "data", reason);
-        if kept.two_theta.len() < 2 {
-            log.fatal(range.line, "data", "no uncertainty is positive");
+        log.note(line, "data", reason);
+        if data.two_theta.len() < 2 {
+            log.fatal(line, "data", "no uncertainty is positive");
             return None;
         }
     }
-    let points = kept.two_theta.len();
+    let points = data.two_theta.len();
     let is_weighted = setting.pattern.control.item.iwg == 0;
-    let has_twins = kept.two_theta.windows(2).any(|pair| pair[0] == pair[1]);
-    let kept = match kept.merged() {
+    let has_twins = data.two_theta.windows(2).any(|pair| pair[0] == pair[1]);
+    let merged = match data.merged() {
         Some(merged) if is_weighted || !has_twins => merged,
         _ => {
             let reason = "an angle comes twice, and without weights 1/σ² the two readings are not \
                           one";
-            log.fatal(range.line, "data", reason);
+            log.fatal(line, "data", reason);
             return None;
         }
     };
     if has_twins {
         let reason = format!(
             "{} readings at the angle of the one before are averaged with it",
-            points - kept.two_theta.len()
+            points - merged.two_theta.len()
         );
-        log.note(range.line, "data", reason);
+        log.note(line, "data", reason);
     }
-    Some(Observed {
-        observed: kept,
-        scan,
-    })
+    Some(merged)
 }
 
 /// `[instrument]` and `[specimen]`, zero and displacement. Returns by how much the program's
@@ -976,7 +1001,7 @@ fn background(
 ) -> String {
     let given = &setting.pattern.background;
     let line = given.line();
-    let two_theta = &data.observed.two_theta;
+    let two_theta = &data.kept.two_theta;
     let range = [two_theta[0], two_theta[two_theta.len() - 1]];
     match given {
         Background::Linear(points) | Background::Spline(points) => {

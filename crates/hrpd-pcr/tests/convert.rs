@@ -599,11 +599,17 @@ fn a_second_wavelength_with_widths_of_its_own() {
 }
 
 #[test]
-fn excluded_regions_hold_both_edges() {
-    let angles = project(SINGLE).angles();
-    assert_eq!((angles[0], angles[angles.len() - 1]), (20.0, 100.0));
-    let near = |x: f64| angles.iter().any(|a| (a - x).abs() < 1.0e-6);
-    assert!(near(29.98) && !near(30.0) && !near(31.5) && near(31.52));
+fn excluded_regions_leave_the_data_whole() {
+    let p = project(SINGLE);
+    assert_eq!(p.angles().len(), 4001);
+    let regions = p.toml["data"]["excluded"].as_array().unwrap();
+    assert_eq!(regions.len(), 1);
+    assert_eq!(numbers(&regions[0]), [30.0, 31.5]);
+
+    let text = with(SINGLE, "  30.00       31.50", "  31.50       30.00");
+    let p = project(&text);
+    assert!(p.toml["data"].get("excluded").is_none());
+    assert!(p.notes().contains("excluded region: is reversed"));
 }
 
 #[test]
