@@ -1,0 +1,323 @@
+//! Several patterns refined together: against each alone, exact data and noise.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use hrpd_engine::{
+    Cancel, EngineError, Experiment, Formula, Line, Member, Outcome, Param, Params, Phase,
+    Radiation, Sampling, Setup, State, Status, Weighting, calculate_all, initial_parameters,
+    lebail, rietveld,
+};
+use hrpd_io::Pattern;
+
+const FREE: State = State::Free {
+    min: None,
+    max: None,
+};
+
+fn member(name: &str, wavelength: f64, radiation: Radiation) -> Member {
+    let two_theta: Vec<f64> = (0..2000).map(|i| 14.0 + 0.03 * f64::from(i)).collect();
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
+    Member {
+        name: name.into(),
+        weight: 1.0,
+        setup: Setup {
+            data: Pattern {
+                intensity: vec![1.0; two_theta.len()],
+                two_theta,
+                sigma: None,
+            },
+            sampling: Sampling::Point,
+            weighting: Some(Weighting::Sqrt),
+            lines: vec![Line::sharp(wavelength)],
+            radiation,
+            axial: None,
+            radius_mm: None,
+            phases: vec![Phase::from_cif("g", &cif).unwrap()],
+            background_terms: 2,
+            max_iterations: 100,
+            terms: Vec::new(),
+        },
+    }
+}
+
+/// In esds. The faintest tails are left out by where the lines are at the start, which moves a
+/// background by 0.004; a fit that starts at the truth ends there.
+const EXACT: f64 = 0.01;
+
+const XRAY: Radiation = Radiation::XRay { polarization: 0.9 };
+
+/// What is refined, its true value and how far off it starts.
+const TRUTH: [(&str, f64, f64); 15] = [
+    ("g/a", 6.0021, 4e-4),
+    ("g/b", 6.9987, -3e-4),
+    ("g/c", 8.0013, 3e-4),
+    ("g/Pb1/x", 0.151, 5e-4),
+    ("g/Pb1/uiso", 0.018, 2e-3),
+    ("g/S1/z", 0.702, 2e-3),
+    ("one/zero", 0.012, -4e-3),
+    ("two/zero", -0.008, 4e-3),
+    ("one/W", 0.012, 2e-3),
+    ("two/W", 0.02, -2e-3),
+    ("one/g/scale", 0.0, 0.0),
+    ("two/g/scale", 0.0, 0.0),
+    ("one/background/0", 300.0, 20.0),
+    ("two/background/0", 150.0, -10.0),
+    ("two/background/1", -20.0, 4.0),
+];
+
+/// Two patterns with the true values, and those as parameters.
+fn exact(second: Radiation) -> (Experiment, Params) {
+    let mut both = Experiment {
+        patterns: vec![member("one", 0.9, XRAY), member("two", 1.4, second)],
+    };
+    let mut params = initial_parameters(&both).unwrap();
+    for (name, value, _) in TRUTH.iter().filter(|t| !t.0.ends_with("scale")) {
+        params.get_mut(*name).unwrap().value = *value;
+    }
+    for name in ["one/g/scale", "two/g/scale"] {
+        // The highest peak at 6000 counts.
+        let pattern = &calculate_all(&both, &params).unwrap()[usize::from(name.starts_with("two"))];
+        let peaks = pattern.calculated.iter().zip(&pattern.background);
+        let highest = peaks.map(|(y, b)| y - b).fold(0.0, f64::max);
+        params.get_mut(name).unwrap().value *= 6000.0 / highest;
+    }
+    put(&mut both, &params);
+    (both, params)
+}
+
+fn put(both: &mut Experiment, params: &Params) {
+    let calculated = calculate_all(&*both, params).unwrap();
+    for (member, calculated) in both.patterns.iter_mut().zip(calculated) {
+        let sigma = calculated.calculated.iter().map(|y| y.sqrt()).collect();
+        member.setup.data.sigma = Some(sigma);
+        member.setup.data.intensity = calculated.calculated;
+    }
+}
+
+fn start(truth: &Params) -> Params {
+    let mut params = truth.clone();
+    for (name, _, off) in TRUTH {
+        let param = params.get_mut(name).unwrap();
+        param.value += off;
+        if name.ends_with("scale") {
+            param.value *= 1.1;
+        }
+        param.state = FREE;
+    }
+    params
+}
+
+fn fitted<'a>(outcome: &'a Outcome, name: &str) -> &'a hrpd_engine::Value {
+    outcome.values.iter().find(|v| v.name == name).unwrap()
+}
+
+#[test]
+fn one_pattern_gives_what_its_setup_gives() {
+    let (mut both, _) = exact(XRAY);
+    let one = both.patterns.swap_remove(0);
+    let mut params = initial_parameters(&one.setup).unwrap();
+    for name in ["g/a", "g/scale", "pattern/W", "pattern/background/0"] {
+        params.get_mut(name).unwrap().state = FREE;
+    }
+    let alone = rietveld(&one.setup, &params, &Cancel::default()).unwrap();
+    let wrapped = Experiment {
+        patterns: vec![one],
+    };
+    let member = rietveld(&wrapped, &params, &Cancel::default()).unwrap();
+    assert_eq!(alone.params, member.params);
+    assert_eq!(alone.patterns[0].calculated, member.patterns[0].calculated);
+}
+
+#[test]
+fn x_rays_and_neutrons_recover_the_truth() {
+    let (both, truth) = exact(Radiation::Neutron);
+    let outcome = rietveld(&both, &start(&truth), &Cancel::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    for (name, ..) in TRUTH {
+        let found = fitted(&outcome, name);
+        let off = (found.value - truth[name].value).abs();
+        assert!(off < EXACT * found.esd.unwrap(), "{name} {found:?}");
+    }
+}
+
+/// A cell of its own in one pattern, whether free or tied to the shared one.
+#[test]
+fn a_pattern_can_have_its_own_cell() {
+    let (mut both, mut truth) = exact(Radiation::Neutron);
+    for axis in ["a", "b", "c"] {
+        let own = format!("two/g/{axis}");
+        let shared = Some(format!("g/{axis}"));
+        assert_eq!(hrpd_engine::shared(&both, &own).unwrap(), shared);
+        let value = 0.998 * truth[&format!("g/{axis}")].value;
+        let state = State::Fixed;
+        truth.insert(own, Param { value, state });
+    }
+    put(&mut both, &truth);
+    let mut free = start(&truth);
+    let mut tied = free.clone();
+    for axis in ["a", "b", "c"] {
+        let own = format!("two/g/{axis}");
+        free.get_mut(&own).unwrap().state = FREE;
+        let formula = Formula::parse(&format!("0.998 * {{g/{axis}}}")).unwrap();
+        tied.get_mut(&own).unwrap().state = State::Tied(formula);
+    }
+    for params in [free, tied] {
+        let outcome = rietveld(&both, &params, &Cancel::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        for name in [
+            "g/a", "g/b", "g/c", "two/g/a", "two/g/b", "two/g/c", "two/zero",
+        ] {
+            let found = fitted(&outcome, name);
+            let off = (found.value - truth[name].value).abs();
+            assert!(off < EXACT * found.esd.unwrap(), "{name} {found:?}");
+        }
+        let [one, two] = &outcome.patterns[..] else {
+            panic!("two patterns")
+        };
+        assert!((two.phases[0].cell()[0] / one.phases[0].cell()[0] - 0.998).abs() < 1e-7);
+        // The next fit starts from phases whose cells differ.
+        let mut next = both.clone();
+        next.patterns[0].setup.phases.clone_from(&one.phases);
+        next.patterns[1].setup.phases.clone_from(&two.phases);
+        rietveld(&next, &outcome.params, &Cancel::default()).unwrap();
+    }
+}
+
+#[test]
+fn le_bail_shares_the_cell() {
+    let (mut both, truth) = exact(Radiation::Neutron);
+    for member in &mut both.patterns {
+        let data = &mut member.setup.data;
+        *data = data.window(14.0, 50.0);
+    }
+    put(&mut both, &truth);
+    let mut params = truth.clone();
+    let names = [
+        "g/a", "g/b", "g/c", "one/zero", "two/zero", "one/W", "two/W",
+    ];
+    for name in names {
+        let param = params.get_mut(name).unwrap();
+        param.value += TRUTH.iter().find(|t| t.0 == name).unwrap().2;
+        param.state = FREE;
+    }
+    let outcome = lebail(&both, &params, &Cancel::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    for name in names {
+        let found = fitted(&outcome, name);
+        // Tails of the lines outside the data have no term in the extraction.
+        let off = (found.value - truth[name].value).abs() / found.esd.unwrap();
+        assert!(off < 0.5, "{name} {off} {found:?}");
+    }
+    params.get_mut("two/g/scale").unwrap().state = FREE;
+    let error = lebail(&both, &params, &Cancel::default()).unwrap_err();
+    assert!(error.to_string().contains("two"), "{error}");
+}
+
+#[test]
+fn an_experiment_that_makes_no_sense_is_refused() {
+    let refused = |change: fn(&mut Experiment)| {
+        let (mut both, params) = exact(XRAY);
+        change(&mut both);
+        let error = rietveld(&both, &start(&params), &Cancel::default()).unwrap_err();
+        assert!(matches!(error, EngineError::Unsupported(_)), "{error}");
+    };
+    refused(|both| both.patterns[1].name = "one".into());
+    refused(|both| both.patterns[1].name = "g".into());
+    refused(|both| both.patterns[1].weight = 0.0);
+    refused(|both| both.patterns.clear());
+    refused(|both| {
+        both.patterns[1].setup.data.sigma = None;
+        both.patterns[1].setup.weighting = Some(Weighting::Unit);
+    });
+    refused(|both| {
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+        both.patterns[1].setup.phases = vec![Phase::from_cif("g", &cif).unwrap()];
+    });
+    let (mut both, _) = exact(XRAY);
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+    for member in &mut both.patterns {
+        member.setup.phases = vec![Phase::from_cif("g", &cif).unwrap()];
+    }
+    let mut params = initial_parameters(&both).unwrap();
+    params.get_mut("g/a").unwrap().state = FREE;
+    params.insert("two/g/b".into(), params["g/a"].clone());
+    let error = rietveld(&both, &params, &Cancel::default()).unwrap_err();
+    assert!(matches!(error, EngineError::Symmetry(_)), "{error}");
+}
+
+/// Deterministic standard normal deviates (xorshift64* and Box–Muller).
+fn normals(seed: u64) -> impl FnMut() -> f64 {
+    let mut state = seed;
+    let mut uniform = move || {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        ((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    };
+    move || (-2.0 * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos()
+}
+
+const SEEDS: u64 = 64;
+
+/// Pulls over [`SEEDS`] noise sets of two wavelengths. The limits leave a right program a 1 %
+/// chance to fail any of the 60 comparisons of the two tests: mean within 3.77 / √64, spread
+/// within the χ² quantiles for 63.
+fn two_wavelengths(weight: f64) {
+    let (mut both, truth) = exact(XRAY);
+    both.patterns[1].weight = weight;
+    let next = AtomicU64::new(1);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    let work = || {
+        let mut pulls = Vec::new();
+        loop {
+            let seed = next.fetch_add(1, Ordering::Relaxed);
+            if seed > SEEDS {
+                return pulls;
+            }
+            let mut normal = normals(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut noisy = both.clone();
+            for member in &mut noisy.patterns {
+                let data = &mut member.setup.data;
+                let sigma = data.sigma.as_ref().unwrap();
+                for (y, sigma) in data.intensity.iter_mut().zip(sigma) {
+                    *y += sigma * normal();
+                }
+            }
+            let outcome = rietveld(&noisy, &start(&truth), &Cancel::default()).unwrap();
+            assert_eq!(outcome.status, Status::Converged, "seed {seed}");
+            pulls.push(TRUTH.map(|(name, ..)| {
+                let found = fitted(&outcome, name);
+                (found.value - truth[name].value) / found.esd.unwrap()
+            }));
+        }
+    };
+    let pulls: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        let done = workers.into_iter().map(|w| w.join().unwrap());
+        done.flatten().collect()
+    });
+    let count = pulls.len() as f64;
+    let mut failed = Vec::new();
+    for (i, (name, ..)) in TRUTH.iter().enumerate() {
+        let mean = pulls.iter().map(|p| p[i]).sum::<f64>() / count;
+        let squares: f64 = pulls.iter().map(|p| (p[i] - mean).powi(2)).sum();
+        let spread = (squares / (count - 1.0)).sqrt();
+        println!("{name:<20} mean {mean:>7.3} spread {spread:.3}");
+        if mean.abs() > 0.47 || !(0.68..=1.35).contains(&spread) {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "outside the limits: {failed:?}");
+}
+
+#[test]
+fn two_wavelengths_give_standard_normal_pulls() {
+    two_wavelengths(1.0);
+}
+
+/// The esds follow from the σ of the data, whatever weight a pattern is given.
+#[test]
+fn a_weighted_pattern_gives_standard_normal_pulls() {
+    two_wavelengths(9.0);
+}

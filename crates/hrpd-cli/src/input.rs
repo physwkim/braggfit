@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Anomalous, Capillary, EngineError, Formula, Line, March, Phase, Plate, Radiation, Roughness,
-    Sampling, Setup, State, Term, TextureAxis, Weighting,
+    Anomalous, Capillary, EngineError, Experiment, Formula, Line, March, Member, Phase, Plate,
+    Radiation, Roughness, Sampling, Setup, State, Term, TextureAxis, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
@@ -17,9 +17,12 @@ pub type Error = Box<dyn std::error::Error>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
-    data: Data,
-    instrument: Instrument,
+    /// Of a single pattern; several are given as `[[pattern]]`.
+    data: Option<Data>,
+    instrument: Option<Instrument>,
     specimen: Option<Specimen>,
+    #[serde(default, rename = "pattern")]
+    patterns: Vec<PatternFile>,
     #[serde(default)]
     model: Model,
     #[serde(rename = "phase")]
@@ -33,12 +36,71 @@ pub struct Input {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PatternFile {
+    name: String,
+    /// Multiplies its part of χ².
+    #[serde(default = "one")]
+    weight: f64,
+    data: Data,
+    instrument: Instrument,
+    specimen: Option<Specimen>,
+    /// In place of that of the model.
+    background_terms: Option<usize>,
+    /// By phase, in place of that of the phase.
+    #[serde(default)]
+    anomalous: BTreeMap<String, AnomalousEntry>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+/// What a pattern does not share.
+struct Own<'a> {
+    data: &'a Data,
+    instrument: &'a Instrument,
+    specimen: Option<&'a Specimen>,
+    background_terms: usize,
+    anomalous: Option<&'a BTreeMap<String, AnomalousEntry>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Data {
     file: PathBuf,
     sampling: SamplingEntry,
     min: Option<f64>,
     max: Option<f64>,
     weighting: Option<String>,
+}
+
+impl Data {
+    fn read(&self, directory: &Path) -> Result<Pattern, Error> {
+        let data = Pattern::read(&directory.join(&self.file))?;
+        if self.min.is_none() && self.max.is_none() {
+            return Ok(data);
+        }
+        Ok(data.window(
+            self.min.unwrap_or(f64::NEG_INFINITY),
+            self.max.unwrap_or(f64::INFINITY),
+        ))
+    }
+
+    fn sampling(&self) -> Sampling {
+        match self.sampling {
+            SamplingEntry::Point => Sampling::Point,
+            SamplingEntry::Bins(Bins { bin_width: width }) => Sampling::Bins { width },
+        }
+    }
+
+    fn weighting(&self) -> Result<Option<Weighting>, Error> {
+        match self.weighting.as_deref() {
+            None => Ok(None),
+            Some("sqrt") => Ok(Some(Weighting::Sqrt)),
+            Some("unit") => Ok(Some(Weighting::Unit)),
+            Some(other) => Err(format!("weighting is sqrt or unit, not {other}").into()),
+        }
+    }
 }
 
 /// `"point"` for a step scan, `{ bin_width = … }` (degrees) for a histogram.
@@ -259,6 +321,30 @@ enum AnomalousEntry {
     Sites(BTreeMap<String, Pairs>),
 }
 
+impl AnomalousEntry {
+    fn read(&self) -> Anomalous {
+        match self {
+            Self::Named(AnomalousSource::None) => Anomalous::default(),
+            Self::Named(AnomalousSource::Table) => Anomalous {
+                table: true,
+                sites: BTreeMap::new(),
+            },
+            Self::Sites(sites) => Anomalous {
+                table: true,
+                sites: (sites.iter())
+                    .map(|(label, pairs)| {
+                        let pairs = match pairs {
+                            Pairs::Every(pair) => vec![*pair],
+                            Pairs::ByLine(pairs) => pairs.clone(),
+                        };
+                        (label.clone(), pairs)
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum AnomalousSource {
@@ -276,26 +362,6 @@ enum Pairs {
 impl PhaseFile {
     fn read(&self, directory: &Path) -> Result<Phase, EngineError> {
         let mut phase = Phase::from_cif(&self.name, &directory.join(&self.cif))?;
-        phase.anomalous = match &self.anomalous {
-            None | Some(AnomalousEntry::Named(AnomalousSource::None)) => Anomalous::default(),
-            Some(AnomalousEntry::Named(AnomalousSource::Table)) => Anomalous {
-                table: true,
-                sites: BTreeMap::new(),
-            },
-            Some(AnomalousEntry::Sites(sites)) => Anomalous {
-                table: true,
-                sites: (sites.iter())
-                    .map(|(label, pairs)| {
-                        let pairs = match pairs {
-                            Pairs::Every(pair) => vec![*pair],
-                            Pairs::ByLine(pairs) => pairs.clone(),
-                        };
-                        (label.clone(), pairs)
-                    })
-                    .collect(),
-            },
-        };
-        phase.lengths = self.lengths.clone().unwrap_or_default();
         phase.own_widths = self.own_widths;
         phase.particle_um = self.particle_um;
         if let Some(patterns) = &self.anisotropic {
@@ -334,10 +400,12 @@ pub struct Stage {
     free: Vec<String>,
 }
 
-fn missing(setup: &Setup, pattern: &str) -> Error {
+fn missing(experiment: &Experiment, pattern: &str) -> Error {
     match pattern.contains('*') {
         true => format!("no parameter matches {pattern}").into(),
-        false => hrpd_engine::explain(setup, EngineError::UnknownParameter(pattern.into())).into(),
+        false => {
+            hrpd_engine::explain(experiment, EngineError::UnknownParameter(pattern.into())).into()
+        }
     }
 }
 
@@ -360,26 +428,16 @@ impl Input {
         Ok(toml::from_str(&text)?)
     }
 
-    pub fn project(&self, directory: &Path) -> Result<Project, Error> {
-        let mut data = Pattern::read(&directory.join(&self.data.file))?;
-        if self.data.min.is_some() || self.data.max.is_some() {
-            data = data.window(
-                self.data.min.unwrap_or(f64::NEG_INFINITY),
-                self.data.max.unwrap_or(f64::INFINITY),
-            );
-        }
-        let phases = self
-            .phases
-            .iter()
-            .map(|p| p.read(directory))
-            .collect::<Result<Vec<_>, _>>()?;
+    fn setup(&self, own: &Own, phases: &[Phase], directory: &Path) -> Result<Setup, Error> {
+        let instrument = own.instrument;
         let mut terms = Vec::new();
-        if let Some(specimen) = &self.specimen {
-            terms.extend(specimen.terms(self.instrument.radius_mm)?);
+        if let Some(specimen) = own.specimen {
+            terms.extend(specimen.terms(instrument.radius_mm)?);
         }
-        for (index, (entry, phase)) in self.phases.iter().zip(&phases).enumerate() {
+        let mut phases = phases.to_vec();
+        for (index, (entry, phase)) in self.phases.iter().zip(&mut phases).enumerate() {
             if let Some(MarchEntry { direction, r }) = entry.march {
-                let Some(specimen) = &self.specimen else {
+                let Some(specimen) = own.specimen else {
                     return Err(format!(
                         "{}: march needs [specimen.capillary] or [specimen.plate]",
                         phase.name
@@ -389,47 +447,119 @@ impl Input {
                 let axis = specimen.texture_axis();
                 terms.push(Arc::new(March::new(index, phase, direction, axis, r)?));
             }
+            match instrument.radiation {
+                RadiationEntry::Xray => {
+                    let given = own.anomalous.and_then(|given| given.get(&entry.name));
+                    let given = given.or(entry.anomalous.as_ref());
+                    phase.anomalous = given.map(AnomalousEntry::read).unwrap_or_default();
+                }
+                RadiationEntry::Neutron => {
+                    phase.lengths = entry.lengths.clone().unwrap_or_default();
+                }
+            }
         }
-        let instrument = &self.instrument;
-        for phase in &self.phases {
-            let (field, meant) = match instrument.radiation {
-                RadiationEntry::Xray if phase.lengths.is_some() => ("lengths", "neutrons"),
-                RadiationEntry::Neutron if phase.anomalous.is_some() => ("anomalous", "X-rays"),
-                _ => continue,
-            };
-            return Err(format!("{}: {field} is for {meant}", phase.name).into());
+        for name in own.anomalous.into_iter().flat_map(BTreeMap::keys) {
+            if instrument.radiation == RadiationEntry::Neutron {
+                return Err(format!("{name}: anomalous is for X-rays").into());
+            }
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("anomalous: no phase is named {name}").into());
+            }
         }
-        let mut project = Project::new(Setup {
+        let data = own.data.read(directory)?;
+        let weighting = own.data.weighting()?;
+        if weighting.is_some() && data.sigma.is_some() {
+            return Err("the data carry their own uncertainties".into());
+        }
+        Ok(Setup {
             data,
-            sampling: match self.data.sampling {
-                SamplingEntry::Point => Sampling::Point,
-                SamplingEntry::Bins(Bins { bin_width: width }) => Sampling::Bins { width },
-            },
-            weighting: None,
+            sampling: own.data.sampling(),
+            weighting,
             lines: instrument.lines()?,
             radiation: instrument.radiation()?,
             axial: instrument.axial,
             radius_mm: instrument.radius_mm,
             phases,
-            background_terms: self.model.background_terms,
+            background_terms: own.background_terms,
             max_iterations: self.model.max_iterations,
             terms,
-        })?;
-        if let Some(weighting) = &self.data.weighting {
-            let weighting = match weighting.as_str() {
-                "sqrt" => Weighting::Sqrt,
-                "unit" => Weighting::Unit,
-                other => return Err(format!("weighting is sqrt or unit, not {other}").into()),
+        })
+    }
+
+    fn experiment(&self, directory: &Path) -> Result<Experiment, Error> {
+        let phases = (self.phases.iter())
+            .map(|p| p.read(directory))
+            .collect::<Result<Vec<_>, _>>()?;
+        let background_terms = self.model.background_terms;
+        if self.patterns.is_empty() {
+            let (Some(data), Some(instrument)) = (&self.data, &self.instrument) else {
+                return Err("needs [data] and [instrument], or one or more [[pattern]]".into());
             };
-            project.apply(Command::SetWeighting(weighting))?;
+            self.used_somewhere(&[instrument])?;
+            let own = Own {
+                data,
+                instrument,
+                specimen: self.specimen.as_ref(),
+                background_terms,
+                anomalous: None,
+            };
+            return Ok(self.setup(&own, &phases, directory)?.into());
         }
+        if self.data.is_some() || self.instrument.is_some() || self.specimen.is_some() {
+            return Err("with [[pattern]], data, instrument and specimen belong to each".into());
+        }
+        let instruments: Vec<&Instrument> = self.patterns.iter().map(|p| &p.instrument).collect();
+        self.used_somewhere(&instruments)?;
+        let members = self.patterns.iter().map(|pattern| {
+            let own = Own {
+                data: &pattern.data,
+                instrument: &pattern.instrument,
+                specimen: pattern.specimen.as_ref(),
+                background_terms: pattern.background_terms.unwrap_or(background_terms),
+                anomalous: Some(&pattern.anomalous),
+            };
+            let setup = self.setup(&own, &phases, directory);
+            Ok(Member {
+                name: pattern.name.clone(),
+                weight: pattern.weight,
+                setup: setup.map_err(|error| format!("{}: {error}", pattern.name))?,
+            })
+        });
+        Ok(Experiment {
+            patterns: members.collect::<Result<_, Error>>()?,
+        })
+    }
+
+    /// Refuses values of a phase for a radiation that no pattern has.
+    fn used_somewhere(&self, instruments: &[&Instrument]) -> Result<(), Error> {
+        let has = |radiation| instruments.iter().any(|i| i.radiation == radiation);
+        for phase in &self.phases {
+            let (field, meant) = if phase.lengths.is_some() && !has(RadiationEntry::Neutron) {
+                ("lengths", "neutrons")
+            } else if phase.anomalous.is_some() && !has(RadiationEntry::Xray) {
+                ("anomalous", "X-rays")
+            } else {
+                continue;
+            };
+            return Err(format!("{}: {field} is for {meant}", phase.name).into());
+        }
+        Ok(())
+    }
+
+    pub fn project(&self, directory: &Path) -> Result<Project, Error> {
+        let mut project = Project::new(self.experiment(directory)?)?;
         let snapshot = project.snapshot();
+        // Entries that give a pattern its own value of a shared parameter.
+        let mut separate = Vec::new();
         for pattern in self.parameters.keys() {
             if !snapshot.params.keys().any(|name| matches(pattern, name)) {
-                return Err(missing(&snapshot.setup, pattern));
+                if hrpd_engine::shared(&snapshot.experiment, pattern)?.is_none() {
+                    return Err(missing(&snapshot.experiment, pattern));
+                }
+                separate.push(pattern);
             }
         }
-        for name in snapshot.params.keys() {
+        for name in snapshot.params.keys().chain(separate) {
             let Some(entry) = self.entry(name)? else {
                 continue;
             };
@@ -485,13 +615,16 @@ impl Input {
     pub fn free_stage(&self, project: &mut Project, stage: &Stage) -> Result<(), Error> {
         for pattern in &stage.free {
             let snapshot = project.snapshot();
-            let names: Vec<&String> = snapshot
+            let mut names: Vec<&String> = snapshot
                 .params
                 .keys()
                 .filter(|name| matches(pattern, name))
                 .collect();
+            if names.is_empty() && hrpd_engine::shared(&snapshot.experiment, pattern)?.is_some() {
+                names.push(pattern);
+            }
             if names.is_empty() {
-                return Err(missing(&snapshot.setup, pattern));
+                return Err(missing(&snapshot.experiment, pattern));
             }
             for name in names {
                 let entry = self.entry(name)?;
@@ -583,7 +716,11 @@ mod tests {
     fn anomalous_scattering_from_the_table_and_by_atom() {
         let anomalous = |entry: &str| {
             let project = project(&format!("anomalous = {entry}"))?;
-            Ok::<_, Error>(project.snapshot().setup.phases[0].anomalous.clone())
+            Ok::<_, Error>(
+                project.snapshot().experiment.patterns[0].setup.phases[0]
+                    .anomalous
+                    .clone(),
+            )
         };
         let table = anomalous("\"table\"").unwrap();
         assert!(table.table && table.sites.is_empty());
@@ -615,7 +752,7 @@ mod tests {
         };
         let neutron = "radiation = \"neutron\"";
         let given = project(neutron, "lengths = { Pb1 = 9.5 }").unwrap();
-        let setup = &given.snapshot().setup;
+        let setup = &given.snapshot().experiment.patterns[0].setup;
         assert_eq!(setup.radiation, Radiation::Neutron);
         assert_eq!(setup.phases[0].lengths["Pb1"], 9.5);
         for (instrument, phase, message) in [
@@ -689,5 +826,88 @@ mod tests {
         );
         assert!(names("mu_per_cm = 50.0").is_err());
         assert!(names("thickness_mm = 0.2").is_err());
+    }
+
+    const TWO: &str = r#"
+        [model]
+        background_terms = 2
+        [[pattern]]
+        name = "x"
+        [pattern.data]
+        file = "tiny.xye"
+        sampling = "point"
+        [pattern.instrument]
+        wavelength = 1.2
+        polarization = 0.5
+        [[pattern]]
+        name = "n"
+        weight = 2.0
+        background_terms = 4
+        [pattern.data]
+        file = "tiny.xye"
+        sampling = { bin_width = 0.01 }
+        [pattern.instrument]
+        wavelength = 1.9
+        radiation = "neutron"
+        [[phase]]
+        name = "g"
+        cif = "../../../hrpd-engine/tests/data/general.cif"
+        anomalous = "table"
+        lengths = { Pb1 = 9.5 }
+    "#;
+
+    fn two(more: &str) -> Result<Project, Error> {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let input: Input = toml::from_str(&format!("{TWO}\n{more}"))?;
+        let mut project = input.project(&directory)?;
+        for stage in &input.stages {
+            input.free_stage(&mut project, stage)?;
+        }
+        Ok(project)
+    }
+
+    #[test]
+    fn patterns_share_the_phase_and_keep_the_rest() {
+        let project = two(r#"
+            [[stage]]
+            free = ["*/zero", "n/g/b"]
+            [parameters]
+            "n/g/a" = { tie = "0.999 * {g/a}" }
+        "#)
+        .unwrap();
+        let snapshot = project.snapshot();
+        let free = State::Free {
+            min: None,
+            max: None,
+        };
+        for name in ["x/zero", "n/zero", "n/g/b"] {
+            assert_eq!(snapshot.params[name].state, free, "{name}");
+        }
+        assert!(matches!(snapshot.params["n/g/a"].state, State::Tied(_)));
+        assert!(!snapshot.params.contains_key("x/background/2"));
+        assert!(snapshot.params.contains_key("n/background/3"));
+        let [x, n] = &snapshot.experiment.patterns[..] else {
+            panic!("two patterns")
+        };
+        assert_eq!((x.weight, n.weight), (1.0, 2.0));
+        let (x, n) = (&x.setup.phases[0], &n.setup.phases[0]);
+        assert!(x.anomalous.table && x.lengths.is_empty());
+        assert!(!n.anomalous.table && n.lengths["Pb1"] == 9.5);
+    }
+
+    #[test]
+    fn a_pattern_beside_the_single_one_is_refused() {
+        for (more, message) in [
+            (
+                "[data]\nfile = \"tiny.xye\"\nsampling = \"point\"",
+                "with [[pattern]]",
+            ),
+            ("[parameters]\n\"n/g/q\" = {}", "unknown parameter n/g/q"),
+        ] {
+            let Err(error) = two(more) else {
+                panic!("{more} is accepted");
+            };
+            assert!(error.to_string().starts_with(message), "{error}");
+        }
     }
 }

@@ -1,0 +1,391 @@
+//! Patterns refined together, and what a parameter name of the whole means in each of them.
+
+use crate::EngineError;
+use crate::model::{Param, Params, Phase, Setup, State};
+use crate::pattern::{Column, Evaluation, Intensities, Model};
+use crate::tie::Resolved;
+
+/// One pattern of an [`Experiment`].
+#[derive(Clone, Debug)]
+pub struct Member {
+    pub name: String,
+    /// Multiplies this pattern's part of χ². The esds stay those of the σ of the data.
+    pub weight: f64,
+    pub setup: Setup,
+}
+
+/// Patterns with one structural model. A single one keeps the names of its [`Setup`]. With
+/// several, `pattern/zero` is `<pattern>/zero` and what a phase has in each pattern, its scale,
+/// widths and texture, is `<pattern>/<phase>/scale`; cell, coordinates, occupancies and
+/// displacements are shared as `<phase>/a`, except in a pattern that has `<pattern>/<phase>/a`.
+#[derive(Clone, Debug)]
+pub struct Experiment {
+    pub patterns: Vec<Member>,
+}
+
+impl From<Setup> for Experiment {
+    fn from(setup: Setup) -> Self {
+        Self {
+            patterns: vec![Member {
+                name: "pattern".into(),
+                weight: 1.0,
+                setup,
+            }],
+        }
+    }
+}
+
+/// A borrowed [`Experiment`], or a [`Setup`] as one.
+#[derive(Clone, Debug)]
+pub struct Patterns<'a>(Vec<(&'a str, f64, &'a Setup)>);
+
+impl<'a> From<&'a Setup> for Patterns<'a> {
+    fn from(setup: &'a Setup) -> Self {
+        Self(vec![("pattern", 1.0, setup)])
+    }
+}
+
+impl<'a> From<&'a Experiment> for Patterns<'a> {
+    fn from(experiment: &'a Experiment) -> Self {
+        let members = experiment.patterns.iter();
+        Self(members.map(|m| (&*m.name, m.weight, &m.setup)).collect())
+    }
+}
+
+impl<'a> Patterns<'a> {
+    pub(crate) fn setups(&self) -> impl Iterator<Item = &'a Setup> {
+        self.0.iter().map(|&(_, _, setup)| setup)
+    }
+
+    fn check(&self) -> Result<(), EngineError> {
+        let refuse = |reason: String| Err(EngineError::Unsupported(reason));
+        if self.0.is_empty() {
+            return refuse("no pattern".into());
+        }
+        if self.0.len() == 1 {
+            return Ok(());
+        }
+        let mut phases: Vec<&Phase> = Vec::new();
+        for phase in self.setups().flat_map(|setup| &setup.phases) {
+            match phases.iter().find(|other| other.name == phase.name) {
+                None => phases.push(phase),
+                Some(other) if other.same_structure(phase) => {}
+                Some(_) => {
+                    return refuse(format!(
+                        "phase {} has another space group or other atoms in another pattern",
+                        phase.name
+                    ));
+                }
+            }
+        }
+        for (i, &(name, weight, _)) in self.0.iter().enumerate() {
+            if !Phase::valid_name(name)
+                || phases.iter().any(|phase| phase.name == name)
+                || self.0[..i].iter().any(|other| other.0 == name)
+            {
+                return refuse(format!(
+                    "invalid pattern name {name:?}: letters, digits, _ and -, not that of a phase \
+                     or of another pattern"
+                ));
+            }
+            if !(weight.is_finite() && weight > 0.0) {
+                return refuse(format!("the weight of {name} is {weight}, not above 0"));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) enum Reflections<'a> {
+    None,
+    Calculated(&'a Params),
+    Observed(&'a Params),
+}
+
+pub(crate) struct Part<'a> {
+    pub name: &'a str,
+    pub weight: f64,
+    pub setup: &'a Setup,
+    pub model: Model<'a>,
+    /// Place of its first point among those of all patterns.
+    pub offset: usize,
+    alone: bool,
+    /// Every parameter as the model and as the whole name it.
+    names: Vec<(String, String)>,
+}
+
+impl Part<'_> {
+    fn own_name(&self, local: &str) -> String {
+        match local.strip_prefix("pattern/") {
+            _ if self.alone => local.to_owned(),
+            Some(rest) => format!("{}/{rest}", self.name),
+            None => format!("{}/{local}", self.name),
+        }
+    }
+
+    pub fn local(&self, params: &Params) -> Result<Params, EngineError> {
+        let names = self.names.iter();
+        names
+            .map(|(local, name)| {
+                let param = params.get(name);
+                let param = param.ok_or_else(|| EngineError::UnknownParameter(name.clone()))?;
+                Ok((local.clone(), param.clone()))
+            })
+            .collect()
+    }
+
+    /// The inverse of [`Self::local`].
+    pub fn global(&self, local: Params) -> impl Iterator<Item = (String, Param)> {
+        self.names
+            .iter()
+            .zip(local)
+            .map(|((own, name), (key, param))| {
+                debug_assert_eq!(*own, key);
+                (name.clone(), param)
+            })
+    }
+
+    fn local_name(&self, name: &str) -> Option<&str> {
+        let mut names = self.names.iter();
+        names.find(|(_, n)| n == name).map(|(local, _)| &**local)
+    }
+
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.offset..self.offset + self.setup.data.intensity.len()
+    }
+
+    /// Text of the model, which knows this pattern only.
+    pub fn say(&self, text: String) -> String {
+        if self.alone {
+            return text;
+        }
+        let own = text.replace("pattern/", &format!("{}/", self.name));
+        format!("{}: {own}", self.name)
+    }
+
+    fn explain(&self, error: EngineError) -> EngineError {
+        match error {
+            EngineError::Unsupported(text) => EngineError::Unsupported(self.say(text)),
+            error => error,
+        }
+    }
+}
+
+/// The models of all patterns, whose points follow each other.
+pub(crate) struct Stack<'a> {
+    pub parts: Vec<Part<'a>>,
+}
+
+impl<'a> Stack<'a> {
+    pub fn new(patterns: &Patterns<'a>, reflections: &Reflections) -> Result<Self, EngineError> {
+        patterns.check()?;
+        let alone = patterns.0.len() == 1;
+        let mut parts: Vec<Part> = Vec::new();
+        for &(name, weight, setup) in &patterns.0 {
+            let mut part = Part {
+                name,
+                weight: if alone { 1.0 } else { weight },
+                setup,
+                model: Model::new(setup)?,
+                offset: parts.last().map_or(0, |part| part.range().end),
+                alone,
+                names: Vec::new(),
+            };
+            let params = match reflections {
+                Reflections::None => None,
+                Reflections::Calculated(params) | Reflections::Observed(params) => Some(*params),
+            };
+            part.names = (part.model.defaults())
+                .map(|(local, _)| {
+                    let own = part.own_name(local);
+                    let separate = params.is_some_and(|params| params.contains_key(&own));
+                    let shared = part.model.is_structural(local) && !separate;
+                    (local.clone(), if shared { local.clone() } else { own })
+                })
+                .collect();
+            let model = match reflections {
+                Reflections::None => Ok(part.model),
+                Reflections::Calculated(params) => {
+                    let local = part.local(params)?;
+                    part.model.with_reflections(&local)
+                }
+                Reflections::Observed(params) => {
+                    let local = part.local(params)?;
+                    part.model.with_observed_reflections(&local)
+                }
+            };
+            part.model = model?;
+            parts.push(part);
+        }
+        Ok(Self { parts })
+    }
+
+    pub fn defaults(&self) -> Params {
+        let mut params = Params::new();
+        for part in &self.parts {
+            for ((_, name), (_, value)) in part.names.iter().zip(part.model.defaults()) {
+                let state = State::Fixed;
+                (params.entry(name.clone())).or_insert(Param { value, state });
+            }
+        }
+        params
+    }
+
+    /// The shared parameter that `name` would replace in its pattern.
+    pub fn shared(&self, name: &str) -> Option<&str> {
+        self.parts.iter().find_map(|part| {
+            let mut names = part.names.iter().filter(|_| !part.alone);
+            let found = names.find(|(local, now)| local == now && part.own_name(local) == name);
+            found.map(|(local, _)| &**local)
+        })
+    }
+
+    /// The error for a name that is not a parameter.
+    pub fn missing(&self, name: &str) -> EngineError {
+        for part in &self.parts {
+            let own = name
+                .strip_prefix(part.name)
+                .and_then(|n| n.strip_prefix('/'));
+            for local in [Some(name), own].into_iter().flatten() {
+                if let error @ EngineError::Symmetry(_) = part.model.missing(local) {
+                    return error;
+                }
+            }
+        }
+        EngineError::UnknownParameter(name.to_owned())
+    }
+
+    /// Why a Le Bail extraction cannot determine a parameter.
+    pub fn no_lebail(&self, name: &str) -> Option<String> {
+        self.parts.iter().find_map(|part| {
+            let reason = part.model.no_lebail(part.local_name(name)?)?;
+            Some(part.say(reason))
+        })
+    }
+
+    /// What the models of all patterns allow; `None` for a name that is not a parameter.
+    pub fn limits(&self, name: &str, params: &Params) -> Result<Option<[f64; 2]>, EngineError> {
+        let mut limits = None;
+        for part in &self.parts {
+            if let Some(local) = part.local_name(name) {
+                let [low, high] = part.model.limits(local, &part.local(params)?)?;
+                let [a, b] = limits.unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
+                limits = Some([low.max(a), high.min(b)]);
+            }
+        }
+        Ok(limits)
+    }
+
+    pub fn check_conditions(&self, params: &Params) -> Result<(), EngineError> {
+        self.parts.iter().try_for_each(|part| {
+            let checked = part.model.check_conditions(&part.local(params)?);
+            checked.map_err(|error| part.explain(error))
+        })
+    }
+
+    /// Offset and factors of sums that stay ≥ 0.
+    pub fn conditions(&self) -> Vec<(f64, Vec<(String, f64)>)> {
+        let mut found = Vec::new();
+        for part in &self.parts {
+            for condition in part.model.conditions() {
+                let terms = condition.terms.into_iter().map(|(local, c)| {
+                    let mut names = part.names.iter();
+                    let name = names
+                        .find(|(l, _)| *l == local)
+                        .map(|(_, name)| name.clone());
+                    (name.unwrap_or(local), c)
+                });
+                found.push((condition.offset, terms.collect()));
+            }
+        }
+        found
+    }
+
+    pub fn covers(&self, other: &Self) -> bool {
+        let mut pairs = self.parts.iter().zip(&other.parts);
+        pairs.all(|(own, other)| own.model.covers(&other.model))
+    }
+
+    pub fn same_reflections(&self, other: &Self) -> bool {
+        let mut pairs = self.parts.iter().zip(&other.parts);
+        pairs.all(|(own, other)| own.model.reflections() == other.model.reflections())
+    }
+
+    pub fn nodes_serve(&self, params: &Params) -> Result<bool, EngineError> {
+        for part in &self.parts {
+            if !part.model.nodes_serve(&part.local(params)?)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// All patterns with their derivatives by `count` free parameters and then by the
+    /// intensities, if these are `extracted`.
+    pub fn evaluate(
+        &self,
+        now: &Resolved,
+        count: usize,
+        extracted: Option<&[f64]>,
+    ) -> Result<Evaluation, EngineError> {
+        let mut all = Evaluation {
+            y: Vec::new(),
+            background: Vec::new(),
+            columns: vec![
+                Column {
+                    start: 0,
+                    values: Vec::new(),
+                };
+                count
+            ],
+            reflections: Vec::new(),
+        };
+        let mut rest = extracted;
+        for part in &self.parts {
+            let own = rest.map(|values| {
+                let (own, others) = values.split_at(part.model.reflection_count());
+                rest = Some(others);
+                own
+            });
+            let intensities = own.map_or(Intensities::Structure, Intensities::Extracted);
+            let (wanted, names): (Vec<String>, Vec<&String>) = (part.names.iter())
+                .filter(|(_, name)| now.params[name].state != State::Fixed)
+                .map(|(local, name)| (local.clone(), name))
+                .unzip();
+            let local = part.local(&now.params)?;
+            let own = (part.model.evaluate(&local, &intensities, &wanted))
+                .map_err(|error| part.explain(error))?;
+            for (name, column) in names.into_iter().zip(&own.columns) {
+                for (target, slope) in all.columns.iter_mut().zip(now.slopes(name)) {
+                    if slope != 0.0 {
+                        add(target, part.offset, column, slope);
+                    }
+                }
+            }
+            all.y.extend(own.y);
+            all.background.extend(own.background);
+            all.reflections
+                .extend(own.reflections.into_iter().map(|c| Column {
+                    start: part.offset + c.start,
+                    ..c
+                }));
+        }
+        Ok(all)
+    }
+}
+
+/// Patterns come in order, so a target grows at its end only.
+fn add(target: &mut Column, offset: usize, source: &Column, factor: f64) {
+    let start = offset + source.start;
+    if target.values.is_empty() {
+        target.start = start;
+    }
+    let first = start - target.start;
+    let end = first + source.values.len();
+    if target.values.len() < end {
+        target.values.resize(end, 0.0);
+    }
+    for (t, s) in target.values[first..].iter_mut().zip(&source.values) {
+        *t += factor * s;
+    }
+}

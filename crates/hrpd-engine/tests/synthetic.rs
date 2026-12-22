@@ -122,9 +122,9 @@ fn structural_truth(setup: &Setup, params: &Params) -> Vec<f64> {
 fn extracted_truth(setup: &Setup, params: &Params) -> Vec<f64> {
     let mut setup = setup.clone();
     setup.data.intensity = structural_truth(&setup, params);
-    let outcome = lebail(&setup, params, &Cancel::default()).unwrap();
+    let mut outcome = lebail(&setup, params, &Cancel::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
-    outcome.calculated
+    outcome.patterns.remove(0).calculated
 }
 
 /// The true pattern, with the normal noise of `seed` added at its known σ, and a start off the
@@ -192,7 +192,7 @@ const RIETVELD: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
     truth: &TRUTH,
-    method: rietveld,
+    method: |setup, params, cancel| rietveld(setup, params, cancel),
     pattern: structural_truth,
     free: |_| true,
     ties: &[],
@@ -375,7 +375,7 @@ const LEBAIL: Case = Case {
     cif: "tests/data/general.cif",
     prepare: |_| {},
     truth: &TRUTH,
-    method: lebail,
+    method: |setup, params, cancel| lebail(setup, params, cancel),
     pattern: extracted_truth,
     free: |name| name.starts_with("pattern/") || matches!(name, "g/a" | "g/b" | "g/c"),
     ties: &[],
@@ -423,7 +423,7 @@ fn pulls_are_standard_normal(case: &Case, limits: [f64; 3]) {
     let (setup, params) = at_the_truth(case);
     let truth = pattern(&setup, &params);
     // The first of a mixture's fractions; for two phases the other one has the same pull.
-    let first = |outcome: &Outcome| outcome.fractions.first().cloned();
+    let first = |outcome: &Outcome| outcome.patterns[0].fractions.first().cloned();
     let (mut exact, params_exact) = setup_and_start(case, &truth, None);
     exact.data.sigma = Some(truth.iter().map(|value| value.sqrt()).collect());
     let mixed = method(&exact, &params_exact, &Cancel::default()).unwrap();

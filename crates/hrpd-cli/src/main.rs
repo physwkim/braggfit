@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use hrpd_engine::{Anomalous, Cancel, Outcome, Phase, Radiation, State, Status};
+use hrpd_engine::{
+    Anomalous, Cancel, Experiment, Fraction, Outcome, Phase, RFactors, Radiation, State, Status,
+};
 use hrpd_project::{Method, Project};
 
 use crate::input::{Error, Input};
@@ -66,54 +68,65 @@ fn write(path: &Path, header: &[&str], columns: &[&[f64]]) -> Result<(), Error> 
     Ok(())
 }
 
-fn write_data(path: &Path, project: &Project) -> Result<(), Error> {
-    let snapshot = project.snapshot();
-    let setup = &snapshot.setup;
-    let sigma = setup.sigma().ok_or(hrpd_engine::EngineError::NoWeighting)?;
-    let weight: Vec<f64> = sigma.iter().map(|s| 1.0 / (s * s)).collect();
-    write(
-        path,
-        &["two_theta", "observed", "sigma", "weight"],
-        &[
-            &setup.data.two_theta,
-            &setup.data.intensity,
-            &sigma,
-            &weight,
-        ],
-    )
+/// Where one pattern goes: of several, `out.csv` becomes `out-<pattern>.csv`.
+fn place(path: &Path, experiment: &Experiment, name: &str) -> PathBuf {
+    if experiment.patterns.len() == 1 {
+        return path.to_owned();
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let end = (path.extension()).map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
+    path.with_file_name(format!("{stem}-{name}{end}"))
 }
 
-fn write_calculated(
+fn write_data(path: &Path, experiment: &Experiment) -> Result<(), Error> {
+    for member in &experiment.patterns {
+        let setup = &member.setup;
+        let sigma = setup.sigma().ok_or(hrpd_engine::EngineError::NoWeighting)?;
+        let weight: Vec<f64> = sigma.iter().map(|s| 1.0 / (s * s)).collect();
+        write(
+            &place(path, experiment, &member.name),
+            &["two_theta", "observed", "sigma", "weight"],
+            &[
+                &setup.data.two_theta,
+                &setup.data.intensity,
+                &sigma,
+                &weight,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Calculated pattern and background of every pattern.
+fn write_calculated<'a>(
     path: &Path,
-    project: &Project,
-    calculated: &[f64],
-    background: &[f64],
+    experiment: &Experiment,
+    curves: impl Iterator<Item = (&'a [f64], &'a [f64])>,
 ) -> Result<(), Error> {
-    let snapshot = project.snapshot();
-    let data = &snapshot.setup.data;
-    let difference: Vec<f64> = data
-        .intensity
-        .iter()
-        .zip(calculated)
-        .map(|(o, c)| o - c)
-        .collect();
-    write(
-        path,
-        &[
-            "two_theta",
-            "observed",
-            "calculated",
-            "background",
-            "difference",
-        ],
-        &[
-            &data.two_theta,
-            &data.intensity,
-            calculated,
-            background,
-            &difference,
-        ],
-    )
+    for (member, (calculated, background)) in experiment.patterns.iter().zip(curves) {
+        let data = &member.setup.data;
+        let difference: Vec<f64> = (data.intensity.iter().zip(calculated))
+            .map(|(o, c)| o - c)
+            .collect();
+        write(
+            &place(path, experiment, &member.name),
+            &[
+                "two_theta",
+                "observed",
+                "calculated",
+                "background",
+                "difference",
+            ],
+            &[
+                &data.two_theta,
+                &data.intensity,
+                calculated,
+                background,
+                &difference,
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 fn parameters(project: &Project) {
@@ -151,6 +164,28 @@ fn structure(phases: &[Phase]) {
     }
 }
 
+/// Once for the patterns that agree on them.
+fn structures(outcome: &Outcome) {
+    let shown = |phase: &Phase| {
+        (
+            phase.name.clone(),
+            format!("{:?}{:?}", phase.cell(), phase.sites()),
+        )
+    };
+    let first: Vec<_> = outcome.patterns[0].phases.iter().map(shown).collect();
+    structure(&outcome.patterns[0].phases);
+    for pattern in &outcome.patterns[1..] {
+        let own: Vec<Phase> = (pattern.phases.iter())
+            .filter(|phase| !first.contains(&shown(phase)))
+            .cloned()
+            .collect();
+        if !own.is_empty() {
+            println!("pattern {}:", pattern.name);
+            structure(&own);
+        }
+    }
+}
+
 fn report(outcome: &Outcome) {
     match &outcome.status {
         Status::Converged => println!("status: converged"),
@@ -167,7 +202,28 @@ fn report(outcome: &Outcome) {
     for warning in &outcome.warnings {
         println!("warning: {warning}");
     }
-    let f = &outcome.factors;
+    factors(&outcome.factors);
+    if outcome.patterns.len() > 1 {
+        for pattern in &outcome.patterns {
+            print!("pattern {}: ", pattern.name);
+            factors(&pattern.factors);
+        }
+    }
+    for value in &outcome.values {
+        let esd = value
+            .esd
+            .map_or_else(|| "-".to_owned(), |e| format!("{e:.3e}"));
+        println!("{:<28} {:>16.8}  esd {esd}", value.name, value.value);
+    }
+    for pattern in &outcome.patterns {
+        if outcome.patterns.len() > 1 && !pattern.fractions.is_empty() {
+            println!("pattern {}:", pattern.name);
+        }
+        fractions(&pattern.fractions);
+    }
+}
+
+fn factors(f: &RFactors) {
     println!(
         "Rp {:.3}%  Rwp {:.3}%  Rexp {:.3}%  chi2 {:.3}  unexplained {:.1}%  ({} points, {} free)",
         100.0 * f.rp,
@@ -178,13 +234,10 @@ fn report(outcome: &Outcome) {
         f.points,
         f.free
     );
-    for value in &outcome.values {
-        let esd = value
-            .esd
-            .map_or_else(|| "-".to_owned(), |e| format!("{e:.3e}"));
-        println!("{:<28} {:>16.8}  esd {esd}", value.name, value.value);
-    }
-    for fraction in &outcome.fractions {
+}
+
+fn fractions(fractions: &[Fraction]) {
+    for fraction in fractions {
         let esd = (fraction.esd).map_or_else(|| "-".to_owned(), |e| format!("{:.3}", 100.0 * e));
         let factor = (fraction.microabsorption)
             .map_or_else(String::new, |f| format!("  Brindley factor {f:.3}"));
@@ -198,15 +251,19 @@ fn report(outcome: &Outcome) {
 
 fn note_missing_anomalous(project: &Project) {
     let snapshot = project.snapshot();
-    if snapshot.setup.radiation == Radiation::Neutron {
-        return;
-    }
-    for phase in &snapshot.setup.phases {
-        if phase.anomalous == Anomalous::default() {
-            println!(
-                "note: {} is calculated without f′ and f″; anomalous = \"table\" in its [[phase]] adds them",
-                phase.name
-            );
+    let mut noted = Vec::new();
+    for setup in snapshot.experiment.patterns.iter().map(|m| &m.setup) {
+        if setup.radiation == Radiation::Neutron {
+            continue;
+        }
+        for phase in &setup.phases {
+            if phase.anomalous == Anomalous::default() && !noted.contains(&&phase.name) {
+                println!(
+                    "note: {} is calculated without f′ and f″; anomalous = \"table\" in its [[phase]] adds them",
+                    phase.name
+                );
+                noted.push(&phase.name);
+            }
         }
     }
 }
@@ -229,12 +286,16 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
         if converged && stage + 1 < stages {
             continue;
         }
-        structure(&outcome.phases);
+        structures(&outcome);
         if let Some(path) = &args.data {
-            write_data(path, &project)?;
+            write_data(path, &project.snapshot().experiment)?;
         }
         if let Some(path) = &args.calc {
-            write_calculated(path, &project, &outcome.calculated, &outcome.background)?;
+            let curves = outcome
+                .patterns
+                .iter()
+                .map(|p| (&*p.calculated, &*p.background));
+            write_calculated(path, &project.snapshot().experiment, curves)?;
         }
         if !converged {
             println!("the project keeps the values from before this stage");
@@ -257,18 +318,14 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Calc { input, out, data } => {
             let project = open(input)?.1;
             note_missing_anomalous(&project);
-            let calculation = project.calculate()?;
-            for warning in &calculation.warnings {
+            let calculated = project.calculate()?;
+            for warning in calculated.iter().flat_map(|c| &c.warnings) {
                 println!("warning: {warning}");
             }
-            write_calculated(
-                out,
-                &project,
-                &calculation.calculated,
-                &calculation.background,
-            )?;
+            let curves = calculated.iter().map(|c| (&*c.calculated, &*c.background));
+            write_calculated(out, &project.snapshot().experiment, curves)?;
             if let Some(path) = data {
-                write_data(path, &project)?;
+                write_data(path, &project.snapshot().experiment)?;
             }
         }
         Action::Rietveld(args) => return refine(Method::Rietveld, args),

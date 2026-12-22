@@ -30,8 +30,7 @@ pub struct Phase {
 
 impl Phase {
     pub fn from_cif(name: &str, path: &Path) -> Result<Self, EngineError> {
-        let valid = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);
-        if name.is_empty() || !name.chars().all(valid) || name == "pattern" {
+        if !Self::valid_name(name) {
             return Err(EngineError::Unsupported(format!(
                 "invalid phase name {name:?}"
             )));
@@ -57,6 +56,22 @@ impl Phase {
 }
 
 impl Phase {
+    /// Of a phase and of a pattern.
+    pub(crate) fn valid_name(name: &str) -> bool {
+        let valid = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);
+        !name.is_empty() && name.chars().all(valid) && name != "pattern"
+    }
+
+    /// Same symmetry and atoms, wherever these are.
+    pub(crate) fn same_structure(&self, other: &Self) -> bool {
+        let (own, other) = (&self.structure, &other.structure);
+        let mut pairs = own.sites.iter().zip(&other.sites);
+        own.space_group == other.space_group
+            && own.sites.len() == other.sites.len()
+            && pairs
+                .all(|(a, b)| (&a.site_id, &a.element_symbol) == (&b.site_id, &b.element_symbol))
+    }
+
     /// Chooses the atoms, by label, with an anisotropic displacement; from a CIF these are the
     /// ones it gives a tensor for. An atom that had none starts isotropic, and one that loses it
     /// keeps its equivalent isotropic value.
@@ -279,20 +294,30 @@ pub struct Fraction {
     pub microabsorption: Option<f64>,
 }
 
+/// The fit of one pattern.
+#[derive(Clone, Debug)]
+pub struct Fitted {
+    pub name: String,
+    /// `free` counts the parameters that this pattern has a say in.
+    pub factors: RFactors,
+    /// Empty for a single phase and for a Le Bail fit.
+    pub fractions: Vec<Fraction>,
+    pub phases: Vec<Phase>,
+    pub calculated: Vec<f64>,
+    pub background: Vec<f64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Outcome {
     pub status: Status,
     pub iterations: usize,
+    /// Over all patterns, with their weights.
     pub factors: RFactors,
     pub values: Vec<Value>,
-    /// Empty for a single phase and for a Le Bail fit.
-    pub fractions: Vec<Fraction>,
     /// Pairs of parameters the engine could not separate.
     pub unresolved: Vec<(String, String)>,
     /// Reasons the values can be further off than their esds say.
     pub warnings: Vec<String>,
     pub params: Params,
-    pub phases: Vec<Phase>,
-    pub calculated: Vec<f64>,
-    pub background: Vec<f64>,
+    pub patterns: Vec<Fitted>,
 }

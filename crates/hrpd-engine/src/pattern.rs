@@ -641,8 +641,18 @@ impl<'a> Model<'a> {
             .collect()
     }
 
-    pub fn contains(&self, name: &str) -> bool {
-        self.entries.contains_key(name)
+    /// Whether a parameter belongs to the structure rather than to the measurement.
+    pub fn is_structural(&self, name: &str) -> bool {
+        matches!(
+            self.entries.get(name).map(|entry| entry.slot),
+            Some(
+                Slot::Lattice(..)
+                    | Slot::Coordinate(..)
+                    | Slot::Occupancy(..)
+                    | Slot::UIso(..)
+                    | Slot::UAniso(..)
+            )
+        )
     }
 
     /// The error for a name that is not a parameter.

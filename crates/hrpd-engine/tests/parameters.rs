@@ -348,7 +348,7 @@ fn a_refined_tensor_is_written_back_and_reported_if_not_positive_definite() {
         ],
     );
     let outcome = fit(&setup, &params);
-    let site = &outcome.phases[0].sites()[0];
+    let site = &outcome.patterns[0].phases[0].sites()[0];
     let expected = [0.012, 0.012, -0.002, 0.0, 0.0, 0.006];
     for (u, expected) in site.u_aniso.unwrap().into_iter().zip(expected) {
         assert!((u - expected).abs() < 1e-7, "{u} {expected}");

@@ -128,6 +128,29 @@ struct Normal {
 }
 
 impl Problem<'_> {
+    /// Covariance C B C of a fit whose weights are not 1/σ²: B is the normal matrix with the
+    /// squares of the weights times σ², which `scale`, σ over the factor on 1/σ², stands for.
+    pub fn sandwich<T: Sync>(&self, fit: &Fit<T>, scale: &[f64]) -> Vec<f64> {
+        let normal = Problem {
+            sigma: scale,
+            ..*self
+        }
+        .normal(&fit.point);
+        let (n, m) = (fit.point.columns.len(), fit.active.len());
+        let c = &fit.covariance;
+        let mut left = vec![0.0; m * m];
+        for (i, row) in left.chunks_mut(m).enumerate() {
+            for (k, &a) in fit.active.iter().enumerate() {
+                for (value, &b) in row.iter_mut().zip(&fit.active) {
+                    *value += c[i * m + k] * normal.matrix[a * n + b];
+                }
+            }
+        }
+        let rows = left.chunks(m);
+        rows.flat_map(|row| c.chunks(m).map(move |column| dot(row, column)))
+            .collect()
+    }
+
     fn chi2(&self, y: &[f64]) -> f64 {
         self.observed
             .iter()

@@ -1,8 +1,9 @@
-//! Rietveld and Le Bail refinement: one least-squares problem over one calculated pattern.
+//! Rietveld and Le Bail refinement: one least-squares problem over all patterns.
 
+use crate::experiment::{Patterns, Reflections, Stack};
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
-use crate::model::{Cancel, Outcome, Param, Params, Setup, State, Status, Value};
-use crate::pattern::{Column, Evaluation, Intensities, Model};
+use crate::model::{Cancel, Fitted, Outcome, Param, Params, Setup, State, Status, Value};
+use crate::pattern::{Intensities, Model};
 use crate::quantity::Quantities;
 use crate::tie::Resolved;
 use crate::{EngineError, RFactors, Weighting};
@@ -18,19 +19,20 @@ fn percentile(values: &[f64], fraction: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * fraction) as usize]
 }
 
-/// Every parameter of this setup, all fixed, with CIF values and an estimated scale.
-pub fn initial_parameters(setup: &Setup) -> Result<Params, EngineError> {
-    let mut params: Params = Model::new(setup)?
-        .defaults()
-        .map(|(name, value)| {
-            let state = State::Fixed;
-            (name.clone(), Param { value, state })
-        })
-        .collect();
-    if let Some(background) = params.get_mut("pattern/background/0") {
-        background.value = percentile(&setup.data.intensity, 0.1);
+/// Every parameter, all fixed, with CIF values and an estimated scale.
+pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Params, EngineError> {
+    let stack = Stack::new(&patterns.into(), &Reflections::None)?;
+    let mut params = stack.defaults();
+    for part in &stack.parts {
+        let mut local = part.local(&params)?;
+        if let Some(background) = local.get_mut("pattern/background/0") {
+            background.value = percentile(&part.setup.data.intensity, 0.1);
+        }
+        estimate_scales(part.setup, &mut local)?;
+        for (name, param) in part.global(local) {
+            params.insert(name, param);
+        }
     }
-    estimate_scales(setup, &mut params)?;
     Ok(params)
 }
 
@@ -79,22 +81,49 @@ pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineEr
     })
 }
 
+/// [`calculate`] for every pattern.
+pub fn calculate_all<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+) -> Result<Vec<Calculation>, EngineError> {
+    let params = Resolved::new(params)?.params;
+    let stack = Stack::new(&patterns.into(), &Reflections::Calculated(&params))?;
+    (stack.parts.iter())
+        .map(|part| calculate(part.setup, &part.local(&params)?))
+        .collect()
+}
+
 /// Says why a parameter is missing when symmetry is the reason.
 #[must_use]
-pub fn explain(setup: &Setup, error: EngineError) -> EngineError {
-    match (error, Model::new(setup)) {
-        (EngineError::UnknownParameter(name), Ok(model)) => model.missing(&name),
+pub fn explain<'a>(patterns: impl Into<Patterns<'a>>, error: EngineError) -> EngineError {
+    match (error, Stack::new(&patterns.into(), &Reflections::None)) {
+        (EngineError::UnknownParameter(name), Ok(stack)) => stack.missing(&name),
         (error, _) => error,
     }
 }
 
+/// The parameter all patterns share that `name`, `<pattern>/<phase>/…`, takes the place of in its
+/// pattern once it is among the parameters.
+pub fn shared<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    name: &str,
+) -> Result<Option<String>, EngineError> {
+    let stack = Stack::new(&patterns.into(), &Reflections::None)?;
+    Ok(stack.shared(name).map(str::to_owned))
+}
+
 /// Refine the free parameters. The inputs are not modified.
-pub fn rietveld(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome, EngineError> {
+pub fn rietveld<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    cancel: &Cancel,
+) -> Result<Outcome, EngineError> {
+    let patterns = patterns.into();
     check_bounds(params)?;
     settle(
         &Resolved::new(params)?.params,
-        |params| Model::new(setup)?.with_reflections(params),
-        |model, params| refine(setup, model, params, None, cancel),
+        |params| Stack::new(&patterns, &Reflections::Calculated(params)),
+        |stack, params| refine(stack, params, None, cancel),
         |old, new| old.covers(new),
     )
 }
@@ -117,9 +146,9 @@ fn check_bounds(params: &Params) -> Result<(), EngineError> {
 /// once more when the result calls for others.
 fn settle<'a>(
     params: &Params,
-    build: impl Fn(&Params) -> Result<Model<'a>, EngineError>,
-    fit: impl Fn(&Model, &Params) -> Result<Outcome, EngineError>,
-    same: impl Fn(&Model, &Model) -> bool,
+    build: impl Fn(&Params) -> Result<Stack<'a>, EngineError>,
+    fit: impl Fn(&Stack, &Params) -> Result<Outcome, EngineError>,
+    same: impl Fn(&Stack, &Stack) -> bool,
 ) -> Result<Outcome, EngineError> {
     let model = build(params)?;
     let outcome = fit(&model, params)?;
@@ -138,29 +167,38 @@ fn settle<'a>(
 /// partition of Le Bail, Duroy & Fourquet, Mater. Res. Bull. 23 (1988) 447, with weighted
 /// residuals, and is solved jointly with the free parameters so that their uncertainties
 /// include the intensities.
-pub fn lebail(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome, EngineError> {
-    if setup.sigma().is_none() {
+pub fn lebail<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    cancel: &Cancel,
+) -> Result<Outcome, EngineError> {
+    let patterns = patterns.into();
+    if patterns.setups().any(|setup| setup.sigma().is_none()) {
         return Err(EngineError::NoWeighting);
     }
     check_bounds(params)?;
     let params = Resolved::new(params)?.params;
-    let model = Model::new(setup)?;
+    let build = |params: &Params| Stack::new(&patterns, &Reflections::Observed(params));
+    let stack = build(&params)?;
     for (name, param) in &params {
         if param.state != State::Fixed
-            && let Some(reason) = model.no_lebail(name)
+            && let Some(reason) = stack.no_lebail(name)
         {
             return Err(EngineError::Unsupported(reason));
         }
     }
     settle(
         &params,
-        |params| Model::new(setup)?.with_observed_reflections(params),
-        |model, params| {
-            let start = partition(setup, model, params)?;
-            refine(setup, model, params, Some(start), cancel)
+        build,
+        |stack, params| {
+            let mut start = Vec::new();
+            for part in &stack.parts {
+                start.extend(partition(part.setup, &part.model, &part.local(params)?)?);
+            }
+            refine(stack, params, Some(start), cancel)
         },
         // A cell that moved can bring other reflections into the data.
-        |old, new| new.reflections() == old.reflections(),
+        |old, new| new.same_reflections(old),
     )
 }
 
@@ -200,24 +238,35 @@ fn partition(setup: &Setup, model: &Model, params: &Params) -> Result<Vec<f64>, 
 }
 
 fn refine(
-    setup: &Setup,
-    model: &Model,
+    stack: &Stack,
     params: &Params,
     extracted: Option<Vec<f64>>,
     cancel: &Cancel,
 ) -> Result<Outcome, EngineError> {
-    let sigma = setup.sigma().ok_or(EngineError::NoWeighting)?;
-    let quantities = match extracted {
-        Some(_) => None,
-        None => Quantities::new(setup)?,
-    };
+    let several = stack.parts.len() > 1;
+    let mut observed = Vec::new();
+    let mut sigma = Vec::new();
+    let mut relative = false;
+    for part in &stack.parts {
+        let own = part.setup.sigma().ok_or(EngineError::NoWeighting)?;
+        let unit = part.setup.data.sigma.is_none() && part.setup.weighting == Some(Weighting::Unit);
+        if unit && several {
+            return Err(EngineError::Unsupported(format!(
+                "{}: unit weights do not say how much a pattern counts against the others; give \
+                 it σ or another weighting",
+                part.name
+            )));
+        }
+        relative |= unit;
+        observed.extend_from_slice(&part.setup.data.intensity);
+        sigma.extend(own.iter().map(|sigma| sigma / part.weight.sqrt()));
+    }
     let mut unknowns = Vec::new();
     let mut tied_limits = Vec::new();
     for (name, param) in params {
-        if !model.contains(name) {
-            return Err(model.missing(name));
-        }
-        let [mut low, mut high] = model.limits(name, params)?;
+        let Some([mut low, mut high]) = stack.limits(name, params)? else {
+            return Err(stack.missing(name));
+        };
         match param.state {
             State::Fixed => {}
             State::Free { min, max } => {
@@ -248,12 +297,6 @@ fn refine(
         limits: [0.0, f64::INFINITY],
         degenerate: true,
     }));
-    let ties: Vec<String> = params
-        .iter()
-        .filter(|(_, param)| matches!(param.state, State::Tied(_)))
-        .map(|(name, _)| name.clone())
-        .collect();
-    let wanted: Vec<String> = free.iter().chain(&ties).cloned().collect();
     let at = |values: &[f64]| {
         let mut moved = params.clone();
         for (name, value) in free.iter().zip(values) {
@@ -271,14 +314,13 @@ fn refine(
             }
             *value = within;
         }
-        model.check_conditions(&now.params)?;
+        stack.check_conditions(&now.params)?;
         Ok(now)
     };
     let tied_conditions = tied_limits.iter().flat_map(|(name, [low, high])| {
         [(-low, 1.0), (*high, -1.0)].map(|(offset, sign)| (offset, vec![((*name).clone(), sign)]))
     });
-    let conditions: Vec<(f64, Vec<(String, f64)>)> = (model.conditions().into_iter())
-        .map(|condition| (condition.offset, condition.terms))
+    let conditions: Vec<(f64, Vec<(String, f64)>)> = (stack.conditions().into_iter())
         .chain(tied_conditions.filter(|(offset, _)| offset.is_finite()))
         .collect();
     let constraints = |now: &Resolved| -> Vec<Constraint> {
@@ -307,45 +349,38 @@ fn refine(
     };
     let evaluate = |values: &[f64]| {
         let now = at(values)?;
-        let intensities = match &extracted {
-            Some(_) => Intensities::Extracted(&values[named..]),
-            None => Intensities::Structure,
-        };
-        let Evaluation {
-            y,
-            background,
-            mut columns,
-            reflections,
-        } = model.evaluate(&now.params, &intensities, &wanted)?;
-        for (name, column) in ties.iter().zip(columns.split_off(named)) {
-            for (target, slope) in columns.iter_mut().zip(now.slopes(name)) {
-                if slope != 0.0 {
-                    add(target, &column, slope);
-                }
-            }
-        }
-        columns.extend(reflections);
+        let intensities = extracted.as_ref().map(|_| &values[named..]);
+        let all = stack.evaluate(&now, named, intensities)?;
+        let mut columns = all.columns;
+        columns.extend(all.reflections);
         Ok(Point {
-            y,
+            y: all.y,
             columns,
             constraints: constraints(&now),
-            detail: background,
+            detail: all.background,
         })
     };
-    let relative = setup.data.sigma.is_none() && setup.weighting == Some(Weighting::Unit);
+    let setups = stack.parts.iter().map(|part| part.setup);
     let problem = Problem {
-        observed: &setup.data.intensity,
+        observed: &observed,
         sigma: &sigma,
         relative,
-        max_iterations: setup.max_iterations,
+        max_iterations: setups.map(|s| s.max_iterations).max().unwrap_or(0),
         cancel,
     };
-    let fit = problem.minimize(&unknowns, evaluate)?;
+    let mut fit = problem.minimize(&unknowns, evaluate)?;
+    if stack.parts.iter().any(|part| part.weight != 1.0) && !fit.covariance.is_empty() {
+        let parts = stack.parts.iter();
+        let scale: Vec<f64> = parts
+            .flat_map(|part| part.range().map(|i| sigma[i] / part.weight.sqrt()))
+            .collect();
+        fit.covariance = problem.sandwich(&fit, &scale);
+    }
 
     let now = at(&fit.values)?;
     let refined = &now.params;
     let factors = RFactors::new(
-        &setup.data.intensity,
+        &observed,
         &fit.point.y,
         &fit.point.detail,
         &sigma,
@@ -399,40 +434,75 @@ fn refine(
             }
         }
     }
-    let mut warnings: Vec<String> = model.shape_warning(refined)?.into_iter().collect();
-    warnings.extend(model.cautions(params));
-    if extracted.is_none() {
-        warnings.extend(model.structure_warnings());
-        warnings.extend(model.displacement_warnings(refined)?);
-    }
-    let mut fractions = Vec::new();
-    if let Some(quantities) = quantities {
-        let at = |params: &Params| Ok::<_, EngineError>(quantities.at(&model.contents(params)?));
-        let (found, cautions) = at(refined)?;
-        fractions = found;
-        warnings.extend(cautions);
-        let mut sources = vec![Vec::new(); fractions.len()];
-        for (unknown, name) in free.iter().enumerate() {
-            let Some(row) = position(unknown) else {
-                continue;
-            };
-            let step = 0.01 * variance(row).sqrt();
-            let side = |sign: f64| {
-                let mut moved = params.clone();
-                for (name, value) in free.iter().zip(&fit.values) {
-                    moved.get_mut(name).expect("same keys").value = *value;
+    let mut warnings = Vec::new();
+    let mut patterns = Vec::new();
+    for part in &stack.parts {
+        let (model, local) = (&part.model, part.local(refined)?);
+        let mut found: Vec<String> = model.shape_warning(&local)?.into_iter().collect();
+        found.extend(model.cautions(&local));
+        let mut fractions = Vec::new();
+        if extracted.is_none() {
+            found.extend(model.structure_warnings());
+            found.extend(model.displacement_warnings(&local)?);
+            if let Some(quantities) = Quantities::new(part.setup)? {
+                let at = |params: &Params| {
+                    let contents = model.contents(&part.local(params)?)?;
+                    Ok::<_, EngineError>(quantities.at(&contents))
+                };
+                let (values, cautions) = at(refined)?;
+                fractions = values;
+                found.extend(cautions);
+                let mut sources = vec![Vec::new(); fractions.len()];
+                for (unknown, name) in free.iter().enumerate() {
+                    let Some(row) = position(unknown) else {
+                        continue;
+                    };
+                    let step = 0.01 * variance(row).sqrt();
+                    let side = |sign: f64| {
+                        let mut moved = params.clone();
+                        for (name, value) in free.iter().zip(&fit.values) {
+                            moved.get_mut(name).expect("same keys").value = *value;
+                        }
+                        moved.get_mut(name).expect("same keys").value += sign * step;
+                        Ok::<_, EngineError>(at(&Resolved::new(&moved)?.params)?.0)
+                    };
+                    let (up, down) = (side(1.0)?, side(-1.0)?);
+                    for ((sources, up), down) in sources.iter_mut().zip(&up).zip(&down) {
+                        sources.push((unknown, (up.value - down.value) / (2.0 * step)));
+                    }
                 }
-                moved.get_mut(name).expect("same keys").value += sign * step;
-                Ok::<_, EngineError>(at(&Resolved::new(&moved)?.params)?.0)
-            };
-            let (up, down) = (side(1.0)?, side(-1.0)?);
-            for ((sources, up), down) in sources.iter_mut().zip(&up).zip(&down) {
-                sources.push((unknown, (up.value - down.value) / (2.0 * step)));
+                for (fraction, sources) in fractions.iter_mut().zip(&sources) {
+                    fraction.esd = esd(sources);
+                }
             }
         }
-        for (fraction, sources) in fractions.iter_mut().zip(&sources) {
-            fraction.esd = esd(sources);
-        }
+        warnings.extend(found.into_iter().map(|text| part.say(text)));
+        let range = part.range();
+        let concerned = |&&i: &&usize| {
+            let column = &fit.point.columns[i];
+            let mut values = column.values.iter().enumerate();
+            values.any(|(k, v)| *v != 0.0 && range.contains(&(column.start + k)))
+        };
+        let (calculated, background) = (
+            &fit.point.y[range.clone()],
+            &fit.point.detail[range.clone()],
+        );
+        let own = part.setup.sigma().ok_or(EngineError::NoWeighting)?;
+        patterns.push(Fitted {
+            name: part.name.to_owned(),
+            factors: RFactors::new(
+                &part.setup.data.intensity,
+                calculated,
+                background,
+                &own,
+                relative,
+                fit.active.iter().filter(concerned).count(),
+            ),
+            fractions,
+            phases: model.phases(&local)?,
+            calculated: calculated.to_vec(),
+            background: background.to_vec(),
+        });
     }
     let extracted = &fit.values[named..];
     let zeros = extracted.iter().filter(|&&value| value <= 0.0).count();
@@ -463,22 +533,9 @@ fn refine(
         iterations: fit.iterations,
         factors,
         values,
-        fractions,
         unresolved,
         warnings,
-        phases: model.phases(refined)?,
         params: now.params,
-        calculated: fit.point.y,
-        background: fit.point.detail,
+        patterns,
     })
-}
-
-fn add(target: &mut Column, source: &Column, factor: f64) {
-    debug_assert_eq!(
-        (target.start, target.values.len()),
-        (source.start, source.values.len())
-    );
-    for (t, s) in target.values.iter_mut().zip(&source.values) {
-        *t += factor * s;
-    }
 }

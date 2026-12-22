@@ -3,6 +3,7 @@
 mod absorption;
 mod anomalous;
 mod displacement;
+mod experiment;
 mod fit;
 mod form_factors;
 #[cfg(test)]
@@ -23,13 +24,16 @@ mod tie;
 
 pub use absorption::Capillary;
 pub use anomalous::Anomalous;
+pub use experiment::{Experiment, Member, Patterns};
 pub use form_factors::form_factor;
 pub use model::{
-    Cancel, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup, Site, State,
-    Status, Value, Weighting,
+    Cancel, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,
+    Site, State, Status, Value, Weighting,
 };
 pub use plate::{Plate, Roughness};
-pub use refine::{Calculation, calculate, explain, initial_parameters, lebail, rietveld};
+pub use refine::{
+    Calculation, calculate, calculate_all, explain, initial_parameters, lebail, rietveld, shared,
+};
 pub use shapes::{Analytic, Asymmetry, PeakShape, Split, Symmetric};
 pub use stats::RFactors;
 pub use terms::{Condition, Depth, Effect, Factor, Parameter, Ray, Term, Widths};
