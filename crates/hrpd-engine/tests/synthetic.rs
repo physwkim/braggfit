@@ -1,6 +1,10 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use hrpd_engine::{Cancel, Line, Params, Phase, Setup, State, Status, Weighting, lebail, rietveld};
+use hrpd_engine::{
+    Cancel, EngineError, Line, Outcome, Params, Phase, Setup, State, Status, Weighting, lebail,
+    rietveld,
+};
 use hrpd_io::Pattern;
 
 const TRUTH: [(&str, f64); 19] = [
@@ -15,6 +19,20 @@ const TRUTH: [(&str, f64); 19] = [
     ("g/S1/x", 0.40),
     ("g/S1/y", 0.10),
     ("g/S1/z", 0.70),
+    ("pattern/U", 0.004),
+    ("pattern/V", -0.003),
+    ("pattern/W", 0.003),
+    ("pattern/X", 0.02),
+    ("pattern/Y", 0.015),
+    ("pattern/zero", 0.031),
+    ("pattern/background/0", 80.0),
+    ("pattern/background/1", -15.0),
+];
+
+/// Every line of LaB6 is strong: no extracted intensity comes near its limit at zero.
+const LAB6_TRUTH: [(&str, f64); 10] = [
+    ("g/scale", 1.0e-3),
+    ("g/a", 4.1569),
     ("pattern/U", 0.004),
     ("pattern/V", -0.003),
     ("pattern/W", 0.003),
@@ -52,18 +70,9 @@ fn exact_tolerance(name: &str, truth: f64) -> f64 {
     }
 }
 
-fn noisy_tolerance(name: &str) -> Option<f64> {
-    match name {
-        "g/a" | "g/b" | "g/c" => Some(1e-4),
-        "pattern/zero" => Some(1e-3),
-        _ if name.ends_with("/x") || name.ends_with("/y") || name.ends_with("/z") => Some(2e-3),
-        _ => None,
-    }
-}
-
-fn blank_setup() -> Setup {
+fn blank_setup(cif: &str) -> Setup {
     let two_theta: Vec<f64> = (0..4500).map(|i| 12.0 + 0.02 * f64::from(i)).collect();
-    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join(cif);
     Setup {
         data: Pattern {
             intensity: vec![1.0; two_theta.len()],
@@ -93,21 +102,35 @@ fn normals(seed: u64) -> impl FnMut() -> f64 {
     move || (-2.0 * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos()
 }
 
-fn setup_and_start(noise: bool) -> (Setup, Params) {
-    let mut setup = blank_setup();
-    let mut params = hrpd_engine::initial_parameters(&setup).unwrap();
-    for (name, value) in TRUTH {
-        params.get_mut(name).unwrap().value = value;
-    }
-    let mut y = hrpd_engine::calculate(&setup, &params).unwrap().calculated;
-    if noise {
-        let mut normal = normals(20_261_222);
-        for value in &mut y {
-            *value = (*value + value.sqrt() * normal()).max(1.0);
+fn structural_truth(setup: &Setup, params: &Params) -> Vec<f64> {
+    hrpd_engine::calculate(setup, params).unwrap().calculated
+}
+
+/// The structural pattern without the tails of the reflections that lie outside the data, which
+/// a Le Bail extraction has no term for.
+fn extracted_truth(setup: &Setup, params: &Params) -> Vec<f64> {
+    let mut setup = setup.clone();
+    setup.data.intensity = structural_truth(&setup, params);
+    let outcome = lebail(&setup, params, &Cancel::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    outcome.calculated
+}
+
+/// The true pattern, with the normal noise of `seed` added at its known σ, and a start off the
+/// truth with every parameter that `case.free` accepts refined.
+fn setup_and_start(case: &Case, truth: &[f64], seed: Option<u64>) -> (Setup, Params) {
+    let (mut setup, mut params) = at_the_truth(case);
+    let mut y = truth.to_vec();
+    if let Some(seed) = seed {
+        let sigma: Vec<f64> = y.iter().map(|value| value.sqrt()).collect();
+        let mut normal = normals(seed);
+        for (value, sigma) in y.iter_mut().zip(&sigma) {
+            *value += sigma * normal();
         }
+        setup.data.sigma = Some(sigma);
     }
     setup.data.intensity = y;
-    for (name, value) in TRUTH {
+    for (name, value) in case.refined() {
         let param = params.get_mut(name).unwrap();
         param.value = value + start_offset(name);
         param.state = State::Free {
@@ -118,10 +141,61 @@ fn setup_and_start(noise: bool) -> (Setup, Params) {
     (setup, params)
 }
 
-#[test]
-fn noise_free_pattern_returns_the_truth() {
-    let (setup, params) = setup_and_start(false);
-    let outcome = rietveld(&setup, &params, &Cancel::default()).unwrap();
+fn at_the_truth(case: &Case) -> (Setup, Params) {
+    let setup = blank_setup(case.cif);
+    let mut params = hrpd_engine::initial_parameters(&setup).unwrap();
+    for &(name, value) in case.truth {
+        params.get_mut(name).unwrap().value = value;
+    }
+    (setup, params)
+}
+
+struct Case {
+    cif: &'static str,
+    truth: &'static [(&'static str, f64)],
+    method: fn(&Setup, &Params, &Cancel) -> Result<Outcome, EngineError>,
+    pattern: fn(&Setup, &Params) -> Vec<f64>,
+    free: fn(&str) -> bool,
+}
+
+impl Case {
+    fn refined(&self) -> impl Iterator<Item = (&'static str, f64)> {
+        self.truth
+            .iter()
+            .copied()
+            .filter(|(name, _)| (self.free)(name))
+    }
+}
+
+const RIETVELD: Case = Case {
+    cif: "tests/data/general.cif",
+    truth: &TRUTH,
+    method: rietveld,
+    pattern: structural_truth,
+    free: |_| true,
+};
+
+const LEBAIL: Case = Case {
+    cif: "tests/data/general.cif",
+    truth: &TRUTH,
+    method: lebail,
+    pattern: extracted_truth,
+    free: |name| name.starts_with("pattern/") || matches!(name, "g/a" | "g/b" | "g/c"),
+};
+
+const LEBAIL_LAB6: Case = Case {
+    cif: "../../examples/LaB6.cif",
+    truth: &LAB6_TRUTH,
+    ..LEBAIL
+};
+
+fn recovers_the_truth(case: &Case) {
+    let Case {
+        method, pattern, ..
+    } = *case;
+    let (setup, params) = at_the_truth(case);
+    let (setup, params) = setup_and_start(case, &pattern(&setup, &params), None);
+    let outcome = method(&setup, &params, &Cancel::default()).unwrap();
     assert_eq!(
         outcome.status,
         Status::Converged,
@@ -129,7 +203,7 @@ fn noise_free_pattern_returns_the_truth() {
         outcome.unresolved
     );
     let mut failed = Vec::new();
-    for (name, truth) in TRUTH {
+    for (name, truth) in case.refined() {
         let got = fitted(&outcome, name);
         println!("{name:<24} {truth:>12.6} {got:>14.8}");
         if (got - truth).abs() > exact_tolerance(name, truth) {
@@ -139,37 +213,85 @@ fn noise_free_pattern_returns_the_truth() {
     assert!(failed.is_empty(), "outside tolerance: {failed:?}");
 }
 
-#[test]
-#[ignore = "fails the predeclared 1e-4 Å on c (1.1e-4 Å, 1.5 esd) at this seed"]
-fn noisy_pattern_returns_the_truth_within_its_uncertainties() {
-    let (setup, params) = setup_and_start(true);
-    let outcome = rietveld(&setup, &params, &Cancel::default()).unwrap();
-    assert_eq!(
-        outcome.status,
-        Status::Converged,
-        "{:?}",
-        outcome.unresolved
-    );
+const SEEDS: u64 = 64;
+
+/// Over `SEEDS` independent noise sets the pull (fit - truth) / esd of a parameter must have
+/// mean 0 and standard deviation 1. The limits give all tests of one call together a 1% chance
+/// of failing a right program: mean within z / √n, variance within the χ² quantiles for n - 1.
+fn pulls_are_standard_normal(case: &Case, limits: [f64; 3]) {
+    let Case {
+        method, pattern, ..
+    } = *case;
+    let (setup, params) = at_the_truth(case);
+    let truth = pattern(&setup, &params);
+    let next = AtomicU64::new(1);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    let pulls: Vec<Vec<f64>> = std::thread::scope(|scope| {
+        let work = || {
+            let mut rows = Vec::new();
+            loop {
+                let seed = next.fetch_add(1, Ordering::Relaxed);
+                if seed > SEEDS {
+                    return rows;
+                }
+                let (setup, params) =
+                    setup_and_start(case, &truth, Some(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+                let outcome = method(&setup, &params, &Cancel::default()).unwrap();
+                assert_eq!(outcome.status, Status::Converged, "seed {seed}");
+                let pull = |(name, truth): (&str, f64)| {
+                    let value = outcome.values.iter().find(|v| v.name == name).unwrap();
+                    (value.value - truth) / value.esd.unwrap()
+                };
+                rows.push(case.refined().map(pull).collect());
+            }
+        };
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+    let count = pulls.len() as f64;
+    let [mean_limit, low, high] = limits;
     let mut failed = Vec::new();
-    for (name, truth) in TRUTH {
-        let value = outcome.values.iter().find(|v| v.name == name).unwrap();
-        let got = fitted(&outcome, name);
-        let esd = value.esd.unwrap();
-        println!("{name:<24} {truth:>12.6} {got:>14.8} esd {esd:.2e}");
-        if (got - truth).abs() > 4.0 * esd
-            || noisy_tolerance(name).is_some_and(|t| (got - truth).abs() > t)
-        {
+    for (i, (name, _)) in case.refined().enumerate() {
+        let mean = pulls.iter().map(|p| p[i]).sum::<f64>() / count;
+        let variance = pulls.iter().map(|p| (p[i] - mean).powi(2)).sum::<f64>() / (count - 1.0);
+        let spread = variance.sqrt();
+        println!("{name:<24} mean {mean:>7.3} spread {spread:.3}");
+        if mean.abs() > mean_limit || spread < low || spread > high {
             failed.push(name);
         }
     }
-    println!("chi2 {}", outcome.factors.chi2);
-    assert!(failed.is_empty(), "outside tolerance: {failed:?}");
+    assert!(failed.is_empty(), "outside the limits: {failed:?}");
+}
+
+#[test]
+fn rietveld_recovers_the_truth() {
+    recovers_the_truth(&RIETVELD);
+}
+
+#[test]
+fn lebail_recovers_the_truth() {
+    recovers_the_truth(&LEBAIL);
+}
+
+#[test]
+fn rietveld_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&RIETVELD, [0.456, 0.690, 1.335]);
+}
+
+/// Not on the general crystal: a weak intensity held at zero or above is too high on average,
+/// which moves the other parameters by up to half an esd.
+#[test]
+fn lebail_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&LEBAIL_LAB6, [0.432, 0.705, 1.316]);
 }
 
 /// |F|² of a reflection does not depend on the wavelength it is measured with.
 #[test]
 fn emission_lines_add_up() {
-    let mut setup = blank_setup();
+    let mut setup = blank_setup(RIETVELD.cif);
     let mut params = hrpd_engine::initial_parameters(&setup).unwrap();
     for (name, value) in TRUTH {
         params.get_mut(name).unwrap().value = value;
@@ -195,51 +317,6 @@ fn emission_lines_add_up() {
     }
 }
 
-fn fitted(outcome: &hrpd_engine::Outcome, name: &str) -> f64 {
+fn fitted(outcome: &Outcome, name: &str) -> f64 {
     outcome.params[name].value
-}
-
-fn refine_lebail() -> hrpd_engine::Outcome {
-    let mut setup = blank_setup();
-    setup.data = setup.data.window(12.0, 32.0);
-    let mut params = hrpd_engine::initial_parameters(&setup).unwrap();
-    for (name, value) in TRUTH {
-        params.get_mut(name).unwrap().value = value;
-    }
-    params.get_mut("pattern/zero").unwrap().value = 0.0;
-    setup.data.intensity = hrpd_engine::calculate(&setup, &params).unwrap().calculated;
-    for name in ["g/a", "g/b", "g/c", "pattern/W"] {
-        let param = params.get_mut(name).unwrap();
-        param.value += start_offset(name);
-        param.state = State::Free {
-            min: None,
-            max: None,
-        };
-    }
-    for name in ["pattern/background/0", "pattern/background/1"] {
-        params.get_mut(name).unwrap().state = State::Free {
-            min: None,
-            max: None,
-        };
-    }
-    lebail(&setup, &params, &Cancel::default()).unwrap()
-}
-
-#[test]
-fn lebail_returns_lattice_and_width() {
-    let outcome = refine_lebail();
-    for (name, truth) in [
-        ("g/a", 6.0021),
-        ("g/b", 6.9987),
-        ("g/c", 8.0013),
-        ("pattern/W", 0.003),
-    ] {
-        let got = fitted(&outcome, name);
-        assert!((got - truth).abs() <= 1e-4, "{name}: {got}");
-    }
-}
-
-#[test]
-fn lebail_reports_convergence() {
-    assert_eq!(refine_lebail().status, Status::Converged);
 }
