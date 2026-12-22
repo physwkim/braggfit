@@ -18,6 +18,22 @@ scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
 
+`hrpd params` lists every parameter by name. In `[parameters]` each one is fixed, free or tied:
+
+```toml
+[parameters]
+"LaB6/*/uiso" = { min = 0.0, max = 0.05 }   # used when a stage frees it; `refine = true` frees it at once
+"LaB6/B/x"    = { value = 0.1975, refine = true }
+"pattern/H_L" = { tie = "pattern/S_L" }     # one name, times `factor`, plus `offset`
+"CaF2/F/occ"  = { tie = "2 * {CaF2/Ca/occ} - 1" }
+```
+
+`*` stands for any text. A parameter takes the entry under its own name, else the one under the longest
+pattern that matches it; two matching patterns of equal length are an error. A formula has numbers,
+`{names}`, `+ - * /` and parentheses, and its parameters may themselves be tied. A free parameter must start
+within its bounds; one that ends on a bound is marked and has no esd. Coordinates and cell
+constants that the space group fixes are not parameters.
+
 Rebin mythen-reduce data to 0.010° before refining: at 0.003° neighbouring bins of a merged 4B pattern
 correlate by 0.4 and the esds are too small by a factor of about 1.3; at 0.010° the correlation is 0.07.
 

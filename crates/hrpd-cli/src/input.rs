@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hrpd_engine::{Formula, Line, Phase, Sampling, Setup, State, Weighting};
+use hrpd_engine::{EngineError, Formula, Line, Phase, Sampling, Setup, State, Weighting};
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
 use serde::Deserialize;
@@ -19,6 +19,7 @@ pub struct Input {
     model: Model,
     #[serde(rename = "phase")]
     phases: Vec<PhaseFile>,
+    /// By name or pattern; see [`Input::entry`].
     #[serde(default)]
     parameters: BTreeMap<String, Entry>,
     #[serde(default, rename = "stage")]
@@ -149,11 +150,30 @@ struct Entry {
     offset: Option<f64>,
 }
 
-/// Parameters freed in addition to those of earlier stages; `prefix/*` matches a group.
+/// Parameters freed in addition to those of earlier stages.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stage {
     free: Vec<String>,
+}
+
+fn missing(setup: &Setup, pattern: &str) -> Error {
+    match pattern.contains('*') {
+        true => format!("no parameter matches {pattern}").into(),
+        false => hrpd_engine::explain(setup, EngineError::UnknownParameter(pattern.into())).into(),
+    }
+}
+
+/// `*` in a pattern stands for any text.
+fn matches(pattern: &str, name: &str) -> bool {
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    name.strip_prefix(prefix).is_some_and(|tail| {
+        (0..=tail.len())
+            .filter(|&i| tail.is_char_boundary(i))
+            .any(|i| matches(rest, &tail[i..]))
+    })
 }
 
 impl Input {
@@ -204,7 +224,16 @@ impl Input {
             };
             project.apply(Command::SetWeighting(weighting))?;
         }
-        for (name, entry) in &self.parameters {
+        let snapshot = project.snapshot();
+        for pattern in self.parameters.keys() {
+            if !snapshot.params.keys().any(|name| matches(pattern, name)) {
+                return Err(missing(&snapshot.setup, pattern));
+            }
+        }
+        for name in snapshot.params.keys() {
+            let Some(entry) = self.entry(name)? else {
+                continue;
+            };
             if let Some(value) = entry.value {
                 project.apply(Command::Set {
                     name: name.clone(),
@@ -235,22 +264,38 @@ impl Input {
         Ok(project)
     }
 
+    /// The entry of a parameter: under its own name, else under the matching pattern with the
+    /// most text besides `*`.
+    fn entry(&self, name: &str) -> Result<Option<&Entry>, Error> {
+        if let Some(entry) = self.parameters.get(name) {
+            return Ok(Some(entry));
+        }
+        let length = |pattern: &str| pattern.chars().filter(|c| *c != '*').count();
+        let mut found: Vec<_> = (self.parameters.iter())
+            .filter(|(pattern, _)| matches(pattern, name))
+            .collect();
+        found.sort_by_key(|(pattern, _)| std::cmp::Reverse(length(pattern)));
+        if let [(a, _), (b, _), ..] = found[..]
+            && length(a) == length(b)
+        {
+            return Err(format!("{a} and {b} both match {name}: give it its own entry").into());
+        }
+        Ok(found.first().map(|(_, entry)| *entry))
+    }
+
     pub fn free_stage(&self, project: &mut Project, stage: &Stage) -> Result<(), Error> {
         for pattern in &stage.free {
             let snapshot = project.snapshot();
             let names: Vec<&String> = snapshot
                 .params
                 .keys()
-                .filter(|name| match pattern.strip_suffix('*') {
-                    Some(prefix) => name.starts_with(prefix),
-                    None => *name == pattern,
-                })
+                .filter(|name| matches(pattern, name))
                 .collect();
             if names.is_empty() {
-                return Err(format!("no parameter matches {pattern}").into());
+                return Err(missing(&snapshot.setup, pattern));
             }
             for name in names {
-                let entry = self.parameters.get(name);
+                let entry = self.entry(name)?;
                 if entry.is_some_and(|e| e.tie.is_some()) {
                     continue;
                 }
@@ -264,5 +309,74 @@ impl Input {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(parameters: &str) -> Result<Project, Error> {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml"))?;
+        let input: Input = toml::from_str(&format!("{text}\n{parameters}"))?;
+        let mut project = input.project(&directory)?;
+        for stage in &input.stages {
+            input.free_stage(&mut project, stage)?;
+        }
+        Ok(project)
+    }
+
+    #[test]
+    fn an_exact_name_goes_before_a_pattern_and_a_long_pattern_before_a_short_one() {
+        let project = project(
+            r#"
+            [[stage]]
+            free = ["g/*/uiso", "g/*/x"]
+            [parameters]
+            "g/*" = { refine = true }
+            "g/*/uiso" = { value = 0.02, min = 0.0, max = 0.05 }
+            "g/S1/uiso" = { tie = "2 * {g/Pb1/uiso}", offset = 0.001 }
+            "g/Pb1/occ" = { value = 0.9 }
+            "#,
+        )
+        .unwrap();
+        let params = &project.snapshot().params;
+        let free = |min, max| State::Free { min, max };
+        assert_eq!(params["g/Pb1/x"].state, free(None, None));
+        assert_eq!(params["g/Pb1/occ"].state, State::Fixed);
+        assert_eq!(params["g/Pb1/occ"].value, 0.9);
+        assert_eq!(params["g/Pb1/uiso"].value, 0.02);
+        assert_eq!(params["g/Pb1/uiso"].state, free(Some(0.0), Some(0.05)));
+        let formula = Formula::parse("2 * {g/Pb1/uiso}").unwrap();
+        assert_eq!(
+            params["g/S1/uiso"].state,
+            State::Tied(formula.linear(1.0, 0.001))
+        );
+        assert_eq!(params["pattern/zero"].state, State::Fixed);
+    }
+
+    #[test]
+    fn bad_entries_are_named() {
+        for (entries, message) in [
+            (r#""g/q*" = {}"#, "no parameter matches g/q*"),
+            (r#""g/q" = {}"#, "unknown parameter g/q"),
+            (r#""g/beta" = {}"#, "g/beta is fixed at 90 by symmetry"),
+            (
+                "\"g/*/x\" = {}\n\"g/S1/*\" = {}\n\"g/Pb*\" = {}",
+                "g/*/x and g/Pb* both match g/Pb1/x",
+            ),
+            (
+                r#""g/a" = { tie = "g/b", min = 1.0 }"#,
+                "g/a: a tied parameter has no refine or bounds",
+            ),
+            (r#""g/a" = { tie = "2 * {g/b" }"#, "cannot read"),
+            (r#""g/*/x" = { tie = "g/Pb1/x" }"#, "ties form a cycle"),
+        ] {
+            let Err(error) = project(&format!("[parameters]\n{entries}")) else {
+                panic!("{entries} is accepted");
+            };
+            assert!(error.to_string().starts_with(message), "{error}");
+        }
     }
 }

@@ -1,0 +1,14 @@
+[data]
+file = "tiny.xye"
+sampling = "point"
+
+[instrument]
+wavelength = 1.2
+polarization = 0.5
+
+[model]
+background_terms = 2
+
+[[phase]]
+name = "g"
+cif = "../../../hrpd-engine/tests/data/general.cif"
