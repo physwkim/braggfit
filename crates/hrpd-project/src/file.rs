@@ -1,0 +1,359 @@
+//! The project file: JSON with the whole history. Data, CIF texts and experiments that several
+//! snapshots share are kept once.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write as _;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use hrpd_engine::{
+    Anomalous, Experiment, Line, Member, Params, Phase, Radiation, Sampling, Setup, Site, TermSpec,
+    Weighting,
+};
+use hrpd_io::Pattern;
+use serde::{Deserialize, Serialize};
+
+use crate::{Origin, ProjectError, Snapshot};
+
+/// Of the files this version writes. It has to grow with every change of what they hold.
+pub const VERSION: u32 = 1;
+const FORMAT: &str = "hrpd-project";
+
+/// What a file of any version starts with.
+#[derive(Deserialize)]
+struct Header {
+    format: String,
+    format_version: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    format: String,
+    format_version: u32,
+    data: Vec<SavedData>,
+    cifs: Vec<String>,
+    experiments: Vec<Vec<SavedMember>>,
+    /// In the order of their revisions, from 0.
+    history: Vec<SavedSnapshot>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedData {
+    two_theta: Vec<f64>,
+    intensity: Vec<f64>,
+    sigma: Option<Vec<f64>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedSnapshot {
+    origin: Origin,
+    /// Position in [`Saved::experiments`].
+    experiment: usize,
+    params: Params,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedMember {
+    name: String,
+    weight: f64,
+    /// Position in [`Saved::data`].
+    data: usize,
+    sampling: Sampling,
+    weighting: Option<Weighting>,
+    lines: Vec<Line>,
+    radiation: Radiation,
+    axial: Option<[f64; 2]>,
+    radius_mm: Option<f64>,
+    phases: Vec<SavedPhase>,
+    background_terms: usize,
+    max_iterations: usize,
+    terms: Vec<TermSpec>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedPhase {
+    name: String,
+    /// Position in [`Saved::cifs`].
+    cif: usize,
+    cell: [f64; 6],
+    sites: Vec<Site>,
+    anomalous: Anomalous,
+    lengths: BTreeMap<String, f64>,
+    own_widths: bool,
+    particle_um: Option<f64>,
+}
+
+/// Position of a shared value among those kept so far.
+fn position<T: ?Sized>(kept: &mut Vec<Arc<T>>, value: &Arc<T>) -> usize {
+    let found = kept.iter().position(|other| Arc::ptr_eq(other, value));
+    found.unwrap_or_else(|| {
+        kept.push(Arc::clone(value));
+        kept.len() - 1
+    })
+}
+
+fn save_member(
+    member: &Member,
+    data: &mut Vec<Arc<Pattern>>,
+    cifs: &mut Vec<Arc<str>>,
+) -> Result<SavedMember, String> {
+    let Member {
+        name,
+        weight,
+        setup,
+    } = member;
+    // Without `..`, so that a new field cannot be left out of the file unnoticed.
+    let Setup {
+        data: own,
+        sampling,
+        weighting,
+        lines,
+        radiation,
+        axial,
+        radius_mm,
+        phases,
+        background_terms,
+        max_iterations,
+        terms,
+    } = setup;
+    let terms = terms.iter().map(|term| {
+        let spec = term.spec();
+        spec.ok_or_else(|| format!("{name}: a project file cannot hold {term:?}"))
+    });
+    let phases = phases.iter().map(|phase| SavedPhase {
+        name: phase.name.clone(),
+        cif: position(cifs, phase.cif()),
+        cell: phase.cell(),
+        sites: phase.sites(),
+        anomalous: phase.anomalous.clone(),
+        lengths: phase.lengths.clone(),
+        own_widths: phase.own_widths,
+        particle_um: phase.particle_um,
+    });
+    Ok(SavedMember {
+        name: name.clone(),
+        weight: *weight,
+        data: position(data, own),
+        sampling: *sampling,
+        weighting: *weighting,
+        lines: lines.clone(),
+        radiation: *radiation,
+        axial: *axial,
+        radius_mm: *radius_mm,
+        phases: phases.collect(),
+        background_terms: *background_terms,
+        max_iterations: *max_iterations,
+        terms: terms.collect::<Result<_, _>>()?,
+    })
+}
+
+fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
+    let (mut data, mut cifs, mut experiments) = (Vec::new(), Vec::new(), Vec::new());
+    let snapshots = history.iter().map(|snapshot| SavedSnapshot {
+        origin: snapshot.origin.clone(),
+        experiment: position(&mut experiments, &snapshot.experiment),
+        params: snapshot.params.clone(),
+    });
+    let history = snapshots.collect();
+    let experiments = experiments.iter().map(|experiment| {
+        let members = experiment.patterns.iter();
+        members
+            .map(|member| save_member(member, &mut data, &mut cifs))
+            .collect::<Result<Vec<_>, _>>()
+    });
+    let experiments = experiments.collect::<Result<_, _>>()?;
+    let data = data.iter().map(|pattern| SavedData {
+        two_theta: pattern.two_theta.clone(),
+        intensity: pattern.intensity.clone(),
+        sigma: pattern.sigma.clone(),
+    });
+    Ok(Saved {
+        format: FORMAT.into(),
+        format_version: VERSION,
+        data: data.collect(),
+        cifs: cifs.iter().map(|text| text.to_string()).collect(),
+        experiments,
+        history,
+    })
+}
+
+fn at<'a, T>(kept: &'a [T], index: usize, what: &str) -> Result<&'a T, String> {
+    kept.get(index)
+        .ok_or_else(|| format!("{what} {index} is missing"))
+}
+
+fn load_member(
+    saved: SavedMember,
+    data: &[Arc<Pattern>],
+    cifs: &[Arc<str>],
+) -> Result<Member, String> {
+    let mut phases = Vec::new();
+    for own in saved.phases {
+        let text = Arc::clone(at(cifs, own.cif, "CIF")?);
+        let phase = Phase::from_cif_text(&own.name, text);
+        let mut phase = phase.map_err(|error| error.to_string())?;
+        let restored = phase.restore(own.cell, &own.sites);
+        restored.map_err(|error| error.to_string())?;
+        phase.anomalous = own.anomalous;
+        phase.lengths = own.lengths;
+        phase.own_widths = own.own_widths;
+        phase.particle_um = own.particle_um;
+        phases.push(phase);
+    }
+    let terms = saved.terms.iter().map(|spec| spec.build(&phases));
+    let terms = terms.collect::<Result<_, _>>();
+    Ok(Member {
+        name: saved.name,
+        weight: saved.weight,
+        setup: Setup {
+            data: Arc::clone(at(data, saved.data, "data")?),
+            sampling: saved.sampling,
+            weighting: saved.weighting,
+            lines: saved.lines,
+            radiation: saved.radiation,
+            axial: saved.axial,
+            radius_mm: saved.radius_mm,
+            terms: terms.map_err(|error| error.to_string())?,
+            phases,
+            background_terms: saved.background_terms,
+            max_iterations: saved.max_iterations,
+        },
+    })
+}
+
+fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
+    let header: Header = serde_json::from_str(text)
+        .map_err(|error| format!("this is not a project file ({error})"))?;
+    if header.format != FORMAT {
+        return Err(format!("this is a {} file, not a project", header.format));
+    }
+    if header.format_version > VERSION {
+        return Err(format!(
+            "a newer hrpd wrote this file: it has format version {}, and this one knows them up \
+             to {VERSION}",
+            header.format_version
+        ));
+    }
+    let saved: Saved = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let data = saved.data.into_iter().map(|data| {
+        let SavedData {
+            two_theta,
+            intensity,
+            sigma,
+        } = data;
+        let points = two_theta.len();
+        let whole = points >= 2
+            && intensity.len() == points
+            && sigma.as_ref().is_none_or(|sigma| sigma.len() == points)
+            && two_theta.windows(2).all(|pair| pair[0] < pair[1]);
+        whole
+            .then(|| {
+                Arc::new(Pattern {
+                    two_theta,
+                    intensity,
+                    sigma,
+                })
+            })
+            .ok_or("the data are damaged")
+    });
+    let data = data.collect::<Result<Vec<_>, _>>()?;
+    let cifs: Vec<Arc<str>> = saved.cifs.into_iter().map(Into::into).collect();
+    let mut experiments = Vec::new();
+    for members in saved.experiments {
+        let members = members.into_iter().map(|m| load_member(m, &data, &cifs));
+        let experiment = Experiment {
+            patterns: members.collect::<Result<_, _>>()?,
+        };
+        let needed = hrpd_engine::initial_parameters(&experiment);
+        experiments.push((
+            Arc::new(experiment),
+            needed.map_err(|error| error.to_string())?,
+        ));
+    }
+    let mut history = Vec::new();
+    for (revision, saved) in saved.history.into_iter().enumerate() {
+        let (experiment, needed) = at(&experiments, saved.experiment, "experiment")?;
+        if let Some(name) = needed.keys().find(|name| !saved.params.contains_key(*name)) {
+            return Err(format!("revision {revision} has no {name}"));
+        }
+        hrpd_engine::check_ties(&saved.params).map_err(|error| error.to_string())?;
+        history.push(Arc::new(Snapshot {
+            revision: revision as u64,
+            origin: saved.origin,
+            experiment: Arc::clone(experiment),
+            params: saved.params,
+        }));
+    }
+    if history.is_empty() {
+        return Err("the history is empty".into());
+    }
+    Ok(history)
+}
+
+pub(crate) fn read(path: &Path) -> Result<Vec<Arc<Snapshot>>, ProjectError> {
+    let text = fs::read_to_string(path).map_err(ProjectError::io(path))?;
+    load(&text).map_err(|reason| ProjectError::File {
+        path: path.display().to_string(),
+        reason,
+    })
+}
+
+pub(crate) fn write(path: &Path, history: &[Arc<Snapshot>]) -> Result<(), ProjectError> {
+    let refuse = |reason: String| ProjectError::File {
+        path: path.display().to_string(),
+        reason: format!("not saved: {reason}"),
+    };
+    let saved = save(history).map_err(refuse)?;
+    let text = serde_json::to_string(&saved).map_err(|error| refuse(error.to_string()))?;
+    // JSON has no NaN or infinity, which would only come to light when the file is opened.
+    load(&text).map_err(refuse)?;
+    replace(path, text.as_bytes()).map_err(ProjectError::io(path))
+}
+
+/// Keeps apart the temporary files of projects that are saved to one path at the same time.
+static SAVES: AtomicU64 = AtomicU64::new(0);
+
+/// The file has either its old contents or all of the new ones, whenever this is interrupted.
+fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // A link keeps pointing to the file.
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let temporary = directory.join(format!(
+        ".{}.{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id(),
+        SAVES.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
+        let mut options = OpenOptions::new();
+        let mut file = options
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temporary)?;
+        if let Ok(old) = fs::metadata(&path) {
+            file.set_permissions(old.permissions())?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, &path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+        return written;
+    }
+    // Makes the new name last through a power failure; where a directory cannot be opened as a
+    // file there is nothing to do.
+    File::open(directory).map_or(Ok(()), |directory| directory.sync_all())
+}

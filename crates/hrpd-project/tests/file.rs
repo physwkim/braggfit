@@ -1,0 +1,251 @@
+mod common;
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+use std::sync::Arc;
+use std::time::Duration;
+
+use hrpd_engine::{Anomalous, Formula, Line, Member, State, TermSpec, TextureAxis};
+use hrpd_project::{Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION};
+
+use common::{project, refine, setup, sqrt};
+
+fn directory(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn save(project: &Project, path: &Path) -> Result<Reply, ProjectError> {
+    project.execute(Command::Save { path: path.into() })
+}
+
+fn history(project: &Project) -> Vec<Arc<Snapshot>> {
+    match project.execute(Command::History).unwrap() {
+        Reply::History(history) => history,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Two patterns with everything a file has to hold away from its default.
+fn everything() -> Project {
+    let mut first = setup(50);
+    first.phases[0].particle_um = Some(3.0);
+    first.phases[0].anomalous = Anomalous {
+        table: true,
+        sites: [(first.phases[0].sites()[0].label.clone(), vec![[-0.5, 1.25]])].into(),
+    };
+    first.axial = Some([0.01, 0.02]);
+    first.radius_mm = Some(1000.0);
+    first.lines.push(Line {
+        weight: 0.5,
+        ..Line::sharp(1.01)
+    });
+    let specs = [
+        TermSpec::Capillary { mu_r: 0.3 },
+        TermSpec::March {
+            phase: 0,
+            direction: [0, 0, 1],
+            axis: TextureAxis::Spindle,
+            r: 0.9,
+        },
+    ];
+    first.terms = (specs.iter().map(|spec| spec.build(&first.phases).unwrap())).collect();
+    let mut second = setup(40);
+    second.phases[0].own_widths = true;
+    let member = |name: &str, weight, setup| Member {
+        name: name.into(),
+        weight,
+        setup,
+    };
+    let patterns = vec![member("one", 1.0, first), member("two", 2.5, second)];
+    let project = Project::new(hrpd_engine::Experiment { patterns }).unwrap();
+    let tie = Formula::parse("g/a")
+        .unwrap()
+        .linear(1.0, 1.0 / 3.0)
+        .unwrap();
+    for command in [
+        Command::Set {
+            name: "two/g/a".into(),
+            value: 0.1 + 0.2 + 7.0,
+        },
+        Command::SetState {
+            name: "g/b".into(),
+            state: State::Tied(tie),
+        },
+        Command::SetState {
+            name: "one/zero".into(),
+            state: State::Free {
+                min: Some(-0.1),
+                max: None,
+            },
+        },
+        Command::Restore { revision: 1 },
+    ] {
+        project.execute(command).unwrap();
+    }
+    project
+}
+
+#[test]
+fn a_reloaded_project_is_the_same_and_refines_the_same() {
+    let path = directory("reload").join("p.json");
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    refine(&project, Method::Rietveld);
+    let scale = |value| Command::Set {
+        name: "g/scale".into(),
+        value,
+    };
+    project.execute(scale(1.7)).unwrap();
+    save(&project, &path).unwrap();
+    let opened = Project::open(&path).unwrap();
+    for (a, b) in history(&project).iter().zip(&history(&opened)) {
+        assert_eq!(a.params, b.params);
+        assert_eq!((a.revision, &a.origin), (b.revision, &b.origin));
+    }
+    let fits = [&project, &opened].map(|project| match refine(project, Method::Rietveld) {
+        End::Refined { outcome, .. } => outcome,
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(fits[0].values, fits[1].values);
+    assert_eq!(fits[0].factors, fits[1].factors);
+    assert_eq!(
+        fits[0].patterns[0].calculated,
+        fits[1].patterns[0].calculated
+    );
+    let opened_history = history(&opened).len();
+    assert_eq!(opened_history, history(&project).len());
+}
+
+#[test]
+fn everything_in_a_project_survives() {
+    let directory = directory("everything");
+    let (first, second) = (directory.join("1.json"), directory.join("2.json"));
+    let project = everything();
+    save(&project, &first).unwrap();
+    let opened = Project::open(&first).unwrap();
+    save(&opened, &second).unwrap();
+    assert_eq!(
+        std::fs::read(&first).unwrap(),
+        std::fs::read(&second).unwrap()
+    );
+    let calculate = |project: &Project| match project
+        .execute(Command::Calculate { revision: None })
+        .unwrap()
+    {
+        Reply::Calculated { patterns, .. } => patterns
+            .into_iter()
+            .map(|c| c.calculated)
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(calculate(&project), calculate(&opened));
+}
+
+/// If this fails, what a file holds has changed: raise `VERSION`, keep reading the old one, and
+/// add a file of the new one beside it.
+#[test]
+fn a_file_of_version_1_can_still_be_read() {
+    let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/version-1.json");
+    let opened = Project::open(&kept).unwrap();
+    let again = directory("kept").join("p.json");
+    save(&opened, &again).unwrap();
+    let texts = [&kept, &again].map(|path| std::fs::read_to_string(path).unwrap());
+    assert!(texts[0].trim_end() == texts[1], "the format has changed");
+}
+
+#[test]
+fn other_files_are_refused_and_change_nothing() {
+    let directory = directory("refused-files");
+    let path = directory.join("p.json");
+    let project = project(50);
+    save(&project, &path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let version = format!("\"format_version\":{VERSION}");
+    assert!(text.contains(&version));
+    let newer = format!("\"format_version\":{},\"unknown\":1", VERSION + 1);
+    let before = project.snapshot();
+    for (text, reason) in [
+        (
+            text.replace(&version, &newer),
+            "a newer hrpd wrote this file",
+        ),
+        (
+            text.replace("hrpd-project", "other"),
+            "this is a other file",
+        ),
+        (text[..text.len() / 2].to_owned(), "this is not a project"),
+        (
+            text.replace("\"experiment\":0", "\"experiment\":9"),
+            "experiment 9 is missing",
+        ),
+        (
+            text.replace("\"g/scale\"", "\"g/other\""),
+            "revision 0 has no g/scale",
+        ),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let open = Command::Open { path: path.clone() };
+        let error = project.execute(open).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+        assert!(Arc::ptr_eq(&before, &project.snapshot()));
+    }
+}
+
+#[test]
+fn a_save_that_fails_keeps_the_old_file() {
+    let directory = directory("failed-save");
+    let path = directory.join("p.json");
+    save(&project(50), &path).unwrap();
+    let old = std::fs::read(&path).unwrap();
+    // JSON has no infinity.
+    let mut bad = setup(50);
+    bad.lines[0].weight = f64::INFINITY;
+    let refused = Project::new(bad).and_then(|project| save(&project, &path));
+    assert!(refused.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+}
+
+const TARGET: &str = "HRPD_TEST_SAVE_TARGET";
+
+/// Saves two projects in turn for ever if it is started by the test below.
+#[test]
+fn saves_until_it_is_killed() {
+    let Ok(path) = std::env::var(TARGET) else {
+        return;
+    };
+    let projects = [project(50), project(40)];
+    for project in projects.iter().cycle() {
+        save(project, Path::new(&path)).unwrap();
+        println!("saved");
+    }
+}
+
+#[test]
+fn a_killed_save_leaves_a_whole_file() {
+    let path = directory("killed").join("p.json");
+    let whole = [project(50), project(40)].map(|project| {
+        save(&project, &path).unwrap();
+        std::fs::read(&path).unwrap()
+    });
+    assert_ne!(whole[0], whole[1]);
+    for round in 0..20 {
+        let mut child = Process::new(std::env::current_exe().unwrap())
+            .args(["--exact", "saves_until_it_is_killed", "--nocapture"])
+            .env(TARGET, &path)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.any(|line| line.unwrap().contains("saved")));
+        std::thread::sleep(Duration::from_millis(3 * round));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(whole.contains(&std::fs::read(&path).unwrap()), "{round}");
+        Project::open(&path).unwrap();
+    }
+}

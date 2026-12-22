@@ -2,10 +2,11 @@
 //! which [`Project::execute`] carries out; each change adds an immutable [`Snapshot`] to the
 //! history.
 
+mod file;
 mod job;
 mod sequence;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
@@ -14,6 +15,7 @@ use hrpd_engine::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use file::VERSION;
 pub use job::{End, Job, JobStatus};
 pub use sequence::{FileEnd, FileFit, FileResult, Sequence, Start};
 
@@ -138,6 +140,14 @@ pub enum Command {
     Cancel {
         id: u64,
     },
+    /// Writes the whole history.
+    Save {
+        path: PathBuf,
+    },
+    /// Replaces the project and its history by those of a file.
+    Open {
+        path: PathBuf,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -150,6 +160,8 @@ pub enum Reply {
     },
     Started(Arc<Job>),
     Job(JobStatus),
+    /// Holds the history up to this snapshot.
+    Saved(Arc<Snapshot>),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -167,6 +179,8 @@ pub enum ProjectError {
         path: String,
         source: std::io::Error,
     },
+    #[error("{path}: {reason}")]
+    File { path: String, reason: String },
     #[error("{0}")]
     Refused(String),
 }
@@ -185,6 +199,8 @@ impl ProjectError {
 #[derive(Clone, Debug)]
 pub struct Project {
     state: Arc<Mutex<Owned>>,
+    /// Held while a file is written, so that the last of two saves is the one that stays.
+    saving: Arc<Mutex<()>>,
 }
 
 #[derive(Debug)]
@@ -239,9 +255,14 @@ impl Project {
         })]))
     }
 
+    pub fn open(path: &Path) -> Result<Self, ProjectError> {
+        Ok(Self::with(file::read(path)?))
+    }
+
     fn with(history: Vec<Arc<Snapshot>>) -> Self {
         Self {
             state: Arc::new(Mutex::new(Owned { history, job: None })),
+            saving: Arc::default(),
         }
     }
 
@@ -280,6 +301,19 @@ impl Project {
                 let job = Arc::clone(self.owned().job(id)?);
                 job.cancel();
                 Ok(Reply::Job(job.status()))
+            }
+            Command::Save { path } => {
+                let _alone = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+                let history = self.owned().history.clone();
+                file::write(&path, &history)?;
+                Ok(Reply::Saved(Arc::clone(&history[history.len() - 1])))
+            }
+            Command::Open { path } => {
+                let history = file::read(&path)?;
+                let mut owned = self.owned();
+                owned.changeable()?;
+                owned.history = history;
+                Ok(Reply::Snapshot(Arc::clone(owned.current())))
             }
         }
     }

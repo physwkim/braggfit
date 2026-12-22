@@ -55,6 +55,9 @@ struct Refine {
     /// Export the observed data and weights used.
     #[arg(long)]
     data: Option<PathBuf>,
+    /// Save the project and its history. A .json file is accepted wherever an input is.
+    #[arg(long)]
+    save: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -83,10 +86,17 @@ enum Begin {
     Initial,
 }
 
-fn open(path: &Path) -> Result<(Input, Project), Error> {
+/// The input is `None` for a saved project, which has no stages.
+fn open(path: &Path) -> Result<(Option<Input>, Project), Error> {
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "json")
+    {
+        return Ok((None, Project::open(path)?));
+    }
     let input = Input::read(path)?;
     let project = input.project(path.parent().unwrap_or_else(|| Path::new(".")))?;
-    Ok((input, project))
+    Ok((Some(input), project))
 }
 
 /// Carries out a request that starts a job and waits for its end.
@@ -363,7 +373,7 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
     if method == Method::Rietveld {
         note_missing_anomalous(&project);
     }
-    let solved = stages(Some(&input), &project, method, |outcome| {
+    let solved = stages(input.as_ref(), &project, method, |outcome| {
         structures(outcome);
         if let Some(path) = &args.data {
             write_data(path, &project.snapshot().experiment)?;
@@ -375,6 +385,9 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
         }
         Ok(())
     })?;
+    if let Some(path) = args.save.clone() {
+        project.execute(Request::Save { path })?;
+    }
     Ok(if solved {
         ExitCode::SUCCESS
     } else {
@@ -390,7 +403,7 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         note_missing_anomalous(&project);
         Method::Rietveld
     };
-    let staged = Some(&input).filter(|input| !input.stages.is_empty());
+    let staged = input.as_ref().filter(|input| !input.stages.is_empty());
     if staged.is_some() && !stages(staged, &project, method, |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }

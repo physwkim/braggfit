@@ -246,6 +246,7 @@ dependencies = [
  "hrpd-engine",
  "hrpd-io",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
