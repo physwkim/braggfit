@@ -621,7 +621,6 @@ impl Crystal {
             let name = format!("{owner}/strain{}_{}", i + 1, j + 1);
             set(name, by, sign(i) * sign(j));
         }
-        links.set(format!("{owner}/strain_mixing"), 0.0);
         let component = |form: &Form| {
             let form = ["200", "020", "002", "011", "101", "110"]
                 .map(|p| form.get(&powers(p)).copied().unwrap_or(0.0));
@@ -1028,7 +1027,22 @@ fn general_size(
     None
 }
 
-/// The widths of a strain by the program are Gaussian but for a share in the quartic models.
+fn share(reader: &mut Reader, owner: &str, links: &mut Links, log: &mut Log) {
+    let name = format!("{owner}/strain_mixing");
+    links.set(&name, 0.0);
+    if let Some(Block::Pairs(share)) = reader.blocks.clone().next() {
+        reader.blocks.next();
+        let given = value(share[0]);
+        let held = given.clamp(0.0, 1.0);
+        if held != given {
+            let reason = format!("{given} is not a share; {held} takes its place");
+            log.drop(share[0].line, "Lorentzian strain", reason);
+        }
+        links.set(&name, held);
+        links.refine(&name, share[0], Unit::scale(1.0), log);
+    }
+}
+
 fn strain(
     reader: &mut Reader,
     crystal: &Crystal,
@@ -1057,19 +1071,7 @@ fn strain(
         if let Err(reason) = forms(list, &params, links, log) {
             return refuse(reason, log);
         }
-        let name = format!("{owner}/strain_mixing");
-        links.set(&name, 0.0);
-        if let Some(Block::Pairs(share)) = reader.blocks.clone().next() {
-            reader.blocks.next();
-            let given = value(share[0]);
-            let held = given.clamp(0.0, 1.0);
-            if held != given {
-                let reason = format!("{given} is not a share; {held} takes its place");
-                log.drop(share[0].line, "Lorentzian strain", reason);
-            }
-            links.set(&name, held);
-            links.refine(&name, share[0], Unit::scale(1.0), log);
-        }
+        share(reader, owner, links, log);
         return entry;
     }
     if kind == 0 {
@@ -1090,13 +1092,14 @@ fn strain(
         };
         let own = crystal.correlated(owner, &correlated, &params, links, log);
         if own.is_some() {
+            share(reader, owner, links, log);
             return own;
         }
         let terms = correlated.products();
         if let Err(reason) = crystal.products(&format!("{owner}/s"), &terms, &params, links, log) {
             return refuse(reason, log);
         }
-        links.set(format!("{owner}/strain_mixing"), 0.0);
+        share(reader, owner, links, log);
         return entry;
     }
     None

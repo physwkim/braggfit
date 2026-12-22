@@ -432,6 +432,26 @@ fn strain_with_one_parameter() {
 }
 
 #[test]
+fn a_strain_model_has_its_lorentzian_share() {
+    let extra = "0 -1 0 0 0\n0 0 0 0 0\n0.3 201\n";
+    for (group, b, strain, lines, route) in [
+        (
+            ORTHORHOMBIC,
+            5.0,
+            "8 0 0 2",
+            "0.3 201\n",
+            "correlated_strain",
+        ),
+        (TETRAGONAL, 4.0, "1 1 0 11", extra, "strain"),
+    ] {
+        let (phase, p, _) = strained_phase(group, b, strain, "191 191 0", lines);
+        assert!(phase.contains_key(route), "{group}");
+        check(&p, "strain_mixing", 0.3);
+        assert!(is_free(&p, "strain_mixing"));
+    }
+}
+
+#[test]
 fn strain_by_deviations_without_the_symmetry_of_the_group() {
     // S/8 as a standard deviation of a*² and one of b*² opposite to it.
     let extra = "0 -1 0 0 0\n0 0 0 0 0\n0 0\n";
