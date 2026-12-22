@@ -50,6 +50,17 @@ feso4      cod-2216658, 922 merged F² of a crystal, Mo Kα, Weil (2007) Acta Cr
            weights given there from atoms moved by 0.01 and displacements of 0.012 Å²: every coordinate and
            displacement within 3 of its published esds, R1 of the reflections above 2σ within 0.005 of the
            published one. The list is corrected for extinction, whose published value it thus cannot test.
+nacl       sxtal-xray-nacl-cod2108652, 1714 F² of a crystal, not merged, Mo Kα, Tsirelson & Stash (2020) Acta
+           Cryst. B76, with the weights given there from displacements of 0.012 Å²: both displacements within 3
+           of their published esds, R(F) and wR(F²) within 0.005 of the published 0.0152 and 0.0347. This list
+           too is corrected for extinction. With the correction undone by the published coefficient, 0.210(5),
+           and the F²calc of the list, the refinement has to give the same, and that coefficient within 3 esds.
+           So this tests our expression against theirs, not the coefficient against raw data.
+ba2coge2o7 sxtal-neutron-ba2coge2o7-cod2300614, 552 F² of a crystal, neutrons of 0.793 Å, Sazonov et al. (2016)
+           J. Appl. Cryst. 49, 556, with the weights and scattering lengths given there, from atoms moved by 0.01
+           and displacements of 0.012 Å²: 33 coordinates and displacements within 3 of their published esds,
+           R(F) and wR(F²) within 0.005 of the published 0.0164 and 0.0420. The F²calc of this list are those of
+           the published structure without extinction, so it is refined without; the paper used 551 of the 552.
 
 Weights: PBSO4.XRA and cpd-2.prn hold integers whose variance is their mean (1.02 and 1.02 of it),
 so they are raw counts. PBSO4.CWN gives means Y over N counters, N from 1 to 10, so σ = √(Y/N), as Hill
@@ -169,6 +180,10 @@ class Fit:
         self.rwp = float((re.findall(r"Rwp (\S+)%", last) or ["nan"])[0])
         self.chi2 = float((re.findall(r"chi2 (\S+)", last) or ["nan"])[0])
         self.rexp = float((re.findall(r"Rexp (\S+)%", last) or ["nan"])[0])
+        self.points = int((re.findall(r"\((\d+) points", last) or [0])[0])
+        # R(F²), wR(F²) and R(F) of a list.
+        shares = re.findall(r"^list .*?: R\(F²\) (\S+)%  wR\(F²\) (\S+)%  R\(F\) (\S+)%$", last, re.M)
+        self.list = [float(share) / 100 for share in (shares or [("nan",) * 3])[0]]
 
     def summary(self):
         return f"exit {self.code}, Rwp {self.rwp:.2f} %, Rexp {self.rexp:.2f} %, {self.seconds:.0f} s"
@@ -677,31 +692,58 @@ def ndb4(run):
                   "from the joint fit: " + ", ".join(f"{site} {value:.4f}" for site, value in far.items()) + ", allowed 0.003")
 
 
-def feso4(run):
-    folder = run.source / "cod-2216658"
-    text = (folder / "2216658.cif").read_text()
-    rows = [line.split() for line in (folder / "2216658.hkl").read_text().splitlines()]
+def listed(folder, name, data):
+    """The CIF and the rows h k l F²calc F² σ of its reflection file, written as h k l F² σ."""
+    text = (folder / f"{name}.cif").read_text()
+    rows = [line.split() for line in (folder / f"{name}.hkl").read_text().splitlines()]
     rows = [row for row in rows if len(row) == 7 and row[6] in "o<x" and re.fullmatch(r"-?\d+", row[0])]
-    data = run.work / "feso4.hkl"
     data.write_text("".join(" ".join((*row[:3], *row[4:6])) + "\n" for row in rows))
+    return text, rows
 
+
+def published(text, phase, bound=()):
+    """Coordinates and displacements with their esds; what the symmetry fixes has none, and `bound` are
+    the endings of those that follow from others."""
     def loop(label):
         block = re.search(rf"^loop_\n((?:_\S+\n)*{label}\n(?:_\S+\n)*)((?:[^_l#].*\n)+)", text, re.M)
         rows = [dict(zip(block[1].split(), row.split())) for row in block[2].splitlines()]
         return {row[label]: row for row in rows}
 
-    published = {}
+    values = {}
     for label, row in loop("_atom_site_label").items():
-        published |= {f"feso4/{label}/{axis}": row[f"_atom_site_fract_{axis}"] for axis in "xyz"}
+        values |= {f"{phase}/{label}/{axis}": row[f"_atom_site_fract_{axis}"] for axis in "xyz"}
     for label, row in loop("_atom_site_aniso_label").items():
-        published |= {f"feso4/{label}/u{ij}": row[f"_atom_site_aniso_U_{ij}"] for ij in ("11", "22", "33", "12", "13", "23")}
-    # What the symmetry fixes has no esd.
-    esds = {name: re.fullmatch(r"(-?\d+\.(\d+))\((\d+)\)", value) for name, value in published.items()}
-    published = {name: (float(m[1]), int(m[3]) / 10 ** len(m[2])) for name, m in esds.items() if m}
+        values |= {f"{phase}/{label}/u{ij}": row[f"_atom_site_aniso_U_{ij}"] for ij in ("11", "22", "33", "12", "13", "23")}
+    esds = {name: re.fullmatch(r"(-?\d+\.(\d+))\((\d+)\)", value) for name, value in values.items()}
+    return {name: (float(m[1]), int(m[3]) / 10 ** len(m[2])) for name, m in esds.items() if m and not name.endswith(tuple(bound))}
+
+
+def moved(values):
+    """Coordinates 0.01 off and displacements of 0.012 Å², as [parameters]."""
     start = {}
-    for i, (name, (value, _)) in enumerate(published.items()):
+    for i, (name, (value, _)) in enumerate(values.items()):
         kind = name.rsplit("/", 1)[1]
         start[name] = value + 0.01 * (-1) ** i if kind in "xyz" else 0.012 if kind[1] == kind[2] else 0.0
+    return "".join(f'"{name}" = {{ value = {value:.5f} }}\n' for name, value in start.items())
+
+
+def judge_list(run, name, values, expected):
+    fit = run.converged(name)
+    run.check((len(values), fit.points) == expected, f"{len(values)} values, {fit.points} reflections")
+    for own, (value, esd) in values.items():
+        run.within(fit, own, value - 3 * esd, value + 3 * esd)
+    return fit
+
+
+def close(run, what, found, stated):
+    run.check(abs(found - stated) <= 0.005, f"{what} {found:.4f}, published {stated}, allowed 0.005 apart")
+
+
+def feso4(run):
+    folder = run.source / "cod-2216658"
+    data = run.work / "feso4.hkl"
+    text, rows = listed(folder, "2216658", data)
+    values = published(text, "feso4")
     run.fit("feso4", f"""
 [data]
 file = "{data}"
@@ -721,21 +763,94 @@ free = ["feso4/*/x", "feso4/*/y", "feso4/*/z"]
 [[stage]]
 free = ["feso4/*/u*"]
 [parameters]
-""" + "".join(f'"{name}" = {{ value = {value:.5f} }}\n' for name, value in start.items()))
+""" + moved(values))
     yield
-    fit = run.converged("feso4")
-    run.check(len(published) == 33 and len(rows) == 922, f"{len(published)} values, {len(rows)} reflections")
-    for name, (value, esd) in published.items():
-        run.within(fit, name, value - 3 * esd, value + 3 * esd)
+    judge_list(run, "feso4", values, (33, 922))
     found = [tuple(map(float, line.split()[1:3])) for line in (run.work / "feso4.calc").read_text().splitlines()[1:]]
     strong = [(math.sqrt(o), math.sqrt(c)) for (o, c), row in zip(found, rows) if o > 2 * float(row[5])]
     r1 = sum(abs(o - c) for o, c in strong) / sum(o for o, _ in strong)
-    stated = float(re.search(r"_refine_ls_R_factor_gt +(\S+)", text)[1])
-    run.check(abs(r1 - stated) <= 0.005, f"R1 {r1:.4f}, published {stated}, allowed 0.005 apart")
+    close(run, "R1", r1, float(re.search(r"_refine_ls_R_factor_gt +(\S+)", text)[1]))
+
+
+def nacl(run):
+    folder = run.source / "sxtal-xray-nacl-cod2108652"
+    data, raw = run.work / "nacl.hkl", run.work / "nacl-raw.hkl"
+    text, rows = listed(folder, "2108652", data)
+    values = published(text, "nacl", ("u22", "u33"))
+    lines = []
+    for *hkl, calculated, observed, sigma, _ in rows:
+        sine = 0.71073 / 2 / 5.6035 * math.hypot(*map(int, hkl))
+        lost = (1 + 0.001 * 0.210 * float(calculated) * 0.71073**3 / math.sin(2 * math.asin(sine))) ** -0.5
+        lines.append(" ".join((*hkl, f"{lost * float(observed):.4f}", f"{lost * float(sigma):.4f}")) + "\n")
+    raw.write_text("".join(lines))
+    for name, file, extinction, free in (
+        ("nacl", data, "", ""),
+        ("nacl-raw", raw, 'extinction = { model = "empirical", start = 0.05 }\n', '[[stage]]\nfree = ["nacl/extinction"]\n'),
+    ):
+        run.fit(name, f"""
+[data]
+file = "{file}"
+weighting = {{ shelx = {{ a = 0.0467 }} }}
+[data.intensities]
+format = "columns"
+[instrument]
+wavelength = 0.71073
+[[phase]]
+name = "nacl"
+cif = "{folder / "2108652.cif"}"
+anomalous = "table"
+{extinction}[[stage]]
+free = ["nacl/scale"]
+[[stage]]
+free = ["nacl/*/u11"]
+{free}[parameters]
+""" + moved(values))
+    yield
+    for name in ("nacl", "nacl-raw"):
+        fit = judge_list(run, name, values, (2, 1714))
+        close(run, "R(F)", fit.list[2], 0.0152)
+        close(run, "wR(F²)", fit.list[1], 0.0347)
+    run.within(fit, "nacl/extinction", 0.195, 0.225)
+
+
+def ba2coge2o7(run):
+    folder = run.source / "sxtal-neutron-ba2coge2o7-cod2300614"
+    data = run.work / "ba2coge2o7.hkl"
+    text, _ = listed(folder, "2300614", data)
+    mirror = [f"/{atom}/{own}" for atom in ("Ba", "Co", "Ge", "O1", "O2") for own in ("y", "u22", "u13")]
+    values = published(text, "bcgo", mirror)
+    lengths = ", ".join(f"{atom} = {b}" for atom, b in
+                        {"Ba": 5.070, "Co": 2.490, "Ge": 8.185, "O1": 5.803, "O2": 5.803, "O3": 5.803}.items())
+    run.fit("ba2coge2o7", f"""
+[data]
+file = "{data}"
+weighting = {{ shelx = {{ a = 0.02, f = 1.0 }} }}
+[data.intensities]
+format = "columns"
+[instrument]
+radiation = "neutron"
+wavelength = 0.793
+[[phase]]
+name = "bcgo"
+cif = "{folder / "2300614.cif"}"
+lengths = {{ {lengths} }}
+[[stage]]
+free = ["bcgo/scale"]
+[[stage]]
+free = ["bcgo/*/x", "bcgo/*/y", "bcgo/*/z"]
+[[stage]]
+free = ["bcgo/*/u*"]
+[parameters]
+""" + moved(values))
+    yield
+    fit = judge_list(run, "ba2coge2o7", values, (33, 552))
+    close(run, "R(F)", fit.list[2], 0.0164)
+    close(run, "wR(F²)", fit.list[1], 0.0420)
 
 
 def main():
-    sets = {"pbso4": pbso4, "lab6": lab6, "nac": nac, "capillary": capillary, "cpd": cpd, "ceo2": ceo2, "ndb4": ndb4, "feso4": feso4}
+    sets = {"pbso4": pbso4, "lab6": lab6, "nac": nac, "capillary": capillary, "cpd": cpd, "ceo2": ceo2, "ndb4": ndb4, "feso4": feso4,
+            "nacl": nacl, "ba2coge2o7": ba2coge2o7}
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("directory", type=pathlib.Path)
     parser.add_argument("--keep", type=pathlib.Path)
