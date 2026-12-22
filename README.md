@@ -303,6 +303,31 @@ weighted patterns stay those of the data. Neutron scattering lengths come from
 `Gd1 = [6.5, -13.82]` gives an absorber its imaginary part too, with either sign, for one wavelength. For
 neutrons only the absorption by μR or μ that the input gives is corrected.
 
+A bank of a neutron time-of-flight instrument has times (µs) in place of angles and a calibration in place of a
+wavelength; several banks are several `[[pattern]]`:
+
+```toml
+[data]
+file = "bank.dat"                  # time, intensity per µs, esd; points of zeros at the ends are left out
+sampling = { relative_bin_width = 0.00064 }   # Δt/t; or { bin_width = 5.0 } in µs
+min = 16600
+max = 93000
+[instrument]
+radiation = "neutron"
+[instrument.time_of_flight]
+two_theta = 152.9
+dif_c = 20752.1                    # µs/Å
+pulse = "back_to_back"             # or "ikeda_carpenter", "crossover"
+spectrum = { file = "vanadium.dat" }          # of data not divided by it; or { range = […], coefficients = […] }
+absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, exponential
+```
+
+The time is zero + difC d + difA d² + difB/d, the Gaussian variance sigma0 + sigma1 d² + sigma2 d⁴ and the Lorentzian
+FWHM gamma0 + gamma1 d + gamma2 d², all under `pattern/`. The pulse rises with alpha0 + alpha1/d and falls with
+beta0 + beta1/d⁴ (back to back), or has the alpha0, alpha1, beta0 and kappa of Ikeda and Carpenter; `crossover` has a
+second set for epithermal neutrons, whose names end in `_e`. Start with sigma1 and the rates near those of the
+instrument: a peak below a third of a bin is refused. GSAS files of times are not read.
+
 `hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
 read, is recorded and the next one starts from the one before. The files are cut to the 2θ range of the input's
@@ -339,6 +364,9 @@ Known limits:
   case, which was within 0.02 esd of the end after 13.
 - PbSO4 (Hill 1992) with neutrons: O2 x and O3 y end up to 0.0002 outside the range of the round robin,
   0.4 to 2 esd, alone and together with the X-rays.
+- NdB4 on WISH (time of flight, four banks): `a` is 0.56 % above the published single crystal, where 0.5 % was
+  allowed. Another published sample has the refined `a` within 0.03 %. The size ratio of the CeO2 round robin is
+  0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.

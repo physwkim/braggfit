@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, Body, Capillary, Debye, EngineError, Experiment, Extinction,
-    ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image,
-    Internal, Interpolation, Line, LineWidths, Link, Listing, Magnetic, MagneticLines, March,
-    Measured, Member, Offset, PeakShape, Phase, Pitschke, Plate, Points, Quantity, Radiation,
-    ResolutionFile, Restraint, Roughness, Sampling, ScatteringLength, Setup, Single, Size,
-    SizeShape, State, Strain, Term, TextureAxis, Tls, Wavelength, Weighting,
+    Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, Debye, EngineError, Experiment,
+    Extinction, ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts,
+    Image, IncidentSpectrum, Internal, Interpolation, Line, LineWidths, Link, Listing, Magnetic,
+    MagneticLines, March, Measured, Member, Offset, PeakShape, Phase, Pitschke, Plate, Points,
+    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling,
+    ScatteringLength, Setup, Single, Size, SizeShape, State, Strain, Term, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::magnetic::form_factor;
@@ -372,8 +373,18 @@ impl Data {
 
     fn sampling(&self) -> Sampling {
         match self.sampling {
-            SamplingEntry::Point => Sampling::Point,
+            // Bins that grow with the time belong to the bank.
+            SamplingEntry::Point | SamplingEntry::RelativeBins(_) => Sampling::Point,
             SamplingEntry::Bins(Bins { bin_width: width }) => Sampling::Bins { width },
+        }
+    }
+
+    fn relative_bins(&self) -> Option<f64> {
+        match self.sampling {
+            SamplingEntry::RelativeBins(RelativeBins { relative_bin_width }) => {
+                Some(relative_bin_width)
+            }
+            _ => None,
         }
     }
 
@@ -390,13 +401,22 @@ impl Data {
     }
 }
 
-/// `"point"` for a step scan, `{ bin_width = … }` (degrees) for a histogram.
+/// `"point"` for a step scan, `{ bin_width = … }` (degrees or µs) for a histogram,
+/// `{ relative_bin_width = Δt/t }` for one of times of flight.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SamplingEntry {
     Point,
     #[serde(untagged)]
     Bins(Bins),
+    #[serde(untagged)]
+    RelativeBins(RelativeBins),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelativeBins {
+    relative_bin_width: f64,
 }
 
 #[derive(Deserialize)]
@@ -423,6 +443,98 @@ struct Instrument {
     radius_mm: Option<f64>,
     shape: Option<PeakShape>,
     resolution: Option<ResolutionEntry>,
+    /// In place of a wavelength; the data are then times (µs).
+    time_of_flight: Option<BankEntry>,
+}
+
+/// A detector bank at a pulsed neutron source, see [`TimeOfFlight`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BankEntry {
+    two_theta: f64,
+    dif_c: f64,
+    pulse: PulseShape,
+    spectrum: Option<SpectrumEntry>,
+    absorption: Option<AbsorptionEntry>,
+}
+
+/// Of data that are not divided by it.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SpectrumEntry {
+    /// Time (µs) and intensity.
+    File(PathBuf),
+    #[serde(untagged)]
+    Coefficients(CoefficientsEntry),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CoefficientsEntry {
+    range: [f64; 2],
+    coefficients: [f64; 12],
+}
+
+/// A constant and what is added per Å of wavelength.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum AbsorptionEntry {
+    Cylinder {
+        #[serde(default)]
+        mu_r: f64,
+        #[serde(default)]
+        per_angstrom: f64,
+    },
+    Plate {
+        #[serde(default)]
+        mu_t: f64,
+        #[serde(default)]
+        per_angstrom: f64,
+    },
+    Exponential {
+        coefficient: f64,
+    },
+}
+
+impl BankEntry {
+    fn read(&self, relative_bins: Option<f64>, directory: &Path) -> Result<TimeOfFlight, Error> {
+        let spectrum = match &self.spectrum {
+            None => None,
+            Some(SpectrumEntry::File(file)) => {
+                let read = Pattern::read(&directory.join(file))?;
+                let points = read.two_theta.iter().zip(&read.intensity);
+                Some(IncidentSpectrum::Table(
+                    points.map(|(t, y)| [*t, *y]).collect(),
+                ))
+            }
+            Some(SpectrumEntry::Coefficients(entry)) => Some(IncidentSpectrum::Coefficients {
+                range: entry.range,
+                coefficients: entry.coefficients,
+            }),
+        };
+        let absorption = self.absorption.map(|entry| match entry {
+            AbsorptionEntry::Cylinder { mu_r, per_angstrom } => {
+                BeamAbsorption::Cylinder { mu_r, per_angstrom }
+            }
+            AbsorptionEntry::Plate { mu_t, per_angstrom } => {
+                BeamAbsorption::Plate { mu_t, per_angstrom }
+            }
+            AbsorptionEntry::Exponential { coefficient } => {
+                BeamAbsorption::Exponential { coefficient }
+            }
+        });
+        Ok(TimeOfFlight {
+            relative_bins,
+            spectrum,
+            absorption,
+            ..TimeOfFlight::new(self.two_theta, self.dif_c, self.pulse)
+        })
+    }
+
+    fn texture_axis(&self) -> Option<TextureAxis> {
+        let cylinder = matches!(self.absorption, Some(AbsorptionEntry::Cylinder { .. }));
+        cylinder.then_some(TextureAxis::Spindle)
+    }
 }
 
 /// Widths of the instrument, on top of those of the sample.
@@ -632,6 +744,12 @@ impl Instrument {
 
     fn lines(&self) -> Result<Vec<Line>, Error> {
         let positive = |v: f64| v.is_finite() && v > 0.0;
+        if self.time_of_flight.is_some() {
+            if self.wavelength.is_some() || !self.lines.is_empty() {
+                return Err("time_of_flight takes the place of a wavelength and of lines".into());
+            }
+            return Ok(vec![Line::sharp(1.0)]);
+        }
         match (self.wavelength, self.lines.as_slice()) {
             (Some(wavelength), []) if positive(wavelength) => Ok(vec![Line::sharp(wavelength)]),
             (None, [_, ..]) => self
@@ -943,6 +1061,13 @@ impl Input {
         if let Some(resolution) = &instrument.resolution {
             terms.push(Arc::new(resolution.read(directory)?));
         }
+        let relative_bins = own.data.relative_bins();
+        if let Some(bank) = &instrument.time_of_flight {
+            let bank = bank.read(relative_bins, directory)?;
+            terms.push(TermSpec::TimeOfFlight(bank).build(phases)?);
+        } else if relative_bins.is_some() {
+            return Err("a relative_bin_width needs time_of_flight of the instrument".into());
+        }
         let xray = instrument.radiation == RadiationEntry::Xray;
         let seen = |phase: &Phase| {
             let magnetic = phase.magnetic.as_ref();
@@ -953,7 +1078,9 @@ impl Input {
             .unzip();
         for (index, (entry, phase)) in entries.into_iter().zip(&mut phases).enumerate() {
             let axis = |field: &str| {
+                let bank = instrument.time_of_flight.as_ref();
                 let axis = own.specimen.map(Specimen::texture_axis);
+                let axis = axis.or_else(|| bank.and_then(BankEntry::texture_axis));
                 axis.ok_or_else(|| {
                     let name = &entry.name;
                     format!("{name}: {field} needs [specimen.capillary] or [specimen.plate]")
@@ -1578,6 +1705,93 @@ mod tests {
             ),
         ] {
             let error = project(instrument, phase).unwrap_err().to_string();
+            assert!(error.starts_with(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_instrument_is_a_bank_of_times() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let project = |sampling: &str, instrument: &str| -> Result<Project, Error> {
+            let text = text
+                .replace("sampling = \"point\"", &format!("sampling = {sampling}"))
+                .replace("wavelength = 1.2\npolarization = 0.5", instrument);
+            toml::from_str::<Input>(&text)?.project(&directory)
+        };
+        let bank = "radiation = \"neutron\"\n[instrument.time_of_flight]\ntwo_theta = 90\n\
+                    dif_c = 20\npulse = ";
+        let bins = "{ relative_bin_width = 7e-4 }";
+        let terms = |rest: &str| -> Result<Vec<TermSpec>, Error> {
+            let project = project(bins, &format!("{bank}{rest}"))?;
+            let setup = &project.snapshot().experiment.patterns[0].setup;
+            Ok(setup
+                .terms
+                .iter()
+                .map(|term| term.spec().unwrap())
+                .collect())
+        };
+        let expected = |pulse, spectrum, absorption| {
+            vec![TermSpec::TimeOfFlight(TimeOfFlight {
+                relative_bins: Some(7.0e-4),
+                spectrum,
+                absorption,
+                ..TimeOfFlight::new(90.0, 20.0, pulse)
+            })]
+        };
+        assert_eq!(
+            terms("\"ikeda_carpenter\"").unwrap(),
+            expected(PulseShape::IkedaCarpenter, None, None)
+        );
+        let measured = Pattern::read(&directory.join("tiny.xye")).unwrap();
+        let points = measured.two_theta.iter().zip(&measured.intensity);
+        let table = IncidentSpectrum::Table(points.map(|(t, y)| [*t, *y]).collect());
+        assert_eq!(
+            terms(
+                "\"back_to_back\"\nspectrum = { file = \"tiny.xye\" }\n\
+                 absorption = { cylinder = { per_angstrom = 0.16 } }"
+            )
+            .unwrap(),
+            expected(
+                PulseShape::BackToBack,
+                Some(table),
+                Some(BeamAbsorption::Cylinder {
+                    mu_r: 0.0,
+                    per_angstrom: 0.16
+                })
+            )
+        );
+        let mut coefficients = [0.0; 12];
+        coefficients[0] = 2.0;
+        assert_eq!(
+            terms(
+                "\"crossover\"\nspectrum = { range = [1, 1000], coefficients = \
+                 [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }\n\
+                 absorption = { exponential = { coefficient = 0.1 } }"
+            )
+            .unwrap(),
+            expected(
+                PulseShape::Crossover,
+                Some(IncidentSpectrum::Coefficients {
+                    range: [1.0, 1000.0],
+                    coefficients
+                }),
+                Some(BeamAbsorption::Exponential { coefficient: 0.1 })
+            )
+        );
+        for (sampling, instrument, message) in [
+            (
+                bins,
+                "wavelength = 1.2\npolarization = 0.5".to_owned(),
+                "a relative_bin_width needs time_of_flight",
+            ),
+            (
+                "\"point\"",
+                format!("wavelength = 1.2\n{bank}\"back_to_back\""),
+                "time_of_flight takes the place of a wavelength",
+            ),
+        ] {
+            let error = project(sampling, &instrument).unwrap_err().to_string();
             assert!(error.starts_with(message), "{error}");
         }
     }
