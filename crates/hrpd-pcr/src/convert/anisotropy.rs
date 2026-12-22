@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use phasesmith_crystallography::SpaceGroup;
 
 use super::links::{Links, Unit};
-use super::{Log, Member, is_active};
+use super::{Log, Member, VARIANCE, is_active};
 use crate::model::{Block, Coded, Param};
 use crate::text::{At, Number};
 
@@ -833,9 +833,77 @@ fn strain(
     None
 }
 
+/// Widths and shifts of single reflections.
+fn single(
+    reader: &mut Reader,
+    npr: i32,
+    group: &SpaceGroup,
+    crystal: &Crystal,
+    owner: &str,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    let mut chosen: Vec<[i32; 3]> = Vec::new();
+    while let Some(Block::Special(indices, own)) = reader.blocks.clone().next() {
+        reader.blocks.next();
+        if active(own).is_none() {
+            continue;
+        }
+        let item = "special reflection";
+        let line = indices.line;
+        let given: Vec<f64> = indices.item.iter().map(|v| v.get()).collect();
+        let hkl: [i32; 3] = std::array::from_fn(|i| given[i] as i32);
+        let refused = if given.iter().any(|v| v.fract() != 0.0) || hkl == [0; 3] {
+            Some("its indices are not three integers")
+        } else if npr != 7 {
+            Some("counts with Npr = 7 only")
+        } else if given[3] != 0.0 {
+            Some("is a satellite")
+        } else if group.is_systematically_absent(hkl).unwrap_or(true) {
+            Some("is absent in the space group")
+        } else if (crystal.rotations.iter()).any(|r| chosen.contains(&image(hkl, r))) {
+            Some("is equivalent to an earlier one")
+        } else {
+            None
+        };
+        if let Some(reason) = refused {
+            log.drop(line, item, reason);
+            continue;
+        }
+        let [h, k, l] = hkl;
+        let mut is_used = false;
+        for ((what, unit), &param) in [("variance", VARIANCE), ("lorentzian", 1.0), ("shift", 1.0)]
+            .into_iter()
+            .zip(own)
+        {
+            if !is_active(param) {
+                continue;
+            }
+            if what != "shift" && value(param) < 0.0 {
+                let reason = format!("a {what} below that of the other reflections");
+                log.drop(line, item, reason);
+                continue;
+            }
+            is_used = true;
+            let name = format!("{owner}/{what}_{h}_{k}_{l}");
+            links.set(&name, unit * value(param));
+            links.refine(&name, param, Unit::scale(unit), log);
+        }
+        if own.iter().skip(3).any(|p| is_active(*p)) {
+            log.drop(line, item, "Del_U and Del_Y, which are for time of flight");
+        }
+        if is_used {
+            chosen.push(hkl);
+        }
+    }
+    (!chosen.is_empty()).then(|| format!("single = {chosen:?}"))
+}
+
 /// The entries of `[[phase]]` for them.
 pub fn anisotropy(
     member: &Member,
+    npr: i32,
+    group: &SpaceGroup,
     crystal: &Crystal,
     links: &mut Links,
     log: &mut Log,
@@ -848,6 +916,15 @@ pub fn anisotropy(
     lines.extend(size(&mut reader, crystal, member, links, log));
     lines.extend(general_size(&mut reader, crystal, member, links, log));
     lines.extend(strain(&mut reader, crystal, member, links, log));
+    lines.extend(single(
+        &mut reader,
+        npr,
+        group,
+        crystal,
+        &member.name,
+        links,
+        log,
+    ));
     for block in reader.blocks {
         let line = match block {
             Block::Plain(values) => values
@@ -855,9 +932,10 @@ pub fn anisotropy(
                 .iter()
                 .any(|v| v.get() != 0.0)
                 .then_some(values.line),
-            Block::Coded(params) | Block::Shifts(params, _) | Block::Pairs(params) => {
-                active(params).map(|p| p.line)
-            }
+            Block::Coded(params)
+            | Block::Shifts(params, _)
+            | Block::Pairs(params)
+            | Block::Special(_, params) => active(params).map(|p| p.line),
         };
         if let Some(line) = line {
             log.drop(

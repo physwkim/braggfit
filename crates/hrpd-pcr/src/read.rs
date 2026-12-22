@@ -1138,8 +1138,13 @@ fn contribution(
     size_blocks(lines, size_model, &mut anisotropic)?;
     strain_blocks(lines, phase.str, strain_model, npr, &mut anisotropic)?;
     for _ in 0..control.item.nsp_ref {
-        let read = lines.numbers("special reflection", &SPECIAL, 0)?;
-        anisotropic.push(Block::Plain(read));
+        // Older files end at the shift.
+        let mut read = lines.numbers("special reflection", &SPECIAL, 4)?;
+        let own = At {
+            line: read.line,
+            item: read.item.split_off(4),
+        };
+        anisotropic.push(Block::Special(read, pair_up(&own)));
     }
 
     Ok(Contribution {

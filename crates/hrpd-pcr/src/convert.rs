@@ -1512,7 +1512,8 @@ fn structure(
         writeln!(toml, "symmetry = {:?}", own.entries).ok()?;
     }
     let crystal = Crystal::new(group, std::array::from_fn(|i| value(cell.values()[i])));
-    for line in anisotropy(member, &crystal, links, log) {
+    let npr = peaks::function(setting, member.contribution);
+    for line in anisotropy(member, npr, group, &crystal, links, log) {
         toml.push_str(&line);
         toml.push('\n');
     }

@@ -243,3 +243,81 @@ fn a_lorentzian_share_below_zero_is_held_at_zero() {
     assert!(dropped.contains("Lorentzian strain"), "{dropped}");
     check(&p, "strain_mixing", 0.0);
 }
+
+/// The phase with special reflections, and profile function `npr`.
+fn single(npr: i32, special: &[&str]) -> (toml::Table, toml::Table, String) {
+    let count = special.len();
+    let more = format!("0 0 0 0 0 0 1.0 0 0 0 0 {count} 0 0\n");
+    let text = with(
+        TEXT,
+        "0.000   0   7   0\nP 63",
+        &format!("0.000 0 {npr} 1\n{more}P 63"),
+    );
+    let text = with(&text, LAST, &format!("{LAST}{}\n", special.join("\n")));
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(
+        Pcr::parse(&pcr.to_string()).unwrap().pcr.to_string(),
+        pcr.to_string()
+    );
+    let options = Options {
+        drop_unsupported: true,
+        ..Options::default()
+    };
+    let result = convert(&pcr, None, &options).unwrap();
+    let project = result.files.iter().find(|f| f.0 == "project.toml");
+    let toml: toml::Table = toml::from_str(&project.unwrap().1).unwrap();
+    (
+        toml["phase"][1].as_table().unwrap().clone(),
+        toml["parameters"].as_table().unwrap().clone(),
+        left_out(&result).join("\n"),
+    )
+}
+
+#[test]
+fn widths_and_shifts_of_single_reflections() {
+    let (phase, p, dropped) = single(
+        7,
+        &[
+            "1 0 1 0 0.02 271 0.03 0 0 0 0 0 0 0",
+            // Without the time of flight terms.
+            "1 1 0 0 0 0 0 0 -0.05 281",
+            "2 0 1 0 0 0 0 0 0 0 0 0 0 0",
+        ],
+    );
+    assert_eq!(dropped, "");
+    assert_eq!(phase["single"].to_string(), "[[1, 0, 1], [1, 1, 0]]");
+    check(&p, "variance_1_0_1", 0.02 / (8.0 * 2f64.ln()));
+    check(&p, "lorentzian_1_0_1", 0.03);
+    check(&p, "shift_1_1_0", -0.05);
+    let free = |name: &str| p[name].get("refine").and_then(toml::Value::as_bool);
+    assert_eq!(free("Hexagonal/variance_1_0_1"), Some(true));
+    assert_ne!(free("Hexagonal/lorentzian_1_0_1"), Some(true));
+    assert_eq!(free("Hexagonal/shift_1_1_0"), Some(true));
+}
+
+#[test]
+fn single_reflections_the_engine_would_refuse_are_left_out() {
+    for (line, reason) in [
+        ("1 0 1 0 -0.02 0 0 0 0 0 0 0 0 0", "variance below"),
+        ("1 0 1 0 0 0 -0.02 0 0 0 0 0 0 0", "lorentzian below"),
+        ("0 0 1 0 0.02 0 0 0 0 0 0 0 0 0", "absent"),
+        ("1 0 1 1 0.02 0 0 0 0 0 0 0 0 0", "satellite"),
+        ("1 0 1 0 0 0 0 0 0 0 0.1 0 0 0", "Del_U"),
+    ] {
+        let (phase, _, dropped) = single(7, &[line]);
+        assert!(!phase.contains_key("single"), "{line}");
+        assert!(dropped.contains(reason), "{line}: {dropped}");
+    }
+    let own = " 0 0.02 0 0 0 0 0 0 0 0 0";
+    let (phase, _, dropped) = single(7, &[&format!("1 0 1{own}"), &format!("0 1 1{own}")]);
+    assert_eq!(phase["single"].to_string(), "[[1, 0, 1]]");
+    assert!(dropped.contains("equivalent"), "{dropped}");
+}
+
+#[test]
+fn single_reflections_count_with_npr_7_only() {
+    let line = "1 0 1 0 0.02 0 0 0 0 0 0 0 0 0";
+    let (phase, _, dropped) = single(5, &[line]);
+    assert!(!phase.contains_key("single"));
+    assert!(dropped.contains("Npr"), "{dropped}");
+}

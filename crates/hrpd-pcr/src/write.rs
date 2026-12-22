@@ -386,6 +386,7 @@ fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
             Block::Coded(values) => coded(f, values)?,
             Block::Shifts(values, model) => coded_with(f, values, model.item)?,
             Block::Pairs(values) => line(f, pairs(values))?,
+            Block::Special(hkl, own) => line(f, hkl.item.iter().copied().chain(pairs(own)))?,
         }
     }
     Ok(())

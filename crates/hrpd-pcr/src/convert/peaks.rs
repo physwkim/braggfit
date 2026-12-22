@@ -20,7 +20,8 @@ fn value(param: Param) -> f64 {
     param.item.value.get()
 }
 
-fn function(setting: &Setting, contribution: &Contribution) -> i32 {
+/// `Npr` of the phase.
+pub fn function(setting: &Setting, contribution: &Contribution) -> i32 {
     match contribution.control.item.npr {
         0 => setting.pattern.control.item.npr,
         own => own,

@@ -120,7 +120,9 @@ impl Links {
         let is_term = |label: &str| {
             let coefficient = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
             ["march", "strain_mixing"].contains(&label)
-                || ["size_", "shift_"].iter().any(|p| label.starts_with(p))
+                || ["size_", "shift_", "variance_", "lorentzian_"]
+                    .iter()
+                    .any(|p| label.starts_with(p))
                 || label.strip_prefix('s').is_some_and(coefficient)
         };
         for phase in phases {

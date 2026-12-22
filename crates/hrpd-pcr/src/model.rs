@@ -422,13 +422,15 @@ pub enum Block {
     Shifts(Vec<Param>, At<i32>),
     /// Values and codewords in turn on one line.
     Pairs(Vec<Param>),
+    /// `h k l nvk` of a reflection and what it has of its own, in pairs.
+    Special(At<Vec<Number>>, Vec<Param>),
 }
 
 impl Block {
     #[must_use]
     pub fn line(&self) -> usize {
         match self {
-            Self::Plain(values) => values.line,
+            Self::Plain(values) | Self::Special(values, _) => values.line,
             Self::Coded(values) | Self::Shifts(values, _) | Self::Pairs(values) => {
                 values.first().map_or(0, |v| v.line)
             }
