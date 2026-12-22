@@ -1,0 +1,66 @@
+COMM Made-up mixture of a cubic and a hexagonal oxide
+! Not from any program or data set.
+!Job Npr Nph Nba Nex Nsc Nor Dum Iwg Ilo Ias Res Ste Nre Cry Uni Cor Opt Aut
+   0   7   2   4   1   1   1   0   0   0   0   0   0   1   0   0   0   0   1
+!Ipr Ppl Ioc Mat Pcr Ls1 Ls2 Ls3 NLI Prf Ins Rpa Sym Hkl Fou Sho Ana
+   0   0   0   1   0   0   0   0   0   1   0   0   0   0   0   0   0
+!Lambda1  Lambda2    Ratio    Bkpos    Wdt    Cthm     muR   AsyLim   Rpolarz
+ 1.540600 1.544400  0.50000   50.000  20.000  0.8000  0.0000   60.00    0.0000
+!NCY  Eps  R_at  R_an  R_pr  R_gl     Thmin       Step       Thmax    PSD    Sent0
+ 10  0.10  0.90  0.90  0.90  0.90     20.0000   0.020000   100.0000   0.000   0.000
+!2Theta/TOF/E(Kev)   Background
+       20.0000       100.0000        171.00
+       45.0000        80.0000        181.00
+       60.0000        70.0000          0.00
+      100.0000        75.0000          0.00
+! Excluded regions
+       30.00       31.50
+! Additional scattering factors
+zr     -0.18600    2.24500   2
+!
+      16    !Number of refined parameters
+!  Zero    Code    SyCos    Code   SySin    Code  Lambda     Code MORE
+  0.01200   21.0 -0.03000   31.0  0.00000    0.0 0.000000    0.00   0
+Cubic
+!Nat Dis Ang Pr1 Pr2 Pr3 Jbt Irf Isy Str Furth       ATZ    Nvk Npr More
+   3   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0
+F m -3 m                 <--Space group symbol
+!Atom   Typ       X        Y        Z     Biso       Occ     In Fin N_t Spc
+Zr      ZR      0.00000  0.00000  0.00000  0.40000   0.01500   0   0   0    0
+                  0.00     0.00     0.00    41.00    51.00
+Y       Y       0.00000  0.00000  0.00000  0.40000   0.00500   0   0   0    0
+                  0.00     0.00     0.00    41.00   -51.00
+O       O       0.25000  0.25000  0.25000  0.60000   0.04000   0   0   0    0
+                  0.00     0.00     0.00    40.50     0.00
+!  Scale          Shape1      Bov      Str1      Str2      Str3   Strain-Model
+ 0.1200000E-02   0.00000   0.00000   0.00000   0.00000   0.00000       0
+      11.00000     0.000     0.000     0.000     0.000     0.000
+!       U            V            W             X            Y         GauSiz      LorSiz    Size-Model
+     0.012000    -0.010000     0.009000     0.050000     0.040000     0.000000     0.000000       0
+        71.00         0.00        61.00        81.00         0.00         0.00         0.00
+!     a          b         c        alpha      beta       gamma
+   5.140000   5.140000   5.140000  90.000000  90.000000  90.000000
+   91.00000   91.00000   91.00000    0.00000    0.00000    0.00000
+!  Pref1    Pref2      Asy1     Asy2     Asy3     Asy4      S_L      D_L
+  1.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000  0.03000
+     0.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00
+Hexagonal
+!Nat Dis Ang Pr1 Pr2 Pr3 Jbt Irf Isy Str Furth       ATZ    Nvk Npr More
+   2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0
+P 63 m c
+Zn      ZN      0.33333  0.66667  0.00000  0.50000   0.16667   0   0   0    0
+                  0.00     0.00     0.00   121.00     0.00
+O       O       0.33333  0.66667  0.38200  0.70000   0.16667   0   0   0    0
+                  0.00     0.00   131.00     0.00     0.00
+ 0.3000000E-03   0.00000   0.00000   0.00000   0.00000   0.00000       0
+     101.00000     0.000     0.000     0.000     0.000     0.000
+     0.012000    -0.010000     0.009000     0.050000     0.040000     0.000000     0.000000       0
+        71.00         0.00        61.00        81.00         0.00         0.00         0.00
+   3.250000   3.250000   5.207000  90.000000  90.000000 120.000000
+  141.00000  141.00000  151.00000    0.00000    0.00000  141.00000
+  0.90000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000  0.03000
+   161.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00
+! Limits for selected parameters (+ steps & BoundCond for SA)
+  13    0.3000     0.4500     0.0000    0  Z_O
+!  2Th1/TOF1    2Th2/TOF2  Pattern to plot
+      20.000     100.000       1

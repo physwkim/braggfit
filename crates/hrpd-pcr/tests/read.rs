@@ -1,0 +1,141 @@
+use hrpd_pcr::{Background, Layout, Pcr};
+
+const SINGLE: &str = include_str!("data/two-phases.pcr");
+const MULTI: &str = include_str!("data/two-patterns.pcr");
+
+fn read(text: &str) -> Pcr {
+    let reading = Pcr::parse(text).unwrap();
+    assert!(reading.remarks.is_empty(), "{:?}", reading.remarks);
+    reading.pcr
+}
+
+/// `text` with the only occurrence of `old` changed.
+fn with(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old}");
+    text.replace(old, new)
+}
+
+fn reason(text: &str) -> String {
+    Pcr::parse(text).unwrap_err().to_string()
+}
+
+fn line_of(text: &str, part: &str) -> usize {
+    1 + text.lines().position(|l| l.contains(part)).unwrap()
+}
+
+#[test]
+fn printing_loses_nothing() {
+    for text in [SINGLE, MULTI] {
+        let pcr = read(text);
+        assert_eq!(read(&pcr.to_string()), pcr);
+    }
+}
+
+#[test]
+fn single_pattern_with_two_phases() {
+    let pcr = read(SINGLE);
+    assert_eq!(pcr.layout, Layout::Single);
+    let [pattern] = &pcr.patterns[..] else {
+        panic!("one pattern")
+    };
+    assert_eq!(pattern.range.item.max.get(), 100.0);
+    assert_eq!(pattern.excluded[0].item.map(|v| v.get()), [30.0, 31.5]);
+    assert_eq!(pattern.scattering[0].item.dfpp.get(), 2.245);
+    assert_eq!(pattern.shifts.sycos.item.value.get(), -0.03);
+    assert!(matches!(&pattern.background, Background::Linear(points) if points.len() == 4));
+    let names: Vec<_> = pcr.phases.iter().map(|p| p.name.item.as_str()).collect();
+    assert_eq!(names, ["Cubic", "Hexagonal"]);
+    assert_eq!(pcr.phases[0].space_group.item, "F m -3 m");
+    assert_eq!(pcr.phases[0].atoms.len(), 3);
+    assert_eq!(pcr.limits[0].item.parameter, 13);
+}
+
+#[test]
+fn a_codeword_is_a_number_and_a_multiplier() {
+    let pcr = read(SINGLE);
+    let occ = pcr.phases[0].atoms[1].site.occ;
+    assert_eq!((occ.item.parameter(), occ.item.multiplier()), (5, -1.0));
+    let biso = pcr.phases[0].atoms[2].site.biso;
+    assert_eq!((biso.item.parameter(), biso.item.multiplier()), (4, 0.5));
+    assert!(!pcr.phases[0].atoms[0].site.x.item.is_refined());
+    assert_eq!(biso.line, line_of(SINGLE, "40.50") - 1);
+}
+
+#[test]
+fn phases_contribute_to_the_patterns_that_name_them() {
+    let pcr = read(MULTI);
+    assert_eq!(pcr.layout, Layout::Multi);
+    assert_eq!(pcr.patterns[1].data.as_ref().unwrap().item, "second.dat");
+    assert_eq!(pcr.patterns[0].weight.unwrap().item.get(), 0.6);
+    let there: Vec<Vec<bool>> = (pcr.phases.iter())
+        .map(|p| p.contributions.iter().map(Option::is_some).collect())
+        .collect();
+    assert_eq!(there, [[true, true], [false, true]]);
+    let second = pcr.phases[0].contributions[1].as_ref().unwrap();
+    assert_eq!(second.widths.u.item.value.get(), 0.002);
+}
+
+#[test]
+fn numbers_may_touch_when_the_second_is_negative() {
+    let text = with(
+        SINGLE,
+        "     0.012000    -0.010000     0.009000     0.050000     0.040000     0.000000     0.000000       0\n        71.00         0.00        61.00        81.00         0.00         0.00         0.00\n!     a ",
+        "     0.012000-0.010000     0.009000     0.050000     0.040000     0.000000     0.000000       0\n        71.00         0.00        61.00        81.00         0.00         0.00         0.00\n!     a ",
+    );
+    assert_eq!(read(&text), read(SINGLE));
+}
+
+#[test]
+fn an_error_names_line_and_item() {
+    let text = with(
+        SINGLE,
+        "5.140000   5.140000   5.140000",
+        "5.140000   5.14x000   5.140000",
+    );
+    let line = line_of(&text, "5.14x");
+    assert_eq!(
+        reason(&text).split(": ").take(2).collect::<Vec<_>>(),
+        [&format!("line {line}"), "b"]
+    );
+    let text = with(
+        SINGLE,
+        "F m -3 m                 <--Space group symbol\n",
+        "",
+    );
+    assert!(reason(&text).starts_with("line "));
+}
+
+#[test]
+fn what_the_reader_cannot_hold_is_refused() {
+    let line_4 = "   0   7   2   4   1   1   1   0   0   0   0   0   0   1   0   0   0   0   1";
+    let line = line_of(SINGLE, line_4);
+    for (index, value, item) in [(14, "1", "Cry"), (15, "1", "Uni"), (0, "9", "Job")] {
+        let mut items: Vec<&str> = line_4.split_whitespace().collect();
+        items[index] = value;
+        let text = with(SINGLE, line_4, &items.join(" "));
+        let reason = reason(&text);
+        assert!(
+            reason.starts_with(&format!("line {line}: {item}")),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn an_older_file_has_no_axial_terms() {
+    let text = with(
+        SINGLE,
+        "  0.90000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000  0.03000\n   161.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00",
+        "  0.90000  0.00000  0.00000  0.00000  0.00000  0.00000\n   161.00     0.00     0.00     0.00     0.00     0.00",
+    );
+    let pcr = read(&text);
+    let axial = |phase: usize| pcr.phases[phase].contributions[0].as_ref().unwrap().axial;
+    assert_eq!([axial(0), axial(1)], [true, false]);
+    assert_eq!(read(&pcr.to_string()), pcr);
+    let text = with(
+        &text,
+        "  0.90000  0.00000  0.00000  0.00000  0.00000  0.00000\n",
+        "  0.90000  0.00000  0.00000  0.00000  0.00000  0.00000 0.02\n",
+    );
+    assert!(reason(&text).contains("D_L"));
+}

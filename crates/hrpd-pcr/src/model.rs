@@ -1,0 +1,417 @@
+//! What a control file says, for constant wavelength powder patterns.
+//!
+//! The numbers of patterns, phases, atoms and so on are the lengths of the lists. Fields bear
+//! the names of the FullProf manual.
+
+use crate::text::{At, Issue, Number};
+
+/// A value and its codeword: 10 times the number of the refined parameter plus a multiplier,
+/// all with the sign of the multiplier; zero is fixed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Coded {
+    pub value: Number,
+    pub code: Number,
+}
+
+impl Coded {
+    /// Number of the refined parameter; 0 is no parameter.
+    #[must_use]
+    pub fn parameter(&self) -> u32 {
+        // Saturates; no program has that many parameters.
+        (self.code.get().abs() / 10.0) as u32
+    }
+
+    /// By how much the value moves with the refined parameter.
+    #[must_use]
+    pub fn multiplier(&self) -> f64 {
+        let code = self.code.get();
+        let multiplier = code.abs() - 10.0 * f64::from(self.parameter());
+        // The subtraction leaves digits the file does not have.
+        code.signum() * (1.0e6 * multiplier).round() / 1.0e6
+    }
+
+    #[must_use]
+    pub fn is_refined(&self) -> bool {
+        self.code.get() != 0.0
+    }
+}
+
+pub type Param = At<Coded>;
+
+macro_rules! record {
+    ($(#[$doc:meta])* $name:ident: $type:ty { $($field:ident $label:literal,)* }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        pub struct $name {
+            $(pub $field: $type,)*
+        }
+
+        impl $name {
+            pub const LABELS: &'static [&'static str] = &[$($label),*];
+
+            #[must_use]
+            pub fn get(&self, label: &str) -> Option<$type> {
+                match label {
+                    $($label => Some(self.$field),)*
+                    _ => None,
+                }
+            }
+
+            /// The labels `find` knows nothing of keep their default.
+            pub(crate) fn find(find: impl Fn(&str) -> Option<$type>) -> Self {
+                Self {
+                    $($field: find($label).unwrap_or_default(),)*
+                }
+            }
+
+            #[must_use]
+            pub fn values(&self) -> Vec<$type> {
+                vec![$(self.$field),*]
+            }
+        }
+    };
+}
+
+record! {
+    /// Line 4, what holds for all patterns.
+    Control: i32 {
+        dum "Dum", ias "Ias", cry "Cry", opt "Opt", aut "Aut",
+    }
+}
+record! {
+    /// Line 4 of one pattern.
+    PatternControl: i32 {
+        job "Job", npr "Npr", nor "Nor", iwg "Iwg", ilo "Ilo", res "Res", ste "Ste", uni "Uni",
+        cor "Cor", anm "Anm", int "Int",
+    }
+}
+record! {
+    /// Line 7, what holds for all patterns.
+    Output: i32 {
+        mat "Mat", pcr "Pcr", nli "NLI", rpa "Rpa", sym "Sym", sho "Sho",
+    }
+}
+record! {
+    /// Line 7 of one pattern.
+    PatternOutput: i32 {
+        ipr "Ipr", ppl "Ppl", ioc "Ioc", ls1 "Ls1", ls2 "Ls2", ls3 "Ls3", prf "Prf", ins "Ins",
+        hkl "Hkl", fou "Fou", ana "Ana",
+    }
+}
+record! {
+    /// Line 8.
+    Optics: Number {
+        lambda1 "Lambda1", lambda2 "Lambda2", ratio "Ratio", bkpos "Bkpos", wdt "Wdt",
+        cthm "Cthm", mu_r "muR", asy_lim "AsyLim", rpolarz "Rpolarz", second_mu_r "2nd-muR",
+    }
+}
+record! {
+    /// Line 9, what holds for all patterns.
+    Cycles: Number {
+        ncy "NCY", eps "Eps", r_at "R_at", r_an "R_an", r_pr "R_pr", r_gl "R_gl",
+    }
+}
+record! {
+    /// Line 9 of one pattern.
+    Range: Number {
+        min "Thmin", step "Step", max "Thmax", psd "PSD", sent0 "Sent0",
+    }
+}
+record! {
+    /// Line 14.
+    Shifts: Param {
+        zero "Zero", sycos "SyCos", sysin "SySin", lambda "Lambda",
+    }
+}
+record! {
+    /// Line 15.
+    Microabsorption: Param {
+        p0 "P0", cp "Cp", tau "Tau",
+    }
+}
+record! {
+    /// Line 19, what holds for all patterns.
+    PhaseControl: i32 {
+        dis "Dis", ang "Ang", jbt "Jbt", isy "Isy", str "Str", nvk "Nvk",
+    }
+}
+record! {
+    /// Line 19-1, what holds for all patterns.
+    PhaseExtra: i32 {
+        jvi "Jvi", jdi "Jdi", hel "Hel", sol "Sol", mom "Mom", ter "Ter", domains "N_Domains",
+    }
+}
+record! {
+    /// Lines 19 to 19-1 of one pattern, the integers.
+    ContributionControl: i32 {
+        irf "Irf", npr "Npr", jtyp "Jtyp", nsp_ref "Nsp_Ref", ph_shift "Ph_Shift",
+    }
+}
+record! {
+    /// Lines 19 to 19-1 of one pattern, the real numbers.
+    Orientation: Number {
+        pr1 "Pr1", pr2 "Pr2", pr3 "Pr3", brind "Brind", rmu_a "RMua", rmu_b "RMub",
+        rmu_c "RMuc",
+    }
+}
+record! {
+    /// Line 26.
+    Sample: Param {
+        scale "Scale", shape1 "Shape1", bov "Bov", str1 "Str1", str2 "Str2", str3 "Str3",
+    }
+}
+record! {
+    /// Line 27.
+    Widths: Param {
+        u "U", v "V", w "W", x "X", y "Y", gau_siz "GauSiz", lor_siz "LorSiz",
+    }
+}
+record! {
+    /// Line 29.
+    Cell: Param {
+        a "a", b "b", c "c", alpha "alpha", beta "beta", gamma "gamma",
+    }
+}
+record! {
+    /// Line 30.
+    Shape: Param {
+        pref1 "Pref1", pref2 "Pref2", asy1 "Asy1", asy2 "Asy2", asy3 "Asy3", asy4 "Asy4",
+        s_l "S_L", d_l "D_L",
+    }
+}
+record! {
+    /// Line 25 of an atom.
+    Site: Param {
+        x "X", y "Y", z "Z", biso "Biso", occ "Occ",
+    }
+}
+record! {
+    /// The dimensionless β of an atom with N_t = 2.
+    Beta: Param {
+        b11 "B11", b22 "B22", b33 "B33", b12 "B12", b13 "B13", b23 "B23",
+    }
+}
+
+/// Which of the two arrangements of the same items the file has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// One pattern, whose items stand on the lines of the common ones.
+    Single,
+    /// `NPATT` patterns with lines of their own.
+    Multi,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pcr {
+    /// The first line; it begins with COMM in the single layout.
+    pub title: At<String>,
+    pub layout: Layout,
+    pub control: At<Control>,
+    pub output: At<Output>,
+    /// `VARY` and `FIX` lines.
+    pub commands: Vec<At<String>>,
+    pub cycles: At<Cycles>,
+    /// Number of refined parameters.
+    pub refined: At<i32>,
+    pub patterns: Vec<Pattern>,
+    pub phases: Vec<Phase>,
+    pub limits: Vec<At<Limit>>,
+    /// The parts of the patterns to plot.
+    pub plots: Vec<At<Vec<Number>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    /// Whether the pattern takes part, and its weight; the single layout has neither.
+    pub active: At<bool>,
+    pub weight: Option<At<Number>>,
+    pub control: At<PatternControl>,
+    /// Name of the data file; only the multi layout has it.
+    pub data: Option<At<String>>,
+    /// Name of the resolution file, there when `Res` is not zero.
+    pub resolution: Option<At<String>>,
+    pub output: At<PatternOutput>,
+    /// Name of a file with points of the profile, there when `Ipr` is −2.
+    pub points: Option<At<String>>,
+    pub optics: At<Optics>,
+    /// All zero when the file leaves it to the data.
+    pub range: At<Range>,
+    pub background: Background,
+    pub excluded: Vec<At<[Number; 2]>>,
+    pub scattering: Vec<At<Scattering>>,
+    pub shifts: Shifts,
+    pub microabsorption: Option<Microabsorption>,
+    /// `Iscale Idif`, there when `Ppl` is 1.
+    pub plot: Option<At<Vec<i32>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Background {
+    /// In powers of 2θ/Bkpos − 1: 6 coefficients, 12 with `Nba` = −3, 18 with −4.
+    Polynomial(Vec<Param>),
+    /// `Nba` = −5, 24 coefficients.
+    Chebyshev(Vec<Param>),
+    /// `Nba` = −1: Σ amplitude·sin(Qr)/(Qr) in addition to the polynomial.
+    Debye {
+        polynomial: Vec<Param>,
+        amplitudes: Vec<Param>,
+        distances: Vec<Param>,
+    },
+    /// `Nba` = 1: a file, changed by four coefficients.
+    File(Vec<Param>),
+    /// `Nba` = −2: a file, changed by Fourier filtering.
+    Filter(At<Vec<i32>>),
+    /// `Nba` above 1: straight lines between points.
+    Linear(Vec<Point>),
+    /// `Nba` below −5.
+    Spline(Vec<Point>),
+}
+
+impl Background {
+    /// Line the background begins on.
+    #[must_use]
+    pub fn line(&self) -> usize {
+        match self {
+            Self::Polynomial(values)
+            | Self::Chebyshev(values)
+            | Self::File(values)
+            | Self::Debye {
+                polynomial: values, ..
+            } => values.first().map_or(0, |v| v.line),
+            Self::Filter(window) => window.line,
+            Self::Linear(points) | Self::Spline(points) => {
+                points.first().map_or(0, |p| p.value.line)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub two_theta: Number,
+    pub value: Param,
+}
+
+/// Line 12, an entry of the scattering factors.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scattering {
+    pub name: String,
+    /// f′, or the scattering length of neutrons.
+    pub dfp: Number,
+    pub dfpp: Number,
+    pub ity: i32,
+    pub form: Form,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Form {
+    /// From the program's tables.
+    Tabulated,
+    /// Coefficients of Gaussians and a constant.
+    Gaussians(At<Vec<Number>>),
+    /// f by sinθ/λ.
+    Table(Vec<At<[Number; 2]>>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Phase {
+    pub name: At<String>,
+    /// The lines from `COMMANDS` to `END_COMMANDS`, without these two.
+    pub commands: Vec<At<String>>,
+    pub control: At<PhaseControl>,
+    pub atz: Number,
+    pub extra: Option<At<PhaseExtra>>,
+    /// One per pattern; `None` where the phase does not contribute.
+    pub contributions: Vec<Option<Contribution>>,
+    /// `DIS_MAX ANG_MAX BVS` and what follows it.
+    pub bonds: Vec<At<String>>,
+    pub space_group: At<String>,
+    pub symmetry: Option<Symmetry>,
+    pub atoms: Vec<Atom>,
+    /// `NAMEPAR VALUE CODE`, `Furth` lines.
+    pub user: Vec<(String, Param)>,
+    /// Restraints of distances and angles.
+    pub restraints: Vec<At<String>>,
+}
+
+/// Lines 23 to 24: the user's own operators.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Symmetry {
+    /// `Nsym Cen Laue`; Nsym is the number of operators.
+    pub header: At<[i32; 3]>,
+    pub operators: Vec<At<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Atom {
+    pub label: String,
+    pub kind: String,
+    pub site: Site,
+    /// `In Fin Spc`; the N_t between them is 2 with a `beta` and 0 without.
+    pub numbers: At<[i32; 3]>,
+    pub beta: Option<Beta>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Contribution {
+    pub control: At<ContributionControl>,
+    pub orientation: At<Orientation>,
+    pub sample: Sample,
+    pub strain_model: At<i32>,
+    pub widths: Widths,
+    pub size_model: At<i32>,
+    /// Ur, Vr, Wr, Eta0r, Xr of the split pseudo-Voigt function, `Npr` = 11.
+    pub right: Vec<Param>,
+    pub cell: Cell,
+    pub shape: Shape,
+    /// Whether the file has `S_L D_L`, which are zero otherwise.
+    pub axial: bool,
+    /// U2, V2, W2, there when `Ratio` is negative.
+    pub second: Vec<Param>,
+    /// SHP1 and SHP2, there when `Npr` is 4 or above 7.
+    pub shape_more: Vec<Param>,
+    /// Lines 34 to 38 and special reflections: shifts, sizes and strains that depend on hkl.
+    pub anisotropic: Vec<Block>,
+}
+
+/// A line of numbers, or one of values and one of their codewords.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Block {
+    Plain(At<Vec<Number>>),
+    Coded(Vec<Param>),
+    /// `Shift1 Shift2 Shift3 ModS`.
+    Shifts(Vec<Param>, At<i32>),
+    /// Values and codewords in turn on one line.
+    Pairs(Vec<Param>),
+}
+
+impl Block {
+    #[must_use]
+    pub fn line(&self) -> usize {
+        match self {
+            Self::Plain(values) => values.line,
+            Self::Coded(values) | Self::Shifts(values, _) | Self::Pairs(values) => {
+                values.first().map_or(0, |v| v.line)
+            }
+        }
+    }
+}
+
+/// Line 47: limits of a refined parameter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limit {
+    pub parameter: i32,
+    pub low: Number,
+    pub high: Number,
+    pub step: Number,
+    pub bound: i32,
+    pub name: String,
+}
+
+/// A file that could be read.
+#[derive(Clone, Debug)]
+pub struct Reading {
+    pub pcr: Pcr,
+    /// Items in the file that the program does not read.
+    pub remarks: Vec<Issue>,
+}

@@ -227,6 +227,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpd-pcr"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "thiserror",
+]
+
+[[package]]
 name = "hrpd-project"
 version = "0.1.0"
 dependencies = [

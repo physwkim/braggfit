@@ -1,0 +1,1214 @@
+//! From text to the structure.
+
+use crate::model::*;
+use crate::text::{At, Issue, Lines, Number, parse_number, split};
+
+type Result<T> = std::result::Result<T, Issue>;
+
+pub(crate) const LINE_4: &[&str] = &[
+    "Job", "Npr", "Nph", "Nba", "Nex", "Nsc", "Nor", "Dum", "Iwg", "Ilo", "Ias", "Res", "Ste",
+    "Nre", "Cry", "Uni", "Cor", "Opt", "Aut",
+];
+pub(crate) const LINE_4_COMMON: &[&str] = &["Nph", "Dum", "Ias", "Nre", "Cry", "Opt", "Aut"];
+pub(crate) const LINE_4_PATTERN: &[&str] = &[
+    "Job", "Npr", "Nba", "Nex", "Nsc", "Nor", "Iwg", "Ilo", "Res", "Ste", "Uni", "Cor", "Anm",
+    "Int",
+];
+pub(crate) const LINE_7: &[&str] = &[
+    "Ipr", "Ppl", "Ioc", "Mat", "Pcr", "Ls1", "Ls2", "Ls3", "NLI", "Prf", "Ins", "Rpa", "Sym",
+    "Hkl", "Fou", "Sho", "Ana",
+];
+pub(crate) const LINE_9: &[&str] = &[
+    "NCY", "Eps", "R_at", "R_an", "R_pr", "R_gl", "Thmin", "Step", "Thmax", "PSD", "Sent0",
+];
+pub(crate) const LINE_19: &[&str] = &[
+    "Nat", "Dis", "Ang", "Pr1", "Pr2", "Pr3", "Jbt", "Irf", "Isy", "Str", "Furth", "ATZ", "Nvk",
+    "Npr", "More",
+];
+pub(crate) const LINE_19_COMMON: &[&str] = &[
+    "Nat", "Dis", "Ang", "Jbt", "Isy", "Str", "Furth", "ATZ", "Nvk", "More",
+];
+pub(crate) const LINE_19_1: &[&str] = &[
+    "Jvi",
+    "Jdi",
+    "Hel",
+    "Sol",
+    "Mom",
+    "Ter",
+    "Brind",
+    "RMua",
+    "RMub",
+    "RMuc",
+    "Jtyp",
+    "Nsp_Ref",
+    "Ph_Shift",
+    "N_Domains",
+];
+
+/// Items that need not be whole numbers.
+const REAL: &[&str] = &[
+    "Eps", "R_at", "R_an", "R_pr", "R_gl", "Thmin", "Step", "Thmax", "PSD", "Sent0", "Pr1", "Pr2",
+    "Pr3", "ATZ", "Brind", "RMua", "RMub", "RMuc", "Ph_Shift",
+];
+
+struct Row {
+    line: usize,
+    names: &'static [&'static str],
+    values: Vec<Number>,
+}
+
+impl Row {
+    fn real(&self, name: &str) -> Option<Number> {
+        let index = self.names.iter().position(|n| *n == name)?;
+        self.values.get(index).copied()
+    }
+
+    fn int(&self, name: &str) -> Option<i32> {
+        self.real(name).map(|value| value.get() as i32)
+    }
+
+    fn count(&self, name: &str) -> Result<usize> {
+        let value = self.int(name).unwrap_or(0);
+        usize::try_from(value)
+            .map_err(|_| self.issue(name, format!("{value} is not a number of lines")))
+    }
+
+    fn at<T>(&self, item: T) -> At<T> {
+        At {
+            line: self.line,
+            item,
+        }
+    }
+
+    fn issue(&self, name: &str, reason: impl Into<String>) -> Issue {
+        Issue::new(self.line, name, reason)
+    }
+}
+
+fn whole(line: usize, name: &str, value: Number) -> Result<i32> {
+    let value = value.get();
+    if value.fract() == 0.0 && value.abs() <= f64::from(i32::MAX) {
+        Ok(value as i32)
+    } else {
+        Err(Issue::new(line, name, format!("{value} is not an integer")))
+    }
+}
+
+fn row(
+    lines: &mut Lines,
+    what: &str,
+    names: &'static [&'static str],
+    optional: usize,
+) -> Result<Row> {
+    let At { line, item: values } = lines.numbers(what, names, optional)?;
+    for (name, value) in names.iter().zip(&values) {
+        if !REAL.contains(name) {
+            whole(line, name, *value)?;
+        }
+    }
+    Ok(Row {
+        line,
+        names,
+        values,
+    })
+}
+
+fn code_names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| format!("code of {name}")).collect()
+}
+
+fn join(values: At<Vec<Number>>, codes: Vec<Number>) -> Vec<Param> {
+    let line = values.line;
+    let pairs = values.item.into_iter().zip(codes);
+    pairs
+        .map(|(value, code)| At {
+            line,
+            item: Coded { value, code },
+        })
+        .collect()
+}
+
+/// A line of values and a line of their codewords.
+fn coded(lines: &mut Lines, what: &str, names: &[&str]) -> Result<Vec<Param>> {
+    let values = lines.numbers(what, names, 0)?;
+    let codes = codes(lines, what, names)?;
+    Ok(join(values, codes))
+}
+
+fn codes(lines: &mut Lines, what: &str, names: &[&str]) -> Result<Vec<Number>> {
+    let names = code_names(names);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let codes = lines.numbers(&format!("codewords of {what}"), &names, 0)?;
+    Ok(codes.item)
+}
+
+/// Values and codewords in turn on one line.
+fn pairs(lines: &mut Lines, what: &str, names: &[&str]) -> Result<Vec<Param>> {
+    let codes = code_names(names);
+    let both: Vec<&str> = names
+        .iter()
+        .zip(&codes)
+        .flat_map(|(name, code)| [*name, code.as_str()])
+        .collect();
+    let read = lines.numbers(what, &both, 0)?;
+    Ok(pair_up(&read))
+}
+
+fn pair_up(read: &At<Vec<Number>>) -> Vec<Param> {
+    let line = read.line;
+    let (chunks, _) = read.item.as_chunks::<2>();
+    chunks
+        .iter()
+        .map(|&[value, code]| At {
+            line,
+            item: Coded { value, code },
+        })
+        .collect()
+}
+
+fn lookup(names: &'static [&'static str], values: Vec<Param>) -> impl Fn(&str) -> Option<Param> {
+    move |name| {
+        let index = names.iter().position(|n| *n == name)?;
+        values.get(index).copied()
+    }
+}
+
+fn integers(lines: &mut Lines, what: &str, names: &[&str]) -> Result<At<Vec<i32>>> {
+    let read = lines.numbers(what, names, 0)?;
+    let values = read.item.iter().zip(names);
+    let values = values.map(|(value, name)| whole(read.line, name, *value));
+    Ok(At {
+        line: read.line,
+        item: values.collect::<Result<_>>()?,
+    })
+}
+
+fn repeat<T>(count: usize, mut read: impl FnMut() -> Result<T>) -> Result<Vec<T>> {
+    // Not sized in advance: a damaged count may be anything.
+    let mut list = Vec::new();
+    for _ in 0..count {
+        list.push(read()?);
+    }
+    Ok(list)
+}
+
+fn text(lines: &mut Lines, what: &str) -> Result<At<String>> {
+    let line = lines.line(what)?;
+    Ok(line.at(line.text.trim().to_owned()))
+}
+
+fn name_of_file(lines: &mut Lines, what: &str) -> Result<At<String>> {
+    let (line, words) = lines.mixed(what, 1)?;
+    Ok(line.at(words.join(" ")))
+}
+
+impl Pcr {
+    /// Reads a control file.
+    ///
+    /// # Errors
+    ///
+    /// The first line that does not hold what belongs there, or that asks for something other
+    /// than a powder pattern of constant wavelength from nuclear or profile-matching phases.
+    pub fn parse(text: &str) -> std::result::Result<Reading, Issue> {
+        let mut lines = Lines::new(text);
+        let pcr = read(&mut lines)?;
+        while let Some(line) = lines.peek() {
+            lines.line("")?;
+            lines.remarks.push(Issue::new(
+                line.number,
+                "end of the file",
+                format!("not read: {}", line.text.trim()),
+            ));
+        }
+        Ok(Reading {
+            pcr,
+            remarks: lines.remarks,
+        })
+    }
+}
+
+/// What line 4 says of one pattern, with the numbers of lines to come.
+struct Head {
+    control: At<PatternControl>,
+    nba: i32,
+    nex: usize,
+    nsc: i32,
+}
+
+fn head(row: &Row) -> Result<Head> {
+    let control = PatternControl::find(|name| row.int(name));
+    if control.int != 0 {
+        return Err(row.issue(
+            "Int",
+            "refinement of integrated intensities is not supported",
+        ));
+    }
+    if control.uni != 0 {
+        let what = if control.uni == 1 {
+            "time of flight"
+        } else {
+            "energy"
+        };
+        return Err(row.issue("Uni", format!("{what} patterns are not supported")));
+    }
+    if !(0..=3).contains(&control.job) {
+        return Err(row.issue(
+            "Job",
+            format!("{} is not constant wavelength diffraction", control.job),
+        ));
+    }
+    if control.npr == 9 || control.npr == 10 || control.npr == 13 {
+        return Err(row.issue(
+            "Npr",
+            format!("{} is a time of flight function", control.npr),
+        ));
+    }
+    Ok(Head {
+        control: row.at(control),
+        nba: row.int("Nba").unwrap_or(0),
+        nex: row.count("Nex")?,
+        nsc: row.int("Nsc").unwrap_or(0),
+    })
+}
+
+fn read(lines: &mut Lines) -> Result<Pcr> {
+    let title = text(lines, "COMM")?;
+    let start = title.item.to_uppercase();
+    if start.starts_with("TITL") {
+        return Err(Issue::new(
+            title.line,
+            "TITL",
+            "files in command mode are not supported",
+        ));
+    }
+    let flags = if lines.peek().is_some_and(|l| l.first_word() == "NPATT") {
+        Some(pattern_flags(lines)?)
+    } else {
+        None
+    };
+    if flags.is_none() && !start.starts_with("COMM") {
+        return Err(Issue::new(
+            title.line,
+            "COMM",
+            "the first line of a file without NPATT does not begin with COMM",
+        ));
+    }
+    let layout = if flags.is_some() {
+        Layout::Multi
+    } else {
+        Layout::Single
+    };
+
+    let (common, heads) = if let Some(flags) = &flags {
+        let common = row(lines, "line of Nph", LINE_4_COMMON, 2)?;
+        powder(&common)?;
+        let heads = repeat(flags.len(), || {
+            head(&row(lines, "line of Job", LINE_4_PATTERN, 2)?)
+        })?;
+        (common, heads)
+    } else {
+        let row = row(lines, "line of Job", LINE_4, 2)?;
+        powder(&row)?;
+        let head = head(&row)?;
+        (row, vec![head])
+    };
+    let count = heads.len();
+    let nre = common.count("Nre")?;
+    let nph = common.count("Nph")?;
+
+    let mut data = vec![None; count];
+    if layout == Layout::Multi {
+        for file in &mut data {
+            *file = Some(name_of_file(lines, "name of the data file")?);
+        }
+    }
+    let mut resolutions = Vec::new();
+    for head in &heads {
+        resolutions.push(if head.control.item.res == 0 {
+            None
+        } else {
+            Some(name_of_file(lines, "name of the resolution file")?)
+        });
+    }
+
+    let (output, outputs) = match layout {
+        Layout::Single => {
+            let row = row(lines, "line of Ipr", LINE_7, 0)?;
+            let own = row.at(PatternOutput::find(|name| row.int(name)));
+            (row.at(Output::find(|name| row.int(name))), vec![own])
+        }
+        Layout::Multi => {
+            let common = row(lines, "line of Mat", Output::LABELS, 0)?;
+            let own = repeat(count, || {
+                let row = row(lines, "line of Ipr", PatternOutput::LABELS, 0)?;
+                Ok(row.at(PatternOutput::find(|name| row.int(name))))
+            })?;
+            (common.at(Output::find(|name| common.int(name))), own)
+        }
+    };
+
+    let mut files = Vec::new();
+    for own in &outputs {
+        files.push(if own.item.ipr != -2 {
+            None
+        } else if layout == Layout::Multi {
+            return Err(Issue::new(
+                own.line,
+                "Ipr",
+                "a file with points of the profile is not supported for several patterns",
+            ));
+        } else {
+            Some(name_of_file(lines, "name of the file with points")?)
+        });
+    }
+
+    let optics = repeat(count, || {
+        let read = lines.numbers("line of Lambda1", Optics::LABELS, 1)?;
+        let row = Row {
+            line: read.line,
+            names: Optics::LABELS,
+            values: read.item,
+        };
+        Ok(row.at(Optics::find(|name| row.real(name))))
+    })?;
+
+    let mut commands = Vec::new();
+    while let Some(line) = lines.peek().filter(|line| !line.is_numeric()) {
+        if !matches!(line.first_word().as_str(), "VARY" | "FIX") {
+            break;
+        }
+        commands.push(text(lines, "command")?);
+    }
+
+    let (cycles, ranges) = match layout {
+        Layout::Single => {
+            let row = row(lines, "line of NCY", LINE_9, 5)?;
+            if matches!(row.values.len(), 7 | 8) {
+                return Err(row.issue("line of NCY", "Thmax is missing"));
+            }
+            let range = row.at(Range::find(|name| row.real(name)));
+            (row.at(Cycles::find(|name| row.real(name))), vec![range])
+        }
+        Layout::Multi => {
+            let common = row(lines, "line of NCY", Cycles::LABELS, 0)?;
+            let own = repeat(count, || {
+                let row = row(lines, "line of Thmin", Range::LABELS, 2)?;
+                Ok(row.at(Range::find(|name| row.real(name))))
+            })?;
+            (common.at(Cycles::find(|name| common.real(name))), own)
+        }
+    };
+
+    let mut tables = Vec::new();
+    for head in &heads {
+        let points = if head.nba > 1 || head.nba < -5 {
+            repeat(head.nba.unsigned_abs() as usize, || background_point(lines))?
+        } else {
+            Vec::new()
+        };
+        let excluded = repeat(head.nex, || {
+            let read = lines.numbers("excluded region", &["low", "high"], 0)?;
+            Ok(At {
+                line: read.line,
+                item: [read.item[0], read.item[1]],
+            })
+        })?;
+        tables.push((points, excluded));
+    }
+    let mut factors = Vec::new();
+    for head in &heads {
+        factors.push(repeat(head.nsc.unsigned_abs() as usize, || {
+            scattering(lines, head)
+        })?);
+    }
+
+    let refined = integers(lines, "number of refined parameters", &["Maxs"])?;
+    let refined = At {
+        line: refined.line,
+        item: refined.item[0],
+    };
+
+    let mut patterns = Vec::new();
+    let flags = flags.unwrap_or_else(|| {
+        vec![(
+            At {
+                line: common.line,
+                item: true,
+            },
+            None,
+        )]
+    });
+    let all = flags.into_iter().zip(heads).zip(data).zip(resolutions);
+    let all = all
+        .zip(outputs)
+        .zip(files)
+        .zip(optics)
+        .zip(ranges)
+        .zip(tables);
+    for (item, scattering) in all.zip(factors) {
+        let ((((((((flag, head), data), resolution), output), file), optics), range), table) = item;
+        let (shifts, more) = shifts(lines)?;
+        let microabsorption = if more {
+            let values = pairs(lines, "line of P0", Microabsorption::LABELS)?;
+            Some(Microabsorption::find(lookup(
+                Microabsorption::LABELS,
+                values,
+            )))
+        } else {
+            None
+        };
+        let (points, excluded) = table;
+        patterns.push(Pattern {
+            active: flag.0,
+            weight: flag.1,
+            control: head.control,
+            data,
+            resolution,
+            output,
+            points: file,
+            optics,
+            range,
+            background: background(lines, head.nba, points)?,
+            excluded,
+            scattering,
+            shifts,
+            microabsorption,
+            plot: None,
+        });
+    }
+
+    let phases = repeat(nph, || phase(lines, layout, &patterns))?;
+    let limits = repeat(nre, || limit(lines))?;
+    for pattern in &mut patterns {
+        if pattern.output.item.ppl == 1 && lines.peek().is_some() {
+            pattern.plot = Some(integers(lines, "line of Iscale", &["Iscale", "Idif"])?);
+        }
+    }
+    let mut plots = Vec::new();
+    while lines.peek().is_some_and(|line| line.is_numeric()) {
+        plots.push(lines.numbers("range to plot", &["2Th1", "2Th2", "pattern"], 1)?);
+    }
+
+    Ok(Pcr {
+        title,
+        layout,
+        control: common.at(Control::find(|name| common.int(name))),
+        output,
+        commands,
+        cycles,
+        refined,
+        patterns,
+        phases,
+        limits,
+        plots,
+    })
+}
+
+fn powder(row: &Row) -> Result<()> {
+    if row.int("Cry").unwrap_or(0) != 0 {
+        return Err(row.issue(
+            "Cry",
+            "refinement of integrated intensities is not supported",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a pattern takes part, and its weight.
+type Flag = (At<bool>, Option<At<Number>>);
+
+/// `NPATT n`, whether each takes part, and `W_PAT`, their weights.
+fn pattern_flags(lines: &mut Lines) -> Result<Vec<Flag>> {
+    let (line, words) = lines.mixed("NPATT", 2)?;
+    let count = parse_number(line, "NPATT", words[1])?;
+    let count = whole(line.number, "NPATT", count)?;
+    // A pattern has a line of its own below, so there cannot be more of them than lines.
+    let count = usize::try_from(count)
+        .ok()
+        .filter(|count| (1..=lines.remaining()).contains(count))
+        .ok_or_else(|| Issue::new(line.number, "NPATT", format!("{count} patterns")))?;
+    let mut active = vec![line.at(true); count];
+    let flags = split(&words[2..]);
+    if !flags.is_empty() && flags.len() != count {
+        return Err(Issue::new(
+            line.number,
+            "NPATT",
+            format!("{} flags for {count} patterns", flags.len()),
+        ));
+    }
+    for (active, flag) in active.iter_mut().zip(flags) {
+        let flag = parse_number(line, "flag of a pattern", flag)?;
+        active.item = whole(line.number, "flag of a pattern", flag)? != 0;
+    }
+    let mut weights = vec![None; count];
+    if lines.peek().is_some_and(|l| l.first_word() == "W_PAT") {
+        let (line, words) = lines.mixed("W_PAT", 1 + count)?;
+        for (weight, word) in weights.iter_mut().zip(split(&words[1..])) {
+            *weight = Some(line.at(parse_number(line, "W_PAT", word)?));
+        }
+    }
+    Ok(active.into_iter().zip(weights).collect())
+}
+
+fn background_point(lines: &mut Lines) -> Result<Point> {
+    let read = lines.numbers("background point", &["position", "background", "code"], 1)?;
+    Ok(Point {
+        two_theta: read.item[0],
+        value: At {
+            line: read.line,
+            item: Coded {
+                value: read.item[1],
+                code: read.item.get(2).copied().unwrap_or_default(),
+            },
+        },
+    })
+}
+
+fn scattering(lines: &mut Lines, head: &Head) -> Result<At<Scattering>> {
+    const WHAT: &str = "scattering factor";
+    let (line, words) = lines.mixed(WHAT, 4)?;
+    let numbers = split(&words[1..]);
+    if numbers.len() < 3 {
+        return Err(Issue::new(line.number, WHAT, "ITY is missing"));
+    }
+    let ity = parse_number(line, "ITY", numbers[2])?;
+    let ity = whole(line.number, "ITY", ity)?;
+    let xray = matches!(head.control.item.job, 0 | 2);
+    let own = if xray { ity == 0 } else { ity == 1 };
+    let form = if !own {
+        Form::Tabulated
+    } else if head.nsc > 0 {
+        let names: &[&str] = if xray {
+            &["A1", "B1", "A2", "B2", "A3", "B3", "A4", "B4", "C"]
+        } else {
+            &["A", "a", "B", "b", "C", "c", "D"]
+        };
+        Form::Gaussians(lines.numbers("form factor", names, 0)?)
+    } else {
+        let mut table = Vec::new();
+        loop {
+            let read = lines.numbers("form factor", &["sin/lambda", "f"], 1)?;
+            if read.item.first().is_some_and(|s| s.get() == -100.0) {
+                break;
+            }
+            let Some(f) = read.item.get(1) else {
+                return Err(Issue::new(read.line, "form factor", "f is missing"));
+            };
+            table.push(At {
+                line: read.line,
+                item: [read.item[0], *f],
+            });
+        }
+        Form::Table(table)
+    };
+    Ok(line.at(Scattering {
+        name: words[0].to_owned(),
+        dfp: parse_number(line, "DFP", numbers[0])?,
+        dfpp: parse_number(line, "DFPP", numbers[1])?,
+        ity,
+        form,
+    }))
+}
+
+/// Line 14, and whether line 15 follows.
+fn shifts(lines: &mut Lines) -> Result<(Shifts, bool)> {
+    let names = [
+        "Zero", "code", "SyCos", "code", "SySin", "code", "Lambda", "code", "More",
+    ];
+    let read = lines.numbers("line of Zero", &names, 3)?;
+    if read.item.len() == 7 {
+        return Err(Issue::new(read.line, "Lambda", "its code is missing"));
+    }
+    let more = match read.item.get(8) {
+        Some(more) => whole(read.line, "More", *more)? != 0,
+        None => false,
+    };
+    let shifts = Shifts::find(lookup(Shifts::LABELS, pair_up(&read)));
+    Ok((shifts, more))
+}
+
+const TERMS: [&str; 6] = ["1st", "2nd", "3rd", "4th", "5th", "6th"];
+
+fn background(lines: &mut Lines, nba: i32, points: Vec<Point>) -> Result<Background> {
+    let mut six = |count: usize| -> Result<Vec<Param>> {
+        let blocks = repeat(count, || coded(lines, "background", &TERMS))?;
+        Ok(blocks.concat())
+    };
+    Ok(match nba {
+        0 => Background::Polynomial(six(1)?),
+        -3 => Background::Polynomial(six(2)?),
+        -4 => Background::Polynomial(six(3)?),
+        -5 => Background::Chebyshev(six(4)?),
+        -1 => Background::Debye {
+            polynomial: six(1)?,
+            amplitudes: six(1)?,
+            distances: six(1)?,
+        },
+        1 => Background::File(coded(
+            lines,
+            "background from a file",
+            &["b1", "b2", "b3", "b4"],
+        )?),
+        -2 => Background::Filter(integers(lines, "background filter", &["FWINDOW"])?),
+        2.. => Background::Linear(points),
+        _ => Background::Spline(points),
+    })
+}
+
+fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phase> {
+    let name = text(lines, "name of the phase")?;
+    let mut commands = Vec::new();
+    if lines.peek().is_some_and(|l| l.first_word() == "COMMANDS") {
+        lines.line("COMMANDS")?;
+        loop {
+            let line = lines.line("END_COMMANDS")?;
+            let word = line.first_word();
+            if word == "END_COMMANDS" || word == "END" {
+                break;
+            }
+            commands.push(line.at(line.text.trim().to_owned()));
+        }
+    }
+
+    let names = match layout {
+        Layout::Single => LINE_19,
+        Layout::Multi => LINE_19_COMMON,
+    };
+    let first = row(lines, "line of Nat", names, 0)?;
+    let control = PhaseControl::find(|name| first.int(name));
+    supported(&first, &control)?;
+    let nat = first.count("Nat")?;
+    let furth = first.count("Furth")?;
+
+    let second = if first.int("More") == Some(0) {
+        None
+    } else {
+        Some(match layout {
+            Layout::Single => row(lines, "line of Jvi", LINE_19_1, 8)?,
+            Layout::Multi => row(lines, "line of Jvi", PhaseExtra::LABELS, 1)?,
+        })
+    };
+    let extra = second
+        .as_ref()
+        .map(|row| row.at(PhaseExtra::find(|name| row.int(name))));
+    if let Some(At { line, item }) = extra {
+        for (label, value) in [("Hel", item.hel), ("Mom", item.mom)] {
+            if value != 0 {
+                return Err(Issue::new(
+                    line,
+                    label,
+                    "magnetic options are not supported",
+                ));
+            }
+        }
+    }
+
+    let mut heads = Vec::new();
+    match layout {
+        Layout::Single => {
+            let find = |name: &str| {
+                let more = second.as_ref().and_then(|row| row.real(name));
+                first.real(name).or(more)
+            };
+            let control = ContributionControl::find(|name| find(name).map(|v| v.get() as i32));
+            let orientation = first.at(Orientation::find(find));
+            heads.push(Some((first.at(control), orientation)));
+        }
+        Layout::Multi => {
+            let names: Vec<String> = (1..=patterns.len())
+                .map(|i| format!("pattern {i}"))
+                .collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let flags = integers(lines, "contributions to the patterns", &names)?;
+            for flag in flags.item {
+                if flag == 0 {
+                    heads.push(None);
+                    continue;
+                }
+                let row = row(lines, "line of Irf", ContributionControl::LABELS, 2)?;
+                let control = row.at(ContributionControl::find(|name| row.int(name)));
+                let read = self::row(lines, "line of Pr1", Orientation::LABELS, 0)?;
+                let orientation = read.at(Orientation::find(|name| read.real(name)));
+                heads.push(Some((control, orientation)));
+            }
+        }
+    }
+
+    let jdi = extra.map_or(0, |extra| extra.item.jdi);
+    let bonds = if matches!(jdi.abs(), 3 | 4) {
+        bonds(lines)?
+    } else {
+        Vec::new()
+    };
+
+    let space_group = space_group(lines)?;
+    let symmetry = if control.isy == 0 {
+        None
+    } else {
+        Some(symmetry(lines)?)
+    };
+    let atoms = repeat(nat, || atom(lines))?;
+
+    let mut contributions = Vec::new();
+    for (head, pattern) in heads.into_iter().zip(patterns) {
+        contributions.push(match head {
+            Some((own, orientation)) => Some(contribution(
+                lines,
+                own,
+                orientation,
+                pattern,
+                &control,
+                extra.map_or(0, |extra| extra.item.sol),
+            )?),
+            None => None,
+        });
+    }
+
+    let user = repeat(furth, || {
+        let (line, words) = lines.mixed("user's parameter", 3)?;
+        let numbers = split(&words[1..]);
+        let value = parse_number(line, "value", numbers[0])?;
+        let code = parse_number(line, "code", numbers[1])?;
+        Ok((words[0].to_owned(), line.at(Coded { value, code })))
+    })?;
+    let restraints = first.count("Dis")? + first.count("Ang")?;
+    let restraints = repeat(restraints, || text(lines, "restraint"))?;
+
+    Ok(Phase {
+        name,
+        commands,
+        control: first.at(control),
+        atz: first.real("ATZ").unwrap_or_default(),
+        extra,
+        contributions,
+        bonds,
+        space_group,
+        symmetry,
+        atoms,
+        user,
+        restraints,
+    })
+}
+
+fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
+    let kind = match control.jbt {
+        0 | 2 | 3 => None,
+        -3 | -2 => Some("profile matching with structure factors is"),
+        4 => Some("rigid bodies are"),
+        7 | -7 => Some("superspace structures are"),
+        6 | -6 => Some("this kind of phase, which the manual does not describe, is"),
+        _ => Some("magnetic structures are"),
+    };
+    if let Some(kind) = kind {
+        return Err(row.issue("Jbt", format!("{}: {kind} not supported", control.jbt)));
+    }
+    if control.nvk != 0 {
+        return Err(row.issue("Nvk", "propagation vectors are not supported"));
+    }
+    if !(-1..=1).contains(&control.isy) {
+        return Err(row.issue(
+            "Isy",
+            format!("{}: basis functions are not supported", control.isy),
+        ));
+    }
+    Ok(())
+}
+
+/// `DIS_MAX ANG_MAX BVS`, with BVS `N_cat N_an Tol` and the names of the ions.
+fn bonds(lines: &mut Lines) -> Result<Vec<At<String>>> {
+    let mut bonds = vec![text(lines, "line of Max_dst")?];
+    if bonds[0].item.to_uppercase().contains("BVS") {
+        let line = lines.numbers("numbers of ions", &["cations", "anions", "tolerance"], 1)?;
+        let counts = [line.item[0], line.item[1]];
+        let printed: Vec<String> = line.item.iter().map(ToString::to_string).collect();
+        bonds.push(At {
+            line: line.line,
+            item: printed.join(" "),
+        });
+        for (count, what) in counts.into_iter().zip(["cations", "anions"]) {
+            if count.get() > 0.0 {
+                bonds.push(text(lines, what)?);
+            }
+        }
+    }
+    Ok(bonds)
+}
+
+fn space_group(lines: &mut Lines) -> Result<At<String>> {
+    let line = lines.line("space group")?;
+    let end = line.text.find(['<', '!', '#']).unwrap_or(line.text.len());
+    let text = line.text[..end].trim();
+    let symbol: String = if line.first_word() == "HALL" {
+        text.to_owned()
+    } else {
+        // A comment may stand from the 21st column on.
+        let columns: String = line.text[..end].chars().take(20).collect();
+        columns.trim().to_owned()
+    };
+    if !symbol.starts_with(|c: char| c.is_ascii_alphabetic() || c == '-') {
+        return Err(Issue::new(
+            line.number,
+            "space group",
+            format!("{text:?} is not a symbol"),
+        ));
+    }
+    Ok(line.at(symbol))
+}
+
+fn symmetry(lines: &mut Lines) -> Result<Symmetry> {
+    let header = integers(lines, "line of Nsym", &["Nsym", "Cen", "Laue", "MagMat"])?;
+    let [nsym, cen, laue, magnetic] = header.item[..] else {
+        unreachable!("four names were asked for");
+    };
+    let count = usize::try_from(nsym).map_err(|_| {
+        Issue::new(
+            header.line,
+            "Nsym",
+            format!("{nsym} is not a number of lines"),
+        )
+    })?;
+    if magnetic != 0 {
+        return Err(Issue::new(
+            header.line,
+            "MagMat",
+            "magnetic symmetry is not supported",
+        ));
+    }
+    Ok(Symmetry {
+        header: At {
+            line: header.line,
+            item: [nsym, cen, laue],
+        },
+        operators: repeat(count, || text(lines, "symmetry operator"))?,
+    })
+}
+
+fn atom(lines: &mut Lines) -> Result<Atom> {
+    let (line, words) = lines.mixed("atom", 3)?;
+    if parse_number(line, "atom", words[0]).is_ok() {
+        return Err(Issue::new(
+            line.number,
+            "atom",
+            "numbers where the label belongs",
+        ));
+    }
+    let numbers = split(&words[2..]);
+    let names = ["X", "Y", "Z", "Biso", "Occ", "In", "Fin", "N_t", "Spc"];
+    if numbers.len() < 8 {
+        let missing = names[numbers.len()];
+        return Err(Issue::new(
+            line.number,
+            format!("atom {}", words[0]),
+            format!("{missing} is missing"),
+        ));
+    }
+    let values = numbers.iter().zip(names);
+    let values = values.map(|(text, name)| parse_number(line, name, text));
+    let values: Vec<Number> = values.collect::<Result<_>>()?;
+    if numbers.len() > names.len() {
+        lines.remarks.push(Issue::new(
+            line.number,
+            format!("atom {}", words[0]),
+            format!("not read: {}", numbers[names.len()..].join(" ")),
+        ));
+    }
+    let int = |index: usize| match values.get(index) {
+        Some(value) => whole(line.number, names[index], *value),
+        None => Ok(0),
+    };
+    let kind = words[1].to_owned();
+    if kind.eq_ignore_ascii_case("SASH") {
+        return Err(Issue::new(
+            line.number,
+            format!("atom {}", words[0]),
+            "form factors of spherical harmonics are not supported",
+        ));
+    }
+    let n_t = int(7)?;
+    if n_t != 0 && n_t != 2 {
+        return Err(Issue::new(
+            line.number,
+            "N_t",
+            format!("{n_t}: only isotropic (0) and anisotropic (2) atoms are supported"),
+        ));
+    }
+    let codes = codes(lines, "the atom", Site::LABELS)?;
+    let site = join(line.at(values[..5].to_vec()), codes);
+    let beta = if n_t == 2 {
+        let values = coded(lines, "anisotropic displacement", Beta::LABELS)?;
+        Some(Beta::find(lookup(Beta::LABELS, values)))
+    } else {
+        None
+    };
+    Ok(Atom {
+        label: words[0].to_owned(),
+        kind,
+        site: Site::find(lookup(Site::LABELS, site)),
+        numbers: line.at([int(5)?, int(6)?, int(8)?]),
+        beta,
+    })
+}
+
+/// Values with an integer at the end, then their codewords.
+fn coded_with(
+    lines: &mut Lines,
+    what: &str,
+    names: &[&str],
+    last: &str,
+) -> Result<(Vec<Param>, At<i32>)> {
+    let mut all = names.to_vec();
+    all.push(last);
+    let mut values = lines.numbers(what, &all, 0)?;
+    let model = values.item.pop().unwrap_or_default();
+    let model = At {
+        line: values.line,
+        item: whole(values.line, last, model)?,
+    };
+    let codes = codes(lines, what, names)?;
+    Ok((join(values, codes), model))
+}
+
+fn contribution(
+    lines: &mut Lines,
+    control: At<ContributionControl>,
+    orientation: At<Orientation>,
+    pattern: &Pattern,
+    phase: &PhaseControl,
+    sol: i32,
+) -> Result<Contribution> {
+    if let Some(line) = lines.peek() {
+        let word = line.first_word();
+        if word.contains("MODES") {
+            return Err(Issue::new(
+                line.number,
+                word,
+                "symmetry modes are not supported",
+            ));
+        }
+    }
+    let npr = match control.item.npr {
+        0 => pattern.control.item.npr,
+        npr => npr,
+    };
+    let (sample, strain_model) = coded_with(lines, "scale", Sample::LABELS, "Strain-Model")?;
+    let (widths, size_model) = coded_with(lines, "widths", Widths::LABELS, "Size-Model")?;
+    let right = if npr == 11 {
+        coded(lines, "widths", &["Ur", "Vr", "Wr", "Eta0r", "Xr"])?
+    } else {
+        Vec::new()
+    };
+    let cell = coded(lines, "cell", Cell::LABELS)?;
+    // Older files have no S_L and D_L with Npr = 7 either.
+    let (labels, optional) = if npr == 7 {
+        (Shape::LABELS, 2)
+    } else {
+        (&Shape::LABELS[..6], 0)
+    };
+    let values = lines.numbers("preferred orientation", labels, optional)?;
+    let count = values.item.len();
+    if count == 7 {
+        return Err(Issue::new(values.line, "D_L", "missing after S_L"));
+    }
+    let codes = codes(lines, "preferred orientation", &labels[..count])?;
+    let shape = join(values, codes);
+    let axial = count == 8;
+    let second = if pattern.optics.item.ratio.get() < 0.0 {
+        coded(lines, "second widths", &["U2", "V2", "W2"])?
+    } else {
+        Vec::new()
+    };
+    let shape_more = if npr == 4 || npr > 7 {
+        pairs(lines, "additional shape", &["SHP1", "SHP2"])?
+    } else {
+        Vec::new()
+    };
+    let mut anisotropic = Vec::new();
+    if sol != 0 {
+        shift_blocks(lines, &mut anisotropic)?;
+    }
+    size_blocks(lines, size_model, &mut anisotropic)?;
+    strain_blocks(lines, phase.str, strain_model, npr, &mut anisotropic)?;
+    for _ in 0..control.item.nsp_ref {
+        let read = lines.numbers("special reflection", &SPECIAL, 0)?;
+        anisotropic.push(Block::Plain(read));
+    }
+
+    Ok(Contribution {
+        control,
+        orientation,
+        sample: Sample::find(lookup(Sample::LABELS, sample)),
+        strain_model,
+        widths: Widths::find(lookup(Widths::LABELS, widths)),
+        size_model,
+        right,
+        cell: Cell::find(lookup(Cell::LABELS, cell)),
+        shape: Shape::find(lookup(Shape::LABELS, shape)),
+        axial,
+        second,
+        shape_more,
+        anisotropic,
+    })
+}
+
+const AXIS: [&str; 3] = ["axis 1", "axis 2", "axis 3"];
+/// The indices h, k and l come first in newer files.
+const CONDITION: [&str; 10] = [
+    "h",
+    "k",
+    "l",
+    "n1",
+    "n2",
+    "n3",
+    "n",
+    "m",
+    "parameter",
+    "code",
+];
+const SPECIAL: [&str; 14] = [
+    "h", "k", "l", "nvk", "D-HG^2", "code", "D-HL", "code", "Shift", "code", "Del_U", "code",
+    "Del_Y", "code",
+];
+
+fn numbered(count: usize) -> Vec<&'static str> {
+    TERMS[..count].to_vec()
+}
+
+fn coded_blocks(
+    lines: &mut Lines,
+    what: &str,
+    counts: &[usize],
+    blocks: &mut Vec<Block>,
+) -> Result<()> {
+    for count in counts {
+        blocks.push(Block::Coded(coded(lines, what, &numbered(*count))?));
+    }
+    Ok(())
+}
+
+fn conditions(lines: &mut Lines, what: &str, model: i32, blocks: &mut Vec<Block>) -> Result<()> {
+    for _ in 0..model.unsigned_abs() {
+        let read = lines.numbers(what, &CONDITION, 3)?;
+        let count = read.item.len();
+        if count != 7 && count != 10 {
+            return Err(Issue::new(
+                read.line,
+                what,
+                format!("{count} items where 7 or 10 belong"),
+            ));
+        }
+        blocks.push(Block::Plain(read));
+    }
+    Ok(())
+}
+
+fn shift_blocks(lines: &mut Lines, blocks: &mut Vec<Block>) -> Result<()> {
+    let names = ["Shift1", "Shift2", "Shift3"];
+    let (shifts, model) = coded_with(lines, "shifts", &names, "ModS")?;
+    blocks.push(Block::Shifts(shifts, model));
+    let counts: &[usize] = match model.item {
+        1 | -1 => {
+            blocks.push(Block::Plain(lines.numbers("axis of shifts", &AXIS, 0)?));
+            &[]
+        }
+        -10..=-2 => return conditions(lines, "selected shifts", model.item, blocks),
+        101 => &[6, 5, 5, 5],
+        102 | -102 => &[4, 5, 4],
+        103 => &[3, 6],
+        104..=107 => &[2, 4],
+        108..=112 => &[2, 3],
+        113 | 114 => &[1, 2],
+        _ => &[],
+    };
+    coded_blocks(lines, "generalised shifts", counts, blocks)
+}
+
+fn size_blocks(lines: &mut Lines, model: At<i32>, blocks: &mut Vec<Block>) -> Result<()> {
+    let counts: &[usize] = match model.item {
+        1 | -1 => {
+            blocks.push(Block::Plain(lines.numbers("axis of size", &AXIS, 0)?));
+            &[]
+        }
+        ..=-2 => return conditions(lines, "selected sizes", model.item, blocks),
+        15 => &[6, 3],
+        16 => &[6, 1],
+        17 | 20 => &[5],
+        18 | 19 | 22 => &[6],
+        21 => &[6, 2],
+        _ => &[],
+    };
+    coded_blocks(lines, "size model", counts, blocks)
+}
+
+fn strain_blocks(
+    lines: &mut Lines,
+    str: i32,
+    model: At<i32>,
+    npr: i32,
+    blocks: &mut Vec<Block>,
+) -> Result<()> {
+    const SIZE: &str = "size parameters";
+    const STRAIN: &str = "strain parameters";
+    let model = model.item;
+    if str == 0 {
+        if model == 7 {
+            blocks.push(Block::Plain(lines.numbers("axis of strain", &AXIS, 0)?));
+        } else if model > 8 {
+            coded_blocks(lines, STRAIN, &[5], blocks)?;
+        }
+    }
+    if matches!(str, -1 | 2 | 3) {
+        coded_blocks(lines, SIZE, &[6], blocks)?;
+    }
+    let quartic = matches!(str, 1 | -1) && model != 0;
+    if quartic {
+        let counts: &[usize] = match model {
+            1 => &[5, 5, 5],
+            2 | -2 => &[5, 4],
+            3 => &[6],
+            4..=7 => &[4],
+            8..=12 => &[3],
+            13 | 14 => &[2],
+            _ => &[],
+        };
+        coded_blocks(lines, STRAIN, counts, blocks)?;
+    } else if matches!(str, 1 | 3) {
+        coded_blocks(lines, STRAIN, &[6, 6], blocks)?;
+    }
+    if npr >= 7 && (model != 0 || matches!(str, 1 | -1 | 3)) {
+        let read = pairs(lines, "Lorentzian strain", &["XI"])?;
+        blocks.push(Block::Pairs(read));
+    }
+    Ok(())
+}
+
+fn limit(lines: &mut Lines) -> Result<At<Limit>> {
+    let (line, words) = lines.mixed("limits", 3)?;
+    // The name comes last and is free text.
+    let numeric = |word: &&str| parse_number(line, "", split(&[word])[0]).is_ok();
+    let end = words.iter().take_while(|word| numeric(word)).count();
+    let mut numbers = split(&words[..end]);
+    let names = ["NUMPAR", "low limit", "high limit", "step", "IBOUND"];
+    numbers.truncate(names.len());
+    let values = numbers.iter().zip(names);
+    let values = values.map(|(text, name)| parse_number(line, name, text));
+    let values: Vec<Number> = values.collect::<Result<_>>()?;
+    if values.len() < 3 {
+        return Err(Issue::new(
+            line.number,
+            "limits",
+            "the high limit is missing",
+        ));
+    }
+    let int = |index: usize| match values.get(index) {
+        Some(value) => whole(line.number, names[index], *value),
+        None => Ok(0),
+    };
+    Ok(line.at(Limit {
+        parameter: int(0)?,
+        low: values[1],
+        high: values[2],
+        step: values.get(3).copied().unwrap_or_default(),
+        bound: int(4)?,
+        name: words[end..].join(" "),
+    }))
+}

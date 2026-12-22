@@ -1,0 +1,249 @@
+//! Lines and items of the free format.
+
+use std::fmt;
+
+/// What was read and the line it stood on. Two are equal when their contents are.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct At<T> {
+    pub line: usize,
+    pub item: T,
+}
+
+impl<T: PartialEq> PartialEq for At<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.item == other.item
+    }
+}
+
+/// Why a line cannot be read, or what in it was passed over.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("line {line}: {item}: {reason}")]
+pub struct Issue {
+    pub line: usize,
+    pub item: String,
+    pub reason: String,
+}
+
+impl Issue {
+    pub(crate) fn new(line: usize, item: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            line,
+            item: item.into(),
+            reason: reason.into(),
+        }
+    }
+}
+
+/// A finite number that prints so that it reads back as itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Number(f64);
+
+impl Number {
+    #[must_use]
+    pub fn new(value: f64) -> Option<Self> {
+        value.is_finite().then_some(Self(value))
+    }
+
+    #[must_use]
+    pub fn get(self) -> f64 {
+        self.0
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let known = |c: char| c.is_ascii_digit() || "+-.eEdD".contains(c);
+        if !text.chars().all(known) {
+            return None;
+        }
+        Self::new(text.replace(['d', 'D'], "e").parse().ok()?)
+    }
+}
+
+impl fmt::Display for Number {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let text = format!("{:?}", self.0);
+        f.pad(&text)
+    }
+}
+
+/// The items of a line. A sign starts a new number without a blank, except in an exponent.
+fn items(text: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    for word in text.split_whitespace() {
+        let mut start = 0;
+        let bytes = word.as_bytes();
+        for i in 1..bytes.len() {
+            let sign = matches!(bytes[i], b'-' | b'+');
+            if sign && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.') {
+                items.push(&word[start..i]);
+                start = i;
+            }
+        }
+        items.push(&word[start..]);
+    }
+    items
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Line<'a> {
+    pub number: usize,
+    pub text: &'a str,
+}
+
+impl<'a> Line<'a> {
+    pub fn at<T>(self, item: T) -> At<T> {
+        At {
+            line: self.number,
+            item,
+        }
+    }
+
+    /// Without a trailing comment.
+    fn body(self) -> &'a str {
+        let text = self.text;
+        let end = text.find(['!', '#', '<']).unwrap_or(text.len());
+        &text[..end]
+    }
+
+    pub fn words(self) -> Vec<&'a str> {
+        self.body().split_whitespace().collect()
+    }
+
+    pub fn is_numeric(self) -> bool {
+        self.words().first().is_some_and(|word| {
+            items(word)
+                .first()
+                .is_some_and(|item| Number::parse(item).is_some())
+        })
+    }
+
+    pub fn first_word(self) -> String {
+        self.text
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_uppercase()
+    }
+}
+
+fn number(line: usize, name: &str, text: &str) -> Result<Number, Issue> {
+    Number::parse(text)
+        .ok_or_else(|| Issue::new(line, name, format!("{text:?} is not a finite number")))
+}
+
+/// The lines that are neither blank nor comments.
+pub(crate) struct Lines<'a> {
+    lines: Vec<Line<'a>>,
+    next: usize,
+    /// Number of the last line of the file.
+    last: usize,
+    /// Items the program does not read.
+    pub remarks: Vec<Issue>,
+}
+
+impl<'a> Lines<'a> {
+    pub fn new(text: &'a str) -> Self {
+        let numbered = text.lines().enumerate().map(|(index, text)| Line {
+            number: index + 1,
+            text: text.trim_end(),
+        });
+        Self {
+            last: text.lines().count(),
+            lines: numbered
+                .filter(|line| {
+                    let text = line.text.trim_start();
+                    !text.is_empty() && !text.starts_with('!')
+                })
+                .collect(),
+            next: 0,
+            remarks: Vec::new(),
+        }
+    }
+
+    pub fn peek(&self) -> Option<Line<'a>> {
+        self.lines.get(self.next).copied()
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.lines.len() - self.next
+    }
+
+    pub fn line(&mut self, what: &str) -> Result<Line<'a>, Issue> {
+        let line = self
+            .peek()
+            .ok_or_else(|| Issue::new(self.last, what, "the file ends before it"))?;
+        self.next += 1;
+        Ok(line)
+    }
+
+    fn items(
+        &mut self,
+        what: &str,
+        names: &[&str],
+        optional: usize,
+    ) -> Result<(Line<'a>, Vec<&'a str>), Issue> {
+        let line = self.line(what)?;
+        let mut found = items(line.body());
+        if found.len() > names.len() {
+            let extra = found.split_off(names.len());
+            // Words are a comment.
+            if Number::parse(extra[0]).is_some() {
+                self.remarks.push(Issue::new(
+                    line.number,
+                    what,
+                    format!("not read beyond {} items: {}", names.len(), extra.join(" ")),
+                ));
+            }
+        }
+        if found.len() + optional < names.len() {
+            let missing = names[found.len()];
+            return Err(Issue::new(
+                line.number,
+                what,
+                format!(
+                    "{} items where {} belong; {missing} is missing",
+                    found.len(),
+                    names.len()
+                ),
+            ));
+        }
+        Ok((line, found))
+    }
+
+    /// Numbers in the order of `names`, of which the last `optional` may be missing.
+    pub fn numbers(
+        &mut self,
+        what: &str,
+        names: &[&str],
+        optional: usize,
+    ) -> Result<At<Vec<Number>>, Issue> {
+        let (line, found) = self.items(what, names, optional)?;
+        let values = found
+            .iter()
+            .zip(names)
+            .map(|(text, name)| number(line.number, name, text));
+        Ok(line.at(values.collect::<Result<_, _>>()?))
+    }
+
+    /// The items of a line with words in it, `count` or more.
+    pub fn mixed(&mut self, what: &str, count: usize) -> Result<(Line<'a>, Vec<&'a str>), Issue> {
+        let line = self.line(what)?;
+        let words = line.words();
+        if words.len() < count {
+            return Err(Issue::new(
+                line.number,
+                what,
+                format!("{} items where {count} belong", words.len()),
+            ));
+        }
+        Ok((line, words))
+    }
+}
+
+/// The numbers in words that follow a name, split like the rest of the free format.
+pub(crate) fn split<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    words.iter().flat_map(|word| items(word)).collect()
+}
+
+pub(crate) fn parse_number(line: Line, name: &str, text: &str) -> Result<Number, Issue> {
+    number(line.number, name, text)
+}

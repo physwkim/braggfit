@@ -1,0 +1,354 @@
+//! From the structure back to text.
+
+use std::fmt::{self, Display, Formatter};
+
+use crate::model::*;
+use crate::read::{
+    LINE_4, LINE_4_COMMON, LINE_4_PATTERN, LINE_7, LINE_9, LINE_19, LINE_19_1, LINE_19_COMMON,
+};
+use crate::text::Number;
+
+fn line<T: Display>(f: &mut Formatter, items: impl IntoIterator<Item = T>) -> fmt::Result {
+    for item in items {
+        write!(f, " {item:>9}")?;
+    }
+    writeln!(f)
+}
+
+/// The items that `find` has under `names`, below a comment with the names.
+fn row(f: &mut Formatter, names: &[&str], find: impl Fn(&str) -> Option<String>) -> fmt::Result {
+    write!(f, "!")?;
+    line(f, names)?;
+    let items = names.iter().map(|name| find(name).unwrap_or("0".into()));
+    line(f, items)
+}
+
+fn coded(f: &mut Formatter, values: &[Param]) -> fmt::Result {
+    line(f, values.iter().map(|v| v.item.value))?;
+    line(f, values.iter().map(|v| v.item.code))
+}
+
+fn coded_with(f: &mut Formatter, values: &[Param], last: i32) -> fmt::Result {
+    for value in values {
+        write!(f, " {:>9}", value.item.value)?;
+    }
+    writeln!(f, " {last}")?;
+    line(f, values.iter().map(|v| v.item.code))
+}
+
+fn pairs(values: &[Param]) -> impl Iterator<Item = Number> {
+    values.iter().flat_map(|v| [v.item.value, v.item.code])
+}
+
+fn string<T: Display>(item: Option<T>) -> Option<String> {
+    item.map(|item| item.to_string())
+}
+
+impl Display for Pcr {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        writeln!(f, "{}", self.title.item)?;
+        let patterns = &self.patterns;
+        let common = |name: &str| match name {
+            "Nph" => string(Some(self.phases.len())),
+            "Nre" => string(Some(self.limits.len())),
+            _ => string(self.control.item.get(name)),
+        };
+        match self.layout {
+            Layout::Single => {
+                for p in patterns {
+                    row(f, LINE_4, |name| p.head(name).or_else(|| common(name)))?;
+                }
+            }
+            Layout::Multi => {
+                write!(f, "NPATT {}", patterns.len())?;
+                for p in patterns {
+                    write!(f, " {}", i32::from(p.active.item))?;
+                }
+                writeln!(f)?;
+                let weights: Vec<Number> = patterns
+                    .iter()
+                    .filter_map(|p| p.weight.map(|w| w.item))
+                    .collect();
+                if !weights.is_empty() {
+                    write!(f, "W_PAT")?;
+                    line(f, weights)?;
+                }
+                row(f, LINE_4_COMMON, common)?;
+                for p in patterns {
+                    row(f, LINE_4_PATTERN, |name| p.head(name))?;
+                }
+                for p in patterns {
+                    line(f, p.data.iter().map(|name| &name.item))?;
+                }
+            }
+        }
+        for name in patterns.iter().filter_map(|p| p.resolution.as_ref()) {
+            writeln!(f, "{}", name.item)?;
+        }
+
+        let common = |name: &str| string(self.output.item.get(name));
+        if self.layout == Layout::Multi {
+            row(f, Output::LABELS, common)?;
+        }
+        for p in patterns {
+            let own = |name: &str| string(p.output.item.get(name));
+            match self.layout {
+                Layout::Single => row(f, LINE_7, |name| own(name).or_else(|| common(name)))?,
+                Layout::Multi => row(f, PatternOutput::LABELS, own)?,
+            }
+        }
+        for name in patterns.iter().filter_map(|p| p.points.as_ref()) {
+            writeln!(f, "{}", name.item)?;
+        }
+        for p in patterns {
+            row(f, Optics::LABELS, |name| string(p.optics.item.get(name)))?;
+        }
+        for command in &self.commands {
+            writeln!(f, "{}", command.item)?;
+        }
+        let common = |name: &str| string(self.cycles.item.get(name));
+        if self.layout == Layout::Multi {
+            row(f, Cycles::LABELS, common)?;
+        }
+        for p in patterns {
+            let own = |name: &str| string(p.range.item.get(name));
+            match self.layout {
+                Layout::Single => row(f, LINE_9, |name| own(name).or_else(|| common(name)))?,
+                Layout::Multi => row(f, Range::LABELS, own)?,
+            }
+        }
+        for p in patterns {
+            if let Background::Linear(points) | Background::Spline(points) = &p.background {
+                for point in points {
+                    let Coded { value, code } = point.value.item;
+                    line(f, [point.two_theta, value, code])?;
+                }
+            }
+            for region in &p.excluded {
+                line(f, region.item)?;
+            }
+        }
+        for entry in patterns.iter().flat_map(|p| &p.scattering) {
+            scattering(f, &entry.item)?;
+        }
+        writeln!(f, "{}", self.refined.item)?;
+        for p in patterns {
+            let shifts = p.shifts.values();
+            for value in pairs(&shifts) {
+                write!(f, " {value}")?;
+            }
+            writeln!(f, " {}", i32::from(p.microabsorption.is_some()))?;
+            if let Some(values) = p.microabsorption {
+                line(f, pairs(&values.values()))?;
+            }
+            background(f, &p.background)?;
+        }
+        for phase in &self.phases {
+            phase_lines(f, self.layout, phase)?;
+        }
+        for limit in &self.limits {
+            let l = &limit.item;
+            writeln!(
+                f,
+                "{} {} {} {} {} {}",
+                l.parameter, l.low, l.high, l.step, l.bound, l.name
+            )?;
+        }
+        for plot in patterns.iter().filter_map(|p| p.plot.as_ref()) {
+            line(f, &plot.item)?;
+        }
+        for plot in &self.plots {
+            line(f, &plot.item)?;
+        }
+        Ok(())
+    }
+}
+
+impl Pattern {
+    /// Items of line 4.
+    fn head(&self, name: &str) -> Option<String> {
+        match name {
+            "Nba" => string(Some(self.background.nba())),
+            "Nex" => string(Some(self.excluded.len())),
+            "Nsc" => {
+                let count = self.scattering.len() as i32;
+                let table = |s: &crate::At<Scattering>| matches!(s.item.form, Form::Table(_));
+                let sign = if self.scattering.iter().any(table) {
+                    -1
+                } else {
+                    1
+                };
+                string(Some(sign * count))
+            }
+            _ => string(self.control.item.get(name)),
+        }
+    }
+}
+
+impl Background {
+    /// `Nba` on line 4.
+    #[must_use]
+    pub fn nba(&self) -> i32 {
+        match self {
+            Self::Polynomial(values) => match values.len() {
+                0..=6 => 0,
+                7..=12 => -3,
+                _ => -4,
+            },
+            Self::Chebyshev(_) => -5,
+            Self::Debye { .. } => -1,
+            Self::File(_) => 1,
+            Self::Filter(_) => -2,
+            Self::Linear(points) => points.len() as i32,
+            Self::Spline(points) => -(points.len() as i32),
+        }
+    }
+}
+
+fn background(f: &mut Formatter, background: &Background) -> fmt::Result {
+    match background {
+        Background::Polynomial(values) | Background::Chebyshev(values) => {
+            values.chunks(6).try_for_each(|six| coded(f, six))
+        }
+        Background::File(values) => coded(f, values),
+        Background::Debye {
+            polynomial,
+            amplitudes,
+            distances,
+        } => {
+            coded(f, polynomial)?;
+            coded(f, amplitudes)?;
+            coded(f, distances)
+        }
+        Background::Filter(window) => line(f, &window.item),
+        Background::Linear(_) | Background::Spline(_) => Ok(()),
+    }
+}
+
+fn scattering(f: &mut Formatter, entry: &Scattering) -> fmt::Result {
+    let Scattering {
+        name,
+        dfp,
+        dfpp,
+        ity,
+        form,
+    } = entry;
+    writeln!(f, "{name} {dfp} {dfpp} {ity}")?;
+    match form {
+        Form::Tabulated => Ok(()),
+        Form::Gaussians(values) => line(f, &values.item),
+        Form::Table(points) => {
+            for point in points {
+                line(f, point.item)?;
+            }
+            writeln!(f, "-100")
+        }
+    }
+}
+
+fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result {
+    writeln!(f, "{}", phase.name.item)?;
+    if !phase.commands.is_empty() {
+        writeln!(f, "COMMANDS")?;
+        for command in &phase.commands {
+            writeln!(f, "{}", command.item)?;
+        }
+        writeln!(f, "END_COMMANDS")?;
+    }
+    let restraints = phase.control.item.dis;
+    let common = |name: &str| match name {
+        "Nat" => string(Some(phase.atoms.len())),
+        "Dis" => string(Some(restraints)),
+        "Furth" => string(Some(phase.user.len())),
+        "ATZ" => string(Some(phase.atz)),
+        "More" => string(Some(i32::from(phase.extra.is_some()))),
+        _ => string(phase.control.item.get(name)),
+    };
+    let extra = |name: &str| string(phase.extra.and_then(|extra| extra.item.get(name)));
+    let own = |c: &Contribution, name: &str| {
+        string(c.control.item.get(name)).or_else(|| string(c.orientation.item.get(name)))
+    };
+    let contributions = || phase.contributions.iter().flatten();
+    match layout {
+        Layout::Single => {
+            for c in contributions() {
+                row(f, LINE_19, |name| common(name).or_else(|| own(c, name)))?;
+                if phase.extra.is_some() {
+                    row(f, LINE_19_1, |name| extra(name).or_else(|| own(c, name)))?;
+                }
+            }
+        }
+        Layout::Multi => {
+            row(f, LINE_19_COMMON, common)?;
+            if phase.extra.is_some() {
+                row(f, PhaseExtra::LABELS, extra)?;
+            }
+            let flags = phase.contributions.iter();
+            line(f, flags.map(|c| i32::from(c.is_some())))?;
+            for c in contributions() {
+                row(f, ContributionControl::LABELS, |name| own(c, name))?;
+                row(f, Orientation::LABELS, |name| own(c, name))?;
+            }
+        }
+    }
+    for bond in &phase.bonds {
+        writeln!(f, "{}", bond.item)?;
+    }
+    writeln!(f, "{:<20} <--Space group symbol", phase.space_group.item)?;
+    if let Some(symmetry) = &phase.symmetry {
+        let [nsym, cen, laue] = symmetry.header.item;
+        writeln!(f, "{nsym} {cen} {laue} 0")?;
+        for operator in &symmetry.operators {
+            writeln!(f, "{}", operator.item)?;
+        }
+    }
+    for atom in &phase.atoms {
+        write!(f, "{:<6} {:<6}", atom.label, atom.kind)?;
+        let site = atom.site.values();
+        for value in &site {
+            write!(f, " {:>9}", value.item.value)?;
+        }
+        let [first, last, species] = atom.numbers.item;
+        let n_t = if atom.beta.is_some() { 2 } else { 0 };
+        writeln!(f, " {first} {last} {n_t} {species}")?;
+        line(f, site.iter().map(|v| v.item.code))?;
+        if let Some(beta) = atom.beta {
+            coded(f, &beta.values())?;
+        }
+    }
+    for c in contributions() {
+        contribution(f, c)?;
+    }
+    for (name, value) in &phase.user {
+        writeln!(f, "{name} {} {}", value.item.value, value.item.code)?;
+    }
+    for restraint in &phase.restraints {
+        writeln!(f, "{}", restraint.item)?;
+    }
+    Ok(())
+}
+
+fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
+    coded_with(f, &c.sample.values(), c.strain_model.item)?;
+    coded_with(f, &c.widths.values(), c.size_model.item)?;
+    if !c.right.is_empty() {
+        coded(f, &c.right)?;
+    }
+    coded(f, &c.cell.values())?;
+    coded(f, &c.shape.values()[..if c.axial { 8 } else { 6 }])?;
+    if !c.second.is_empty() {
+        coded(f, &c.second)?;
+    }
+    if !c.shape_more.is_empty() {
+        line(f, pairs(&c.shape_more))?;
+    }
+    for block in &c.anisotropic {
+        match block {
+            Block::Plain(values) => line(f, &values.item)?,
+            Block::Coded(values) => coded(f, values)?,
+            Block::Shifts(values, model) => coded_with(f, values, model.item)?,
+            Block::Pairs(values) => line(f, pairs(values))?,
+        }
+    }
+    Ok(())
+}
