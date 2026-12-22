@@ -95,7 +95,7 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
         let range = [angles.first(), angles.last()].map(|angle| angle.copied().unwrap_or(0.0));
         let rows = view::mark_rows(snapshot, &snapshot.params, &member.name, range);
         let marks = rows.unwrap_or_default().into_iter().next();
-        let marks = marks.map(|(_, marks)| marks).unwrap_or_default();
+        let marks = marks.map(|row| row.marks).unwrap_or_default();
         let first = marks
             .iter()
             .min_by(|a, b| a.two_theta.total_cmp(&b.two_theta));

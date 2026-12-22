@@ -179,8 +179,43 @@ pub fn read_cif(phase: &Phase) -> Result<CifStructure, String> {
 pub struct Mark {
     pub two_theta: f64,
     pub hkl: [i32; 3],
+    /// The number, from 0, of the wave vector that is added to `hkl`.
+    pub wave: Option<usize>,
     /// Å.
     pub d: f64,
+}
+
+impl Mark {
+    /// Such as `(1 0 2)`, or `(1 0 2) + k1` with the first wave vector.
+    pub fn indices(&self) -> String {
+        let [h, k, l] = self.hkl;
+        let wave = self.wave.map(|wave| format!(" + k{}", wave + 1));
+        format!("({h} {k} {l}){}", wave.unwrap_or_default())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scattering {
+    Nuclear,
+    Magnetic,
+}
+
+impl Scattering {
+    /// What follows the name of the phase beside a row of marks.
+    pub fn ending(self) -> &'static str {
+        match self {
+            Self::Nuclear => "",
+            Self::Magnetic => " mag",
+        }
+    }
+}
+
+/// The reflections of a phase of one kind; a magnetic phase has a row of each.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkRow {
+    pub phase: String,
+    pub scattering: Scattering,
+    pub marks: Vec<Mark>,
 }
 
 /// The reflections of a phase between `from` and `to`, for the first line of the pattern,
@@ -232,6 +267,7 @@ pub fn marks(
             Mark {
                 two_theta: shift(2.0 * sine.asin().to_degrees()),
                 hkl: r.conventional_hkl,
+                wave: None,
                 d: r.d_spacing_angstrom,
             }
         })

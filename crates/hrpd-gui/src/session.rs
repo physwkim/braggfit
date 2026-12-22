@@ -519,8 +519,9 @@ fn marks(snapshot: &Snapshot, params: &Params) -> Vec<(String, Result<Rows, Stri
         let end = |angle: Option<&f64>| angle.copied().unwrap_or_default();
         let range = [end(angles.first()), end(angles.last())];
         let mut rows = view::mark_rows(snapshot, params, &member.name, range)?;
-        for (_, marks) in &mut rows {
-            marks.sort_by(|a, b| a.two_theta.total_cmp(&b.two_theta));
+        for row in &mut rows {
+            row.marks
+                .sort_by(|a, b| a.two_theta.total_cmp(&b.two_theta));
         }
         Ok(rows)
     };

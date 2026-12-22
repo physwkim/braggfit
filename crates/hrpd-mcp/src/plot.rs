@@ -4,6 +4,8 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
+use crate::curves::{MarkRow, Scattering};
+
 const INK: [u8; 3] = [0x19, 0x19, 0x19];
 const SECOND_INK: [u8; 3] = [0x66, 0x66, 0x66];
 const GRID: [u8; 3] = [0xe7, 0xe7, 0xe7];
@@ -11,6 +13,7 @@ const AXIS: [u8; 3] = [0xc2, 0xc2, 0xc2];
 const OBSERVED: [u8; 3] = [0x25, 0x7d, 0xe0];
 const CALCULATED: [u8; 3] = [0xf4, 0x72, 0x30];
 const BACKGROUND: [u8; 3] = [0x00, 0xb8, 0x94];
+const MAGNETIC: [u8; 3] = [0x6a, 0x4c, 0xe2];
 
 const TEXT: f32 = 15.0;
 const LEFT: f32 = 110.0;
@@ -32,8 +35,7 @@ pub struct Figure<'a> {
     pub observed: &'a [f64],
     pub calculated: &'a [f64],
     pub background: &'a [f64],
-    /// 2θ of the reflections of each phase.
-    pub marks: &'a [(String, Vec<f64>)],
+    pub marks: &'a [MarkRow],
     /// Square roots of the intensities, which show weak peaks beside strong ones.
     pub square_root: bool,
     pub width: u32,
@@ -293,19 +295,25 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
     canvas.line([(LEFT, zero), (width - RIGHT, zero)], AXIS, 1.0);
     canvas.runs(&points(difference, differences), &runs, INK, 1.2);
 
-    for (row, (name, positions)) in figure.marks.iter().enumerate() {
+    for (row, shown) in figure.marks.iter().enumerate() {
         let top = marks_top + MARK_ROW * row as f32;
-        let label = canvas.fitted(name, LEFT - 16.0);
+        let ending = shown.scattering.ending();
+        let room = LEFT - 16.0 - canvas.width(ending);
+        let label = canvas.fitted(&shown.phase, room) + ending;
         canvas.text_right(&label, LEFT - 8.0, top + 14.0, SECOND_INK);
+        let color = match shown.scattering {
+            Scattering::Nuclear => SECOND_INK,
+            Scattering::Magnetic => MAGNETIC,
+        };
         let mut path = PathBuilder::new();
-        for position in positions {
-            let bar = Rect::from_xywh(x.at(*position) - 0.75, top + 3.0, 1.5, MARK_ROW - 6.0);
+        for mark in &shown.marks {
+            let bar = Rect::from_xywh(x.at(mark.two_theta) - 0.75, top + 3.0, 1.5, MARK_ROW - 6.0);
             if let Some(bar) = bar {
                 path.push_rect(bar);
             }
         }
         if let Some(path) = path.finish() {
-            let (paint, at) = (paint(SECOND_INK), Transform::identity());
+            let (paint, at) = (paint(color), Transform::identity());
             (canvas.pixels).fill_path(&path, &paint, FillRule::Winding, at, None);
         }
     }
@@ -345,4 +353,48 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
         .pixels
         .encode_png()
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::curves::Mark;
+
+    #[test]
+    fn magnetic_marks_have_a_colour_of_their_own() {
+        let row = |scattering, two_theta| MarkRow {
+            phase: "a phase with a long name".into(),
+            scattering,
+            marks: vec![Mark {
+                two_theta,
+                hkl: [1, 0, 0],
+                wave: None,
+                d: 1.0,
+            }],
+        };
+        let marks = [
+            row(Scattering::Nuclear, 20.0),
+            row(Scattering::Magnetic, 40.0),
+        ];
+        let count = |marks: &[MarkRow]| {
+            let png = draw(&Figure {
+                title: "",
+                range: [10.0, 50.0],
+                two_theta: &[10.0, 50.0],
+                observed: &[1.0, 2.0],
+                calculated: &[1.0, 2.0],
+                background: &[0.0, 0.0],
+                marks,
+                square_root: false,
+                width: 640,
+                height: 480,
+            });
+            let picture = Pixmap::decode_png(&png.unwrap()).unwrap();
+            let [r, g, b] = MAGNETIC;
+            let magnetic = |p: &&PremultipliedColorU8| [p.red(), p.green(), p.blue()] == [r, g, b];
+            picture.pixels().iter().filter(magnetic).count()
+        };
+        assert_eq!(count(&marks[..1]), 0);
+        assert!(count(&marks) >= MARK_ROW as usize - 6);
+    }
 }

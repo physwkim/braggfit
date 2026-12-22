@@ -5,6 +5,7 @@ use std::sync::Arc;
 use egui::{
     Align2, Color32, FontId, Key, PointerButton, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
+use hrpd_mcp::view::{MarkRow, Scattering};
 use rsplot::{
     CurveSpec, ItemHandle, LineStyle, Margins, Plot1D, PlotInteractionMode, PlotResponse, Symbol,
     YAxis,
@@ -25,6 +26,7 @@ pub struct Colors {
     pub calculated: Color32,
     pub background: Color32,
     pub difference: Color32,
+    pub magnetic: Color32,
     pub good: Color32,
     pub warning: Color32,
     pub critical: Color32,
@@ -47,6 +49,7 @@ pub fn colors(dark: bool) -> Colors {
         calculated: pick(0xf47230, 0xe76624),
         background: pick(0x00b894, 0x00a888),
         difference: pick(0x666666, 0x9c9c9c),
+        magnetic: pick(0x6a4ce2, 0x9887ef),
         // As words on the surface, so darker than the marks of the palette.
         good: pick(0x0a7a1b, 0x0aac23),
         warning: pick(0x8a5a00, 0xfbb315),
@@ -62,9 +65,9 @@ const TOP: f32 = 28.0;
 const BOTTOM: f32 = 40.0;
 const MARKS: f32 = 16.0;
 
-/// The height for the marks of each phase; many phases leave room for the curves.
-fn mark_height(phases: usize, height: f32) -> f32 {
-    MARKS.min(0.3 * height / phases.max(1) as f32)
+/// The height of a row of marks; many phases leave room for the curves.
+fn mark_height(rows: usize, height: f32) -> f32 {
+    MARKS.min(0.3 * height / rows.max(1) as f32)
 }
 
 pub fn fit_margins(plot: &mut Plot1D, size: egui::Vec2, bottom: f32) {
@@ -392,31 +395,7 @@ impl PatternPlot {
         if let Some([low, high]) = self.mark(ui, &[&main, &below]) {
             shade(low, high, colors.shade);
         }
-        for (row, (phase, marks)) in marks.iter().enumerate() {
-            let top = strip.top() + 3.0 + pitch * row as f32;
-            let painter = ui.painter().with_clip_rect(strip.expand2(vec2(1.0, 0.0)));
-            let first = marks.partition_point(|mark| mark.two_theta < self.x.0);
-            let last = marks.partition_point(|mark| mark.two_theta <= self.x.1);
-            let mut before = f32::NEG_INFINITY;
-            for mark in &marks[first..last.max(first)] {
-                let x = to_x(mark.two_theta);
-                // Marks closer than this are one line.
-                if x - before >= 0.5 {
-                    let line = Stroke::new(1.0, colors.ink);
-                    painter.vline(x, top + 0.13 * pitch..=top + 0.81 * pitch, line);
-                    before = x;
-                }
-            }
-            // Names only where they do not cover each other.
-            if row % (12.0 / pitch).ceil() as usize != 0 {
-                continue;
-            }
-            let at = pos2(strip.left() - 6.0, top + pitch / 2.0);
-            let name = shorten(phase, 11);
-            let font = FontId::proportional(11.0);
-            ui.painter()
-                .text(at, Align2::RIGHT_CENTER, name, font, colors.muted);
-        }
+        draw_marks(ui, strip, marks, self.x, to_x, &colors);
 
         let zero = below.transform.data_to_pixel(0.0, 0.0).y;
         if below.transform.area.y_range().contains(zero) {
@@ -490,6 +469,49 @@ fn part(ui: &mut Ui, size: egui::Vec2, draw: impl FnOnce(&mut Ui) -> PlotRespons
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     draw(&mut inner)
+}
+
+/// A line for every reflection between `from` and `to` in `strip`, with the names on its left.
+pub fn draw_marks(
+    ui: &Ui,
+    strip: Rect,
+    rows: &[MarkRow],
+    (from, to): (f64, f64),
+    to_x: impl Fn(f64) -> f32,
+    colors: &Colors,
+) {
+    let pitch = (strip.height() - 6.0) / rows.len().max(1) as f32;
+    let painter = ui.painter().with_clip_rect(strip.expand2(vec2(1.0, 0.0)));
+    for (row, shown) in rows.iter().enumerate() {
+        let top = strip.top() + 3.0 + pitch * row as f32;
+        let color = match shown.scattering {
+            Scattering::Nuclear => colors.ink,
+            Scattering::Magnetic => colors.magnetic,
+        };
+        let marks = &shown.marks;
+        let first = marks.partition_point(|mark| mark.two_theta < from);
+        let last = marks.partition_point(|mark| mark.two_theta <= to);
+        let mut before = f32::NEG_INFINITY;
+        for mark in &marks[first..last.max(first)] {
+            let x = to_x(mark.two_theta);
+            // Marks closer than this are one line.
+            if x - before >= 0.5 {
+                let line = Stroke::new(1.0, color);
+                painter.vline(x, top + 0.13 * pitch..=top + 0.81 * pitch, line);
+                before = x;
+            }
+        }
+        // Names only where they do not cover each other.
+        if row % (12.0 / pitch).ceil() as usize != 0 {
+            continue;
+        }
+        let at = pos2(strip.left() - 6.0, top + pitch / 2.0);
+        let ending = shown.scattering.ending();
+        let name = shorten(&shown.phase, 11 - ending.len()) + ending;
+        let font = FontId::proportional(11.0);
+        ui.painter()
+            .text(at, Align2::RIGHT_CENTER, name, font, colors.muted);
+    }
 }
 
 pub fn shorten(text: &str, most: usize) -> String {

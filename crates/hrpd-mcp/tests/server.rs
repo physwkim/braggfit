@@ -941,7 +941,7 @@ fn a_phase_with_its_own_symmetry_is_shown_and_written_with_it() {
     let marks = || {
         let now = shared.snapshot();
         let rows = hrpd_mcp::view::mark_rows(&now, &now.params, "pattern", [15.0, 40.0]).unwrap();
-        let marks: Vec<[i32; 3]> = rows[0].1.iter().map(|mark| mark.hkl).collect();
+        let marks: Vec<[i32; 3]> = rows[0].marks.iter().map(|mark| mark.hkl).collect();
         marks
     };
     // Absent only by the 2₁ along a.

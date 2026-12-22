@@ -691,10 +691,7 @@ impl Server {
         };
         let (width, height) = (size(asked.width, 480, 1200)?, size(asked.height, 400, 760)?);
         let members = &snapshot.experiment.patterns;
-        let rows: Vec<(String, Vec<f64>)> = mark_rows(&snapshot, &params, &curves.pattern, range)?
-            .into_iter()
-            .map(|(name, marks)| (name, marks.iter().map(|mark| mark.two_theta).collect()))
-            .collect();
+        let rows = mark_rows(&snapshot, &params, &curves.pattern, range)?;
         let title = match members.len() {
             1 => title,
             _ => format!("{}, {title}", curves.pattern),

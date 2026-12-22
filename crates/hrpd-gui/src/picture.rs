@@ -1,10 +1,10 @@
 //! What the plots draw, from the curves of a snapshot.
 
-use hrpd_mcp::view::{Curves, Mark};
+use hrpd_mcp::view::{Curves, Mark, MarkRow, Scattering};
 use hrpd_project::Snapshot;
 
 /// The reflections of each phase, by angle.
-pub type Rows = Vec<(String, Vec<Mark>)>;
+pub type Rows = Vec<MarkRow>;
 
 /// The observed data alone, where nothing can be calculated.
 #[derive(Clone, Debug, Default)]
@@ -190,21 +190,18 @@ pub fn d_spacing(two_theta: f64, wavelength: f64) -> Option<f64> {
     (sine > 0.0 && wavelength > 0.0).then(|| wavelength / (2.0 * sine))
 }
 
-pub fn nearest(rows: &Rows, two_theta: f64) -> Option<(&str, &Mark)> {
-    let candidates = rows.iter().flat_map(|(phase, marks)| {
+pub fn nearest(rows: &Rows, two_theta: f64) -> Option<(&MarkRow, &Mark)> {
+    let candidates = rows.iter().flat_map(|row| {
+        let marks = &row.marks;
         let after = marks.partition_point(|mark| mark.two_theta < two_theta);
         let beside = [after.checked_sub(1), Some(after)];
         let marks = beside.into_iter().flatten().filter_map(|i| marks.get(i));
-        marks.map(move |mark| (phase.as_str(), mark))
+        marks.map(move |mark| (row, mark))
     });
     candidates.min_by(|(_, a), (_, b)| {
         let far = |mark: &Mark| (mark.two_theta - two_theta).abs();
         far(a).total_cmp(&far(b))
     })
-}
-
-pub fn hkl([h, k, l]: [i32; 3]) -> String {
-    format!("({h} {k} {l})")
 }
 
 /// What the cursor points at.
@@ -233,10 +230,14 @@ pub fn read(data: &Observed, rows: &Rows, wavelength: f64, two_theta: f64) -> St
             text += &format!("   calculated {:.1}", curves.calculated[index]);
         }
     }
-    if let Some((phase, mark)) = nearest(rows, two_theta) {
+    if let Some((row, mark)) = nearest(rows, two_theta) {
+        let kind = match row.scattering {
+            Scattering::Nuclear => "",
+            Scattering::Magnetic => "magnetic ",
+        };
+        let (phase, indices) = (&row.phase, mark.indices());
         text += &format!(
-            "   nearest {phase} {} at {:.4}°",
-            hkl(mark.hkl),
+            "   nearest {kind}{phase} {indices} at {:.4}°",
             mark.two_theta
         );
     }
@@ -318,22 +319,34 @@ mod tests {
         let mark = |two_theta, h| Mark {
             two_theta,
             hkl: [h, 0, 0],
+            wave: None,
             d: 1.0,
         };
+        let row = |phase: &str, scattering, marks| MarkRow {
+            phase: phase.to_owned(),
+            scattering,
+            marks,
+        };
+        let mut satellite = mark(30.0, 0);
+        satellite.wave = Some(1);
         let rows = vec![
-            ("a".to_owned(), vec![mark(10.0, 1), mark(20.0, 2)]),
-            ("b".to_owned(), vec![mark(14.0, 3)]),
-            ("c".to_owned(), Vec::new()),
+            row("a", Scattering::Nuclear, vec![mark(10.0, 1), mark(20.0, 2)]),
+            row("b", Scattering::Nuclear, vec![mark(14.0, 3)]),
+            row("c", Scattering::Nuclear, Vec::new()),
+            row("a", Scattering::Magnetic, vec![satellite]),
         ];
         for (at, phase, h) in [
             (0.0, "a", 1),
             (13.0, "b", 3),
             (17.5, "a", 2),
-            (90.0, "a", 2),
+            (90.0, "a", 0),
         ] {
             let (found, mark) = nearest(&rows, at).unwrap();
-            assert_eq!((found, mark.hkl[0]), (phase, h), "{at}");
+            assert_eq!((&*found.phase, mark.hkl[0]), (phase, h), "{at}");
         }
+        let text = |angle| read(&Observed::default(), &rows, 1.0, angle);
+        assert!(text(29.0).ends_with("nearest magnetic a (0 0 0) + k2 at 30.0000°"));
+        assert!(text(19.0).ends_with("nearest a (2 0 0) at 20.0000°"));
         assert!(nearest(&Vec::new(), 1.0).is_none());
         let d = d_spacing(60.0, 1.5).unwrap();
         assert!((d - 1.5).abs() < 1e-12);

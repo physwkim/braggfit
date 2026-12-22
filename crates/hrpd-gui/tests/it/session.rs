@@ -114,7 +114,7 @@ fn a_fit_is_followed_and_its_curves_are_shown() {
     let judged = shown.judged.as_ref().unwrap().as_ref().unwrap();
     assert!(judged.factors.rwp_percent < 0.1, "{:?}", judged.factors);
     assert_eq!(shown.curves.as_ref().unwrap().len(), 1);
-    assert!(!shown.marks[0].1.as_ref().unwrap()[0].1.is_empty());
+    assert!(!shown.marks[0].1.as_ref().unwrap()[0].marks.is_empty());
     let view = session.view();
     assert!(
         view.rows

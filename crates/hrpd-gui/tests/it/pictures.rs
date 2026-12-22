@@ -1,6 +1,12 @@
 //! Pictures of every panel, to be looked at.
 
+use std::path::Path;
+
+use egui::{Rect, pos2};
+use egui_kittest::Harness;
+use hrpd_gui::plot::{colors, draw_marks};
 use hrpd_gui::window::Tab;
+use hrpd_mcp::view::{Mark, MarkRow, Scattering};
 use hrpd_project::{Command, Method};
 
 use crate::common::{folder, many_phases, project, save, two_patterns};
@@ -100,5 +106,52 @@ fn an_error() {
         screen.enter("g/scale limits", "= 2 * {nothing/here}");
         screen.until("answer", |s| s.sees("nothing/here"));
         screen.picture("error");
+    }
+}
+
+#[test]
+fn magnetic_marks_stand_apart_from_nuclear_ones() {
+    let mark = |two_theta: f64, wave| Mark {
+        two_theta,
+        hkl: [1, 0, 0],
+        wave,
+        d: 1.0,
+    };
+    let row = |phase: &str, scattering, marks| MarkRow {
+        phase: phase.into(),
+        scattering,
+        marks,
+    };
+    let rows = vec![
+        row("oxide", Scattering::Nuclear, vec![mark(20.0, None)]),
+        row("oxide", Scattering::Magnetic, vec![mark(60.0, Some(0))]),
+        row("a long name", Scattering::Magnetic, vec![mark(80.0, None)]),
+    ];
+    for dark in [false, true] {
+        let colors = colors(dark);
+        let (ink, magnetic) = (colors.ink, colors.magnetic);
+        let rows = rows.clone();
+        let mut harness = Harness::builder()
+            .with_size([300.0, 60.0])
+            .build_ui(move |ui| {
+                let strip = Rect::from_min_max(pos2(100.0, 3.0), pos2(200.0, 57.0));
+                ui.painter()
+                    .rect_filled(ui.ctx().content_rect(), 0.0, colors.surface);
+                let to_x = |angle: f64| 100.5 + angle as f32;
+                draw_marks(ui, strip, &rows, (0.0, 100.0), to_x, &colors);
+            });
+        harness.run();
+        let image = harness.render().unwrap();
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hrpd-gui/pictures");
+        std::fs::create_dir_all(&folder).unwrap();
+        image
+            .save(folder.join(format!("marks-{dark}.png")))
+            .unwrap();
+        for (x, row, color) in [(120, 0, ink), (160, 1, magnetic), (180, 2, magnetic)] {
+            for other in 0..3 {
+                let there = image.get_pixel(x, 13 + 16 * other).0 == color.to_array();
+                assert_eq!(there, other == row, "{x}, line {other}, dark {dark}");
+            }
+        }
     }
 }

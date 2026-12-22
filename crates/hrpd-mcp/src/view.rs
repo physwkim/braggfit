@@ -15,7 +15,9 @@ pub use crate::bodies::{Centre, Form, Gathered, bodies, body, examples as exampl
 use crate::cif;
 pub use crate::cif::with_esd;
 use crate::curves::of_outcome;
-pub use crate::curves::{Curves, Mark, Region, marks, structures, worst_regions};
+pub use crate::curves::{
+    Curves, Mark, MarkRow, Region, Scattering, marks, structures, worst_regions,
+};
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
 use crate::restraints;
 use crate::result::text;
@@ -573,7 +575,7 @@ pub fn mark_rows(
     params: &Params,
     pattern: &str,
     range: [f64; 2],
-) -> Result<Vec<(String, Vec<Mark>)>, String> {
+) -> Result<Vec<MarkRow>, String> {
     let mut at = Snapshot::clone(snapshot);
     at.params.clone_from(params);
     let mut rows = Vec::new();
@@ -585,7 +587,11 @@ pub fn mark_rows(
         };
         for phase in &phases {
             let marks = marks(&member.setup, params, pattern, phase, range)?;
-            rows.push((phase.name.clone(), marks));
+            rows.push(MarkRow {
+                phase: phase.name.clone(),
+                scattering: Scattering::Nuclear,
+                marks,
+            });
         }
     }
     Ok(rows)
