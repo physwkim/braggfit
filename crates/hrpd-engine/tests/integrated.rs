@@ -62,6 +62,7 @@ fn list(kind: ListKind, observations: Vec<Vec<Component>>) -> Setup {
     );
     let list = TermSpec::Intensities(IntensityList {
         kind,
+        half_wavelength: false,
         observations: Arc::new(observations),
     });
     setup.terms = vec![list.build(&setup.phases).unwrap()];
@@ -102,6 +103,14 @@ fn directional() -> Setup {
     own
 }
 
+fn with_half_wavelength() -> Setup {
+    let mut own = twinned();
+    let mut given = IntensityList::of(&own).unwrap();
+    given.half_wavelength = true;
+    own.terms[0] = TermSpec::Intensities(given).build(&own.phases).unwrap();
+    own
+}
+
 fn clusters() -> Setup {
     let all: Vec<_> = hkls(6).map(single).collect();
     list(
@@ -111,7 +120,8 @@ fn clusters() -> Setup {
 }
 
 /// What is refined, its true value and how far off it starts.
-const TRUTH: [(&str, f64, f64); 21] = [
+const TRUTH: [(&str, f64, f64); 22] = [
+    ("half_wavelength", 0.04, 0.02),
     ("extinction11", 0.0009, 0.0002),
     ("extinction22", 0.0006, 0.0002),
     ("extinction33", 0.0004, 0.0001),
@@ -140,6 +150,7 @@ fn truths(params: &Params) -> Vec<(String, f64, f64)> {
         let own = params.keys().filter(move |own| {
             let mut parts = own.splitn(2, "g/");
             parts.next().is_some() && parts.next() == Some(name)
+                || own.strip_prefix("pattern/") == Some(name)
         });
         own.map(move |own| (own.clone(), truth, off))
     });
@@ -202,6 +213,11 @@ fn recovers_the_truth(experiment: Experiment, parameters: usize) {
 #[test]
 fn a_twinned_crystal_recovers_the_truth() {
     recovers_the_truth(Experiment::from(twinned()), 15);
+}
+
+#[test]
+fn a_share_of_half_the_wavelength_is_recovered() {
+    recovers_the_truth(Experiment::from(with_half_wavelength()), 16);
 }
 
 #[test]
@@ -336,6 +352,14 @@ fn pulls_are_standard_normal(experiment: Experiment, limits: [f64; 3]) {
 #[test]
 fn pulls_of_a_twinned_crystal_are_standard_normal() {
     pulls_are_standard_normal(Experiment::from(twinned()), [0.448, 0.694, 1.330]);
+}
+
+#[test]
+fn pulls_with_a_share_of_half_the_wavelength_are_standard_normal() {
+    pulls_are_standard_normal(
+        Experiment::from(with_half_wavelength()),
+        [0.451, 0.693, 1.331],
+    );
 }
 
 #[test]
@@ -602,6 +626,7 @@ fn taken(
         phase: None,
         kind: None,
         twins: Vec::new(),
+        half_wavelength: false,
     };
     change(&mut own);
     let phases = setup("general.cif", vec![1.0]).phases;

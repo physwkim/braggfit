@@ -7,7 +7,7 @@ use crate::list::{Component, ListKind};
 use crate::model::Params;
 use crate::modulated::{Satellite, Waves};
 use crate::terms::{Effect, Widths};
-use crate::{ELECTRON, EngineError, FEMTOMETRE, Radiation, unsupported};
+use crate::{ELECTRON, EngineError, FEMTOMETRE, Period, Radiation, unsupported};
 
 /// A [`Component`], with what the phase has for it.
 #[derive(Clone, Debug)]
@@ -16,10 +16,15 @@ pub(super) struct Part {
     /// Of the nuclear or main reflection, and of the satellites that come with it.
     rows: Vec<usize>,
     multiplicity: f64,
+    /// At the place of `component`, by λ/2.
+    is_half: bool,
 }
 
 /// The indices, the wave, the order and how often it counts.
 type Key = ([i32; 3], usize, i32, u32);
+
+/// What a [`Part`] is made of before the number of main reflections is known.
+type Found = (Component, Vec<(usize, usize)>, f64, bool);
 
 impl Model<'_> {
     pub(crate) fn is_list(&self) -> bool {
@@ -56,7 +61,17 @@ impl Model<'_> {
                 let rows: Vec<_> = keys
                     .map(|(kind, key)| row(component.phase, kind, key))
                     .collect();
-                own.push((component, rows, multiplicity));
+                own.push((component, rows, multiplicity, false));
+                if !list.half_wavelength {
+                    continue;
+                }
+                if let Some(twice) = self.twice(&component, params)? {
+                    let (keys, multiplicity) = self.keys(&twice, list.kind, params)?;
+                    let rows: Vec<_> = (keys.into_iter())
+                        .map(|(kind, key)| row(twice.phase, kind, key))
+                        .collect();
+                    own.push((component, rows, multiplicity, true));
+                }
             }
             parts.push(own);
         }
@@ -80,16 +95,20 @@ impl Model<'_> {
             phase.first = first;
             first += phase.count();
             if phase.waves.is_none() {
-                self.note_absent(p)?;
+                let own = parts.iter().flatten();
+                let own = own.filter(|(component, .., is_half)| component.phase == p && !is_half);
+                let own: BTreeSet<_> = own.map(|(component, ..)| component.hkl).collect();
+                self.note_absent(p, &own)?;
             }
         }
         let phases = &self.phases;
-        let part = |(component, rows, multiplicity): (Component, Vec<(usize, usize)>, f64)| Part {
+        let part = |(component, rows, multiplicity, is_half): Found| Part {
             component,
             rows: (rows.into_iter())
                 .map(|(kind, place)| kind * phases[component.phase].hkl.len() + place)
                 .collect(),
             multiplicity,
+            is_half,
         };
         self.observed = (parts.into_iter())
             .map(|own| own.into_iter().map(part).collect())
@@ -110,10 +129,59 @@ impl Model<'_> {
             .collect())
     }
 
-    fn note_absent(&mut self, p: usize) -> Result<(), EngineError> {
+    /// Of twice the indices of `component` and the wave: as a main reflection where these are whole,
+    /// else as the satellite they are of; `None` where the phase has nothing there.
+    fn twice(
+        &self,
+        component: &Component,
+        params: &Params,
+    ) -> Result<Option<Component>, EngineError> {
+        let p = component.phase;
+        let own = self.own(p, params)?;
+        let hkl = component.hkl.map(|i| 2 * i);
+        let of = |hkl, satellite| Component {
+            hkl,
+            satellite,
+            ..*component
+        };
+        let number = component.satellite;
+        Ok(match &self.phases[p].waves {
+            _ if number == 0 => Some(of(hkl, 0)),
+            Some(Waves::Modulated(_)) => {
+                let own = self.setup.phases[p].modulated.as_ref();
+                let own = own.expect("the waves are its");
+                let is_known = matches!(own.period, Period::Commensurate { .. })
+                    || 2 * number.unsigned_abs() as usize <= own.harmonics();
+                is_known.then(|| of(hkl, 2 * number))
+            }
+            Some(waves @ Waves::Magnetic(_)) => {
+                let along = |n: i32| {
+                    let wave = n.unsigned_abs() as usize - 1;
+                    let along = waves.along(&satellite(wave, 1), &own);
+                    along.map(|c| c * f64::from(n.signum()))
+                };
+                if number.unsigned_abs() as usize > waves.wave_count() {
+                    return Ok(None);
+                }
+                let added = along(number).map(|c| 2.0 * c);
+                let rest = |other: [f64; 3]| {
+                    let rest: [f64; 3] = std::array::from_fn(|i| added[i] - other[i]);
+                    let is_whole = rest.iter().all(|c| (c - c.round()).abs() < 1.0e-6);
+                    is_whole.then(|| std::array::from_fn(|i| hkl[i] + rest[i].round() as i32))
+                };
+                let count = waves.wave_count() as i32;
+                let mut others = (1..=count).flat_map(|n| [n, -n]);
+                (rest([0.0; 3]).map(|hkl| of(hkl, 0)))
+                    .or_else(|| others.find_map(|n| Some(of(rest(along(n))?, n))))
+            }
+            None => None,
+        })
+    }
+
+    fn note_absent(&mut self, p: usize, own: &BTreeSet<[i32; 3]>) -> Result<(), EngineError> {
         let group = &self.setup.phases[p].structure.space_group;
         let mut absent = BTreeSet::new();
-        for &hkl in &self.phases[p].hkl {
+        for &hkl in own {
             if group
                 .is_systematically_absent(hkl)
                 .map_err(crate::upstream)?
@@ -293,6 +361,10 @@ impl Model<'_> {
                 for &r in &part.rows {
                     let (hkl, spacing) = (indices[p][r], d[p][r]);
                     let kind = self.kind(p, r);
+                    let mut line = line;
+                    if part.is_half {
+                        line.wavelength *= 0.5;
+                    }
                     let ray = self.ray(p, (hkl, kind), cells[p], (0, line), spacing);
                     let Some(ray) = ray else {
                         return Err(unsupported(format!(
@@ -306,7 +378,8 @@ impl Model<'_> {
                     let square = total / part.multiplicity;
                     let (factor, gain) =
                         (self.terms).extinguish(factor, &ray, square, unit, &at.terms);
-                    let factor = self.terms.shared(factor, &part.component, &at.terms);
+                    let factor =
+                        (self.terms).shared(factor, &part.component, part.is_half, &at.terms);
                     let tan = (0.5 * ray.two_theta).to_radians().tan();
                     peaks.point.push(point);
                     peaks
@@ -355,8 +428,8 @@ mod tests {
     use crate::pattern::Intensities;
     use crate::terms::TermSpec;
     use crate::{
-        Anomalous, Capillary, Extinction, ExtinctionModel, IntensityList, Line, Params, Period,
-        Radiation, Sampling, calculate, initial_parameters,
+        Anomalous, Capillary, Extinction, ExtinctionModel, IntensityList, Line, Params, Radiation,
+        Sampling, calculate, initial_parameters,
     };
 
     use super::*;
@@ -382,6 +455,7 @@ mod tests {
         setup.terms = vec![
             TermSpec::Intensities(IntensityList {
                 kind,
+                half_wavelength: false,
                 observations: Arc::new(observations),
             })
             .build(&setup.phases)
@@ -462,6 +536,108 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn with_half_wavelength(mut setup: Setup) -> Setup {
+        let mut own = IntensityList::of(&setup).unwrap();
+        own.half_wavelength = true;
+        let place = setup
+            .terms
+            .iter()
+            .position(|term| matches!(term.spec(), Some(TermSpec::Intensities(_))));
+        setup.terms[place.unwrap()] = TermSpec::Intensities(own).build(&setup.phases).unwrap();
+        setup
+    }
+
+    const HALF: &str = "pattern/half_wavelength";
+
+    #[test]
+    fn derivatives_with_a_share_of_half_the_wavelength_match_finite_differences() {
+        for radiation in [X_RAYS, Radiation::Neutron] {
+            let own = of("oblique.cif", radiation);
+            let own = list(own, ListKind::Crystal, twinned(some(&[0])));
+            check(
+                &with_extinction(with_half_wavelength(own), 0.02),
+                &[("g/twin2", 0.3), ("g/extinction", 0.02), (HALF, 0.05)],
+            );
+        }
+        for waves in [
+            &[[0.5, 0.0, 0.5]][..],
+            &[[0.13, 0.21, 0.0], [0.26, 0.42, 0.0]],
+        ] {
+            let own = directional(waves, true);
+            let own = list(own, ListKind::Crystal, twinned(some(&[0, 1])));
+            let twin = [("g/twin2", 0.3), (HALF, 0.05)];
+            check(&with_half_wavelength(own), &twin);
+        }
+        let own = list(
+            modulated(Radiation::Neutron),
+            ListKind::Crystal,
+            twinned(some(&[0, 1])),
+        );
+        let twin = [("g/twin2", 0.3), (HALF, 0.05)];
+        check(&with_half_wavelength(own), &twin);
+    }
+
+    /// Against lists of the same crystal at λ and, with all indices doubled, at λ/2.
+    #[test]
+    fn half_the_wavelength_adds_the_reflection_at_twice_the_place() {
+        let crystal = |components: Vec<Vec<Component>>, waves: Option<&[[f64; 3]]>| {
+            let mut own = of("general.cif", Radiation::Neutron);
+            if let Some(waves) = waves {
+                own = directional(waves, true);
+            }
+            with_extinction(list(own, ListKind::Crystal, components), 0.02)
+        };
+        let calculated = |setup: &Setup| {
+            let mut params = initial_parameters(setup).unwrap();
+            params.get_mut("g/scale").unwrap().value = 1.0;
+            params.get_mut("g/extinction").unwrap().value = 0.02;
+            if let Some(half) = params.get_mut(HALF) {
+                half.value = 0.05;
+            }
+            calculate(setup, &params).unwrap().calculated
+        };
+        // The reflections, and what is at twice their place.
+        let one = |satellite: i32, by: fn([i32; 3]) -> Component| {
+            let own = some(&[satellite]).into_iter();
+            own.map(|c| (vec![c], vec![by(c.hkl.map(|i| 2 * i))]))
+                .unzip()
+        };
+        let third = |[h, k, l]: [i32; 3]| Component {
+            satellite: -1,
+            ..single([h, k, l + 1])
+        };
+        type Lists = (Vec<Vec<Component>>, Vec<Vec<Component>>);
+        let cases: [(Option<&[[f64; 3]]>, Lists); 4] = [
+            (None, one(0, single)),
+            (
+                Some(&[[0.5, 0.0, 0.5]]),
+                one(1, |[h, k, l]| single([h + 1, k, l + 1])),
+            ),
+            (Some(&[[0.0, 0.0, 1.0 / 3.0]]), one(1, third)),
+            (Some(&[[0.0, 0.0, 1.0 / 3.0]]), one(0, single)),
+        ];
+        for (waves, (main, second)) in cases {
+            let main = crystal(main, waves);
+            let mut second = crystal(second, waves);
+            second.lines = vec![Line::sharp(0.65)];
+            let (first, second) = (calculated(&main), calculated(&second));
+            let sum: Vec<f64> = (first.iter().zip(&second))
+                .map(|(a, b)| a + 0.05 * b)
+                .collect();
+            assert!(second.iter().any(|value| *value > 1.0));
+            same(&calculated(&with_half_wavelength(main)), &sum);
+        }
+        // Without a place in the phase there is nothing to add.
+        let alone = crystal(
+            some(&[1]).into_iter().map(|c| vec![c]).collect(),
+            Some(&[[0.13, 0.21, 0.0]]),
+        );
+        same(
+            &calculated(&with_half_wavelength(alone.clone())),
+            &calculated(&alone),
+        );
     }
 
     #[test]

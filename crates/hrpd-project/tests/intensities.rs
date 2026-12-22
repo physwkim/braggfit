@@ -28,6 +28,7 @@ fn load(path: &Path, format: IntensityFormat) -> Command {
             phase: None,
             kind: None,
             twins: vec![[[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]],
+            half_wavelength: false,
         },
         wavelength: None,
     }

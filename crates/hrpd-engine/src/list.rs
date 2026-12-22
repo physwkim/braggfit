@@ -57,6 +57,10 @@ fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct IntensityList {
     pub kind: ListKind,
+    /// For a crystal, that the light has a share of λ/2 in it: `pattern/half_wavelength` × |F|² of
+    /// twice the indices is added to every reflection, with the extinction it has at λ/2.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub half_wavelength: bool,
     #[serde(with = "shared")]
     pub observations: Arc<Vec<Vec<Component>>>,
 }
@@ -107,6 +111,10 @@ impl IntensityList {
             (lists.count() > 1, "a second list"),
             (setup.lines.len() != 1, "several emission lines"),
             (background, "a background"),
+            (
+                self.half_wavelength && powder,
+                "a share of λ/2 when it is of a powder",
+            ),
             (setup.axial.is_some(), "axial divergence"),
             (
                 setup.shape.is_some() || phases.iter().any(|phase| phase.shape.is_some()),
@@ -161,7 +169,10 @@ impl IntensityList {
     }
 }
 
-/// The fractions of the domains, `<phase>/twin2` and so on; the first has the rest.
+const HALF: &str = "pattern/half_wavelength";
+
+/// The fractions of the domains, `<phase>/twin2` and so on; the first has the rest. After them the
+/// share of λ/2, where the list has one.
 #[derive(Clone, Debug)]
 pub struct Integrated {
     list: IntensityList,
@@ -232,14 +243,29 @@ impl Integrated {
         }
         share
     }
+
+    /// Of a domain in its phase, for the part that λ/2 brings.
+    pub(crate) fn half_share(&self, component: &Component, values: &[f64]) -> Effect {
+        let mut share = self.share(component, values);
+        let place = self.names.len();
+        let half = values[place];
+        for by in &mut share.by_parameters {
+            *by *= half;
+        }
+        share.by_parameters[place] = share.value;
+        share.value *= half;
+        share
+    }
 }
 
 impl Term for Integrated {
     fn parameters(&self) -> Vec<Parameter> {
         let shares = (self.own.iter())
             .flat_map(|&(_, others)| std::iter::repeat_n(1.0 / (1 + others) as f64, others));
-        let named = self.names.iter().zip(shares);
+        let named = self.names.iter().map(String::as_str).zip(shares);
+        let half = self.list.half_wavelength.then_some((HALF, 0.0));
         named
+            .chain(half)
             .map(|(name, share)| Parameter {
                 limits: [0.0, 1.0],
                 intensity_only: true,

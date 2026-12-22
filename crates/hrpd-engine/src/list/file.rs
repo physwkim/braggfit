@@ -31,6 +31,9 @@ pub struct ListFile {
     /// whole numbers the domain has no reflection there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub twins: Vec<[[f64; 3]; 3]>,
+    /// [`IntensityList::half_wavelength`]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub half_wavelength: bool,
 }
 
 impl ListFile {
@@ -99,6 +102,7 @@ impl ListFile {
         }
         let list = IntensityList {
             kind,
+            half_wavelength: self.half_wavelength,
             observations: Arc::new(observations),
         };
         let values = file.observations.iter();

@@ -664,12 +664,24 @@ impl Terms {
         self.list.as_ref().map(|own| own.list())
     }
 
-    /// Of a component of the list, `factor` times the fraction of its domain.
-    pub fn shared(&self, factor: Effect, component: &Component, values: &[f64]) -> Effect {
+    /// Of a component of the list, `factor` times the fraction of its domain, and times the share of
+    /// λ/2 for what that brings.
+    pub fn shared(
+        &self,
+        factor: Effect,
+        component: &Component,
+        is_half: bool,
+        values: &[f64],
+    ) -> Effect {
         let (Some(list), Some((_, own))) = (&self.list, self.terms.last()) else {
             return factor;
         };
-        factor.times(&list.share(component, &values[own.clone()]), own)
+        let values = &values[own.clone()];
+        let share = match is_half {
+            true => list.half_share(component, values),
+            false => list.share(component, values),
+        };
+        factor.times(&share, own)
     }
 
     pub fn bank(&self) -> Option<&dyn FixedAngle> {

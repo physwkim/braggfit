@@ -396,6 +396,7 @@ fn everything() -> Project {
                 phase: Some("g".into()),
                 kind: None,
                 twins: Vec::new(),
+                half_wavelength: true,
             },
             wavelength: Some(0.71),
         },
