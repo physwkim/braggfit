@@ -710,6 +710,7 @@ impl Server {
         let beside = Beside {
             data: data.as_deref(),
             magnetic_form_factors: table.as_deref(),
+            table_with: "magnetic_form_factors",
         };
         let place = |opened: &Opened| {
             self.put(opened, asked.base_revision, |project, caller| {

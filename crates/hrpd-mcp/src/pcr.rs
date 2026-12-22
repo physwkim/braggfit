@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use hrpd_pcr::{Data, Input, Issue, Options, Pcr, convert_with};
+use hrpd_pcr::{Data, Input, Issue, IssueKind, Options, Pcr, convert_with};
 
 use crate::{Folders, Opened, Reader};
 
@@ -10,6 +10,8 @@ pub struct Beside<'a> {
     pub data: Option<&'a Path>,
     /// The table that `scripts/fetch-magnetic-form-factors.sh` makes, for phases with moments.
     pub magnetic_form_factors: Option<&'a Path>,
+    /// How the user gives that table.
+    pub table_with: &'a str,
 }
 
 /// A control file of FullProf as a project.
@@ -38,10 +40,15 @@ pub fn read_pcr<T>(
     };
     let listed = |issues: &[Issue]| -> Vec<String> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        issues
-            .iter()
-            .map(|issue| format!("{name}: {issue}"))
-            .collect()
+        let lines = issues.iter().map(|issue| {
+            let remedy = match issue.kind {
+                IssueKind::FormFactorTableMissing => "; give it with ",
+                IssueKind::FormFactorTableUnfit => ", given with ",
+                IssueKind::Other => return format!("{name}: {issue}"),
+            };
+            format!("{name}: {issue}{remedy}{}", beside.table_with)
+        });
+        lines.collect()
     };
     let reading = Pcr::parse(&read(path)?).map_err(|issue| listed(&[issue]).join("\n"))?;
     let observed = match beside.data {

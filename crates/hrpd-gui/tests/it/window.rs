@@ -544,6 +544,8 @@ fn a_pcr_file_with_moments_takes_the_table_of_form_factors() {
     screen.click("Import file");
     screen.until("refusal", |s| s.sees("fetch-magnetic-form-factors.sh"));
     screen.harness.run_steps(4);
+    assert!(screen.sees("give it with “Choose table…”"));
+    assert!(!screen.sees("--magnetic"));
     screen.picture("import-moments");
     screen.pick(&folder.join("ions.json"));
     screen.click("Choose table…");
@@ -556,6 +558,7 @@ fn a_pcr_file_with_moments_takes_the_table_of_form_factors() {
     let moments = json!(moments.collect::<Vec<_>>()).to_string();
     assert!(moments.contains("\"Fe3+\""), "{moments}");
 
+    let place = folder.clone();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
     let serving = until("server", || session.place().server.clone());
@@ -566,9 +569,20 @@ fn a_pcr_file_with_moments_takes_the_table_of_form_factors() {
         refused.contains("scripts/fetch-magnetic-form-factors.sh"),
         "{refused}"
     );
-    let asked = json!({
-        "path": "model.pcr", "magnetic_form_factors": "ions.json", "base_revision": 0,
-    });
+    assert!(
+        refused.contains("; give it with magnetic_form_factors"),
+        "{refused}"
+    );
+    assert!(!refused.contains("--"), "{refused}");
+    let with = |table: &str| json!({ "path": "model.pcr", "magnetic_form_factors": table, "base_revision": 0 });
+    std::fs::write(place.join("none.json"), "{}").unwrap();
+    let refused = client.call("import_model", with("none.json"));
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.contains(", given with magnetic_form_factors"),
+        "{refused}"
+    );
+    let asked = with("ions.json");
     client.call("import_model", asked).unwrap();
     let models = client.call("list_models", json!({})).unwrap();
     assert!(models["in_use"].to_string().contains("Fe3+"), "{models}");

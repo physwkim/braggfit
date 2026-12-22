@@ -709,6 +709,7 @@ impl Worker {
             Beside {
                 data: asked.data.as_deref(),
                 magnetic_form_factors: asked.magnetic_form_factors.as_deref(),
+                table_with: "“Choose table…”",
             },
             &asked.options,
             &folders,
