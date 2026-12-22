@@ -741,6 +741,25 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
             return None;
         }
     }
+    let points = kept.two_theta.len();
+    let is_weighted = setting.pattern.control.item.iwg == 0;
+    let has_twins = kept.two_theta.windows(2).any(|pair| pair[0] == pair[1]);
+    let kept = match kept.merged() {
+        Some(merged) if is_weighted || !has_twins => merged,
+        _ => {
+            let reason = "an angle comes twice, and without weights 1/σ² the two readings are not \
+                          one";
+            log.fatal(range.line, "data", reason);
+            return None;
+        }
+    };
+    if has_twins {
+        let reason = format!(
+            "{} readings at the angle of the one before are averaged with it",
+            points - kept.two_theta.len()
+        );
+        log.note(range.line, "data", reason);
+    }
     Some(Observed {
         observed: kept,
         scan,

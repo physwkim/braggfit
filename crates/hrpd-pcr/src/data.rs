@@ -13,6 +13,32 @@ pub struct Data {
     pub sigma: Option<Vec<f64>>,
 }
 
+impl Data {
+    /// Readings at one angle as their mean with the weights 1/σ², which gives a least-squares sum
+    /// the same minimum. `None` when there is such an angle and no σ.
+    pub(crate) fn merged(self) -> Option<Self> {
+        if self.two_theta.windows(2).all(|pair| pair[0] < pair[1]) {
+            return Some(self);
+        }
+        let sigma = self.sigma?;
+        let mut merged = Self::default();
+        let mut sums: Vec<[f64; 2]> = Vec::new();
+        for ((x, y), sigma) in self.two_theta.iter().zip(&self.intensity).zip(sigma) {
+            let weight = sigma.powi(-2);
+            if merged.two_theta.last() != Some(x) {
+                merged.two_theta.push(*x);
+                sums.push([0.0; 2]);
+            }
+            let sum = sums.last_mut()?;
+            sum[0] += weight;
+            sum[1] += weight * y;
+        }
+        merged.intensity = sums.iter().map(|[weight, sum]| sum / weight).collect();
+        merged.sigma = Some(sums.iter().map(|[weight, _]| weight.powf(-0.5)).collect());
+        Some(merged)
+    }
+}
+
 /// Lines of a header the program skips at most.
 const HEADER: usize = 7;
 /// Lines it always skips before two or three columns.
@@ -70,7 +96,12 @@ impl Data {
         {
             return Ok(data);
         }
-        columns(lines.get(1..).unwrap_or_default(), [1.0, 1.0])
+        let data = columns(lines.get(1..).unwrap_or_default(), [1.0, 1.0])?;
+        if let Some(pair) = data.two_theta.windows(2).find(|pair| pair[0] == pair[1]) {
+            let reason = format!("{} comes twice", pair[0]);
+            return Err(Issue::new(2, "2θ", reason));
+        }
+        Ok(data)
     }
 
     /// Columns of 2θ, intensity and σ if there is one.
@@ -416,7 +447,7 @@ fn columns(body: &[Numbered], factors: [f64; 2]) -> Result<Data, Issue> {
             ));
         };
         let x = x * factors[0];
-        if let Some(before) = data.two_theta.last().filter(|&&before| x <= before) {
+        if let Some(before) = data.two_theta.last().filter(|&&before| x < before) {
             let reason = format!("{x} does not come after {before}");
             return Err(Issue::new(*number, "2θ", reason));
         }

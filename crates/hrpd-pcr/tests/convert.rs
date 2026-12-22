@@ -1183,3 +1183,29 @@ fn numbers(array: &toml::Value) -> Vec<f64> {
     let values = array.as_array().unwrap().iter();
     values.map(|v| v.as_float().unwrap()).collect()
 }
+
+#[test]
+fn two_readings_at_one_angle() {
+    let twice = "XYDATA\n\n\n\n\n\n20 5 1\n21 6 1\n21 12 2\n22 7 1\n";
+    let of = |text: &str, columns: &str| {
+        let data = Some(Data::parse(columns, 10).unwrap());
+        let input = Input {
+            data,
+            ..Input::default()
+        };
+        supplied(text, &input, &Options::default())
+    };
+    let p = of(SINGLE, twice).ok().unwrap();
+    assert!(p.notes().contains("1 readings"));
+    let file = p.file(p.toml["data"]["file"].as_str().unwrap());
+    let rows: Vec<Vec<f64>> = (file.lines())
+        .map(|l| l.split_whitespace().flat_map(str::parse).collect())
+        .filter(|row: &Vec<f64>| row.len() == 3)
+        .collect();
+    assert_eq!(rows.len(), 3);
+    near(rows[1][1], 7.2);
+    near(rows[1][2], 0.8_f64.sqrt());
+    let bare = twice.replace(" 1\n", "\n").replace(" 2\n", "\n");
+    assert!(of(SINGLE, &bare).err().unwrap().contains("twice"));
+    assert!(Data::parse_background("title\n20 5\n21 6\n21 7\n").is_err());
+}
