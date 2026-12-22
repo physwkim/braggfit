@@ -1295,13 +1295,13 @@ fn commands() -> BTreeSet<String> {
 }
 
 /// Refines the scale with `model` on an Mn3+, and expects this before the R values.
-fn a_result_says(model: &Value, expected: &str) {
+fn a_result_says(folder: &str, model: &Value, expected: &str) {
     let mut setup = (project(600, 5).snapshot().experiment.patterns[0].setup).clone();
     let cif = setup.phases[0].cif().replace("Pb1 Pb ", "Pb1 Mn3+ ");
     setup.phases = vec![Phase::from_cif_text("g", cif.into()).unwrap()];
     setup.radiation = Radiation::Neutron;
     let shared = Project::new(setup).unwrap();
-    let place = Place::new("moments", Some(shared.clone()));
+    let place = Place::new(folder, Some(shared.clone()));
     let client = place.client();
     std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
     let mut asked = model.clone();
@@ -1334,6 +1334,7 @@ fn a_fit_result_names_what_speaks_against_its_moments() {
     });
     let magnetic = json!({ "waves": [[0.0, 0.0, 0.5]], "moments": { "atoms": [atom] } });
     a_result_says(
+        "moments",
         &json!({ "magnetic": magnetic }),
         "moment above that of the free ion: g/Mn reaches 8 μB, Mn3+ has 4 μB",
     );
@@ -1347,15 +1348,21 @@ fn a_fit_result_names_what_speaks_against_moments_in_waves() {
     atom.retain(|key, _| key == "site" || key == "moment");
     atom["moment"]["waves"][0]["cosine"] = json!([5.5, 0.0, 0.0]);
     a_result_says(
+        "moments-waves",
         &json!({ "modulated": waves }),
         "moment above that of the free ion: g/Pb1 reaches 5.5 μB, Mn3+ has 4 μB",
     );
     waves["atoms"][0]["moment"]["waves"][0]["cosine"] = json!([0.0, 0.0, 0.0]);
-    a_result_says(&json!({ "modulated": waves }), "g/Pb1 has no moment");
+    a_result_says(
+        "moments-waves",
+        &json!({ "modulated": waves }),
+        "g/Pb1 has no moment",
+    );
     let moment = &mut waves["atoms"][0]["moment"];
     moment["form_factor"] = json!(hrpd_project::magnetic::constant());
     moment["waves"][0]["cosine"] = json!([3.0, 0.0, 0.0]);
     a_result_says(
+        "moments-waves",
         &json!({ "modulated": waves }),
         "no form factor given for g/Pb1",
     );
