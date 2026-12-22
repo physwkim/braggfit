@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use egui::{
     Align2, Button, CollapsingHeader, Color32, ComboBox, FontId, Grid, ProgressBar, ScrollArea,
     Sense, Stroke, TextEdit, Ui, pos2, vec2,
@@ -21,8 +19,8 @@ pub struct Search {
     pub form: Form,
     /// Why the form was not sent.
     refused: Option<String>,
-    /// The last one of this project: a refinement after it is the last job of the project.
-    last: Option<JobStatus>,
+    /// The search that `chosen` is of.
+    job: Option<u64>,
     chosen: usize,
     /// Job and candidate that `drawing` is of.
     drawn: Option<(u64, usize)>,
@@ -37,7 +35,7 @@ impl Default for Search {
         Self {
             form: Form::default(),
             refused: None,
-            last: None,
+            job: None,
             chosen: 0,
             drawn: None,
             drawing: None,
@@ -124,24 +122,6 @@ fn places(ui: &mut Ui, form: &mut Form, id: &str, positions: &[(&String, &Param)
 }
 
 impl Search {
-    /// Keeps what a search found as long as its project is open.
-    pub fn follow(&mut self, view: &crate::session::View) {
-        let known = |job: &JobStatus| view.history.iter().any(|s| Arc::ptr_eq(s, &job.snapshot));
-        self.last = self.last.take().filter(&known);
-        // The job outlives the project that it was for.
-        let job = view.job.as_ref().filter(|job| job.run_count > 0);
-        let Some(job) = job.filter(|job| known(job)) else {
-            return;
-        };
-        let old = self.last.as_ref();
-        if old.is_none_or(|old| old.id != job.id) {
-            self.chosen = 0;
-        }
-        if old.is_none_or(|old| old.id != job.id || old.end.is_none()) {
-            self.last = Some(job.clone());
-        }
-    }
-
     pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
         let experiment = &desk.view.snapshot.experiment;
         self.form.follow(experiment);
@@ -392,10 +372,14 @@ impl Search {
     fn results(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
         let colors = desk.colors;
         self.free(ui, desk);
-        let Some(job) = self.last.clone() else {
+        let Some(job) = &desk.view.search else {
             ui.label(colored("Nothing was searched yet.", colors.muted));
             return;
         };
+        if self.job != Some(job.id) {
+            self.job = Some(job.id);
+            self.chosen = 0;
+        }
         let done = job.runs.len();
         let of = format!("{done} of {} runs", job.run_count);
         match &job.end {
@@ -418,7 +402,7 @@ impl Search {
                 if *cancelled {
                     ui.label(colored(format!("⚠ stopped after {of}"), colors.critical));
                 }
-                self.found(ui, desk, &job, found);
+                self.found(ui, desk, job, found);
             }
             Some(_) => {}
         }

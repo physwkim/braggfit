@@ -466,6 +466,9 @@ Over MCP `search` starts it and `take_solution` takes a solution over. The stage
 first, else the intensities come from a profile that does not fit. The `[search]` of an input is not read there either;
 give its fields to the tool.
 
+The solutions of a search are kept until the next search, so the second can be taken after the first was refined. A saved
+project does not have them: take over what you want to keep, `list_snapshots` and the tab History lead back to it.
+
 In the window the tab Search does the same: choose phase and pattern and start it. It draws each solution and warns when
 one run alone found the best. The solution is one step in the tab History, and a button then frees its positions.
 

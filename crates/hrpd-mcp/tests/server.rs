@@ -2202,6 +2202,49 @@ fn a_search_that_is_cancelled_or_not_repeated_says_so() {
 }
 
 #[test]
+fn a_search_takes_nothing_away_and_its_solutions_stay() {
+    let shared = project(300, 5);
+    let place = Place::new("search-stays", Some(shared.clone()));
+    let client = place.client();
+    std::fs::write(place.root.join("project/few.int"), few()).unwrap();
+    let ended = |tool: &str, asked: Value| {
+        let job = client.call(tool, asked).unwrap()["job"].as_u64().unwrap();
+        let status = client.until(job, |status| status["state"] != "running");
+        (job, status)
+    };
+    let revision = || shared.snapshot().revision;
+    let fit = |method: &str| {
+        let asked = json!({ "base_revision": revision(), "method": method });
+        let (_, status) = ended("refine", asked);
+        assert_eq!(status["state"], "converged", "{status}");
+    };
+    let change = json!([{ "name": "g/scale", "refine": false }]);
+    client.set(revision(), change).unwrap();
+    fit("le_bail");
+    let plot = || client.raw("plot", json!({})).unwrap();
+    let result = || client.call("get_result", json!({})).unwrap();
+    let before = (plot(), result());
+
+    let asked = json!({ "base_revision": revision(), "intensities": "few.int", "runs": 4,
+        "cycles": 1, "temperatures": 2 });
+    let (job, status) = ended("search", asked);
+    let solutions = status["solutions"].as_array().unwrap();
+    assert!(solutions.len() > 1, "{status}");
+    assert_eq!((plot(), result()), before);
+
+    let take = |solution: u64| {
+        let asked = json!({ "base_revision": revision(), "job": job, "solution": solution });
+        client.call("take_solution", asked).unwrap();
+        shared.snapshot().params["g/Pb1/x"].value
+    };
+    let first = take(1);
+    let change = json!([{ "name": "g/scale", "refine": true }]);
+    client.set(revision(), change).unwrap();
+    fit("rietveld");
+    assert_ne!(take(2), first);
+}
+
+#[test]
 fn every_command_has_a_tool() {
     let shared = project(300, 5);
     let mut experiment = Experiment::clone(&shared.snapshot().experiment);

@@ -13,7 +13,7 @@ use hrpd_engine::{Experiment, Found, Member, Params, State};
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Beside, Folders, Http, Reader, Server};
 use hrpd_project::{
-    Caller, Command, Job, JobStatus, Method, Project, ProjectError, Reply, Search, Sequence,
+    Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search, Sequence,
     Snapshot,
 };
 use serde_json::Value;
@@ -98,7 +98,11 @@ pub struct View {
     pub history: Vec<Arc<Snapshot>>,
     pub lines: Vec<Line>,
     pub rows: Vec<Row>,
+    /// The last one, of whatever kind.
     pub job: Option<JobStatus>,
+    pub refinement: Option<JobStatus>,
+    pub sequence: Option<JobStatus>,
+    pub search: Option<JobStatus>,
     handle: Option<Arc<Job>>,
 }
 
@@ -126,7 +130,7 @@ pub enum Source {
 pub struct Wanted {
     pub source: Source,
     pub revision: u64,
-    /// The last job that ended.
+    /// The last refinement, once it ended.
     pub ended: Option<u64>,
 }
 
@@ -202,7 +206,7 @@ impl Shared {
         let view = look(project, Some(&before));
         let running = view.running().is_some();
         let revision = view.snapshot.revision;
-        let ended = view.job.as_ref().filter(|job| job.end.is_some());
+        let ended = view.refinement.as_ref().filter(|job| job.end.is_some());
         let ended = ended.map(|job| job.id);
         *locked(&self.view) = Arc::new(view);
         self.want(|wanted| {
@@ -430,12 +434,16 @@ fn look(project: &Project, before: Option<&View>) -> View {
         ),
     };
     let handle = project.job();
+    let last = |kind| project.last(kind).map(|job| job.status());
     View {
         snapshot,
         lines,
         rows,
         history,
         job: handle.as_ref().map(|job| job.status()),
+        refinement: last(Kind::Refinement),
+        sequence: last(Kind::Sequence),
+        search: last(Kind::Search),
         handle,
     }
 }

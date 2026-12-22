@@ -17,6 +17,37 @@ pub(crate) enum Task {
     Search(Box<Search>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Refinement,
+    Sequence,
+    Search,
+}
+
+/// The last job of each kind, in the order of their start: one that leaves the project as it is
+/// takes nothing away from the results of the others.
+#[derive(Debug, Default)]
+pub(crate) struct Jobs(Vec<Arc<Job>>);
+
+impl Jobs {
+    pub fn last(&self) -> Option<&Arc<Job>> {
+        self.0.last()
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Arc<Job>> {
+        self.0.iter().find(|job| job.id == id)
+    }
+
+    pub fn of(&self, kind: Kind) -> Option<&Arc<Job>> {
+        self.0.iter().find(|job| job.kind() == kind)
+    }
+
+    pub fn add(&mut self, job: Arc<Job>) {
+        self.0.retain(|old| old.kind() != job.kind());
+        self.0.push(job);
+    }
+}
+
 /// Clones of the [`Arc`] outlive the project's own reference to it.
 #[derive(Debug)]
 pub struct Job {
@@ -174,8 +205,17 @@ impl Job {
         self.id
     }
 
-    pub(crate) fn refines(&self) -> bool {
-        matches!(self.task, Task::Refine(..))
+    #[must_use]
+    pub fn kind(&self) -> Kind {
+        match self.task {
+            Task::Refine(..) => Kind::Refinement,
+            Task::Sequence(_) => Kind::Sequence,
+            Task::Search(_) => Kind::Search,
+        }
+    }
+
+    pub(crate) fn about(&self) -> &Arc<Snapshot> {
+        &self.snapshot
     }
 
     #[must_use]

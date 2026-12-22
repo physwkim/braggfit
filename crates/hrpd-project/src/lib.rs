@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use cut::Cuts;
 
 pub use file::VERSION;
-pub use job::{End, Job, JobStatus};
+pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
 pub use search::{Search, Solved};
 pub use sequence::{FileEnd, FileFit, FileResult, Sequence, Start};
@@ -480,7 +480,7 @@ pub enum ProjectError {
     Engine(#[from] EngineError),
     #[error("job {0} is running: cancel it or wait for its end")]
     Busy(u64),
-    #[error("there is no job {0}: only the last one is kept")]
+    #[error("there is no job {0}: only the last refinement, sequence and search are kept")]
     NoJob(u64),
     #[error("there is no revision {0}")]
     NoRevision(u64),
@@ -573,8 +573,8 @@ pub struct Project {
 struct Owned {
     /// Never empty. The last one is current.
     history: Vec<Arc<Snapshot>>,
-    /// The last one started.
-    job: Option<Arc<Job>>,
+    /// Not in the file of the project.
+    jobs: job::Jobs,
     listeners: Vec<Sender<()>>,
 }
 
@@ -604,13 +604,13 @@ impl Owned {
     }
 
     fn job(&self, id: u64) -> Result<&Arc<Job>, ProjectError> {
-        let job = self.job.as_ref().filter(|job| job.id() == id);
-        job.ok_or(ProjectError::NoJob(id))
+        self.jobs.get(id).ok_or(ProjectError::NoJob(id))
     }
 
     /// A refinement ends on the snapshot it started from.
     fn changeable(&self) -> Result<(), ProjectError> {
-        let refining = self.job.iter().find(|job| job.refines() && job.running());
+        let last = self.jobs.of(Kind::Refinement);
+        let refining = last.filter(|job| job.running());
         refining.map_or(Ok(()), |job| Err(ProjectError::Busy(job.id())))
     }
 
@@ -659,7 +659,7 @@ impl Project {
         Self {
             state: Arc::new(Mutex::new(Owned {
                 history,
-                job: None,
+                jobs: job::Jobs::default(),
                 listeners: Vec::new(),
             })),
             saving: Arc::default(),
@@ -690,7 +690,17 @@ impl Project {
     /// The last one started, by whomever.
     #[must_use]
     pub fn job(&self) -> Option<Arc<Job>> {
-        self.owned().job.clone()
+        self.owned().jobs.last().cloned()
+    }
+
+    /// The last one of its kind, unless it was for a project that this one has replaced. The
+    /// solutions of a search are here until the next search.
+    #[must_use]
+    pub fn last(&self, kind: Kind) -> Option<Arc<Job>> {
+        let owned = self.owned();
+        let job = owned.jobs.of(kind)?;
+        let known = owned.history.iter().any(|s| Arc::ptr_eq(s, job.about()));
+        known.then(|| Arc::clone(job))
     }
 
     /// Receives something after every change of the history, every start and end of a job and
@@ -830,12 +840,12 @@ impl Project {
             job::Task::Sequence(sequence) => sequence.check(owned.current())?,
             job::Task::Search(search) => search.check(owned.current())?,
         }
-        if let Some(job) = owned.job.iter().find(|job| job.running()) {
+        if let Some(job) = owned.jobs.last().filter(|job| job.running()) {
             return Err(ProjectError::Busy(job.id()));
         }
-        let id = owned.job.as_ref().map_or(1, |job| job.id() + 1);
+        let id = owned.jobs.last().map_or(1, |job| job.id() + 1);
         let job = Job::start(id, task, Arc::clone(owned.current()), self.clone())?;
-        owned.job = Some(Arc::clone(&job));
+        owned.jobs.add(Arc::clone(&job));
         owned.tell();
         Ok(Reply::Started(job))
     }

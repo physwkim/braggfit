@@ -79,6 +79,12 @@ fn refines(screen: &mut Screen, act: impl FnOnce(&mut Screen)) -> f64 {
     report.factors.chi2
 }
 
+fn curves(screen: &Screen) -> Vec<Vec<f64>> {
+    let shown = screen.session().shown().unwrap();
+    let curves = shown.curves.as_ref().unwrap();
+    curves.iter().map(|one| one.calculated.clone()).collect()
+}
+
 fn example(name: &str) -> PathBuf {
     let folder = folder(name);
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -131,10 +137,13 @@ fn the_example_is_solved_and_refined_in_the_window() {
     screen.harness.run_steps(20);
 
     let before = screen.session().view().snapshot.clone();
+    let fitted = curves(&screen);
     start(&mut screen);
     screen.until("run", |s| s.sees("1 of 2 runs done"));
+    assert_eq!(curves(&screen), fitted);
     screen.picture("search-running");
     let job = ended(&mut screen);
+    assert_eq!(curves(&screen), fitted);
     let Some(End::Search { found, .. }) = &job.end else {
         unreachable!();
     };
@@ -182,6 +191,14 @@ fn the_example_is_solved_and_refined_in_the_window() {
     free(&mut screen, "sulfate/Pb/uiso");
     let chi2 = refines(&mut screen, |s| s.click("Refine"));
     assert!(chi2 < 1.1, "{chi2}");
+
+    screen.click("Search");
+    screen.harness.run_steps(3);
+    click(&mut screen, "Take over solution 1");
+    let again = screen.session().view().snapshot.clone();
+    for (name, value) in &found.candidates[0].solved.values {
+        assert_eq!(again.params[name].value, *value, "{name}");
+    }
 }
 
 #[test]

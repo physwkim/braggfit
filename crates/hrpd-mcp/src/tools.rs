@@ -450,7 +450,7 @@ struct JobId {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Which {
-    /// Of this refinement, also when it did not converge. Only the last job is kept.
+    /// Of this refinement, also when it did not converge. Only the last one is kept.
     job: Option<u64>,
     /// Of this snapshot. Without `job` and `revision` it is the last refinement.
     revision: Option<u64>,
@@ -1597,7 +1597,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; then simulated annealing runs several times from random positions. The project stays as it is: job_status has the solutions, and take_solution puts one into the project."
+        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; then simulated annealing runs several times from random positions. The project stays as it is: job_status has the solutions, and take_solution puts one into the project. The solutions are kept until the next search, also while one of them is refined, but not in a saved project."
     )]
     async fn search(
         &self,

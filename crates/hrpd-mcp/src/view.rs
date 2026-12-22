@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation};
 use hrpd_project::{
-    Author, Command, End, FileEnd, JobStatus, Method, Origin, Project, ProjectError, Reply, Report,
-    Snapshot, moments,
+    Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
+    Report, Snapshot, moments,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -383,10 +383,14 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
     }
 }
 
+fn refinement(project: &Project) -> Option<JobStatus> {
+    project.last(Kind::Refinement).map(|job| job.status())
+}
+
 /// The curves of a snapshot: those of the refinement that made it, or calculated from its
 /// structure.
 pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, String> {
-    if let Some(status) = project.job().map(|job| job.status())
+    if let Some(status) = refinement(project)
         && let Some(End::Refined {
             outcome,
             committed: Some(made),
@@ -436,11 +440,8 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
     let current = shown(project, revision)?;
     if revision.is_none() {
         // One that made no snapshot is the last word on the snapshot it started from.
-        if let Some(status) = project.job().map(|job| job.status())
+        if let Some(status) = refinement(project)
             && status.snapshot.revision == current.revision
-            && !matches!(status.end, Some(End::Sequence { .. } | End::Search { .. }))
-            && status.file_count == 0
-            && status.run_count == 0
         {
             return of_job(&status);
         }

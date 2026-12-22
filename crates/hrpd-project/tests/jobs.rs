@@ -219,6 +219,9 @@ fn a_running_job_can_be_watched_and_cancelled() {
             ..
         }
     ));
+    let kept = project.execute(Command::Job { id: job.id() });
+    assert!(matches!(kept, Ok(Reply::Job(_))));
+    let _ = run(&project, sequence(&files[..1], Start::Last));
     let gone = project.execute(Command::Job { id: job.id() });
     assert!(matches!(gone, Err(ProjectError::NoJob(_))));
 }

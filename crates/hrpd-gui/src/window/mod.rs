@@ -747,7 +747,7 @@ impl App {
                 if ui.button("Show the present model").clicked() {
                     self.session.show(Source::Current);
                 }
-            } else if view.job.as_ref().is_some_and(rejected) {
+            } else if view.refinement.as_ref().is_some_and(rejected) {
                 let text = "Show the refinement that was not kept";
                 if ui.button(text).clicked() {
                     self.session.show(Source::Fit);
@@ -1070,7 +1070,6 @@ impl eframe::App for App {
             self.leave(&ctx, leaving);
         }
         let view = self.session.view();
-        self.search.follow(&view);
         let place = self.session.place();
         let shown = self.session.shown();
         let colors = colors(ui.visuals().dark_mode);

@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use hrpd_engine::{Body, Experiment, Formula, Image, Member, Quantity, Restraint, State};
 use hrpd_project::search::Found;
-use hrpd_project::{Command, End, Job, Method, Project, ProjectError, Search, Solved};
+use hrpd_project::{
+    Caller, Command, End, Job, Kind, Method, Project, ProjectError, Reply, Search, Solved,
+};
 use hrpd_search::{Contact, Options};
 
 use common::{project, refine, setup, sqrt};
@@ -141,6 +143,50 @@ fn a_solution_is_taken_over_in_one_step_and_back() {
     let left = unexplained(&project);
     assert!(left < 0.01, "{left}");
     assert!((taken / scale() - 1.0).abs() < 0.05, "{taken} {}", scale());
+}
+
+#[test]
+fn the_second_solution_can_be_taken_after_the_first_was_refined() {
+    let project = unsolved();
+    // Too short to end at the same structure.
+    let search = Search {
+        options: Options {
+            cycles: 1,
+            ..options(4)
+        },
+        ..Search::default()
+    };
+    let job = start(&project, search.clone()).unwrap().id();
+    let solution = |index: usize| {
+        let Reply::Job(status) = project.execute(Command::Job { id: job }).unwrap() else {
+            panic!("not a job");
+        };
+        match status.end {
+            Some(End::Search { found, .. }) => found.candidates[index].solved.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let _ = project.last(Kind::Search).unwrap().wait();
+    let take = |solved: Solved| project.execute(Command::TakeSolution(solved)).unwrap();
+    take(solution(0));
+    free(&project, "g/scale");
+    refine(&project, Method::Rietveld);
+    assert_eq!(project.last(Kind::Search).unwrap().id(), job);
+    let second = solution(1);
+    assert_ne!(second, solution(0));
+    take(second.clone());
+    let now = project.snapshot();
+    for (name, value) in &second.values {
+        assert_eq!(now.params[name].value, *value, "{name}");
+    }
+
+    let next = start(&project, search).unwrap();
+    let _ = next.wait();
+    let gone = project.execute(Command::Job { id: job });
+    assert!(matches!(gone, Err(ProjectError::NoJob(_))), "{gone:?}");
+    assert_eq!(project.last(Kind::Search).unwrap().id(), next.id());
+    project.take_over(Caller::default(), &unsolved()).unwrap();
+    assert!(project.last(Kind::Search).is_none());
 }
 
 #[test]
