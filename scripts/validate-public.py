@@ -39,7 +39,8 @@ ceo2       ceo2-size-strain-round-robin/data, stephsh.xy and stephbr.xy, X3B1: t
            the annealed sample, the rest from the broadened one, against Balzar et al. (2004) J. Appl. Cryst.
            37, 911, Table 4: size 236 Å ± 5 %, strain (2.3 ± 0.5)e-4, Gaussian to Lorentzian breadth of the
            size 0.84 ± 0.05. The strain is Lorentzian, as theirs for this instrument. Printed: the same
-           with a Gaussian strain, and the annealed sample without asymmetry.
+           with a Gaussian strain, and the annealed sample without asymmetry. As in the paper: three
+           background terms, surface roughness, fully polarized beam.
 
 Weights: PBSO4.XRA and cpd-2.prn hold integers whose variance is their mean (1.02 and 1.02 of it),
 so they are raw counts. PBSO4.CWN gives means Y over N counters, N from 1 to 10, so σ = √(Y/N), as Hill
@@ -60,6 +61,10 @@ and 0.0002 and O3 y by 0.00004 and 0.0001, that is by 0.4 to 2 esd. The range is
 mostly had isotropic ones; the number of background terms, 5 to 20, moves O3 y by 0.0003.
 The size ratio of ceo2 was 0.76 in the first run and misses its limit, 0.79. Other backgrounds, ranges and the
 annealed sample without asymmetry move it between 0.755 and 0.80; the instruments of the paper have 0.70 to 1.01.
+It then had 8 and 12 background terms and no roughness, and U(Ce) of the annealed sample ended at zero. The
+refinement of the paper lifts that and gives about 0.77. Its sample shift does not change the ratio, and its
+transparency refines to none. A third of the χ² of the annealed sample comes from lines up to 0.003° off their
+places, most at 43 to 46°, which no parameter of the model describes.
 """
 
 import argparse
@@ -561,9 +566,11 @@ def ceo2(run):
     first = [["ceria/scale", "pattern/background/*"], ["ceria/a", "pattern/zero"]]
     uiso = ["ceria/Ce/uiso", "ceria/O/uiso"]
     start = '"pattern/W" = { value = 1e-5 }\n"pattern/X" = { value = 3e-3 }\n"pattern/Y" = { value = 5e-3 }\n'
+    plate, rough = "[specimen.plate]\nroughness = [0.5, 0.1]\n", ["pattern/roughness_p", "pattern/roughness_q"]
     for name, axial in [("ceo2-annealed", 0.005), ("ceo2-annealed-symmetric", None)]:
         stages = [*first, WIDTHS, uiso, GAUSS] + ([["pattern/S_L"]] if axial else [])
-        run.fit(name, toml(sharp, [("ceria", table)], line, 0.99, stages, axial=axial, span=(12, 60), parameters=start))
+        run.fit(name, toml(sharp, [("ceria", table)], line, 1.0, [*stages, rough], axial=axial,
+                           background=3, span=(12, 60), specimen=plate, parameters=start))
 
     def broadened(mixing):
         def text(fits):
@@ -572,8 +579,8 @@ def ceo2(run):
             # The same strain in every direction.
             fixed.append('"ceria/s220" = { tie = "2 * {ceria/s400}" }\n')
             terms = f"size = {{ diameter = 200, mixing = 0.5 }}\nstrain = {{ start = 2e-4, mixing = {mixing} }}\n"
-            return toml(broad, [("ceria", table + terms)], line, 0.99, [*first, ["ceria/size_*"], [*uiso, "ceria/s400"]], axial=0.005,
-                        background=12, span=(10, 79.2), parameters="".join(fixed))
+            return toml(broad, [("ceria", table + terms)], line, 1.0, [*first, ["ceria/size_*"], [*uiso, "ceria/s400"], rough], axial=0.005,
+                        background=3, span=(10, 79.2), specimen=plate, parameters="".join(fixed))
         return text
     run.fit("ceo2", broadened(1))
     run.fit("ceo2-gaussian-strain", broadened(0))
