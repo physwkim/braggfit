@@ -350,7 +350,7 @@ fn files(
         }
     }
     toml.push('\n');
-    toml.push_str(&links.toml(&pcr.limits, log));
+    toml.push_str(&links.toml(pcr.refined.line, &pcr.limits, log));
     files[0] = ("project.toml".into(), toml);
     Some(files)
 }
@@ -984,7 +984,7 @@ fn background(
         log.note(line, "background", reason);
     }
     *terms = series.coefficients.len();
-    let refined = given.is_series_refined() && links.is_active();
+    let refined = given.smooth().iter().any(|p| links.refines(*p));
     if refined {
         log.note(
             line,
@@ -1447,7 +1447,7 @@ fn refine_cell(
         {
             links.set(format!("{phase}/{name}"), params[row].item.value.get());
         }
-        if let Some(row) = moved.into_iter().find(|&row| params[row].item.is_refined()) {
+        if let Some(row) = moved.into_iter().find(|&row| links.refines(params[row])) {
             links.refine(
                 format!("{phase}/{name}"),
                 params[row],
@@ -1497,10 +1497,11 @@ fn refine_site<const N: usize>(
     let mut follows = [0.0; N];
     for &(axis, direction) in free {
         let own = params[axis];
+        let own_moves = links.refines(own);
         // A codeword on a dependent value alone moves the free one with it.
-        let mover = (0..N).filter(|&i| direction[i] != 0.0 && params[i].item.is_refined());
+        let mover = (0..N).filter(|&i| direction[i] != 0.0 && links.refines(params[i]));
         let Some(mover) = std::iter::once(axis)
-            .filter(|_| own.item.is_refined())
+            .filter(|_| own_moves)
             .chain(mover)
             .next()
         else {
@@ -1519,18 +1520,13 @@ fn refine_site<const N: usize>(
         }
     }
     for (i, param) in params.into_iter().enumerate() {
-        let asked = if param.item.is_refined() {
-            param.item.multiplier()
-        } else {
-            0.0
-        };
+        let moves = links.refines(param);
+        let asked = if moves { param.item.multiplier() } else { 0.0 };
         let is_free = free.iter().any(|(axis, _)| *axis == i);
-        if (is_free && !param.item.is_refined() && follows[i] == 0.0)
-            || (follows[i] - asked).abs() < 1.0e-3
-        {
+        if (is_free && !moves && follows[i] == 0.0) || (follows[i] - asked).abs() < 1.0e-3 {
             continue;
         }
-        if links.is_active() && !(bare(param) && param.item.is_refined() && follows[i] != 0.0) {
+        if links.is_active() && !(bare(param) && moves && follows[i] != 0.0) {
             let reason = format!(
                 "the codeword of {} does not go with the symmetry of the site, which decides \
                  instead",
@@ -1765,7 +1761,7 @@ fn atoms(
             tensor_loop.push((label.clone(), u));
             let names = COMPONENTS.map(|c| format!("{prefix}/{c}"));
             refine_site(names, params, units, &tensors(group, *xyz), links, log);
-            if bov.item.is_refined() {
+            if links.refines(bov) {
                 log.drop(
                     bov.line,
                     "Bov",
@@ -1784,7 +1780,7 @@ fn atoms(
             links.set(&u_name, u);
         }
         if atom.beta.is_none() && (u > 0.0 || b_unit.of(b) == 0.0) {
-            if site.biso.item.is_refined() && bov.item.is_refined() {
+            if links.refines(site.biso) && links.refines(bov) {
                 log.drop(bov.line, "Bov", "refined together with the Biso of atoms");
             } else {
                 links.refine(&u_name, site.biso, b_unit, log);

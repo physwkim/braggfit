@@ -48,8 +48,10 @@ impl Unit {
 pub struct Links {
     /// Whether `Aut` lets a bare 1.00 stand for a parameter of its own.
     automatic: bool,
-    /// Whether the file refines anything; `Aut` counts the parameters itself.
-    active: bool,
+    /// Number of the last parameter that is refined; `Aut` counts them itself.
+    last: u32,
+    /// Parameters with a codeword after the last one.
+    beyond: BTreeSet<u32>,
     values: BTreeMap<String, f64>,
     owned: BTreeMap<Owner, Vec<Link>>,
     count: usize,
@@ -65,7 +67,12 @@ impl Links {
     pub fn new(automatic: bool, count: i32) -> Self {
         Self {
             automatic,
-            active: automatic || count != 0,
+            last: if automatic {
+                u32::MAX
+            } else {
+                count.unsigned_abs()
+            },
+            beyond: BTreeSet::new(),
             values: BTreeMap::new(),
             owned: BTreeMap::new(),
             count: 0,
@@ -134,7 +141,16 @@ impl Links {
     }
 
     pub fn is_active(&self) -> bool {
-        self.active
+        self.last != 0
+    }
+
+    /// Whether the codeword of a value moves it.
+    pub fn refines(&mut self, param: Param) -> bool {
+        let number = param.item.parameter();
+        if number > self.last && self.is_active() {
+            self.beyond.insert(number);
+        }
+        param.item.is_refined() && self.is_active() && number <= self.last
     }
 
     pub fn set(&mut self, name: impl Into<String>, value: f64) {
@@ -170,7 +186,7 @@ impl Links {
 
     /// Free `name` in a way of the project's own.
     pub fn free(&mut self, name: String, value: f64) {
-        if !self.active {
+        if !self.is_active() {
             return;
         }
         let Some(name) = self.placed(name) else {
@@ -196,10 +212,7 @@ impl Links {
         let Some((first, _)) = names.first() else {
             return;
         };
-        if !coded.is_refined() || coded.multiplier() == 0.0 {
-            return;
-        }
-        if !self.active {
+        if !self.refines(param) || coded.multiplier() == 0.0 {
             return;
         }
         let owner = match coded.parameter() {
@@ -232,9 +245,17 @@ impl Links {
     }
 
     /// The tables of `[parameters]`.
-    pub fn toml(mut self, limits: &[At<Limit>], log: &mut Log) -> String {
+    pub fn toml(mut self, count: usize, limits: &[At<Limit>], log: &mut Log) -> String {
+        if let (Some(first), Some(end)) = (self.beyond.first(), self.beyond.last()) {
+            let reason = format!(
+                "numbers {first} to {end} are above the number of refined parameters, {}; their \
+                 values stay fixed",
+                self.last
+            );
+            log.note(count, "codewords", reason);
+        }
         let mut states: BTreeMap<String, String> = BTreeMap::new();
-        for limit in limits.iter().filter(|_| self.active) {
+        for limit in limits.iter().filter(|_| self.is_active()) {
             let number = u32::try_from(limit.item.parameter).unwrap_or(0);
             if !self.owned.contains_key(&Owner::Number(number)) {
                 log.note(

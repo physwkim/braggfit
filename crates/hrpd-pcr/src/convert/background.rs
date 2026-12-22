@@ -48,11 +48,7 @@ type Function = Box<dyn Fn(f64) -> f64>;
 
 impl Background {
     /// Whether any coefficient of the part that becomes a series is refined.
-    pub fn is_series_refined(&self) -> bool {
-        self.smooth().iter().any(|v| v.item.is_refined())
-    }
-
-    fn smooth(&self) -> &[Param] {
+    pub fn smooth(&self) -> &[Param] {
         match self {
             Self::Polynomial(v) | Self::Cosine(v) | Self::Chebyshev(v) => v,
             Self::Debye { polynomial, .. } => polynomial,

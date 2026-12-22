@@ -201,6 +201,24 @@ fn the_number_of_refined_parameters_counts_without_aut_only() {
 }
 
 #[test]
+fn a_parameter_after_the_last_refined_one_stays_fixed() {
+    let all = project(&counted("18"));
+    let some = project(&counted("16"));
+    assert!(all.is_free("Hexagonal/c"));
+    let free = |p: &Project| p.file("project.toml").matches("refine = true").count();
+    assert_eq!(free(&some) + 2, free(&all));
+    assert!(!all.notes().contains("above the number"));
+    let notes = some.notes();
+    assert_eq!(
+        notes
+            .matches("above the number of refined parameters, 16;")
+            .count(),
+        1,
+        "{notes}"
+    );
+}
+
+#[test]
 fn a_multiplier_alone_is_a_parameter_with_aut_only() {
     let v = ["        71.00         0.00", "        71.00         1.00"];
     let own = SINGLE.replace(v[0], v[1]);
