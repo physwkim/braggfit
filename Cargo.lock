@@ -1943,6 +1943,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpd-search"
+version = "0.1.0"
+dependencies = [
+ "hrpd-engine",
+ "phasesmith-crystallography",
+ "phasesmith-workflows",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

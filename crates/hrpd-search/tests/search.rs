@@ -1,0 +1,672 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
+use std::sync::Arc;
+
+use hrpd_engine::{
+    Body, Control, FormFactor, Formula, Internal, Link, Param, Params, Phase, Radiation,
+    ScatteringLength, State,
+};
+use hrpd_search::{
+    Contact, Observed, Options, Peak, Problem, Reflection, Report, group, positions,
+    read_intensities, search,
+};
+
+type Values = BTreeMap<String, f64>;
+
+fn phase(cell: [f64; 6], group: &str, atoms: &[(&str, [f64; 3], f64)]) -> Phase {
+    let [a, b, c, alpha, beta, gamma] = cell;
+    let mut text = format!(
+        "data_made\n_cell_length_a {a}\n_cell_length_b {b}\n_cell_length_c {c}\n\
+         _cell_angle_alpha {alpha}\n_cell_angle_beta {beta}\n_cell_angle_gamma {gamma}\n\
+         _symmetry_space_group_name_H-M '{group}'\nloop_\n_atom_site_label\n\
+         _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
+         _atom_site_occupancy\n_atom_site_U_iso_or_equiv\n"
+    );
+    for (label, [x, y, z], occupancy) in atoms {
+        let element = label.trim_end_matches(|c: char| c.is_ascii_digit());
+        text += &format!("{label} {element} {x} {y} {z} {occupancy} 0.008\n");
+    }
+    Phase::from_cif_text("A", Arc::from(text)).unwrap()
+}
+
+/// |F|² from the images of the atoms one by one.
+fn square(phase: &Phase, atoms: &BTreeMap<String, [f64; 3]>, hkl: [i32; 3]) -> f64 {
+    let operations = phase.space_group().operations();
+    let d = d_spacing(phase, hkl);
+    let mut sum = [0.0; 2];
+    for site in phase.sites() {
+        let mut images: Vec<[f64; 3]> = Vec::new();
+        for operation in operations {
+            let moved = operation.apply_fractional(atoms[&site.label]);
+            let same = |other: &[f64; 3]| {
+                (0..3).all(|i| (moved[i] - other[i] - (moved[i] - other[i]).round()).abs() < 1.0e-6)
+            };
+            if !images.iter().any(same) {
+                images.push(moved);
+            }
+        }
+        let length = site.occupancy
+            * match phase.form_factors.get(&site.label) {
+                Some(FormFactor::Gaussians { terms, constant }) => {
+                    let sum = terms.iter().map(|[a, b]| a * (-b / (4.0 * d * d)).exp());
+                    constant + sum.sum::<f64>()
+                }
+                _ => phase.lengths[&site.label].real,
+            };
+        let damping = (-TAU * TAU * 0.5 * site.u_iso.unwrap() / (d * d)).exp();
+        for image in images {
+            let angle: f64 = (0..3).map(|i| TAU * f64::from(hkl[i]) * image[i]).sum();
+            sum[0] += length * damping * angle.cos();
+            sum[1] += length * damping * angle.sin();
+        }
+    }
+    sum[0] * sum[0] + sum[1] * sum[1]
+}
+
+fn d_spacing(phase: &Phase, hkl: [i32; 3]) -> f64 {
+    let [a, b, c, alpha, beta, gamma] = phase.cell();
+    let cosines = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
+    let volume = (1.0 - cosines.iter().map(|c| c * c).sum::<f64>()
+        + 2.0 * cosines.iter().product::<f64>())
+    .sqrt();
+    let edges = [a, b, c];
+    let scaled: [f64; 3] = std::array::from_fn(|i| f64::from(hkl[i]) / edges[i]);
+    let sum: f64 = (0..3)
+        .map(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            scaled[i].powi(2) * (1.0 - cosines[i].powi(2))
+                + 2.0 * scaled[j] * scaled[k] * (cosines[j] * cosines[k] - cosines[i])
+        })
+        .sum();
+    volume / sum.sqrt()
+}
+
+/// What a powder pattern down to `d_min` gives, with peaks added up that are nearer than 0.4 of
+/// their width, and an error of 2 % on each.
+fn simulated(phase: &Phase, atoms: &BTreeMap<String, [f64; 3]>, d_min: f64) -> Vec<Observed> {
+    let wavelength = 1.5;
+    let most = 12;
+    let (mut seen, mut peaks) = (BTreeSet::new(), Vec::new());
+    for h in -most..=most {
+        for k in -most..=most {
+            for l in -most..=most {
+                let hkl = [h, k, l];
+                if hkl == [0; 3] || d_spacing(phase, hkl) < d_min {
+                    continue;
+                }
+                let family = phase.space_group().reflection_family(hkl, true).unwrap();
+                if !seen.insert(family.canonical_hkl)
+                    || phase.space_group().is_systematically_absent(hkl).unwrap()
+                {
+                    continue;
+                }
+                let theta = (0.5 * wavelength / d_spacing(phase, hkl)).asin();
+                let factor = family.multiplicity as f64 / (2.0 * theta.sin().powi(2) * theta.cos());
+                let noise = 1.0 + 0.02 * ((peaks.len() * 7919 % 101) as f64 / 50.0 - 1.0);
+                let area = 0.37 * factor * square(phase, atoms, hkl) * noise;
+                peaks.push(Peak {
+                    reflection: Reflection { hkl, factor },
+                    position: 2.0 * theta.to_degrees(),
+                    width: 0.1 + 0.1 * theta.tan(),
+                    area,
+                    sigma: 0.02 * area,
+                });
+            }
+        }
+    }
+    let largest = peaks.iter().map(|peak| peak.area).fold(0.0, f64::max);
+    for peak in &mut peaks {
+        peak.sigma = peak.sigma.max(1.0e-3 * largest);
+    }
+    group(&peaks, 0.4)
+}
+
+fn values(params: &Params) -> Values {
+    let free = (params.iter()).filter(|(_, own)| matches!(own.state, State::Free { .. }));
+    free.map(|(name, own)| (name.clone(), own.value)).collect()
+}
+
+fn with_lengths(mut phase: Phase, lengths: &[(&str, f64)]) -> Phase {
+    for site in phase.sites() {
+        let element = lengths.iter().find(|(element, _)| *element == site.element);
+        let real = element.unwrap().1;
+        let length = ScatteringLength {
+            real,
+            imaginary: 0.0,
+        };
+        phase.lengths.insert(site.label, length);
+    }
+    phase
+}
+
+fn run(problem: &Problem, options: &Options) -> Report {
+    search(problem, options, &Control::default(), &|_| {}).unwrap()
+}
+
+/// How many runs end within 0.1 Å of the true structure.
+fn found(problem: &Problem, report: &Report, truth: &Values) -> usize {
+    let off = |values| problem.difference(values, truth, 0.1).unwrap();
+    report
+        .runs
+        .iter()
+        .filter(|run| off(&run.values).is_some())
+        .count()
+}
+
+const SALT: [f64; 6] = [7.1, 9.3, 8.2, 90.0, 104.0, 90.0];
+const SALT_LENGTHS: [(&str, f64); 3] = [("Sr", 7.02), ("P", 5.13), ("O", 5.80)];
+
+fn salt() -> Phase {
+    let atoms = [
+        ("Sr1", [0.213, 0.124, 0.317], 1.0),
+        ("P1", [0.671, 0.362, 0.243], 1.0),
+        ("O1", [0.842, 0.291, 0.129], 1.0),
+        ("O2", [0.488, 0.421, 0.093], 1.0),
+    ];
+    with_lengths(phase(SALT, "P 1 21/c 1", &atoms), &SALT_LENGTHS)
+}
+
+fn atoms(phase: &Phase) -> BTreeMap<String, [f64; 3]> {
+    (phase.sites().into_iter())
+        .map(|site| (site.label, site.xyz))
+        .collect()
+}
+
+fn salt_problem(contacts: &[Contact]) -> (Problem, Values) {
+    let phase = salt();
+    let params = positions(&phase, &[]).unwrap();
+    let observed = simulated(&phase, &atoms(&phase), 1.3);
+    let problem = Problem::new(
+        &phase,
+        &[],
+        &params,
+        Radiation::Neutron,
+        &observed,
+        contacts,
+    )
+    .unwrap();
+    (problem, values(&params))
+}
+
+#[test]
+fn four_atoms_in_general_positions_are_found_from_random_starts() {
+    let (problem, truth) = salt_problem(&[]);
+    assert_eq!(truth.len(), 12);
+    let report = run(&problem, &Options::default());
+    let count = found(&problem, &report, &truth);
+    assert!(count >= 7, "{count} of 10: {:?}", report.solutions);
+    let best = report.best().unwrap();
+    assert!(
+        problem
+            .difference(&best.values, &truth, 0.1)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(report.solutions[0].runs.len(), count);
+}
+
+/// Each free parameter may go no farther than this from its value.
+fn kept_near(mut params: Params, by: f64) -> Params {
+    for own in params.values_mut() {
+        if let State::Free { .. } = own.state {
+            own.state = State::Free {
+                min: Some(own.value - by),
+                max: Some(own.value + by),
+            };
+        }
+    }
+    params
+}
+
+#[test]
+fn the_intensities_are_those_of_a_direct_sum() {
+    let phase = salt();
+    let params = kept_near(positions(&phase, &[]).unwrap(), 1.0e-3);
+    let observed = simulated(&phase, &atoms(&phase), 1.3);
+    let problem = Problem::new(&phase, &[], &params, Radiation::Neutron, &observed, &[]).unwrap();
+    let options = Options {
+        runs: 1,
+        cycles: 20,
+        ..Options::default()
+    };
+    let report = run(&problem, &options);
+    assert!(report.runs[0].misfit < 1.0e-3);
+}
+
+#[test]
+fn x_rays_take_the_form_factors_of_the_phase() {
+    let mut phase = salt();
+    for (label, terms, constant) in [
+        ("Sr1", vec![[20.0, 1.5], [14.0, 12.0]], 4.0),
+        ("P1", vec![[9.0, 2.5], [5.0, 30.0]], 1.0),
+        ("O1", vec![[5.0, 6.0], [3.0, 25.0]], 0.2),
+        ("O2", vec![[5.0, 6.0], [3.0, 25.0]], 0.2),
+    ] {
+        let factor = FormFactor::Gaussians { terms, constant };
+        phase.form_factors.insert(label.into(), factor);
+    }
+    let params = kept_near(positions(&phase, &[]).unwrap(), 1.0e-3);
+    let observed = simulated(&phase, &atoms(&phase), 1.3);
+    let radiation = Radiation::XRay { polarization: 0.5 };
+    let problem = Problem::new(&phase, &[], &params, radiation, &observed, &[]).unwrap();
+    let options = Options {
+        runs: 1,
+        cycles: 20,
+        ..Options::default()
+    };
+    assert!(run(&problem, &options).runs[0].misfit < 1.0e-3);
+}
+
+/// A chain of five atoms that turns about two of its bonds.
+fn chain(centre: [f64; 3], angles: [f64; 3], torsions: [f64; 2]) -> Body {
+    let further = |distance, angle, torsion, to| Link::Further {
+        distance,
+        angle,
+        torsion,
+        to,
+    };
+    Body {
+        name: "chain".into(),
+        phase: "A".into(),
+        atoms: ["N1", "C1", "C2", "O1", "Cl1"]
+            .map(|label| Some(label.into()))
+            .into(),
+        internal: Internal::ZMatrix(vec![
+            Link::First,
+            Link::Second { distance: 1.47 },
+            Link::Third {
+                distance: 1.52,
+                to: 1,
+                angle: 111.0,
+            },
+            further(1.36, 118.0, torsions[0], [2, 1, 0]),
+            further(1.74, 109.0, torsions[1], [3, 2, 1]),
+        ]),
+        centre,
+        angles,
+        tls: None,
+    }
+}
+
+#[test]
+fn a_molecule_is_found_with_its_torsions() {
+    let lengths = [("N", 9.36), ("C", 6.646), ("O", 5.803), ("Cl", 9.577)];
+    let body = chain([0.23, 0.41, 0.17], [63.0, 128.0, 41.0], [74.0, -152.0]);
+    let start = ["N1", "C1", "C2", "O1", "Cl1"]
+        .map(|label| (label, [0.11 + 0.01 * label.len() as f64, 0.12, 0.13], 1.0));
+    let cell = [6.2, 7.9, 9.1, 90.0, 97.0, 90.0];
+    let phase = with_lengths(phase(cell, "P 1 21/c 1", &start), &lengths);
+    let mut params = positions(&phase, std::slice::from_ref(&body)).unwrap();
+    let internal = ["O1/distance", "O1/angle"].map(|name| format!("A/chain/{name}"));
+    assert!(
+        internal
+            .iter()
+            .all(|name| params[name].state == State::Fixed)
+    );
+    let truth = values(&params);
+    assert_eq!(truth.len(), 8, "{truth:?}");
+    // The bodies stand somewhere else in the input of the search.
+    let other = chain([0.0; 3], [10.0, 20.0, 30.0], [0.0; 2]);
+    for (name, own) in positions(&phase, std::slice::from_ref(&other)).unwrap() {
+        params.insert(name, own);
+    }
+    let make = |observed: &[Observed]| {
+        Problem::new(
+            &phase,
+            std::slice::from_ref(&other),
+            &params,
+            Radiation::Neutron,
+            observed,
+            &[],
+        )
+        .unwrap()
+    };
+    let any = [Observed {
+        reflections: vec![Reflection {
+            hkl: [1, 0, 0],
+            factor: 1.0,
+        }],
+        value: 1.0,
+        sigma: 1.0,
+    }];
+    let places = make(&any).atoms(&truth).unwrap();
+    let problem = make(&simulated(&phase, &places, 1.3));
+    let report = run(&problem, &Options::default());
+    let count = found(&problem, &report, &truth);
+    assert!(count >= 7, "{count} of 10: {:?}", report.solutions);
+}
+
+#[test]
+fn the_result_depends_on_the_seed_and_not_on_the_threads() {
+    let (problem, _) = salt_problem(&[]);
+    let options = |seed, threads| Options {
+        seed,
+        threads,
+        runs: 6,
+        cycles: 20,
+        cooling: 0.8,
+        ..Options::default()
+    };
+    let one = run(&problem, &options(3, 1));
+    assert_eq!(one, run(&problem, &options(3, 5)));
+    assert_ne!(one.runs, run(&problem, &options(4, 5)).runs);
+    let numbers: Vec<usize> = one.runs.iter().map(|run| run.number).collect();
+    assert_eq!(numbers, [0, 1, 2, 3, 4, 5]);
+    let mut told: Vec<usize> = one
+        .solutions
+        .iter()
+        .flat_map(|own| own.runs.clone())
+        .collect();
+    told.sort_unstable();
+    assert_eq!(told, numbers);
+    assert!(one.solutions.is_sorted_by(|a, b| a.cost <= b.cost));
+}
+
+#[test]
+fn a_cancelled_search_gives_the_finished_runs() {
+    let (problem, _) = salt_problem(&[]);
+    let control = Control::default();
+    let options = Options {
+        runs: 5,
+        threads: 1,
+        cycles: 10,
+        ..Options::default()
+    };
+    let report = search(&problem, &options, &control, &|run| {
+        if run.number == 1 {
+            control.cancel();
+        }
+    })
+    .unwrap();
+    assert!(report.cancelled);
+    assert_eq!(report.runs.len(), 2);
+}
+
+/// The distances from one atom to all images of another, the shortest first.
+fn distances(phase: &Phase, from: [f64; 3], to: [f64; 3]) -> Vec<f64> {
+    let [a, b, c, _, beta, _] = phase.cell();
+    let beta = beta.to_radians();
+    let mut list = Vec::new();
+    for operation in phase.space_group().operations() {
+        let image = operation.apply_fractional(to);
+        for n in 0..125 {
+            let cells = [n / 25, n / 5 % 5, n % 5].map(|v| f64::from(v) - 2.0);
+            let [x, y, z]: [f64; 3] = std::array::from_fn(|i| image[i] + cells[i] - from[i]);
+            let along = [a * x + c * z * beta.cos(), b * y, c * z * beta.sin()];
+            list.push(along.iter().map(|v| v * v).sum::<f64>().sqrt());
+        }
+    }
+    list.sort_by(f64::total_cmp);
+    list
+}
+
+#[test]
+fn contacts_hold_and_become_restraints_between_the_nearest_images() {
+    let phase = salt();
+    let places = atoms(&phase);
+    let mut expected = distances(&phase, places["P1"], places["O1"]);
+    expected.extend(distances(&phase, places["P1"], places["O2"]));
+    expected.sort_by(f64::total_cmp);
+    let itself = distances(&phase, places["O1"], places["O1"])[1];
+    let contacts = [
+        Contact::Nearest {
+            atom: "P1".into(),
+            to: vec!["O1".into(), "O2".into()],
+            number: 3,
+            distance: 1.6,
+            sigma: 0.1,
+        },
+        Contact::Apart {
+            atoms: ["O1".into(), "O1".into()],
+            least: itself + 0.4,
+            sigma: 0.2,
+        },
+    ];
+    let mut params = kept_near(positions(&phase, &[]).unwrap(), 1.0e-6);
+    let observed = simulated(&phase, &places, 1.3);
+    let make = |params: &Params, contacts: &[Contact]| {
+        Problem::new(&phase, &[], params, Radiation::Neutron, &observed, contacts).unwrap()
+    };
+    let problem = make(&params, &contacts);
+    let options = Options {
+        runs: 1,
+        cycles: 5,
+        ..Options::default()
+    };
+    let report = run(&problem, &options);
+    let near = expected[..3].iter().map(|d| ((d - 1.6) / 0.1).powi(2));
+    let mean = (near.sum::<f64>() + 4.0) / 4.0;
+    let ran = &report.runs[0];
+    assert!(
+        (ran.contacts - mean).abs() < 1.0e-3 * mean,
+        "{} {mean}",
+        ran.contacts
+    );
+    assert!((ran.cost - ran.misfit - options.contact_weight * mean).abs() < 1.0e-3 * mean);
+
+    let restraints = problem.restraints(&ran.values).unwrap();
+    assert_eq!(restraints.len(), 3);
+    for (name, value) in &ran.values {
+        params.get_mut(name).unwrap().value = *value;
+    }
+    for (name, value) in ["a", "b", "c", "alpha", "beta", "gamma"].iter().zip(SALT) {
+        let state = State::Fixed;
+        params.insert(format!("A/{name}"), Param { value, state });
+    }
+    for (restraint, expected) in restraints.iter().zip(&expected) {
+        assert_eq!((restraint.target, restraint.sigma), (1.6, 0.1));
+        let found = restraint
+            .quantity
+            .measure(std::slice::from_ref(&phase), &params);
+        assert!((found.unwrap().value - expected).abs() < 1.0e-4);
+    }
+}
+
+#[test]
+fn structures_that_the_data_cannot_tell_apart_are_one() {
+    let (problem, truth) = salt_problem(&[]);
+    let phase = salt();
+    let changed = |change: &dyn Fn([f64; 3]) -> [f64; 3]| -> Values {
+        let places = atoms(&phase);
+        let of = |label: &str| change(places[label]);
+        (places.keys())
+            .flat_map(|label| {
+                ["x", "y", "z"]
+                    .into_iter()
+                    .zip(of(label))
+                    .map(move |(axis, value)| (format!("A/{label}/{axis}"), value))
+            })
+            .collect()
+    };
+    let off = |values: &Values| problem.difference(values, &truth, 0.3).unwrap();
+    let same = |values: &Values| off(values).is_some_and(|off| off < 1.0e-6);
+    assert!(same(&changed(&|xyz| xyz)));
+    assert!(same(&changed(&|[x, y, z]| [x + 0.5, y, z + 0.5])));
+    assert!(same(&changed(&|[x, y, z]| [-x, y + 0.5, 0.5 - z])));
+    assert_eq!(off(&changed(&|[x, y, z]| [x + 0.25, y, z])), None);
+    // Each atom by the same way, which is no change of the origin that the group allows.
+    let shifted = off(&changed(&|[x, y, z]| [x, y + 0.02, z])).unwrap();
+    assert!((shifted - 0.02 * SALT[1]).abs() < 1.0e-6);
+    // Only one oxygen atom into another image, and the two exchanged.
+    let mut swapped = truth.clone();
+    for axis in ["x", "y", "z"] {
+        let [a, b] = ["O1", "O2"].map(|label| format!("A/{label}/{axis}"));
+        swapped.insert(a.clone(), truth[&b] + f64::from(u8::from(axis == "z")));
+        swapped.insert(b, truth[&a]);
+    }
+    assert!(same(&swapped));
+    for axis in ["x", "y", "z"] {
+        let [a, b] = ["P1", "O2"].map(|label| format!("A/{label}/{axis}"));
+        swapped.insert(a.clone(), truth[&b]);
+        swapped.insert(b, truth[&a]);
+    }
+    assert_eq!(off(&swapped), None);
+}
+
+#[test]
+fn a_polar_group_leaves_the_origin_and_the_hand_open() {
+    let list = [
+        ("Sr1", [0.213, 0.124, 0.317], 1.0),
+        ("P1", [0.671, 0.362, 0.243], 1.0),
+        ("O1", [0.842, 0.291, 0.129], 1.0),
+    ];
+    let phase = with_lengths(phase(SALT, "P 1 21 1", &list), &SALT_LENGTHS);
+    let params = positions(&phase, &[]).unwrap();
+    let observed = simulated(&phase, &atoms(&phase), 1.5);
+    let problem = Problem::new(&phase, &[], &params, Radiation::Neutron, &observed, &[]).unwrap();
+    let truth = values(&params);
+    let mut other = truth.clone();
+    for (name, value) in &mut other {
+        *value = if name.ends_with('y') {
+            0.377 - *value
+        } else {
+            -*value
+        };
+    }
+    let off = problem.difference(&other, &truth, 0.3).unwrap().unwrap();
+    assert!(off < 1.0e-6, "{off}");
+    // One atom off: the origin takes up half of the way.
+    *other.get_mut("A/P1/y").unwrap() += 0.02;
+    let off = problem.difference(&other, &truth, 0.3).unwrap().unwrap();
+    assert!(off < 0.02 * SALT[1] && off > 0.005 * SALT[1], "{off}");
+}
+
+#[test]
+fn tied_atoms_move_together() {
+    let phase = salt();
+    let mut params = positions(&phase, &[]).unwrap();
+    let tie = |text: &str| State::Tied(Formula::parse(text).unwrap());
+    params.get_mut("A/O2/y").unwrap().state = tie("0.5 - 2 * {A/O1/y} + {A/P1/x}");
+    let observed = simulated(&phase, &atoms(&phase), 1.3);
+    let make =
+        |params: &Params| Problem::new(&phase, &[], params, Radiation::Neutron, &observed, &[]);
+    let mut free = values(&params);
+    assert_eq!(free.len(), 11);
+    free.insert("A/O1/y".into(), 0.4);
+    free.insert("A/P1/x".into(), 0.1);
+    let y = make(&params).unwrap().atoms(&free).unwrap()["O2"][1];
+    assert!((y + 0.2).abs() < 1.0e-9, "{y}");
+    params.get_mut("A/O2/y").unwrap().state = tie("{A/O1/y} * {A/O1/y}");
+    let refused = make(&params).err().unwrap().to_string();
+    assert!(refused.contains("A/O2/y"), "{refused}");
+}
+
+#[test]
+fn an_atom_that_would_leave_its_special_position_is_refused() {
+    let half = [
+        ("Sr1", [0.2, 0.25, 0.3], 1.0),
+        ("O1", [0.1, 0.05, 0.6], 1.0),
+    ];
+    let own = with_lengths(
+        phase([7.0, 8.0, 9.0, 90.0, 90.0, 90.0], "P n m a", &half),
+        &SALT_LENGTHS,
+    );
+    // By itself it has only the parameters that keep it there.
+    let params = positions(&own, &[]).unwrap();
+    assert!(!params.contains_key("A/Sr1/y"));
+    let observed = simulated(&own, &atoms(&own), 1.5);
+    assert!(Problem::new(&own, &[], &params, Radiation::Neutron, &observed, &[]).is_ok());
+    let body = Body {
+        name: "pair".into(),
+        phase: "A".into(),
+        atoms: vec![Some("Sr1".into()), Some("O1".into())],
+        internal: Internal::Cartesian(vec![[0.0; 3], [0.0, 0.0, 2.0]]),
+        centre: [0.21, 0.13, 0.32],
+        angles: [0.0; 3],
+        tls: None,
+    };
+    let bodies = [body];
+    let params = positions(&own, &bodies).unwrap();
+    let made = Problem::new(&own, &bodies, &params, Radiation::Neutron, &observed, &[]);
+    let refused = made.err().unwrap().to_string();
+    assert!(refused.contains("A/Sr1"), "{refused}");
+}
+
+#[test]
+fn a_distance_needs_limits_and_a_parameter_a_use() {
+    let phase = salt();
+    let observed = simulated(&phase, &atoms(&phase), 1.5);
+    let body = Body {
+        name: "bond".into(),
+        phase: "A".into(),
+        atoms: vec![Some("P1".into()), Some("O1".into())],
+        internal: Internal::ZMatrix(vec![Link::First, Link::Second { distance: 1.5 }]),
+        centre: [0.1, 0.2, 0.3],
+        angles: [0.0; 3],
+        tls: None,
+    };
+    let bodies = [body];
+    let mut params = positions(&phase, &bodies).unwrap();
+    let name = "A/bond/O1/distance";
+    let make =
+        |params: &Params| Problem::new(&phase, &bodies, params, Radiation::Neutron, &observed, &[]);
+    params.get_mut(name).unwrap().state = State::Free {
+        min: Some(1.4),
+        max: None,
+    };
+    assert!(make(&params).err().unwrap().to_string().contains(name));
+    params.get_mut(name).unwrap().state = State::Free {
+        min: Some(1.4),
+        max: Some(1.6),
+    };
+    let problem = make(&params).unwrap();
+    let options = Options {
+        runs: 2,
+        cycles: 5,
+        ..Options::default()
+    };
+    for run in run(&problem, &options).runs {
+        assert!((1.4..=1.6).contains(&run.values[name]));
+    }
+}
+
+#[test]
+fn peaks_that_overlap_are_one_observation() {
+    let peak = |h: i32, position: f64| Peak {
+        reflection: Reflection {
+            hkl: [h, 0, 0],
+            factor: f64::from(h),
+        },
+        position,
+        width: 0.1,
+        area: 10.0 * f64::from(h),
+        sigma: 3.0,
+    };
+    let list = group(
+        &[
+            peak(3, 20.30),
+            peak(1, 20.0),
+            peak(2, 20.04),
+            peak(4, 20.33),
+        ],
+        0.5,
+    );
+    let hkl: Vec<Vec<i32>> = (list.iter())
+        .map(|own| own.reflections.iter().map(|r| r.hkl[0]).collect())
+        .collect();
+    assert_eq!(hkl, [vec![1, 2], vec![3, 4]]);
+    assert_eq!([list[0].value, list[1].value], [30.0, 70.0]);
+    assert!((list[0].sigma - 18.0_f64.sqrt()).abs() < 1.0e-12);
+}
+
+#[test]
+fn a_list_of_intensities_is_read() {
+    let phase = salt();
+    let powder = "made up\n(3i4,2f10.2,i4)\n 1.5000 0 2\n   1   0   0     12.00      0.50   1\n   \
+                  0   1   1     -1.00      0.50   1\n   1   1   0     30.00      0.60   1\n";
+    let list = read_intensities(powder, &phase).unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!((list[1].value, list[1].sigma), (30.0, 0.6));
+    let hkl: Vec<[i32; 3]> = list[1].reflections.iter().map(|own| own.hkl).collect();
+    assert_eq!(hkl, [[0, 1, 1], [1, 1, 0]]);
+    let theta = (0.75 / d_spacing(&phase, [0, 1, 1])).asin();
+    let expected = 4.0 / (2.0 * theta.sin().powi(2) * theta.cos());
+    assert!((list[1].reflections[0].factor / expected - 1.0).abs() < 1.0e-9);
+
+    let crystal = "made up\n(3i4,2f10.2)\n 1.5000 1 0\n   1   0   0     12.00      0.50\n";
+    let list = read_intensities(crystal, &phase).unwrap();
+    assert_eq!((list[0].value, list[0].sigma), (144.0, 12.0));
+    assert_eq!(list[0].reflections[0].factor, 1.0);
+    let open = powder.replace("30.00", "-1.00");
+    assert!(read_intensities(&open, &phase).is_err());
+}

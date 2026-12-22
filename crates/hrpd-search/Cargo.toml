@@ -1,0 +1,13 @@
+[package]
+name = "hrpd-search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpd-engine.workspace = true
+phasesmith-crystallography.workspace = true
+phasesmith-workflows.workspace = true
+serde.workspace = true
+thiserror.workspace = true
