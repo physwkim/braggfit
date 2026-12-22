@@ -1381,7 +1381,7 @@ impl Input {
             (data, instrument.lines()?, instrument.radiation()?)
         };
         let weighting = own.data.weighting;
-        let ignored = weighting.is_some_and(|w| !w.follows());
+        let ignored = weighting.is_some_and(|w| !w.takes_sigma());
         if ignored && data.sigma.is_some() {
             return Err("the data carry their own uncertainties".into());
         }

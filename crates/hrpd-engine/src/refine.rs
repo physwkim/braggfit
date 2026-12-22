@@ -155,42 +155,66 @@ enum Weigher<'a> {
     Shelx {
         intensity: &'a [f64],
         sigma: &'a [f64],
-        weights: [f64; 3],
+        /// sin θ/λ
+        place: Vec<f64>,
+        weighting: Weighting,
     },
 }
 
 impl<'a> Weigher<'a> {
-    fn new(setup: &'a Setup) -> Result<Option<Self>, EngineError> {
+    /// `place` is asked for where the weights go by it.
+    fn new(
+        setup: &'a Setup,
+        place: impl FnOnce() -> Result<Vec<f64>, EngineError>,
+    ) -> Result<Option<Self>, EngineError> {
         let data = &setup.data;
         Ok(match (setup.weighting, data.sigma.as_deref()) {
             (Some(Weighting::Likelihood), sigma) => {
                 Some(Self::Counts(Counts::new(&data.intensity, sigma)?))
             }
-            (Some(Weighting::Shelx { a, b, f }), Some(sigma)) => Some(Self::Shelx {
+            (Some(weighting @ Weighting::Shelx { .. }), Some(sigma)) => Some(Self::Shelx {
                 intensity: &data.intensity,
                 sigma,
-                weights: [a, b, f],
+                place: place()?,
+                weighting,
             }),
             _ => None,
         })
     }
 
     fn sigma(&self, calculated: &[f64]) -> Result<Vec<f64>, EngineError> {
-        let (intensity, sigma, [a, b, f]) = match self {
+        let (intensity, sigma, place, weighting) = match self {
             Self::Counts(counts) => return counts.sigma(calculated),
             Self::Shelx {
                 intensity,
                 sigma,
-                weights,
-            } => (intensity, sigma, weights),
+                place,
+                weighting,
+            } => (intensity, sigma, place, *weighting),
         };
-        let points = intensity.iter().zip(*sigma).zip(calculated);
-        Ok(points
-            .map(|((intensity, sigma), calculated)| {
+        let Weighting::Shelx { a, b, c, d, e, f } = weighting else {
+            unreachable!("it is made for these alone");
+        };
+        let points = intensity.iter().zip(*sigma).zip(calculated).zip(place);
+        (1..)
+            .zip(points)
+            .map(|(n, (((intensity, sigma), calculated), s))| {
                 let p = f * intensity.max(0.0) + (1.0 - f) * calculated;
-                (sigma * sigma + (a * p).powi(2) + b * p).sqrt()
+                let variance = sigma * sigma + (a * p).powi(2) + b * p + d + e * s;
+                let q = match c * s * s {
+                    0.0 => 1.0,
+                    exponent if exponent > 0.0 => exponent.exp(),
+                    exponent => -exponent.exp_m1(),
+                };
+                if variance > 0.0 && (variance / q).is_normal() {
+                    return Ok((variance / q).sqrt());
+                }
+                Err(EngineError::Unsupported(format!(
+                    "the SHELX weights leave intensity {n} of the data without a positive \
+                     variance: {variance}"
+                )))
             })
-            .collect())
+            .collect()
     }
 }
 
@@ -203,9 +227,15 @@ fn weighted(
     fit: impl Fn(&Patterns, &Params, &Control) -> Result<Outcome, EngineError>,
 ) -> Result<Outcome, EngineError> {
     let given: Vec<&Setup> = patterns.setups().collect();
+    let place = |i: usize| {
+        let start = resolve(patterns.clone(), params)?;
+        let stack = Stack::new(patterns, &Reflections::Calculated(&start))?;
+        let part = &stack.parts[i];
+        part.model.sines_over_lambda(&part.local(&start)?)
+    };
     let mut chosen: Vec<(usize, Weigher)> = Vec::new();
     for (i, setup) in given.iter().enumerate() {
-        chosen.extend(Weigher::new(setup)?.map(|weigher| (i, weigher)));
+        chosen.extend(Weigher::new(setup, || place(i))?.map(|weigher| (i, weigher)));
     }
     if chosen.is_empty() {
         return fit(patterns, params, control);

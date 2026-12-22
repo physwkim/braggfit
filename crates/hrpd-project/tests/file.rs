@@ -404,6 +404,9 @@ fn everything() -> Project {
             weighting: Weighting::Shelx {
                 a: 0.1 + 0.2,
                 b: 0.5,
+                c: -2.0,
+                d: 0.3,
+                e: 0.1,
                 f: 1.0 / 3.0,
             },
         },

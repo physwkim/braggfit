@@ -118,6 +118,9 @@ fn a_pattern_becomes_a_list_and_a_twin_is_refined() {
             weighting: Weighting::Shelx {
                 a: 0.02,
                 b: 0.0,
+                c: 0.0,
+                d: 0.0,
+                e: 0.0,
                 f: 1.0 / 3.0,
             },
         })

@@ -901,7 +901,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         }
         Command::SetWeighting { pattern, weighting } => {
             let setup = &mut member(&mut next, pattern)?.setup;
-            if setup.data.sigma.is_some() && !weighting.follows() {
+            if setup.data.sigma.is_some() && !weighting.takes_sigma() {
                 return Err(EngineError::Unsupported(
                     "the data carry their own uncertainties".into(),
                 ));
@@ -1444,7 +1444,7 @@ fn set_bank(
         setup.background_terms = 0;
     }
     // What is only for a list, or for anything but a list.
-    let goes = |own: &Weighting| matches!(own, Weighting::Shelx { .. }) != is_list;
+    let goes = |own: &Weighting| own.is_of_list() != is_list;
     setup.weighting = setup.weighting.filter(|own| !goes(own));
     for phase in &mut setup.phases {
         phase.shape = None;

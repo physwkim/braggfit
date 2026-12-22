@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::{Model, Peaks, Structure, listed, value};
+use super::{Model, Peaks, Structure, listed, spacing, value};
 use crate::list::{Component, ListKind};
 use crate::model::Params;
 use crate::modulated::{Satellite, Waves};
@@ -95,6 +95,19 @@ impl Model<'_> {
             .map(|own| own.into_iter().map(part).collect())
             .collect();
         Ok(self)
+    }
+
+    /// (1/Å) of the first reflection of every point; empty without a list.
+    pub(crate) fn sines_over_lambda(&self, params: &Params) -> Result<Vec<f64>, EngineError> {
+        let mut d = Vec::new();
+        for (p, phase) in self.phases.iter().enumerate() {
+            let values = self.lattice_values(p, params)?;
+            d.push(spacing(phase, &values, &self.indices(p, params)?)?.0);
+        }
+        let first = self.observed.iter().map(|parts| &parts[0]);
+        Ok(first
+            .map(|part| 0.5 / d[part.component.phase][part.rows[0]])
+            .collect())
     }
 
     fn note_absent(&mut self, p: usize) -> Result<(), EngineError> {
@@ -337,7 +350,6 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use super::super::spacing;
     use super::super::tests::{check_params, directional, magnetic, modulated, setup};
     use crate::model::{Phase, Setup};
     use crate::pattern::Intensities;

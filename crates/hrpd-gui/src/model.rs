@@ -182,6 +182,7 @@ pub fn weighting(weighting: Weighting) -> &'static str {
         Weighting::Unit => "equal",
         Weighting::Likelihood => "likelihood of counts",
         Weighting::Shelx { .. } => "SHELX",
+        Weighting::Common => "equal, from the mean σ²",
     }
 }
 

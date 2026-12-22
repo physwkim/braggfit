@@ -349,6 +349,9 @@ fn pulls_with_shelx_weights_are_standard_normal() {
     own.weighting = Some(Weighting::Shelx {
         a: 0.01,
         b: 0.05,
+        c: 0.0,
+        d: 0.0,
+        e: 0.0,
         f: 0.0,
     });
     // Those of `prepared` take their place.
@@ -438,12 +441,18 @@ fn a_list_is_the_same_after_writing_and_reading() {
 /// of its own calculated intensities.
 #[test]
 fn shelx_weights_are_those_of_the_result() {
+    for [c, d, e] in [[0.0; 3], [3.0, 0.4, 2.0], [-3.0, 0.4, -0.5]] {
+        shelx_weights_of_the_result(c, d, e);
+    }
+}
+
+fn shelx_weights_of_the_result(c: f64, d: f64, e: f64) {
     let (mut experiment, params, _) = prepared(Experiment::from(twinned()));
     let [a, b, f] = [0.05, 0.8, 0.4];
     let mut normal = normals(77);
     {
         let setup = &mut experiment.patterns[0].setup;
-        setup.weighting = Some(Weighting::Shelx { a, b, f });
+        setup.weighting = Some(Weighting::Shelx { a, b, c, d, e, f });
         let data = Arc::make_mut(&mut setup.data);
         for (y, sigma) in data.intensity.iter_mut().zip(data.sigma.as_ref().unwrap()) {
             *y += sigma * normal();
@@ -453,15 +462,25 @@ fn shelx_weights_are_those_of_the_result() {
     assert_eq!(followed.status, Status::Converged);
     assert_eq!(followed.deviance, None);
     let mut fixed = experiment.clone();
+    let list = IntensityList::of(&fixed.patterns[0].setup).unwrap();
+    let q = one_over_d(&params);
     let setup = &mut fixed.patterns[0].setup;
     setup.weighting = None;
     let data = Arc::make_mut(&mut setup.data);
     let calculated = &followed.patterns[0].calculated;
     let points = data.intensity.iter().zip(calculated);
-    let sigma = (points.zip(data.sigma.as_ref().unwrap()))
-        .map(|((y, c), s)| {
-            let p = f * y.max(0.0) + (1.0 - f) * c;
-            (s * s + a * a * p * p + b * p).sqrt()
+    let points = points.zip(data.sigma.as_ref().unwrap());
+    let sigma = (points.zip(&*list.observations))
+        .map(|(((y, calculated), sigma), own)| {
+            let p = f * y.max(0.0) + (1.0 - f) * calculated;
+            let [h, k, l] = own[0].hkl.map(f64::from);
+            let s = 0.5 * q([h, k, l]);
+            let share = match c {
+                0.0 => 1.0,
+                c if c > 0.0 => (c * s * s).exp(),
+                c => 1.0 - (c * s * s).exp(),
+            };
+            ((sigma * sigma + a * a * p * p + b * p + d + e * s) / share).sqrt()
         })
         .collect();
     data.sigma = Some(sigma);
@@ -474,9 +493,88 @@ fn shelx_weights_are_those_of_the_result() {
     }
 }
 
+fn shelx(a: f64, [c, d, e]: [f64; 3], f: f64) -> Weighting {
+    Weighting::Shelx {
+        a,
+        b: 0.0,
+        c,
+        d,
+        e,
+        f,
+    }
+}
+
+/// 1/d of h, k, l in the cell of the parameters.
+fn one_over_d(params: &Params) -> impl Fn([f64; 3]) -> f64 {
+    let of = |name: &str| params[&format!("g/{name}")].value;
+    let [a, b, c] = ["a", "b", "c"].map(of);
+    let [alpha, beta, gamma] = ["alpha", "beta", "gamma"].map(|n| {
+        let angle = params.get(&format!("g/{n}"));
+        angle.map_or(90.0, |own| own.value).to_radians()
+    });
+    let x = [a, 0.0, 0.0];
+    let y = [b * gamma.cos(), b * gamma.sin(), 0.0];
+    let z1 = (alpha.cos() - beta.cos() * gamma.cos()) / gamma.sin();
+    let z = [
+        c * beta.cos(),
+        c * z1,
+        c * (1.0 - beta.cos().powi(2) - z1 * z1).sqrt(),
+    ];
+    let cross = |u: [f64; 3], v: [f64; 3]| {
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    };
+    let volume = x[0] * y[1] * z[2];
+    let axes = [cross(y, z), cross(z, x), cross(x, y)];
+    move |hkl| {
+        let along = |i: usize| (0..3).map(|j| hkl[j] * axes[j][i]).sum::<f64>() / volume;
+        (0..3).map(|i| along(i).powi(2)).sum::<f64>().sqrt()
+    }
+}
+
+#[test]
+fn equal_weights_are_those_of_the_mean_variance() {
+    let (mut experiment, params, _) = prepared(Experiment::from(twinned()));
+    let mut normal = normals(78);
+    let setup = &mut experiment.patterns[0].setup;
+    let data = Arc::make_mut(&mut setup.data);
+    let given = data.sigma.clone().unwrap();
+    for (y, sigma) in data.intensity.iter_mut().zip(&given) {
+        *y += sigma * normal();
+    }
+    let mut equal = experiment.clone();
+    experiment.patterns[0].setup.weighting = Some(Weighting::Common);
+    let mean = given.iter().map(|s| s * s).sum::<f64>() / given.len() as f64;
+    Arc::make_mut(&mut equal.patterns[0].setup.data).sigma = Some(vec![mean.sqrt(); given.len()]);
+    let [own, wanted] = [&experiment, &equal].map(|all| {
+        let found = rietveld(all, &params, &Control::default()).unwrap();
+        found
+            .values
+            .iter()
+            .map(|v| (v.value, v.esd))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(own, wanted);
+    let setup = &mut experiment.patterns[0].setup;
+    Arc::make_mut(&mut setup.data).sigma = None;
+    let said = reason(initial_parameters(&*setup));
+    assert!(said.contains("the mean σ² need σ in the data"), "{said}");
+}
+
+#[test]
+fn shelx_weights_without_a_positive_variance_are_refused() {
+    let (mut experiment, params, _) = prepared(Experiment::from(twinned()));
+    experiment.patterns[0].setup.weighting = Some(shelx(0.0, [0.0, -1.0e9, 0.0], 0.3));
+    let said = reason(rietveld(&experiment, &params, &Control::default()));
+    assert!(said.contains("intensity 1 of the data without"), "{said}");
+}
+
 #[test]
 fn shelx_weights_are_refused_where_they_mean_nothing() {
-    let weights = |a, f| Some(Weighting::Shelx { a, b: 0.0, f });
+    let weights = |a, f| Some(shelx(a, [0.0; 3], f));
     let said = |setup: &Setup| reason(initial_parameters(setup));
     let mut own = twinned();
     own.weighting = weights(0.1, 0.3);
