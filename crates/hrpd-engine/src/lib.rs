@@ -1,15 +1,15 @@
 //! The only crate that talks to PhaseSmith.
 
-mod lebail;
+mod fit;
 mod model;
-mod rietveld;
+mod pattern;
+mod refine;
 mod stats;
 
-pub use lebail::lebail;
 pub use model::{
     Cancel, Line, Outcome, Param, Params, Phase, Setup, Site, State, Status, Value, Weighting,
 };
-pub use rietveld::{Calculation, calculate, initial_parameters, rietveld};
+pub use refine::{Calculation, calculate, initial_parameters, lebail, rietveld};
 pub use stats::RFactors;
 
 #[derive(Debug, thiserror::Error)]

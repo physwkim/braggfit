@@ -62,12 +62,6 @@ impl Project {
                 if !value.is_finite() {
                     return Err(EngineError::Unsupported(format!("{name}: {value}")));
                 }
-                // q0.. are shifts from the stored coordinates, not values.
-                if name.rsplit('/').next().is_some_and(|f| f.starts_with('q')) {
-                    return Err(EngineError::Unsupported(format!(
-                        "{name} is set through the CIF coordinates"
-                    )));
-                }
                 next.params
                     .get_mut(&name)
                     .ok_or_else(|| unknown(&name))?

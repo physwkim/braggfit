@@ -26,3 +26,6 @@ clap = { version = "4", features = ["derive"] }
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[profile.dev.package.hrpd-engine]
+opt-level = 3

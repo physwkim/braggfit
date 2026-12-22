@@ -166,6 +166,35 @@ fn noisy_pattern_returns_the_truth_within_its_uncertainties() {
     assert!(failed.is_empty(), "outside tolerance: {failed:?}");
 }
 
+/// |F|² of a reflection does not depend on the wavelength it is measured with.
+#[test]
+fn emission_lines_add_up() {
+    let mut setup = blank_setup();
+    let mut params = hrpd_engine::initial_parameters(&setup).unwrap();
+    for (name, value) in TRUTH {
+        params.get_mut(name).unwrap().value = value;
+    }
+    params.get_mut("pattern/background/0").unwrap().value = 0.0;
+    params.get_mut("pattern/background/1").unwrap().value = 0.0;
+    let [first, second] = [Line::sharp(1.5406), Line::sharp(1.5444)];
+    let mut pattern = |lines| {
+        setup.lines = lines;
+        hrpd_engine::calculate(&setup, &params).unwrap().calculated
+    };
+    let (alone, companion) = (pattern(vec![first]), pattern(vec![second]));
+    let weighted = Line {
+        weight: 0.5,
+        ..second
+    };
+    let both = pattern(vec![first, weighted]);
+    for ((a, c), sum) in alone.iter().zip(&companion).zip(&both) {
+        assert!(
+            (a + 0.5 * c - sum).abs() <= 1e-9 * sum.abs(),
+            "{a} {c} {sum}"
+        );
+    }
+}
+
 fn fitted(outcome: &hrpd_engine::Outcome, name: &str) -> f64 {
     outcome.params[name].value
 }
@@ -211,7 +240,6 @@ fn lebail_returns_lattice_and_width() {
 }
 
 #[test]
-#[ignore = "PhaseSmith Le Bail stops at max_iterations: some intensity always changes by more than 1e-6"]
 fn lebail_reports_convergence() {
     assert_eq!(refine_lebail().status, Status::Converged);
 }

@@ -35,7 +35,7 @@ enum Action {
     },
     /// Rietveld refinement.
     Rietveld(Refine),
-    /// Le Bail extraction (single wavelength).
+    /// Le Bail extraction.
     Lebail(Refine),
 }
 

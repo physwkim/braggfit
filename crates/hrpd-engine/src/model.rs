@@ -110,7 +110,8 @@ pub struct Setup {
     /// Weight of the angle-independent term of the polarization factor
     /// `p + (1-p) cos² 2θ`; 0.5 is unpolarized.
     pub polarization: f64,
-    /// Finger-Cox-Jephcoat sample and receiving-slit half-height over radius; never refined.
+    /// Finger-Cox-Jephcoat sample and receiving-slit half-height over radius, the starting
+    /// values of `pattern/S_L` and `pattern/H_L`.
     pub axial: Option<[f64; 2]>,
     /// Bragg-Brentano radius; enables `pattern/displacement` (mm).
     pub radius_mm: Option<f64>,

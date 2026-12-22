@@ -51,7 +51,7 @@ free = ["LaB6/a", "pattern/displacement"]
 free = ["pattern/W", "pattern/X", "pattern/Y"]
 
 [[stage]]
-free = ["LaB6/La/uiso", "LaB6/B/uiso", "LaB6/B/q0"]
+free = ["LaB6/La/uiso", "LaB6/B/uiso", "LaB6/B/x"]
 
 [[stage]]
 free = ["pattern/U", "pattern/V"]
