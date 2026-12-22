@@ -972,6 +972,20 @@ fn size(
             }
             entry(&format!(", shape = {{ harmonics = {order} }}"), "", links)
         }
+        8 if member.phase.superspace.is_some() => {
+            let superspace = member.phase.superspace.as_ref()?;
+            let own = superspace.harmonics.iter();
+            let widths = std::iter::once(general).chain(superspace.broadening.iter().copied());
+            let widths = own.zip(widths).filter(|(_, width)| is_active(*width));
+            let mut any = None;
+            for (harmonic, width) in widths {
+                let name = format!("{owner}/satellite_size{}", harmonic.item.unsigned_abs());
+                links.set(&name, value(width));
+                links.refine(&name, width, Unit::scale(1.0), log);
+                any = Some("satellite_widths = true".to_string());
+            }
+            any
+        }
         _ => {
             is_active(general).then_some(())?;
             refuse(line, &format!("size model {model}"), log)
