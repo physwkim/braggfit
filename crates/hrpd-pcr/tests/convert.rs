@@ -582,20 +582,32 @@ fn a_second_wavelength_with_widths_of_its_own() {
     let text = with(&text, "\nHexagonal\n", &format!("\n{widths}Hexagonal\n"));
     let text = with(&text, "! Limits", &format!("{widths}! Limits"));
     let p = project(&text);
-    let file = p.file(p.toml["instrument"]["resolution"]["file"].as_str().unwrap());
-    let rows: Vec<&str> = file.lines().skip(3).collect();
-    assert_eq!(
-        rows,
-        [
-            "0.012 -0.01 0.009 0.0 0.0 0.0",
-            "0.014 -0.011 0.01 0.0 0.0 0.0"
-        ]
-    );
-    let line = &p.toml["instrument"]["line"].as_array().unwrap()[1];
-    near(line["weight"].as_float().unwrap(), 0.5);
-    near(p.value("pattern/U"), 0.0);
-    assert!(p.is_free("pattern/U"));
-    assert!(refusal(&text.replace("  71.0 0.0 61.0", "  71.0 0.0 271.0")).contains("W2"));
+    let lines = p.toml["instrument"]["line"].as_array().unwrap();
+    near(lines[1]["weight"].as_float().unwrap(), 0.5);
+    assert_eq!(lines[1]["own_widths"].as_bool(), Some(true));
+    assert!(lines[0].get("own_widths").is_none());
+    near(p.value("pattern/U"), 0.012 * VARIANCE);
+    // U2 to W2 add to U to W; one codeword for both moves the sum alone.
+    near(p.value("pattern/U2"), 0.002 * VARIANCE);
+    near(p.value("pattern/V2"), -0.001 * VARIANCE);
+    near(p.value("pattern/W2"), 0.001 * VARIANCE);
+    assert!(p.is_free("pattern/U") && !p.is_free("pattern/U2"));
+
+    let coded = |codes: &str| project(&text.replace("  71.0 0.0 61.0", codes));
+    // The width of the second wavelength stays, so what it is wider by falls.
+    let fixed = coded("  0.0 0.0 61.0");
+    assert_eq!(fixed.tie("pattern/U2").0, "pattern/U");
+    near(fixed.tie("pattern/U2").1, -1.0);
+    // Twice as fast.
+    let faster = coded("  72.0 0.0 61.0");
+    near(faster.tie("pattern/U2").1, 1.0);
+    let apart = coded("  71.0 0.0 171.0");
+    assert!(apart.is_free("pattern/W2") && !apart.is_free("pattern/V2"));
+
+    let place = text.rfind("  0.014 -0.011").unwrap();
+    let mut other = text.clone();
+    other.replace_range(place..place + 7, "  0.015");
+    assert!(refusal(&other).contains("U2: is wider"));
 }
 
 #[test]

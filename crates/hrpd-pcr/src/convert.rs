@@ -192,6 +192,12 @@ impl Setting<'_> {
         }
     }
 
+    /// The program takes no notice of the ratio of two equal wavelengths.
+    fn has_two_lines(&self) -> bool {
+        let optics = self.pattern.optics.item;
+        optics.ratio.get() != 0.0 && optics.lambda1.get() != optics.lambda2.get()
+    }
+
     fn has_second_widths(&self) -> bool {
         self.pattern.optics.item.ratio.get() < 0.0
     }
@@ -485,11 +491,6 @@ fn pattern_tables(
         && setting.pattern.control.item.res != 0
     {
         files.push((setting.file(RESOLUTION), text.clone()));
-    } else if setting.has_second_widths() {
-        files.push((
-            setting.file(RESOLUTION),
-            peaks::second_widths(setting, log)?,
-        ));
     }
     if let Background::File(_) | Background::Filter(_) = setting.pattern.background
         && let Some(measured) = &setting.input.background
@@ -566,6 +567,7 @@ fn pattern_tables(
             }
         }
     }
+    peaks::second_widths(setting, links, log);
     let Some(scope) = &setting.scope else {
         return Some(tables);
     };
@@ -802,8 +804,7 @@ fn optics(
         log.fatal(line, "Lambda1 Lambda2", "the wavelengths must be positive");
         return None;
     }
-    // The program takes no notice of the ratio of two equal wavelengths.
-    let split = ratio != 0.0 && first != second;
+    let split = setting.has_two_lines();
     if !split {
         writeln!(toml, "wavelength = {first:?}").ok()?;
     }
@@ -813,8 +814,7 @@ fn optics(
     } else {
         polarization(setting, toml, log)?
     };
-    if res != 0 || setting.has_second_widths() {
-        let res = if res == 0 { 1 } else { res };
+    if res != 0 {
         let file = setting.file(RESOLUTION);
         write!(toml, "resolution = {{ file = \"{file}\", res = {res}").ok()?;
         if split {
@@ -875,6 +875,9 @@ fn optics(
                 setting.table("instrument.line")
             )
             .ok()?;
+        }
+        if setting.has_second_widths() {
+            toml.push_str("own_widths = true\n");
         }
     }
 

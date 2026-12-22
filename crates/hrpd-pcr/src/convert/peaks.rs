@@ -387,10 +387,7 @@ pub fn widths(
         let factor = if "UVW".contains(label) { VARIANCE } else { 1.0 };
         // IG/cos²θ is IG + IG·tan²θ.
         let isotropic = "UW".contains(label);
-        let mut shift = if isotropic { factor * value(size) } else { 0.0 };
-        if setting.has_second_widths() && "UVW".contains(label) {
-            shift -= factor * value(param);
-        }
+        let shift = if isotropic { factor * value(size) } else { 0.0 };
         let unit = Unit {
             gain: factor,
             shift,
@@ -416,38 +413,48 @@ pub fn widths(
     }
 }
 
-/// The widths of the two wavelengths as a resolution file; the parameters of the project add to
-/// both.
-pub fn second_widths(setting: &Setting, log: &mut Log) -> Option<String> {
-    let rows = |c: &Contribution| -> Option<[[f64; 3]; 2]> {
-        let [u, v, w] = c.second[..] else { return None };
-        Some([[c.widths.u, c.widths.v, c.widths.w], [u, v, w]].map(|row| row.map(value)))
+/// The widths of the second wavelength, as what they are wider by than those of the first in every
+/// phase.
+pub fn second_widths(setting: &Setting, links: &mut Links, log: &mut Log) {
+    if !setting.has_two_lines() || !setting.has_second_widths() {
+        return;
+    }
+    let pairs = |c: &Contribution| -> Vec<[Param; 2]> {
+        let first = [c.widths.u, c.widths.v, c.widths.w];
+        first
+            .into_iter()
+            .zip(c.second.iter().copied())
+            .map(<[_; 2]>::from)
+            .collect()
     };
-    let first = setting.phases[0].contribution;
-    let line = setting.pattern.optics.line;
-    let widths = rows(first)?;
-    if setting
+    let wider = |[first, second]: [Param; 2]| VARIANCE * (value(second) - value(first));
+    let codes = |pair: [Param; 2]| pair.map(|p| p.item.code.get());
+    let of_phases: Vec<_> = setting
         .phases
         .iter()
-        .any(|m| rows(m.contribution) != Some(widths))
-    {
-        let reason = "widths of the second wavelength that differ between phases";
-        log.fatal(line, "Ratio", reason);
-        return None;
-    }
-    let ours = [first.widths.u, first.widths.v, first.widths.w];
-    let labels = ["U2", "V2", "W2"];
-    for ((one, two), label) in ours.iter().zip(&first.second).zip(labels) {
-        if two.item.code.get() != one.item.code.get() {
-            let reason = "refined apart from the width of the first wavelength";
-            log.drop(two.line, label, reason);
+        .map(|m| pairs(m.contribution))
+        .collect();
+    for (i, label) in ["U2", "V2", "W2"].into_iter().enumerate() {
+        let all = || of_phases.iter().filter_map(|pairs| pairs.get(i).copied());
+        let Some(first) = all().next() else { return };
+        let line = first[1].line;
+        if all().any(|pair| (wider(pair) - wider(first)).abs() > 1.0e-12) {
+            let reason = "is wider than that of the first wavelength by an amount that differs \
+                          between phases";
+            log.fatal(line, label, reason);
+            return;
+        }
+        let name = format!("pattern/{label}");
+        links.set(&name, wider(first));
+        let follows = |pair| !is_apart(pair);
+        if all().all(|pair| codes(pair) == codes(first)) {
+            difference(name, first, links, log);
+        } else if !all().all(follows) {
+            let reason = "is refined apart from that of the first wavelength in a way that \
+                          differs between phases; what it is wider by stays";
+            log.drop(line, label, reason);
         }
     }
-    let mut text = String::from("Widths of two wavelengths\n! U V W X Y Z\n!\n");
-    for [u, v, w] in widths {
-        text.push_str(&format!("{u:?} {v:?} {w:?} 0.0 0.0 0.0\n"));
-    }
-    Some(text)
 }
 
 /// Whether the difference of the pair changes in a refinement.
