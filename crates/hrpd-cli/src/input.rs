@@ -738,6 +738,8 @@ struct MarchEntry {
     /// Miller indices of the planes whose normals gather at the texture axis if r < 1.
     direction: [i32; 3],
     r: f64,
+    /// That of the specimen if it is left out.
+    axis: Option<TextureAxis>,
 }
 
 /// `"table"`, `"none"`, or a table by atom: `{ Pb1 = [f′, f″] }` holds for every emission line,
@@ -914,8 +916,13 @@ impl Input {
             if let Some(ExtinctionEntry { model, start }) = entry.extinction {
                 terms.push(Arc::new(Extinction::new(index, phase, model, start)));
             }
-            if let Some(MarchEntry { direction, r }) = entry.march {
-                let axis = axis("march")?;
+            if let Some(MarchEntry {
+                direction,
+                r,
+                axis: given,
+            }) = entry.march
+            {
+                let axis = given.map_or_else(|| axis("march"), Ok)?;
                 terms.push(Arc::new(March::new(index, phase, direction, axis, r)?));
             }
             let shape = own.shapes.and_then(|given| given.get(&entry.name));
@@ -1595,6 +1602,7 @@ mod tests {
             ] }
             shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
             extinction = { model = "empirical", start = 0.1 }
+            march = { direction = [0, 0, 1], r = 0.8, axis = "scattering_vector" }
             [specimen.capillary]
             "#)
         .unwrap();
@@ -1624,6 +1632,12 @@ mod tests {
                 phase: 0,
                 model: ExtinctionModel::Empirical,
                 start: 0.1,
+            },
+            TermSpec::March {
+                phase: 0,
+                direction: [0, 0, 1],
+                axis: TextureAxis::ScatteringVector,
+                r: 0.8,
             },
         ];
         assert_eq!(found, expected);

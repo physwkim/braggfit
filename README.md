@@ -111,7 +111,8 @@ exactly 1: `axial` and `asymmetry_1` describe nearly the same tail, so refine bo
 `march = { direction = [0, 0, 1], r = 0.8 }` under `[[phase]]` adds March-Dollase preferred orientation as
 `<phase>/march`. `direction` is the normal of the planes (h k l), and r describes the distribution of these normals
 about the surface normal with `[specimen.plate]`, about the capillary axis with `[specimen.capillary]`. So r < 1
-means platelets lying flat on a plate, while platelets along a capillary wall have r > 1.
+means platelets lying flat on a plate, while platelets along a capillary wall have r > 1. `axis = "scattering_vector"`
+or `"spindle"` in `march` chooses the axis itself, whatever the specimen: FullProf always takes the scattering vector.
 
 These keys of `[[phase]]` broaden, shift and weigh reflections by their direction:
 
