@@ -18,8 +18,8 @@ pub enum IntensityFormat {
     /// F² with the number of the twin domain in a further I4; a negative one adds the reflection
     /// to the lines after it, up to the next positive one.
     Hklf5,
-    /// h, k, l, F², σ and, if there are several, the number of the domain from 1, separated by
-    /// blanks or commas; `#` starts a comment.
+    /// h, k, l, F², σ and, if there are several, the number of the domain from 1, or those of the
+    /// phase and the domain, separated by blanks or commas; `#` starts a comment.
     Columns,
 }
 
@@ -29,6 +29,8 @@ pub struct Indexed {
     pub hkl: [i32; 3],
     /// Place in [`Intensities::waves`] of the propagation vector that `hkl` is taken with.
     pub wave: Option<usize>,
+    /// From 0; `None` where the file does not name phases.
+    pub phase: Option<usize>,
     /// From 0.
     pub domain: usize,
     /// As the file gives it.
@@ -246,6 +248,7 @@ fn shelx(text: &str, format: IntensityFormat) -> Result<Intensities, PatternErro
 
 fn columns(text: &str) -> Result<Intensities, PatternError> {
     let mut sums = Sums::default();
+    let mut names_phases = None;
     for (line, raw) in (1..).zip(text.lines()) {
         let raw = raw.split('#').next().unwrap_or_default();
         let fields = raw.split(|c: char| c == ',' || c.is_whitespace());
@@ -253,22 +256,42 @@ fn columns(text: &str) -> Result<Intensities, PatternError> {
             .map(|field| field.parse().ok())
             .collect();
         let fields = fields.ok_or_else(|| fail(line, "not a number"))?;
-        let (values, domain) = match fields[..] {
+        let (values, phase, domain) = match fields[..] {
             [] => continue,
-            [h, k, l, value, sigma] => ([h, k, l, value, sigma], 1.0),
-            [h, k, l, value, sigma, domain] => ([h, k, l, value, sigma], domain),
-            _ => return Err(fail(line, "expected h k l F² σ and perhaps a domain")),
+            [h, k, l, value, sigma] => ([h, k, l, value, sigma], None, 1.0),
+            [h, k, l, value, sigma, domain] => ([h, k, l, value, sigma], None, domain),
+            [h, k, l, value, sigma, phase, domain] => {
+                ([h, k, l, value, sigma], Some(phase), domain)
+            }
+            _ => {
+                return Err(fail(
+                    line,
+                    "expected h k l F² σ and perhaps a domain, or a phase and a domain",
+                ));
+            }
         };
+        let is_first = *names_phases.get_or_insert(phase.is_some()) == phase.is_some();
+        if !is_first {
+            return Err(fail(
+                line,
+                "names a phase, or none, unlike the lines before",
+            ));
+        }
         let [h, k, l, value, sigma] = values;
         let read = || {
             let hkl = [whole(h)?, whole(k)?, whole(l)?];
-            let domain = whole(domain).filter(|n| *n > 0)? as usize - 1;
-            (hkl != [0; 3]).then_some((hkl, domain))
+            let place = |n: f64| Some(whole(n).filter(|n| *n > 0)? as usize - 1);
+            let phase = match phase {
+                Some(phase) => Some(place(phase)?),
+                None => None,
+            };
+            (hkl != [0; 3]).then_some((hkl, phase, place(domain)?))
         };
-        let (hkl, domain) =
-            read().ok_or_else(|| fail(line, "has no reflection, or a domain below 1"))?;
+        let (hkl, phase, domain) = read()
+            .ok_or_else(|| fail(line, "has no reflection, or a phase or a domain below 1"))?;
         let reflection = Indexed {
             hkl,
+            phase,
             domain,
             ..Indexed::default()
         };
@@ -514,8 +537,8 @@ mod tests {
             [Indexed {
                 hkl: [1, 0, 0],
                 wave: Some(1),
-                domain: 0,
                 multiplicity: Some(4),
+                ..Indexed::default()
             }]
         );
         let missing = text.replace("(3i4,i4,", "(3i4,");
@@ -566,6 +589,14 @@ mod tests {
         let list = Intensities::parse(text, IntensityFormat::Columns).unwrap();
         assert_eq!(list.observations[0].reflections, [single([1, 0, -2], 0)]);
         assert_eq!(list.observations[1].reflections, [single([0, 1, 0], 1)]);
+        let text = "1 0 -2 5.5 0.2 2 1\n0 1 0 7 0.1 1 3\n";
+        let list = Intensities::parse(text, IntensityFormat::Columns).unwrap();
+        let of = |n: usize| list.observations[n].reflections[0];
+        assert_eq!((of(0).phase, of(0).domain), (Some(1), 0));
+        assert_eq!((of(1).phase, of(1).domain), (Some(0), 2));
+        let mixed = format!("{text}1 1 1 5 1 2\n");
+        assert!(refused(&mixed, IntensityFormat::Columns).contains("line 3: names a phase"));
+        assert!(refused("1 0 0 5 1 0 1\n", IntensityFormat::Columns).contains("a phase or"));
         assert!(refused("1 0 0 5 0\n", IntensityFormat::Columns).contains("σ above zero"));
         assert!(refused("1 0 0.5 5 1\n", IntensityFormat::Columns).contains("line 1"));
     }

@@ -652,6 +652,31 @@ fn the_matrix_of_a_twin_gives_the_reflections_of_its_domain() {
 }
 
 #[test]
+fn a_file_can_name_the_phase_of_each_reflection() {
+    let mut phases = setup("general.cif", vec![1.0]).phases;
+    phases.push(phases[0].clone());
+    phases[1].name = "h".into();
+    let text = "1 2 0 5 1 2 1\n0 2 1 6 1 1 2\n";
+    let file = Intensities::parse(text, IntensityFormat::Columns).unwrap();
+    let mut own = ListFile::new(IntensityFormat::Columns);
+    let (list, _) = own.take(&file, &phases).unwrap();
+    let of = |phase, domain, hkl| Component {
+        phase,
+        domain,
+        ..single(hkl)
+    };
+    assert_eq!(
+        *list.observations,
+        [vec![of(1, 0, [1, 2, 0])], vec![of(0, 1, [0, 2, 1])]]
+    );
+    let said = reason(own.take(&file, &phases[..1]));
+    assert!(said.contains("of phase 2, and there are 1"), "{said}");
+    own.phase = Some("h".into());
+    let said = reason(own.take(&file, &phases));
+    assert!(said.contains("the list takes none"), "{said}");
+}
+
+#[test]
 fn weak_intensities_are_left_out_and_the_others_keep_their_numbers() {
     let text = "1 2 0 5 1\n0 2 1 2.9 1\n1 1 2 -7 1\n1 1 1 6 2\n1 1 3 7 1\n";
     let cut = |least| {

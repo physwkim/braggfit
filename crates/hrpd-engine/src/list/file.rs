@@ -20,15 +20,17 @@ const SAME_WAVE: f64 = 1.0e-3;
 #[serde(deny_unknown_fields)]
 pub struct ListFile {
     pub format: IntensityFormat,
-    /// Whose reflections these are; may be left out where there is but one phase.
+    /// Whose reflections these are; may be left out where there is but one phase, and has to be
+    /// where the file names the phase of each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     /// That of a crystal, unless the file or this says something else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ListKind>,
     /// For every domain but the first the matrix that turns h, k, l of a reflection, as a column,
-    /// into the indices that its place in space has in the axes of the domain. Where they are not
-    /// whole numbers the domain has no reflection there.
+    /// into the indices that its place in space has in the axes of the domain; for a satellite its
+    /// wave is in them. Where neither a main reflection nor a satellite of the phase is at that
+    /// place the domain has nothing there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub twins: Vec<[[f64; 3]; 3]>,
     /// [`IntensityList::half_wavelength`]
@@ -58,16 +60,30 @@ impl ListFile {
         file: &Intensities,
         phases: &[Phase],
     ) -> Result<(IntensityList, Pattern), EngineError> {
+        let mut all = file.observations.iter().flat_map(|own| &own.reflections);
+        let is_named = all.clone().any(|own| own.phase.is_some());
         let index = match &self.phase {
+            Some(_) if is_named => {
+                return Err(unsupported(
+                    "the file names the phase of each reflection, so the list takes none".into(),
+                ));
+            }
             Some(name) => (phases.iter().position(|phase| phase.name == *name))
                 .ok_or_else(|| unsupported(format!("no phase is named {name}")))?,
-            None if phases.len() == 1 => 0,
+            None if phases.len() == 1 || is_named => 0,
             None => {
                 return Err(unsupported(
                     "with several phases the list needs the name of its own".into(),
                 ));
             }
         };
+        if let Some(n) = all.find_map(|own| own.phase.filter(|n| *n >= phases.len())) {
+            return Err(unsupported(format!(
+                "the file has reflections of phase {}, and there are {}",
+                n + 1,
+                phases.len()
+            )));
+        }
         let phase = &phases[index];
         let kind = match (file.powder, self.kind) {
             (Some(true), Some(ListKind::Crystal)) | (Some(false), Some(ListKind::Powder)) => {
@@ -78,25 +94,29 @@ impl ListFile {
             (Some(true), _) => ListKind::Powder,
             (_, kind) => kind.unwrap_or(ListKind::Crystal),
         };
-        self.check(file, phase, kind)?;
+        self.check(file, phase, kind, is_named)?;
+        let places = places(phase);
         let satellites = (file.waves.iter())
-            .map(|wave| satellite(phase, *wave))
+            .map(|wave| satellite(&places, &phase.name, *wave))
             .collect::<Result<Vec<_>, _>>()?;
         let mut seen = vec![false; self.twins.len()];
         let components = |own: &Indexed, seen: &mut [bool]| {
             let first = Component {
                 hkl: own.hkl,
                 satellite: own.wave.map_or(0, |wave| satellites[wave]),
-                phase: index,
+                phase: own.phase.unwrap_or(index),
                 domain: own.domain,
                 multiplicity: own.multiplicity,
             };
             let mut all = vec![first];
             for (domain, twin) in (1..).zip(&self.twins) {
-                if let Some(hkl) = turned(twin, own.hkl) {
+                let wave = own.wave.map_or([0.0; 3], |wave| file.waves[wave]);
+                let q = std::array::from_fn(|i| f64::from(own.hkl[i]) + wave[i]);
+                if let Some((hkl, satellite)) = turned(twin, q, first.satellite, &places) {
                     seen[domain - 1] = true;
                     all.push(Component {
                         hkl,
+                        satellite,
                         domain,
                         ..first
                     });
@@ -142,7 +162,13 @@ impl ListFile {
         Ok((list, data))
     }
 
-    fn check(&self, file: &Intensities, phase: &Phase, kind: ListKind) -> Result<(), EngineError> {
+    fn check(
+        &self,
+        file: &Intensities,
+        phase: &Phase,
+        kind: ListKind,
+        is_named: bool,
+    ) -> Result<(), EngineError> {
         if self.twins.is_empty() {
             return Ok(());
         }
@@ -152,8 +178,8 @@ impl ListFile {
             "a powder has no twins"
         } else if all.any(|own| own.domain > 0) {
             "the file has the domains of the reflections, so the twins need no matrices"
-        } else if !file.waves.is_empty() {
-            "matrices of twins do not go with satellites: list the reflections of each domain"
+        } else if is_named {
+            "the file names phases, so list the reflections of each domain in it"
         } else if self.twins.len() >= MOST_DOMAINS {
             "too many domains"
         } else if (self.twins.iter()).any(|twin| {
@@ -173,36 +199,53 @@ fn determinant(m: &[[f64; 3]; 3]) -> f64 {
     m[0][0] * minor(1, 2) - m[0][1] * minor(0, 2) + m[0][2] * minor(0, 1)
 }
 
-fn turned(twin: &[[f64; 3]; 3], hkl: [i32; 3]) -> Option<[i32; 3]> {
-    let index = |row: &[f64; 3]| -> f64 { (0..3).map(|i| row[i] * f64::from(hkl[i])).sum() };
-    let found = [index(&twin[0]), index(&twin[1]), index(&twin[2])];
-    let is_whole = found.iter().all(|c| (c - c.round()).abs() <= NEAR_WHOLE);
-    is_whole.then(|| found.map(|c| c.round() as i32))
+/// Where the reflections of a phase are from a point of its reciprocal lattice, and the
+/// [`Component::satellite`] of each.
+fn places(phase: &Phase) -> Vec<(i32, [f64; 3])> {
+    let times = |wave: [f64; 3], n: i32| wave.map(|c| c * f64::from(n));
+    let mut places = vec![(0, [0.0; 3])];
+    if let Some(own) = &phase.magnetic {
+        for (n, wave) in (1..).zip(&own.waves) {
+            places.extend([1, -1].map(|sign| (sign * n, times(*wave, sign))));
+        }
+    }
+    if let Some(own) = &phase.modulated {
+        let orders = (1..=own.harmonics() as i32).flat_map(|n| [n, -n]);
+        places.extend(orders.map(|n| (n, times(own.wave, n))));
+    }
+    places
+}
+
+/// What a domain has at `q` of the first one: hkl and the satellite, which is `like` where another
+/// is as near.
+fn turned(
+    twin: &[[f64; 3]; 3],
+    q: [f64; 3],
+    like: i32,
+    places: &[(i32, [f64; 3])],
+) -> Option<([i32; 3], i32)> {
+    let q = twin.map(|row| (0..3).map(|i| row[i] * q[i]).sum::<f64>());
+    let found = places.iter().map(|&(satellite, wave)| {
+        let hkl: [f64; 3] = std::array::from_fn(|i| q[i] - wave[i]);
+        let off = hkl.iter().map(|c| (c - c.round()).abs());
+        let off = off.fold(0.0, f64::max);
+        (off, hkl.map(|c| c.round() as i32), satellite)
+    });
+    let found: Vec<_> = found.filter(|(off, ..)| *off <= NEAR_WHOLE).collect();
+    let least = found.iter().map(|own| own.0).fold(f64::INFINITY, f64::min);
+    let nearest = found.iter().filter(|own| own.0 <= least + SAME_WAVE);
+    let nearest = nearest.min_by_key(|own| own.2 != like)?;
+    Some((nearest.1, nearest.2))
 }
 
 /// [`Component::satellite`] of the reflections at hkl + `wave`.
-fn satellite(phase: &Phase, wave: [f64; 3]) -> Result<i32, EngineError> {
-    let is = |own: [f64; 3], times: i32| {
-        (0..3).all(|i| (own[i] * f64::from(times) - wave[i]).abs() < SAME_WAVE)
-    };
-    if is([0.0; 3], 1) {
-        return Ok(0);
-    }
-    let magnetic = phase.magnetic.iter().flat_map(|own| &own.waves);
-    let magnetic = (1..).zip(magnetic).find_map(|(n, own)| {
-        let is = |sign: i32| is(*own, sign).then_some(sign * n);
-        is(1).or_else(|| is(-1))
-    });
-    let modulated = phase.modulated.as_ref().and_then(|own| {
-        let most = own.harmonics() as i32;
-        let mut orders = (1..=most).flat_map(|n| [n, -n]);
-        orders.find(|n| is(own.wave, *n))
-    });
-    magnetic.or(modulated).ok_or_else(|| {
+fn satellite(places: &[(i32, [f64; 3])], name: &str, wave: [f64; 3]) -> Result<i32, EngineError> {
+    let is = |own: [f64; 3]| (0..3).all(|i| (own[i] - wave[i]).abs() < SAME_WAVE);
+    let found = places.iter().find(|(_, own)| is(*own));
+    found.map(|own| own.0).ok_or_else(|| {
         let [x, y, z] = wave;
         unsupported(format!(
-            "{}: the propagation vector {x} {y} {z} of the file is none of the phase",
-            phase.name
+            "{name}: the propagation vector {x} {y} {z} of the file is none of the phase"
         ))
     })
 }
@@ -219,7 +262,11 @@ mod tests {
         let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
         let mut phase = Phase::from_cif("g", &cif).unwrap();
         let numbers = |phase: &Phase, waves: &[[f64; 3]]| -> Vec<Option<i32>> {
-            waves.iter().map(|k| satellite(phase, *k).ok()).collect()
+            let places = places(phase);
+            waves
+                .iter()
+                .map(|k| satellite(&places, "g", *k).ok())
+                .collect()
         };
         phase.magnetic = Some(Magnetic {
             nuclear: true,
@@ -245,5 +292,29 @@ mod tests {
         });
         let waves = [0.2137, -0.4274, 0.6411].map(|z| [0.0, 0.0, z]);
         assert_eq!(numbers(&phase, &waves), [Some(1), Some(-2), None]);
+    }
+
+    #[test]
+    fn a_twin_has_what_its_phase_has_at_the_place() {
+        let swapped = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let places = [
+            (0, [0.0; 3]),
+            (1, [0.5, 0.0, 0.0]),
+            (-1, [-0.5, 0.0, 0.0]),
+            (2, [0.0, 0.5, 0.0]),
+            (-2, [0.0, -0.5, 0.0]),
+        ];
+        let turned = |twin, q, like, count| turned(&twin, q, like, &places[..count]);
+        // The other arm of the star, where the phase has it.
+        assert_eq!(turned(swapped, [1.5, 2.0, 0.0], 1, 5), Some(([2, 1, 0], 2)));
+        assert_eq!(turned(swapped, [1.5, 2.0, 0.0], 1, 3), None);
+        // Of two ways to write one place that of the first domain.
+        let same = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert_eq!(turned(same, [1.5, 2.0, 0.0], -1, 5), Some(([2, -2, 0], -1)));
+        assert_eq!(turned(same, [1.5, 2.0, 0.0], 1, 5), Some(([1, -2, 0], 1)));
+        // A satellite of one on a main reflection of the other.
+        let long = [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert_eq!(turned(long, [1.5, 2.0, 0.0], 1, 5), Some(([3, 2, 0], 0)));
+        assert_eq!(turned(long, [1.1, 2.0, 0.0], 0, 5), None);
     }
 }
