@@ -1,0 +1,544 @@
+//! Descriptions of the background besides a polynomial.
+
+use std::f64::consts::PI;
+use std::fmt::Debug;
+
+use hrpd_io::Pattern;
+
+use crate::EngineError;
+use crate::terms::Parameter;
+
+/// A background and its derivatives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Curve {
+    pub value: Vec<f64>,
+    /// In the order of [`Background::parameters`], each as long as `value`.
+    pub by_parameters: Vec<Vec<f64>>,
+}
+
+/// One part of the background. `values` are in the order of `parameters`.
+pub trait Background: Debug + Send + Sync {
+    fn parameters(&self) -> Vec<Parameter>;
+
+    /// At these 2θ (degrees).
+    fn evaluate(&self, two_theta: &[f64], values: &[f64]) -> Curve;
+
+    /// The 2θ it was given for; what it says beyond them is a guess.
+    fn range(&self) -> Option<[f64; 2]> {
+        None
+    }
+}
+
+fn refuse(reason: &str) -> EngineError {
+    EngineError::Unsupported(format!("the background {reason}"))
+}
+
+fn increasing(x: &[f64]) -> bool {
+    x.iter().all(|x| x.is_finite()) && x.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+/// Position of the interval that holds `x`, or of the nearest one.
+fn interval(knots: &[f64], x: f64) -> usize {
+    let after = knots.partition_point(|&knot| knot <= x);
+    after.clamp(1, knots.len() - 1) - 1
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interpolation {
+    Linear,
+    /// Cubic spline without curvature at its two ends.
+    Spline,
+}
+
+/// Heights at given 2θ, `pattern/background/point1`, …, with a curve through them. Beyond the
+/// first and the last point it goes on as a straight line.
+#[derive(Clone, Debug)]
+pub struct Points {
+    two_theta: Vec<f64>,
+    heights: Vec<f64>,
+    /// Second derivative at every point, by the height of each: `curvatures[height][point]`.
+    curvatures: Option<Vec<Vec<f64>>>,
+}
+
+impl Points {
+    /// From at least two points (2θ, height) in the order of 2θ.
+    pub fn new(points: &[[f64; 2]], interpolation: Interpolation) -> Result<Self, EngineError> {
+        let two_theta: Vec<f64> = points.iter().map(|p| p[0]).collect();
+        let heights: Vec<f64> = points.iter().map(|p| p[1]).collect();
+        if points.len() < 2 || !increasing(&two_theta) || heights.iter().any(|y| !y.is_finite()) {
+            return Err(refuse("needs two or more points with increasing 2θ"));
+        }
+        let curvatures = (interpolation == Interpolation::Spline).then(|| {
+            let unit = |i| (0..points.len()).map(move |j| f64::from(u8::from(i == j)));
+            (0..points.len())
+                .map(|i| curvature(&two_theta, &unit(i).collect::<Vec<_>>()))
+                .collect()
+        });
+        Ok(Self {
+            two_theta,
+            heights,
+            curvatures,
+        })
+    }
+}
+
+/// Second derivatives of the natural spline through the points: the tridiagonal equations for
+/// continuous slopes, solved by elimination.
+fn curvature(x: &[f64], y: &[f64]) -> Vec<f64> {
+    let last = x.len() - 1;
+    let mut upper = vec![0.0; x.len()];
+    let mut m = vec![0.0; x.len()];
+    for i in 1..last {
+        let (before, after) = (x[i] - x[i - 1], x[i + 1] - x[i]);
+        let bend = (y[i + 1] - y[i]) / after - (y[i] - y[i - 1]) / before;
+        let pivot = 2.0 * (before + after) - before * upper[i - 1];
+        upper[i] = after / pivot;
+        m[i] = (6.0 * bend - before * m[i - 1]) / pivot;
+    }
+    for i in (1..last).rev() {
+        m[i] -= upper[i] * m[i + 1];
+    }
+    m
+}
+
+impl Background for Points {
+    fn parameters(&self) -> Vec<Parameter> {
+        let heights = self.heights.iter().enumerate();
+        heights
+            .map(|(i, &y)| Parameter::new(&format!("pattern/background/point{}", i + 1), y))
+            .collect()
+    }
+
+    fn evaluate(&self, two_theta: &[f64], values: &[f64]) -> Curve {
+        let knots = &self.two_theta;
+        let mut by_parameters = vec![vec![0.0; two_theta.len()]; knots.len()];
+        for (at, &x) in two_theta.iter().enumerate() {
+            let i = interval(knots, x);
+            let step = knots[i + 1] - knots[i];
+            let b = (x - knots[i]) / step;
+            let a = 1.0 - b;
+            by_parameters[i][at] += a;
+            by_parameters[i + 1][at] += b;
+            let Some(curvatures) = &self.curvatures else {
+                continue;
+            };
+            let sixth = step * step / 6.0;
+            let (left, right) = if b < 0.0 {
+                // The slope at the first point, continued.
+                (-2.0 * b * sixth, -b * sixth)
+            } else if a < 0.0 {
+                (-a * sixth, -2.0 * a * sixth)
+            } else {
+                ((a * a * a - a) * sixth, (b * b * b - b) * sixth)
+            };
+            for (total, m) in by_parameters.iter_mut().zip(curvatures) {
+                total[at] += left * m[i] + right * m[i + 1];
+            }
+        }
+        let mut value = vec![0.0; two_theta.len()];
+        for (row, height) in by_parameters.iter().zip(values) {
+            for (total, share) in value.iter_mut().zip(row) {
+                *total += height * share;
+            }
+        }
+        Curve {
+            value,
+            by_parameters,
+        }
+    }
+
+    fn range(&self) -> Option<[f64; 2]> {
+        Some([self.two_theta[0], *self.two_theta.last()?])
+    }
+}
+
+/// Scattering of an amorphous part with a few well-defined distances r between atoms,
+/// Σ A sin(Qr) / (Qr) with Q = 4π sin θ / λ: Debye, Ann. Physik 351 (1915) 809.
+/// `pattern/background/debye1` and `…/distance1` (Å), … are A and r.
+#[derive(Clone, Debug)]
+pub struct Debye {
+    wavelength: f64,
+    distances: Vec<f64>,
+}
+
+impl Debye {
+    /// Starts from these distances with no amplitude. `wavelength` is that of the reference line.
+    pub fn new(wavelength: f64, distances: &[f64]) -> Result<Self, EngineError> {
+        let positive = |x: &f64| *x > 0.0 && x.is_finite();
+        if !positive(&wavelength) || !distances.iter().all(positive) {
+            return Err(refuse("needs a wavelength and distances above 0"));
+        }
+        Ok(Self {
+            wavelength,
+            distances: distances.to_vec(),
+        })
+    }
+}
+
+/// sin x / x and its derivative.
+fn sinc(x: f64) -> (f64, f64) {
+    if x.abs() < 1.0e-2 {
+        let square = x * x;
+        return (
+            1.0 - square / 6.0 * (1.0 - square / 20.0),
+            -x / 3.0 * (1.0 - square / 10.0 * (1.0 - square / 28.0)),
+        );
+    }
+    let (sin, cos) = x.sin_cos();
+    (sin / x, (cos - sin / x) / x)
+}
+
+impl Background for Debye {
+    fn parameters(&self) -> Vec<Parameter> {
+        let pair = |(i, &r): (usize, &f64)| {
+            let name = |what| format!("pattern/background/{what}{}", i + 1);
+            [
+                Parameter::new(&name("debye"), 0.0),
+                Parameter {
+                    limits: [0.1, 100.0],
+                    ..Parameter::new(&name("distance"), r)
+                },
+            ]
+        };
+        self.distances.iter().enumerate().flat_map(pair).collect()
+    }
+
+    fn evaluate(&self, two_theta: &[f64], values: &[f64]) -> Curve {
+        let mut value = vec![0.0; two_theta.len()];
+        let mut by_parameters = Vec::with_capacity(values.len());
+        for &[amplitude, r] in values.as_chunks::<2>().0 {
+            let mut by_amplitude = Vec::with_capacity(two_theta.len());
+            let mut by_distance = Vec::with_capacity(two_theta.len());
+            for (total, x) in value.iter_mut().zip(two_theta) {
+                let q = 4.0 * PI * (0.5 * x).to_radians().sin() / self.wavelength;
+                let (wave, slope) = sinc(q * r);
+                *total += amplitude * wave;
+                by_amplitude.push(wave);
+                by_distance.push(amplitude * slope * q);
+            }
+            by_parameters.push(by_amplitude);
+            by_parameters.push(by_distance);
+        }
+        Curve {
+            value,
+            by_parameters,
+        }
+    }
+}
+
+/// A measured background B, as of an empty holder: s B((1 + t) 2θ + z) + c. s, c, t and z are
+/// `pattern/background/file_scale`, `…/file_offset`, `…/file_stretch` and `…/file_shift` (degrees).
+/// B is interpolated linearly and keeps its end values beyond its ends.
+#[derive(Clone, Debug)]
+pub struct Measured {
+    data: Pattern,
+}
+
+impl Measured {
+    pub fn new(data: Pattern) -> Result<Self, EngineError> {
+        let Pattern {
+            two_theta,
+            intensity,
+            ..
+        } = &data;
+        if two_theta.len() < 2 || two_theta.len() != intensity.len() || !increasing(two_theta) {
+            return Err(refuse("file needs two or more points with increasing 2θ"));
+        }
+        Ok(Self { data })
+    }
+
+    /// Value and slope.
+    fn at(&self, x: f64) -> (f64, f64) {
+        let (knots, y) = (&self.data.two_theta, &self.data.intensity);
+        let i = interval(knots, x);
+        let slope = (y[i + 1] - y[i]) / (knots[i + 1] - knots[i]);
+        if x < knots[i] {
+            (y[i], 0.0)
+        } else if x > knots[i + 1] {
+            (y[i + 1], 0.0)
+        } else {
+            (y[i] + slope * (x - knots[i]), slope)
+        }
+    }
+}
+
+impl Background for Measured {
+    fn parameters(&self) -> Vec<Parameter> {
+        let parameter = |name: &str, default, limit: f64| Parameter {
+            limits: [-limit, limit],
+            ..Parameter::new(&format!("pattern/background/file_{name}"), default)
+        };
+        vec![
+            parameter("scale", 1.0, f64::INFINITY),
+            parameter("offset", 0.0, f64::INFINITY),
+            parameter("stretch", 0.0, 0.1),
+            parameter("shift", 0.0, 3.0),
+        ]
+    }
+
+    fn evaluate(&self, two_theta: &[f64], values: &[f64]) -> Curve {
+        let &[scale, offset, stretch, shift] = values else {
+            unreachable!("as many values as parameters");
+        };
+        let mut value = Vec::with_capacity(two_theta.len());
+        let mut rows = [const { Vec::new() }; 4];
+        for &x in two_theta {
+            let (y, slope) = self.at((1.0 + stretch) * x + shift);
+            value.push(scale * y + offset);
+            let slopes = [y, 1.0, scale * slope * x, scale * slope];
+            for (row, slope) in rows.iter_mut().zip(slopes) {
+                row.push(slope);
+            }
+        }
+        Curve {
+            value,
+            by_parameters: rows.into(),
+        }
+    }
+
+    fn range(&self) -> Option<[f64; 2]> {
+        let x = &self.data.two_theta;
+        Some([x[0], *x.last()?])
+    }
+}
+
+/// `data` at evenly spaced points without its waves shorter than `window` points: a wave of p
+/// points is multiplied by 1 - (window / p)². A straight line stays as it is. Observed minus
+/// calculated, filtered and added to the background, corrects it; the window has to be much longer
+/// than a peak is wide, or the background rises into the peaks.
+#[must_use]
+pub fn fourier_filter(data: &[f64], window: usize) -> Vec<f64> {
+    let count = data.len();
+    if count < 2 {
+        return data.to_vec();
+    }
+    // Without the line the waves, which are flat at both ends, would bend a slope there.
+    let middle = 0.5 * (count - 1) as f64;
+    let mean = data.iter().sum::<f64>() / count as f64;
+    let (mut above, mut below) = (0.0, 0.0);
+    for (i, y) in data.iter().enumerate() {
+        let x = i as f64 - middle;
+        above += x * (y - mean);
+        below += x * x;
+    }
+    let line = |i: usize| mean + above / below * (i as f64 - middle);
+    let rest: Vec<f64> = data.iter().enumerate().map(|(i, y)| y - line(i)).collect();
+    // cos(π k (2i + 1) / 2n) has 2n / k points to a wave.
+    let period = 4 * count;
+    let cosines: Vec<f64> = (0..period)
+        .map(|i| (PI * i as f64 / (2 * count) as f64).cos())
+        .collect();
+    let mut smooth: Vec<f64> = (0..count).map(line).collect();
+    for k in 1..count {
+        let shorter = (window * k) as f64 / (2 * count) as f64;
+        if shorter >= 1.0 {
+            break;
+        }
+        let wave = || (0..count).map(|i| cosines[k * (2 * i + 1) % period]);
+        let amplitude: f64 = rest.iter().zip(wave()).map(|(y, c)| y * c).sum();
+        let kept = 2.0 / count as f64 * amplitude * (1.0 - shorter * shorter);
+        for (total, c) in smooth.iter_mut().zip(wave()) {
+            *total += kept * c;
+        }
+    }
+    smooth
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KNOTS: [[f64; 2]; 5] = [
+        [10.0, 50.0],
+        [14.0, 30.0],
+        [25.0, 22.0],
+        [40.0, 25.0],
+        [60.0, 10.0],
+    ];
+
+    fn defaults(background: &dyn Background) -> Vec<f64> {
+        let parameters = background.parameters();
+        parameters.iter().map(|p| p.default).collect()
+    }
+
+    fn compare(background: &dyn Background, values: &[f64]) {
+        const STEP: f64 = 1.0e-4;
+        let x: Vec<f64> = (0..37).map(|i| 7.03 + 1.53 * f64::from(i)).collect();
+        let here = background.evaluate(&x, values);
+        assert_eq!(here.by_parameters.len(), values.len());
+        assert_eq!(background.parameters().len(), values.len());
+        for (i, row) in here.by_parameters.iter().enumerate() {
+            let moved = |by: f64| {
+                let mut values = values.to_vec();
+                values[i] += by;
+                background.evaluate(&x, &values).value
+            };
+            let (up, down) = (moved(STEP), moved(-STEP));
+            let largest = row.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
+            for (j, slope) in row.iter().enumerate() {
+                let numeric = (up[j] - down[j]) / (2.0 * STEP);
+                assert!(
+                    (slope - numeric).abs() < 1e-6 * largest.max(1e-3),
+                    "{i} at {}: {slope} {numeric}",
+                    x[j]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn backgrounds_match_finite_differences() {
+        for interpolation in [Interpolation::Linear, Interpolation::Spline] {
+            let points = Points::new(&KNOTS, interpolation).unwrap();
+            compare(&points, &defaults(&points));
+        }
+        let debye = Debye::new(1.54, &[1.6, 4.2]).unwrap();
+        compare(&debye, &[30.0, 1.6, -12.0, 4.2]);
+        // Smooth enough between its points for a step of 10⁻⁴ in the stretch.
+        let two_theta: Vec<f64> = KNOTS.iter().map(|p| p[0]).collect();
+        let measured = Measured::new(Pattern {
+            two_theta,
+            intensity: KNOTS.iter().map(|p| p[1]).collect(),
+            sigma: None,
+        })
+        .unwrap();
+        compare(&measured, &[1.3, 2.0, 0.01, 0.27]);
+    }
+
+    #[test]
+    fn points_are_met_and_straight_lines_kept() {
+        let knots = KNOTS.map(|p| p[0]);
+        for interpolation in [Interpolation::Linear, Interpolation::Spline] {
+            let points = Points::new(&KNOTS, interpolation).unwrap();
+            let heights = defaults(&points);
+            let met = points.evaluate(&knots, &heights).value;
+            for (a, b) in met.iter().zip(&heights) {
+                assert!((a - b).abs() < 1e-12 * b);
+            }
+            let x = [2.0, 10.0, 13.0, 33.3, 60.0, 71.0];
+            let line = |x: f64| 3.0 - 0.2 * x;
+            let found = points.evaluate(&x, &knots.map(line)).value;
+            for (y, x) in found.iter().zip(x) {
+                assert!((y - line(x)).abs() < 1e-12, "{interpolation:?} {x} {y}");
+            }
+            assert_eq!(points.range(), Some([10.0, 60.0]));
+        }
+    }
+
+    /// The natural spline through (0, 0), (1, 1), (2, 0) is (3x - x³) / 2 up to 1.
+    #[test]
+    fn the_spline_is_the_natural_one() {
+        let spline = |points: &[[f64; 2]], x: &[f64]| {
+            let points = Points::new(points, Interpolation::Spline).unwrap();
+            points.evaluate(x, &defaults(&points)).value
+        };
+        let three = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]];
+        let found = spline(&three, &[0.25, 0.5, 1.5, -1.0, 3.0]);
+        for (y, expected) in found.iter().zip([0.3671875, 0.6875, 0.6875, -1.5, -1.5]) {
+            assert!((y - expected).abs() < 1e-14, "{y} {expected}");
+        }
+        // Smooth: value, slope and curvature agree on both sides of every point.
+        const H: f64 = 1.0e-3;
+        for [x, _] in KNOTS {
+            let near = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|i| x + i * H);
+            let y = spline(&KNOTS, &near);
+            let left = (3.0 * y[2] - 4.0 * y[1] + y[0]) / (2.0 * H);
+            let right = (-3.0 * y[2] + 4.0 * y[3] - y[4]) / (2.0 * H);
+            assert!((left - right).abs() < 1e-5, "{x} {left} {right}");
+        }
+    }
+
+    #[test]
+    fn debye_waves_start_at_their_amplitude() {
+        let debye = Debye::new(1.0, &[2.0]).unwrap();
+        // Qr = π at sin θ = 1/8.
+        let zero = 2.0 * 0.125_f64.asin().to_degrees();
+        let curve = debye.evaluate(&[0.0, zero], &[5.0, 2.0]);
+        assert_eq!(curve.value[0], 5.0);
+        assert!(curve.value[1].abs() < 1e-14);
+        // Both forms of sin x / x where they meet.
+        let (below, above) = (sinc(1.0e-2 - 1e-12), sinc(1.0e-2 + 1e-12));
+        assert!((below.0 - above.0).abs() < 1e-13);
+        assert!((below.1 - above.1).abs() < 1e-11);
+    }
+
+    #[test]
+    fn a_measured_background_is_itself_at_the_start() {
+        let data = Pattern {
+            two_theta: vec![10.0, 20.0, 40.0],
+            intensity: vec![5.0, 7.0, 3.0],
+            sigma: None,
+        };
+        let measured = Measured::new(data).unwrap();
+        let start = defaults(&measured);
+        let found = measured.evaluate(&[5.0, 10.0, 15.0, 30.0, 40.0, 50.0], &start);
+        assert_eq!(found.value, [5.0, 5.0, 6.0, 5.0, 3.0, 3.0]);
+        let moved = measured.evaluate(&[10.0], &[2.0, 1.0, 0.1, 4.0]);
+        assert!((moved.value[0] - (2.0 * 6.0 + 1.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn what_cannot_be_is_refused() {
+        for points in [
+            &KNOTS[..1],
+            &[[1.0, 1.0], [1.0, 2.0]],
+            &[[1.0, 1.0], [f64::NAN, 2.0]],
+            &[[1.0, 1.0], [2.0, f64::INFINITY]],
+        ] {
+            assert!(Points::new(points, Interpolation::Linear).is_err());
+        }
+        assert!(Debye::new(0.0, &[1.0]).is_err());
+        assert!(Debye::new(1.0, &[-1.0]).is_err());
+        let one = Pattern {
+            two_theta: vec![1.0],
+            intensity: vec![1.0],
+            sigma: None,
+        };
+        assert!(Measured::new(one).is_err());
+    }
+
+    #[test]
+    fn the_filter_keeps_lines_and_long_waves_only() {
+        let line: Vec<f64> = (0..501).map(|i| 3.0 - 0.01 * f64::from(i)).collect();
+        for window in [0, 20, 100_000] {
+            for (a, b) in fourier_filter(&line, window).iter().zip(&line) {
+                assert!((a - b).abs() < 1e-12, "{window}");
+            }
+        }
+        // Whole waves of 100 and 10 points from crest to crest have no slope.
+        let wave = |points: f64| move |i: i32| (2.0 * PI * (f64::from(i) + 0.5) / points).cos();
+        let (long, short) = (wave(100.0), wave(10.0));
+        let both: Vec<f64> = (0..500).map(|i| long(i) + short(i)).collect();
+        let kept = fourier_filter(&both, 50);
+        for (i, y) in kept.iter().enumerate() {
+            assert!((y - 0.75 * long(i as i32)).abs() < 1e-12, "{i} {y}");
+        }
+        for (a, b) in fourier_filter(&both, 0).iter().zip(&both) {
+            assert!((a - b).abs() < 1e-11);
+        }
+        assert_eq!(fourier_filter(&[], 5), []);
+        assert_eq!(fourier_filter(&[2.0], 5), [2.0]);
+    }
+
+    /// observed - calculated with sharp peaks left over, as the background is corrected with it.
+    #[test]
+    fn the_filter_finds_a_broad_hump_under_narrow_misfits() {
+        let hump = |i: i32| 10.0 * (-(f64::from(i - 1000) / 400.0).powi(2)).exp();
+        let misfit = |i: i32| match i % 200 {
+            100 => 4.0,
+            104 => -4.0,
+            _ => 0.0,
+        };
+        let data: Vec<f64> = (0..2000).map(|i| hump(i) + misfit(i)).collect();
+        let mut found = vec![0.0; data.len()];
+        for _ in 0..5 {
+            let rest: Vec<f64> = data.iter().zip(&found).map(|(a, b)| a - b).collect();
+            for (total, y) in found.iter_mut().zip(fourier_filter(&rest, 150)) {
+                *total += y;
+            }
+        }
+        for (i, y) in found.iter().enumerate() {
+            assert!((y - hump(i as i32)).abs() < 0.1, "{i} {y}");
+        }
+    }
+}
