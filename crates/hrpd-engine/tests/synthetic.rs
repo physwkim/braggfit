@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, Body, Capillary, Control, EngineError, Experiment, Extinction,
     ExtinctionModel, FormFactor, Formula, Image, Internal, Line, Link, Listed, Listing, March,
-    Numerical, Outcome, Params, PeakShape, Phase, Plate, Quantity, Radiation, Restraint, Roughness,
-    Sampling, Setup, Split, State, Status, Symmetric, TextureAxis, Tls, Triple, Weighting, lebail,
-    rietveld,
+    Numerical, Offset, Outcome, Params, PeakShape, Phase, Plate, Quantity, Radiation, Restraint,
+    Roughness, Sampling, Setup, Split, State, Status, Symmetric, TextureAxis, Tls, Triple,
+    Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -67,6 +67,7 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "pattern/muR" => 0.3,
         "pattern/mu" => 5.0,
         "pattern/zero" => -0.02,
+        "pattern/offset_across" | "pattern/offset_along" => 0.1,
         "pattern/background/0" => 10.0,
         "pattern/background/1" => 10.0,
         "g/m/theta" | "g/m/phi" | "g/m/chi" | "g/m/O1/angle" => 1.0,
@@ -90,6 +91,7 @@ fn exact_tolerance(name: &str, truth: f64) -> f64 {
         "pattern/U" | "pattern/V" | "pattern/W" => 1e-5,
         "pattern/X" | "pattern/Y" => 1e-4,
         "pattern/zero" => 1e-5,
+        "pattern/offset_across" | "pattern/offset_along" => 1e-4,
         "g/Pb1/uiso" => 1e-4,
         "pattern/mu" => 1e-4,
         "g/m/theta" | "g/m/phi" | "g/m/chi" | "g/m/O1/angle" => 1e-3,
@@ -313,6 +315,24 @@ const CAPILLARY: Case = Case {
         ("pattern/muR", 1.5),
         ("pattern/W", 0.003),
         ("pattern/zero", 0.031),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// The zero is held: with it the three shifts and the cell are hardly separable.
+const OFFSET: Case = Case {
+    prepare: |setup| setup.terms = vec![Arc::new(Offset::new(500.0).unwrap())],
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/offset_across", 0.3),
+        ("pattern/offset_along", -0.2),
+        ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
@@ -948,6 +968,16 @@ fn capillary_recovers_the_truth() {
 #[test]
 fn capillary_pulls_are_standard_normal() {
     pulls_are_standard_normal(&CAPILLARY, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn an_offset_recovers_the_truth() {
+    recovers_the_truth(&OFFSET);
+}
+
+#[test]
+fn offset_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&OFFSET, [0.432, 0.705, 1.316]);
 }
 
 #[test]

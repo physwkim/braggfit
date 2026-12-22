@@ -14,8 +14,8 @@ use crate::model::{Line, Phase, Setup};
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::{
     Capillary, Distribution, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize,
-    Harmonics, HklShift, HklShifts, March, Plate, Radiation, ResolutionFile, Roughness, Size,
-    SizeShape, Strain, TextureAxis, upstream,
+    Harmonics, HklShift, HklShifts, March, Offset, Plate, Radiation, ResolutionFile, Roughness,
+    Size, SizeShape, Strain, TextureAxis, upstream,
 };
 
 /// Largest axial span, in FWHM, that the 48 nodes of [`Axial`] integrate to 0.1 % of the height.
@@ -122,6 +122,10 @@ pub enum TermSpec {
         p: f64,
         q: f64,
     },
+    /// [`Offset::new`]
+    Offset {
+        radius_mm: f64,
+    },
     March {
         /// Position in [`Setup::phases`].
         phase: usize,
@@ -186,6 +190,7 @@ impl TermSpec {
                 radius_mm,
             } => Arc::new(Plate::new(mu_per_cm, thickness_mm, radius_mm)?),
             Self::Roughness { p, q } => Arc::new(Roughness { p, q }),
+            Self::Offset { radius_mm } => Arc::new(Offset::new(radius_mm)?),
             Self::March {
                 phase: index,
                 direction,

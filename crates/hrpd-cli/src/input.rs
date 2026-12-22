@@ -7,9 +7,9 @@ use std::sync::Arc;
 use hrpd_engine::{
     Amount, Anomalous, Background, Body, Capillary, Debye, EngineError, Experiment, Extinction,
     ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image,
-    Internal, Interpolation, Line, Link, Listing, March, Measured, Member, PeakShape, Phase, Plate,
-    Points, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, Setup, Size,
-    SizeShape, State, Strain, Term, TextureAxis, Tls, Weighting,
+    Internal, Interpolation, Line, Link, Listing, March, Measured, Member, Offset, PeakShape,
+    Phase, Plate, Points, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling,
+    Setup, Size, SizeShape, State, Strain, Term, TextureAxis, Tls, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project, Reply};
@@ -493,6 +493,9 @@ enum Specimen {
     Capillary {
         /// Adds `pattern/muR`.
         mu_r: Option<f64>,
+        /// Adds `pattern/offset_across` and `pattern/offset_along`.
+        #[serde(default)]
+        offset: bool,
     },
     /// In symmetric reflection.
     Plate {
@@ -516,9 +519,14 @@ impl Specimen {
     fn terms(&self, radius_mm: Option<f64>) -> Result<Vec<Arc<dyn Term>>, Error> {
         let mut terms: Vec<Arc<dyn Term>> = Vec::new();
         match *self {
-            Self::Capillary { mu_r } => {
+            Self::Capillary { mu_r, offset } => {
                 if let Some(mu_r) = mu_r {
                     terms.push(Arc::new(Capillary::new(mu_r)));
+                }
+                if offset {
+                    let radius = radius_mm
+                        .ok_or("the offset of the capillary needs radius_mm of the instrument")?;
+                    terms.push(Arc::new(Offset::new(radius)?));
                 }
             }
             Self::Plate {
@@ -1492,6 +1500,8 @@ mod tests {
         let given = value("[specimen.capillary]\nmu_r = 0.7");
         assert_eq!(given, Some((0.7, State::Fixed)));
         assert!(project("[specimen.capillary]\nmuR = 0.7").is_err());
+        let error = project("[specimen.capillary]\noffset = true").unwrap_err();
+        assert!(error.to_string().contains("needs radius_mm"), "{error}");
     }
 
     #[test]

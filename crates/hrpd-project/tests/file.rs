@@ -54,6 +54,7 @@ fn everything() -> Project {
     });
     let specs = [
         TermSpec::Capillary { mu_r: 0.3 },
+        TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {
             phase: 0,
             direction: [0, 0, 1],

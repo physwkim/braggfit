@@ -97,6 +97,7 @@ fn a_term_gives_back_what_it_was_made_from() {
             radius_mm: None,
         },
         TermSpec::Roughness { p: 0.1, q: 0.2 },
+        TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {
             phase: 0,
             direction: [1, 0, 2],

@@ -64,7 +64,9 @@ neutral atom, with a warning. Neutrons see the nucleus alone. A CIF without atom
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,
-fixed: over a limited range of angles the scale and the displacement parameters imitate it.
+fixed: over a limited range of angles the scale and the displacement parameters imitate it. `offset = true` adds
+`pattern/offset_across` and `pattern/offset_along`, how far (mm) the capillary is off the axis at right angles to the beam,
+towards the side where 2θ is counted, and along the beam. They move a line by (across cos 2θ − along sin 2θ) / `radius_mm`.
 
 `[specimen.plate]` with `mu_per_cm = 50.0` (of the packed powder) and, unless it is opaque, `thickness_mm = 0.2`
 adds `pattern/mu` and `pattern/thickness`: the thin plate's loss of intensity at high angles, and with

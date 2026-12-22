@@ -19,6 +19,7 @@ mod likelihood;
 mod made;
 mod model;
 mod neutron;
+mod offset;
 mod pattern;
 mod plate;
 mod quantity;
@@ -52,6 +53,7 @@ pub use model::{
     Control, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,
     Site, State, Status, Step, Texture, Value, Weighting,
 };
+pub use offset::Offset;
 pub use plate::{Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, explain, initial_parameters, lebail, rietveld, shared,
