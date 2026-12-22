@@ -1,0 +1,641 @@
+//! Peak shapes of closed form, all of unit area.
+
+use std::f64::consts::{LN_2, PI};
+
+use phasesmith_core::profile::{DenseJacobian, PatternDerivatives, SupportJacobian};
+use phasesmith_core::{Accumulation, TchShape, TchWidths};
+
+use crate::pattern::execution;
+use crate::terms::{Parameter, Peaks, Profile, Shape, Widths};
+use crate::{EngineError, upstream};
+
+/// Beyond this many FWHM a Gaussian is below 10⁻⁴³ of its height.
+const GAUSSIAN_SUPPORT: f64 = 6.0;
+/// Peaks summed by one task: fixed, so that the rounding does not depend on the threads.
+const CHUNK: usize = 16;
+/// A Pearson VII function with a larger exponent is a Gaussian in all but name.
+const LARGEST_EXPONENT: f64 = 100.0;
+
+/// Shapes with the same width on both sides, by their starting values. 2θ is in degrees.
+///
+/// All but the last have one FWHM, H. It is that of the Gaussian part of [`Widths`], widened by
+/// the Lorentzian part as in a Voigt function, H = 0.5346 L + √(0.2166 L² + G²) (Olivero &
+/// Longbothum, J. Quant. Spectrosc. Radiat. Transfer 17 (1977) 233).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Symmetric {
+    Gaussian,
+    Lorentzian,
+    /// (1 + bx²)⁻²
+    ModifiedLorentzian,
+    /// (1 + bx²)^(−3/2)
+    IntermediateLorentzian,
+    /// η L + (1 − η) G with η = `eta[0]` + `eta[1]`·2θ, a share of the area. It is not kept
+    /// between 0 and 1.
+    PseudoVoigt {
+        eta: [f64; 2],
+    },
+    /// (1 + bx²)⁻ᵐ with m = `m[0]` + `m[1]`/2θ + `m[2]`/(2θ)², which must stay above ½.
+    PearsonVii {
+        m: [f64; 3],
+    },
+    /// H and η from the two widths: J. Appl. Cryst. 20 (1987) 79.
+    ThompsonCoxHastings,
+}
+
+/// Multiplies a shape by 1 + (P₁Fa + P₂Fb)/tan θ + (P₃Fa + P₄Fb)/tan 2θ, where Fa = 2z exp(−z²),
+/// Fb = 2(2z² − 3)Fa and z is the distance from the peak in FWHM: Bérar & Baldinozzi, J. Appl.
+/// Cryst. 26 (1993) 128. The area stays 1. A peak that is wider on the low-angle side has P₁ < 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Asymmetry {
+    /// Starting values.
+    pub p: [f64; 4],
+    /// Peaks at this 2θ (degrees) and above stay symmetric.
+    pub below: f64,
+}
+
+/// Two halves of pseudo-Voigt functions that meet at the peak, by their starting values.
+///
+/// [`Widths`] are those of the low-angle half. η is a share of the height here, so that both parts
+/// of both halves are 1 at the peak before the sum is brought to unit area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Split {
+    /// η = `eta[0]` + `eta[1]`·2θ of the low-angle half.
+    pub eta: [f64; 2],
+    /// The same of the high-angle half.
+    pub eta_right: [f64; 2],
+    /// Added to U, V and W (variances, deg²) for the high-angle half.
+    pub wider: [f64; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PeakShape {
+    Symmetric(Symmetric, Option<Asymmetry>),
+    Split(Split),
+}
+
+/// A [`PeakShape`] for the peaks of a pattern.
+#[derive(Clone, Copy, Debug)]
+pub struct Analytic {
+    pub shape: PeakShape,
+    /// Variance (deg²) every peak has besides its own.
+    pub floor: f64,
+}
+
+/// What a shape at one place is made of, with the slopes: one of four numbers by one variable.
+type Four = [f64; 4];
+
+/// The numbers that fix the shape of one peak. For a symmetric shape: H, then η or m, then the
+/// factors of Fa and Fb; for a split one: H and η of the low-angle half, then of the other.
+struct Quantities {
+    value: Four,
+    /// At constant widths.
+    by_position: Four,
+    by_variance: Four,
+    by_lorentzian: Four,
+    by_own: Vec<Four>,
+}
+
+/// A value, its slope by the distance from the peak and by the four [`Quantities`].
+#[derive(Clone, Copy, Default)]
+struct Point {
+    value: f64,
+    by_x: f64,
+    by: Four,
+}
+
+/// lnΓ(m) − lnΓ(m − ½) and its derivative.
+fn half_step(m: f64) -> [f64; 2] {
+    let stirling = |z: f64| {
+        let w = 1.0 / (z * z);
+        let series = 1.0 / 12.0 - w * (1.0 / 360.0 - w * (1.0 / 1260.0 - w / 1680.0));
+        let slope = 1.0 / 12.0 - w * (1.0 / 120.0 - w * (1.0 / 252.0 - w / 240.0));
+        [
+            (z - 0.5) * z.ln() - z + series / z,
+            z.ln() - 0.5 / z - w * slope,
+        ]
+    };
+    let (mut z, mut below) = (m, [0.0, 0.0]);
+    while z < 16.0 {
+        below[0] += (-0.5 / z).ln_1p();
+        below[1] += 0.5 / (z * (z - 0.5));
+        z += 1.0;
+    }
+    let (upper, lower) = (stirling(z), stirling(z - 0.5));
+    [0, 1].map(|i| upper[i] - lower[i] + below[i])
+}
+
+/// (1 + bx²)⁻ᵐ of unit area and FWHM.
+#[derive(Clone, Copy)]
+struct Power {
+    m: f64,
+    /// 2^(1/m) − 1, and its slope by m.
+    k: [f64; 2],
+    /// Logarithm of the height at unit FWHM, and its slope by m.
+    height: [f64; 2],
+}
+
+impl Power {
+    fn new(m: f64) -> Self {
+        let k = (LN_2 / m).exp_m1();
+        let slope = -(k + 1.0) * LN_2 / (m * m);
+        let gamma = half_step(m);
+        Self {
+            m,
+            k: [k, slope],
+            height: [
+                gamma[0] + 0.5 * (4.0 * k / PI).ln(),
+                gamma[1] + 0.5 * slope / k,
+            ],
+        }
+    }
+
+    /// The value, and its slopes by x, H and m.
+    fn at(&self, x: f64, fwhm: f64) -> [f64; 4] {
+        let Self { m, k, height } = self;
+        let u = x / fwhm;
+        let w = 4.0 * k[0] * u * u;
+        let value = (height[0] - m * w.ln_1p()).exp() / fwhm;
+        let fall = 8.0 * m * k[0] * u / (1.0 + w);
+        [
+            value,
+            -value * fall / fwhm,
+            value * (u * fall - 1.0) / fwhm,
+            value * (height[1] - w.ln_1p() - m * 4.0 * u * u * k[1] / (1.0 + w)),
+        ]
+    }
+}
+
+/// A Gaussian and a Lorentzian of FWHM 1 and height 1 at u, with their slopes.
+fn unit_pair(u: f64) -> [[f64; 2]; 2] {
+    let gaussian = (-4.0 * LN_2 * u * u).exp();
+    let lorentzian = 1.0 / (1.0 + 4.0 * u * u);
+    [
+        [gaussian, -8.0 * LN_2 * u * gaussian],
+        [lorentzian, -8.0 * u * lorentzian * lorentzian],
+    ]
+}
+
+/// Areas of the two of [`unit_pair`].
+fn unit_areas() -> [f64; 2] {
+    [0.5 * (PI / LN_2).sqrt(), 0.5 * PI]
+}
+
+fn pseudo_voigt(x: f64, fwhm: f64, eta: f64) -> [f64; 4] {
+    let u = x / fwhm;
+    let [[g, dg], [l, dl]] = unit_pair(u);
+    let [area_g, area_l] = unit_areas();
+    let (g, dg, l, dl) = (g / area_g, dg / area_g, l / area_l, dl / area_l);
+    let value = (g + eta * (l - g)) / fwhm;
+    let slope = (dg + eta * (dl - dg)) / fwhm;
+    [
+        value,
+        slope / fwhm,
+        -(value + u * slope) / fwhm,
+        (l - g) / fwhm,
+    ]
+}
+
+fn split(x: f64, quantities: &Four) -> Point {
+    let side = if x < 0.0 { 0 } else { 2 };
+    let (fwhm, eta) = (quantities[side], quantities[side + 1]);
+    let u = x / fwhm;
+    let [[g, dg], [l, dl]] = unit_pair(u);
+    let [area_g, area_l] = unit_areas();
+    let breadth = |eta: f64| 0.5 * (area_g + eta * (area_l - area_g));
+    let halves = [0, 2].map(|i| breadth(quantities[i + 1]));
+    let area = quantities[0] * halves[0] + quantities[2] * halves[1];
+    let value = (g + eta * (l - g)) / area;
+    let slope = (dg + eta * (dl - dg)) / area;
+    let mut by = [0.0; 4];
+    for (i, half) in [(0, halves[0]), (2, halves[1])] {
+        by[i] = -value * half / area;
+        by[i + 1] = -value * quantities[i] * 0.5 * (area_l - area_g) / area;
+    }
+    by[side] -= u * slope / fwhm;
+    by[side + 1] += (l - g) / area;
+    Point {
+        value,
+        by_x: slope / fwhm,
+        by,
+    }
+}
+
+impl Asymmetry {
+    /// The factors of Fa and Fb by the parameters, and their slopes by 2θ over those parameters.
+    fn factors(self, position: f64) -> [[f64; 2]; 2] {
+        if position >= self.below {
+            return [[0.0; 2]; 2];
+        }
+        let cotangent = |angle: f64, times: f64| {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            [cos / sin, -times.to_radians() / (sin * sin)]
+        };
+        let (half, full) = (cotangent(0.5 * position, 0.5), cotangent(position, 1.0));
+        [[half[0], full[0]], [half[1], full[1]]]
+    }
+}
+
+/// Multiplies a shape of FWHM `quantities[0]` by 1 + a Fa + b Fb.
+fn skew(point: Point, x: f64, quantities: &Four) -> Point {
+    let [fwhm, _, a, b] = *quantities;
+    let z = x / fwhm;
+    let gauss = (-z * z).exp();
+    let (odd, d_odd) = (2.0 * z * gauss, 2.0 * (1.0 - 2.0 * z * z) * gauss);
+    let (even, d_even) = (2.0 * (2.0 * z * z - 3.0), 8.0 * z);
+    let factor = 1.0 + (a + b * even) * odd;
+    let slope = ((a + b * even) * d_odd + b * d_even * odd) / fwhm;
+    let mut by = point.by.map(|d| d * factor);
+    by[0] -= point.value * slope * z;
+    by[2] = point.value * odd;
+    by[3] = point.value * even * odd;
+    Point {
+        value: point.value * factor,
+        by_x: point.by_x * factor + point.value * slope,
+        by,
+    }
+}
+
+/// The Gaussian variance that gives the Thompson-Cox-Hastings polynomial the slope of a Voigt
+/// function where the Lorentzian FWHM is left alone, with its slopes by both widths. The same
+/// as in [`crate::terms::PseudoVoigt`], which explains it.
+fn voigt_variance(v: f64, l: f64) -> [f64; 3] {
+    let voigt = 0.07842 / 5.0 / 1.0743;
+    let unit = voigt * voigt / (8.0 * LN_2);
+    let s = unit * l * l;
+    let root = v.hypot(s);
+    let cube = root.powi(3);
+    [
+        v * v / root,
+        v * (v * v + 2.0 * s * s) / cube,
+        -v * v * s / cube * 2.0 * unit * l,
+    ]
+}
+
+/// H and η with their slopes by the variance and by the Lorentzian FWHM.
+fn thompson_cox_hastings(v: f64, l: f64) -> Result<[[f64; 3]; 2], EngineError> {
+    let [variance, by_v, by_l] = voigt_variance(v, l);
+    let gaussian = (8.0 * LN_2 * variance).sqrt();
+    let shape = TchShape::from_component_fwhm(TchWidths {
+        gaussian_fwhm: gaussian,
+        lorentzian_fwhm: l,
+    })
+    .map_err(upstream)?;
+    let chain = |value: f64, by_gaussian: f64, by_lorentzian: f64| {
+        let by_variance = by_gaussian * 4.0 * LN_2 / gaussian;
+        [
+            value,
+            by_variance * by_v,
+            by_variance * by_l + by_lorentzian,
+        ]
+    };
+    Ok([
+        chain(
+            shape.total_fwhm,
+            shape.d_total_fwhm_d_gaussian_fwhm,
+            shape.d_total_fwhm_d_lorentzian_fwhm,
+        ),
+        chain(
+            shape.eta,
+            shape.d_eta_d_gaussian_fwhm,
+            shape.d_eta_d_lorentzian_fwhm,
+        ),
+    ])
+}
+
+/// The one FWHM of [`Symmetric`], with its slopes by the variance and by the Lorentzian FWHM.
+fn single_width(v: f64, l: f64) -> Result<[f64; 3], EngineError> {
+    if !(v > 0.0 && l >= 0.0) {
+        return Err(EngineError::Unsupported(format!(
+            "a peak of variance {v} deg² and Lorentzian width {l}°"
+        )));
+    }
+    let root = (0.2166 * l * l + 8.0 * LN_2 * v).sqrt();
+    // 0.5346 to one digit more, so that H = L where G = 0.
+    let share = 1.0 - 0.2166f64.sqrt();
+    Ok([
+        share * l + root,
+        4.0 * LN_2 / root,
+        share + 0.2166 * l / root,
+    ])
+}
+
+impl Analytic {
+    fn variance(&self, widths: &Widths) -> f64 {
+        widths.variance.value + self.floor
+    }
+
+    fn quantities(
+        &self,
+        position: f64,
+        widths: &Widths,
+        values: &[f64],
+    ) -> Result<Quantities, EngineError> {
+        let (v, l) = (self.variance(widths), widths.lorentzian.value);
+        let mut q = Quantities {
+            value: [0.0; 4],
+            by_position: [0.0; 4],
+            by_variance: [0.0; 4],
+            by_lorentzian: [0.0; 4],
+            by_own: vec![[0.0; 4]; values.len()],
+        };
+        let mut width = |i: usize, [value, by_v, by_l]: [f64; 3]| {
+            q.value[i] = value;
+            q.by_variance[i] = by_v;
+            q.by_lorentzian[i] = by_l;
+        };
+        match self.shape {
+            PeakShape::Symmetric(symmetric, asymmetry) => {
+                let own = match symmetric {
+                    Symmetric::ThompsonCoxHastings => {
+                        let [fwhm, eta] = thompson_cox_hastings(v, l)?;
+                        width(0, fwhm);
+                        width(1, eta);
+                        0
+                    }
+                    _ => {
+                        width(0, single_width(v, l)?);
+                        symmetric.own(position, values, &mut q)?
+                    }
+                };
+                if let Some(asymmetry) = asymmetry {
+                    let [factors, slopes] = asymmetry.factors(position);
+                    for (i, p) in values[own..].iter().enumerate() {
+                        let (over, of) = (i / 2, 2 + i % 2);
+                        q.value[of] += p * factors[over];
+                        q.by_position[of] += p * slopes[over];
+                        q.by_own[own + i][of] = factors[over];
+                    }
+                }
+            }
+            PeakShape::Split(_) => {
+                let (sin, cos) = (0.5 * position).to_radians().sin_cos();
+                let tan = sin / cos;
+                let d_tan = 0.5f64.to_radians() / (cos * cos);
+                let powers = [tan * tan, tan, 1.0];
+                let wider: f64 = powers.iter().zip(&values[4..]).map(|(t, v)| t * v).sum();
+                width(0, single_width(v, l)?);
+                let right = single_width(v + wider, l)?;
+                width(2, right);
+                q.by_position[2] = right[1] * (2.0 * values[4] * tan + values[5]) * d_tan;
+                for (i, power) in powers.into_iter().enumerate() {
+                    q.by_own[4 + i][2] = right[1] * power;
+                }
+                for (of, i) in [(1, 0), (3, 2)] {
+                    q.value[of] = values[i] + values[i + 1] * position;
+                    q.by_position[of] = values[i + 1];
+                    q.by_own[i][of] = 1.0;
+                    q.by_own[i + 1][of] = position;
+                }
+            }
+        }
+        Ok(q)
+    }
+
+    /// The shape of one peak by the distance from it.
+    fn at(&self, q: &Four) -> Box<dyn Fn(f64) -> Point> {
+        let q = *q;
+        let PeakShape::Symmetric(symmetric, asymmetry) = self.shape else {
+            return Box::new(move |x| split(x, &q));
+        };
+        let point = |[value, by_x, by_fwhm, by_form]: [f64; 4]| Point {
+            value,
+            by_x,
+            by: [by_fwhm, by_form, 0.0, 0.0],
+        };
+        let skewed = move |form: [f64; 4], x: f64| match asymmetry {
+            Some(_) => skew(point(form), x, &q),
+            None => point(form),
+        };
+        match symmetric.exponent(q[1]) {
+            Some(m) => {
+                let power = Power::new(m);
+                Box::new(move |x| skewed(power.at(x, q[0]), x))
+            }
+            None => Box::new(move |x| skewed(pseudo_voigt(x, q[0], q[1]), x)),
+        }
+    }
+
+    /// The indices of `x` where a peak is not negligible.
+    fn support(&self, x: &[f64], position: f64, fwhm: f64) -> std::ops::Range<usize> {
+        match self.shape {
+            PeakShape::Symmetric(Symmetric::Gaussian, _) => {
+                let radius = GAUSSIAN_SUPPORT * fwhm;
+                x.partition_point(|x| *x < position - radius)
+                    ..x.partition_point(|x| *x <= position + radius)
+            }
+            _ => 0..x.len(),
+        }
+    }
+}
+
+impl Symmetric {
+    fn parameters(self) -> Vec<Parameter> {
+        match self {
+            Self::PseudoVoigt { eta } => vec![
+                Parameter::new("pattern/eta", eta[0]),
+                Parameter::new("pattern/eta_slope", eta[1]),
+            ],
+            Self::PearsonVii { m } => {
+                let limits = [0.5, LARGEST_EXPONENT];
+                vec![
+                    Parameter {
+                        limits,
+                        ..Parameter::new("pattern/m", m[0])
+                    },
+                    Parameter::new("pattern/m_1", m[1]),
+                    Parameter::new("pattern/m_2", m[2]),
+                ]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// m, where it is not a pseudo-Voigt function; `form` is the second of [`Quantities`].
+    fn exponent(self, form: f64) -> Option<f64> {
+        match self {
+            Self::Lorentzian => Some(1.0),
+            Self::ModifiedLorentzian => Some(2.0),
+            Self::IntermediateLorentzian => Some(1.5),
+            Self::PearsonVii { .. } => Some(form),
+            Self::Gaussian | Self::PseudoVoigt { .. } | Self::ThompsonCoxHastings => None,
+        }
+    }
+
+    /// Puts η or m in its place, and returns how many of `values` it took.
+    fn own(self, position: f64, values: &[f64], q: &mut Quantities) -> Result<usize, EngineError> {
+        let (powers, slopes) = match self {
+            Self::PseudoVoigt { .. } => (vec![1.0, position], vec![0.0, 1.0]),
+            Self::PearsonVii { .. } => {
+                let t = 1.0 / position;
+                (vec![1.0, t, t * t], vec![0.0, -t * t, -2.0 * t * t * t])
+            }
+            _ => return Ok(0),
+        };
+        for (i, (power, slope)) in powers.iter().zip(slopes).enumerate() {
+            q.value[1] += values[i] * power;
+            q.by_position[1] += values[i] * slope;
+            q.by_own[i][1] = *power;
+        }
+        if matches!(self, Self::PearsonVii { .. })
+            && q.value[1].partial_cmp(&0.5).is_none_or(|o| o.is_le())
+        {
+            return Err(EngineError::Unsupported(format!(
+                "the exponent of the Pearson VII function is {:.3} at {position:.3}°; at ½ and \
+                 below it has no area",
+                q.value[1]
+            )));
+        }
+        Ok(powers.len())
+    }
+}
+
+/// What a run of peaks adds to a pattern.
+struct Part {
+    y: Vec<f64>,
+    global: Vec<f64>,
+    starts: Vec<usize>,
+    /// Of every peak: its value and slope by position at every point of its support.
+    local: Vec<Vec<f64>>,
+}
+
+impl Shape for Analytic {
+    fn parameters(&self) -> Vec<Parameter> {
+        match self.shape {
+            PeakShape::Symmetric(symmetric, asymmetry) => {
+                let mut parameters = symmetric.parameters();
+                let p = asymmetry.iter().flat_map(|a| a.p).enumerate();
+                parameters.extend(
+                    p.map(|(i, p)| Parameter::new(&format!("pattern/asymmetry_{}", i + 1), p)),
+                );
+                parameters
+            }
+            PeakShape::Split(Split {
+                eta,
+                eta_right,
+                wider,
+            }) => [
+                ("eta", eta[0]),
+                ("eta_slope", eta[1]),
+                ("eta_right", eta_right[0]),
+                ("eta_right_slope", eta_right[1]),
+                ("wider_U", wider[0]),
+                ("wider_V", wider[1]),
+                ("wider_W", wider[2]),
+            ]
+            .map(|(name, value)| Parameter::new(&format!("pattern/{name}"), value))
+            .into(),
+        }
+    }
+
+    fn end(&self, position: f64, _values: &[f64]) -> Option<f64> {
+        (position > 0.0 && position < 180.0).then_some(position)
+    }
+
+    /// Of the low-angle half, for a split shape.
+    fn fwhm(&self, widths: &Widths) -> Result<f64, EngineError> {
+        let (v, l) = (self.variance(widths), widths.lorentzian.value);
+        Ok(match self.shape {
+            PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, _) => {
+                thompson_cox_hastings(v, l)?[0][0]
+            }
+            _ => single_width(v, l)?[0],
+        })
+    }
+
+    fn warning(&self, _span: f64, _position: f64) -> Option<String> {
+        None
+    }
+
+    fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
+        let (count, points) = (peaks.position.len(), x.len());
+        let rows = peaks.broadening.len() + values.len();
+        let parts = execution().map_ordered(count.div_ceil(CHUNK), 1, |chunk| {
+            let mut part = Part {
+                y: vec![0.0; points],
+                global: vec![0.0; rows * points],
+                starts: Vec::new(),
+                local: Vec::new(),
+            };
+            for peak in chunk * CHUNK..((chunk + 1) * CHUNK).min(count) {
+                let (position, intensity) = (peaks.position[peak], peaks.intensity[peak]);
+                let widths = &peaks.widths[peak];
+                let q = self.quantities(position, widths, values)?;
+                let by_widths = |by_variance: f64, by_lorentzian: f64| -> Four {
+                    std::array::from_fn(|i| {
+                        q.by_variance[i] * by_variance + q.by_lorentzian[i] * by_lorentzian
+                    })
+                };
+                let mut by_position =
+                    by_widths(widths.variance.by_two_theta, widths.lorentzian.by_two_theta);
+                for (total, slope) in by_position.iter_mut().zip(q.by_position) {
+                    *total += slope;
+                }
+                let broadening = peaks.broadening.iter().map(|&i| {
+                    let (variance, lorentzian) = (&widths.variance, &widths.lorentzian);
+                    by_widths(variance.by_parameters[i], lorentzian.by_parameters[i])
+                });
+                let chains: Vec<(usize, Four)> = broadening
+                    .chain(q.by_own.iter().copied())
+                    .enumerate()
+                    .filter(|(_, chain)| *chain != [0.0; 4])
+                    .collect();
+                let shape = self.at(&q.value);
+                let support = self.support(x, position, q.value[0]);
+                let mut local = Vec::with_capacity(2 * support.len());
+                for i in support.clone() {
+                    let point = shape(x[i] - position);
+                    let along = |chain: &Four| -> f64 {
+                        chain.iter().zip(point.by).map(|(c, d)| c * d).sum()
+                    };
+                    part.y[i] += intensity * point.value;
+                    local.push(point.value);
+                    local.push(intensity * (along(&by_position) - point.by_x));
+                    for (row, chain) in &chains {
+                        part.global[row * points + i] += intensity * along(chain);
+                    }
+                }
+                part.starts.push(support.start);
+                part.local.push(local);
+            }
+            Ok(part)
+        });
+        let mut y = vec![0.0; points];
+        let mut global = vec![0.0; rows * points];
+        let mut local = SupportJacobian {
+            starts: Vec::with_capacity(count),
+            offsets: vec![0],
+            values: Vec::new(),
+            parameter_count: 2,
+        };
+        for part in parts {
+            let part: Part = part?;
+            y.iter_mut().zip(part.y).for_each(|(a, b)| *a += b);
+            let sum = global.iter_mut().zip(part.global);
+            sum.for_each(|(a, b)| *a += b);
+            local.starts.extend(part.starts);
+            for values in part.local {
+                local.values.extend(values);
+                local.offsets.push(local.values.len() / 2);
+            }
+        }
+        Ok(Profile {
+            accumulation: Accumulation {
+                y,
+                derivatives: PatternDerivatives {
+                    local,
+                    global: Some(DenseJacobian {
+                        values: global,
+                        parameter_count: rows,
+                        sample_count: points,
+                    }),
+                },
+                sample_count: points,
+            },
+            broadening: 0,
+            own: peaks.broadening.len(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

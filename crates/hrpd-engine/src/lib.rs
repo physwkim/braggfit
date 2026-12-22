@@ -13,6 +13,7 @@ mod plate;
 mod quantity;
 mod refine;
 mod sampling;
+mod shapes;
 mod stats;
 mod terms;
 mod texture;
@@ -26,6 +27,7 @@ pub use model::{
 };
 pub use plate::{Plate, Roughness};
 pub use refine::{Calculation, calculate, explain, initial_parameters, lebail, rietveld};
+pub use shapes::{Analytic, Asymmetry, PeakShape, Split, Symmetric};
 pub use stats::RFactors;
 pub use terms::{Condition, Depth, Effect, Factor, Parameter, Ray, Term, Widths};
 pub use texture::{March, TextureAxis};

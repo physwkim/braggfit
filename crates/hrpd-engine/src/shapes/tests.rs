@@ -1,0 +1,436 @@
+use super::*;
+use crate::terms::{Effect, PseudoVoigt};
+
+const FLOOR: f64 = 1.0e-7;
+const EIGHT_LN_2: f64 = 8.0 * LN_2;
+
+const SYMMETRIC: [Symmetric; 7] = [
+    Symmetric::Gaussian,
+    Symmetric::Lorentzian,
+    Symmetric::ModifiedLorentzian,
+    Symmetric::IntermediateLorentzian,
+    Symmetric::PseudoVoigt { eta: [0.3, 0.004] },
+    Symmetric::PearsonVii {
+        m: [1.2, 9.0, 300.0],
+    },
+    Symmetric::ThompsonCoxHastings,
+];
+const ASYMMETRY: Asymmetry = Asymmetry {
+    p: [0.05, 0.01, -0.04, 0.02],
+    below: 120.0,
+};
+const SPLIT: Split = Split {
+    eta: [0.2, 0.003],
+    eta_right: [0.6, -0.002],
+    wider: [0.002, -0.001, 0.003],
+};
+
+fn every() -> Vec<Analytic> {
+    let symmetric = SYMMETRIC
+        .iter()
+        .flat_map(|s| [None, Some(ASYMMETRY)].map(|asymmetry| PeakShape::Symmetric(*s, asymmetry)));
+    symmetric
+        .chain([PeakShape::Split(SPLIT)])
+        .map(|shape| Analytic {
+            shape,
+            floor: FLOOR,
+        })
+        .collect()
+}
+
+fn values(shape: &Analytic) -> Vec<f64> {
+    shape.parameters().iter().map(|p| p.default).collect()
+}
+
+/// Widths that depend on the position and on two parameters a, b.
+fn widths(position: f64, [a, b]: [f64; 2]) -> Widths {
+    Widths {
+        variance: Effect {
+            value: 0.002 + a * position * position,
+            by_two_theta: 2.0 * a * position,
+            by_parameters: vec![position * position, 0.0],
+        },
+        lorentzian: Effect {
+            value: 0.03 + a + b * position,
+            by_two_theta: b,
+            by_parameters: vec![1.0, position],
+        },
+    }
+}
+
+const BROADENING: [f64; 2] = [1.0e-6, 4.0e-4];
+
+fn profile(
+    shape: &dyn Shape,
+    x: &[f64],
+    peaks: &[[f64; 2]],
+    broadening: [f64; 2],
+    values: &[f64],
+) -> Profile {
+    let [position, intensity] = [0, 1].map(|i| peaks.iter().map(|p| p[i]).collect::<Vec<_>>());
+    let widths: Vec<Widths> = position.iter().map(|p| widths(*p, broadening)).collect();
+    let peaks = Peaks {
+        position: &position,
+        intensity: &intensity,
+        widths: &widths,
+        broadening: &[0, 1],
+    };
+    shape.profile(x, &peaks, values).unwrap()
+}
+
+fn grid(position: f64, step: f64, count: i32) -> Vec<f64> {
+    (-count..=count)
+        .map(|i| position + step * (f64::from(i) + 0.3))
+        .collect()
+}
+
+/// ∫ f over both sides of 0 by the midpoint rule in t with x = c tan t, which reaches infinity.
+fn integral(c: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 20_000;
+    let step = 0.5 * PI / f64::from(n);
+    let half = |sign: f64| -> f64 {
+        (0..n)
+            .map(|i| {
+                let t = (f64::from(i) + 0.5) * step;
+                f(sign * c * t.tan()) * c * step / t.cos().powi(2)
+            })
+            .sum()
+    };
+    half(-1.0) + half(1.0)
+}
+
+#[test]
+fn every_area_is_one() {
+    for shape in every() {
+        for position in [15.0, 60.0, 130.0] {
+            let q = shape
+                .quantities(position, &widths(position, BROADENING), &values(&shape))
+                .unwrap();
+            let at = shape.at(&q.value);
+            let area = integral(q.value[0], |x| at(x).value);
+            assert!(
+                (area - 1.0).abs() < 1.0e-6,
+                "{:?} {position}: {area}",
+                shape.shape
+            );
+        }
+    }
+}
+
+/// The definitions without their constants, which are measured: the half width by bisection and
+/// the area by quadrature.
+fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
+    let bell = |form: &dyn Fn(f64) -> f64| -> (f64, f64) {
+        let (mut low, mut high) = (0.0, 100.0);
+        for _ in 0..100 {
+            let middle = 0.5 * (low + high);
+            if form(middle) > 0.5 * form(0.0) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        (2.0 * low, integral(1.0, form))
+    };
+    let gaussian = |u: f64| (-u * u).exp();
+    let power = |m: f64| move |u: f64| (1.0 + u * u).powf(-m);
+    let (gaussian_bell, lorentzian_bell) = (bell(&gaussian), bell(&power(1.0)));
+    let scaled = |form: &dyn Fn(f64) -> f64, (width, area): (f64, f64), h: f64, x: f64| {
+        form(x * width / h) * width / (h * area)
+    };
+    let w = widths(position, BROADENING);
+    let (v, l) = (w.variance.value + FLOOR, w.lorentzian.value);
+    let single = |v: f64| 0.5346 * l + (0.2166 * l * l + EIGHT_LN_2 * v).sqrt();
+    let mixed = |h: f64, eta: f64, x: f64| {
+        eta * scaled(&power(1.0), lorentzian_bell, h, x)
+            + (1.0 - eta) * scaled(&gaussian, gaussian_bell, h, x)
+    };
+    match shape.shape {
+        PeakShape::Split(s) => {
+            let t = (0.5 * position).to_radians().tan();
+            let more = s.wider[0] * t * t + s.wider[1] * t + s.wider[2];
+            let side = |right: bool, x: f64| {
+                let (h, eta) = if right {
+                    (single(v + more), s.eta_right[0] + s.eta_right[1] * position)
+                } else {
+                    (single(v), s.eta[0] + s.eta[1] * position)
+                };
+                eta * power(1.0)(x * lorentzian_bell.0 / h)
+                    + (1.0 - eta) * gaussian(x * gaussian_bell.0 / h)
+            };
+            side(x >= 0.0, x) / integral(single(v), |x| side(x >= 0.0, x))
+        }
+        PeakShape::Symmetric(symmetric, asymmetry) => {
+            let seven = |m: f64, x: f64| scaled(&power(m), bell(&power(m)), single(v), x);
+            let (h, value) = match symmetric {
+                Symmetric::Gaussian => (single(v), mixed(single(v), 0.0, x)),
+                Symmetric::Lorentzian => (single(v), mixed(single(v), 1.0, x)),
+                Symmetric::ModifiedLorentzian => (single(v), seven(2.0, x)),
+                Symmetric::IntermediateLorentzian => (single(v), seven(1.5, x)),
+                Symmetric::PseudoVoigt { eta } => {
+                    (single(v), mixed(single(v), eta[0] + eta[1] * position, x))
+                }
+                Symmetric::PearsonVii { m } => {
+                    let m = m[0] + m[1] / position + m[2] / (position * position);
+                    (single(v), seven(m, x))
+                }
+                Symmetric::ThompsonCoxHastings => {
+                    let g = (EIGHT_LN_2 * v).sqrt();
+                    let terms = [1.0, 2.69269, 2.42843, 4.47163, 0.07842, 1.0];
+                    let sum: f64 = (0..6)
+                        .zip(terms)
+                        .map(|(i, c)| c * g.powi(5 - i) * l.powi(i))
+                        .sum();
+                    let h = sum.powf(0.2);
+                    let r = l / h;
+                    let eta = 1.36603 * r - 0.47719 * r * r + 0.11116 * r.powi(3);
+                    (h, mixed(h, eta, x))
+                }
+            };
+            let factor = asymmetry.filter(|a| position < a.below).map_or(1.0, |a| {
+                let z = x / h;
+                let fa = 2.0 * z * (-z * z).exp();
+                let fb = 2.0 * (2.0 * z * z - 3.0) * fa;
+                1.0 + (a.p[0] * fa + a.p[1] * fb) / (0.5 * position).to_radians().tan()
+                    + (a.p[2] * fa + a.p[3] * fb) / position.to_radians().tan()
+            });
+            value * factor
+        }
+    }
+}
+
+#[test]
+fn shapes_follow_their_definitions() {
+    for shape in every() {
+        for position in [25.0, 130.0] {
+            let x = grid(position, 0.02, 12);
+            let y = profile(&shape, &x, &[[position, 1.0]], BROADENING, &values(&shape))
+                .accumulation
+                .y;
+            let height = y.iter().copied().fold(0.0, f64::max);
+            for (x, y) in x.iter().zip(y) {
+                let expected = by_definition(&shape, position, x - position);
+                assert!(
+                    (y - expected).abs() < 1.0e-4 * height,
+                    "{:?} at {x}: {y} is not {expected}",
+                    shape.shape
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn derivatives_are_those_of_the_pattern() {
+    for shape in every() {
+        let (position, intensity) = (37.0, 250.0);
+        let own = values(&shape);
+        let x = grid(position, 0.017, 60);
+        let y = |change: &dyn Fn(&mut [f64])| {
+            let mut all = vec![intensity, position, BROADENING[0], BROADENING[1]];
+            all.extend(&own);
+            change(&mut all);
+            profile(&shape, &x, &[[all[1], all[0]]], [all[2], all[3]], &all[4..])
+                .accumulation
+                .y
+        };
+        let found = profile(&shape, &x, &[[position, intensity]], BROADENING, &own);
+        let derivatives = &found.accumulation.derivatives;
+        let global = derivatives.global.as_ref().unwrap();
+        assert_eq!((found.broadening, found.own), (0, 2));
+        assert_eq!(global.parameter_count, 2 + own.len());
+        let points = x.len();
+        let mut steps = vec![1.0, 1.0e-4, 1.0e-8, 1.0e-6];
+        steps.extend(shape.parameters().iter().map(|p| match p.name.as_str() {
+            "pattern/m" => 1.0e-3,
+            "pattern/m_1" => 1.0e-2,
+            "pattern/m_2" => 1.0,
+            "pattern/eta_slope" | "pattern/eta_right_slope" => 1.0e-4,
+            name if name.starts_with("pattern/wider") => 1.0e-5,
+            _ => 1.0e-3,
+        }));
+        for (i, step) in steps.into_iter().enumerate() {
+            let column: Vec<f64> = if i < 2 {
+                let mut column = vec![0.0; points];
+                for (k, pair) in derivatives.local.values.chunks(2).enumerate() {
+                    column[derivatives.local.starts[0] + k] = pair[i];
+                }
+                column
+            } else {
+                global.values[(i - 2) * points..(i - 1) * points].to_vec()
+            };
+            let [a, b, c, d] = [-2.0, -1.0, 1.0, 2.0].map(|n: f64| y(&|all| all[i] += n * step));
+            let largest = column.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+            assert!(largest > 0.0, "{:?} parameter {i}", shape.shape);
+            for k in 0..points {
+                let expected = (a[k] - 8.0 * b[k] + 8.0 * c[k] - d[k]) / (12.0 * step);
+                assert!(
+                    (column[k] - expected).abs() < 1.0e-6 * largest,
+                    "{:?} parameter {i} at {}: {} is not {expected} (largest {largest})",
+                    shape.shape,
+                    x[k] - position,
+                    column[k]
+                );
+            }
+        }
+    }
+}
+
+/// Against the function that PhaseSmith calculates.
+#[test]
+fn thompson_cox_hastings_is_the_shape_of_the_engine() {
+    let shape = Analytic {
+        shape: PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None),
+        floor: FLOOR,
+    };
+    let engine = PseudoVoigt {
+        floor: FLOOR,
+        wavelength: 1.5406,
+        axial: None,
+    };
+    let x = grid(50.0, 0.05, 400);
+    let peaks = [[48.0, 100.0], [51.0, 30.0]];
+    let [ours, theirs] = [&shape as &dyn Shape, &engine]
+        .map(|shape| profile(shape, &x, &peaks, BROADENING, &[]).accumulation);
+    let near = |a: &[f64], b: &[f64]| {
+        let largest = b.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(b) {
+            assert!((a - b).abs() < 1.0e-9 * largest, "{a} is not {b}");
+        }
+    };
+    near(&ours.y, &theirs.y);
+    near(
+        &ours.derivatives.local.values,
+        &theirs.derivatives.local.values,
+    );
+    let w = widths(48.0, BROADENING);
+    assert!((shape.fwhm(&w).unwrap() - engine.fwhm(&w).unwrap()).abs() < 1.0e-12);
+}
+
+/// One more peak than one task sums, and one fewer.
+#[test]
+fn a_pattern_is_the_sum_of_its_peaks() {
+    let x = grid(60.0, 0.1, 300);
+    for shape in every() {
+        for count in [CHUNK - 1, CHUNK, CHUNK + 1] {
+            let peaks: Vec<[f64; 2]> = (0..count as u32)
+                .map(|i| [35.0 + 3.0 * f64::from(i), 1.0 + f64::from(i)])
+                .collect();
+            let own = values(&shape);
+            let all = profile(&shape, &x, &peaks, BROADENING, &own).accumulation;
+            assert_eq!(all.derivatives.local.offsets.len(), count + 1);
+            let mut sum = vec![0.0; x.len()];
+            for peak in &peaks {
+                let one = profile(&shape, &x, &[*peak], BROADENING, &own).accumulation;
+                sum.iter_mut().zip(one.y).for_each(|(a, b)| *a += b);
+            }
+            for (a, b) in all.y.iter().zip(sum) {
+                assert!((a - b).abs() < 1.0e-12 * b.abs().max(1.0));
+            }
+        }
+    }
+}
+
+#[test]
+fn asymmetry_ends_at_its_limit() {
+    let below = ASYMMETRY.below;
+    let of = |asymmetry| Analytic {
+        shape: PeakShape::Symmetric(Symmetric::PseudoVoigt { eta: [0.4, 0.0] }, asymmetry),
+        floor: FLOOR,
+    };
+    let (skewed, plain) = (of(Some(ASYMMETRY)), of(None));
+    let same = |position: f64| {
+        let x = grid(position, 0.02, 20);
+        let y = |s: &Analytic| {
+            profile(s, &x, &[[position, 1.0]], BROADENING, &values(s))
+                .accumulation
+                .y
+        };
+        y(&skewed) == y(&plain)
+    };
+    assert!(!same(below - 1.0e-6));
+    assert!(same(below));
+    assert!(same(below + 10.0));
+}
+
+#[test]
+fn a_negative_first_parameter_widens_the_low_angle_side() {
+    let shape = Analytic {
+        shape: PeakShape::Symmetric(
+            Symmetric::Gaussian,
+            Some(Asymmetry {
+                p: [-0.05, 0.0, 0.0, 0.0],
+                below: 180.0,
+            }),
+        ),
+        floor: FLOOR,
+    };
+    let x = [29.9, 30.1];
+    let y = profile(&shape, &x, &[[30.0, 1.0]], BROADENING, &values(&shape))
+        .accumulation
+        .y;
+    assert!(y[0] > y[1]);
+}
+
+#[test]
+fn a_pearson_function_without_an_area_is_refused() {
+    let at = |m: f64| {
+        let shape = Analytic {
+            shape: PeakShape::Symmetric(Symmetric::PearsonVii { m: [m, 0.0, 0.0] }, None),
+            floor: FLOOR,
+        };
+        shape
+            .quantities(40.0, &widths(40.0, BROADENING), &[m, 0.0, 0.0])
+            .is_ok()
+    };
+    assert!(at(0.51));
+    assert!(!at(0.5));
+    assert!(!at(f64::NAN));
+}
+
+/// Γ(1)/Γ(½), Γ(3/2)/Γ(1), Γ(2)/Γ(3/2) and Γ(20)/Γ(39/2).
+#[test]
+fn the_ratio_of_gamma_functions() {
+    let root = PI.sqrt();
+    let mut twenty = 1.0 / root;
+    for i in 1..20 {
+        twenty *= f64::from(i) / (f64::from(i) - 0.5);
+    }
+    for (m, ratio) in [
+        (1.0, 1.0 / root),
+        (1.5, 0.5 * root),
+        (2.0, 2.0 / root),
+        (20.0, twenty),
+    ] {
+        assert!((half_step(m)[0].exp() / ratio - 1.0).abs() < 1.0e-12, "{m}");
+    }
+    // ψ(1) − ψ(½) = 2 ln 2
+    assert!((half_step(1.0)[1] - 2.0 * LN_2).abs() < 1.0e-12);
+}
+
+#[test]
+fn slopes_are_finite_without_a_lorentzian_part() {
+    for shape in every() {
+        let w = Widths {
+            variance: Effect {
+                value: 0.002,
+                by_two_theta: 0.0,
+                by_parameters: Vec::new(),
+            },
+            lorentzian: Effect {
+                value: 0.0,
+                by_two_theta: 0.0,
+                by_parameters: Vec::new(),
+            },
+        };
+        let q = shape.quantities(40.0, &w, &values(&shape)).unwrap();
+        assert!(
+            q.by_variance
+                .iter()
+                .chain(&q.by_lorentzian)
+                .all(|d| d.is_finite())
+        );
+        assert!((q.value[0] - (EIGHT_LN_2 * (0.002 + FLOOR)).sqrt()).abs() < 1.0e-12);
+    }
+}
