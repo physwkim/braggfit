@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, EngineError, Experiment,
     Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment, Image, Internal, Line,
-    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite,
-    March, Moments, Numerical, Offset, Outcome, Params, PeakShape, Phase, Pitschke, Plate,
-    Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, Setup, Single, Split, State,
-    Status, Symmetric, TextureAxis, Tls, Triple, Wavelength, Weighting, initial_parameters, lebail,
-    rietveld,
+    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines,
+    MagneticSite, March, Moments, Numerical, Offset, Outcome, Params, PeakShape, Phase, Pitschke,
+    Plate, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, Setup, Single, Split,
+    State, Status, Symmetric, TextureAxis, Tls, Triple, Wavelength, Weighting, initial_parameters,
+    lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -1692,6 +1692,30 @@ const DOUBLED: Case = Case {
     ..RIETVELD
 };
 
+/// Magnetic lines with a width and a shift of their own.
+const SMALL_DOMAINS: Case = Case {
+    cif: "../../examples/LaB6.cif",
+    prepare: |setup| {
+        (DOUBLED.prepare)(setup);
+        let term = MagneticLines::new(0, &setup.phases[0]).unwrap();
+        setup.terms.push(Arc::new(term));
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 4.1563),
+        ("g/La/uiso", 0.0045),
+        ("g/B/x", 0.198),
+        ("g/m/mx", 4.0),
+        ("g/magnetic_W", 0.01),
+        ("g/magnetic_X", 0.1),
+        ("g/magnetic_shift", 0.01),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 const HELIX: Case = Case {
     cif: "../../examples/LaB6.cif",
     prepare: |setup| {
@@ -1809,6 +1833,11 @@ fn zone_boundary_recovers_the_truth() {
 }
 
 #[test]
+fn widths_of_magnetic_lines_recovers_the_truth() {
+    recovers_the_truth(&SMALL_DOMAINS);
+}
+
+#[test]
 fn helix_recovers_the_truth() {
     recovers_the_truth(&HELIX);
 }
@@ -1854,6 +1883,11 @@ fn moment_on_an_axis_pulls_are_standard_normal() {
 #[test]
 fn zone_boundary_pulls_are_standard_normal() {
     pulls_are_standard_normal(&DOUBLED, [0.427, 0.708, 1.313]);
+}
+
+#[test]
+fn widths_of_magnetic_lines_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&SMALL_DOMAINS, [0.438, 0.701, 1.322]);
 }
 
 #[test]

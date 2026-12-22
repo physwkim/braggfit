@@ -14,8 +14,8 @@ use crate::model::{Line, Phase, Setup};
 use crate::shapes::{Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings};
 use crate::{
     Capillary, Distribution, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize,
-    Harmonics, HklShift, HklShifts, March, Offset, Pitschke, Plate, Radiation, ResolutionFile,
-    Roughness, Single, Size, SizeShape, Strain, TextureAxis, upstream,
+    Harmonics, HklShift, HklShifts, MagneticLines, March, Offset, Pitschke, Plate, Radiation,
+    ResolutionFile, Roughness, Single, Size, SizeShape, Strain, TextureAxis, upstream,
 };
 
 /// Largest axial span, in FWHM, that the 48 nodes of [`Axial`] integrate to 0.1 % of the height.
@@ -65,6 +65,7 @@ pub struct Ray {
     pub phase: usize,
     /// Not whole for a satellite.
     pub hkl: [f64; 3],
+    pub magnetic: bool,
     /// a, b, c (Å) and α, β, γ (degrees).
     pub cell: [f64; 6],
     pub line: Line,
@@ -192,6 +193,10 @@ pub enum TermSpec {
         phase: usize,
         reflections: Vec<[i32; 3]>,
     },
+    /// [`MagneticLines::new`]
+    MagneticLines {
+        phase: usize,
+    },
     /// [`Extinction::new`]
     Extinction {
         phase: usize,
@@ -265,6 +270,9 @@ impl TermSpec {
                 phase: index,
                 ref reflections,
             } => Arc::new(Single::new(index, phase(index)?, reflections)?),
+            Self::MagneticLines { phase: index } => {
+                Arc::new(MagneticLines::new(index, phase(index)?)?)
+            }
             Self::Extinction {
                 phase: index,
                 model,
@@ -1200,6 +1208,7 @@ pub(crate) mod tests {
     pub(crate) const RAY: Ray = Ray {
         phase: 0,
         hkl: [1.0, 2.0, 3.0],
+        magnetic: false,
         cell: [4.0, 5.0, 6.0, 90.0, 100.0, 90.0],
         line: Line {
             wavelength: 1.5406,

@@ -1325,7 +1325,7 @@ impl<'a> Model<'a> {
         let cell = self.cell(p, params)?;
         let line = self.lines(params)?[0];
         let observed = |(r, &d): (usize, &f64)| {
-            self.ray(p, indices[r], cell, (0, line), d)
+            self.ray(p, (indices[r], self.is_magnetic(p, r)), cell, (0, line), d)
                 .and_then(|ray| self.place(ray, &values))
                 .is_some_and(|t| inside.contains(&t.position))
         };
@@ -1425,7 +1425,8 @@ impl<'a> Model<'a> {
             let mut tail = vec![0.0f64; d.len()];
             for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
                 for (l, &line) in lines.iter().enumerate() {
-                    let ray_at = |d| self.ray(p, indices[r], cell, (l, line), d);
+                    let ray_at =
+                        |d| self.ray(p, (indices[r], self.is_magnetic(p, r)), cell, (l, line), d);
                     if let Some(ray) = ray_at(d[r])
                         && let Some((area, arc)) = draw(r, l, &ray)?
                         && start <= arc.low()
@@ -1459,12 +1460,17 @@ impl<'a> Model<'a> {
                     }
                 }
             }
-            if let Some(&hkl) = indices.first() {
+            // One of each kind, which can have their own widths.
+            for first in [0, self.phases[p].hkl.len()] {
+                let Some(&hkl) = indices.get(first) else {
+                    continue;
+                };
                 for (l, &line) in lines.iter().enumerate() {
                     let top = strength(l).iter().copied().fold(0.0, f64::max);
                     let ray = Ray {
                         phase: p,
                         hkl,
+                        magnetic: self.is_magnetic(p, first),
                         cell,
                         line,
                         source: l,
@@ -1527,10 +1533,15 @@ impl<'a> Model<'a> {
     }
 
     /// A reflection of phase `p` at its Bragg angle; `None` when Bragg's law has no solution.
+    /// Of a phase, whether reflection `r` is a magnetic one.
+    fn is_magnetic(&self, p: usize, r: usize) -> bool {
+        r >= self.phases[p].hkl.len()
+    }
+
     fn ray(
         &self,
         p: usize,
-        hkl: [f64; 3],
+        (hkl, magnetic): ([f64; 3], bool),
         cell: [f64; 6],
         (source, line): (usize, Line),
         d: f64,
@@ -1539,6 +1550,7 @@ impl<'a> Model<'a> {
         (sine < 1.0).then(|| Ray {
             phase: p,
             hkl,
+            magnetic,
             cell,
             line,
             source,
@@ -2013,7 +2025,7 @@ impl<'a> Model<'a> {
                 let weight = line.weight / reference.weight;
                 for (r, &d) in spacings.iter().enumerate() {
                     let placed = self
-                        .ray(p, indices[r], cell, (l, line), d)
+                        .ray(p, (indices[r], self.is_magnetic(p, r)), cell, (l, line), d)
                         .and_then(|ray| self.place(ray, &at));
                     let Some(placed) = placed else {
                         continue;
@@ -2025,7 +2037,13 @@ impl<'a> Model<'a> {
                         // What is given is the reference line's own area, whatever the terms are.
                         true if l == 0 => self.terms.unit(),
                         true => {
-                            let Some(own) = self.ray(p, indices[r], cell, (0, reference), d) else {
+                            let Some(own) = self.ray(
+                                p,
+                                (indices[r], self.is_magnetic(p, r)),
+                                cell,
+                                (0, reference),
+                                d,
+                            ) else {
                                 continue;
                             };
                             let slope = tan(own.two_theta) / tan(ray.two_theta);
@@ -2119,7 +2137,7 @@ impl<'a> Model<'a> {
             let own = match areas && !given {
                 true => {
                     let d = square(0.0).sqrt().recip();
-                    self.ray(p, ray.hkl, ray.cell, (0, reference), d)
+                    self.ray(p, (ray.hkl, ray.magnetic), ray.cell, (0, reference), d)
                 }
                 false => None,
             };
@@ -2221,9 +2239,9 @@ impl<'a> Model<'a> {
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
             let cell = self.cell(p, params)?;
             for (l, &line) in lines.iter().enumerate() {
-                for (&d, &hkl) in d.iter().zip(&indices) {
+                for (r, (&d, &hkl)) in d.iter().zip(&indices).enumerate() {
                     let placed = self
-                        .ray(p, hkl, cell, (l, line), d)
+                        .ray(p, (hkl, self.is_magnetic(p, r)), cell, (l, line), d)
                         .and_then(|ray| self.place(ray, &values));
                     if let Some(placed) = placed {
                         arcs.push(self.arc(placed, &values)?);
@@ -3541,6 +3559,9 @@ mod tests {
             setup.lines.push(second);
             check_setup(&setup, &Intensities::Structure, true);
             check_setup(&setup, &Intensities::Extracted(&[]), false);
+            let own = crate::MagneticLines::new(0, &setup.phases[0]).unwrap();
+            setup.terms.push(Arc::new(own));
+            check_setup(&setup, &Intensities::Structure, true);
         }
     }
 
@@ -3614,6 +3635,7 @@ mod tests {
                     .map(|&hkl| Ray {
                         phase: 0,
                         hkl,
+                        magnetic: true,
                         cell: model.cell(0, &params).unwrap(),
                         line: setup.lines[0],
                         source: 0,

@@ -83,7 +83,13 @@ fn a_name_belongs_to_one_term() {
 
 #[test]
 fn a_term_gives_back_what_it_was_made_from() {
-    let phases = setup(Vec::new()).phases;
+    let mut phases = setup(Vec::new()).phases;
+    phases[0].magnetic = Some(Magnetic {
+        nuclear: true,
+        waves: Vec::new(),
+        operations: Vec::new(),
+        moments: Moments::Atoms(Vec::new()),
+    });
     for spec in [
         TermSpec::Capillary { mu_r: 0.3 },
         TermSpec::Plate {
@@ -141,6 +147,7 @@ fn a_term_gives_back_what_it_was_made_from() {
             phase: 0,
             reflections: vec![[1, 1, 1], [0, 2, 0]],
         },
+        TermSpec::MagneticLines { phase: 0 },
         TermSpec::Extinction {
             phase: 0,
             model: ExtinctionModel::Sabine,

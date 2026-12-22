@@ -1,4 +1,4 @@
-//! Width and place of single reflections.
+//! Width and place of single reflections and of the magnetic ones.
 
 use std::collections::HashMap;
 
@@ -89,6 +89,80 @@ impl Term for Single {
     }
 }
 
+/// What the magnetic reflections of a phase have beyond the widths and shifts of all its
+/// reflections, as from magnetic domains smaller than the crystallites: `<phase>/magnetic_U` and
+/// `_W` add U tan² θ + W to the Gaussian variance (deg²), `_X` and `_Y` X / cos θ + Y tan θ to the
+/// Lorentzian FWHM (degrees), and `_shift` (degrees) is added to 2θ.
+#[derive(Debug)]
+pub struct MagneticLines {
+    phase: usize,
+    names: [String; 5],
+}
+
+impl MagneticLines {
+    /// `index` is the position of `phase` in [`crate::Setup::phases`].
+    pub fn new(index: usize, phase: &Phase) -> Result<Self, EngineError> {
+        if phase.magnetic.is_none() {
+            return Err(EngineError::Unsupported(format!(
+                "{}: widths of magnetic lines without a magnetic structure",
+                phase.name
+            )));
+        }
+        let name = |what| format!("{}/magnetic_{what}", phase.name);
+        Ok(Self {
+            phase: index,
+            names: ["U", "W", "X", "Y", "shift"].map(name),
+        })
+    }
+
+    fn is_for(&self, ray: &Ray) -> bool {
+        ray.magnetic && ray.phase == self.phase
+    }
+}
+
+impl Term for MagneticLines {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::MagneticLines { phase: self.phase })
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let limits = |name: &str| match name.ends_with("shift") {
+            true => [-1.0, 1.0],
+            false => [0.0, f64::INFINITY],
+        };
+        (self.names.iter())
+            .map(|name| Parameter {
+                limits: limits(name),
+                ..Parameter::new(name, 0.0)
+            })
+            .collect()
+    }
+
+    fn shift(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        let mut shift = Effect::constant(values[4], values.len());
+        shift.by_parameters[4] = 1.0;
+        self.is_for(ray).then_some(shift)
+    }
+
+    fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
+        let theta = (0.5 * ray.two_theta).to_radians();
+        let (sin, cos) = theta.sin_cos();
+        let tan = sin / cos;
+        let by_angle = 0.5_f64.to_radians();
+        let [u, w, x, y] = [values[0], values[1], values[2], values[3]];
+        let mut variance = Effect::constant(u * tan * tan + w, values.len());
+        variance.by_two_theta = 2.0 * u * tan / (cos * cos) * by_angle;
+        variance.by_parameters[..2].copy_from_slice(&[tan * tan, 1.0]);
+        let mut lorentzian = Effect::constant(x / cos + y * tan, values.len());
+        lorentzian.by_two_theta = (x * sin + y) / (cos * cos) * by_angle;
+        lorentzian.by_parameters[2..4].copy_from_slice(&[cos.recip(), tan]);
+        self.is_for(ray).then_some(Widths {
+            variance,
+            lorentzian,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +220,41 @@ mod tests {
         assert!(error(&[[0, 0, 0]]).contains("0 0 0 is no reflection"));
         let twice = error(&[[0, 1, 2], [1, 0, -2]]);
         assert!(twice.contains("1 0 -2 is equivalent"), "{twice}");
+    }
+
+    #[test]
+    fn magnetic_lines_have_their_own_widths_and_shift() {
+        let mut phase = phase();
+        assert!(MagneticLines::new(0, &phase).is_err());
+        phase.magnetic = Some(crate::Magnetic {
+            nuclear: true,
+            waves: vec![[0.0; 3]],
+            operations: Vec::new(),
+            moments: crate::Moments::Atoms(Vec::new()),
+        });
+        let term = MagneticLines::new(0, &phase).unwrap();
+        let values = [0.03, 0.01, 0.2, 0.15, 0.04];
+        assert!(term.widths(&RAY, &values).is_none() && term.shift(&RAY, &values).is_none());
+        let at = |two_theta| Ray {
+            magnetic: true,
+            two_theta,
+            ..RAY
+        };
+        let elsewhere = Ray {
+            phase: 1,
+            ..at(60.0)
+        };
+        assert!(term.widths(&elsewhere, &values).is_none());
+        check("shift", &values, &|t, v| term.shift(&at(t), v).unwrap());
+        check("variance", &values, &|t, v| {
+            term.widths(&at(t), v).unwrap().variance
+        });
+        check("lorentzian", &values, &|t, v| {
+            term.widths(&at(t), v).unwrap().lorentzian
+        });
+        let widths = term.widths(&at(60.0), &values).unwrap();
+        assert!((widths.variance.value - 0.02).abs() < 1.0e-12);
+        let tan = 3.0_f64.sqrt().recip();
+        assert!((widths.lorentzian.value - (0.4 + 0.15) * tan).abs() < 1.0e-12);
     }
 }
