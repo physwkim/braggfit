@@ -186,6 +186,12 @@ record! {
     }
 }
 record! {
+    /// Lines 25 of the first atom of a rigid body.
+    Placement: Param {
+        option "P6", theta "THETA", phi "PHI", x "X0", y "Y0", z "Z0", chi "CHI", satellite "P16",
+    }
+}
+record! {
     /// The dimensionless β of an atom with N_t = 2.
     Beta: Param {
         b11 "B11", b22 "B22", b33 "B33", b12 "B12", b13 "B13", b23 "B23",
@@ -354,6 +360,35 @@ pub struct Atom {
     /// `In Fin Spc`; the N_t between them is 2 with a `beta` and 0 without.
     pub numbers: At<[i32; 3]>,
     pub beta: Option<Beta>,
+    /// Of an atom in a rigid body.
+    pub rigid: Option<Rigid>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rigid {
+    /// P9 to P11, the place in the body.
+    pub own: [Param; 3],
+    /// For a Z-matrix: the atoms, counted from 1, that distance, angle and torsion refer to.
+    pub to: [i32; 3],
+    /// On the first atom of a body.
+    pub head: Option<BodyHead>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyHead {
+    pub placement: Placement,
+    /// Whether angles are in degrees and not in radians.
+    pub degrees: bool,
+    pub kind: Internal,
+}
+
+/// What P9 to P11 are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Internal {
+    Spherical,
+    Cartesian,
+    Cylindrical,
+    ZMatrix,
 }
 
 #[derive(Clone, Debug, PartialEq)]

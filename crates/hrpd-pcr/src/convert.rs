@@ -5,6 +5,7 @@ mod background;
 mod links;
 mod peaks;
 mod restraints;
+mod rigid;
 
 use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
@@ -19,6 +20,7 @@ use crate::text::{At, Issue, Number};
 use anisotropy::{Crystal, anisotropy};
 use links::{Links, Unit};
 use restraints::restraints;
+use rigid::{Bodies, Place, bodies};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -337,15 +339,15 @@ fn files(
     if !scopes.is_empty() {
         links.neutral(&scopes, taken.get(scopes.len()..)?);
     }
-    let mut restraints = String::new();
+    let mut tables = String::new();
     for Entry {
         name,
         keys,
-        restraints: own,
+        tables: own,
         ..
     } in entries
     {
-        restraints.extend(own);
+        tables.extend(own);
         write!(
             toml,
             "\n[[phase]]\nname = \"{name}\"\ncif = \"{name}.cif\"\n"
@@ -358,7 +360,7 @@ fn files(
             toml.push_str("own_widths = true\n");
         }
     }
-    toml.push_str(&restraints);
+    toml.push_str(&tables);
     toml.push('\n');
     toml.push_str(&links.toml(pcr.refined.line, &pcr.limits, log));
     files[0] = ("project.toml".into(), toml);
@@ -375,8 +377,8 @@ struct Entry {
     scattering: [Option<Vec<String>>; 2],
     /// Cell of the first pattern with the phase.
     cell: Vec<Param>,
-    /// Tables of the restraints.
-    restraints: Vec<String>,
+    /// Tables of rigid bodies and restraints.
+    tables: Vec<String>,
 }
 
 impl Entry {
@@ -530,7 +532,7 @@ fn pattern_tables(
                 scattering[usize::from(setting.is_neutron())] = Some(own_scattering(&keys));
                 entries.push(Entry {
                     name: name.clone(),
-                    restraints: converted.restraints,
+                    tables: converted.tables,
                     scattering,
                     keys,
                     cell,
@@ -560,7 +562,7 @@ fn is_lebail(setting: &Setting, log: &mut Log) -> Option<bool> {
         .iter()
         .map(|p| p.phase.control.item.jbt)
         .collect();
-    if let Some(i) = kinds.iter().position(|k| ![0, 2].contains(k)) {
+    if let Some(i) = kinds.iter().position(|k| ![0, 2, 4].contains(k)) {
         log.fatal(
             line(i),
             "Jbt",
@@ -568,7 +570,7 @@ fn is_lebail(setting: &Setting, log: &mut Log) -> Option<bool> {
         );
         return None;
     }
-    if let Some(i) = kinds.iter().position(|k| *k != kinds[0]) {
+    if let Some(i) = kinds.iter().position(|k| (*k == 2) != (kinds[0] == 2)) {
         let reason = "a project cannot mix profile matching with structures";
         log.fatal(line(i), "Jbt", reason);
         return None;
@@ -1153,7 +1155,8 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             "symmetry operators in the file are not supported",
         );
     }
-    for (name, param) in &phase.user {
+    let users = phase.user.iter().filter(|_| phase.control.item.jbt != 4);
+    for (name, param) in users {
         log.drop(param.line, name, "a parameter of the user's own");
     }
 }
@@ -1277,7 +1280,8 @@ struct Structure {
     intensity: f64,
     /// Of the atoms, in their order.
     labels: Vec<String>,
-    restraints: Vec<String>,
+    /// Of bodies and restraints.
+    tables: Vec<String>,
 }
 
 fn structure(
@@ -1408,6 +1412,7 @@ fn structure(
     .ok()?;
     let mut intensity = 1.0;
     let mut labels = Vec::new();
+    let mut tables = Vec::new();
     if lebail {
         if !phase.atoms.is_empty() {
             log.note(
@@ -1417,7 +1422,7 @@ fn structure(
             );
         }
     } else {
-        (intensity, labels) = atoms(
+        (intensity, labels, tables) = atoms(
             setting,
             member,
             (group, unit_cell),
@@ -1432,7 +1437,7 @@ fn structure(
         cif,
         intensity,
         labels,
-        restraints: Vec::new(),
+        tables,
     };
     let is_unweighted = setting.pattern.control.item.iwg == 2;
     if let Some(first) = phase.restraints.first().filter(|_| is_unweighted) {
@@ -1443,7 +1448,8 @@ fn structure(
             let reason = "the program multiplies their weight by its χ²; sigma is as written";
             log.note(first.line, "restraints", reason);
         }
-        structure.restraints = restraints(phase, name, group, &structure, log);
+        let own = restraints(phase, name, group, &structure, log);
+        structure.tables.extend(own);
     }
     Some(structure)
 }
@@ -1592,6 +1598,8 @@ struct Placed<'a> {
     atom: &'a Atom,
     label: String,
     xyz: [f64; 3],
+    /// Of an atom in a rigid body.
+    place: Option<Place>,
     /// Occupancy per unit of the program's Occ, before normalisation.
     per_occ: f64,
     orbit: Vec<[f64; 3]>,
@@ -1608,8 +1616,8 @@ impl Placed<'_> {
     }
 }
 
-/// The sites, into the CIF and as parameters. Returns the ratio of |F|² to the program's and the
-/// labels.
+/// The sites, into the CIF and as parameters. Returns the ratio of |F|² to the program's, the
+/// labels and the tables of rigid bodies.
 fn atoms(
     setting: &Setting,
     member: &Member,
@@ -1618,7 +1626,7 @@ fn atoms(
     cif: &mut String,
     links: &mut Links,
     log: &mut Log,
-) -> Option<(f64, Vec<String>)> {
+) -> Option<(f64, Vec<String>, Vec<String>)> {
     let Member {
         phase,
         contribution,
@@ -1632,11 +1640,32 @@ fn atoms(
         );
         return None;
     }
+    let mut labels: Vec<String> = Vec::new();
+    for atom in &phase.atoms {
+        let label = plain_name(&atom.label, "atom", &labels);
+        if label != atom.label {
+            log.note(atom.numbers.line, &atom.label, format!("is called {label}"));
+        }
+        labels.push(label);
+    }
+    let edges: [f64; 6] = std::array::from_fn(|i| contribution.cell.values()[i].item.value.get());
+    let Bodies {
+        places,
+        toml: tables,
+    } = if phase.control.item.jbt == 4 {
+        bodies(phase, name, &labels, (group, edges), links, log)?
+    } else {
+        Bodies::default()
+    };
     let order = group.operations().len() as f64;
     let mut placed: Vec<Placed> = Vec::new();
-    for atom in &phase.atoms {
+    for (i, atom) in phase.atoms.iter().enumerate() {
         let line = atom.numbers.line;
-        let xyz = [atom.site.x, atom.site.y, atom.site.z].map(|p| exact(p.item.value.get()));
+        let place = places.get(i).copied().flatten();
+        let xyz = place.map_or_else(
+            || [atom.site.x, atom.site.y, atom.site.z].map(|p| exact(p.item.value.get())),
+            |place| place.xyz,
+        );
         let orbit = match group.expand_sites(&[xyz], TOLERANCE) {
             Ok(sites) => sites.fractional_xyz,
             Err(error) => {
@@ -1644,11 +1673,6 @@ fn atoms(
                 return None;
             }
         };
-        let taken: Vec<String> = placed.iter().map(|p| p.label.clone()).collect();
-        let label = plain_name(&atom.label, "atom", &taken);
-        if label != atom.label {
-            log.note(line, &atom.label, format!("is called {label}"));
-        }
         if atom.numbers.item[..2] != [0, 0] {
             log.drop(
                 line,
@@ -1659,8 +1683,9 @@ fn atoms(
         let per_occ = order / orbit.len() as f64;
         placed.push(Placed {
             atom,
-            label,
+            label: labels[i].clone(),
             xyz,
+            place,
             per_occ,
             orbit,
         });
@@ -1714,6 +1739,7 @@ fn atoms(
         atom,
         label,
         xyz,
+        place,
         per_occ,
         ..
     } in &placed
@@ -1748,20 +1774,30 @@ fn atoms(
                 continue;
             }
         };
-        refine_site(
-            ["x", "y", "z"].map(|axis| format!("{prefix}/{axis}")),
-            [site.x, site.y, site.z],
-            [Unit::scale(1.0); 3],
-            &directions(model.basis()),
-            links,
-            log,
-        );
+        if place.is_none() {
+            refine_site(
+                ["x", "y", "z"].map(|axis| format!("{prefix}/{axis}")),
+                [site.x, site.y, site.z],
+                [Unit::scale(1.0); 3],
+                &directions(model.basis()),
+                links,
+                log,
+            );
+        }
 
         let occ = Unit::scale(per_occ / unit);
         let occupancy = nonnegative(occ.of(site.occ.item.value.get()), site.occ.line, "Occ", log);
         links.set(format!("{prefix}/occ"), occupancy);
         links.refine(format!("{prefix}/occ"), site.occ, occ, log);
 
+        let tensor = place.and_then(|place| place.tensor);
+        if let Some(tensor) = tensor {
+            if is_active(site.biso) || is_active(bov) {
+                let reason = "a displacement next to the TLS of a body";
+                log.drop(site.biso.line, "Biso", reason);
+            }
+            tensor_loop.push((label.clone(), tensor));
+        }
         let mut b = site.biso.item.value.get();
         if let Some(beta) = atom.beta {
             b = equivalent(&beta.values(), &contribution.cell.values());
@@ -1799,12 +1835,16 @@ fn atoms(
             gain: DISPLACEMENT,
             shift,
         };
-        let u = nonnegative(b_unit.of(b), site.biso.line, "Biso", log);
+        let u = match tensor {
+            Some(u) => (u[0] + u[1] + u[2]) / 3.0,
+            None => nonnegative(b_unit.of(b), site.biso.line, "Biso", log),
+        };
         let u_name = format!("{prefix}/uiso");
-        if atom.beta.is_none() {
+        let is_isotropic = atom.beta.is_none() && tensor.is_none();
+        if is_isotropic {
             links.set(&u_name, u);
         }
-        if atom.beta.is_none() && (u > 0.0 || b_unit.of(b) == 0.0) {
+        if is_isotropic && (u > 0.0 || b_unit.of(b) == 0.0) {
             if links.refines(site.biso) && links.refines(bov) {
                 log.drop(bov.line, "Bov", "refined together with the Biso of atoms");
             } else {
@@ -1872,8 +1912,7 @@ fn atoms(
     }
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
-    let labels = placed.into_iter().map(|site| site.label).collect();
-    Some(((unit * points).powi(2), labels))
+    Some(((unit * points).powi(2), labels, tables))
 }
 
 /// B of the same mean square displacement as the dimensionless β of exp(−h²β₁₁ − … − 2hkβ₁₂ …).

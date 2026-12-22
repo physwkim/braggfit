@@ -303,6 +303,10 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
     for atom in &phase.atoms {
         write!(f, "{:<6} {:<6}", atom.label, atom.kind)?;
         let site = atom.site.values();
+        if phase.control.item.jbt == 4 {
+            rigid_atom(f, atom)?;
+            continue;
+        }
         for value in &site {
             write!(f, " {:>9}", value.item.value)?;
         }
@@ -324,6 +328,42 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         writeln!(f, "{}", restraint.item)?;
     }
     Ok(())
+}
+
+/// What follows label and kind of an atom in a phase of rigid bodies.
+fn rigid_atom(f: &mut Formatter, atom: &Atom) -> fmt::Result {
+    let mut first = atom.site.values();
+    let head = atom.rigid.as_ref().and_then(|r| r.head);
+    let placement = head.map(|head| head.placement.values()).unwrap_or_default();
+    first.extend(placement.iter().take(3));
+    for value in &first {
+        write!(f, " {:>9}", value.item.value)?;
+    }
+    if head.is_none() {
+        let [a, b, c] = atom.rigid.as_ref().map_or([0; 3], |r| r.to);
+        write!(f, " {a} {b} {c}")?;
+    }
+    writeln!(f, " {}", atom.numbers.item[2])?;
+    line(f, first.iter().map(|v| v.item.code))?;
+    let Some(rigid) = &atom.rigid else {
+        return Ok(());
+    };
+    let mut second = rigid.own.to_vec();
+    second.extend(placement.iter().skip(3));
+    for value in &second {
+        write!(f, " {:>9}", value.item.value)?;
+    }
+    if let Some(head) = head {
+        let kind = match head.kind {
+            Internal::Spherical => 0,
+            Internal::Cartesian => 1,
+            Internal::Cylindrical => 2,
+            Internal::ZMatrix => 3,
+        };
+        write!(f, " {} {kind}", i32::from(head.degrees))?;
+    }
+    writeln!(f)?;
+    line(f, second.iter().map(|v| v.item.code))
 }
 
 fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {

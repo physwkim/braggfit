@@ -1,0 +1,214 @@
+use hrpd_pcr::{Options, Pcr, convert_with};
+
+const BODIES: &str = include_str!("data/rigid-bodies.pcr");
+
+fn with(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old}");
+    text.replace(old, new)
+}
+
+struct Project {
+    toml: toml::Table,
+    cif: String,
+}
+
+fn attempt(text: &str) -> Result<Project, String> {
+    let pcr = Pcr::parse(text).unwrap().pcr;
+    let inputs = [Default::default()];
+    let conversion = convert_with(&pcr, &inputs, &Options::default())
+        .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())?;
+    let file = |end: &str| {
+        let mut files = conversion.files.iter();
+        files
+            .find(|(name, _)| name.ends_with(end))
+            .unwrap()
+            .1
+            .clone()
+    };
+    let toml = file("project.toml").parse().unwrap();
+    let cif = file(".cif");
+    Ok(Project { toml, cif })
+}
+
+fn refusal(text: &str) -> String {
+    match attempt(text) {
+        Ok(_) => panic!("converted"),
+        Err(reasons) => reasons,
+    }
+}
+
+type Vector = [f64; 3];
+
+impl Project {
+    fn entry(&self, name: &str) -> &toml::Value {
+        let name = format!("Molecules/{name}");
+        let parameters = &self.toml["parameters"];
+        parameters.get(&name).unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    /// The first line of the atom has its place, the second its tensor.
+    fn numbers(&self, label: &str, nth: usize) -> Vec<f64> {
+        let lines = self.cif.lines().map(str::split_whitespace);
+        let mut lines = lines.filter(|words| words.clone().next() == Some(label));
+        let words = lines.nth(nth).unwrap().skip(1);
+        words.filter_map(|w| w.parse().ok()).collect()
+    }
+
+    /// In Å, with x along a and y along b.
+    fn place(&self, label: &str) -> Vector {
+        let at = self.numbers(label, 0);
+        let (s, c) = 107.0_f64.to_radians().sin_cos();
+        [7.1 * at[0] + 8.2 * at[2] * c, 6.3 * at[1], 8.2 * at[2] * s]
+    }
+
+    fn between(&self, a: &str, b: &str) -> Vector {
+        let (a, b) = (self.place(a), self.place(b));
+        std::array::from_fn(|i| b[i] - a[i])
+    }
+
+    fn distance(&self, a: &str, b: &str) -> f64 {
+        length(self.between(a, b))
+    }
+
+    /// At `b`, in degrees.
+    fn angle(&self, a: &str, b: &str, c: &str) -> f64 {
+        angle(self.between(b, a), self.between(b, c))
+    }
+}
+
+fn dot(a: Vector, b: Vector) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn cross(a: Vector, b: Vector) -> Vector {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn length(a: Vector) -> f64 {
+    dot(a, a).sqrt()
+}
+
+fn angle(a: Vector, b: Vector) -> f64 {
+    (dot(a, b) / (length(a) * length(b))).acos().to_degrees()
+}
+
+#[track_caller]
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1.0e-6, "{a} for {b}");
+}
+
+#[test]
+fn printing_loses_nothing() {
+    let read = |text: &str| Pcr::parse(text).unwrap().pcr;
+    let pcr = read(BODIES);
+    assert_eq!(read(&pcr.to_string()), pcr);
+}
+
+#[test]
+fn atoms_stand_where_the_internal_coordinates_put_them() {
+    let p = attempt(BODIES).unwrap();
+    near(p.distance("Ma1", "Ma2"), 1.25);
+    near(p.distance("Ma1", "Ma3"), 1.35);
+    near(p.angle("Ma2", "Ma1", "Ma3"), 2.1_f64.to_degrees());
+    let main = p.between("Ma1", "Ma2");
+    near(angle(main, [0.0, 0.0, 1.0]), 0.7_f64.to_degrees());
+    near(main[1].atan2(main[0]), 0.4);
+}
+
+#[test]
+fn a_satellite_turns_about_the_line_to_its_centre() {
+    let p = attempt(BODIES).unwrap();
+    for label in ["Hs1", "Hs2"] {
+        near(p.distance("Ma3", label), 1.0);
+        near(p.angle("Ma2", "Ma3", label), 120.0);
+    }
+    near(p.distance("Hs1", "Hs2"), 3.0_f64.sqrt());
+    // Without a second atom the line comes from the centre of the main body.
+    near(p.distance("Ma2", "Hc1"), 0.9);
+    near(p.angle("Ma1", "Ma2", "Hc1"), 180.0 - 1.1_f64.to_degrees());
+}
+
+#[test]
+fn torsion_of_a_z_matrix() {
+    let p = attempt(BODIES).unwrap();
+    near(p.distance("Zm3", "Zm4"), 1.1);
+    near(p.angle("Zm2", "Zm3", "Zm4"), 105.0);
+    let axis = p.between("Zm3", "Zm2");
+    let (near_side, far_side) = (p.between("Zm3", "Zm4"), p.between("Zm2", "Zm1"));
+    let (a, b) = (cross(axis, near_side), cross(axis, far_side));
+    near(angle(a, b), 50.0);
+    assert!(dot(cross(a, b), axis) < 0.0);
+}
+
+#[test]
+fn codewords_of_a_body() {
+    let p = attempt(BODIES).unwrap();
+    for name in [
+        "theta", "phi", "x", "y", "z", "chi", "t11", "t12", "l11", "s12",
+    ] {
+        assert!(
+            p.entry(&format!("Ma/{name}")).get("refine").is_some(),
+            "{name}"
+        );
+    }
+    for name in [
+        "Ma/Ma2/distance",
+        "Ma/Ma3/angle",
+        "Ma/Ma3/torsion",
+        "S/y",
+        "Zm1/uiso",
+    ] {
+        assert!(p.entry(name).get("refine").is_some(), "{name}");
+    }
+    for name in ["distance", "angle"] {
+        let entry = p.entry(&format!("Ma/Hs2/{name}"));
+        let master = format!("{{Molecules/Ma/Hs1/{name}}}");
+        assert_eq!(entry["tie"].as_str(), Some(master.as_str()));
+    }
+}
+
+#[test]
+fn tensors_of_a_body_are_in_degrees_and_the_order_of_the_engine() {
+    let p = attempt(BODIES).unwrap();
+    let body = &p.toml["body"][0];
+    let of = |name: &str| -> Vec<f64> {
+        let values = body["tls"][name].as_array().unwrap();
+        values.iter().map(|v| v.as_float().unwrap()).collect()
+    };
+    let degree = 1.0_f64.to_degrees();
+    let all = |values: Vec<f64>, expected: &[f64], unit: f64| {
+        assert_eq!(values.len(), expected.len());
+        for (a, b) in values.iter().zip(expected) {
+            near(*a, b * unit);
+        }
+    };
+    all(of("t"), &[0.02, 0.025, 0.03, 0.001, -0.003, 0.002], 1.0);
+    let l = [0.01, 0.015, 0.02, -0.003, 0.001, 0.002];
+    all(of("l"), &l, degree * degree);
+    let s = [
+        0.002, 0.003, -0.002, 0.0015, -0.001, 0.001, 0.0025, -0.001, -0.001,
+    ];
+    all(of("s"), &s, degree);
+    // The atom at the centre has the translation alone, along the axes of the cell.
+    let tensor = p.numbers("Ma1", 1);
+    near(tensor[1], 0.025);
+    near(tensor[2], 0.03);
+}
+
+#[test]
+fn bodies_that_cannot_be_converted() {
+    let text = with(
+        BODIES,
+        "  1.00000  1.00000 30.00000",
+        "  1.00000  3.00000 30.00000",
+    );
+    assert!(refusal(&text).contains("from fractional coordinates"));
+    let text = with(BODIES, "15.00000  3.02000", "15.00000  3.03000");
+    assert!(refusal(&text).contains("P16"));
+    let text = with(BODIES, "1.00000    3   2   1", "1.00000    3   2   4");
+    assert!(refusal(&text).contains("two or three earlier ones"));
+}

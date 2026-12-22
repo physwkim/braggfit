@@ -747,7 +747,12 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     } else {
         Some(symmetry(lines)?)
     };
-    let atoms = repeat(nat, || atom(lines))?;
+    let atoms = if control.jbt == 4 {
+        let mut bodies = Vec::new();
+        repeat(nat, || rigid_atom(lines, &mut bodies))?
+    } else {
+        repeat(nat, || atom(lines))?
+    };
 
     let mut contributions = Vec::new();
     for (head, pattern) in heads.into_iter().zip(patterns) {
@@ -792,9 +797,8 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
 
 fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
     let kind = match control.jbt {
-        0 | 2 | 3 => None,
+        0 | 2 | 3 | 4 => None,
         -3 | -2 => Some("profile matching with structure factors is"),
-        4 => Some("rigid bodies are"),
         7 | -7 => Some("superspace structures are"),
         6 | -6 => Some("this kind of phase, which the manual does not describe, is"),
         _ => Some("magnetic structures are"),
@@ -946,7 +950,112 @@ fn atom(lines: &mut Lines) -> Result<Atom> {
         site: Site::find(lookup(Site::LABELS, site)),
         numbers: line.at([int(5)?, int(6)?, int(8)?]),
         beta,
+        rigid: None,
     })
+}
+
+/// The letters of the label of an atom in a rigid body; a free one has no number or 0. The manual
+/// gives a free one lines for its anisotropic displacement, which the program refuses.
+pub(crate) fn body_of(label: &str) -> Option<&str> {
+    let letters = label.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number: u32 = label[letters.len()..].parse().ok()?;
+    (number > 0).then_some(letters)
+}
+
+fn rigid_atom(lines: &mut Lines, bodies: &mut Vec<String>) -> Result<Atom> {
+    const SECOND: [&str; 10] = [
+        "P9", "P10", "P11", "X0", "Y0", "Z0", "CHI", "P16", "DEG", "KIND",
+    ];
+    let (line, words) = lines.mixed("atom", 3)?;
+    let what = format!("atom {}", words[0]);
+    let body = body_of(words[0]);
+    let is_first = body.is_some_and(|body| !bodies.iter().any(|b| b == body));
+    let numbers = split(&words[2..]);
+    let names = ["X", "Y", "Z", "Biso", "Occ", "P6", "P7", "P8", "Spc"];
+    // A comment may follow.
+    let numbers = numbers.iter().zip(names);
+    let mut values = Vec::new();
+    for (text, name) in numbers.take_while(|(text, _)| !text.starts_with(['#', '!'])) {
+        values.push(parse_number(line, name, text)?);
+    }
+    if values.len() < 5 {
+        return Err(Issue::new(
+            line.number,
+            what,
+            format!("{} is missing", names[values.len()]),
+        ));
+    }
+    values.resize(names.len(), Number::default());
+    let count = if is_first { 8 } else { 5 };
+    let mut codes = lines.numbers(&format!("codewords of {what}"), &names[..8], 8 - count)?;
+    codes.item.resize(8, Number::default());
+    let first = join(line.at(values[..8].to_vec()), codes.item);
+    let site = Site::find(lookup(Site::LABELS, first[..5].to_vec()));
+    let species = whole(line.number, "Spc", values[8])?;
+    let mut atom = Atom {
+        label: words[0].to_owned(),
+        kind: words[1].to_owned(),
+        site,
+        numbers: line.at([0, 0, species]),
+        beta: None,
+        rigid: None,
+    };
+    let Some(body) = body else {
+        return Ok(atom);
+    };
+    let what = format!("place of {}", atom.label);
+    let (names, optional) = if is_first {
+        (&SECOND[..], 3)
+    } else {
+        (&SECOND[..3], 0)
+    };
+    let mut second = lines.numbers(&what, names, optional)?;
+    second.item.resize(SECOND.len(), Number::default());
+    let int = |name: &str, value: Number| whole(second.line, name, value);
+    let flags = [int("DEG", second.item[8])?, int("KIND", second.item[9])?];
+    let (labels, optional) = if is_first {
+        (&SECOND[..8], 1)
+    } else {
+        (&SECOND[..3], 0)
+    };
+    let mut codes = lines.numbers(&format!("codewords of {what}"), labels, optional)?;
+    codes.item.resize(SECOND.len(), Number::default());
+    let second = join(second, codes.item);
+    let head = is_first.then(|| {
+        let mut all = first[5..8].to_vec();
+        all.extend(&second[3..8]);
+        let kind = match flags[1] {
+            0 => Internal::Spherical,
+            1 => Internal::Cartesian,
+            2 => Internal::Cylindrical,
+            3 => Internal::ZMatrix,
+            other => {
+                let reason = format!("{other} is not 0 to 3");
+                return Err(Issue::new(second[0].line, "KIND", reason));
+            }
+        };
+        Ok(BodyHead {
+            placement: Placement::find(lookup(Placement::LABELS, all)),
+            degrees: flags[0] != 0,
+            kind,
+        })
+    });
+    let to = if is_first {
+        bodies.push(body.to_owned());
+        [0; 3]
+    } else {
+        let mut to = [0; 3];
+        for (k, name) in ["P6", "P7", "P8"].into_iter().enumerate() {
+            to[k] = whole(line.number, name, values[5 + k])?;
+        }
+        to
+    };
+    atom.rigid = Some(Rigid {
+        own: [second[0], second[1], second[2]],
+        to,
+        head: head.transpose()?,
+    });
+    Ok(atom)
 }
 
 /// Values with an integer at the end, then their codewords.

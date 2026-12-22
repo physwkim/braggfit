@@ -1,0 +1,754 @@
+//! Rigid bodies, `Jbt` 4: the manual, "Rigid body refinement", and the notes of 2004 on `DEG`
+//! and `KIND`. A satellite, which starts at an atom of another body, becomes part of that body.
+
+use std::f64::consts::PI;
+use std::fmt::Write;
+
+use phasesmith_crystallography::SpaceGroup;
+use phasesmith_workflows::SiteCoordinateModel;
+
+use super::links::{Links, Unit};
+use super::{COMPONENTS, INDICES, Log, TOLERANCE, directions, plain_name, refine_site};
+use crate::model::{BodyHead, Internal, Param, Phase};
+use crate::read::body_of;
+
+type Vector = [f64; 3];
+type Matrix = [Vector; 3];
+/// Free directions, each with the component that is its parameter.
+type Basis<const N: usize> = Vec<(usize, [f64; N])>;
+
+/// Rows of S: the first index is that of the libration.
+const SCREW: [&str; 9] = [
+    "s11", "s12", "s13", "s21", "s22", "s23", "s31", "s32", "s33",
+];
+/// Where the point on the z axis of a body is, beyond all its atoms.
+const FAR: f64 = 1000.0;
+
+/// Where the bodies put an atom.
+#[derive(Clone, Copy)]
+pub struct Place {
+    pub xyz: Vector,
+    /// U of the CIF in the order 11, 22, 33, 23, 13, 12, of a body with TLS.
+    pub tensor: Option<[f64; 6]>,
+}
+
+#[derive(Default)]
+pub struct Bodies {
+    /// Of each atom of the phase, none for a free one.
+    pub places: Vec<Option<Place>>,
+    pub toml: Vec<String>,
+}
+
+struct Group<'a> {
+    name: &'a str,
+    head: &'a BodyHead,
+    members: Vec<usize>,
+}
+
+impl Group<'_> {
+    fn option(&self) -> f64 {
+        self.head.placement.option.item.value.get().abs()
+    }
+
+    fn line(&self) -> usize {
+        self.head.placement.option.line
+    }
+
+    /// Degrees in the unit of its angles.
+    fn degree(&self) -> f64 {
+        if self.head.degrees { 1.0 } else { 180.0 / PI }
+    }
+}
+
+struct Tls {
+    t: [Param; 6],
+    l: [Param; 6],
+    s: [Param; 9],
+}
+
+const LIBRATION: f64 = 180.0 / PI;
+
+impl Tls {
+    fn read(phase: &Phase, log: &mut Log) -> Self {
+        let mut own = Self {
+            t: [Param::default(); 6],
+            l: [Param::default(); 6],
+            s: [Param::default(); 9],
+        };
+        for (name, param) in &phase.user {
+            let name = name.to_lowercase();
+            let symmetric = |letter: &str| {
+                let mut names = COMPONENTS.iter().map(|c| c.replace('u', letter));
+                names.position(|n| n == name)
+            };
+            if let Some(k) = symmetric("t") {
+                own.t[k] = *param;
+            } else if let Some(k) = symmetric("l") {
+                own.l[k] = *param;
+            } else if let Some(k) = SCREW.iter().position(|s| *s == name) {
+                own.s[k] = *param;
+            } else {
+                log.drop(param.line, &name, "a parameter of the user's own");
+            }
+        }
+        own
+    }
+
+    fn values(&self) -> ([f64; 6], [f64; 6], [f64; 9]) {
+        let trace = self.trace() / 3.0;
+        let mut s = self.s.map(|p| p.item.value.get() * LIBRATION);
+        for k in [0, 4, 8] {
+            s[k] -= trace * LIBRATION;
+        }
+        let t = self.t.map(|p| p.item.value.get());
+        let l = self.l.map(|p| p.item.value.get() * LIBRATION * LIBRATION);
+        (t, l, s)
+    }
+
+    fn trace(&self) -> f64 {
+        [0, 4, 8].map(|k| self.s[k].item.value.get()).iter().sum()
+    }
+
+    /// U in the axes of the body at `arm` from the centre.
+    fn at(&self, arm: Vector) -> Matrix {
+        let (t, l, s) = self.values();
+        let symmetric = |v: [f64; 6], unit: f64| {
+            let mut full = [[0.0; 3]; 3];
+            for (k, (i, j)) in INDICES.into_iter().enumerate() {
+                full[i][j] = v[k] / unit;
+                full[j][i] = v[k] / unit;
+            }
+            full
+        };
+        let t = symmetric(t, 1.0);
+        let l = symmetric(l, LIBRATION * LIBRATION);
+        let [x, y, z] = arm;
+        let a = [[0.0, z, -y], [-z, 0.0, x], [y, -x, 0.0]];
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let mut u = t[i][j];
+                for m in 0..3 {
+                    u += (a[i][m] * s[3 * m + j] + a[j][m] * s[3 * m + i]) / LIBRATION;
+                    for n in 0..3 {
+                        u += a[i][m] * l[m][n] * a[j][n];
+                    }
+                }
+                u
+            })
+        })
+    }
+}
+
+fn dot(a: Vector, b: Vector) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: Vector, b: Vector) -> Vector {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn sum(a: Vector, b: Vector) -> Vector {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
+fn times(a: Vector, f: f64) -> Vector {
+    a.map(|v| v * f)
+}
+
+fn between(a: Vector, b: Vector) -> Vector {
+    sum(b, times(a, -1.0))
+}
+
+fn apply(m: &Matrix, v: Vector) -> Vector {
+    m.map(|row| dot(row, v))
+}
+
+fn product(a: &Matrix, b: &Matrix) -> Matrix {
+    a.map(|row| std::array::from_fn(|j| (0..3).map(|k| row[k] * b[k][j]).sum()))
+}
+
+/// Rz(φ) Ry(θ) Rz(χ), in degrees.
+fn turn([theta, phi, chi]: Vector) -> Matrix {
+    let about_z = |angle: f64| {
+        let (s, c) = angle.to_radians().sin_cos();
+        [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+    };
+    let (s, c) = theta.to_radians().sin_cos();
+    let about_y = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]];
+    product(&product(&about_z(phi), &about_y), &about_z(chi))
+}
+
+/// θ and φ of a direction, in degrees.
+fn polar(v: Vector) -> [f64; 2] {
+    let across = v[0].hypot(v[1]);
+    [across.atan2(v[2]), v[1].atan2(v[0])].map(f64::to_degrees)
+}
+
+fn spherical([r, theta, phi]: Vector) -> Vector {
+    let ((st, ct), (sp, cp)) = (theta.to_radians().sin_cos(), phi.to_radians().sin_cos());
+    [r * st * cp, r * st * sp, r * ct]
+}
+
+/// Fractional coordinates in axes with x along a and z along c*, and back.
+fn axes([a, b, c, alpha, beta, gamma]: [f64; 6]) -> (Matrix, Matrix) {
+    let [ca, cb, cg] = [alpha, beta, gamma].map(|v: f64| v.to_radians().cos());
+    let sg = gamma.to_radians().sin();
+    let yz = (ca - cb * cg) / sg;
+    let zz = (1.0 - cb * cb - yz * yz).sqrt();
+    let to = [
+        [a, b * cg, c * cb],
+        [0.0, b * sg, c * yz],
+        [0.0, 0.0, c * zz],
+    ];
+    let columns: Matrix = std::array::from_fn(|j| to.map(|row| row[j]));
+    let volume = dot(columns[0], cross(columns[1], columns[2]));
+    let back =
+        [(1, 2), (2, 0), (0, 1)].map(|(i, j)| times(cross(columns[i], columns[j]), 1.0 / volume));
+    (to, back)
+}
+
+/// The free components of T and L, and of S, which has no trace, at a place of `group`.
+fn free(
+    group: &SpaceGroup,
+    centre: Vector,
+    (to, back): (&Matrix, &Matrix),
+) -> (Basis<6>, Basis<9>) {
+    let mut symmetric = [0.0; 36];
+    let mut screw = [0.0; 81];
+    for operation in group.operations() {
+        let image = operation.apply_fractional(centre);
+        let is_fixed = image.iter().zip(centre).all(|(a, b)| {
+            let apart = a - b;
+            (apart - apart.round()).abs() <= TOLERANCE
+        });
+        if !is_fixed {
+            continue;
+        }
+        let r = operation.rotation().map(|row| row.map(f64::from));
+        let r = product(&product(to, &r), back);
+        for (row, (i, j)) in INDICES.into_iter().enumerate() {
+            for (column, (k, l)) in INDICES.into_iter().enumerate() {
+                symmetric[6 * row + column] += r[i][k] * r[j][l];
+                if k != l {
+                    symmetric[6 * row + column] += r[i][l] * r[j][k];
+                }
+            }
+        }
+        let sign = dot(r[0], cross(r[1], r[2])).signum();
+        for row in 0..9 {
+            for column in 0..9 {
+                let (i, j, k, l) = (row / 3, row % 3, column / 3, column % 3);
+                let trace = if i == j && k == l { 1.0 / 3.0 } else { 0.0 };
+                screw[9 * row + column] += sign * (r[i][k] * r[j][l] - trace);
+            }
+        }
+    }
+    (directions(&symmetric), directions(&screw))
+}
+
+/// A line of a Z-matrix; atoms are counted from 0.
+struct Line {
+    values: Vec<f64>,
+    to: Vec<usize>,
+}
+
+/// The atoms of a body in the making.
+struct Shape {
+    /// Labels, empty for a point without an atom.
+    labels: Vec<String>,
+    /// Places from the centre, in the axes of the crystal.
+    arms: Vec<Vector>,
+    /// Coordinates as they are written down.
+    rows: Vec<Line>,
+    form: &'static str,
+}
+
+impl Shape {
+    fn push(&mut self, label: &str, arm: Vector, values: &[f64], to: &[usize]) {
+        self.labels.push(label.to_owned());
+        self.arms.push(arm);
+        self.rows.push(Line {
+            values: values.to_vec(),
+            to: to.to_vec(),
+        });
+    }
+
+    fn toml(&self) -> String {
+        let rows = self.rows.iter().map(|Line { values, to }| {
+            if self.form != "z_matrix" {
+                return format!("{values:?}");
+            }
+            let mut items: Vec<String> = ["distance", "angle", "torsion"]
+                .iter()
+                .zip(values)
+                .map(|(name, value)| format!("{name} = {value:?}"))
+                .collect();
+            if values.len() > 1 {
+                items.push(format!("to = {to:?}"));
+            }
+            format!("{{ {} }}", items.join(", "))
+        });
+        let rows: Vec<String> = rows.collect();
+        format!("{} = [\n    {},\n]\n", self.form, rows.join(",\n    "))
+    }
+}
+
+/// The three numbers that place an atom, with angles in degrees.
+fn own_values(own: &[Param; 3], kind: Internal, degree: f64) -> Vector {
+    let units = match kind {
+        Internal::Cartesian => [1.0; 3],
+        Internal::Cylindrical => [1.0, degree, 1.0],
+        Internal::Spherical | Internal::ZMatrix => [1.0, degree, degree],
+    };
+    std::array::from_fn(|k| own[k].item.value.get() * units[k])
+}
+
+/// Distance and angles from the origin of what is not a Z-matrix.
+fn as_spherical(values: Vector, kind: Internal) -> Vector {
+    let xyz = match kind {
+        Internal::Cartesian => values,
+        Internal::Cylindrical => {
+            let [across, phi, z] = values;
+            let (s, c) = phi.to_radians().sin_cos();
+            [across * c, across * s, z]
+        }
+        Internal::Spherical | Internal::ZMatrix => return values,
+    };
+    let [theta, phi] = polar(xyz);
+    [dot(xyz, xyz).sqrt(), theta, phi]
+}
+
+struct Builder<'a, 'l> {
+    phase: &'a Phase,
+    name: &'a str,
+    labels: &'a [String],
+    links: &'l mut Links,
+    log: &'l mut Log,
+}
+
+impl Builder<'_, '_> {
+    fn own(&self, atom: usize) -> [Param; 3] {
+        let rigid = self.phase.atoms[atom].rigid.as_ref();
+        rigid.expect("an atom of a body").own
+    }
+
+    fn refine(&mut self, name: String, param: Param, unit: Unit) {
+        if self.links.refines(param) {
+            self.links.set(&name, unit.of(param.item.value.get()));
+            self.links.refine(name, param, unit, self.log);
+        }
+    }
+
+    fn fixed(&mut self, params: &[Param], reason: &str) {
+        for param in params {
+            if self.links.refines(*param) {
+                self.log.drop(param.line, "codeword", reason);
+            }
+        }
+    }
+
+    /// The atoms of a body without satellites, in the coordinates of the file.
+    fn plain(&mut self, group: &Group, body: &str, turned: &Matrix) -> Option<Shape> {
+        let kind = group.head.kind;
+        let degree = group.degree();
+        let form = match kind {
+            Internal::Spherical => "spherical",
+            _ => "cartesian",
+        };
+        let mut shape = Shape {
+            labels: Vec::new(),
+            arms: Vec::new(),
+            rows: Vec::new(),
+            form,
+        };
+        let mut places: Vec<Vector> = Vec::new();
+        for (i, &atom) in group.members.iter().enumerate() {
+            let own = self.own(atom);
+            let values = own_values(&own, kind, degree);
+            let label = &self.labels[atom];
+            if kind != Internal::ZMatrix {
+                let place = spherical(as_spherical(values, kind));
+                shape.push(label, apply(turned, place), &values, &[]);
+                let names = if kind == Internal::Cartesian {
+                    ["x", "y", "z"]
+                } else {
+                    ["distance", "theta", "phi"]
+                };
+                let unit = if kind == Internal::Cartesian {
+                    1.0
+                } else {
+                    degree
+                };
+                let units = [1.0, unit, unit].map(Unit::scale);
+                for k in 0..3 {
+                    let name = format!("{}/{body}/{label}/{}", self.name, names[k]);
+                    self.refine(name, own[k], units[k]);
+                }
+                continue;
+            }
+            self.fixed(&own, "the program does not refine a Z-matrix");
+            let count = i.min(3);
+            let line = own[0].line;
+            let to = self.phase.atoms[atom].rigid.as_ref()?.to;
+            let mut before = Vec::new();
+            for to in &to[..count] {
+                match usize::try_from(*to) {
+                    Ok(to @ 1..) if to <= i && !before.contains(&(to - 1)) => before.push(to - 1),
+                    _ => {
+                        let reason = "the atoms it refers to are not two or three earlier ones";
+                        self.log.fatal(line, label, reason);
+                        return None;
+                    }
+                }
+            }
+            let place = z_place(&places, values, &before);
+            places.push(place);
+            shape.push(label, apply(turned, place), &place, &[]);
+        }
+        Some(shape)
+    }
+
+    /// The atoms as a Z-matrix about three points on the axes of the body.
+    fn about_axes(&mut self, group: &Group, body: &str, turned: &Matrix) -> Option<Shape> {
+        let mut shape = Shape {
+            labels: Vec::new(),
+            arms: Vec::new(),
+            rows: Vec::new(),
+            form: "z_matrix",
+        };
+        let axis = |v| apply(turned, v);
+        shape.push("", [0.0; 3], &[], &[]);
+        shape.push("", axis([0.0, 0.0, FAR]), &[FAR], &[0]);
+        shape.push("", axis([1.0, 0.0, 0.0]), &[1.0, 90.0], &[0]);
+        let kind = group.head.kind;
+        let degree = group.degree();
+        if kind == Internal::ZMatrix {
+            let reason = "a satellite of a body given as a Z-matrix";
+            self.log.fatal(group.line(), "P6", reason);
+            return None;
+        }
+        for &atom in &group.members {
+            let own = self.own(atom);
+            let label = &self.labels[atom];
+            let prefix = format!("{}/{body}/{label}", self.name);
+            let values = own_values(&own, kind, degree);
+            let place = axis(spherical(as_spherical(values, kind)));
+            let back = Unit::scale(-degree);
+            if kind == Internal::Cylindrical {
+                let [across, phi, z] = values;
+                let foot = shape.rows.len();
+                shape.push("", axis([0.0, 0.0, z]), &[z, 0.0, 0.0], &[0, 1, 2]);
+                shape.push(label, place, &[across, 90.0, -phi], &[foot, 1, 2]);
+                let height = format!("{}/{body}/{foot}/distance", self.name);
+                self.refine(height, own[2], Unit::scale(1.0));
+                self.refine(format!("{prefix}/distance"), own[0], Unit::scale(1.0));
+                self.refine(format!("{prefix}/torsion"), own[1], back);
+                continue;
+            }
+            let [r, theta, phi] = as_spherical(values, kind);
+            shape.push(label, place, &[r, theta, -phi], &[0, 1, 2]);
+            if kind == Internal::Spherical {
+                self.refine(format!("{prefix}/distance"), own[0], Unit::scale(1.0));
+                self.refine(format!("{prefix}/angle"), own[1], Unit::scale(degree));
+                self.refine(format!("{prefix}/torsion"), own[2], back);
+            } else {
+                self.fixed(&own, "a cartesian coordinate in a body with satellites");
+            }
+        }
+        Some(shape)
+    }
+
+    /// Adds the atoms of a satellite. Its z axis is the line from the second atom, or the centre,
+    /// to the first one, at which it starts; its x axis has the φ of that line and a θ of 90°
+    /// more.
+    fn satellite(
+        &mut self,
+        main: &Group,
+        group: &Group,
+        body: &str,
+        shape: &mut Shape,
+    ) -> Option<()> {
+        let placement = group.head.placement;
+        let line = placement.satellite.line;
+        let given = placement.satellite.item.value.get();
+        let numbers = [given.trunc(), (100.0 * given.fract()).round()];
+        let member = |number: f64| {
+            let atom = *main.members.get((number as usize).checked_sub(1)?)?;
+            shape.labels.iter().position(|l| *l == self.labels[atom])
+        };
+        let ends = match numbers {
+            [_, 0.0] => (member(numbers[0]), Some(0)),
+            [first, second] => (member(first), member(second)),
+        };
+        let (Some(first), Some(second)) = ends else {
+            let reason = format!("{given} does not name atoms of {body}");
+            self.log.fatal(line, "P16", reason);
+            return None;
+        };
+        let along = between(shape.arms[second], shape.arms[first]);
+        let length = dot(along, along).sqrt();
+        if first == second || length < 0.1 {
+            let reason = "a satellite needs two places apart for its axis";
+            self.log.fatal(line, "P16", reason);
+            return None;
+        }
+        let [theta, phi] = polar(along);
+        let frame = |chi: f64| turn([theta, phi, chi]);
+        // Any point off the axis can count the torsion.
+        let (side, third) = (0..shape.arms.len())
+            .map(|k| {
+                let arm = between(shape.arms[second], shape.arms[k]);
+                let normal = cross(along, arm);
+                let size = dot(arm, arm).sqrt().max(1.0e-9);
+                (dot(normal, normal).sqrt() / (size * length), k)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))?;
+        debug_assert!(side > 0.1);
+        let arm = between(shape.arms[second], shape.arms[third]);
+        let local: Vector = {
+            let axes = frame(0.0);
+            std::array::from_fn(|j| (0..3).map(|i| axes[i][j] * arm[i]).sum())
+        };
+        let zero = local[1].atan2(local[0]).to_degrees();
+
+        let degree = group.degree();
+        let kind = group.head.kind;
+        if kind == Internal::ZMatrix {
+            let reason = "a satellite given as a Z-matrix";
+            self.log.fatal(line, "P6", reason);
+            return None;
+        }
+        let chi = placement.chi.item.value.get() * degree;
+        let start = shape.arms[first];
+        let mut turns = Vec::new();
+        let turns_as_one = self.links.refines(placement.chi);
+        for &atom in &group.members {
+            let own = self.own(atom);
+            let label = &self.labels[atom];
+            let prefix = format!("{}/{body}/{label}", self.name);
+            let values = as_spherical(own_values(&own, kind, degree), kind);
+            let [r, theta, phi] = values;
+            let place = sum(start, apply(&frame(chi), spherical(values)));
+            let torsion = phi + chi - zero;
+            shape.push(
+                label,
+                place,
+                &[r, 180.0 - theta, torsion],
+                &[first, second, third],
+            );
+            let bend = Unit {
+                gain: -degree,
+                shift: 180.0,
+            };
+            let torsion_unit = |shift: f64| Unit {
+                gain: degree,
+                shift: shift - zero,
+            };
+            if kind != Internal::Spherical {
+                let reason = "a cartesian or cylindrical coordinate in a satellite";
+                self.fixed(&own, reason);
+            } else {
+                self.refine(format!("{prefix}/distance"), own[0], Unit::scale(1.0));
+                self.refine(format!("{prefix}/angle"), own[1], bend);
+                if turns_as_one {
+                    self.fixed(&own[2..], "φ of an atom next to CHI of its satellite");
+                } else {
+                    self.refine(format!("{prefix}/torsion"), own[2], torsion_unit(chi));
+                }
+            }
+            if turns_as_one {
+                self.links.set(format!("{prefix}/torsion"), torsion);
+                turns.push((format!("{prefix}/torsion"), torsion_unit(phi)));
+            }
+        }
+        self.links.refine_together(turns, placement.chi, self.log);
+        Some(())
+    }
+}
+
+/// The place that a line of a Z-matrix gives. The second atom is on +x and the third in the plane
+/// xy at y > 0, which the manual does not say; its example of urea shows it.
+fn z_place(places: &[Vector], [r, angle, torsion]: Vector, to: &[usize]) -> Vector {
+    let (s, c) = angle.to_radians().sin_cos();
+    match to {
+        [] => [0.0; 3],
+        [_] => [r, 0.0, 0.0],
+        [0, _] => [r * c, r * s, 0.0],
+        [near, _] => [places[*near][0] - r * c, r * s, 0.0],
+        [near, next, last, ..] => {
+            let along = between(places[*next], places[*near]);
+            let along = times(along, 1.0 / dot(along, along).sqrt());
+            let arm = between(places[*next], places[*last]);
+            let side = between(times(along, dot(arm, along)), arm);
+            let side = times(side, 1.0 / dot(side, side).sqrt());
+            let other = cross(side, along);
+            let (st, ct) = torsion.to_radians().sin_cos();
+            let off = sum(times(side, s * ct), times(other, s * st));
+            sum(places[*near], times(sum(off, times(along, -c)), r))
+        }
+    }
+}
+
+/// `None` with the reason in the log.
+pub fn bodies(
+    phase: &Phase,
+    name: &str,
+    labels: &[String],
+    (group, cell): (&SpaceGroup, [f64; 6]),
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<Bodies> {
+    let mut groups: Vec<Group> = Vec::new();
+    for (i, atom) in phase.atoms.iter().enumerate() {
+        let Some(rigid) = &atom.rigid else { continue };
+        let own = body_of(&atom.label)?;
+        if let Some(head) = &rigid.head {
+            groups.push(Group {
+                name: own,
+                head,
+                members: Vec::new(),
+            });
+        }
+        let group = groups.iter_mut().find(|group| group.name == own)?;
+        group.members.push(i);
+    }
+    let mut mains: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (i, group) in groups.iter().enumerate() {
+        match group.option().trunc() as i32 {
+            0 | 1 | 4 | 5 => mains.push((i, Vec::new())),
+            2 => {
+                let number = (100.0 * group.option().fract()).round() as usize;
+                let main = mains.iter_mut().find(|(k, _)| k + 1 == number);
+                let Some((_, satellites)) = main else {
+                    let reason = format!("body {number} is not an earlier one of its own");
+                    log.fatal(group.line(), "P6", reason);
+                    return None;
+                };
+                satellites.push(i);
+            }
+            3 => {
+                let reason = "a body that the program sets up from fractional coordinates";
+                log.fatal(group.line(), "P6", reason);
+                return None;
+            }
+            _ => {
+                let reason = format!("{} is no option of a body", group.option());
+                log.fatal(group.line(), "P6", reason);
+                return None;
+            }
+        }
+    }
+    let is_moving = |(i, _): &&(usize, Vec<usize>)| groups[*i].option().trunc() == 5.0;
+    let moving = mains.iter().filter(is_moving).count();
+    if moving > 1 {
+        let line = phase.control.line;
+        log.fatal(line, "P6", "more than one body with the same TLS");
+        return None;
+    }
+    let tls = Tls::read(phase, log);
+    if moving == 0 {
+        for (name, param) in &phase.user {
+            log.drop(param.line, name, "TLS without a body that has them");
+        }
+    }
+
+    let (to, back) = axes(cell);
+    let mut found = Bodies {
+        places: vec![None; phase.atoms.len()],
+        toml: Vec::new(),
+    };
+    let mut taken = labels.to_vec();
+    for (i, satellites) in &mains {
+        let main = &groups[*i];
+        let body = plain_name(main.name, "body", &taken);
+        taken.push(body.clone());
+        let placement = main.head.placement;
+        let centre = [placement.x, placement.y, placement.z];
+        let origin = centre.map(|p| super::exact(p.item.value.get()));
+        let angles = [placement.theta, placement.phi, placement.chi];
+        let degree = main.degree();
+        let turned = turn(angles.map(|p| p.item.value.get() * degree));
+        let mut builder = Builder {
+            phase,
+            name,
+            labels,
+            links,
+            log,
+        };
+        for (param, own) in angles.into_iter().zip(["theta", "phi", "chi"]) {
+            builder.refine(format!("{name}/{body}/{own}"), param, Unit::scale(degree));
+        }
+        let shape = if satellites.is_empty() && main.head.kind != Internal::Cylindrical {
+            builder.plain(main, &body, &turned)?
+        } else {
+            let mut shape = builder.about_axes(main, &body, &turned)?;
+            for satellite in satellites {
+                builder.satellite(main, &groups[*satellite], &body, &mut shape)?;
+            }
+            shape
+        };
+        let site = match SiteCoordinateModel::new(group, origin, TOLERANCE) {
+            Ok(site) => site,
+            Err(error) => {
+                log.fatal(placement.x.line, &body, error.to_string());
+                return None;
+            }
+        };
+        refine_site(
+            ["x", "y", "z"].map(|axis| format!("{name}/{body}/{axis}")),
+            centre,
+            [Unit::scale(1.0); 3],
+            &directions(site.basis()),
+            links,
+            log,
+        );
+
+        let mut toml = format!("[[body]]\nname = {body:?}\nphase = {name:?}\n");
+        writeln!(toml, "atoms = {:?}", shape.labels).ok()?;
+        writeln!(toml, "centre = {origin:?}").ok()?;
+        let angles = angles.map(|p| p.item.value.get() * degree);
+        writeln!(toml, "angles = {angles:?}").ok()?;
+        toml.push_str(&shape.toml());
+        let has_tls = main.option().trunc() == 5.0;
+        if has_tls {
+            let (t, l, s) = tls.values();
+            writeln!(toml, "tls = {{ t = {t:?}, l = {l:?}, s = {s:?} }}").ok()?;
+            let (symmetric, screw) = free(group, origin, (&to, &back));
+            for (letter, params, unit) in [("t", tls.t, 1.0), ("l", tls.l, LIBRATION * LIBRATION)] {
+                let names = COMPONENTS.map(|c| format!("{name}/{body}/{}", c.replace('u', letter)));
+                let units = [Unit::scale(unit); 6];
+                refine_site(names, params, units, &symmetric, links, log);
+            }
+            let names = SCREW.map(|s| format!("{name}/{body}/{s}"));
+            let units = std::array::from_fn(|k| Unit {
+                gain: LIBRATION,
+                shift: if k % 4 == 0 {
+                    -tls.trace() / 3.0 * LIBRATION
+                } else {
+                    0.0
+                },
+            });
+            refine_site(names, tls.s, units, &screw, links, log);
+        }
+        found.toml.push(toml);
+
+        let placed = shape.labels.iter().zip(&shape.arms);
+        for (label, arm) in placed.filter(|(label, _)| !label.is_empty()) {
+            let atom = labels.iter().position(|l| l == label)?;
+            let lengths = back.map(|row| dot(row, row).sqrt());
+            let tensor = has_tls.then(|| {
+                let u = tls.at(*arm);
+                INDICES.map(|(i, j)| dot(back[i], apply(&u, back[j])) / (lengths[i] * lengths[j]))
+            });
+            found.places[atom] = Some(Place {
+                xyz: sum(origin, apply(&back, *arm)),
+                tensor,
+            });
+        }
+    }
+    Some(found)
+}
