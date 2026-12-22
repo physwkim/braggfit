@@ -188,8 +188,6 @@ pub enum Status {
     Converged,
     NotConverged(String),
     Cancelled,
-    /// Converged, but these free parameters left their requested bounds.
-    OutOfBounds(Vec<String>),
 }
 
 /// One non-fixed parameter after refinement.

@@ -61,7 +61,7 @@ pub(crate) struct Fit<T> {
     pub covariance: Vec<f64>,
     /// Unknowns not held at a limit.
     pub active: Vec<usize>,
-    /// Unknowns held by a constraint.
+    /// Unknowns held by a limit or a constraint.
     pub held: Vec<usize>,
 }
 
@@ -72,8 +72,22 @@ struct Quadratic {
     ridge: Vec<f64>,
     /// Lowest and highest step the limits leave.
     room: Vec<[f64; 2]>,
-    /// Constraints: row · s + slack ≥ 0, zero for unknowns with a finite limit.
-    rows: Vec<(Vec<f64>, f64)>,
+    rows: Vec<Row>,
+}
+
+/// `coefficients · s + slack ≥ 0`. The limits of an unknown that takes part in a constraint are
+/// rows as well, so that no unknown is subject to both `room` and a row.
+struct Row {
+    coefficients: Vec<f64>,
+    slack: f64,
+    source: Source,
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Constraint(usize),
+    Low(usize),
+    High(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,7 +104,7 @@ struct Minimum {
     free: Vec<usize>,
     /// Factor of A over `free`.
     factor: Vec<f64>,
-    /// Constraints with a positive multiplier.
+    /// Rows with a positive multiplier.
     binding: Vec<usize>,
     /// No unknown is left on the wrong side of a limit.
     settled: bool,
@@ -185,31 +199,65 @@ impl Problem<'_> {
         let each = |f: &dyn Fn(usize, f64) -> f64| -> Vec<f64> {
             order.iter().zip(scale).map(|(&i, &s)| f(i, s)).collect()
         };
+        let shared: Vec<bool> = order
+            .iter()
+            .map(|&i| {
+                let mut terms = constraints.iter().flat_map(|k| &k.terms);
+                terms.any(|&(j, c)| j == i && c != 0.0)
+            })
+            .collect();
+        let mut rows: Vec<Row> = constraints
+            .iter()
+            .enumerate()
+            .map(|(k, constraint)| {
+                let mut coefficients = vec![0.0; m];
+                for &(i, c) in &constraint.terms {
+                    if let Some(a) = order.iter().position(|&k| k == i) {
+                        coefficients[a] += c / scale[a];
+                    }
+                }
+                Row {
+                    coefficients,
+                    slack: constraint.slack(values),
+                    source: Source::Constraint(k),
+                }
+            })
+            .collect();
+        for a in (0..m).filter(|&a| shared[a]) {
+            let ([low, high], value) = (unknowns[order[a]].limits, values[order[a]]);
+            for (slack, sign, source) in [
+                (value - low, 1.0, Source::Low(a)),
+                (high - value, -1.0, Source::High(a)),
+            ] {
+                if slack.is_finite() {
+                    let mut coefficients = vec![0.0; m];
+                    coefficients[a] = sign / scale[a];
+                    rows.push(Row {
+                        coefficients,
+                        slack,
+                        source,
+                    });
+                }
+            }
+        }
         Quadratic {
             matrix,
             gradient: each(&|i, s| normal.gradient[i] / s),
             ridge: each(&|i, _| if unknowns[i].degenerate { RIDGE } else { 0.0 }),
-            room: (order.iter().zip(scale))
-                .map(|(&i, s)| unknowns[i].limits.map(|limit| (limit - values[i]) * s))
-                .collect(),
-            rows: constraints
-                .iter()
-                .map(|constraint| {
-                    let mut row = vec![0.0; m];
-                    for &(i, c) in &constraint.terms {
-                        if let Some(a) = order.iter().position(|&k| k == i) {
-                            row[a] += c / scale[a];
-                        }
-                    }
-                    (row, constraint.slack(values))
+            room: (0..m)
+                .map(|a| match shared[a] {
+                    true => [f64::NEG_INFINITY, f64::INFINITY],
+                    false => unknowns[order[a]]
+                        .limits
+                        .map(|limit| (limit - values[order[a]]) * scale[a]),
                 })
                 .collect(),
+            rows,
         }
     }
 
     /// Levenberg-Marquardt: Marquardt, J. SIAM 11 (1963) 431, every step the minimum of the
-    /// damped quadratic form within the limits. The constraints must not share an unknown with
-    /// a finite limit.
+    /// damped quadratic form within the limits and constraints, which the start must satisfy.
     pub fn minimize<T: Sync>(
         &self,
         unknowns: &[Unknown],
@@ -234,11 +282,21 @@ impl Problem<'_> {
             let scale: Vec<f64> = order.iter().map(|&i| diagonal(i).sqrt()).collect();
             let quadratic = self.quadratic(&normal, unknowns, constraints, &values, &order, &scale);
             let finish = |end: End, newton: Option<&Minimum>, covariance, values, point| {
-                let binding = newton.map_or(&[][..], |m| &m.binding);
-                let mut held: Vec<usize> = binding
-                    .iter()
-                    .flat_map(|&k| constraints[k].terms.iter().map(|t| t.0))
+                let rows = newton.map_or(&[][..], |m| &m.binding).iter();
+                let sources = rows.map(|&k| quadratic.rows[k].source);
+                let mut held: Vec<usize> = sources
+                    .flat_map(|source| match source {
+                        Source::Constraint(k) => constraints[k].terms.iter().map(|t| t.0).collect(),
+                        Source::Low(a) | Source::High(a) => vec![order[a]],
+                    })
                     .collect();
+                if let Some(minimum) = newton {
+                    held.extend(
+                        (0..order.len())
+                            .filter(|&a| minimum.places[a] != Place::Free)
+                            .map(|a| order[a]),
+                    );
+                }
                 held.sort_unstable();
                 held.dedup();
                 Fit {
@@ -249,7 +307,13 @@ impl Problem<'_> {
                     covariance,
                     active: newton.map_or_else(
                         || order.clone(),
-                        |m| m.free.iter().map(|&a| order[a]).collect(),
+                        |m| {
+                            quadratic
+                                .active(m)
+                                .iter()
+                                .map(|&a| order[m.free[a]])
+                                .collect()
+                        },
                     ),
                     held,
                 }
@@ -317,6 +381,13 @@ impl Problem<'_> {
                             Place::High => high,
                         };
                     }
+                    for &k in &minimum.binding {
+                        match quadratic.rows[k].source {
+                            Source::Constraint(_) => {}
+                            Source::Low(a) => trial[order[a]] = unknowns[order[a]].limits[0],
+                            Source::High(a) => trial[order[a]] = unknowns[order[a]].limits[1],
+                        }
+                    }
                     trial
                 });
                 // Parameters PhaseSmith cannot evaluate are a rejected step, not an error.
@@ -376,7 +447,12 @@ impl Quadratic {
                 .map(|&i| self.gradient[i] - dot(&self.matrix[i * n..(i + 1) * n], &step))
                 .collect();
             let rows: Vec<(Vec<f64>, f64)> = (self.rows.iter())
-                .map(|(row, slack)| (free.iter().map(|&i| row[i]).collect(), *slack))
+                .map(|row| {
+                    (
+                        free.iter().map(|&i| row.coefficients[i]).collect(),
+                        row.slack,
+                    )
+                })
                 .collect();
             let (solved, binding) = constrained(&factor, &right, &rows);
             for (&i, value) in free.iter().zip(solved) {
@@ -441,20 +517,35 @@ impl Quadratic {
             .sum()
     }
 
-    /// Inverse of A over the free unknowns, given the binding constraints, in original units.
+    /// Positions in `Minimum::free` of the unknowns that no binding row fixes on its own.
+    fn active(&self, minimum: &Minimum) -> Vec<usize> {
+        let fixed: Vec<usize> = (minimum.binding.iter())
+            .filter_map(|&k| {
+                let row = &self.rows[k].coefficients;
+                let mut taking_part = minimum.free.iter().filter(|&&i| row[i] != 0.0);
+                taking_part.next().filter(|_| taking_part.next().is_none())
+            })
+            .copied()
+            .collect();
+        (0..minimum.free.len())
+            .filter(|&a| !fixed.contains(&minimum.free[a]))
+            .collect()
+    }
+
+    /// Inverse of A over the active unknowns, given the binding rows, in original units.
     fn covariance(&self, minimum: &Minimum, scale: &[f64]) -> Vec<f64> {
-        let m = minimum.free.len();
+        let (m, free) = (minimum.free.len(), &minimum.free);
         let mut inverse = inverse(&minimum.factor, m);
         for &k in &minimum.binding {
-            let row: Vec<f64> = minimum.free.iter().map(|&i| self.rows[k].0[i]).collect();
+            let row: Vec<f64> = free.iter().map(|&i| self.rows[k].coefficients[i]).collect();
             condition(&mut inverse, &row);
         }
-        for (a, &i) in minimum.free.iter().enumerate() {
-            for (b, &j) in minimum.free.iter().enumerate() {
-                inverse[a * m + b] /= scale[i] * scale[j];
-            }
-        }
-        inverse
+        let active = self.active(minimum);
+        active
+            .iter()
+            .flat_map(|&a| active.iter().map(move |&b| (a, b)))
+            .map(|(a, b)| inverse[a * m + b] / (scale[free[a]] * scale[free[b]]))
+            .collect()
     }
 }
 
@@ -590,4 +681,106 @@ fn inverse(factor: &[f64], n: usize) -> Vec<f64> {
         }
     }
     inverse
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn uniforms(seed: u64) -> impl FnMut() -> f64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// Straight lines through random limits and constraints: no feasible point near or far may
+    /// be better than the result.
+    #[test]
+    fn the_minimum_respects_limits_and_constraints_that_share_unknowns() {
+        const N: usize = 4;
+        const POINTS: usize = 40;
+        let mut both = 0;
+        for seed in 1..=300 {
+            let mut uniform = uniforms(seed);
+            let mut around = |width: f64| width * (2.0 * uniform() - 1.0);
+            let design: Vec<Vec<f64>> = (0..N)
+                .map(|_| (0..POINTS).map(|_| around(1.0)).collect())
+                .collect();
+            let model = |x: &[f64]| -> Vec<f64> {
+                (0..POINTS)
+                    .map(|i| (0..N).map(|j| design[j][i] * x[j]).sum())
+                    .collect()
+            };
+            let truth: Vec<f64> = (0..N).map(|_| around(2.0)).collect();
+            let observed = model(&truth);
+            let unknowns: Vec<Unknown> = (0..N)
+                .map(|_| Unknown {
+                    value: around(1.0),
+                    limits: [-1.0, 1.0].map(|side| match around(1.0) > 0.4 {
+                        true => side * f64::INFINITY,
+                        false => side,
+                    }),
+                    degenerate: false,
+                })
+                .collect();
+            let start: Vec<f64> = unknowns.iter().map(|u| u.value).collect();
+            let constraints: Vec<Constraint> = (0..2)
+                .map(|_| {
+                    let terms: Vec<(usize, f64)> = (0..3).map(|i| (i, around(1.0))).collect();
+                    let total: f64 = terms.iter().map(|&(i, c)| c * start[i]).sum();
+                    Constraint {
+                        offset: 0.1 * (1.0 + around(1.0)) - total,
+                        terms,
+                    }
+                })
+                .collect();
+            let problem = Problem {
+                observed: &observed,
+                sigma: &[1.0; POINTS],
+                relative: false,
+                max_iterations: 100,
+                cancel: &Cancel::default(),
+            };
+            let fit = problem
+                .minimize(&unknowns, &constraints, |x| {
+                    let columns = design
+                        .iter()
+                        .map(|values| Column {
+                            start: 0,
+                            values: values.clone(),
+                        })
+                        .collect();
+                    Ok(Point {
+                        y: model(x),
+                        columns,
+                        detail: (),
+                    })
+                })
+                .unwrap();
+            assert_eq!(fit.end, End::Converged, "seed {seed}");
+            let feasible = |x: &[f64], slack: f64| {
+                (unknowns.iter().zip(x)).all(|(u, x)| u.limits[0] <= *x && *x <= u.limits[1])
+                    && constraints.iter().all(|c| c.slack(x) >= -slack)
+            };
+            assert!(feasible(&fit.values, 1e-5), "seed {seed}");
+            let at_limit = |i: usize| unknowns[i].limits.contains(&fit.values[i]);
+            assert!(fit.active.iter().all(|&i| !at_limit(i)), "seed {seed}");
+            let tight = |c: &Constraint| c.slack(&fit.values) < 1e-5;
+            both += usize::from((0..3).any(at_limit) && constraints.iter().any(tight));
+            let best = problem.chi2(&fit.point.y);
+            for k in 0..400 {
+                let width = 10f64.powi(-(k % 4));
+                let other: Vec<f64> = fit.values.iter().map(|x| x + around(width)).collect();
+                if feasible(&other, 0.0) {
+                    let chi2 = problem.chi2(&model(&other));
+                    assert!(chi2 >= best - 1e-4, "seed {seed}: {chi2} < {best}");
+                }
+            }
+        }
+        assert!(both > 30, "only {both} cases hold a limit and a constraint");
+    }
 }

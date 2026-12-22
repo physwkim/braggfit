@@ -156,7 +156,6 @@ fn report(outcome: &Outcome) {
         Status::Converged => println!("status: converged"),
         Status::NotConverged(reason) => println!("status: NOT CONVERGED ({reason})"),
         Status::Cancelled => println!("status: CANCELLED"),
-        Status::OutOfBounds(names) => println!("status: OUT OF BOUNDS ({})", names.join(", ")),
     }
     println!("iterations: {}", outcome.iterations);
     for value in outcome.values.iter().filter(|v| v.at_bound) {

@@ -97,12 +97,27 @@ fn apply_ties(params: &Params) -> Result<Params, EngineError> {
 
 /// Refine the free parameters. The inputs are not modified.
 pub fn rietveld(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome, EngineError> {
+    check_bounds(params)?;
     settle(
         &apply_ties(params)?,
         |params| Model::new(setup)?.with_reflections(params),
         |model, params| refine(setup, model, params, None, cancel),
         |_, _| true,
     )
+}
+
+fn check_bounds(params: &Params) -> Result<(), EngineError> {
+    for (name, Param { value, state }) in params {
+        if let State::Free { min, max } = *state {
+            let (low, high) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
+            if !(low < high && low <= *value && *value <= high) {
+                return Err(EngineError::Unsupported(format!(
+                    "{name} starts at {value}, which is not within its bounds {low} to {high}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The reflections and the nodes in each bin stay fixed during a fit, so that χ² is smooth. Fit
@@ -134,6 +149,7 @@ pub fn lebail(setup: &Setup, params: &Params, cancel: &Cancel) -> Result<Outcome
     if setup.sigma().is_none() {
         return Err(EngineError::NoWeighting);
     }
+    check_bounds(params)?;
     let params = apply_ties(params)?;
     let model = Model::new(setup)?;
     for (name, param) in &params {
@@ -209,11 +225,20 @@ fn refine(
         if !model.contains(name) {
             return Err(EngineError::UnknownParameter(name.clone()));
         }
-        if matches!(param.state, State::Free { .. }) {
+        if let State::Free { min, max } = param.state {
+            let [mut low, mut high] = model.limits(name, params)?;
+            low = min.map_or(low, |min| min.max(low));
+            high = max.map_or(high, |max| max.min(high));
+            if !(low < high && (low..=high).contains(&param.value)) {
+                return Err(EngineError::Unsupported(format!(
+                    "{name} starts at {}, outside the {low} to {high} the model allows",
+                    param.value
+                )));
+            }
             free.push(name.clone());
             unknowns.push(Unknown {
                 value: param.value,
-                limits: model.limits(name, params)?,
+                limits: [low, high],
                 degenerate: false,
             });
         }
@@ -321,17 +346,11 @@ fn refine(
         fit.held.contains(&unknown) || fit.values[unknown] <= low || fit.values[unknown] >= high
     };
     let mut values = Vec::new();
-    let mut outside = Vec::new();
     for (name, param) in params {
         let value = refined[name].value;
         let (source, factor) = match &param.state {
             State::Fixed => continue,
-            State::Free { min, max } => {
-                if min.is_some_and(|m| value < m) || max.is_some_and(|m| value > m) {
-                    outside.push(name.clone());
-                }
-                (free.iter().position(|n| n == name), 1.0)
-            }
+            State::Free { .. } => (free.iter().position(|n| n == name), 1.0),
             State::Tied { source, factor, .. } => {
                 (free.iter().position(|n| n == source), factor.abs())
             }
@@ -365,8 +384,7 @@ fn refine(
         ));
     }
     let status = match fit.end {
-        End::Converged if outside.is_empty() => Status::Converged,
-        End::Converged => Status::OutOfBounds(outside),
+        End::Converged => Status::Converged,
         End::Cancelled => Status::Cancelled,
         End::Iterations => Status::NotConverged("max_iterations".into()),
         End::Stalled(distance) => Status::NotConverged(format!(

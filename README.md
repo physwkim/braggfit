@@ -30,7 +30,6 @@ Known limits:
 - The axial profile (Finger, Cox and Jephcoat) covers the diffracted beam only. Without Soller slits
   that limit the incident beam, as on the SRM 660c diffractometer, `a` comes out about
   0.00017 Å high; simulation assigns 0.00013 Å of it to the incident beam.
-- Lattice bounds are enforced; bounds on other parameters are only checked afterwards.
 - The form factors carry no anomalous terms f′ and f″.
 - The axial profile is accurate to 0.1 % of the peak height only while its span at the lowest line is
   below 14 times the FWHM (PhaseSmith integrates it with a fixed 48 points). A refinement

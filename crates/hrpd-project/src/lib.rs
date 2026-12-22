@@ -96,7 +96,7 @@ impl Project {
         hrpd_engine::calculate(&self.current.setup, &self.current.params)
     }
 
-    /// Only a converged refinement within bounds changes the project.
+    /// Only a converged refinement changes the project.
     pub fn refine(&mut self, method: Method, cancel: &Cancel) -> Result<Outcome, EngineError> {
         let snapshot = self.snapshot();
         let run = match method {
