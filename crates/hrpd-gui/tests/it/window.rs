@@ -517,7 +517,7 @@ fn a_pcr_file_is_imported_with_its_notes() {
     screen.picture("import-refused");
     screen.click("Leave out what is not supported, and say so in the notes");
     screen.click("Import file");
-    screen.until("import", |s| s.sees("Notes of the import"));
+    screen.until("import", |s| s.sees("Notes"));
     screen.settle();
     screen.picture("import-notes");
     assert!(!screen.session().view().rows.is_empty());
@@ -779,12 +779,26 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
         assert_eq!(value(&screen, "theta"), 30.0);
         let turned = [0.0, 1.5, 3.0 * 0.75_f64.sqrt()];
         near(real(&screen), turned);
+        let tie = hrpd_project::Command::SetState {
+            name: "g/Pb1/phi".into(),
+            state: hrpd_engine::State::Tied(
+                hrpd_engine::Formula::parse("3 * {g/Pb1/theta}").unwrap(),
+            ),
+        };
+        takes(&mut screen, |s| {
+            let base = s.session().view().snapshot.revision;
+            let (action, subject) = (Action::Change(vec![tie]), Subject::Window);
+            s.session().send(action, base, subject);
+        });
 
         screen.settle();
         screen.reach(list);
         screen.click(list);
         takes(&mut screen, |s| s.click("components"));
         near(real(&screen), turned);
+        let told = "no longer tied: g/Pb1/phi = 3 * {g/Pb1/theta}";
+        screen.until("note", |s| s.sees(told));
+        screen.picture("lost-tie");
         let snapshot = &screen.session().view().snapshot;
         assert!(!snapshot.params.contains_key("g/Pb1/size"));
         assert!((snapshot.params["g/Pb1/my"].value - 1.5).abs() < 1.0e-6);

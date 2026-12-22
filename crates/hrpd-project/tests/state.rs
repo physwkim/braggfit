@@ -238,6 +238,33 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
         project.execute(set(Some(magnetic(3.5)))).unwrap();
     }
 
+    // Of two ties, the one to a parameter that goes is lost, and told.
+    let mut two = magnetic(3.5);
+    let Moments::Atoms(atoms) = &mut two.moments else {
+        unreachable!()
+    };
+    let mut other = atoms[0].clone();
+    (other.name, other.image) = ("n".into(), "1/2-x,-y,1/2+z".into());
+    atoms.push(other);
+    project.execute(set(Some(two.clone()))).unwrap();
+    let tied = |formula| State::Tied(Formula::parse(formula).unwrap());
+    for (name, formula) in [("g/n/mx", "-1 * {g/m/mx}"), ("g/n/my", "0.5 * {g/n/mz}")] {
+        let (name, state) = (name.into(), tied(formula));
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    let with_ties = project.snapshot();
+    let Moments::Atoms(atoms) = &mut two.moments else {
+        unreachable!()
+    };
+    atoms[0].spherical = true;
+    project.execute(set(Some(two))).unwrap();
+    let after = project.snapshot();
+    assert_eq!(after.params["g/n/mx"].state, State::Fixed);
+    assert_eq!(after.params["g/n/my"].state, tied("0.5 * {g/n/mz}"));
+    let lost = after.lost_ties(&with_ties);
+    assert_eq!(lost, ["no longer tied: g/n/mx = -1 * {g/m/mx}"]);
+    project.execute(set(Some(magnetic(3.5)))).unwrap();
+
     let lines = |terms| Command::SetTerms {
         pattern: "n".into(),
         terms,

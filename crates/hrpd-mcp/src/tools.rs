@@ -1320,12 +1320,27 @@ impl Server {
             if commands.is_empty() {
                 return Err("nothing to change".into());
             }
+            let of_magnetic = |command: &Command| {
+                matches!(
+                    command,
+                    Command::SetMagnetic {
+                        magnetic: Some(_),
+                        ..
+                    }
+                )
+            };
+            let of_magnetic = commands.iter().any(of_magnetic);
+            let before = snapshot;
             let snapshot = project
                 .change(caller(asked.base_revision), commands)
                 .map_err(words)?;
+            let notes = match of_magnetic {
+                true => snapshot.lost_ties(&before),
+                false => Vec::new(),
+            };
             answer(&Changed {
                 revision: snapshot.revision,
-                notes: Vec::new(),
+                notes,
                 model: model(&snapshot),
                 together: Together::of(&snapshot),
                 stages: Vec::new(),

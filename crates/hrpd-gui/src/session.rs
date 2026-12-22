@@ -590,12 +590,27 @@ impl Worker {
         }
     }
 
-    fn change(&mut self, commands: Vec<Command>, caller: Caller) -> Result<(), String> {
+    fn change(&mut self, commands: Vec<Command>, caller: Caller) -> Result<Done, String> {
         let count = commands.len() as u64;
-        let changed = self.project.change(caller, commands);
-        let last = changed.map_err(words)?.revision;
+        let magnetic = |command: &Command| {
+            matches!(
+                command,
+                Command::SetMagnetic {
+                    magnetic: Some(_),
+                    ..
+                }
+            )
+        };
+        let magnetic = commands.iter().any(magnetic);
+        let changed = self.project.change(caller, commands).map_err(words)?;
+        let last = changed.revision;
         self.own.extend(last + 1 - count..=last);
-        Ok(())
+        let mut done = Done::default();
+        if magnetic {
+            let before = view::shown(&self.project, Some(last - count))?;
+            done.notes = changed.lost_ties(&before);
+        }
+        Ok(done)
     }
 
     fn start(&self, command: Command, base: u64) -> Result<Done, String> {
@@ -605,9 +620,9 @@ impl Worker {
 
     fn act(&mut self, action: Action, base: u64) -> Result<Done, String> {
         match action {
-            Action::Change(commands) => self.change(commands, self.caller(base))?,
+            Action::Change(commands) => return self.change(commands, self.caller(base)),
             Action::Replace { commands, of } => {
-                self.change(commands, self.caller_until(base, of))?;
+                return self.change(commands, self.caller_until(base, of));
             }
             Action::Bodies { asked, of } => {
                 let snapshot = view::shown(&self.project, Some(of))?;

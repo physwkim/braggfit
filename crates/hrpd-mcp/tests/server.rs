@@ -1283,11 +1283,17 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
             json!({ "base_revision": base, "changes": changes }),
         )
         .unwrap();
+    let base = shared.snapshot().revision;
+    let tie = json!([{ "name": "g/Pb/isize", "tie": "0.5 * {g/Pb/size}" }]);
+    let asked = json!({ "base_revision": base, "changes": tie });
+    client.call("set_parameters", asked).unwrap();
     let before = calculated();
     let mut atom = shown();
     assert_eq!(atom["spherical"], true);
     atom["spherical"] = json!(false);
-    set(&atom).unwrap();
+    let answer = set(&atom).unwrap();
+    let told = json!(["no longer tied: g/Pb/isize = 0.5 * {g/Pb/size}"]);
+    assert_eq!(answer["notes"], told);
     assert!(shown().get("spherical").is_none());
     assert!(!shared.snapshot().params.contains_key("g/Pb/size"));
     for (last, wanted) in [("mx", 0.0), ("my", 2.0), ("mz", 0.0), ("iz", 1.0)] {

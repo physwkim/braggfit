@@ -65,6 +65,21 @@ impl Snapshot {
         self.cuts.all(&self.experiment, pattern)
     }
 
+    /// What was tied in `before` and is not any more, with its formula. A magnetic or modulated
+    /// structure that is changed loses the ties to parameters that go with it.
+    #[must_use]
+    pub fn lost_ties(&self, before: &Self) -> Vec<String> {
+        let tied = |param: &Param| matches!(param.state, State::Tied(_));
+        let lost = before.params.iter().filter_map(|(name, was)| {
+            let State::Tied(formula) = &was.state else {
+                return None;
+            };
+            let stays = self.params.get(name).is_some_and(tied);
+            (!stays).then(|| format!("no longer tied: {name} = {formula}"))
+        });
+        lost.collect()
+    }
+
     /// The only way to give a pattern other data or regions.
     fn observe(
         &mut self,
@@ -1445,9 +1460,8 @@ fn set_modulated(
 
 /// What started anew under the same name is refined or tied again as it was, where that is allowed.
 fn keep_states(next: &mut Snapshot, current: &Snapshot) {
-    let mut tied = next.params.clone();
     for (name, was) in &current.params {
-        let (Some(param), Some(with_ties)) = (next.params.get_mut(name), tied.get_mut(name)) else {
+        let Some(param) = next.params.get_mut(name) else {
             continue;
         };
         let value = param.value;
@@ -1456,14 +1470,18 @@ fn keep_states(next: &mut Snapshot, current: &Snapshot) {
                 if min.is_none_or(|min| min <= value) && max.is_none_or(|max| value <= max) =>
             {
                 param.state = was.state.clone();
-                with_ties.state = was.state.clone();
             }
-            State::Tied(_) => with_ties.state = was.state.clone(),
+            State::Tied(_) => {
+                let anew = std::mem::replace(&mut param.state, was.state.clone());
+                // One to a parameter that is gone.
+                if hrpd_engine::check_ties(&next.params).is_err()
+                    && let Some(param) = next.params.get_mut(name)
+                {
+                    param.state = anew;
+                }
+            }
             _ => {}
         }
-    }
-    if hrpd_engine::check_ties(&tied).is_ok() {
-        next.params = tied;
     }
 }
 

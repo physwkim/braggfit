@@ -350,7 +350,12 @@ impl App {
         for answer in self.session.answers() {
             let failed = answer.result.is_err();
             match (answer.subject, answer.result) {
-                (Subject::Field(edit), Ok(_)) => self.edits.accept(&edit.key),
+                (Subject::Field(edit), Ok(done)) => {
+                    self.edits.accept(&edit.key);
+                    if !done.notes.is_empty() {
+                        self.notes = done.notes;
+                    }
+                }
                 (Subject::Field(edit), Err(reason)) => {
                     self.notice = Some((true, format!("{}: {reason}", edit.key)));
                     self.edits.refuse(edit, reason);
@@ -577,7 +582,7 @@ impl App {
         }
         if !self.notes.is_empty() {
             ui.horizontal(|ui| {
-                ui.strong("Notes of the import");
+                ui.strong("Notes");
                 if ui.button("Close the notes").clicked() {
                     self.notes.clear();
                 }
