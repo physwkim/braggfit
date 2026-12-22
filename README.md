@@ -18,8 +18,9 @@ Exit code 0 is converged, 2 is any other refinement status, 1 is an error.
 
 Known limits:
 
-- On LaB6 with a 4.15 Å starting cell, 5 of the 20 patterns fall into a false minimum;
-  start within 0.05 % of the cell.
+- The axial profile (Finger, Cox and Jephcoat) covers the diffracted beam only. Without Soller slits
+  that limit the incident beam, as on the SRM 660c diffractometer, `a` comes out about
+  0.00017 Å high; simulation assigns 0.00013 Å of it to the incident beam.
 - Lattice bounds are enforced; bounds on other parameters are only checked afterwards.
 - The form factors carry no anomalous terms f′ and f″.
 

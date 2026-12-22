@@ -7,7 +7,8 @@ file = "../data/nist660c/100a.xye"
 [instrument]
 # cos²(2·26.6°) graphite monochromator: p = 1 / (1 + cos² 2θm).
 polarization = 0.5557
-# Finger-Cox-Jephcoat S/L and H/L, held fixed.
+# Finger-Cox-Jephcoat S/L and H/L: starting values, refined as one number in the last stage.
+# 15 mm specimen and slit lengths over 217.5 and 330 mm give 0.0345 and 0.0227.
 axial = [0.02, 0.02]
 radius_mm = 217.5
 
@@ -55,3 +56,9 @@ free = ["LaB6/La/uiso", "LaB6/B/uiso", "LaB6/B/x"]
 
 [[stage]]
 free = ["pattern/U", "pattern/V"]
+
+[[stage]]
+free = ["pattern/S_L"]
+
+[parameters]
+"pattern/H_L" = { tie = "pattern/S_L" }
