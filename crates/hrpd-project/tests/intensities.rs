@@ -11,7 +11,7 @@ use hrpd_engine::{
 };
 use hrpd_project::{Command, End, Method, Project, ProjectError};
 
-use common::{project, refine};
+use common::{project, refine, sqrt};
 
 fn write(name: &str, text: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("intensities-{name}"));
@@ -89,6 +89,7 @@ fn a_pattern_becomes_a_list_and_a_twin_is_refined() {
             terms,
         })
         .unwrap();
+    project.execute(sqrt()).unwrap();
     let path = measured(&project, "twin", 0.3);
     project
         .execute(load(&path, IntensityFormat::Columns))
@@ -96,6 +97,7 @@ fn a_pattern_becomes_a_list_and_a_twin_is_refined() {
     let now = own(&project);
     assert_eq!(IntensityList::of(&now).unwrap().kind, ListKind::Crystal);
     assert_eq!((now.lines[0].wavelength, now.background_terms), (1.0, 0));
+    assert!(now.weighting.is_none());
     // The offset has gone, the extinction has stayed.
     assert_eq!(now.terms.len(), 2);
     let snapshot = project.snapshot();
