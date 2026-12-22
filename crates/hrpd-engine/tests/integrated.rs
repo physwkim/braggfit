@@ -621,13 +621,7 @@ fn taken(
     format: IntensityFormat,
     change: impl FnOnce(&mut ListFile),
 ) -> Result<(IntensityList, Pattern), EngineError> {
-    let mut own = ListFile {
-        format,
-        phase: None,
-        kind: None,
-        twins: Vec::new(),
-        half_wavelength: false,
-    };
+    let mut own = ListFile::new(format);
     change(&mut own);
     let phases = setup("general.cif", vec![1.0]).phases;
     own.take(&Intensities::parse(text, format).unwrap(), &phases)
@@ -655,6 +649,27 @@ fn the_matrix_of_a_twin_gives_the_reflections_of_its_domain() {
     assert_eq!(data.two_theta, [1.0, 2.0, 3.0]);
     assert_eq!(data.intensity, [5.0, 6.0, 7.0]);
     assert_eq!(data.sigma, Some(vec![1.0, 1.0, 2.0]));
+}
+
+#[test]
+fn weak_intensities_are_left_out_and_the_others_keep_their_numbers() {
+    let text = "1 2 0 5 1\n0 2 1 2.9 1\n1 1 2 -7 1\n1 1 1 6 2\n1 1 3 7 1\n";
+    let cut = |least| {
+        let own = taken(text, IntensityFormat::Columns, |own| {
+            own.min_over_sigma = least
+        });
+        own.unwrap()
+    };
+    let (list, data) = cut(Some(3.0));
+    assert_eq!(list.observations.len(), 5);
+    assert_eq!(data.two_theta, [1.0, 4.0, 5.0]);
+    assert_eq!(data.intensity, [5.0, 6.0, 7.0]);
+    assert_eq!(data.sigma, Some(vec![1.0, 2.0, 1.0]));
+    assert_eq!(cut(None).1.two_theta.len(), 5);
+    let said = reason(taken(text, IntensityFormat::Columns, |own| {
+        own.min_over_sigma = Some(f64::NAN);
+    }));
+    assert!(said.contains("has to be a number"), "{said}");
 }
 
 #[test]

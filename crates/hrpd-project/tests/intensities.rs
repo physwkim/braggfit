@@ -24,11 +24,8 @@ fn load(path: &Path, format: IntensityFormat) -> Command {
         pattern: "pattern".into(),
         path: path.to_owned(),
         list: ListFile {
-            format,
-            phase: None,
-            kind: None,
             twins: vec![[[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]],
-            half_wavelength: false,
+            ..ListFile::new(format)
         },
         wavelength: None,
     }

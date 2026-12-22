@@ -34,9 +34,24 @@ pub struct ListFile {
     /// [`IntensityList::half_wavelength`]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub half_wavelength: bool,
+    /// Leaves out what is below this many σ. The others keep their numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_over_sigma: Option<f64>,
 }
 
 impl ListFile {
+    #[must_use]
+    pub fn new(format: IntensityFormat) -> Self {
+        Self {
+            format,
+            phase: None,
+            kind: None,
+            twins: Vec::new(),
+            half_wavelength: false,
+            min_over_sigma: None,
+        }
+    }
+
     /// The observations in the order of the file, and their values as the data of a setup.
     pub fn take(
         &self,
@@ -89,11 +104,30 @@ impl ListFile {
             }
             all
         };
-        let mut observations = Vec::with_capacity(file.observations.len());
-        for own in &file.observations {
-            let own = own.reflections.iter();
-            observations.push(own.flat_map(|one| components(one, &mut seen)).collect());
+        let least = self.min_over_sigma.unwrap_or(f64::NEG_INFINITY);
+        if least.is_nan() {
+            return Err(unsupported("min_over_sigma has to be a number".into()));
         }
+        let mut data = Pattern {
+            two_theta: Vec::new(),
+            intensity: Vec::new(),
+            sigma: None,
+        };
+        let mut sigma = Vec::new();
+        let mut observations = Vec::with_capacity(file.observations.len());
+        for (n, own) in (1..).zip(&file.observations) {
+            let mut unused = seen.clone();
+            let is_in = own.value >= least * own.sigma;
+            let seen = if is_in { &mut seen } else { &mut unused };
+            let all = own.reflections.iter();
+            observations.push(all.flat_map(|one| components(one, seen)).collect());
+            if is_in {
+                data.two_theta.push(f64::from(n));
+                data.intensity.push(own.value);
+                sigma.push(own.sigma);
+            }
+        }
+        data.sigma = Some(sigma);
         if let Some(domain) = seen.iter().position(|seen| !seen) {
             return Err(unsupported(format!(
                 "domain {} has no reflection at the place of any in the list",
@@ -104,12 +138,6 @@ impl ListFile {
             kind,
             half_wavelength: self.half_wavelength,
             observations: Arc::new(observations),
-        };
-        let values = file.observations.iter();
-        let data = Pattern {
-            two_theta: (1..=file.observations.len()).map(|n| n as f64).collect(),
-            intensity: values.clone().map(|own| own.value).collect(),
-            sigma: Some(values.map(|own| own.sigma).collect()),
         };
         Ok((list, data))
     }
