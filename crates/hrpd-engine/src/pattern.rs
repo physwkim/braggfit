@@ -16,17 +16,21 @@ use crate::background::{Curve, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::fixed::FixedIntensities;
 use crate::form_factors::{FormFactors, form_factor};
+use crate::harmonics::Metric;
+use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, SiteNow};
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
 };
-use crate::reflections::reflections;
+use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Nodes};
 use crate::shapes::{Analytic, PeakShape, Symmetric};
 use crate::terms::{
     Condition, Effect, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape, Term,
     TermSpec, Terms, Widths,
 };
-use crate::{ELECTRON, EngineError, FEMTOMETRE, Radiation, anomalous, neutron, upstream};
+use crate::{
+    ELECTRON, EngineError, FEMTOMETRE, Radiation, anomalous, neutron, unsupported, upstream,
+};
 
 /// Free cell lengths stay within this fraction of their value, angles within one degree.
 const LATTICE_RANGE: f64 = 0.01;
@@ -38,6 +42,8 @@ const HIGHEST: f64 = 179.0;
 /// A reflection outside the data belongs to the model when its tail reaches this fraction of the
 /// highest calculated point inside them.
 const TAIL: f64 = 1.0e-4;
+/// d (Å) from which a magnetic reflection counts as the origin.
+const LONGEST: f64 = 1.0e4;
 
 pub(crate) const WAVELENGTH: &str = "pattern/wavelength";
 
@@ -74,6 +80,9 @@ enum Slot {
     UIso(usize, usize),
     /// Phase, site and allowed tensor.
     UAniso(usize, usize, usize),
+    /// Phase and index in [`MagneticModel::own`]: of a propagation vector, of a moment.
+    Wave(usize, usize),
+    Moment(usize, usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -133,7 +142,10 @@ struct PhaseModel {
     /// Index in `anomalous` for every emission line.
     set: Vec<usize>,
     warnings: Vec<String>,
+    magnetic: Option<MagneticModel>,
+    /// Of the nuclear structure. `multiplicity` and `tails` go on with the magnetic reflections.
     hkl: Vec<[i32; 3]>,
+    satellites: Vec<hrpd_magnetic::Reflection>,
     multiplicity: Vec<usize>,
     /// Largest value inside the data, for any cell the bounds allow, as a fraction of the
     /// highest calculated point; infinite for a reflection that can lie inside them.
@@ -252,16 +264,35 @@ fn tensors(
     Ok(allowed)
 }
 
-/// d-spacings (Å) and their row-major derivatives by the independent lattice parameters.
-fn spacing(phase: &PhaseModel, values: &[f64]) -> Result<(Vec<f64>, Vec<f64>), EngineError> {
+/// d-spacings (Å) and their row-major derivatives by the independent lattice parameters. `indices`
+/// are those of every reflection of the phase.
+fn spacing(
+    phase: &PhaseModel,
+    values: &[f64],
+    indices: &[[f64; 3]],
+) -> Result<(Vec<f64>, Vec<f64>), EngineError> {
     let cell = phase.lattice.to_cell(values).map_err(upstream)?;
     // Only the spacings are used; the short wavelength keeps every reflection accessible.
     let geometry =
         cw_lattice_geometry(&phase.lattice, cell, &phase.hkl, 1.0e-3).map_err(upstream)?;
-    Ok((
-        geometry.d_spacing_angstrom,
-        geometry.d_d_spacing_d_parameters,
-    ))
+    let mut d = geometry.d_spacing_angstrom;
+    let mut slopes = geometry.d_d_spacing_d_parameters;
+    let satellites = &indices[phase.hkl.len()..];
+    if !satellites.is_empty() {
+        let metric = Metric::new(cell_array(&cell));
+        let jacobian = phase.lattice.cell_jacobian(values).map_err(upstream)?;
+        for &index in satellites {
+            let (square, by_cell) = metric.q_squared(index);
+            let spacing = square.sqrt().recip();
+            d.push(spacing);
+            slopes.extend((0..values.len()).map(|j| {
+                let by = by_cell.iter().enumerate();
+                let by: f64 = by.map(|(c, by)| jacobian[c * values.len() + j] * by).sum();
+                -0.5 * spacing.powi(3) * by
+            }));
+        }
+    }
+    Ok((d, slopes))
 }
 
 /// The values of the parameters of [`Terms`] and [`Shape`], in their order.
@@ -348,6 +379,8 @@ struct Peaks {
     set: Vec<usize>,
     /// Phase and reflection within it.
     owner: Vec<(usize, usize)>,
+    /// At the Bragg angle.
+    ray: Vec<Ray>,
     /// The peak area is phase scale × factor × strength, where strength is multiplicity
     /// times |F|², or the extracted intensity at unit scale.
     factor: Vec<Effect>,
@@ -358,6 +391,16 @@ struct Peaks {
     scale: Vec<f64>,
     /// Of the Bragg angle 2θ (degrees).
     d_bragg_d_spacing: Vec<f64>,
+}
+
+/// Derivatives by a component of a propagation vector. All but that of the d-spacing are at
+/// constant 2θ, and that of the factor is relative.
+#[derive(Clone, Copy, Default)]
+struct Turn {
+    d_spacing: f64,
+    factor: f64,
+    shift: f64,
+    widths: [f64; 2],
 }
 
 /// One line over the angles the profile shape spreads it.
@@ -394,6 +437,7 @@ impl Arc {
     }
 }
 
+#[derive(Default)]
 struct Structure {
     /// Multiplicity times mean |F|², at unit scale.
     intensity: Vec<f64>,
@@ -401,6 +445,8 @@ struct Structure {
     derivatives: Vec<f64>,
     /// By the six U_ij of every site, parameter-major; empty if all sites are isotropic.
     by_tensor: Vec<f64>,
+    /// By [`MagneticModel::own`], parameter-major.
+    by_own: Vec<f64>,
 }
 
 /// Atoms whose tensor in the CIF is not one their site symmetry allows.
@@ -505,6 +551,11 @@ impl PhaseModel {
             }
         };
         warnings.extend(adapted(phase)?);
+        let magnetic = magnetic(phase, setup)?;
+        if let Some(magnetic) = &magnetic {
+            let told = magnetic.warnings.iter();
+            warnings.extend(told.map(|warning| format!("{}: {warning}", phase.name)));
+        }
         let mut anomalous: Vec<Vec<[f64; 2]>> = Vec::new();
         let set = values.into_iter().map(|values| {
             let known = anomalous.iter().position(|other| *other == values);
@@ -532,7 +583,9 @@ impl PhaseModel {
             anomalous,
             set,
             warnings,
+            magnetic,
             hkl: Vec::new(),
+            satellites: Vec::new(),
             multiplicity: Vec::new(),
             tails: Vec::new(),
             first: 0,
@@ -541,11 +594,76 @@ impl PhaseModel {
 }
 
 impl PhaseModel {
+    /// Of nuclear and magnetic reflections.
+    fn count(&self) -> usize {
+        self.hkl.len() + self.satellites.len()
+    }
+
+    fn indices(&self, own: &[f64]) -> Vec<[f64; 3]> {
+        let nuclear = self.hkl.iter().map(|hkl| hkl.map(f64::from));
+        let satellites = self.satellites.iter().map(|satellite| {
+            let wave = match &self.magnetic {
+                Some(magnetic) => magnetic.wave(satellite.wave, own),
+                None => [0.0; 3],
+            };
+            std::array::from_fn(|i| f64::from(satellite.hkl[i]) + wave[i])
+        });
+        nuclear.chain(satellites).collect()
+    }
+
+    /// What tells the reflections of a phase from each other, whatever its cell.
+    fn labels(&self) -> impl Iterator<Item = (Option<usize>, [i32; 3])> {
+        let nuclear = self.hkl.iter().map(|&hkl| (None, hkl));
+        nuclear.chain(self.satellites.iter().map(|s| (Some(s.wave), s.hkl)))
+    }
+
     /// Whether the intensities are areas of the reference line, which have every correction but
     /// that between the lines in them.
     fn has_areas(&self) -> bool {
         self.fixed.as_ref().is_some_and(FixedIntensities::areas)
     }
+}
+
+fn magnetic(phase: &Phase, setup: &Setup) -> Result<Option<MagneticModel>, EngineError> {
+    let Some(spec) = &phase.magnetic else {
+        return Ok(None);
+    };
+    let refuse = |why: &str| Err(unsupported(format!("{}: {why}", phase.name)));
+    if setup.radiation != Radiation::Neutron {
+        return refuse("a magnetic structure is for neutrons, not for X-rays");
+    }
+    if phase.intensities.is_some() {
+        return refuse("a magnetic structure needs the atoms, not a list of intensities");
+    }
+    let mut sites = Vec::new();
+    for site in &phase.structure.sites {
+        let displacement = match &site.anisotropic_displacement {
+            Some(tensor) => Displacement::Anisotropic(site_tensor(
+                phase,
+                tensor.u_cif_angstrom2,
+                site.fractional_xyz,
+            )?),
+            None => Displacement::Isotropic(site.u_iso_angstrom2.unwrap_or(DEFAULT_U_ISO)),
+        };
+        sites.push(SiteNow {
+            position: site.fractional_xyz,
+            occupancy: site.occupancy,
+            displacement,
+        });
+    }
+    let labels = phase.structure.sites.iter();
+    let operations = phase.structure.space_group.operations().iter();
+    let nuclear = Nuclear {
+        cell: phase.cell(),
+        labels: labels.map(|site| site.site_id.as_str()).collect(),
+        sites,
+        group: operations
+            .map(|operation| (operation.rotation(), operation.apply_fractional([0.0; 3])))
+            .collect(),
+    };
+    MagneticModel::new(spec, &nuclear)
+        .map(Some)
+        .map_err(|error| unsupported(format!("{}: {error}", phase.name)))
 }
 
 /// Derivatives of [`displacement::unit`] by one angle (degrees⁻¹).
@@ -749,6 +867,13 @@ impl<'a> Model<'a> {
                     ),
                 }
             }
+            for (i, own) in model.magnetic.iter().flat_map(|m| m.own.iter().enumerate()) {
+                let slot = match own.kind {
+                    Kind::Wave => Slot::Wave(p, i),
+                    Kind::Coefficient => Slot::Moment(p, i),
+                };
+                add(format!("{}/{}", phase.name, own.name), slot, own.default);
+            }
             phases.push(model);
         }
         if let Some(name) = twice {
@@ -780,7 +905,8 @@ impl<'a> Model<'a> {
             | Slot::Coordinate(..)
             | Slot::Occupancy(..)
             | Slot::UIso(..)
-            | Slot::UAniso(..) => Some(format!("{name} is not a Le Bail parameter")),
+            | Slot::UAniso(..)
+            | Slot::Moment(..) => Some(format!("{name} is not a Le Bail parameter")),
             Slot::Term(i) if self.terms.parameters[i].intensity_only => Some(format!(
                 "{name} is not a Le Bail parameter: it changes only the intensities, which the \
                  extraction leaves free"
@@ -817,6 +943,8 @@ impl<'a> Model<'a> {
                     | Slot::Occupancy(..)
                     | Slot::UIso(..)
                     | Slot::UAniso(..)
+                    | Slot::Wave(..)
+                    | Slot::Moment(..)
             )
         )
     }
@@ -835,6 +963,10 @@ impl<'a> Model<'a> {
         let (phase, rest) = name.split_once('/')?;
         let p = (self.setup.phases.iter()).position(|other| other.name == phase)?;
         let (model, structure) = (&self.phases[p], &self.setup.phases[p].structure);
+        if let Some((value, sources)) = model.magnetic.as_ref().and_then(|m| m.absent(rest)) {
+            let sources = sources.iter().map(|source| format!("{phase}/{source}"));
+            return Some(governed(name, value, &sources.collect::<Vec<_>>()));
+        }
         let (value, sources): (f64, Vec<String>) = if let Some((label, axis)) = rest.split_once('/')
         {
             let mut sites = self.setup.phases[p].atoms().iter();
@@ -901,6 +1033,7 @@ impl<'a> Model<'a> {
                 [bounds.lower()[j], bounds.upper()[j]]
             }
             Some(Slot::Wavelength) => self.wavelength_bounds(params)?,
+            Some(Slot::Wave(p, i)) => self.wave_bounds(p, i, params)?,
             Some(Slot::Term(i)) => self.terms.parameters[i].limits,
             Some(Slot::Shape(k, i)) => self.shapes[k].parameters()[i].limits,
             Some(Slot::BackgroundPart(k, i)) => {
@@ -934,6 +1067,81 @@ impl<'a> Model<'a> {
             bounds = [min.unwrap_or(bounds[0]), max.unwrap_or(bounds[1])];
         }
         Ok(bounds)
+    }
+
+    /// Between which a component of a propagation vector may move.
+    fn wave_bounds(&self, p: usize, i: usize, params: &Params) -> Result<[f64; 2], EngineError> {
+        let own = self.phases[p].magnetic.iter().flat_map(|m| &m.own).nth(i);
+        let own = own.expect("a slot of the magnetic structure");
+        let reach = own.reach.unwrap_or(f64::INFINITY);
+        let mut bounds = [own.default - reach, own.default + reach];
+        let name = format!("{}/{}", self.setup.phases[p].name, own.name);
+        if let State::Free { min, max } = params[&name].state {
+            bounds = [min.unwrap_or(bounds[0]), max.unwrap_or(bounds[1])];
+        }
+        Ok(bounds)
+    }
+
+    /// The values of [`MagneticModel::own`].
+    fn own(&self, p: usize, params: &Params) -> Result<Vec<f64>, EngineError> {
+        let own = self.phases[p].magnetic.iter().flat_map(|m| &m.own);
+        own.map(|own| {
+            value(
+                params,
+                &format!("{}/{}", self.setup.phases[p].name, own.name),
+            )
+        })
+        .collect()
+    }
+
+    fn indices(&self, p: usize, params: &Params) -> Result<Vec<[f64; 3]>, EngineError> {
+        Ok(self.phases[p].indices(&self.own(p, params)?))
+    }
+
+    /// Furthest (Å⁻¹) the bounds let every propagation vector move, in any cell of `corners`.
+    fn wave_reach(
+        &self,
+        p: usize,
+        params: &Params,
+        corners: &[[f64; 6]],
+    ) -> Result<Vec<f64>, EngineError> {
+        let Some(magnetic) = &self.phases[p].magnetic else {
+            return Ok(Vec::new());
+        };
+        let own = self.own(p, params)?;
+        let mut reach = vec![0.0; magnetic.wave_count()];
+        for i in (0..own.len()).filter(|&i| magnetic.own[i].kind != Kind::Coefficient) {
+            let [low, high] = self.wave_bounds(p, i, params)?;
+            let step = (own[i] - low).abs().max((high - own[i]).abs());
+            for (wave, reach) in reach.iter_mut().enumerate() {
+                let moved = magnetic.wave_by(wave, i).map(|v| v * step);
+                let lengths = corners
+                    .iter()
+                    .map(|&cell| Metric::new(cell).q_squared(moved).0);
+                *reach += lengths.fold(0.0, f64::max).sqrt();
+            }
+        }
+        Ok(reach)
+    }
+
+    /// The magnetic structure; `None` for a phase without one.
+    fn magnetic(&self, p: usize, params: &Params) -> Result<Option<Now>, EngineError> {
+        let Some(magnetic) = &self.phases[p].magnetic else {
+            return Ok(None);
+        };
+        let sites = (self.coordinates(p, params)?.into_iter())
+            .zip(self.site_values(p, params, "occ")?)
+            .zip(self.displacements(p, params)?);
+        let sites: Vec<SiteNow> = sites
+            .map(|((position, occupancy), displacement)| SiteNow {
+                position,
+                occupancy,
+                displacement,
+            })
+            .collect();
+        let made = magnetic.at(self.cell(p, params)?, &sites, &self.own(p, params)?);
+        made.map(Some)
+            .map_err(|error| unsupported(format!("{}: {error}", self.setup.phases[p].name)))
     }
 
     /// Names of the cell lengths of all phases.
@@ -971,7 +1179,7 @@ impl<'a> Model<'a> {
         for p in 0..self.phases.len() {
             let bounds = self.lattice_bounds(p, params)?;
             let values = self.lattice_values(p, params)?;
-            let model = &mut self.phases[p];
+            let model = &self.phases[p];
             let cell = model.lattice.to_cell(&values).map_err(upstream)?;
             let corners = bounds.corner_values().into_iter().map(|values| {
                 let cell = model.lattice.to_cell(&values).map_err(upstream)?;
@@ -979,9 +1187,25 @@ impl<'a> Model<'a> {
             });
             let corners = corners.collect::<Result<Vec<_>, EngineError>>()?;
             let group = model.lattice.space_group();
-            (model.hkl, model.multiplicity) =
-                reflections(group, cell_array(&cell), &corners, shortest, high)?;
-            model.tails = vec![f64::INFINITY; model.hkl.len()];
+            let cell = cell_array(&cell);
+            let (mut hkl, mut multiplicity) = match &model.magnetic {
+                Some(magnetic) if !magnetic.nuclear => (Vec::new(), Vec::new()),
+                _ => reflections(group, cell, &corners, shortest, high)?,
+            };
+            let mut satellites = Vec::new();
+            if let Some(magnetic) = self.magnetic(p, params)? {
+                let reach = self.wave_reach(p, params, &corners)?;
+                let reach = reach.into_iter().fold(0.0, f64::max);
+                let least = smallest_spacing(cell, &corners, shortest, high)?;
+                satellites = magnetic.reflections((least.recip() + reach).recip())?;
+                satellites.retain(|satellite| satellite.spacing < LONGEST);
+                multiplicity.extend(satellites.iter().map(|s| s.multiplicity as usize));
+            }
+            let model = &mut self.phases[p];
+            model.hkl = std::mem::take(&mut hkl);
+            model.satellites = satellites;
+            model.multiplicity = multiplicity;
+            model.tails = vec![f64::INFINITY; model.count()];
             if let Some(fixed) = &model.fixed {
                 let listed = model.hkl.iter().map(|&hkl| fixed.get(hkl));
                 model.listed = listed.collect::<Result<_, _>>()?;
@@ -998,14 +1222,16 @@ impl<'a> Model<'a> {
                 let mut flags = keep.iter();
                 values.retain(|_| *flags.next().expect("same length"));
             }
-            only(&mut phase.hkl, keep);
+            let (nuclear, magnetic) = keep.split_at(phase.hkl.len());
+            only(&mut phase.hkl, nuclear);
+            only(&mut phase.satellites, magnetic);
             only(&mut phase.multiplicity, keep);
             only(&mut phase.tails, keep);
             if phase.fixed.is_some() {
                 only(&mut phase.listed, keep);
             }
             phase.first = first;
-            first += phase.hkl.len();
+            first += phase.count();
         }
     }
 
@@ -1052,10 +1278,41 @@ impl<'a> Model<'a> {
         let x = &self.setup.data.two_theta;
         // The shift between a line's Bragg angle and its place stays below a degree.
         self.generate(params, (x[x.len() - 1] + 1.0).min(HIGHEST))?;
-        let keep = (0..self.phases.len()).map(|p| self.inside(p, params));
-        let keep = keep.collect::<Result<Vec<_>, _>>()?;
+        let keep = (0..self.phases.len()).map(|p| {
+            let kept = self.inside(p, params)?.into_iter();
+            Ok(kept
+                .zip(self.apart(p, params)?)
+                .map(|(a, b)| a && b)
+                .collect())
+        });
+        let keep = keep.collect::<Result<Vec<_>, EngineError>>()?;
         self.retain(&keep);
         self.with_nodes(params)
+    }
+
+    /// By reflection, false for a magnetic one that the Laue class puts at the place of an earlier
+    /// one of the phase: the data have the sum of the two alone.
+    fn apart(&self, p: usize, params: &Params) -> Result<Vec<bool>, EngineError> {
+        let phase = &self.phases[p];
+        let own = self.own(p, params)?;
+        // A refined propagation vector must not take them apart either.
+        let mut moved = own.clone();
+        for (i, value) in moved.iter_mut().enumerate() {
+            *value += 1.0e-3 / (1.0 + i as f64).sqrt();
+        }
+        let rotations = phase.lattice.space_group().rotations();
+        let key = |q: [f64; 3]| {
+            let images = rotations.iter().flat_map(|r| {
+                let turned: [f64; 3] =
+                    std::array::from_fn(|j| (0..3).map(|i| q[i] * f64::from(r[i][j])).sum());
+                [1.0, -1.0].map(|sign| turned.map(|v| (sign * v * 1.0e6).round() as i64))
+            });
+            images.max()
+        };
+        let mut seen = std::collections::HashSet::new();
+        let both = phase.indices(&own).into_iter().zip(phase.indices(&moved));
+        let new = both.map(|(now, then)| seen.insert((key(now), key(then))));
+        Ok(new.collect())
     }
 
     /// By reflection, whether its reference line lies inside the data.
@@ -1063,11 +1320,12 @@ impl<'a> Model<'a> {
         let x = &self.setup.data.two_theta;
         let inside = x[0]..=x[x.len() - 1];
         let values = self.values(params)?;
-        let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
+        let indices = self.indices(p, params)?;
+        let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?, &indices)?;
         let cell = self.cell(p, params)?;
         let line = self.lines(params)?[0];
         let observed = |(r, &d): (usize, &f64)| {
-            self.ray(p, r, cell, (0, line), d)
+            self.ray(p, indices[r], cell, (0, line), d)
                 .and_then(|ray| self.place(ray, &values))
                 .is_some_and(|t| inside.contains(&t.position))
         };
@@ -1093,16 +1351,30 @@ impl<'a> Model<'a> {
     fn spacing_ranges(&self, p: usize, params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
         let bounds = self.lattice_bounds(p, params)?;
         let (lower, upper) = (bounds.lower(), bounds.upper());
-        let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
+        let phase = &self.phases[p];
+        let indices = self.indices(p, params)?;
+        let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
         let mut ranges: Vec<[f64; 2]> = d.into_iter().map(|d| [d, d]).collect();
+        let mut corners = Vec::new();
         for corner in 0..1usize << lower.len() {
             let values: Vec<f64> = (0..lower.len())
                 .map(|j| [lower[j], upper[j]][corner >> j & 1])
                 .collect();
-            let (d, _) = spacing(&self.phases[p], &values)?;
+            let (d, _) = spacing(phase, &values, &indices)?;
+            corners.push(cell_array(
+                &phase.lattice.to_cell(&values).map_err(upstream)?,
+            ));
             for (range, d) in ranges.iter_mut().zip(d) {
                 *range = [range[0].min(d), range[1].max(d)];
             }
+        }
+        let reach = self.wave_reach(p, params, &corners)?;
+        for (range, satellite) in ranges[phase.hkl.len()..].iter_mut().zip(&phase.satellites) {
+            let reach = reach[satellite.wave];
+            *range = [
+                (range[0].recip() + reach).recip(),
+                (range[1].recip() - reach).max(LONGEST.recip()).recip(),
+            ];
         }
         let now = self.lines(params)?[0].wavelength;
         let [low, high] = self.wavelength_bounds(params)?;
@@ -1129,7 +1401,8 @@ impl<'a> Model<'a> {
         for (p, scale) in scales.into_iter().enumerate() {
             let scale = if blank { 1.0 } else { scale.abs() };
             let cell = self.cell(p, params)?;
-            let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?)?;
+            let indices = self.indices(p, params)?;
+            let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?, &indices)?;
             let structures = self.structures(p, &d, params)?;
             let strength = |l: usize| &structures[self.phases[p].set[l]].intensity;
             let areas = self.phases[p].has_areas();
@@ -1152,7 +1425,8 @@ impl<'a> Model<'a> {
             let mut tail = vec![0.0f64; d.len()];
             for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
                 for (l, &line) in lines.iter().enumerate() {
-                    if let Some(ray) = self.ray(p, r, cell, (l, line), d[r])
+                    let ray_at = |d| self.ray(p, indices[r], cell, (l, line), d);
+                    if let Some(ray) = ray_at(d[r])
                         && let Some((area, arc)) = draw(r, l, &ray)?
                         && start <= arc.low()
                         && arc.high() <= last
@@ -1162,7 +1436,7 @@ impl<'a> Model<'a> {
                         let height = 2.0 * area / (std::f64::consts::PI * width);
                         highest = highest.max(height * self.excess(&ray, 0.0, &at)?);
                     }
-                    let angle = |d| self.ray(p, r, cell, (l, line), d).map(|ray| ray.two_theta);
+                    let angle = |d| ray_at(d).map(|ray| ray.two_theta);
                     // Where the line is nearest to the data. Beyond 180° it does not exist.
                     let Some(lowest) = angle(long) else {
                         continue;
@@ -1175,9 +1449,7 @@ impl<'a> Model<'a> {
                             continue;
                         }
                     };
-                    let ray = self
-                        .ray(p, r, cell, (l, line), nearest)
-                        .expect("has an angle");
+                    let ray = ray_at(nearest).expect("has an angle");
                     if let Some((area, arc)) = draw(r, l, &ray)? {
                         let distance = (arc.low() - last).max(start - arc.high()).max(0.0);
                         // A Lorentzian this far from its centre.
@@ -1187,12 +1459,12 @@ impl<'a> Model<'a> {
                     }
                 }
             }
-            if let Some(&hkl) = self.phases[p].hkl.first() {
+            if let Some(&hkl) = indices.first() {
                 for (l, &line) in lines.iter().enumerate() {
                     let top = strength(l).iter().copied().fold(0.0, f64::max);
                     let ray = Ray {
                         phase: p,
-                        hkl: hkl.map(f64::from),
+                        hkl,
                         cell,
                         line,
                         source: l,
@@ -1232,19 +1504,19 @@ impl<'a> Model<'a> {
     /// Whether this model holds every reflection that `other` finds above the limit.
     pub fn covers(&self, other: &Self) -> bool {
         self.phases.iter().zip(&other.phases).all(|(own, other)| {
-            let own: std::collections::HashSet<_> = own.hkl.iter().collect();
-            let mut found = other.hkl.iter().zip(&other.tails);
-            found.all(|(hkl, &tail)| tail < TAIL || own.contains(hkl))
+            let own: std::collections::HashSet<_> = own.labels().collect();
+            let mut found = other.labels().zip(&other.tails);
+            found.all(|(label, &tail)| tail < TAIL || own.contains(&label))
         })
     }
 
-    /// Miller indices per phase.
-    pub fn reflections(&self) -> Vec<&[[i32; 3]]> {
-        self.phases.iter().map(|p| p.hkl.as_slice()).collect()
+    pub fn same_reflections(&self, other: &Self) -> bool {
+        let mut pairs = self.phases.iter().zip(&other.phases);
+        pairs.all(|(own, other)| own.labels().eq(other.labels()))
     }
 
     pub fn reflection_count(&self) -> usize {
-        self.phases.iter().map(|phase| phase.hkl.len()).sum()
+        self.phases.iter().map(PhaseModel::count).sum()
     }
 
     /// a, b, c (Å) and α, β, γ (degrees).
@@ -1254,11 +1526,11 @@ impl<'a> Model<'a> {
         Ok(cell_array(&cell.map_err(upstream)?))
     }
 
-    /// Reflection `r` of phase `p` at its Bragg angle; `None` when Bragg's law has no solution.
+    /// A reflection of phase `p` at its Bragg angle; `None` when Bragg's law has no solution.
     fn ray(
         &self,
         p: usize,
-        r: usize,
+        hkl: [f64; 3],
         cell: [f64; 6],
         (source, line): (usize, Line),
         d: f64,
@@ -1266,7 +1538,7 @@ impl<'a> Model<'a> {
         let sine = line.wavelength / (2.0 * d);
         (sine < 1.0).then(|| Ray {
             phase: p,
-            hkl: self.phases[p].hkl[r].map(f64::from),
+            hkl,
             cell,
             line,
             source,
@@ -1456,6 +1728,9 @@ impl<'a> Model<'a> {
             let xyz = self.coordinates(p, params)?;
             let occupancy = self.site_values(p, params, "occ")?;
             let displacements = self.displacements(p, params)?;
+            if let (Some(magnetic), Some(spec)) = (&self.phases[p].magnetic, &mut phase.magnetic) {
+                *spec = magnetic.refined(spec, &self.own(p, params)?);
+            }
             let cell = phase.structure.cell;
             let atoms = xyz.len();
             for (s, site) in (phase.structure.sites.iter_mut().enumerate()).take(atoms) {
@@ -1488,6 +1763,7 @@ impl<'a> Model<'a> {
                 intensity: listed.map(|value| value.unwrap_or(0.0)).collect(),
                 derivatives: vec![0.0; 6 * d.len()],
                 by_tensor: Vec::new(),
+                by_own: Vec::new(),
             }]);
         }
         if self.phases[p].sites.is_empty() {
@@ -1496,8 +1772,67 @@ impl<'a> Model<'a> {
                 self.setup.phases[p].name
             )));
         }
+        let nuclear = &d[..self.phases[p].hkl.len()];
         let sets = self.phases[p].anomalous.iter();
-        sets.map(|set| self.structure(p, d, params, set)).collect()
+        let sets = sets.map(|set| self.structure(p, nuclear, params, set));
+        let mut structures = sets.collect::<Result<Vec<_>, _>>()?;
+        if let Some(magnetic) = self.magnetic(p, params)? {
+            let satellites = &self.phases[p].satellites;
+            let strengths = execution().map_ordered(satellites.len(), 16, |r| {
+                let strength = magnetic.evaluate(&satellites[r]);
+                let by: Vec<_> = magnetic.derivatives(&strength).collect();
+                (strength.intensity, by)
+            });
+            for structure in &mut structures {
+                self.add_magnetic(p, structure, &strengths);
+            }
+        }
+        Ok(structures)
+    }
+
+    /// Goes on with the magnetic reflections in every column.
+    fn add_magnetic(
+        &self,
+        p: usize,
+        structure: &mut Structure,
+        strengths: &[(f64, Vec<(By, f64)>)],
+    ) {
+        let phase = &self.phases[p];
+        let (nuclear, count) = (phase.hkl.len(), phase.count());
+        let layout = P1ParameterLayout {
+            site_count: phase.sites.len(),
+        };
+        // Three coordinates, the occupancy and the displacement of every site after the cell.
+        let columns = 6 + 5 * phase.sites.len();
+        let wider = |values: &[f64], columns: usize| {
+            let mut all = vec![0.0; columns * count];
+            for (all, own) in all.chunks_mut(count).zip(values.chunks(nuclear.max(1))) {
+                all[..own.len()].copy_from_slice(own);
+            }
+            all
+        };
+        structure.derivatives = wider(&structure.derivatives, columns);
+        if phase.sites.iter().any(|site| site.tensors.is_some()) {
+            structure.by_tensor = wider(&structure.by_tensor, 6 * phase.sites.len());
+        }
+        let own = phase.magnetic.as_ref().map_or(0, |m| m.own.len());
+        structure.by_own = vec![0.0; own * count];
+        for (r, (intensity, slopes)) in (nuclear..).zip(strengths) {
+            structure.intensity.push(*intensity);
+            for &(by, slope) in slopes {
+                let (values, column) = match by {
+                    By::Cell(i) => (&mut structure.derivatives, i),
+                    By::Coordinate(s, axis) => {
+                        (&mut structure.derivatives, layout.coordinate(s, axis))
+                    }
+                    By::Occupancy(s) => (&mut structure.derivatives, layout.occupancy(s)),
+                    By::Isotropic(s) => (&mut structure.derivatives, layout.u_iso(s)),
+                    By::Tensor(s, c) => (&mut structure.by_tensor, 6 * s + c),
+                    By::Own(i) => (&mut structure.by_own, i),
+                };
+                values[column * count + r] += slope;
+            }
+        }
     }
 
     fn structure(
@@ -1508,6 +1843,9 @@ impl<'a> Model<'a> {
         anomalous: &[[f64; 2]],
     ) -> Result<Structure, EngineError> {
         let phase = &self.phases[p];
+        if phase.hkl.is_empty() {
+            return Ok(Structure::default());
+        }
         let cell = self.unit_cell(p, params)?;
         let geometry = cell.geometry().map_err(upstream)?;
         let s: Vec<f64> = d.iter().map(|d| 0.5 / d).collect();
@@ -1586,7 +1924,7 @@ impl<'a> Model<'a> {
             phase.lattice.space_group(),
             StructureFactorBatchView {
                 hkl: &phase.hkl,
-                multiplicity: &phase.multiplicity,
+                multiplicity: &phase.multiplicity[..d.len()],
                 fractional_xyz: &xyz,
                 occupancy: &occupancy,
                 u_iso_angstrom2: &isotropic,
@@ -1623,6 +1961,7 @@ impl<'a> Model<'a> {
             intensity: result.values.intensity,
             derivatives: result.d_intensity,
             by_tensor,
+            by_own: Vec::new(),
         })
     }
 
@@ -1660,6 +1999,7 @@ impl<'a> Model<'a> {
         peaks.ends = vec![0; self.shapes.len()];
         for p in phases {
             let spacings = &d[p];
+            let indices = self.indices(p, params)?;
             let name = &self.setup.phases[p].name;
             let cell = self.cell(p, params)?;
             let scale = match intensities {
@@ -1673,7 +2013,7 @@ impl<'a> Model<'a> {
                 let weight = line.weight / reference.weight;
                 for (r, &d) in spacings.iter().enumerate() {
                     let placed = self
-                        .ray(p, r, cell, (l, line), d)
+                        .ray(p, indices[r], cell, (l, line), d)
                         .and_then(|ray| self.place(ray, &at));
                     let Some(placed) = placed else {
                         continue;
@@ -1685,7 +2025,7 @@ impl<'a> Model<'a> {
                         // What is given is the reference line's own area, whatever the terms are.
                         true if l == 0 => self.terms.unit(),
                         true => {
-                            let Some(own) = self.ray(p, r, cell, (0, reference), d) else {
+                            let Some(own) = self.ray(p, indices[r], cell, (0, reference), d) else {
                                 continue;
                             };
                             let slope = tan(own.two_theta) / tan(ray.two_theta);
@@ -1721,7 +2061,7 @@ impl<'a> Model<'a> {
                             .push((-2.0 * tan(ray.two_theta) / d).to_degrees());
                         let shifted = Ray {
                             two_theta: position,
-                            ..ray
+                            ..ray.clone()
                         };
                         peaks.widths.push(self.terms.widths(&shifted, &at.terms));
                         peaks.position.push(position);
@@ -1731,6 +2071,7 @@ impl<'a> Model<'a> {
                         peaks.gain.push(gain);
                         peaks.set.push(self.phases[p].set[l]);
                         peaks.owner.push((p, r));
+                        peaks.ray.push(ray.clone());
                         peaks.factor.push(factor);
                     }
                 }
@@ -1738,6 +2079,93 @@ impl<'a> Model<'a> {
             peaks.ends[self.shape_of[p]] = peaks.position.len();
         }
         Ok(peaks)
+    }
+
+    /// What a component of a propagation vector does to every line but through |F|².
+    fn turning(
+        &self,
+        p: usize,
+        i: usize,
+        peaks: &Peaks,
+        params: &Params,
+        areas: bool,
+    ) -> Result<Vec<Turn>, EngineError> {
+        // In reciprocal lattice units; the error goes with its fourth power.
+        const STEP: f64 = 1.0e-3;
+        let phase = &self.phases[p];
+        let Some(magnetic) = &phase.magnetic else {
+            return Ok(Vec::new());
+        };
+        let at = self.values(params)?;
+        let reference = self.lines(params)?[0];
+        let turns = execution().map_ordered(peaks.owner.len(), 64, |peak| {
+            let (owner, r) = peaks.owner[peak];
+            if owner != p || r < phase.hkl.len() {
+                return Turn::default();
+            }
+            let wave = phase.satellites[r - phase.hkl.len()].wave;
+            let direction = magnetic.wave_by(wave, i);
+            if direction == [0.0; 3] {
+                return Turn::default();
+            }
+            let ray = &peaks.ray[peak];
+            let index = |step: f64| std::array::from_fn(|c| ray.hkl[c] + step * direction[c]);
+            let metric = Metric::new(ray.cell);
+            let square = |step: f64| metric.q_squared(index(step)).0;
+            // Exact for a quadratic form.
+            let by_square = 0.5 * (square(1.0) - square(-1.0));
+            // An area that is given is the reference line's own; the others go with their ratio.
+            let given = areas && ray.source == 0;
+            let own = match areas && !given {
+                true => {
+                    let d = square(0.0).sqrt().recip();
+                    self.ray(p, ray.hkl, ray.cell, (0, reference), d)
+                }
+                false => None,
+            };
+            let values = |steps: f64| {
+                let hkl = index(steps * STEP);
+                let ray = Ray { hkl, ..ray.clone() };
+                let relative = match &own {
+                    None => 1.0,
+                    Some(own) => {
+                        let own = Ray { hkl, ..own.clone() };
+                        self.terms.intensity(&own, &at.terms).value
+                    }
+                };
+                let widths = self.terms.widths(
+                    &Ray {
+                        two_theta: peaks.position[peak],
+                        ..ray.clone()
+                    },
+                    &at.terms,
+                );
+                [
+                    match given {
+                        true => 1.0,
+                        false => self.terms.intensity(&ray, &at.terms).value / relative,
+                    },
+                    self.terms.shift(&ray, &at.terms).value,
+                    widths.variance.value,
+                    widths.lorentzian.value,
+                ]
+            };
+            let [a, b, c, d] = [-2.0, -1.0, 1.0, 2.0].map(values);
+            let slopes: [f64; 4] =
+                std::array::from_fn(|n| (a[n] - d[n] + 8.0 * (c[n] - b[n])) / (12.0 * STEP));
+            let [intensity, ..] = values(0.0);
+            Turn {
+                d_spacing: -0.5 * by_square / square(0.0).powf(1.5),
+                factor: if intensity == 0.0 {
+                    0.0
+                } else {
+                    slopes[0] / intensity
+                },
+                shift: slopes[1],
+                widths: [slopes[2], slopes[3]],
+            }
+        });
+        Ok(turns)
     }
 
     pub fn conditions(&self) -> Vec<Condition> {
@@ -1789,12 +2217,13 @@ impl<'a> Model<'a> {
         let lines = self.lines(params)?;
         let mut arcs = Vec::new();
         for (p, phase) in self.phases.iter().enumerate() {
-            let (d, _) = spacing(phase, &self.lattice_values(p, params)?)?;
+            let indices = self.indices(p, params)?;
+            let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
             let cell = self.cell(p, params)?;
             for (l, &line) in lines.iter().enumerate() {
-                for (r, &d) in d.iter().enumerate() {
+                for (&d, &hkl) in d.iter().zip(&indices) {
                     let placed = self
-                        .ray(p, r, cell, (l, line), d)
+                        .ray(p, hkl, cell, (l, line), d)
                         .and_then(|ray| self.place(ray, &values));
                     if let Some(placed) = placed {
                         arcs.push(self.arc(placed, &values)?);
@@ -1984,7 +2413,8 @@ impl<'a> Model<'a> {
         let mut d_spacings = Vec::new();
         let mut structures = Vec::new();
         for (p, phase) in self.phases.iter().enumerate() {
-            let (d, derivatives) = spacing(phase, &self.lattice_values(p, params)?)?;
+            let lattice = self.lattice_values(p, params)?;
+            let (d, derivatives) = spacing(phase, &lattice, &self.indices(p, params)?)?;
             if matches!(intensities, Intensities::Structure) {
                 structures.push(self.structures(p, &d, params)?);
             }
@@ -2020,19 +2450,31 @@ impl<'a> Model<'a> {
                 .sum()
         };
         let wavelength = self.lines(params)?[0].wavelength;
+        let turning = entries.iter().map(|&slot| match slot {
+            Slot::Wave(p, i) => {
+                let areas = matches!(intensities, Intensities::Extracted(_));
+                self.turning(p, i, &peaks, params, areas)
+            }
+            _ => Ok(Vec::new()),
+        });
+        let turning = turning.collect::<Result<Vec<_>, _>>()?;
         let mut broadening = Vec::new();
         let rows: Vec<Option<usize>> = entries
             .iter()
-            .map(|&slot| {
+            .zip(&turning)
+            .map(|(&slot, turning)| {
                 let slope = |effect: &Effect, owner: usize| match slot {
                     Slot::Term(i) => effect.by_parameters[i],
                     Slot::Lattice(p, j) if p == owner => by_lattice(&effect.by_cell, p, j),
                     Slot::Wavelength => effect.by_wavelength / wavelength,
                     _ => 0.0,
                 };
-                let slopes: Vec<[f64; 2]> = (peaks.widths.iter().zip(&peaks.owner))
-                    .map(|(w, &(p, _))| [&w.variance, &w.lorentzian].map(|part| slope(part, p)))
-                    .collect();
+                let slopes: Vec<[f64; 2]> = match slot {
+                    Slot::Wave(..) => turning.iter().map(|turn| turn.widths).collect(),
+                    _ => (peaks.widths.iter().zip(&peaks.owner))
+                        .map(|(w, &(p, _))| [&w.variance, &w.lorentzian].map(|part| slope(part, p)))
+                        .collect(),
+                };
                 slopes.iter().any(|s| *s != [0.0; 2]).then(|| {
                     broadening.push(slopes);
                     broadening.len() - 1
@@ -2107,7 +2549,7 @@ impl<'a> Model<'a> {
         // Derivatives of |F|² (times multiplicity) by one structural parameter.
         let structural = |peak: usize, p: usize, r: usize, slot: Slot| -> f64 {
             let phase = &self.phases[p];
-            let count = phase.hkl.len();
+            let count = phase.count();
             let layout = P1ParameterLayout {
                 site_count: phase.sites.len(),
             };
@@ -2137,6 +2579,9 @@ impl<'a> Model<'a> {
                                 .sum::<f64>()
                         })
                         .sum()
+                }
+                Slot::Wave(_, i) | Slot::Moment(_, i) => {
+                    own.map_or(0.0, |own| own.by_own[i * count + r])
                 }
                 _ => 0.0,
             }
@@ -2203,7 +2648,7 @@ impl<'a> Model<'a> {
                 }),
                 Slot::Lattice(p, j) => {
                     let independent = self.phases[p].lattice_names.len();
-                    let count = self.phases[p].hkl.len();
+                    let count = self.phases[p].count();
                     let mut values = accumulate(p, &|peak, p, r| {
                         let d_spacing = d_spacings[p][r * independent + j];
                         // The cell enters |F|² only through sin θ/λ = 1/(2d), via f and the
@@ -2232,10 +2677,28 @@ impl<'a> Model<'a> {
                     widen(&mut values, w);
                     values
                 }
+                Slot::Wave(p, _) => {
+                    let mut values = accumulate(p, &|peak, p, r| {
+                        let turn = &turning[w][peak];
+                        let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
+                        let d_bragg = peaks.d_bragg_d_spacing[peak] * turn.d_spacing;
+                        let d_factor = factor.value * turn.factor + factor.by_two_theta * d_bragg;
+                        let structure = structural(peak, p, r, slot);
+                        (
+                            peaks.scale[p]
+                                * (d_factor * peaks.strength[peak]
+                                    + factor.value * peaks.gain[peak] * structure),
+                            d_bragg * (1.0 + shift.by_two_theta) + turn.shift,
+                        )
+                    });
+                    widen(&mut values, w);
+                    values
+                }
                 Slot::Coordinate(p, ..)
                 | Slot::Occupancy(p, _)
                 | Slot::UIso(p, _)
-                | Slot::UAniso(p, ..) => accumulate(p, &|peak, p, r| {
+                | Slot::UAniso(p, ..)
+                | Slot::Moment(p, _) => accumulate(p, &|peak, p, r| {
                     (
                         peaks.scale[p]
                             * peaks.factor[peak].value
@@ -2525,7 +2988,8 @@ mod tests {
                 .with_reflections(&params)
                 .unwrap();
             let lattice = model.lattice_values(0, &params).unwrap();
-            let (d, _) = spacing(&model.phases[0], &lattice).unwrap();
+            let (d, _) =
+                spacing(&model.phases[0], &lattice, &model.phases[0].indices(&[])).unwrap();
             model.structures(0, &d, &params).unwrap()[0]
                 .intensity
                 .clone()
@@ -2966,7 +3430,12 @@ mod tests {
             .unwrap()
             .with_reflections(&params)
             .unwrap();
-        let (d, _) = spacing(&model.phases[0], &model.lattice_values(0, &params).unwrap()).unwrap();
+        let (d, _) = spacing(
+            &model.phases[0],
+            &model.lattice_values(0, &params).unwrap(),
+            &model.phases[0].indices(&[]),
+        )
+        .unwrap();
         let strengths = model
             .structures(0, &d, &params)
             .unwrap()
@@ -3012,6 +3481,161 @@ mod tests {
         let mut setup = setup(Sampling::Point);
         setup.radiation = Radiation::Neutron;
         check_setup(&setup, &Intensities::Structure, true);
+    }
+
+    fn magnetic(waves: &[[f64; 3]], nuclear: bool) -> crate::Magnetic {
+        let factor = crate::MagneticFormFactor(vec![crate::RadialTerm {
+            weight: 1.0,
+            order: 0,
+            gaussians: [[0.4, 12.0], [0.35, 5.0], [0.27, 0.8]],
+            constant: -0.02,
+        }]);
+        let atom = |name: &str, site: &str, along: f64| crate::MagneticAtom {
+            name: name.into(),
+            site: site.into(),
+            image: "x,y,z".into(),
+            form_factor: factor.clone(),
+            moments: (0..waves.len())
+                .map(|w| crate::FourierMoment {
+                    real: [2.1 * along, 1.0 + 0.3 * w as f64, 0.7],
+                    imaginary: match waves[w].iter().all(|k| (2.0 * k).fract() == 0.0) {
+                        true => [0.0; 3],
+                        false => [0.6, -1.4 * along, 0.5],
+                    },
+                })
+                .collect(),
+        };
+        crate::Magnetic {
+            nuclear,
+            waves: waves.to_vec(),
+            operations: Vec::new(),
+            moments: crate::Moments::Atoms(vec![atom("one", "Pb1", 1.0), atom("two", "O1", -0.8)]),
+        }
+    }
+
+    /// Everything that depends on the direction of a reflection.
+    fn directional(waves: &[[f64; 3]], nuclear: bool) -> Setup {
+        let mut setup = setup(Sampling::Point);
+        setup.radiation = Radiation::Neutron;
+        setup.phases[0]
+            .set_anisotropic(|label| label == "Pb1")
+            .unwrap();
+        setup.phases[0].magnetic = Some(magnetic(waves, nuclear));
+        setup
+    }
+
+    #[test]
+    fn magnetic_derivatives_match_finite_differences() {
+        for (waves, nuclear) in [
+            (&[[0.0; 3]][..], true),
+            (&[[0.5, 0.0, 0.5]], true),
+            (&[[0.13, 0.21, 0.0], [0.0, 0.0, 0.32]], true),
+            (&[[0.13, 0.21, 0.37]], false),
+        ] {
+            let mut setup = directional(waves, nuclear);
+            let second = Line {
+                wavelength: 1.004 * setup.lines[0].wavelength,
+                weight: 0.5,
+                ..setup.lines[0]
+            };
+            setup.lines.push(second);
+            check_setup(&setup, &Intensities::Structure, true);
+            check_setup(&setup, &Intensities::Extracted(&[]), false);
+        }
+    }
+
+    /// Of multiplicity × |F|² and of the d-spacings, by every parameter.
+    #[test]
+    fn magnetic_strengths_and_spacings_have_their_derivatives() {
+        let setup = directional(&[[0.13, 0.21, 0.0], [0.0, 0.5, 0.0]], true);
+        let params = initial_parameters(&setup).unwrap();
+        let model = Model::new(&setup).unwrap();
+        let model = model.with_reflections(&params).unwrap();
+        let phase = &model.phases[0];
+        let count = phase.count();
+        let values = |params: &Params| {
+            let lattice = model.lattice_values(0, params).unwrap();
+            let indices = model.indices(0, params).unwrap();
+            let (d, _) = spacing(phase, &lattice, &indices).unwrap();
+            let strength = model.structures(0, &d, params).unwrap().remove(0).intensity;
+            (strength, d)
+        };
+        let (_, d) = values(&params);
+        let own = model.structures(0, &d, &params).unwrap().remove(0);
+        let jacobian = {
+            let values = model.lattice_values(0, &params).unwrap();
+            phase.lattice.cell_jacobian(&values).unwrap()
+        };
+        let layout = P1ParameterLayout {
+            site_count: phase.sites.len(),
+        };
+        let mut seen = 0;
+        for (name, entry) in &model.entries {
+            let at = |r: usize, column: usize| own.derivatives[column * count + r];
+            let analytic: Vec<f64> = match entry.slot {
+                Slot::Lattice(_, j) => (0..count)
+                    .map(|r| (0..6).map(|c| jacobian[c * 3 + j] * at(r, c)).sum())
+                    .collect(),
+                Slot::Coordinate(_, s, k) => (0..count)
+                    .map(|r| at(r, layout.coordinate(s, phase.sites[s].directions[k].0)))
+                    .collect(),
+                Slot::Occupancy(_, s) => (0..count).map(|r| at(r, layout.occupancy(s))).collect(),
+                Slot::UIso(_, s) => (0..count).map(|r| at(r, layout.u_iso(s))).collect(),
+                Slot::UAniso(_, s, k) => {
+                    own.by_tensor[(6 * s + k) * count..(6 * s + k + 1) * count].to_vec()
+                }
+                Slot::Wave(_, i) | Slot::Moment(_, i) => {
+                    own.by_own[i * count..(i + 1) * count].to_vec()
+                }
+                _ => continue,
+            };
+            seen += 1;
+            let step = 1.0e-3 * params[name].value.abs().max(0.1);
+            let at = |steps: f64| {
+                let mut moved = params.clone();
+                moved.get_mut(name).unwrap().value += steps * step;
+                values(&moved)
+            };
+            let around = [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0].map(at);
+            let slope = |of: &dyn Fn(usize) -> f64| {
+                let [a, b, c, d, e, f] = std::array::from_fn(of);
+                (f - a + 9.0 * (b - e) + 45.0 * (d - c)) / (60.0 * step)
+            };
+            let largest = analytic.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            let worst = (0..count)
+                .map(|r| (slope(&|n: usize| around[n].0[r]) - analytic[r]).abs())
+                .fold(0.0, f64::max);
+            println!("{name:<16} {:.1e}", worst / largest);
+            assert!(largest > 0.0 && worst < 1.0e-6 * largest, "{name}");
+            let peaks = Peaks {
+                owner: (0..count).map(|r| (0, r)).collect(),
+                position: vec![30.0; count],
+                ray: (model.indices(0, &params).unwrap().iter())
+                    .map(|&hkl| Ray {
+                        phase: 0,
+                        hkl,
+                        cell: model.cell(0, &params).unwrap(),
+                        line: setup.lines[0],
+                        source: 0,
+                        two_theta: 30.0,
+                    })
+                    .collect(),
+                ..Peaks::default()
+            };
+            if let Slot::Wave(p, i) = entry.slot {
+                let turns = model.turning(p, i, &peaks, &params, false).unwrap();
+                for (r, turn) in turns.iter().enumerate() {
+                    let numeric = slope(&|n: usize| around[n].1[r]);
+                    let scale = d[r].powi(2);
+                    assert!(
+                        (numeric - turn.d_spacing).abs() < 1.0e-6 * scale,
+                        "{name} {r}"
+                    );
+                }
+            }
+        }
+        // A wave on the zone boundary stays there.
+        assert_eq!(seen, 3 + 9 + 3 + 2 + 6 + 3 + 18);
     }
 
     #[test]
@@ -3072,7 +3696,12 @@ mod tests {
             .with_reflections(&params)
             .unwrap();
         let phase = &model.phases[0];
-        let (d, _) = spacing(phase, &model.lattice_values(0, &params).unwrap()).unwrap();
+        let (d, _) = spacing(
+            phase,
+            &model.lattice_values(0, &params).unwrap(),
+            &phase.indices(&[]),
+        )
+        .unwrap();
         let structures = model.structures(0, &d, &params).unwrap();
         assert_eq!(phase.set, sets);
         let sites = setup.phases[0].sites();

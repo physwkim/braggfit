@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::displacement;
 use crate::form_factors::FormFactor;
+use crate::magnetic::Magnetic;
 use crate::neutron::ScatteringLength;
 use crate::restraints::{Covariance, Restrained};
 use crate::{
@@ -45,6 +46,8 @@ pub struct Phase {
     /// Intensities in place of those of the atoms, which then have no parameters. A Le Bail fit
     /// has no use for them.
     pub intensities: Option<Listing>,
+    /// For neutrons. Positions, occupancies, displacements, cell and scale are those of the phase.
+    pub magnetic: Option<Magnetic>,
 }
 
 impl Phase {
@@ -81,6 +84,7 @@ impl Phase {
             particle_um: None,
             shape: None,
             intensities: None,
+            magnetic: None,
         })
     }
 }
@@ -100,14 +104,19 @@ impl Phase {
         !name.is_empty() && name.chars().all(valid) && name != "pattern"
     }
 
-    /// Same symmetry and atoms, wherever these are.
+    /// Same symmetry and atoms, wherever these are, and no two magnetic structures.
     pub(crate) fn same_structure(&self, other: &Self) -> bool {
+        let magnetic = (&self.magnetic, &other.magnetic);
         let (own, other) = (&self.structure, &other.structure);
         let mut pairs = own.sites.iter().zip(&other.sites);
         own.space_group == other.space_group
             && own.sites.len() == other.sites.len()
             && pairs
                 .all(|(a, b)| (&a.site_id, &a.element_symbol) == (&b.site_id, &b.element_symbol))
+            && match magnetic {
+                (Some(own), Some(other)) => own.same_structure(other),
+                _ => true,
+            }
     }
 
     /// Chooses the atoms, by label, with an anisotropic displacement; from a CIF these are the
@@ -282,7 +291,7 @@ pub enum Radiation {
         /// `p + (1-p) cos² 2θ`; 0.5 is unpolarized.
         polarization: f64,
     },
-    /// Constant wavelength, nuclear scattering alone.
+    /// Constant wavelength, nuclear scattering and, of phases with [`Phase::magnetic`], magnetic scattering.
     Neutron,
 }
 

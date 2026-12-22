@@ -409,7 +409,7 @@ impl<'a> Stack<'a> {
 
     pub fn same_reflections(&self, other: &Self) -> bool {
         let mut pairs = self.parts.iter().zip(&other.parts);
-        pairs.all(|(own, other)| own.model.reflections() == other.model.reflections())
+        pairs.all(|(own, other)| own.model.same_reflections(&other.model))
     }
 
     pub fn nodes_serve(&self, params: &Params) -> Result<bool, EngineError> {

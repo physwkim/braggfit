@@ -3,7 +3,7 @@
 use crate::model::{Fraction, Setup};
 use crate::pattern::Contents;
 use crate::sampling::gauss_legendre;
-use crate::{EngineError, Radiation, anomalous};
+use crate::{EngineError, Phase, Radiation, anomalous};
 
 /// Classical electron radius (Å).
 const RADIUS: f64 = 2.817_940_3e-5;
@@ -73,6 +73,11 @@ impl Mixture {
     }
 }
 
+/// The magnetic lines alone belong to the mass of another phase.
+fn has_mass(phase: &Phase) -> bool {
+    phase.magnetic.as_ref().is_none_or(|m| m.nuclear)
+}
+
 /// What does not change in a refinement.
 pub(crate) struct Quantities<'a> {
     setup: &'a Setup,
@@ -110,7 +115,7 @@ impl<'a> Quantities<'a> {
         }
         // A phase of given intensities has a scale that says nothing about its mass.
         let given = setup.phases.iter().any(|phase| phase.intensities.is_some());
-        if setup.phases.len() < 2 || given {
+        if setup.phases.iter().filter(|p| has_mass(p)).count() < 2 || given {
             return Ok(None);
         }
         let atoms = setup.phases.iter().map(|phase| {
@@ -148,6 +153,7 @@ impl<'a> Quantities<'a> {
             radius: Vec::new(),
         };
         for (p, Contents { scale, volume, .. }) in contents.iter().enumerate() {
+            let scale = if has_mass(&phases[p]) { *scale } else { 0.0 };
             // Taylor (1991), eq. (8).
             mixture.mass.push(scale * total(p, 0) * volume);
             mixture.volume.push(scale * volume * volume);
@@ -169,6 +175,9 @@ impl<'a> Quantities<'a> {
         let mut warnings = Vec::new();
         let mut fractions = Vec::new();
         for ((phase, part), [through, back]) in phases.iter().zip(parts).zip(factors) {
+            if !has_mass(phase) {
+                continue;
+            }
             if (through / back - 1.0).abs() > BY_ANGLE {
                 warnings.push(format!(
                     "{}: the particles are too coarse for one microabsorption factor, {through:.3} \
@@ -194,7 +203,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::{Line, Phase, Sampling};
+    use crate::{Line, Sampling};
 
     /// Sample 1g of Madsen et al. (2001): weighed percentages, and the number of formula units
     /// with their mass in the cell of volume V.

@@ -19,14 +19,9 @@ pub(crate) fn reflections(
     wavelength: f64,
     high: f64,
 ) -> Result<(Vec<[i32; 3]>, Vec<usize>), EngineError> {
-    let growth = growth(cell, corners);
-    if !growth.is_finite() {
-        return Err(EngineError::Unsupported(
-            "the limits of the cell angles include a cell without a volume".into(),
-        ));
-    }
+    let shortest = smallest_spacing(cell, corners, wavelength, high)?;
     let spacing = |two_theta: f64| wavelength / (2.0 * (0.5 * two_theta).to_radians().sin());
-    let shortest = spacing(high) / growth;
+    let growth = growth(cell, corners);
     let geometry = unit_cell(cell).geometry().map_err(upstream)?;
     // Half the lattice points of the limiting sphere, for the mates are one.
     let count =
@@ -64,6 +59,23 @@ pub(crate) fn reflections(
         .into_iter()
         .map(|reflection| (reflection.hkl, reflection.multiplicity))
         .unzip())
+}
+
+/// The shortest d-spacing (Å) in `cell` of a reflection below `high` (degrees 2θ) in some cell
+/// between `corners`.
+pub(crate) fn smallest_spacing(
+    cell: [f64; 6],
+    corners: &[[f64; 6]],
+    wavelength: f64,
+    high: f64,
+) -> Result<f64, EngineError> {
+    let growth = growth(cell, corners);
+    if !growth.is_finite() {
+        return Err(EngineError::Unsupported(
+            "the limits of the cell angles include a cell without a volume".into(),
+        ));
+    }
+    Ok(wavelength / (2.0 * (0.5 * high).to_radians().sin()) / growth)
 }
 
 /// How many times longer a d spacing can be in the box of cells between `corners` than in `cell`.

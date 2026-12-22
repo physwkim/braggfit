@@ -1,0 +1,1608 @@
+//! Magnetic structure of a phase in terms of the sites of its nuclear one. The intensity itself
+//! is that of `hrpd_magnetic`.
+
+use std::f64::consts::TAU;
+
+use hrpd_magnetic as magnetic;
+use magnetic::{Complex64, ModeParameter, Operation, Part, SitePart};
+use serde::{Deserialize, Serialize};
+
+use crate::displacement::{self, Displacement};
+use crate::{EngineError, unsupported};
+
+/// Two positions are the same within this part of an axis, as in `hrpd_magnetic`.
+const TOLERANCE: f64 = 1.0e-3;
+/// Part of the largest component by which a moment may miss the site symmetry.
+const ROUNDING: f64 = 2.0e-3;
+/// Reach of a refined propagation vector in each component, unless its parameter has limits.
+const REACH: f64 = 0.01;
+
+/// Moments (μ_B) of a phase of a neutron pattern. The cell and the position, occupancy and
+/// displacement of an atom are those of the phase.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Magnetic {
+    /// Without it the phase has its magnetic reflections alone.
+    #[serde(default = "both")]
+    pub nuclear: bool,
+    /// Propagation vectors, one of each pair k and −k, in reciprocal lattice units.
+    pub waves: Vec<[f64; 3]>,
+    /// Generators of the magnetic group, as `x,-y+1/2,z,-1` with −1 for time reversal, or in the
+    /// superspace form `x1,-x2,x3,-x4+1/2,1`. Each is an operation of the space group.
+    #[serde(default)]
+    pub operations: Vec<String>,
+    pub moments: Moments,
+}
+
+impl Magnetic {
+    /// The same but for the values that a refinement moves.
+    pub(crate) fn same_structure(&self, other: &Self) -> bool {
+        let still = |magnetic: &Self| {
+            let mut still = magnetic.clone();
+            still.waves.fill([0.0; 3]);
+            match &mut still.moments {
+                Moments::Atoms(atoms) => {
+                    for atom in atoms {
+                        atom.moments.fill(FourierMoment::default());
+                    }
+                }
+                Moments::Modes(sites) => {
+                    for mode in sites.iter_mut().flat_map(|site| &mut site.modes) {
+                        (mode.real, mode.imaginary) = (0.0, 0.0);
+                    }
+                }
+            }
+            still
+        };
+        still(self) == still(other)
+    }
+}
+
+fn both() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Moments {
+    Atoms(Vec<MagneticAtom>),
+    /// Coefficients of basis vectors, one entry per orbit.
+    Modes(Vec<MagneticSite>),
+}
+
+/// One atom of each orbit of the magnetic group.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MagneticAtom {
+    /// In the names of its parameters.
+    pub name: String,
+    /// Label of the atom in the phase.
+    pub site: String,
+    /// The operation of the space group that takes the atom of the phase to this one.
+    #[serde(default = "in_place")]
+    pub image: String,
+    pub form_factor: MagneticFormFactor,
+    /// One per propagation vector.
+    pub moments: Vec<FourierMoment>,
+}
+
+fn in_place() -> String {
+    "x,y,z".into()
+}
+
+/// Of a moment `real`·cos(2πk·R) + `imaginary`·sin(2πk·R) in the cell at R, along unit vectors
+/// parallel to a, b, c: a sine wave of amplitude 2 has a largest moment of 2 μ_B.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FourierMoment {
+    pub real: [f64; 3],
+    #[serde(default)]
+    pub imaginary: [f64; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MagneticSite {
+    pub name: String,
+    pub site: String,
+    /// Operations of the space group that take the atom of the phase to each atom of the orbit.
+    pub images: Vec<String>,
+    pub form_factor: MagneticFormFactor,
+    pub modes: Vec<BasisVector>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BasisVector {
+    /// Which of the propagation vectors, from 0.
+    #[serde(default)]
+    pub wave: usize,
+    /// `[real, imaginary]` of the three components at each image.
+    pub amplitudes: Vec<[[f64; 2]; 3]>,
+    /// Coefficient.
+    pub real: f64,
+    #[serde(default)]
+    pub imaginary: f64,
+}
+
+/// Σ weight · ⟨j_order⟩, with the coefficients themselves: a setup needs no table to be read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MagneticFormFactor(pub Vec<RadialTerm>);
+
+/// ⟨j_0⟩ = Σ A exp(−a s²) + D and ⟨j_l⟩ = s² (Σ A exp(−a s²) + D), s = sin θ / λ (Brown,
+/// International Tables C, 4.4.5).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RadialTerm {
+    pub weight: f64,
+    pub order: u8,
+    /// `[A, a]`, a in Å².
+    pub gaussians: [[f64; 2]; 3],
+    pub constant: f64,
+}
+
+impl MagneticFormFactor {
+    /// ⟨j0⟩ + c2 ⟨j2⟩ of an ion in a table as `scripts/fetch-magnetic-form-factors.sh` makes it,
+    /// or with lines `ion order A a B b C c D`.
+    pub fn from_table(table: &str, ion: &str, c2: f64) -> Result<Self, EngineError> {
+        let table = magnetic::Table::parse(table).map_err(refusal)?;
+        let term = |weight, order| {
+            let found = table.integral(ion, order).map_err(refusal)?;
+            Ok(RadialTerm {
+                weight,
+                order,
+                gaussians: found.gaussians,
+                constant: found.constant,
+            })
+        };
+        let mut terms = vec![term(1.0, 0)?];
+        if c2 != 0.0 {
+            terms.push(term(c2, 2)?);
+        }
+        Ok(Self(terms))
+    }
+
+    fn prepared(&self) -> Result<magnetic::FormFactor, EngineError> {
+        let finite = |t: &RadialTerm| {
+            let numbers = t.gaussians.as_flattened().iter();
+            (numbers.chain([&t.weight, &t.constant])).all(|v| v.is_finite())
+        };
+        if self.0.is_empty() || !self.0.iter().all(finite) {
+            return Err(unsupported("a magnetic form factor without numbers".into()));
+        }
+        Ok(magnetic::FormFactor(
+            (self.0.iter())
+                .map(|term| {
+                    let integral = magnetic::RadialIntegral {
+                        order: term.order,
+                        gaussians: term.gaussians,
+                        constant: term.constant,
+                    };
+                    (term.weight, integral)
+                })
+                .collect(),
+        ))
+    }
+}
+
+fn refusal(error: magnetic::Error) -> EngineError {
+    unsupported(format!("magnetic structure: {error}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Kind {
+    Wave,
+    Coefficient,
+}
+
+/// A parameter of the magnetic structure alone.
+#[derive(Clone, Debug)]
+pub(crate) struct Own {
+    /// After the name of the phase.
+    pub(crate) name: String,
+    pub(crate) default: f64,
+    pub(crate) kind: Kind,
+    /// Distance from `default`.
+    pub(crate) reach: Option<f64>,
+}
+
+/// An atom whose position, occupancy and displacement are those of a site of the phase.
+#[derive(Clone, Debug)]
+struct Carrier {
+    site: usize,
+    image: Operation,
+    form_factor: magnetic::FormFactor,
+}
+
+/// A quantity of the structure as a sum of parameters.
+#[derive(Clone, Debug)]
+struct Tied {
+    name: String,
+    reference: f64,
+    /// Parameter and weight.
+    by: Vec<(usize, f64)>,
+}
+
+/// What a site of the phase is at the values of its parameters.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SiteNow {
+    pub(crate) position: [f64; 3],
+    pub(crate) occupancy: f64,
+    pub(crate) displacement: Displacement,
+}
+
+/// What an intensity is differentiated by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum By {
+    Cell(usize),
+    Coordinate(usize, usize),
+    Occupancy(usize),
+    Isotropic(usize),
+    Tensor(usize, usize),
+    Own(usize),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MagneticModel {
+    pub(crate) nuclear: bool,
+    pub(crate) own: Vec<Own>,
+    generators: Vec<Operation>,
+    /// Three per propagation vector, then the moment components or coefficients.
+    waves: Vec<Tied>,
+    raw: Vec<Tied>,
+    carriers: Vec<Carrier>,
+    modes: Option<Vec<ModeSite>>,
+    pub(crate) warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct ModeSite {
+    images: Vec<Operation>,
+    modes: Vec<(usize, magnetic::Amplitudes)>,
+}
+
+enum Built {
+    Atoms(magnetic::Structure),
+    Modes(magnetic::ModeStructure),
+}
+
+/// The structure at some values of the parameters.
+pub(crate) struct Now {
+    built: Built,
+    /// Of every derivative of `hrpd_magnetic`, what it adds to.
+    targets: Vec<Vec<(By, f64)>>,
+}
+
+impl Now {
+    pub(crate) fn reflections(
+        &self,
+        smallest: f64,
+    ) -> Result<Vec<magnetic::Reflection>, EngineError> {
+        match &self.built {
+            Built::Atoms(built) => built.reflections(smallest),
+            Built::Modes(built) => built.reflections(smallest),
+        }
+        .map_err(refusal)
+    }
+
+    pub(crate) fn evaluate(&self, reflection: &magnetic::Reflection) -> magnetic::Strength {
+        match &self.built {
+            Built::Atoms(built) => built.evaluate(reflection),
+            Built::Modes(built) => built.evaluate(reflection),
+        }
+    }
+
+    /// Derivatives of the intensity, each perhaps in several parts.
+    pub(crate) fn derivatives<'a>(
+        &'a self,
+        strength: &'a magnetic::Strength,
+    ) -> impl Iterator<Item = (By, f64)> + 'a {
+        (self.targets.iter().zip(&strength.intensity_by))
+            .flat_map(|(targets, &slope)| targets.iter().map(move |&(by, w)| (by, w * slope)))
+    }
+}
+
+/// An operation of the magnetic group with what it does to each wave.
+#[derive(Clone, Debug)]
+struct Member {
+    rotation: [[i32; 3]; 3],
+    translation: [f64; 3],
+    reverses_time: bool,
+    actions: Vec<Action>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Action {
+    sign: i32,
+    along: [f64; 3],
+    constant: f64,
+}
+
+fn from_integer(value: f64) -> f64 {
+    (value - value.round()).abs()
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|i| a[i] * b[i]).sum()
+}
+
+fn cis(turns: f64) -> Complex64 {
+    Complex64::cis(TAU * turns)
+}
+
+/// k R.
+fn turned(k: [f64; 3], rotation: &[[i32; 3]; 3]) -> [f64; 3] {
+    std::array::from_fn(|j| (0..3).map(|i| k[i] * f64::from(rotation[i][j])).sum())
+}
+
+fn moved(rotation: &[[i32; 3]; 3], translation: [f64; 3], x: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| {
+        translation[i]
+            + (0..3)
+                .map(|j| f64::from(rotation[i][j]) * x[j])
+                .sum::<f64>()
+    })
+}
+
+fn self_opposite(k: [f64; 3]) -> bool {
+    k.iter().all(|v| from_integer(2.0 * v) < 1.0e-4)
+}
+
+/// Whole cells between two positions of the same atom.
+fn cells(from: [f64; 3], to: [f64; 3]) -> Option<[f64; 3]> {
+    let apart: [f64; 3] = std::array::from_fn(|i| from[i] - to[i]);
+    (apart.iter().all(|&v| from_integer(v) < TOLERANCE)).then(|| apart.map(f64::round))
+}
+
+fn determinant(r: &[[i32; 3]; 3]) -> i32 {
+    r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+        - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+        + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0])
+}
+
+/// Sign s with k R = s k up to a reciprocal lattice vector.
+fn kept(k: [f64; 3], rotation: &[[i32; 3]; 3]) -> Option<i32> {
+    let turned = turned(k, rotation);
+    [1, -1]
+        .into_iter()
+        .find(|&sign| (0..3).all(|i| from_integer(turned[i] - f64::from(sign) * k[i]) < 1.0e-4))
+}
+
+impl Member {
+    fn new(operation: &Operation, waves: &[[f64; 3]]) -> Result<Self, EngineError> {
+        let mut actions = Vec::with_capacity(waves.len());
+        for (w, &k) in waves.iter().enumerate() {
+            let sign = kept(k, &operation.rotation).ok_or_else(|| {
+                unsupported(format!(
+                    "a magnetic operation turns the propagation vector {k:?} into another one"
+                ))
+            })?;
+            actions.push(match operation.extra.get(w) {
+                Some(extra) => Action {
+                    sign: if self_opposite(k) { 1 } else { extra.sign },
+                    along: operation.translation,
+                    constant: -extra.translation,
+                },
+                None => Action {
+                    sign,
+                    along: [0.0; 3],
+                    constant: 0.0,
+                },
+            });
+        }
+        Ok(Self {
+            rotation: operation.rotation,
+            translation: operation.translation,
+            reverses_time: operation.reverses_time,
+            actions,
+        }
+        .reduced())
+    }
+
+    fn reduced(mut self) -> Self {
+        let cells = self.translation.map(|t| (t + 1.0e-4).floor());
+        for (i, cells) in cells.into_iter().enumerate() {
+            self.translation[i] -= cells;
+            for action in &mut self.actions {
+                action.along[i] -= cells;
+            }
+        }
+        self
+    }
+
+    fn after(&self, first: &Self) -> Self {
+        let rotation = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                (0..3)
+                    .map(|l| self.rotation[i][l] * first.rotation[l][j])
+                    .sum()
+            })
+        });
+        let actions = (self.actions.iter().zip(&first.actions))
+            .map(|(second, first)| {
+                let sign = f64::from(second.sign);
+                Action {
+                    sign: second.sign * first.sign,
+                    along: std::array::from_fn(|i| second.along[i] + sign * first.along[i]),
+                    constant: second.constant + sign * first.constant,
+                }
+            })
+            .collect();
+        Self {
+            rotation,
+            translation: moved(&self.rotation, self.translation, first.translation),
+            reverses_time: self.reverses_time != first.reverses_time,
+            actions,
+        }
+        .reduced()
+    }
+
+    fn delay(&self, wave: usize, k: [f64; 3]) -> f64 {
+        dot(self.actions[wave].along, k) + self.actions[wave].constant
+    }
+
+    fn is(&self, other: &Self, waves: &[[f64; 3]]) -> bool {
+        self.rotation == other.rotation
+            && self.reverses_time == other.reverses_time
+            && (0..3).all(|i| from_integer(self.translation[i] - other.translation[i]) < 1.0e-3)
+            && waves.iter().enumerate().all(|(w, &k)| {
+                self.actions[w].sign == other.actions[w].sign
+                    && from_integer(self.delay(w, k) - other.delay(w, k)) < 1.0e-3
+            })
+    }
+
+    /// The Fourier component this operation gives to the atom it takes one to, `cells` away.
+    fn image(
+        &self,
+        wave: usize,
+        k: [f64; 3],
+        cells: [f64; 3],
+        amplitude: [Complex64; 3],
+        lengths: [f64; 3],
+    ) -> [Complex64; 3] {
+        let amplitude = match self.actions[wave].sign {
+            -1 => amplitude.map(|s| s.conj()),
+            _ => amplitude,
+        };
+        let axial = determinant(&self.rotation) * if self.reverses_time { -1 } else { 1 };
+        let phase = cis(dot(k, cells) - self.delay(wave, k)) * f64::from(axial);
+        std::array::from_fn(|i| {
+            (0..3)
+                .map(|j| amplitude[j] * f64::from(self.rotation[i][j]) * lengths[i] / lengths[j])
+                .sum::<Complex64>()
+                * phase
+        })
+    }
+}
+
+/// `hrpd_magnetic` has accepted the generators, so that they do close.
+fn close(generators: &[Operation], waves: &[[f64; 3]]) -> Result<Vec<Member>, EngineError> {
+    let generators: Vec<Member> = (generators.iter())
+        .map(|generator| Member::new(generator, waves))
+        .collect::<Result<_, _>>()?;
+    let identity = Operation::parse("x,y,z").map_err(refusal)?;
+    let mut members = vec![Member::new(&identity, waves)?];
+    let mut next = 0;
+    while next < members.len() {
+        for generator in &generators {
+            let made = generator.after(&members[next]);
+            if !members.iter().any(|known| known.is(&made, waves)) {
+                members.push(made);
+            }
+        }
+        next += 1;
+    }
+    Ok(members)
+}
+
+/// Reduced echelon form of the space the vectors span, each with the index of its leading 1.
+fn echelon(mut vectors: Vec<Vec<f64>>) -> Vec<(usize, Vec<f64>)> {
+    let width = vectors.first().map_or(0, Vec::len);
+    let mut axes = Vec::new();
+    for axis in 0..width {
+        let done = axes.len();
+        let largest = (done..vectors.len())
+            .max_by(|&a, &b| vectors[a][axis].abs().total_cmp(&vectors[b][axis].abs()));
+        let Some(pivot) = largest.filter(|&k| vectors[k][axis].abs() > 1.0e-7) else {
+            continue;
+        };
+        vectors.swap(done, pivot);
+        let scale = vectors[done][axis];
+        vectors[done].iter_mut().for_each(|v| *v /= scale);
+        let direction = vectors[done].clone();
+        for (k, vector) in vectors.iter_mut().enumerate() {
+            let factor = vector[axis];
+            if k != done && factor != 0.0 {
+                (vector.iter_mut().zip(&direction)).for_each(|(v, d)| *v -= factor * d);
+            }
+        }
+        axes.push(axis);
+    }
+    axes.into_iter().zip(vectors).collect()
+}
+
+/// The vectors every one of the rows is orthogonal to, as [`echelon`] writes them.
+fn allowed(rows: Vec<Vec<f64>>, width: usize) -> Vec<(usize, Vec<f64>)> {
+    let bound = echelon(rows);
+    let free = (0..width).filter(|c| bound.iter().all(|(pivot, _)| pivot != c));
+    let basis = free
+        .map(|c| {
+            let mut vector = vec![0.0; width];
+            vector[c] = 1.0;
+            for (pivot, row) in &bound {
+                vector[*pivot] = -row[c];
+            }
+            vector
+        })
+        .collect();
+    echelon(basis)
+}
+
+fn suffix(wave: usize) -> String {
+    match wave {
+        0 => String::new(),
+        _ => format!("_{}", wave + 1),
+    }
+}
+
+const AXES: [&str; 3] = ["x", "y", "z"];
+
+/// What [`MagneticModel`] needs of the phase.
+pub(crate) struct Nuclear<'a> {
+    pub(crate) cell: [f64; 6],
+    pub(crate) labels: Vec<&'a str>,
+    pub(crate) sites: Vec<SiteNow>,
+    /// Rotation and translation of every operation of the space group.
+    pub(crate) group: Vec<([[i32; 3]; 3], [f64; 3])>,
+}
+
+impl Nuclear<'_> {
+    fn operation(&self, text: &str) -> Result<Operation, EngineError> {
+        let operation = Operation::parse(text).map_err(refusal)?;
+        let member = self.group.iter().any(|(rotation, translation)| {
+            *rotation == operation.rotation
+                && (0..3).all(|i| from_integer(translation[i] - operation.translation[i]) < 1.0e-3)
+        });
+        if !member {
+            return Err(unsupported(format!(
+                "magnetic operation {text}: not an operation of the space group"
+            )));
+        }
+        let mixes = (0..3).any(|i| {
+            (0..3).any(|j| {
+                operation.rotation[i][j] != 0
+                    && (self.cell[i] - self.cell[j]).abs() > 1.0e-6 * self.cell[i]
+            })
+        });
+        if mixes {
+            return Err(unsupported(format!(
+                "magnetic operation {text}: it relates axes of different length"
+            )));
+        }
+        Ok(operation)
+    }
+
+    fn carrier(
+        &self,
+        name: &str,
+        site: &str,
+        image: Operation,
+        form_factor: &MagneticFormFactor,
+    ) -> Result<Carrier, EngineError> {
+        let site = (self.labels.iter().position(|label| *label == site)).ok_or_else(|| {
+            unsupported(format!(
+                "magnetic atom {name}: the phase has no atom {site}"
+            ))
+        })?;
+        Ok(Carrier {
+            site,
+            image,
+            form_factor: form_factor.prepared()?,
+        })
+    }
+
+    fn position(&self, carrier: &Carrier) -> [f64; 3] {
+        let image = &carrier.image;
+        let position = self.sites[carrier.site].position;
+        moved(&image.rotation, image.translation, position)
+    }
+}
+
+impl MagneticModel {
+    pub(crate) fn new(spec: &Magnetic, nuclear: &Nuclear) -> Result<Self, EngineError> {
+        let names: Vec<&str> = match &spec.moments {
+            Moments::Atoms(atoms) => atoms.iter().map(|a| a.name.as_str()).collect(),
+            Moments::Modes(sites) => sites.iter().map(|s| s.name.as_str()).collect(),
+        };
+        let valid = |name: &str| {
+            !name.is_empty()
+                && (name.chars()).all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+        };
+        if names.is_empty() || spec.waves.is_empty() {
+            return Err(unsupported(
+                "a magnetic structure needs an atom and a propagation vector, [0, 0, 0] included"
+                    .into(),
+            ));
+        }
+        for (i, name) in names.iter().enumerate() {
+            if !valid(name) || names[..i].contains(name) {
+                return Err(unsupported(format!(
+                    "magnetic atom {name:?}: not a name, or one used twice"
+                )));
+            }
+        }
+        if !spec.waves.as_flattened().iter().all(|v| v.is_finite()) {
+            return Err(unsupported("a propagation vector without numbers".into()));
+        }
+        let generators: Vec<Operation> = (spec.operations.iter())
+            .map(|text| nuclear.operation(text))
+            .collect::<Result<_, _>>()?;
+        // Refuses what does not close or keeps no moment.
+        magnetic::Structure::new(magnetic::Model {
+            cell: nuclear.cell,
+            operations: generators.clone(),
+            waves: spec.waves.clone(),
+            atoms: Vec::new(),
+        })
+        .map_err(refusal)?;
+        let members = close(&generators, &spec.waves)?;
+
+        let mut model = Self {
+            nuclear: spec.nuclear,
+            own: Vec::new(),
+            generators,
+            waves: Vec::new(),
+            raw: Vec::new(),
+            carriers: Vec::new(),
+            modes: None,
+            warnings: Vec::new(),
+        };
+        let lengths = std::array::from_fn(|i| nuclear.cell[i]);
+        let mut rotations: Vec<[[i32; 3]; 3]> = members.iter().map(|m| m.rotation).collect();
+        match &spec.moments {
+            Moments::Atoms(atoms) => {
+                model.add_waves(&spec.waves, &rotations);
+                for atom in atoms {
+                    model.add_atom(atom, &spec.waves, &members, lengths, nuclear)?;
+                }
+            }
+            Moments::Modes(sites) => {
+                let mut parsed = Vec::new();
+                for site in sites {
+                    let images: Vec<Operation> = (site.images.iter())
+                        .map(|text| nuclear.operation(text))
+                        .collect::<Result<_, _>>()?;
+                    rotations.extend(images.iter().map(|image| image.rotation));
+                    parsed.push(images);
+                }
+                model.add_waves(&spec.waves, &rotations);
+                model.modes = Some(Vec::new());
+                for (site, images) in sites.iter().zip(parsed) {
+                    model.add_modes(site, images, &spec.waves, &members, lengths, nuclear)?;
+                }
+            }
+        }
+        model.check_atoms(&names, &members, nuclear)?;
+        let values: Vec<f64> = model.own.iter().map(|own| own.default).collect();
+        model.at(nuclear.cell, &nuclear.sites, &values)?;
+        Ok(model)
+    }
+
+    /// k can move where every operation keeps it or turns it into −k.
+    fn add_waves(&mut self, waves: &[[f64; 3]], rotations: &[[[i32; 3]; 3]]) {
+        for (w, &k) in waves.iter().enumerate() {
+            let mut directions = Vec::new();
+            if !self_opposite(k) {
+                let rows = rotations.iter().filter_map(|r| Some((r, kept(k, r)?)));
+                let rows = rows.flat_map(|(r, sign)| {
+                    (0..3).map(move |j| {
+                        let keeps = |i: usize| f64::from(sign * r[i][j] - i32::from(i == j));
+                        (0..3).map(keeps).collect::<Vec<f64>>()
+                    })
+                });
+                directions = allowed(rows.collect(), 3);
+            }
+            let away = (k.iter().map(|v| from_integer(2.0 * v) / 2.0)).fold(0.0, f64::max);
+            let first = self.own.len();
+            for (axis, _) in &directions {
+                self.own.push(Own {
+                    name: format!("k{}{}", AXES[*axis], suffix(w)),
+                    default: k[*axis],
+                    kind: Kind::Wave,
+                    reach: Some(REACH.min(0.9 * away)),
+                });
+            }
+            for i in 0..3 {
+                let by: Vec<_> = (directions.iter().enumerate())
+                    .filter(|(_, (_, direction))| direction[i].abs() > 1.0e-9)
+                    .map(|(n, (_, direction))| (first + n, direction[i]))
+                    .collect();
+                self.waves.push(Tied {
+                    name: format!("k{}{}", AXES[i], suffix(w)),
+                    reference: k[i]
+                        - (by.iter())
+                            .map(|&(n, weight)| weight * self.own[n].default)
+                            .sum::<f64>(),
+                    by,
+                });
+            }
+        }
+    }
+
+    /// Ties the raw values, which are 0 at 0 of every parameter, to the directions they can take.
+    fn add_raw(
+        &mut self,
+        what: &str,
+        names: Vec<String>,
+        given: &[f64],
+        directions: &[(usize, Vec<f64>)],
+    ) -> Result<(), EngineError> {
+        let largest = given.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+        let first = self.own.len();
+        for (axis, _) in directions {
+            self.own.push(Own {
+                name: names[*axis].clone(),
+                default: given[*axis],
+                kind: Kind::Coefficient,
+                reach: None,
+            });
+        }
+        for (i, name) in names.into_iter().enumerate() {
+            let by: Vec<_> = (directions.iter().enumerate())
+                .filter(|(_, (_, direction))| direction[i].abs() > 1.0e-7)
+                .map(|(n, (_, direction))| (first + n, direction[i]))
+                .collect();
+            let tied = Tied {
+                name,
+                reference: 0.0,
+                by,
+            };
+            let made = tied.at(&self.own.iter().map(|own| own.default).collect::<Vec<_>>());
+            // Not of a NaN either.
+            let kept = (made - given[i]).abs() <= ROUNDING * largest;
+            if !kept {
+                return Err(unsupported(format!(
+                    "{what}: {} = {} is against the magnetic symmetry, which leaves {made}",
+                    tied.name, given[i]
+                )));
+            }
+            self.raw.push(tied);
+        }
+        Ok(())
+    }
+
+    fn add_atom(
+        &mut self,
+        atom: &MagneticAtom,
+        waves: &[[f64; 3]],
+        members: &[Member],
+        lengths: [f64; 3],
+        nuclear: &Nuclear,
+    ) -> Result<(), EngineError> {
+        let what = format!("magnetic atom {}", atom.name);
+        if atom.moments.len() != waves.len() {
+            return Err(unsupported(format!(
+                "{what}: {} moments for {} propagation vectors",
+                atom.moments.len(),
+                waves.len()
+            )));
+        }
+        let image = nuclear.operation(&atom.image)?;
+        let carrier = nuclear.carrier(&atom.name, &atom.site, image, &atom.form_factor)?;
+        let position = nuclear.position(&carrier);
+        self.carriers.push(carrier);
+        for (w, (&k, moment)) in waves.iter().zip(&atom.moments).enumerate() {
+            let real_only = self_opposite(k);
+            let mut rows = Vec::new();
+            for member in members {
+                let to = moved(&member.rotation, member.translation, position);
+                let Some(cells) = cells(to, position) else {
+                    continue;
+                };
+                let columns: Vec<[Complex64; 3]> = (0..6)
+                    .map(|c| {
+                        let unit = one(c);
+                        let made = member.image(w, k, cells, unit, lengths);
+                        std::array::from_fn(|i| made[i] - unit[i])
+                    })
+                    .collect();
+                for i in 0..3 {
+                    rows.push(columns.iter().map(|c| c[i].re).collect::<Vec<f64>>());
+                    rows.push(columns.iter().map(|c| c[i].im).collect());
+                }
+            }
+            if real_only {
+                rows.extend((3..6).map(|i| (0..6).map(|c| f64::from(u8::from(c == i))).collect()));
+            }
+            let names = (0..6)
+                .map(|c| {
+                    let part = ["m", "i"][c / 3];
+                    format!("{}/{part}{}{}", atom.name, AXES[c % 3], suffix(w))
+                })
+                .collect();
+            let given = [moment.real, moment.imaginary].concat();
+            self.add_raw(&what, names, &given, &allowed(rows, 6))?;
+        }
+        Ok(())
+    }
+
+    fn add_modes(
+        &mut self,
+        site: &MagneticSite,
+        images: Vec<Operation>,
+        waves: &[[f64; 3]],
+        members: &[Member],
+        lengths: [f64; 3],
+        nuclear: &Nuclear,
+    ) -> Result<(), EngineError> {
+        let what = format!("magnetic atom {}", site.name);
+        let mut positions = Vec::new();
+        for image in &images {
+            let carrier =
+                nuclear.carrier(&site.name, &site.site, image.clone(), &site.form_factor)?;
+            positions.push(nuclear.position(&carrier));
+            if positions.len() == 1 {
+                self.carriers.push(carrier);
+            }
+        }
+        let modes: Vec<(usize, magnetic::Amplitudes)> = (site.modes.iter())
+            .map(|mode| {
+                let complex = |[re, im]: [f64; 2]| Complex64::new(re, im);
+                let amplitudes = mode.amplitudes.iter().map(|a| a.map(complex)).collect();
+                (mode.wave, amplitudes)
+            })
+            .collect();
+        let fits = |(wave, amplitudes): &(usize, magnetic::Amplitudes)| {
+            *wave < waves.len()
+                && amplitudes.len() == images.len()
+                && (amplitudes.iter().flatten()).all(|a| a.re.is_finite() && a.im.is_finite())
+        };
+        if modes.is_empty() || images.is_empty() || !modes.iter().all(fits) {
+            return Err(unsupported(format!(
+                "{what}: a basis vector needs one of the propagation vectors and an amplitude for \
+                 every image"
+            )));
+        }
+        // What coefficient c gives to image j: twice as many as basis vectors.
+        let width = 2 * modes.len();
+        let given_by = |c: usize, wave: usize, j: usize| {
+            let (own, amplitudes) = &modes[c / 2];
+            let unit = [Complex64::ONE, Complex64::I][c % 2];
+            let opposite = self_opposite(waves[wave]);
+            amplitudes[j].map(|a| match (*own == wave, opposite) {
+                (false, _) => Complex64::ZERO,
+                (true, true) => Complex64::from((a * unit).re),
+                (true, false) => a * unit,
+            })
+        };
+        let as_rows = |columns: Vec<[Complex64; 3]>| {
+            let part = |f: fn(&Complex64) -> f64| {
+                let row = |i| columns.iter().map(|c| f(&c[i])).collect::<Vec<f64>>();
+                (0..3).map(row).collect::<Vec<_>>()
+            };
+            [part(|c| c.re), part(|c| c.im)].concat()
+        };
+        let mut effect = Vec::new();
+        let mut rows = Vec::new();
+        for (w, &k) in waves.iter().enumerate() {
+            for j in 0..images.len() {
+                effect.extend(as_rows((0..width).map(|c| given_by(c, w, j)).collect()));
+                for member in members {
+                    let to = moved(&member.rotation, member.translation, positions[j]);
+                    let found = (positions.iter().enumerate())
+                        .find_map(|(other, &at)| Some((other, cells(to, at)?)));
+                    let Some((other, cells)) = found else {
+                        return Err(unsupported(format!(
+                            "{what}: a magnetic operation takes an image to an atom that is not \
+                             in the list"
+                        )));
+                    };
+                    let columns = (0..width).map(|c| {
+                        let made = member.image(w, k, cells, given_by(c, w, j), lengths);
+                        let there = given_by(c, w, other);
+                        std::array::from_fn(|i| -> Complex64 { made[i] - there[i] })
+                    });
+                    rows.extend(as_rows(columns.collect()));
+                }
+            }
+        }
+        let idle = |c: usize| effect.iter().all(|row| row[c].abs() < 1.0e-7);
+        let idle: Vec<bool> = (0..width).map(idle).collect();
+        if echelon(effect).len() != idle.iter().filter(|idle| !*idle).count() {
+            return Err(unsupported(format!(
+                "{what}: the basis vectors are not independent of each other"
+            )));
+        }
+        rows.extend((0..width).filter(|&c| idle[c]).map(|i| {
+            let mut row = vec![0.0; width];
+            row[i] = 1.0;
+            row
+        }));
+        let names = (0..width)
+            .map(|c| format!("{}/{}{}", site.name, ["c", "s"][c % 2], c / 2 + 1))
+            .collect();
+        let given: Vec<f64> = (site.modes.iter())
+            .flat_map(|mode| [mode.real, mode.imaginary])
+            .collect();
+        self.add_raw(&what, names, &given, &allowed(rows, width))?;
+        let sites = self.modes.get_or_insert_default();
+        sites.push(ModeSite { images, modes });
+        Ok(())
+    }
+
+    /// No atom twice, and a warning for the ones without a moment.
+    fn check_atoms(
+        &mut self,
+        names: &[&str],
+        members: &[Member],
+        nuclear: &Nuclear,
+    ) -> Result<(), EngineError> {
+        let mut found: Vec<(usize, usize, [f64; 3])> = Vec::new();
+        for (c, carrier) in self.carriers.iter().enumerate() {
+            let site = nuclear.sites[carrier.site].position;
+            let starts = match &self.modes {
+                Some(sites) => (sites[c].images.iter())
+                    .map(|image| moved(&image.rotation, image.translation, site))
+                    .collect(),
+                None => vec![nuclear.position(carrier)],
+            };
+            for (j, start) in starts.iter().enumerate() {
+                if starts[..j]
+                    .iter()
+                    .any(|&other| cells(*start, other).is_some())
+                {
+                    return Err(unsupported(format!(
+                        "magnetic atom {}: two images are the same atom",
+                        names[c]
+                    )));
+                }
+            }
+            for start in starts {
+                for member in members {
+                    let at = moved(&member.rotation, member.translation, start);
+                    let same = |(_, site, other): &&(usize, usize, [f64; 3])| {
+                        *site == carrier.site && cells(at, *other).is_some()
+                    };
+                    match found.iter().find(same) {
+                        None => found.push((c, carrier.site, at)),
+                        Some((other, ..)) if *other != c => {
+                            return Err(unsupported(format!(
+                                "magnetic atoms {} and {} are the same atom of {}",
+                                names[*other], names[c], nuclear.labels[carrier.site]
+                            )));
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+        for (s, site) in nuclear.sites.iter().enumerate() {
+            let with = found.iter().filter(|(_, site, _)| *site == s).count();
+            let mut all: Vec<[f64; 3]> = Vec::new();
+            for (rotation, translation) in &nuclear.group {
+                let at = moved(rotation, *translation, site.position);
+                if !all.iter().any(|&other| cells(at, other).is_some()) {
+                    all.push(at);
+                }
+            }
+            if with > 0 && with < all.len() {
+                self.warnings.push(format!(
+                    "{} of the {} atoms {} in the cell have a magnetic moment",
+                    with,
+                    all.len(),
+                    nuclear.labels[s]
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn wave(&self, wave: usize, own: &[f64]) -> [f64; 3] {
+        std::array::from_fn(|i| self.waves[3 * wave + i].at(own))
+    }
+
+    /// Derivative of a propagation vector by a parameter.
+    pub(crate) fn wave_by(&self, wave: usize, own: usize) -> [f64; 3] {
+        std::array::from_fn(|i| {
+            let by = &self.waves[3 * wave + i].by;
+            by.iter()
+                .find(|(n, _)| *n == own)
+                .map_or(0.0, |(_, weight)| *weight)
+        })
+    }
+
+    pub(crate) fn wave_count(&self) -> usize {
+        self.waves.len() / 3
+    }
+
+    pub(crate) fn at(
+        &self,
+        cell: [f64; 6],
+        sites: &[SiteNow],
+        own: &[f64],
+    ) -> Result<Now, EngineError> {
+        let waves: Vec<[f64; 3]> = (0..self.wave_count()).map(|w| self.wave(w, own)).collect();
+        let raw: Vec<f64> = self.raw.iter().map(|tied| tied.at(own)).collect();
+        let placed = |carrier: &Carrier| {
+            let site = sites[carrier.site];
+            let image = &carrier.image;
+            (
+                moved(&image.rotation, image.translation, site.position),
+                turned_displacement(site.displacement, image),
+            )
+        };
+        let add = |tied: &Tied| -> Vec<(By, f64)> {
+            tied.by.iter().map(|&(n, w)| (By::Own(n), w)).collect()
+        };
+        let part = |c: usize, part: SitePart| -> Vec<(By, f64)> {
+            let carrier = &self.carriers[c];
+            // The image of a mode is within `hrpd_magnetic`, that of an atom here.
+            let in_place = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+            let rotation = match self.modes {
+                Some(_) => &in_place,
+                None => &carrier.image.rotation,
+            };
+            let s = carrier.site;
+            match (part, sites[s].displacement) {
+                (SitePart::Position(i), _) => (0..3)
+                    .filter(|&j| rotation[i][j] != 0)
+                    .map(|j| (By::Coordinate(s, j), f64::from(rotation[i][j])))
+                    .collect(),
+                (SitePart::Occupancy, _) => vec![(By::Occupancy(s), 1.0)],
+                (SitePart::Displacement(_), Displacement::Isotropic(_)) => {
+                    vec![(By::Isotropic(s), 1.0)]
+                }
+                (SitePart::Displacement(i), Displacement::Anisotropic(_)) => (0..6)
+                    .map(|j| {
+                        let mut unit = [0.0; 6];
+                        unit[j] = 1.0;
+                        (By::Tensor(s, j), turned_tensor(unit, rotation)[i])
+                    })
+                    .filter(|(_, weight)| *weight != 0.0)
+                    .collect(),
+                (SitePart::Real(_) | SitePart::Imaginary(_), _) => Vec::new(),
+            }
+        };
+        if let Some(modes) = &self.modes {
+            let mut first = 0;
+            let mut starts = Vec::new();
+            let mut built = Vec::new();
+            for (carrier, site) in self.carriers.iter().zip(modes) {
+                starts.push(first);
+                let now = sites[carrier.site];
+                built.push(magnetic::Site {
+                    position: now.position,
+                    occupancy: now.occupancy,
+                    displacement: of_crate(now.displacement),
+                    form_factor: carrier.form_factor.clone(),
+                    images: site.images.clone(),
+                    modes: (site.modes.iter().enumerate())
+                        .map(|(m, (wave, amplitudes))| magnetic::Mode {
+                            wave: *wave,
+                            amplitudes: amplitudes.clone(),
+                            real: raw[first + 2 * m],
+                            imaginary: raw[first + 2 * m + 1],
+                        })
+                        .collect(),
+                });
+                first += 2 * site.modes.len();
+            }
+            let built = magnetic::ModeStructure::new(magnetic::ModeModel {
+                cell,
+                waves,
+                sites: built,
+            })
+            .map_err(refusal)?;
+            let targets = (built.parameters().iter())
+                .map(|parameter| match *parameter {
+                    ModeParameter::Cell(i) => vec![(By::Cell(i), 1.0)],
+                    ModeParameter::WaveVector { wave, axis } => add(&self.waves[3 * wave + axis]),
+                    ModeParameter::Site { site, part: which } => match which {
+                        SitePart::Real(m) => add(&self.raw[starts[site] + 2 * m]),
+                        SitePart::Imaginary(m) => add(&self.raw[starts[site] + 2 * m + 1]),
+                        which => part(site, which),
+                    },
+                })
+                .collect();
+            return Ok(Now {
+                built: Built::Modes(built),
+                targets,
+            });
+        }
+        let count = waves.len();
+        let atoms = (self.carriers.iter().enumerate())
+            .map(|(c, carrier)| {
+                let (position, displacement) = placed(carrier);
+                let moment = |w: usize| {
+                    let first = 6 * (c * count + w);
+                    magnetic::Moment {
+                        real: std::array::from_fn(|i| raw[first + i]),
+                        imaginary: std::array::from_fn(|i| raw[first + 3 + i]),
+                    }
+                };
+                magnetic::Atom {
+                    position,
+                    occupancy: sites[carrier.site].occupancy,
+                    displacement: of_crate(displacement),
+                    form_factor: carrier.form_factor.clone(),
+                    moments: (0..count).map(moment).collect(),
+                }
+            })
+            .collect();
+        let built = magnetic::Structure::new(magnetic::Model {
+            cell,
+            operations: self.generators.clone(),
+            waves,
+            atoms,
+        })
+        .map_err(refusal)?;
+        let targets = (built.parameters().iter())
+            .map(|parameter| match *parameter {
+                magnetic::Parameter::Cell(i) => vec![(By::Cell(i), 1.0)],
+                magnetic::Parameter::WaveVector { wave, axis } => add(&self.waves[3 * wave + axis]),
+                magnetic::Parameter::Atom { atom, part: which } => match which {
+                    Part::Real { wave, axis } => add(&self.raw[6 * (atom * count + wave) + axis]),
+                    Part::Imaginary { wave, axis } => {
+                        add(&self.raw[6 * (atom * count + wave) + 3 + axis])
+                    }
+                    Part::Position(i) => part(atom, SitePart::Position(i)),
+                    Part::Occupancy => part(atom, SitePart::Occupancy),
+                    Part::Displacement(i) => part(atom, SitePart::Displacement(i)),
+                },
+            })
+            .collect();
+        Ok(Now {
+            built: Built::Atoms(built),
+            targets,
+        })
+    }
+
+    /// The structure at other values, to be saved.
+    pub(crate) fn refined(&self, spec: &Magnetic, own: &[f64]) -> Magnetic {
+        let mut spec = spec.clone();
+        for (w, wave) in spec.waves.iter_mut().enumerate() {
+            *wave = self.wave(w, own);
+        }
+        let mut raw = self.raw.iter().map(|tied| tied.at(own));
+        let mut next = || raw.next().unwrap_or_default();
+        match &mut spec.moments {
+            Moments::Atoms(atoms) => {
+                for moment in atoms.iter_mut().flat_map(|atom| &mut atom.moments) {
+                    moment.real = std::array::from_fn(|_| next());
+                    moment.imaginary = std::array::from_fn(|_| next());
+                }
+            }
+            Moments::Modes(sites) => {
+                for mode in sites.iter_mut().flat_map(|site| &mut site.modes) {
+                    mode.real = next();
+                    mode.imaginary = next();
+                }
+            }
+        }
+        spec
+    }
+
+    /// Value and sources of a quantity that is not a parameter.
+    pub(crate) fn absent(&self, name: &str) -> Option<(f64, Vec<&str>)> {
+        let tied = (self.waves.iter().chain(&self.raw)).find(|tied| tied.name == name)?;
+        let defaults: Vec<f64> = self.own.iter().map(|own| own.default).collect();
+        let sources = tied.by.iter().map(|(n, _)| self.own[*n].name.as_str());
+        Some((tied.at(&defaults), sources.collect()))
+    }
+}
+
+impl Tied {
+    fn at(&self, own: &[f64]) -> f64 {
+        self.reference + self.by.iter().map(|&(n, w)| w * own[n]).sum::<f64>()
+    }
+}
+
+/// Component c of the six of a complex vector.
+fn one(c: usize) -> [Complex64; 3] {
+    let mut unit = [Complex64::ZERO; 3];
+    unit[c % 3] = [Complex64::ONE, Complex64::I][c / 3];
+    unit
+}
+
+fn of_crate(displacement: Displacement) -> magnetic::Displacement {
+    match displacement {
+        Displacement::Isotropic(u) => magnetic::Displacement::Isotropic(u),
+        Displacement::Anisotropic(u) => magnetic::Displacement::Anisotropic(u),
+    }
+}
+
+/// The operation relates axes of one length only, so that their ratio does not enter.
+fn turned_tensor(tensor: [f64; 6], rotation: &[[i32; 3]; 3]) -> [f64; 6] {
+    let r = rotation.map(|row| row.map(f64::from));
+    let u = displacement::matrix(tensor);
+    displacement::INDICES.map(|(i, j)| {
+        (0..3)
+            .flat_map(|k| (0..3).map(move |l| (k, l)))
+            .map(|(k, l)| r[i][k] * u[k][l] * r[j][l])
+            .sum()
+    })
+}
+
+fn turned_displacement(displacement: Displacement, image: &Operation) -> Displacement {
+    match displacement {
+        Displacement::Anisotropic(u) => {
+            Displacement::Anisotropic(turned_tensor(u, &image.rotation))
+        }
+        isotropic => isotropic,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIX: [&str; 6] = [
+        "x,y,z",
+        "-y,x-y,z",
+        "-x+y,-x,z",
+        "-x,-y,z+1/2",
+        "y,-x+y,z+1/2",
+        "x-y,x,z+1/2",
+    ];
+
+    pub(crate) fn made_up() -> MagneticFormFactor {
+        MagneticFormFactor(vec![RadialTerm {
+            weight: 1.0,
+            order: 0,
+            gaussians: [[0.4, 12.0], [0.35, 5.0], [0.27, 0.8]],
+            constant: -0.02,
+        }])
+    }
+
+    fn nuclear(cell: [f64; 6], group: &[&str], position: [f64; 3]) -> Nuclear<'static> {
+        let parse = |text: &&str| {
+            let operation = Operation::parse(text).unwrap();
+            (operation.rotation, operation.translation)
+        };
+        Nuclear {
+            cell,
+            labels: vec!["Fe1"],
+            sites: vec![SiteNow {
+                position,
+                occupancy: 0.9,
+                displacement: Displacement::Isotropic(0.004),
+            }],
+            group: group.iter().map(parse).collect(),
+        }
+    }
+
+    fn atoms(waves: &[[f64; 3]], operations: &[&str], moments: &[FourierMoment]) -> Magnetic {
+        Magnetic {
+            nuclear: true,
+            waves: waves.to_vec(),
+            operations: operations.iter().map(|&text| text.into()).collect(),
+            moments: Moments::Atoms(vec![MagneticAtom {
+                name: "Fe".into(),
+                site: "Fe1".into(),
+                image: in_place(),
+                form_factor: made_up(),
+                moments: moments.to_vec(),
+            }]),
+        }
+    }
+
+    const HEXAGONAL: [f64; 6] = [5.1, 5.1, 7.3, 90.0, 90.0, 120.0];
+    const ORTHORHOMBIC: [f64; 6] = [5.1, 6.2, 7.3, 90.0, 90.0, 90.0];
+
+    /// Cell, space group, wave, magnetic operations, position, directions left.
+    type Case = (
+        [f64; 6],
+        &'static [&'static str],
+        [f64; 3],
+        &'static [&'static str],
+        [f64; 3],
+        usize,
+    );
+
+    const CASES: &[Case] = &[
+        (
+            ORTHORHOMBIC,
+            &["x,y,z", "-x,-y,z"],
+            [0.0; 3],
+            &["-x,-y,z,1"],
+            [0.0, 0.0, 0.2],
+            1,
+        ),
+        (
+            ORTHORHOMBIC,
+            &["x,y,z", "-x,-y,z"],
+            [0.0; 3],
+            &["-x,-y,z,-1"],
+            [0.0, 0.0, 0.2],
+            2,
+        ),
+        (
+            ORTHORHOMBIC,
+            &["x,y,z", "-x,-y,z"],
+            [0.0; 3],
+            &["-x,-y,z,1"],
+            [0.1, 0.2, 0.2],
+            3,
+        ),
+        // At x = 1/2 the operation comes back a cell further, where the moment is reversed.
+        (
+            ORTHORHOMBIC,
+            &["x,y,z", "-x,-y,z"],
+            [0.5, 0.0, 0.0],
+            &["-x,-y,z,1"],
+            [0.5, 0.0, 0.2],
+            2,
+        ),
+        (
+            ORTHORHOMBIC,
+            &["x,y,z", "-x,-y,-z"],
+            [0.0, 0.0, 0.21],
+            &["-x,-y,-z,1"],
+            [0.0; 3],
+            3,
+        ),
+        (
+            ORTHORHOMBIC,
+            &["x,y,z", "-x,-y,-z"],
+            [0.0, 0.0, 0.21],
+            &["-x,-y,-z,1"],
+            [0.0, 0.0, 0.5],
+            3,
+        ),
+        (
+            ORTHORHOMBIC,
+            &["x,y,z"],
+            [0.0, 0.0, 0.21],
+            &[],
+            [0.1, 0.2, 0.3],
+            6,
+        ),
+        (
+            HEXAGONAL,
+            &["x,y,z", "-y,x-y,z", "-x+y,-x,z"],
+            [0.0; 3],
+            &["-y,x-y,z,1"],
+            [0.0; 3],
+            1,
+        ),
+        (
+            HEXAGONAL,
+            &["x,y,z", "y,x,-z"],
+            [0.0; 3],
+            &["y,x,-z,1"],
+            [0.3, 0.3, 0.0],
+            1,
+        ),
+        (
+            HEXAGONAL,
+            &["x,y,z", "y,x,-z"],
+            [0.0; 3],
+            &["y,x,-z,-1"],
+            [0.3, 0.3, 0.0],
+            2,
+        ),
+        // A helix: the threefold axis turns the moment and delays the wave by a third.
+        (
+            HEXAGONAL,
+            &["x,y,z", "-y,x-y,z", "-x+y,-x,z"],
+            [0.0, 0.0, 0.21],
+            &["-x2,x1-x2,x3,x4+1/3,1"],
+            [1.0 / 3.0, 2.0 / 3.0, 0.1],
+            2,
+        ),
+    ];
+
+    fn accepted(case: &Case, moment: FourierMoment) -> bool {
+        let &(cell, _, k, operations, position, _) = case;
+        let parse = |text: &&str| Operation::parse(text).unwrap();
+        magnetic::Structure::new(magnetic::Model {
+            cell,
+            operations: operations.iter().map(parse).collect(),
+            waves: vec![k],
+            atoms: vec![magnetic::Atom {
+                position,
+                occupancy: 1.0,
+                displacement: magnetic::Displacement::Isotropic(0.0),
+                form_factor: made_up().prepared().unwrap(),
+                moments: vec![magnetic::Moment {
+                    real: moment.real,
+                    imaginary: moment.imaginary,
+                }],
+            }],
+        })
+        .is_ok()
+    }
+
+    /// `hrpd_magnetic` takes the directions found here and no other.
+    #[test]
+    fn a_moment_keeps_the_directions_the_site_allows() {
+        for (n, case) in CASES.iter().enumerate() {
+            let &(cell, group, k, operations, position, count) = case;
+            let nuclear = nuclear(cell, group, position);
+            let spec = atoms(&[k], operations, &[FourierMoment::default()]);
+            let model = MagneticModel::new(&spec, &nuclear).unwrap();
+            let free: Vec<usize> = (0..model.own.len())
+                .filter(|&i| model.own[i].kind == Kind::Coefficient)
+                .collect();
+            assert_eq!(free.len(), count, "case {n}");
+            let mut own: Vec<f64> = model.own.iter().map(|own| own.default).collect();
+            let mut taken = Vec::new();
+            for &i in &free {
+                own[i] = 1.0;
+                let Moments::Atoms(atoms) = model.refined(&spec, &own).moments else {
+                    unreachable!()
+                };
+                own[i] = 0.0;
+                let moment = atoms[0].moments[0];
+                assert!(accepted(case, moment), "case {n}: {moment:?}");
+                taken.push([moment.real, moment.imaginary].concat());
+            }
+            let width = if self_opposite(k) { 3 } else { 6 };
+            for c in 0..width {
+                let mut unit = vec![0.0; 6];
+                unit[c] = 1.0;
+                let inside = echelon([taken.clone(), vec![unit.clone()]].concat()).len() == count;
+                let moment = FourierMoment {
+                    real: [unit[0], unit[1], unit[2]],
+                    imaginary: [unit[3], unit[4], unit[5]],
+                };
+                assert_eq!(accepted(case, moment), inside, "case {n}, component {c}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_moment_against_the_symmetry_is_refused() {
+        let nuclear = nuclear(ORTHORHOMBIC, &["x,y,z", "-x,-y,z"], [0.0, 0.0, 0.2]);
+        let moment = FourierMoment {
+            real: [0.1, 0.0, 2.0],
+            ..FourierMoment::default()
+        };
+        let spec = atoms(&[[0.0; 3]], &["-x,-y,z,1"], &[moment]);
+        let error = MagneticModel::new(&spec, &nuclear).unwrap_err().to_string();
+        assert!(error.contains("Fe/mx = 0.1"), "{error}");
+        let other = atoms(&[[0.0; 3]], &["-x,y,-z,1"], &[moment]);
+        let error = MagneticModel::new(&other, &nuclear)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("not an operation of the space group"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_wave_moves_where_the_operations_keep_it() {
+        let names = |cell, group: &[&str], k, operations: &[&str]| -> Vec<String> {
+            let nuclear = nuclear(cell, group, [0.1, 0.2, 0.3]);
+            let spec = atoms(&[k], operations, &[FourierMoment::default()]);
+            let model = MagneticModel::new(&spec, &nuclear).unwrap();
+            let own = model.own.into_iter();
+            own.filter(|own| own.kind == Kind::Wave)
+                .map(|own| own.name)
+                .collect()
+        };
+        let axis = ["x,y,z", "-x,-y,z"];
+        assert_eq!(
+            names(ORTHORHOMBIC, &axis, [0.0, 0.0, 0.2], &["-x,-y,z,1"]),
+            ["kz"]
+        );
+        assert_eq!(
+            names(ORTHORHOMBIC, &axis, [0.1, 0.2, 0.0], &["-x,-y,z,1"]),
+            ["kx", "ky"]
+        );
+        assert_eq!(
+            names(ORTHORHOMBIC, &axis, [0.1, 0.2, 0.3], &[]),
+            ["kx", "ky", "kz"]
+        );
+        assert!(names(ORTHORHOMBIC, &axis, [0.0, 0.5, 0.5], &[]).is_empty());
+        // Along [110] of a hexagonal cell the two components are one.
+        assert_eq!(
+            names(
+                HEXAGONAL,
+                &["x,y,z", "y,x,-z"],
+                [0.15, 0.15, 0.0],
+                &["y,x,-z,1"]
+            ),
+            ["kx"]
+        );
+    }
+
+    /// Basis vectors of an atom on a sixfold screw axis: the symmetry ties their coefficients as
+    /// it ties the moments of the atoms.
+    #[test]
+    fn the_symmetry_ties_the_coefficients_of_basis_vectors() {
+        let group = SIX;
+        let nuclear = nuclear(HEXAGONAL, &group, [0.0, 0.0, 0.1]);
+        let unit = |i: usize, j: usize| {
+            let mut both = vec![[[0.0; 2]; 3]; 2];
+            both[j][i] = [1.0, 0.0];
+            both
+        };
+        let mode = |i, j, real| BasisVector {
+            wave: 0,
+            amplitudes: unit(i, j),
+            real,
+            imaginary: 0.0,
+        };
+        let spec = |operations: &[&str], modes: Vec<BasisVector>| Magnetic {
+            nuclear: true,
+            waves: vec![[0.0; 3]],
+            operations: operations.iter().map(|&text| text.into()).collect(),
+            moments: Moments::Modes(vec![MagneticSite {
+                name: "Fe".into(),
+                site: "Fe1".into(),
+                images: vec!["x,y,z".into(), "-x,-y,z+1/2".into()],
+                form_factor: made_up(),
+                modes,
+            }]),
+        };
+        let names = |spec: &Magnetic| -> Vec<String> {
+            let model = MagneticModel::new(spec, &nuclear).unwrap();
+            model.own.into_iter().map(|own| own.name).collect()
+        };
+        let free = spec(&[], vec![mode(2, 0, 1.0), mode(2, 1, -2.0)]);
+        assert_eq!(names(&free), ["Fe/c1", "Fe/c2"]);
+        let along = vec![mode(2, 0, 1.5), mode(2, 1, -1.5)];
+        let tied = spec(&["x-y,x,z+1/2,-1"], along.clone());
+        assert_eq!(names(&tied), ["Fe/c1"]);
+        let model = MagneticModel::new(&tied, &nuclear).unwrap();
+        assert_eq!(model.absent("Fe/c2"), Some((-1.5, vec!["Fe/c1"])));
+        let Moments::Modes(sites) = model.refined(&tied, &[2.0]).moments else {
+            unreachable!()
+        };
+        assert_eq!(
+            [sites[0].modes[0].real, sites[0].modes[1].real],
+            [2.0, -2.0]
+        );
+        assert!(MagneticModel::new(&spec(&["x-y,x,z+1/2,1"], along), &nuclear).is_err());
+        // The same basis vector twice.
+        let twice = spec(&[], vec![mode(2, 0, 1.0), mode(2, 0, 1.0)]);
+        assert!(MagneticModel::new(&twice, &nuclear).is_err());
+    }
+
+    #[test]
+    fn an_atom_has_one_moment_and_a_missing_one_is_told() {
+        let group = ["x,y,z", "-x,-y,z"];
+        let nuclear = nuclear(ORTHORHOMBIC, &group, [0.1, 0.2, 0.3]);
+        let moment = FourierMoment {
+            real: [1.0, 0.0, 0.0],
+            ..FourierMoment::default()
+        };
+        let mut spec = atoms(&[[0.0; 3]], &[], &[moment]);
+        let warnings = MagneticModel::new(&spec, &nuclear).unwrap().warnings;
+        assert_eq!(
+            warnings,
+            ["1 of the 2 atoms Fe1 in the cell have a magnetic moment"]
+        );
+        let Moments::Atoms(list) = &mut spec.moments else {
+            unreachable!()
+        };
+        let mut other = list[0].clone();
+        other.name = "Fe_2".into();
+        other.image = "-x,-y,z".into();
+        list.push(other);
+        assert!(
+            MagneticModel::new(&spec, &nuclear)
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
+        spec.operations = vec!["-x,-y,z,1".into()];
+        let error = MagneticModel::new(&spec, &nuclear).unwrap_err().to_string();
+        assert!(error.contains("are the same atom"), "{error}");
+    }
+
+    #[test]
+    fn a_form_factor_is_read_from_a_table_of_the_user() {
+        let table = "Xx3 0 0.4 12 0.35 5 0.27 0.8 -0.02\nXx3 2 0.1 20 0.2 6 0.3 2 0.001\n";
+        let made = MagneticFormFactor::from_table(table, "Xx3", 0.0).unwrap();
+        assert_eq!(made, made_up());
+        let made = MagneticFormFactor::from_table(table, "Xx3", -0.3).unwrap();
+        assert_eq!(
+            (made.0.len(), made.0[1].weight, made.0[1].order),
+            (2, -0.3, 2)
+        );
+        assert!(MagneticFormFactor::from_table(table, "Yy2", 0.0).is_err());
+    }
+}

@@ -17,6 +17,7 @@ mod likelihood;
 #[cfg(test)]
 #[path = "../tests/made/mod.rs"]
 mod made;
+mod magnetic;
 mod model;
 mod neutron;
 mod offset;
@@ -51,6 +52,10 @@ pub use harmonics::{Distribution, Harmonics};
 pub use instrument::ResolutionFile;
 pub use known::{Found, geometry, placed, resolve, restrained};
 pub use likelihood::{Counts, Maximum};
+pub use magnetic::{
+    BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite, Moments,
+    RadialTerm,
+};
 pub use model::{
     Control, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,
     Site, State, Status, Step, Texture, Value, Weighting,

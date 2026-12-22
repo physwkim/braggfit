@@ -3,11 +3,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Amount, Anomalous, Asymmetry, Body, Capillary, Control, EngineError, Experiment, Extinction,
-    ExtinctionModel, FormFactor, Formula, Image, Internal, Line, LineWidths, Link, Listed, Listing,
-    March, Numerical, Offset, Outcome, Params, PeakShape, Phase, Pitschke, Plate, Quantity,
-    Radiation, Restraint, Roughness, Sampling, Setup, Single, Split, State, Status, Symmetric,
-    TextureAxis, Tls, Triple, Wavelength, Weighting, lebail, rietveld,
+    Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, EngineError, Experiment,
+    Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment, Image, Internal, Line,
+    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite,
+    March, Moments, Numerical, Offset, Outcome, Params, PeakShape, Phase, Pitschke, Plate,
+    Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, Setup, Single, Split, State,
+    Status, Symmetric, TextureAxis, Tls, Triple, Wavelength, Weighting, initial_parameters, lebail,
+    rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -72,6 +74,8 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "pattern/background/0" => 10.0,
         "pattern/background/1" => 10.0,
         "g/m/theta" | "g/m/phi" | "g/m/chi" | "g/m/O1/angle" => 1.0,
+        "g/kz" => 0.002,
+        "g/m/mx" | "g/m/my" | "g/m/mz" | "h/m/mx" | "g/m/c1" | "g/m/c2" => 0.2,
         "g/m/S1/distance" | "g/m/O1/distance" => 0.02,
         "g/m/t11" | "g/m/t22" | "g/m/t33" => 0.003,
         "g/m/l33" => 4.0,
@@ -97,6 +101,8 @@ fn exact_tolerance(name: &str, truth: f64) -> f64 {
         "pattern/mu" => 1e-4,
         "g/m/theta" | "g/m/phi" | "g/m/chi" | "g/m/O1/angle" => 1e-3,
         "g/m/l33" => 1e-2,
+        "g/kz" => 1e-6,
+        "g/m/mx" | "g/m/my" | "g/m/mz" | "h/m/mx" | "g/m/c1" | "g/m/c2" => 1e-4,
         _ if name.starts_with("pattern/background/") => 1e-2,
         _ => 1e-5,
     }
@@ -1567,4 +1573,300 @@ fn emission_lines_add_up() {
 
 fn fitted(outcome: &Outcome, name: &str) -> f64 {
     outcome.params[name].value
+}
+
+fn form_factor() -> MagneticFormFactor {
+    MagneticFormFactor(vec![RadialTerm {
+        weight: 1.0,
+        order: 0,
+        gaussians: [[0.4, 12.0], [0.35, 5.0], [0.27, 0.8]],
+        constant: -0.02,
+    }])
+}
+
+fn magnetic(wave: [f64; 3], operations: &[&str], site: &str, moment: [[f64; 3]; 2]) -> Magnetic {
+    let [real, imaginary] = moment;
+    Magnetic {
+        nuclear: true,
+        waves: vec![wave],
+        operations: operations.iter().map(|o| o.to_string()).collect(),
+        moments: Moments::Atoms(vec![MagneticAtom {
+            name: "m".into(),
+            site: site.into(),
+            image: "x,y,z".into(),
+            form_factor: form_factor(),
+            moments: vec![FourierMoment { real, imaginary }],
+        }]),
+    }
+}
+
+fn neutrons(setup: &mut Setup, lengths: &[(&str, f64)]) {
+    setup.radiation = Radiation::Neutron;
+    setup.phases[0].lengths = (lengths.iter())
+        .map(|&(label, b)| (label.into(), [b, 0.0].into()))
+        .collect();
+}
+
+/// The second fit takes the lines beyond the data that reach into it at the result, as the data
+/// have them; at the start others are above the limit, which moves the background by 0.03.
+fn twice(
+    experiment: &Experiment,
+    params: &Params,
+    control: &Control,
+) -> Result<Outcome, EngineError> {
+    rietveld(
+        experiment,
+        &rietveld(experiment, params, control)?.params,
+        control,
+    )
+}
+
+/// k = 0 and an operation that reverses time.
+const ANTIFERROMAGNET: Case = Case {
+    prepare: |setup| {
+        neutrons(setup, &[("Pb1", 9.4), ("S1", 2.8), ("O1", 5.8)]);
+        let operations = ["-x+1/2,-y,z+1/2,-1", "-x,y+1/2,-z+1/2,1"];
+        let moment = [[3.0, -2.0, 4.0], [0.0; 3]];
+        setup.phases[0].magnetic = Some(magnetic([0.0; 3], &operations, "Pb1", moment));
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/z", 0.31),
+        ("g/O1/y", 0.35),
+        ("g/m/mx", 3.0),
+        ("g/m/my", -2.0),
+        ("g/m/mz", 4.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// On an axis 3m that leaves the moment one direction.
+const ON_AN_AXIS: Case = Case {
+    cif: "tests/data/wurtzite.cif",
+    prepare: |setup| {
+        neutrons(setup, &[("Zn1", 5.7), ("O1", 5.8)]);
+        let operations = ["x-y,x,z+1/2,-1", "-y,-x,z,-1"];
+        let moment = [[0.0, 0.0, 3.5], [0.0; 3]];
+        setup.phases[0].magnetic = Some(magnetic([0.0; 3], &operations, "Zn1", moment));
+    },
+    truth: &[
+        ("g/scale", 1.0),
+        ("g/a", 3.2511),
+        ("g/c", 5.2012),
+        ("g/O1/z", 0.382),
+        ("g/m/mz", 3.5),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    method: twice,
+    ..RIETVELD
+};
+
+/// k on the zone boundary, at a site whose threefold axis leaves one direction.
+const DOUBLED: Case = Case {
+    cif: "../../examples/LaB6.cif",
+    prepare: |setup| {
+        neutrons(setup, &[("La", 8.24), ("B", 6.65)]);
+        let moment = [[2.0; 3], [0.0; 3]];
+        setup.phases[0].magnetic = Some(magnetic([0.5; 3], &["z,x,y,1"], "La", moment));
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 4.1563),
+        ("g/La/uiso", 0.0045),
+        ("g/B/x", 0.198),
+        ("g/m/mx", 2.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const HELIX: Case = Case {
+    cif: "../../examples/LaB6.cif",
+    prepare: |setup| {
+        neutrons(setup, &[("La", 8.24), ("B", 6.65)]);
+        let moment = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0]];
+        let turn = ["-x2,x1,x3,x4+1/4,1"];
+        setup.phases[0].magnetic = Some(magnetic([0.0, 0.0, 0.23], &turn, "La", moment));
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 4.1563),
+        ("g/kz", 0.2312),
+        ("g/La/uiso", 0.0045),
+        ("g/B/x", 0.198),
+        ("g/m/mx", 4.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    method: twice,
+    ..RIETVELD
+};
+
+/// Coefficients of basis vectors on the four images of a general position.
+const MODES: Case = Case {
+    prepare: |setup| {
+        neutrons(setup, &[("Pb1", 9.4), ("S1", 2.8), ("O1", 5.8)]);
+        let mode = |along: [[f64; 3]; 4], real: f64| BasisVector {
+            wave: 0,
+            amplitudes: along.map(|image| image.map(|v| [v, 0.0])).to_vec(),
+            real,
+            imaginary: 0.0,
+        };
+        let images = [
+            "x,y,z",
+            "-x+1/2,-y,z+1/2",
+            "-x,y+1/2,-z+1/2",
+            "x+1/2,-y+1/2,-z",
+        ];
+        let c = [0.0, 0.0, 1.0];
+        let down = [0.0, 0.0, -1.0];
+        let a = [1.0, 0.0, 0.0];
+        let back = [-1.0, 0.0, 0.0];
+        setup.phases[0].magnetic = Some(Magnetic {
+            nuclear: true,
+            waves: vec![[0.0; 3]],
+            operations: Vec::new(),
+            moments: Moments::Modes(vec![MagneticSite {
+                name: "m".into(),
+                site: "Pb1".into(),
+                images: images.map(String::from).to_vec(),
+                form_factor: form_factor(),
+                modes: vec![mode([c, down, c, down], 3.0), mode([a, a, back, back], 2.0)],
+            }]),
+        });
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/z", 0.31),
+        ("g/m/c1", 3.0),
+        ("g/m/c2", 2.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// The magnetic lines as a phase of their own, with the scale and the cell of the nuclear one.
+const APART: Case = Case {
+    cif: "../../examples/LaB6.cif",
+    prepare: |setup| {
+        (DOUBLED.prepare)(setup);
+        let mut own = setup.phases[0].clone();
+        own.name = "h".into();
+        own.magnetic.as_mut().unwrap().nuclear = false;
+        setup.phases[0].magnetic = None;
+        setup.phases.push(own);
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 4.1563),
+        ("g/La/uiso", 0.0045),
+        ("g/B/x", 0.198),
+        ("h/m/mx", 2.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ties: &[
+        ("h/scale", "{g/scale}"),
+        ("h/a", "{g/a}"),
+        ("h/La/uiso", "{g/La/uiso}"),
+    ],
+    ..RIETVELD
+};
+
+#[test]
+fn antiferromagnet_recovers_the_truth() {
+    recovers_the_truth(&ANTIFERROMAGNET);
+}
+
+#[test]
+fn moment_on_an_axis_recovers_the_truth() {
+    recovers_the_truth(&ON_AN_AXIS);
+}
+
+#[test]
+fn zone_boundary_recovers_the_truth() {
+    recovers_the_truth(&DOUBLED);
+}
+
+#[test]
+fn helix_recovers_the_truth() {
+    recovers_the_truth(&HELIX);
+}
+
+#[test]
+fn modes_recovers_the_truth() {
+    recovers_the_truth(&MODES);
+}
+
+#[test]
+fn magnetic_phase_recovers_the_truth() {
+    recovers_the_truth(&APART);
+}
+
+/// What the symmetry of the site leaves of the moment and of k.
+#[test]
+fn symmetry_leaves_the_free_components_of_a_moment() {
+    let free = |case: &Case| {
+        let mut setup = blank_setup(case.cif);
+        (case.prepare)(&mut setup);
+        let names = initial_parameters(&setup).unwrap().into_keys();
+        let own = |name: &String| name.starts_with("g/m/") || name.starts_with("g/k");
+        names.filter(own).collect::<Vec<_>>()
+    };
+    assert_eq!(free(&ANTIFERROMAGNET), ["g/m/mx", "g/m/my", "g/m/mz"]);
+    assert_eq!(free(&ON_AN_AXIS), ["g/m/mz"]);
+    assert_eq!(free(&DOUBLED), ["g/m/mx"]);
+    // One of the two is the angle at which the helix starts, which no intensity depends on.
+    assert_eq!(free(&HELIX), ["g/kz", "g/m/mx", "g/m/my"]);
+    assert_eq!(free(&MODES), ["g/m/c1", "g/m/c2"]);
+}
+
+#[test]
+fn antiferromagnet_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&ANTIFERROMAGNET, [0.446, 0.696, 1.328]);
+}
+
+#[test]
+fn moment_on_an_axis_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&ON_AN_AXIS, [0.427, 0.708, 1.313]);
+}
+
+#[test]
+fn zone_boundary_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&DOUBLED, [0.427, 0.708, 1.313]);
+}
+
+#[test]
+fn helix_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&HELIX, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn mode_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&MODES, [0.438, 0.701, 1.322]);
+}
+
+#[test]
+fn magnetic_phase_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&APART, [0.427, 0.708, 1.313]);
 }

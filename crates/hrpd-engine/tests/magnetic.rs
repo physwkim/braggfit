@@ -1,0 +1,463 @@
+//! Magnetic phases against a direct sum over the atoms of a supercell.
+
+use std::f64::consts::{PI, TAU};
+use std::path::Path;
+use std::sync::Arc;
+
+use hrpd_engine::{
+    Amount, BasisVector, FourierMoment, Line, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticFormFactor, MagneticSite, Moments, Phase, RadialTerm, Radiation, Sampling, Setup,
+    Weighting, calculate, initial_parameters,
+};
+use hrpd_io::Pattern;
+
+/// γr₀/2 (fm), from the constants of CODATA 2018.
+const PER_MAGNETON: f64 = 1.913_042_73 * 2.817_940_326_2 / 2.0;
+const LENGTHS: [f64; 3] = [9.4, 2.8, 5.8];
+const GAUSSIANS: [[f64; 2]; 3] = [[0.4, 12.0], [0.35, 5.0], [0.27, 0.8]];
+const CONSTANT: f64 = -0.02;
+
+fn form_factor() -> MagneticFormFactor {
+    MagneticFormFactor(vec![RadialTerm {
+        weight: 1.0,
+        order: 0,
+        gaussians: GAUSSIANS,
+        constant: CONSTANT,
+    }])
+}
+
+fn phase(cif: &str) -> Phase {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(cif);
+    let mut phase = Phase::from_cif("g", &path).unwrap();
+    let lengths = ["Pb1", "S1", "O1"]
+        .map(String::from)
+        .into_iter()
+        .zip(LENGTHS);
+    phase.lengths = lengths.map(|(label, b)| (label, [b, 0.0].into())).collect();
+    phase
+}
+
+fn setup(phase: Phase) -> Setup {
+    let two_theta: Vec<f64> = (0..3000).map(|i| 6.0 + 0.02 * f64::from(i)).collect();
+    Setup {
+        data: Arc::new(Pattern {
+            intensity: vec![1.0; two_theta.len()],
+            two_theta,
+            sigma: None,
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(1.8)],
+        radiation: Radiation::Neutron,
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![phase],
+        background_terms: 0,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 1,
+        terms: Vec::new(),
+    }
+}
+
+fn pattern(phase: Phase, scale: f64) -> Vec<f64> {
+    let name = format!("{}/scale", phase.name);
+    let setup = setup(phase);
+    let mut params = initial_parameters(&setup).unwrap();
+    params.get_mut(&name).unwrap().value = scale;
+    params.get_mut("pattern/W").unwrap().value = 0.02;
+    // Without Lorentzian tails, which are cut by line: a nuclear and a magnetic one apart.
+    for name in ["pattern/X", "pattern/Y"] {
+        params.get_mut(name).unwrap().value = 0.0;
+    }
+    calculate(&setup, &params).unwrap().calculated
+}
+
+/// Columns are the cell vectors.
+fn vectors([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [[f64; 3]; 3] {
+    let [ca, cb, cg] = [alpha, beta, gamma].map(|v: f64| v.to_radians().cos());
+    let sg = gamma.to_radians().sin();
+    let y = (ca - cb * cg) / sg;
+    let z = (1.0 - cb * cb - y * y).sqrt();
+    [[a, b * cg, c * cb], [0.0, b * sg, c * y], [0.0, 0.0, c * z]]
+}
+
+/// In the cell at `cell`.
+fn moment([real, imaginary]: [[f64; 3]; 2], wave: [f64; 3], cell: [i32; 3]) -> [f64; 3] {
+    let turns: f64 = (0..3).map(|i| wave[i] * f64::from(cell[i])).sum();
+    let (sin, cos) = (TAU * turns).sin_cos();
+    std::array::from_fn(|i| real[i] * cos + imaginary[i] * sin)
+}
+
+struct Atom {
+    site: usize,
+    position: [f64; 3],
+    occupancy: f64,
+    /// U_ij in the order 11, 22, 33, 12, 13, 23.
+    tensor: [f64; 6],
+    /// Along unit vectors parallel to the axes: real, imaginary.
+    moment: [[f64; 3]; 2],
+}
+
+/// The same atoms in a cell `multiples` as large, as a list of intensities of a phase in P 1.
+fn supercell(
+    cell: [f64; 6],
+    atoms: &[Atom],
+    wave: [f64; 3],
+    multiples: [i32; 3],
+    nuclear: bool,
+) -> Phase {
+    let direct = vectors(cell);
+    let lengths = [cell[0], cell[1], cell[2]];
+    let volume = direct[0][0] * direct[1][1] * direct[2][2];
+    // Upper triangular, so that its inverse is written down.
+    let inverse = {
+        let [[a, b, c], [_, d, e], [_, _, f]] = direct;
+        [
+            [1.0 / a, -b / (a * d), (b * e - c * d) / volume],
+            [0.0, 1.0 / d, -e / (d * f)],
+            [0.0, 0.0, 1.0 / f],
+        ]
+    };
+    let cartesian = |moment: [f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|i| (0..3).map(|j| direct[i][j] * moment[j] / lengths[j]).sum())
+    };
+    let mut everything = Vec::new();
+    for atom in atoms {
+        for l in 0..multiples[0] {
+            for m in 0..multiples[1] {
+                for n in 0..multiples[2] {
+                    let cell = [l, m, n];
+                    let place: [f64; 3] =
+                        std::array::from_fn(|i| atom.position[i] + f64::from(cell[i]));
+                    let moment = cartesian(moment(atom.moment, wave, cell));
+                    everything.push((atom, place, moment));
+                }
+            }
+        }
+    }
+    let shortest = 0.85;
+    let most: [i32; 3] =
+        std::array::from_fn(|i| (f64::from(multiples[i]) * lengths[i] / shortest).ceil() as i32);
+    let mut reflections = Vec::new();
+    for h in 0..=most[0] {
+        for k in -most[1]..=most[1] {
+            for l in -most[2]..=most[2] {
+                if (h, k, l) <= (0, 0, 0) {
+                    continue;
+                }
+                let hkl = [h, k, l];
+                let parent: [f64; 3] =
+                    std::array::from_fn(|i| f64::from(hkl[i]) / f64::from(multiples[i]));
+                let q: [f64; 3] =
+                    std::array::from_fn(|i| (0..3).map(|j| inverse[j][i] * parent[j]).sum());
+                let square: f64 = q.iter().map(|v| v * v).sum();
+                if square * shortest * shortest > 1.0 {
+                    continue;
+                }
+                let own: [f64; 3] = std::array::from_fn(|i| {
+                    parent[i] * inverse[i].iter().map(|v| v * v).sum::<f64>().sqrt()
+                });
+                let s = 0.25 * square;
+                let form = CONSTANT
+                    + (GAUSSIANS.iter())
+                        .map(|[a, b]| a * (-b * s).exp())
+                        .sum::<f64>();
+                let mut waves = [[0.0; 2]; 4];
+                for (atom, place, moment) in &everything {
+                    let u = &atom.tensor;
+                    let exponent = u[0] * own[0] * own[0]
+                        + u[1] * own[1] * own[1]
+                        + u[2] * own[2] * own[2]
+                        + 2.0
+                            * (u[3] * own[0] * own[1]
+                                + u[4] * own[0] * own[2]
+                                + u[5] * own[1] * own[2]);
+                    let weight = atom.occupancy * (-2.0 * PI * PI * exponent).exp();
+                    let turns: f64 = (0..3).map(|i| parent[i] * place[i]).sum();
+                    let (sin, cos) = (TAU * turns).sin_cos();
+                    let along: f64 = (0..3).map(|i| moment[i] * q[i]).sum::<f64>() / square;
+                    let across = |i: usize| moment[i] - along * q[i];
+                    let own = PER_MAGNETON * form;
+                    let b = if nuclear { LENGTHS[atom.site] } else { 0.0 };
+                    let sizes = [b, own * across(0), own * across(1), own * across(2)];
+                    for (wave, size) in waves.iter_mut().zip(sizes) {
+                        wave[0] += weight * size * cos;
+                        wave[1] += weight * size * sin;
+                    }
+                }
+                let strength: f64 = waves.iter().flatten().map(|v| v * v).sum();
+                reflections.push(Listed {
+                    hkl,
+                    multiplicity: 2,
+                    value: 2.0 * strength,
+                });
+            }
+        }
+    }
+    let large: [f64; 3] = std::array::from_fn(|i| cell[i] * f64::from(multiples[i]));
+    let [alpha, beta, gamma] = [cell[3], cell[4], cell[5]];
+    let cif = format!(
+        "data_h\n_cell_length_a {}\n_cell_length_b {}\n_cell_length_c {}\n\
+         _cell_angle_alpha {alpha}\n_cell_angle_beta {beta}\n_cell_angle_gamma {gamma}\n\
+         _symmetry_space_group_name_H-M 'P 1'\nloop_\n_atom_site_label\n\
+         _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n\
+         S1 S 0 0 0\n",
+        large[0], large[1], large[2]
+    );
+    let mut phase = Phase::from_cif_text("h", cif.into()).unwrap();
+    phase.intensities = Some(Listing {
+        amount: Amount::Strength,
+        reflections,
+    });
+    phase
+}
+
+fn compare(own: &[f64], direct: &[f64]) {
+    let largest = direct.iter().copied().fold(0.0, f64::max);
+    let worst = own.iter().zip(direct).map(|(a, b)| (a - b).abs());
+    let worst = worst.fold(0.0, f64::max) / largest;
+    println!("{worst:.1e} of the highest point");
+    assert!(largest > 0.0 && worst < 1.0e-6, "{worst:.1e}");
+}
+
+const OBLIQUE: [f64; 6] = [5.0, 6.0, 7.0, 82.0, 97.0, 108.0];
+const PLACES: [[f64; 3]; 3] = [
+    [0.150, 0.220, 0.310],
+    [0.400, 0.100, 0.700],
+    [0.600, 0.350, 0.120],
+];
+const TENSORS: [[f64; 6]; 3] = [
+    [0.010, 0.014, 0.018, 0.004, 0.002, 0.003],
+    [0.012, 0.009, 0.020, 0.001, -0.003, 0.002],
+    [0.011, 0.013, 0.010, 0.002, 0.001, -0.002],
+];
+const MOMENTS: [[[f64; 3]; 2]; 2] = [
+    [[1.2, -0.7, 2.1], [0.4, 1.5, -0.3]],
+    [[-1.2, 0.7, -2.1], [0.9, -0.2, 0.6]],
+];
+
+fn oblique(magnetic: Option<Magnetic>) -> Phase {
+    let mut text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/oblique.cif"),
+    )
+    .unwrap();
+    text.truncate(text.find("Pb1 0.010").unwrap());
+    for (label, tensor) in ["Pb1", "S1", "O1"].iter().zip(TENSORS) {
+        text += label;
+        for value in tensor {
+            text += &format!(" {value}");
+        }
+        text += "\n";
+    }
+    let mut read = Phase::from_cif_text("g", text.into()).unwrap();
+    read.lengths = phase("oblique.cif").lengths;
+    read.magnetic = magnetic;
+    read
+}
+
+fn atom(name: &str, site: &str, image: &str, [real, imaginary]: [[f64; 3]; 2]) -> MagneticAtom {
+    MagneticAtom {
+        name: name.into(),
+        site: site.into(),
+        image: image.into(),
+        form_factor: form_factor(),
+        moments: vec![FourierMoment { real, imaginary }],
+    }
+}
+
+fn in_oblique(wave: [f64; 3], real: bool, nuclear: bool) -> (Magnetic, Vec<Atom>) {
+    let mut moments = MOMENTS;
+    if real {
+        moments.iter_mut().for_each(|m| m[1] = [0.0; 3]);
+    }
+    let magnetic = Magnetic {
+        nuclear,
+        waves: vec![wave],
+        operations: Vec::new(),
+        moments: Moments::Atoms(vec![
+            atom("one", "Pb1", "x,y,z", moments[0]),
+            atom("two", "O1", "x,y,z", moments[1]),
+        ]),
+    };
+    let atoms = (0..3).map(|site| Atom {
+        site,
+        position: PLACES[site],
+        occupancy: 1.0,
+        tensor: TENSORS[site],
+        moment: match site {
+            0 => moments[0],
+            1 => [[0.0; 3]; 2],
+            _ => moments[1],
+        },
+    });
+    (magnetic, atoms.collect())
+}
+
+fn matches_the_supercell(wave: [f64; 3], multiples: [i32; 3], nuclear: bool) {
+    let real = wave.iter().all(|k| (2.0 * k).fract() == 0.0);
+    let (magnetic, atoms) = in_oblique(wave, real, nuclear);
+    let cells = f64::from(multiples.iter().product::<i32>());
+    let direct = supercell(OBLIQUE, &atoms, wave, multiples, nuclear);
+    compare(
+        &pattern(oblique(Some(magnetic)), 1.0),
+        &pattern(direct, 1.0 / (cells * cells)),
+    );
+}
+
+#[test]
+fn moments_of_the_nuclear_cell_add_to_the_nuclear_lines() {
+    matches_the_supercell([0.0; 3], [1; 3], true);
+}
+
+#[test]
+fn a_wave_on_the_zone_boundary_is_a_doubled_cell() {
+    matches_the_supercell([0.5, 0.0, 0.5], [2, 1, 2], true);
+}
+
+#[test]
+fn a_wave_of_a_third_is_a_tripled_cell() {
+    matches_the_supercell([1.0 / 3.0, 0.0, 0.0], [3, 1, 1], true);
+}
+
+/// With the wave in a multiple of the cell, the direct sum has every moment of the crystal.
+#[test]
+fn a_sine_wave_of_amplitude_two_has_a_largest_moment_of_two() {
+    for (wave, multiples, most) in [
+        ([0.25, 0.0, 0.0], [4, 1, 1], [2.0, 0.0, -2.0, 0.0]),
+        ([0.5, 0.0, 0.0], [2, 1, 1], [2.0, -2.0, 2.0, -2.0]),
+    ] {
+        let (mut magnetic, mut atoms) = in_oblique(wave, true, true);
+        let sine = [[0.0, 0.0, 2.0], [0.0; 3]];
+        let Moments::Atoms(own) = &mut magnetic.moments else {
+            unreachable!()
+        };
+        own.truncate(1);
+        own[0] = atom("one", "Pb1", "x,y,z", sine);
+        atoms[0].moment = sine;
+        atoms[2].moment = [[0.0; 3]; 2];
+        for (cell, most) in (0..).zip(most) {
+            assert!((moment(sine, wave, [cell, 0, 0])[2] - most).abs() < 1.0e-12);
+        }
+        let cells = f64::from(multiples.iter().product::<i32>());
+        let setup = setup(oblique(Some(magnetic.clone())));
+        let params = initial_parameters(&setup).unwrap();
+        assert_eq!(params["g/one/mz"].value, 2.0);
+        compare(
+            &pattern(oblique(Some(magnetic)), 1.0),
+            &pattern(
+                supercell(OBLIQUE, &atoms, wave, multiples, true),
+                1.0 / (cells * cells),
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_phase_can_have_its_magnetic_lines_alone() {
+    matches_the_supercell([0.0; 3], [1; 3], false);
+    matches_the_supercell([0.0, 0.5, 0.0], [1, 2, 1], false);
+}
+
+/// The four images in P 2₁2₁2₁ of one atom with its moment, of which the first two operations
+/// here reverse time or not.
+#[test]
+fn an_antiferromagnet_follows_its_magnetic_group() {
+    const OPERATIONS: [([f64; 3], [f64; 3]); 4] = [
+        ([1.0, 1.0, 1.0], [0.0, 0.0, 0.0]),
+        ([-1.0, -1.0, 1.0], [0.5, 0.0, 0.5]),
+        ([-1.0, 1.0, -1.0], [0.0, 0.5, 0.5]),
+        ([1.0, -1.0, -1.0], [0.5, 0.5, 0.0]),
+    ];
+    let moment = [1.7, -0.8, 2.4];
+    let mut magnetic = phase("general.cif");
+    magnetic.set_anisotropic(|_| false).unwrap();
+    magnetic.magnetic = Some(Magnetic {
+        nuclear: true,
+        waves: vec![[0.0; 3]],
+        operations: ["-x+1/2,-y,z+1/2,-1", "-x,y+1/2,-z+1/2,1"]
+            .map(String::from)
+            .to_vec(),
+        moments: Moments::Atoms(vec![atom("one", "Pb1", "x,y,z", [moment, [0.0; 3]])]),
+    });
+    let u = [0.010, 0.008, 0.015];
+    let mut atoms = Vec::new();
+    for site in 0..3 {
+        for ((turn, shift), sign) in OPERATIONS.into_iter().zip([1.0, -1.0, 1.0, -1.0]) {
+            atoms.push(Atom {
+                site,
+                position: std::array::from_fn(|i| turn[i] * PLACES[site][i] + shift[i]),
+                occupancy: 1.0,
+                tensor: [u[site], u[site], u[site], 0.0, 0.0, 0.0],
+                moment: match site {
+                    0 => [
+                        std::array::from_fn(|i| sign * turn[i] * moment[i]),
+                        [0.0; 3],
+                    ],
+                    _ => [[0.0; 3]; 2],
+                },
+            });
+        }
+    }
+    let cell = [6.0, 7.0, 8.0, 90.0, 90.0, 90.0];
+    compare(
+        &pattern(magnetic, 1.0),
+        &pattern(supercell(cell, &atoms, [0.0; 3], [1; 3], true), 1.0),
+    );
+}
+
+#[test]
+fn basis_vectors_give_the_same_pattern_as_the_moments_they_add_to() {
+    for wave in [[0.0_f64; 3], [0.5, 0.0, 0.5], [0.13, 0.21, 0.0]] {
+        let real = (2.0 * wave[0]).fract() == 0.0;
+        let (atoms, _) = in_oblique(wave, real, true);
+        let Moments::Atoms(own) = &atoms.moments else {
+            unreachable!()
+        };
+        let along = |axis: usize, value: f64, times_i: bool| {
+            let mut amplitude = [[0.0; 2]; 3];
+            amplitude[axis] = if times_i { [0.0, 1.0] } else { [1.0, 0.0] };
+            BasisVector {
+                wave: 0,
+                amplitudes: vec![amplitude],
+                real: value,
+                imaginary: 0.0,
+            }
+        };
+        let sites = own.iter().map(|atom| MagneticSite {
+            name: atom.name.clone(),
+            site: atom.site.clone(),
+            images: vec!["x,y,z".into()],
+            form_factor: form_factor(),
+            modes: (0..3)
+                .map(|axis| match real {
+                    true => along(axis, atom.moments[0].real[axis], false),
+                    false => BasisVector {
+                        imaginary: atom.moments[0].imaginary[axis],
+                        ..along(axis, atom.moments[0].real[axis], false)
+                    },
+                })
+                .collect(),
+        });
+        let modes = Magnetic {
+            moments: Moments::Modes(sites.collect()),
+            ..atoms.clone()
+        };
+        compare(
+            &pattern(oblique(Some(modes)), 1.0),
+            &pattern(oblique(Some(atoms)), 1.0),
+        );
+    }
+}
+
+#[test]
+fn a_magnetic_structure_is_for_neutrons() {
+    let (magnetic, _) = in_oblique([0.0; 3], true, true);
+    let mut setup = setup(oblique(Some(magnetic)));
+    setup.radiation = Radiation::XRay { polarization: 0.5 };
+    let error = initial_parameters(&setup).unwrap_err().to_string();
+    assert!(error.contains("not for X-rays"), "{error}");
+}
