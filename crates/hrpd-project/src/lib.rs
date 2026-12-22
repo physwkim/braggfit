@@ -17,10 +17,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Covariance, Debye,
-    EngineError, Experiment, FormFactor, Found, Fraction, Line, Listing, Magnetic, Measured,
-    Member, Modulated, Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained,
-    Restraint, Sampling, ScatteringLength, Setup, State, Status, TermSpec, Texture, TimeOfFlight,
-    Value, Weighting,
+    EnergyDispersive, EngineError, Experiment, FormFactor, Found, Fraction, Line, Listing,
+    Magnetic, Measured, Member, Modulated, Outcome, Param, Params, PeakShape, Phase, RFactors,
+    Radiation, Restrained, Restraint, Sampling, ScatteringLength, Setup, State, Status, TermSpec,
+    Texture, TimeOfFlight, Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -300,6 +300,18 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         time_of_flight: Option<TimeOfFlight>,
     },
+    /// Puts the data of a file, cut to a range of energy (keV), in the place of those of a pattern
+    /// and makes it that of this detector of X-rays. Of what the pattern had, only the phases, its
+    /// weight and the terms that go with such a detector stay; its scales, background and
+    /// instrument start anew, without excluded regions. [`Self::LoadData`] then loads other data of
+    /// the same detector.
+    LoadEnergies {
+        pattern: String,
+        path: PathBuf,
+        min: Option<f64>,
+        max: Option<f64>,
+        detector: EnergyDispersive,
+    },
     /// Leaves the points in these regions out of a pattern, `low <= 2θ or time <= high`, in place of the
     /// regions given before. The project keeps the points. Regions may overlap.
     SetExcluded {
@@ -501,7 +513,8 @@ impl Change {
             })
         };
         let content = match &command {
-            Command::LoadData { path, min, max, .. } => {
+            Command::LoadData { path, min, max, .. }
+            | Command::LoadEnergies { path, min, max, .. } => {
                 let data = pattern(path)?;
                 let (min, max) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
                 let data = data.window(min, max);
@@ -694,6 +707,7 @@ impl Project {
             | Command::SetBackground { .. }
             | Command::LoadBackground { .. }
             | Command::LoadData { .. }
+            | Command::LoadEnergies { .. }
             | Command::SetExcluded { .. }
             | Command::AddPhase { .. }
             | Command::SetSymmetry { .. }
@@ -1029,13 +1043,25 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             let Content::Data(data) = &change.content else {
                 unreachable!("read before");
             };
-            set_bank(&mut next, pattern, Arc::clone(data), bank)?;
+            let bank = TermSpec::TimeOfFlight(bank.clone());
+            set_bank(&mut next, pattern, Arc::clone(data), &bank)?;
+        }
+        Command::LoadEnergies {
+            pattern, detector, ..
+        } => {
+            let Content::Data(data) = &change.content else {
+                unreachable!("read before");
+            };
+            let detector = TermSpec::EnergyDispersive(detector.clone());
+            set_bank(&mut next, pattern, Arc::clone(data), &detector)?;
         }
         Command::LoadData { pattern, .. } => {
             let Content::Data(data) = &change.content else {
                 unreachable!("read before");
             };
-            if !are_angles(data) && TimeOfFlight::of(&member(&mut next, pattern)?.setup).is_none() {
+            let setup = &member(&mut next, pattern)?.setup;
+            let known = TimeOfFlight::of(setup).is_some() || EnergyDispersive::of(setup).is_some();
+            if !are_angles(data) && !known {
                 return Err(EngineError::Unsupported(
                     "these are times of flight, not angles: load them together with \
                      their detector bank"
@@ -1300,6 +1326,14 @@ fn set_terms(
                 .into(),
         ));
     }
+    let detector = |term: &TermSpec| matches!(term, TermSpec::EnergyDispersive(_));
+    if terms.iter().any(detector) != EnergyDispersive::of(setup).is_some() {
+        return Err(EngineError::Unsupported(
+            "a detector of energies comes and goes with its data: load them together with it, or \
+             other data in their place"
+                .into(),
+        ));
+    }
     let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
     let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
     setup.terms.retain(|term| {
@@ -1321,11 +1355,15 @@ fn set_bank(
     next: &mut Snapshot,
     pattern: &str,
     data: Arc<Pattern>,
-    bank: &TimeOfFlight,
+    bank: &TermSpec,
 ) -> Result<(), EngineError> {
     let setup = &mut member(next, pattern)?.setup;
     let before = std::mem::take(&mut setup.terms);
-    setup.radiation = Radiation::Neutron;
+    setup.radiation = match (bank, setup.radiation) {
+        (TermSpec::TimeOfFlight(_), _) => Radiation::Neutron,
+        (_, Radiation::Neutron) => Radiation::XRay { polarization: 1.0 },
+        (_, xrays) => xrays,
+    };
     setup.lines = vec![Line::sharp(1.0)];
     (setup.shape, setup.axial, setup.radius_mm) = (None, None, None);
     setup.sampling = Sampling::Point;
@@ -1335,13 +1373,15 @@ fn set_bank(
         phase.shape = None;
         phase.own_widths = false;
     }
-    let bank = TermSpec::TimeOfFlight(bank.clone()).build(&setup.phases)?;
-    setup.terms.push(bank);
+    setup.terms.push(bank.build(&setup.phases)?);
     next.observe(pattern, data, Vec::new())?;
     let mut wanted = hrpd_engine::initial_parameters(&*next.experiment)?;
     // Whether a term goes with a bank is for the engine to say.
     for term in before {
-        if matches!(term.spec(), Some(TermSpec::TimeOfFlight(_))) {
+        if matches!(
+            term.spec(),
+            Some(TermSpec::TimeOfFlight(_) | TermSpec::EnergyDispersive(_))
+        ) {
             continue;
         }
         member(next, pattern)?.setup.terms.push(term);

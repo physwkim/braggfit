@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, ExtinctionModel, ExtraSize, Formula,
-    FourierMoment, Harmonic, HklRule, HklShift, Image, IncidentSpectrum, Internal, Interpolation,
-    Line, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, Member, Modulated,
-    ModulatedAtom, ModulatedMoment, Moments, Period, PulseShape, Quantity, RadialTerm, Radiation,
-    Restraint, Sampling, SizeShape, State, StrainComponent, TermSpec, TextureAxis, TimeOfFlight,
-    Tls, Weighting,
+    Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, EnergyAbsorption, EnergyDispersive,
+    ExtinctionModel, ExtraSize, Formula, FourierMoment, Harmonic, HklRule, HklShift, Image,
+    IncidentSpectrum, Internal, Interpolation, Line, Link, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Period,
+    PulseShape, Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape, SpecimenShape,
+    State, StrainComponent, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -178,6 +178,7 @@ fn everything() -> Project {
         bodies: Vec::new(),
     })
     .unwrap();
+    let plain = project.snapshot().revision;
     let tie = Formula::parse("g/a")
         .unwrap()
         .linear(1.0, 1.0 / 3.0)
@@ -346,6 +347,29 @@ fn everything() -> Project {
             min: None,
             max: None,
             time_of_flight: Some(bank),
+        })
+        .unwrap();
+    project.execute(Command::Restore { revision }).unwrap();
+    let detector = EnergyDispersive {
+        spectrum: Some(vec![[10.0, 700.0], [30.0, 1000.0 / 3.0]]),
+        absorption: Some(EnergyAbsorption {
+            shape: SpecimenShape::Plate,
+            size_mm: 0.1 + 0.2,
+            coefficients: vec![[10.0, 2.0], [30.0, 0.1 / 3.0]],
+        }),
+        ..EnergyDispersive::new(14.0)
+    };
+    // Before the magnetic structures, which X-rays do not see.
+    project
+        .execute(Command::Restore { revision: plain })
+        .unwrap();
+    project
+        .execute(Command::LoadEnergies {
+            pattern: "two".into(),
+            path: "tests/data/energies.xy".into(),
+            min: None,
+            max: Some(22.5),
+            detector,
         })
         .unwrap();
     project.execute(Command::Restore { revision }).unwrap();

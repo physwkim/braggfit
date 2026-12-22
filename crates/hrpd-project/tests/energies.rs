@@ -1,0 +1,171 @@
+//! X-ray energies loaded into a pattern of angles.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use hrpd_engine::{
+    EnergyDispersive, PulseShape, Radiation, Sampling, State, TermSpec, TimeOfFlight,
+};
+use hrpd_project::{Command, Method, Project};
+
+use common::{project, refine, sqrt};
+
+fn write(name: &str, first: f64) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("energies-{name}"));
+    let lines: String = (0..500)
+        .map(|i| format!("{:.2} 7\n", first + 0.02 * f64::from(i)))
+        .collect();
+    std::fs::write(&path, lines).unwrap();
+    path
+}
+
+fn energies(path: &Path, detector: &EnergyDispersive) -> Command {
+    Command::LoadEnergies {
+        pattern: "pattern".into(),
+        path: path.to_owned(),
+        min: Some(14.0),
+        max: None,
+        detector: detector.clone(),
+    }
+}
+
+fn data(path: &Path, bank: Option<TimeOfFlight>) -> Command {
+    Command::LoadData {
+        pattern: "pattern".into(),
+        path: path.to_owned(),
+        min: None,
+        max: None,
+        time_of_flight: bank,
+    }
+}
+
+fn detector_of(project: &Project) -> Option<EnergyDispersive> {
+    EnergyDispersive::of(&project.snapshot().experiment.patterns[0].setup)
+}
+
+fn calculates(project: &Project) {
+    let now = project.snapshot();
+    let wanted = hrpd_engine::initial_parameters(&*now.experiment).unwrap();
+    assert!(wanted.keys().eq(now.params.keys()), "{:?}", now.params);
+    hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+}
+
+#[test]
+fn a_pattern_becomes_one_of_energies_and_back_one_of_times() {
+    let project = project(50);
+    let strain = TermSpec::Strain {
+        phase: 0,
+        strain: 1.0e-3,
+        mixing: 0.4,
+    };
+    let set = |name: &str, value| {
+        let name = name.into();
+        project.execute(Command::Set { name, value }).unwrap();
+    };
+    project
+        .execute(Command::SetTerms {
+            pattern: "pattern".into(),
+            terms: vec![TermSpec::Offset { radius_mm: 200.0 }, strain.clone()],
+        })
+        .unwrap();
+    set("g/a", 6.01);
+    let (first, second) = (write("one", 12.0), write("two", 15.0));
+    let detector = EnergyDispersive::new(14.0);
+    project.execute(energies(&first, &detector)).unwrap();
+    calculates(&project);
+    let now = project.snapshot();
+    let setup = &now.experiment.patterns[0].setup;
+    assert_eq!(setup.data.two_theta[0], 14.0);
+    assert!(matches!(setup.radiation, Radiation::XRay { .. }));
+    let specs: Vec<_> = setup.terms.iter().filter_map(|term| term.spec()).collect();
+    assert_eq!(
+        specs,
+        [TermSpec::EnergyDispersive(detector.clone()), strain]
+    );
+    assert_eq!(now.params["g/a"].value, 6.01);
+    assert_eq!(now.params["pattern/gain"].value, 1.0);
+
+    set("pattern/gain", 1.001);
+    let sampling = Sampling::Bins { width: 0.02 };
+    project
+        .execute(Command::SetSampling {
+            pattern: "pattern".into(),
+            sampling,
+        })
+        .unwrap();
+    project.execute(data(&second, None)).unwrap();
+    calculates(&project);
+    let now = project.snapshot();
+    assert_eq!(now.params["pattern/gain"].value, 1.001);
+    assert_eq!(now.experiment.patterns[0].setup.sampling, sampling);
+    assert_eq!(now.experiment.patterns[0].setup.data.two_theta[0], 15.0);
+
+    project.execute(sqrt()).unwrap();
+    project
+        .execute(Command::SetState {
+            name: "pattern/background/0".into(),
+            state: State::Free {
+                min: None,
+                max: None,
+            },
+        })
+        .unwrap();
+    set("g/scale", 0.0);
+    refine(&project, Method::Rietveld);
+    let fitted = project.snapshot().params["pattern/background/0"].value;
+    assert!((fitted - 7.0).abs() < 1.0e-3, "{fitted}");
+
+    let times = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/times.xy");
+    let bank = TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack);
+    project.execute(data(&times, Some(bank))).unwrap();
+    calculates(&project);
+    assert_eq!(detector_of(&project), None);
+    project.execute(energies(&first, &detector)).unwrap();
+    calculates(&project);
+    let now = project.snapshot();
+    let setup = &now.experiment.patterns[0].setup;
+    assert_eq!(TimeOfFlight::of(setup), None);
+    assert!(matches!(setup.radiation, Radiation::XRay { .. }));
+}
+
+#[test]
+fn energies_and_their_detector_come_together() {
+    let project = project(50);
+    let terms = |terms| Command::SetTerms {
+        pattern: "pattern".into(),
+        terms,
+    };
+    let refused = |command, what: &str| {
+        let before = project.snapshot();
+        let error = project.execute(command).unwrap_err().to_string();
+        assert!(error.contains(what), "{error}");
+        assert!(std::sync::Arc::ptr_eq(&before, &project.snapshot()));
+    };
+    let detector = EnergyDispersive::new(14.0);
+    let alone = || vec![TermSpec::EnergyDispersive(detector.clone())];
+    refused(terms(alone()), "comes and goes with its data");
+    let path = write("refused", 12.0);
+    refused(
+        energies(&path, &EnergyDispersive::new(0.0)),
+        "a scattering angle",
+    );
+    project.execute(energies(&path, &detector)).unwrap();
+    refused(terms(Vec::new()), "comes and goes with its data");
+    refused(
+        Command::SetRadiation {
+            pattern: "pattern".into(),
+            radiation: Radiation::Neutron,
+        },
+        "neutrons",
+    );
+    // Another description of the detector may take the place of the one it has.
+    let other = EnergyDispersive {
+        spectrum: Some(vec![[10.0, 1.0], [40.0, 2.0]]),
+        ..EnergyDispersive::new(14.5)
+    };
+    let spec = TermSpec::EnergyDispersive(other.clone());
+    project.execute(terms(vec![spec])).unwrap();
+    assert_eq!(detector_of(&project), Some(other));
+    calculates(&project);
+}
