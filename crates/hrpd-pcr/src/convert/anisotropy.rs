@@ -907,11 +907,6 @@ fn single(
             if !is_active(param) {
                 continue;
             }
-            if what != "shift" && value(param) < 0.0 {
-                let reason = format!("a {what} below that of the other reflections");
-                log.drop(line, item, reason);
-                continue;
-            }
             is_used = true;
             let name = format!("{owner}/{what}_{h}_{k}_{l}");
             links.set(&name, unit * value(param));

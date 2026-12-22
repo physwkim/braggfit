@@ -286,13 +286,19 @@ fn widths_and_shifts_of_single_reflections() {
             // Without the time of flight terms.
             "1 1 0 0 0 0 0 0 -0.05 281",
             "2 0 1 0 0 0 0 0 0 0 0 0 0 0",
+            "1 0 2 0 -0.02 0 -0.03 0 0 0 0 0 0 0",
         ],
     );
     assert_eq!(dropped, "");
-    assert_eq!(phase["single"].to_string(), "[[1, 0, 1], [1, 1, 0]]");
+    assert_eq!(
+        phase["single"].to_string(),
+        "[[1, 0, 1], [1, 1, 0], [1, 0, 2]]"
+    );
     check(&p, "variance_1_0_1", 0.02 / (8.0 * 2f64.ln()));
     check(&p, "lorentzian_1_0_1", 0.03);
     check(&p, "shift_1_1_0", -0.05);
+    check(&p, "variance_1_0_2", -0.02 / (8.0 * 2f64.ln()));
+    check(&p, "lorentzian_1_0_2", -0.03);
     let free = |name: &str| p[name].get("refine").and_then(toml::Value::as_bool);
     assert_eq!(free("Hexagonal/variance_1_0_1"), Some(true));
     assert_ne!(free("Hexagonal/lorentzian_1_0_1"), Some(true));
@@ -302,8 +308,6 @@ fn widths_and_shifts_of_single_reflections() {
 #[test]
 fn single_reflections_the_engine_would_refuse_are_left_out() {
     for (line, reason) in [
-        ("1 0 1 0 -0.02 0 0 0 0 0 0 0 0 0", "variance below"),
-        ("1 0 1 0 0 0 -0.02 0 0 0 0 0 0 0", "lorentzian below"),
         ("0 0 1 0 0.02 0 0 0 0 0 0 0 0 0", "absent"),
         ("1 0 1 1 0.02 0 0 0 0 0 0 0 0 0", "satellite"),
         ("1 0 1 0 0 0 0 0 0 0 0.1 0 0 0", "Del_U"),
