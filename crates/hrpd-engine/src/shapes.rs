@@ -71,8 +71,9 @@ pub struct Split {
 }
 
 /// Three pseudo-Voigt functions of the same width and η, by their starting values: X at 2θ + D, Y at
-/// 2θ − D and 1 − X − Y at 2θ. FullProf manual (2001), eq. 3.22, whose D = S/(d cos θ) is
-/// 2 tan θ · S/λ.
+/// 2θ − D and 1 − X − Y at 2θ, with D = 2 tan θ · `offset`: FullProf manual (2001), eq. 3.22. Its
+/// `Shp1` is not the length S that the equation suggests but already relative to the wavelength, and
+/// the whole distance between the satellites: `offset` is Shp1/2.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Triple {
     /// η = `eta[0]` + `eta[1]`·2θ, a share of the area.
