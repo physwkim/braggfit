@@ -633,6 +633,8 @@ fn neutrons_have_scattering_lengths_and_no_polarization() {
     let neutrons = with(SINGLE, "   0   7   2   4", "   1   7   2   4");
     assert!(refusal(&neutrons).contains("line 23: SyCos: a shift by cos 2θ"));
     let neutrons = with(&neutrons, "-0.03000   31.0", " 0.00000    0.0");
+    assert!(refusal(&neutrons).contains("DFPP: the imaginary part"));
+    let neutrons = with(&neutrons, "-0.18600    2.24500", "-0.18600    0.00000");
     let p = project(&with(&neutrons, "Zn      ZN  ", "Zn      D   "));
     let instrument = &p.toml["instrument"];
     assert_eq!(instrument["radiation"].as_str(), Some("neutron"));

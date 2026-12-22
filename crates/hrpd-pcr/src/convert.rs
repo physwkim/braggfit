@@ -1547,6 +1547,10 @@ fn atoms(
             match given {
                 Some(given) => {
                     let length = 10.0 * given.item.dfp.get();
+                    if given.item.dfpp.get() != 0.0 {
+                        let reason = "the imaginary part of a scattering length";
+                        log.drop(given.line, "DFPP", reason);
+                    }
                     lengths.push(format!("{label} = {length:?}"));
                 }
                 None if atom.kind.eq_ignore_ascii_case("D") => {
