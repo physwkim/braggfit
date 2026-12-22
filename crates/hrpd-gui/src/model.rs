@@ -1,9 +1,9 @@
 //! Parts of the model as JSON, and the commands that put changed ones in their place.
 
-use hrpd_engine::{Member, PeakShape, Weighting};
-use hrpd_mcp::view;
+use hrpd_engine::{Body, Found, Member, PeakShape, Quantity, Tls, Weighting};
+use hrpd_mcp::view::{self, Centre, Form, Gathered};
 use hrpd_project::Command;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub type Commands = Result<Vec<Command>, String>;
 
@@ -103,8 +103,83 @@ pub fn example_name(example: &Value) -> String {
 pub fn composed(command: &Command) -> bool {
     matches!(
         command,
-        Command::SetTerms { .. } | Command::SetBackground { .. } | Command::SetShape { .. }
+        Command::SetTerms { .. }
+            | Command::SetBackground { .. }
+            | Command::SetShape { .. }
+            | Command::SetFormFactors { .. }
+            | Command::SetRestraints(_)
+            | Command::SetBodies(_)
     )
+}
+
+/// A body as it is typed.
+#[derive(Clone, Debug, Default)]
+pub struct NewBody {
+    pub name: String,
+    /// Empty for the only one.
+    pub phase: String,
+    pub atoms: String,
+    /// An atom or a place.
+    pub centre: String,
+    pub along: String,
+    pub beside: String,
+    pub form: Form,
+    pub tls: bool,
+}
+
+impl NewBody {
+    /// As [`view::bodies`] reads it, which finds what is wrong with it.
+    pub fn asked(&self) -> Value {
+        let words = |text: &str| -> Vec<String> {
+            let words = text.split(|c: char| c == ',' || c.is_whitespace());
+            let words = words.filter(|word| !word.is_empty());
+            words.map(str::to_owned).collect()
+        };
+        let place = words(&self.centre)
+            .iter()
+            .map(|word| crate::cells::parse_value(word).ok())
+            .collect::<Option<Vec<f64>>>()
+            .and_then(|place| place.try_into().ok());
+        let phase = self.phase.trim();
+        json!(Gathered {
+            name: self.name.trim().into(),
+            phase: (!phase.is_empty()).then(|| phase.to_owned()),
+            atoms: words(&self.atoms),
+            centre: match place {
+                Some(place) => Centre::Place(place),
+                None => Centre::Atom(self.centre.trim().into()),
+            },
+            along: self.along.trim().into(),
+            beside: self.beside.trim().into(),
+            form: self.form,
+            tls: self.tls.then(Tls::default),
+        })
+    }
+}
+
+pub fn atoms_of(body: &Body) -> String {
+    let labels = body
+        .atoms
+        .iter()
+        .map(|label| label.as_deref().unwrap_or("(point)"));
+    labels.collect::<Vec<_>>().join(", ")
+}
+
+/// "g: Si – O = 1.612(3)" in the words of a restraint.
+pub fn measured(found: &Found) -> String {
+    let unit = match found.quantity {
+        Quantity::Distance { .. } => " Å",
+        Quantity::Angle { .. } => "°",
+        Quantity::Sum(_) => "",
+    };
+    let value = crate::cells::value(found.value, found.esd);
+    match found.esd {
+        Some(esd) => {
+            let esd = crate::cells::uncertainty(Some(esd));
+            format!("{} = {value} ± {esd}{unit}", found.quantity)
+        }
+        None => format!("{} = {value}{unit}", found.quantity),
+    }
 }
 
 /// Without a value for it a data file keeps its whole range.
@@ -128,6 +203,37 @@ mod tests {
         assert_eq!(range("10 to 120"), Ok([Some(10.0), Some(120.0)]));
         assert_eq!(range("10"), Ok([Some(10.0), None]));
         assert!(range("ten").is_err());
+    }
+
+    #[test]
+    fn the_centre_of_a_body_is_an_atom_or_a_place() {
+        let mut new = NewBody {
+            name: " so4 ".into(),
+            atoms: "S, O1 O2".into(),
+            centre: "S".into(),
+            ..NewBody::default()
+        };
+        let asked = new.asked();
+        assert_eq!(asked["name"], "so4");
+        assert_eq!(asked["atoms"], json!(["S", "O1", "O2"]));
+        assert_eq!(asked["centre"], "S");
+        assert!(asked.get("phase").is_none() && asked.get("tls").is_none());
+        new.centre = "0.1, 0.2 0.3".into();
+        assert_eq!(new.asked()["centre"], json!([0.1, 0.2, 0.3]));
+    }
+
+    #[test]
+    fn a_distance_carries_its_uncertainty() {
+        let quantity = view::example_restraints()[0];
+        let quantity = hrpd_mcp::restraints::parse(quantity).unwrap().quantity;
+        let mut found = Found {
+            quantity,
+            value: 1.612345,
+            esd: Some(0.00321),
+        };
+        assert_eq!(measured(&found), "A: Si – O -x+1,y,z = 1.6123 ± 0.0032 Å");
+        found.esd = None;
+        assert_eq!(measured(&found), "A: Si – O -x+1,y,z = 1.612345 Å");
     }
 
     #[test]

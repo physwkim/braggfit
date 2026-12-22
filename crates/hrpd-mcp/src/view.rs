@@ -11,7 +11,7 @@ use hrpd_project::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-pub use crate::bodies::{Centre, Form, Gathered, bodies, examples as example_bodies};
+pub use crate::bodies::{Centre, Form, Gathered, bodies, body, examples as example_bodies};
 use crate::cif;
 pub use crate::cif::with_esd;
 use crate::curves::of_outcome;

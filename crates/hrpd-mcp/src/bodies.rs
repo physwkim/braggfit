@@ -76,17 +76,21 @@ impl Gathered {
     }
 }
 
+/// One written in full.
+pub fn body(given: Value) -> Result<Body, String> {
+    let body: Body = serde_json::from_value(given.clone()).map_err(|error| error.to_string())?;
+    match unknown(&given, &json!(body)) {
+        Some(name) => Err(format!("`{name}` is not known here")),
+        None => Ok(body),
+    }
+}
+
 /// Each of `asked` is a [`Body`] or, with `along`, a [`Gathered`] one.
 pub fn bodies(snapshot: &Snapshot, asked: Vec<Value>) -> Result<Vec<Body>, String> {
     let mut present: Option<Vec<Phase>> = None;
     let mut read = |given: Value| -> Result<Body, String> {
         if given.get("along").is_none() {
-            let body: Body =
-                serde_json::from_value(given.clone()).map_err(|error| error.to_string())?;
-            return match unknown(&given, &json!(body)) {
-                Some(name) => Err(format!("`{name}` is not known here")),
-                None => Ok(body),
-            };
+            return body(given);
         }
         let gathered: Gathered =
             serde_json::from_value(given).map_err(|error| error.to_string())?;

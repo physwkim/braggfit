@@ -9,12 +9,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hrpd_engine::{Experiment, Member, Params, State};
+use hrpd_engine::{Experiment, Found, Member, Params, State};
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Folders, Http, Reader, Server};
 use hrpd_project::{
     Caller, Command, Job, JobStatus, Method, Project, ProjectError, Reply, Sequence, Snapshot,
 };
+use serde_json::Value;
 
 use crate::edits::Edit;
 use crate::picture::Rows;
@@ -30,6 +31,14 @@ pub enum Action {
     Replace {
         commands: Vec<Command>,
         of: u64,
+    },
+    /// All bodies, as [`hrpd_mcp::view::bodies`] reads them from the snapshot `of`.
+    Bodies {
+        asked: Vec<Value>,
+        of: u64,
+    },
+    Geometry {
+        reach: f64,
     },
     Refine(Method),
     /// Frees parameters and refines.
@@ -138,6 +147,14 @@ pub struct Place {
     /// The snapshot that the stages were read with.
     pub opened: u64,
     pub server: Option<Serving>,
+    pub geometry: Option<Arc<Geometry>>,
+}
+
+/// The distances and angles in a snapshot.
+#[derive(Debug, PartialEq)]
+pub struct Geometry {
+    pub revision: u64,
+    pub found: Vec<Found>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -590,6 +607,20 @@ impl Worker {
             Action::Replace { commands, of } => {
                 self.change(commands, self.caller_until(base, of))?;
             }
+            Action::Bodies { asked, of } => {
+                let snapshot = view::shown(&self.project, Some(of))?;
+                let bodies = view::bodies(&snapshot, asked)?;
+                self.change(
+                    vec![Command::SetBodies(bodies)],
+                    self.caller_until(base, of),
+                )?;
+            }
+            Action::Geometry { reach } => {
+                let (snapshot, found) = view::geometry(&self.project, None, reach)?;
+                let revision = snapshot.revision;
+                let geometry = Some(Arc::new(Geometry { revision, found }));
+                self.place(|place| place.geometry = geometry);
+            }
             Action::Refine(method) => return self.start(Command::Refine { method }, base),
             Action::Stage(states, method) => {
                 let states = states.into_iter();
@@ -653,6 +684,7 @@ impl Worker {
             place.saved = Some(revision);
             place.stages = opened.stages;
             place.opened = revision;
+            place.geometry = None;
         });
         // The folders of a server are those it was started with.
         if moved && let Some(http) = self.http.take() {

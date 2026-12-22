@@ -1,4 +1,5 @@
 pub mod cells;
+pub mod curves;
 pub mod edits;
 pub mod files;
 pub mod forms;

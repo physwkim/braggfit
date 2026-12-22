@@ -1,0 +1,290 @@
+//! Every command of the project has a way in through the window.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use egui_kittest::kittest::Queryable as _;
+use hrpd_gui::session::Session;
+use hrpd_project::{Command, End, Origin};
+use serde_json::json;
+
+use crate::common::{folder, save, two_patterns};
+use crate::screen::{SIZES, Screen};
+
+/// The names of all commands, as serde lists them for one that does not exist.
+fn commands() -> BTreeSet<String> {
+    let error = serde_json::from_value::<Command>(json!("no such")).unwrap_err();
+    let error = error.to_string();
+    let (_, names) = error.split_once("expected one of").unwrap();
+    let names = names.split('`').skip(1).step_by(2);
+    names.map(str::to_owned).collect()
+}
+
+fn revision(session: &Session) -> u64 {
+    session.view().snapshot.revision
+}
+
+/// Does something in the window and waits for the snapshot that it makes.
+fn changes(screen: &mut Screen, what: &str, act: impl FnOnce(&mut Screen)) {
+    let before = revision(screen.session());
+    act(screen);
+    screen.until(what, |s| revision(s.session()) > before);
+    screen.harness.run_steps(3);
+}
+
+fn enters(screen: &mut Screen, field: &str, text: &str) {
+    changes(screen, field, |s| {
+        s.reach(field);
+        s.enter(field, text);
+    });
+}
+
+/// Opens a menu or a list and takes something in it.
+fn chooses(screen: &mut Screen, list: &str, item: &str) {
+    changes(screen, item, |s| {
+        s.reach(list);
+        s.click(list);
+        s.click(item);
+    });
+}
+
+fn loads(screen: &mut Screen, button: &str, file: &Path) {
+    changes(screen, button, |s| {
+        s.reach(button);
+        s.pick(file);
+        s.click(button);
+    });
+}
+
+fn from_menu(screen: &mut Screen, parameter: &str, item: &str) {
+    changes(screen, item, |s| {
+        s.enter("filter", parameter);
+        s.node(parameter).click_secondary();
+        s.harness.run_steps(3);
+        s.click(item);
+    });
+}
+
+fn saved(folder: &Path) -> PathBuf {
+    let path = folder.join("two.json");
+    save(&two_patterns(600), &path);
+    path
+}
+
+fn body(screen: &mut Screen) {
+    for (field, text) in [
+        ("name", "so"),
+        ("atoms", "S1 O1"),
+        ("centre", "S1"),
+        ("first axis to", "O1"),
+        ("second towards", "Pb1"),
+    ] {
+        let field = format!("{field} of the new body");
+        screen.reach(&field);
+        screen.typed(&field, text);
+    }
+    changes(screen, "body", |s| {
+        s.reach("Make body");
+        s.click("Make body");
+    });
+}
+
+const CURVE: &str = "O1: gaussians 7 10 + 1";
+
+#[test]
+fn every_command_has_a_widget() {
+    let folder = folder("every");
+    let path = saved(&folder);
+    let write = |name: &str, text: &str| {
+        let path = folder.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let lines = (0..600).map(|i| format!("{} 5.0 1.0\n", 10.0 + 0.1 * f64::from(i)));
+    let data = write("data.xye", &lines.collect::<String>());
+    let row = "0.02 0 0.01 0.01 0.02 0\n";
+    let resolution = write("made.irf", &format!("Made up\n{row}{row}"));
+    let list = write("made.int", "title\ntitle\n1 1 1 8 120.5\n");
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
+
+    let mut screen = Screen::opened("every", &path, SIZES[1]);
+    let mut reached: BTreeSet<String> = ["open", "calculate"].map(str::to_owned).into();
+    assert!(screen.sees("g/a"));
+    reached.insert("show".into());
+
+    enters(&mut screen, "g/a value", "6.01");
+    changes(&mut screen, "state", |s| s.click("refine g/a"));
+    from_menu(&mut screen, "g/a", "Give second a value of its own");
+    from_menu(
+        &mut screen,
+        "second/g/a",
+        "Share the value of the others again",
+    );
+
+    screen.click("History");
+    reached.insert("history".into());
+    changes(&mut screen, "revert", |s| {
+        s.click("snapshot 1");
+        s.click("Go back to it");
+    });
+    screen.click("Parameters");
+    changes(&mut screen, "state", |s| {
+        s.enter("filter", "g/a");
+        s.click("refine g/a");
+    });
+
+    screen.settle();
+    screen.click("Refine");
+    screen.until("refinement", |s| {
+        let job = s.session().view().job.clone();
+        job.is_some_and(|job| matches!(job.end, Some(End::Refined { .. })))
+    });
+    reached.insert("refine".into());
+
+    screen.click("Sequence");
+    screen.picks.lock().unwrap().push(vec![data.clone(); 500]);
+    screen.click("Choose files…");
+    screen.until("files", |s| s.sees("500 chosen"));
+    screen.click("Refine all files");
+    screen.until("progress", |s| s.harness.query_by_label("Cancel").is_some());
+    reached.extend(["sequence", "job"].map(str::to_owned));
+    screen.click("Cancel");
+    screen.until("cancellation", |s| {
+        let job = s.session().view().job.clone();
+        job.is_some_and(|job| {
+            matches!(
+                job.end,
+                Some(End::Sequence {
+                    cancelled: true,
+                    ..
+                })
+            )
+        })
+    });
+    reached.insert("cancel".into());
+
+    screen.click("Model");
+    enters(&mut screen, "weight first: weight", "2");
+    enters(&mut screen, "most iterations first: iterations", "3");
+    enters(&mut screen, "polarization first: polarization", "0.9");
+    chooses(
+        &mut screen,
+        "weighting first: weighting",
+        "likelihood of counts",
+    );
+    chooses(&mut screen, "shape first: shape", "gaussian");
+    enters(&mut screen, "polynomial terms first: background terms", "3");
+    changes(&mut screen, "correction", |s| {
+        s.reach("Add correction");
+        s.click("Add correction");
+        let example = &hrpd_mcp::view::corrections()[0];
+        s.click(&hrpd_gui::model::example_name(example));
+    });
+    loads(&mut screen, "Load resolution file…", &resolution);
+    loads(&mut screen, "Load measured background…", &data);
+    loads(&mut screen, "Load data…", &data);
+
+    changes(&mut screen, "intensities", |s| {
+        s.reach("Load intensities…");
+        s.pick(&list);
+        s.click("Load intensities…");
+        s.click("areas");
+    });
+    changes(&mut screen, "atoms", |s| {
+        s.reach("Use the atoms");
+        s.click("Use the atoms");
+    });
+    let symmetry = "symmetry instead g: symmetry";
+    enters(&mut screen, symmetry, "x,y,z; -x,y+1/2,-z");
+    let curve = "scattering curve first/g: scattering";
+    enters(&mut screen, curve, CURVE);
+    let sum = "sum: 1 g/Pb1/x + 1 g/S1/x = 0.55 ± 0.01";
+    enters(&mut screen, "add restraint", sum);
+    body(&mut screen);
+    screen.reach("Calculate distances and angles");
+    screen.click("Calculate distances and angles");
+    screen.until("distances", |s| s.session().place().geometry.is_some());
+    reached.insert("geometry".into());
+    loads(&mut screen, "Add from CIF…", &cif);
+
+    let session = screen.session();
+    for snapshot in &session.view().history {
+        if let Origin::Changed(command) = &snapshot.origin {
+            let command = json!(command);
+            reached.extend(command.as_object().unwrap().keys().cloned());
+        }
+    }
+
+    let copy = folder.join("copy.json");
+    screen.pick(&copy);
+    screen.click("Save as…");
+    screen.until("file", |s| !s.session().unsaved());
+    assert!(copy.exists());
+    reached.insert("save".into());
+    assert_eq!(reached, commands());
+}
+
+#[test]
+fn a_body_a_curve_and_distances_are_shown() {
+    for size in SIZES {
+        let folder = folder("atoms");
+        let mut screen = Screen::opened("atoms", &saved(&folder), size);
+        screen.click("Model");
+        let curve = "scattering curve first/g: scattering";
+        enters(&mut screen, curve, CURVE);
+        let snapshot = std::sync::Arc::clone(&screen.session().view().snapshot);
+        let phase = |i: usize| &snapshot.experiment.patterns[i].setup.phases[0];
+        assert_eq!(phase(0).form_factors.len(), 1);
+        assert_eq!(phase(1).form_factors.len(), 0);
+        screen.reach("Remove curve of O1 in g");
+        screen.settle();
+        screen.picture("curve");
+
+        // A body that cannot be is refused, and what was typed stays.
+        let before = revision(screen.session());
+        screen.reach("Make body");
+        screen.click("Make body");
+        screen.until("refusal", |s| s.sees("body"));
+        screen.settle();
+        assert_eq!(revision(screen.session()), before);
+        body(&mut screen);
+        let snapshot = std::sync::Arc::clone(&screen.session().view().snapshot);
+        assert_eq!(snapshot.experiment.bodies[0].name, "so");
+        screen.reach("longest distance");
+        screen.typed("longest distance", "4");
+        screen.click("Calculate distances and angles");
+        screen.until("distances", |s| s.session().place().geometry.is_some());
+        let geometry = screen.session().place().geometry.clone().unwrap();
+        assert_eq!(geometry.revision, snapshot.revision);
+        assert!(!geometry.found.is_empty());
+        screen.reach("Remove body g/so");
+        screen.settle();
+        screen.picture("body");
+        screen.reach("Calculate distances and angles");
+        screen.settle();
+        screen.picture("distances");
+
+        changes(&mut screen, "removal", |s| {
+            s.reach("Remove body g/so");
+            s.click("Remove body g/so");
+        });
+        assert!(
+            screen
+                .session()
+                .view()
+                .snapshot
+                .experiment
+                .bodies
+                .is_empty()
+        );
+        assert!(screen.sees("the project has changed since"));
+        changes(&mut screen, "removal", |s| {
+            s.reach("Remove curve of O1 in g");
+            s.click("Remove curve of O1 in g");
+        });
+        screen.click("History");
+        assert!(screen.sees("no scattering curves for g in first"));
+        screen.settle();
+        screen.picture("history-atoms");
+    }
+}

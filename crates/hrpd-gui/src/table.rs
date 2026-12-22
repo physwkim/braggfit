@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use hrpd_engine::{Restraint, State};
-use hrpd_mcp::view::{self, Entry};
+use hrpd_engine::{Body, State};
+use hrpd_mcp::view::{self, Entry, Together};
 use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot};
 use serde_json::Value;
 
@@ -218,6 +218,24 @@ pub fn describe(origin: &Origin) -> String {
             1 => format!("restraint {}", hrpd_mcp::restraints::text(&restraints[0])),
             count => format!("{count} restraints"),
         },
+        Command::SetBodies(bodies) => match names(bodies) {
+            names if names.is_empty() => "no bodies".into(),
+            names => format!("bodies {names}"),
+        },
+        Command::SetFormFactors {
+            pattern,
+            phase,
+            form_factors,
+        } => {
+            let atoms: Vec<&str> = form_factors.keys().map(String::as_str).collect();
+            match atoms.is_empty() {
+                true => format!("no scattering curves for {phase} in {pattern}"),
+                false => {
+                    let atoms = atoms.join(", ");
+                    format!("scattering curves for {atoms} of {phase} in {pattern}")
+                }
+            }
+        }
         Command::Restore { revision } => format!("back to {revision}"),
         other => match view::brief_command(other) {
             Value::Object(named) => named
@@ -227,6 +245,13 @@ pub fn describe(origin: &Origin) -> String {
             value => short(&value),
         },
     }
+}
+
+fn names(bodies: &[Body]) -> String {
+    let names = bodies
+        .iter()
+        .map(|body| format!("{}/{}", body.phase, body.name));
+    names.collect::<Vec<_>>().join(", ")
 }
 
 /// JSON without its quotes and braces.
@@ -282,6 +307,24 @@ pub fn differences(from: &Snapshot, to: &Snapshot) -> Vec<Difference> {
     if let Some(model) = compared.get("model") {
         fields("", &model["from"], &model["to"], &mut all);
     }
+    let some = |text: String| if text.is_empty() { "none".into() } else { text };
+    let (before, after) = (Together::of(from), Together::of(to));
+    if before.restraints != after.restraints {
+        all.push(Difference {
+            name: "restraints".into(),
+            before: some(before.restraints.join("; ")),
+            after: some(after.restraints.join("; ")),
+        });
+    }
+    if before.bodies != after.bodies {
+        let (old, new) = (names(&before.bodies), names(&after.bodies));
+        let changed = if old == new { " (changed)" } else { "" };
+        all.push(Difference {
+            name: "bodies".into(),
+            before: some(old),
+            after: format!("{}{changed}", some(new)),
+        });
+    }
     all
 }
 
@@ -299,21 +342,6 @@ fn fields(path: &str, from: &Value, to: &Value, all: &mut Vec<Difference>) {
             for name in names {
                 fields(&at(name), &from[name], &to[name], all);
             }
-        }
-        (Value::Array(_), Value::Array(_)) if path == "restraints" => {
-            let texts = |value: &Value| {
-                let all: Vec<Restraint> = serde_json::from_value(value.clone()).unwrap_or_default();
-                let texts: Vec<String> = all.iter().map(hrpd_mcp::restraints::text).collect();
-                match texts.is_empty() {
-                    true => "none".into(),
-                    false => texts.join("; "),
-                }
-            };
-            all.push(Difference {
-                name: path.into(),
-                before: texts(from),
-                after: texts(to),
-            });
         }
         // The patterns and their phases.
         (Value::Array(a), Value::Array(b))

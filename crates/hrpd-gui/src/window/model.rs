@@ -4,6 +4,7 @@ use hrpd_mcp::view;
 use hrpd_project::Command;
 use serde_json::{Value, json};
 
+use super::atoms::{Atoms, form_factors};
 use super::desk::{Desk, colored, fact, heading, name};
 use super::{Purpose, Request};
 use crate::cells;
@@ -14,6 +15,7 @@ pub struct Model {
     pub range: String,
     pub phase_name: String,
     pub resolution: Resolution,
+    atoms: Atoms,
 }
 
 pub struct Resolution {
@@ -30,6 +32,7 @@ impl Default for Model {
                 res: "1".into(),
                 bank: "0".into(),
             },
+            atoms: Atoms::default(),
         }
     }
 }
@@ -61,6 +64,8 @@ impl Model {
             part("Restraints").show(ui, |ui| {
                 restraints(ui, desk, &snapshot.experiment.restraints)
             });
+            part("Rigid bodies").show(ui, |ui| self.atoms.bodies(ui, desk, requests));
+            part("Distances and angles").show(ui, |ui| self.atoms.geometry(ui, desk, requests));
         });
     }
 
@@ -342,6 +347,10 @@ impl Model {
                 }])
             });
             self.intensities(ui, desk, member, index, requests);
+            form_factors(ui, desk, member, phase);
+        }
+        if !member.setup.phases.is_empty() {
+            ui.label(colored(crate::curves::EXAMPLE, desk.colors.muted));
         }
         heading(ui, "Another phase");
         ui.horizontal(|ui| {

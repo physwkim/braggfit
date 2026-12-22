@@ -1,6 +1,7 @@
 //! The window. Panels read the last view of the project and send commands; what they have to
 //! work out is in the modules next to this one.
 
+mod atoms;
 pub mod desk;
 pub mod history;
 pub mod model;
