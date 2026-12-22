@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Refine public patterns, which are not part of the repository, and compare with published values.
-About one minute per set.
+About two minutes for all sets.
 
   python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd]
 
@@ -12,7 +12,8 @@ pbso4      pbso4-hill-round-robin/PBSO4.XRA. Every value within the range of the
 lab6       11bm-fitpeaks/11bmb_3844.fxye, SRM 660a: a = 4.1569162 Å ± 50 ppm, which is an error of
            0.001° at 20°, that of the line check in its SOURCE.md. x(B) = 0.1993 ± 0.0015.
 nac        nac-11bm/11BM_NAC.fxye with NAC.cif: a ± 50 ppm, coordinates ± 0.002 (the reference has
-           anisotropic displacements and more data). The CaF2 fraction is only printed.
+           more data). The CaF2 fraction is only printed. Judged with anisotropic displacements,
+           which the reference has too; the same refinement with isotropic ones is printed.
 capillary  absorption-mud-zenodo16900908/data, Chen et al., arXiv:2504.12499: a trend only, its μR are not
            certified. The authors' own correction and ours differ by 2 % at most. The displacement
            parameters rise with μR, and our correction of the uncorrected file gives that of the
@@ -20,6 +21,9 @@ capillary  absorption-mud-zenodo16900908/data, Chen et al., arXiv:2504.12499: a 
 cpd        cpd-qpa-round-robin/data/cpd-2.prn, textured brucite: with March-Dollase every weight fraction
            is within the range of the better half of the participants, Scarlett et al. (2002)
            J. Appl. Cryst. 35, 383, Table 4. Without it the fractions and Rwp are worse.
+           Judged with X and Y of its own for each phase, before and after the Brindley correction
+           with the particle sizes the round robin states, Madsen et al. (2001) J. Appl. Cryst. 34,
+           409. The same with one peak shape for all is printed.
 
 Weights: PBSO4.XRA and cpd-2.prn hold integers whose variance is their mean (1.02 and 1.02 of it),
 so they are raw counts. The 11-BM files have esds. The capillary files hold processed intensities
@@ -30,6 +34,9 @@ corrected and an uncorrected file; a displacement factor put into the capillary 
 refined values ended at zero. The CaF2 of
 nac was to be 5 to 15 wt% ("about 10 %" in the tutorial, which also refines neutron patterns); its
 lines in this pattern ask for 1.4.
+With isotropic displacements z(F2) of nac was 0.00002 beyond its limit, and with one peak shape for all
+phases the corundum of cpd 0.2 wt% beyond; both were judged so until the program had the features
+named above. The limits are the first ones.
 """
 
 import argparse
@@ -112,6 +119,8 @@ class Fit:
         found = re.findall(r"^(\S+) +(\S+)  esd (\S+)$", last, re.M)
         self.value = {name: float(value) for name, value, _ in found}
         self.esd = {name: float(esd) if esd != "-" else math.nan for name, _, esd in found}
+        self.fraction = {name: float(value) for name, value in re.findall(r"^weight fraction (\S+) +(\S+)%", last, re.M)}
+        self.brindley = {name: float(value) for name, value in re.findall(r"^weight fraction (\S+) .*Brindley factor (\S+)$", last, re.M)}
         self.rwp = float((re.findall(r"Rwp (\S+)%", last) or ["nan"])[0])
         self.rexp = float((re.findall(r"Rexp (\S+)%", last) or ["nan"])[0])
 
@@ -274,9 +283,16 @@ def nac(run):
     stages = [["*/scale", "pattern/background/*"], ["NAC/a", "fluorite/a", "pattern/zero"], WIDTHS,
               ["NAC/*/uiso", "fluorite/*/uiso"], ["NAC/*/x", "NAC/*/y", "NAC/*/z"], GAUSS, ["pattern/S_L"]]
     start = '"pattern/W" = { value = 1e-5 }\n"pattern/X" = { value = 1e-3 }\n"pattern/Y" = { value = 1e-3 }\n'
-    run.fit("nac", toml(data, [("NAC", 'anomalous = "table"\n'), ("fluorite", 'anomalous = "table"\n')], [(0.413909, 1.0, 0.0)], 0.99,
-                        stages, axial=0.0011, background=12, span=(3, 40), parameters=start))
+    for name, tensors in [("nac", 'anisotropic = ["*"]\n'), ("nac-isotropic", "")]:
+        free = [[key.replace("NAC/*/uiso", "NAC/*/u*") for key in stage] for stage in stages]
+        run.fit(name, toml(data, [("NAC", 'anomalous = "table"\n' + tensors), ("fluorite", 'anomalous = "table"\n')],
+                           [(0.413909, 1.0, 0.0)], 0.99, free, axial=0.0011, background=12, span=(3, 40), parameters=start))
     yield
+    isotropic = run.converged("nac-isotropic")
+    for label, _, *xyz, _ in sites:
+        for axis, value in zip("xyz", xyz):
+            if abs(isotropic.value.get(f"NAC/{label}/{axis}", value) - value) > 0.002:
+                print(f"        beyond ± 0.002: {label}/{axis} {isotropic.value[f'NAC/{label}/{axis}']:.5f}, reference {value}")
     fit = run.converged("nac")
     run.within(fit, "NAC/a", 10.251218 * (1 - 5e-5), 10.251218 * (1 + 5e-5), 1.0, "Å")
     for label, _, *xyz, _ in sites:
@@ -285,6 +301,7 @@ def nac(run):
                 run.within(fit, f"NAC/{label}/{axis}", value - 0.002, value + 0.002)
     share = weights(fit, {"NAC": ({"Na": 8, "Ca": 12, "Al": 8, "F": 56}, cubed), "fluorite": ({"Ca": 4, "F": 8}, cubed)})
     print(f"        CaF2 {share['fluorite']:.1f} wt%")
+    run.check(max(abs(share[phase] - fit.fraction[phase]) for phase in share) < 0.01, "the program's weight fractions agree with ours")
 
 
 # Uiso (Å²) put into the capillary patterns and taken out of the result: without it the refined ones
@@ -314,7 +331,7 @@ def capillary(run):
         cell = ["ceria/a"] if phase == "ceria" else [f"hafnia/{key}" for key in ("a", "b", "c", "beta")]
         metal, anions = ("Ce", ["ceria/O/uiso"]) if phase == "ceria" else ("Hf", ["hafnia/O1/uiso"])
         # The ceria lines are too broad for a cell from the starting widths.
-        shape = [WIDTHS, [*cell, "pattern/zero"]] if phase == "ceria" else [[*cell, "pattern/zero"], WIDTHS]
+        shape = [WIDTHS, [*cell, "pattern/zero"]] if phase == "ceria" else [[*cell, "pattern/zero", *WIDTHS]]
         stages = [[f"{phase}/scale", "pattern/background/*"], *shape, [f"{phase}/{metal}/uiso", *anions], GAUSS]
         run.fit(name, toml(data, [(phase, 'anomalous = "table"\n')], lines, '"corrected"' if phase == "ceria" else 0.5, stages, background=16,
                            span=(8, 138) if phase == "ceria" else (8, 90), specimen=f"[specimen.capillary]\nmu_r = {mu_r}\n",
@@ -349,31 +366,44 @@ CONTENTS = {"corundum": ({"Al": 12, "O": 18}, hexagonal), "fluorite": ({"Ca": 4,
             "zincite": ({"Zn": 2, "O": 2}, hexagonal), "brucite": ({"Mg": 1, "O": 2, "H": 2}, hexagonal)}
 
 
+PARTICLES = {"corundum": 28.0, "fluorite": 3.6, "zincite": 1.4, "brucite": 2.9}
+
+
 def cpd(run):
     rows = columns(run.source / "cpd-qpa-round-robin/data/cpd-2.prn")
     assert all(count == round(count) for _, count in rows), "not raw counts"
     data = run.data("cpd", rows)
-    stages = [["*/scale", "pattern/background/*"], ["*/a", "corundum/c", "zincite/c", "brucite/c", "pattern/displacement"], WIDTHS, GAUSS, ["pattern/S_L"]]
-    for name, march in [("cpd-with", "march = { direction = [0, 0, 1], r = 0.8 }\n"), ("cpd-without", "")]:
-        phases = [(phase, 'anomalous = "table"\n' + (march if phase == "brucite" else "")) for phase in WEIGHED]
-        run.fit(name, toml(data, phases, COPPER, GRAPHITE, [*stages, ["brucite/march"]] if march else stages, axial=0.02, radius=173.0,
-                           background=12, span=(10, 148), weighting="sqrt", specimen="[specimen.plate]\n"))
+    stages = [["*/scale", "pattern/background/*"], ["*/a", "corundum/c", "zincite/c", "brucite/c", "pattern/displacement", *WIDTHS], GAUSS, ["pattern/S_L"]]
+    march = "march = { direction = [0, 0, 1], r = 0.8 }\n"
+    for name, texture, own in [("cpd", march, True), ("cpd-one-shape", march, False), ("cpd-untextured", "", False)]:
+        phases = [(phase, f'anomalous = "table"\nparticle_um = {PARTICLES[phase]}\n' + (texture if phase == "brucite" else "") +
+                   ('own_widths = true\n' if own and phase != "corundum" else "")) for phase in WEIGHED]
+        last = ([["brucite/march"]] if texture else []) + ([[f"{phase}/{key}" for phase in list(WEIGHED)[1:] for key in "XY"]] if own else [])
+        run.fit(name, toml(data, phases, COPPER, GRAPHITE, stages + last, axial=0.02, radius=173.0, background=12, span=(10, 148),
+                           weighting="sqrt", specimen="[specimen.plate]\n"))
     yield
     off = {}
-    for name in ("cpd-with", "cpd-without"):
+    for name in ("cpd-untextured", "cpd-one-shape", "cpd"):
         fit = run.converged(name)
         share = weights(fit, CONTENTS)
         off[name] = sum(abs(share[phase] - weighed) for phase, (weighed, _, _) in WEIGHED.items())
-        for phase, (weighed, low, high) in WEIGHED.items():
-            text = f"{phase:<9} {share[phase]:6.2f} wt%, weighed {weighed}, better half of the participants {low} to {high}"
-            if name == "cpd-with":
-                run.check(low <= share[phase] <= high, text)
-            else:
-                print(f"        {text}")
-        if name == "cpd-with":
+        for what, values in [("without Brindley", share), ("with Brindley", fit.fraction)]:
+            for phase, (weighed, low, high) in WEIGHED.items():
+                good = low <= values.get(phase, math.nan) <= high
+                text = f"{phase:<9} {values.get(phase, math.nan):6.2f} wt% {what}, weighed {weighed}, better half of the participants {low} to {high}"
+                if name == "cpd":
+                    run.check(good, text)
+                else:
+                    print(f"        {text}{'' if good else ', beyond'}")
+        # The correction divides the mass by the factor.
+        masses = {phase: fit.fraction.get(phase, math.nan) * fit.brindley.get(phase, math.nan) for phase in share}
+        far = max(abs(share[phase] - 100 * mass / sum(masses.values())) for phase, mass in masses.items())
+        run.check(far < 0.03, f"the program's weight fractions, their correction taken off, agree with ours: {far:.3f} wt%")
+        if name != "cpd-untextured":
             print(f"        March r {fit.value.get('brucite/march', math.nan):.4f} esd {fit.esd.get('brucite/march', math.nan):.4f}")
-    run.check(off["cpd-with"] < off["cpd-without"], f"sum of the deviations {off['cpd-with']:.2f} wt% with March-Dollase, {off['cpd-without']:.2f} without")
-    run.check(run.fits["cpd-with"].rwp < run.fits["cpd-without"].rwp, "Rwp is lower with March-Dollase")
+    run.check(off["cpd-one-shape"] < off["cpd-untextured"], f"sum of the deviations {off['cpd-one-shape']:.2f} wt% with March-Dollase, {off['cpd-untextured']:.2f} without")
+    run.check(run.fits["cpd-one-shape"].rwp < run.fits["cpd-untextured"].rwp, "Rwp is lower with March-Dollase")
+    run.check(run.fits["cpd"].rwp < run.fits["cpd-one-shape"].rwp, "Rwp is lower with widths for each phase")
 
 
 def main():
