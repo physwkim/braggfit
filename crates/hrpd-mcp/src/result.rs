@@ -96,8 +96,20 @@ fn negative(params: &Params) -> impl Iterator<Item = String> {
         let (_, last) = name.rsplit_once('/')?;
         let diagonal = matches!(last, "uiso" | "u11" | "u22" | "u33");
         (diagonal && param.value < 0.0)
-            .then(|| format!("negative displacement: {name} = {}", param.value))
+            .then(|| format!("negative displacement: {name} = {}", number(param.value)))
     })
+}
+
+/// For people: seven significant digits at most.
+pub fn number(value: f64) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return value.to_string();
+    }
+    let rounded: f64 = format!("{value:.6e}").parse().unwrap_or(value);
+    match rounded.abs() {
+        1e-4..1e9 => rounded.to_string(),
+        _ => format!("{rounded:e}"),
+    }
 }
 
 /// What speaks against a result, the gravest first.
@@ -123,7 +135,11 @@ pub fn problems(report: &Report, params: &Params) -> Vec<String> {
         ));
     }
     for value in report.values.iter().filter(|value| value.at_bound) {
-        found.push(format!("at its bound: {} = {}", value.name, value.value));
+        found.push(format!(
+            "at its bound: {} = {}",
+            value.name,
+            number(value.value)
+        ));
     }
     found.extend(negative(params));
     for (a, b) in &report.unresolved {
@@ -284,7 +300,7 @@ mod tests {
             state: State::Fixed,
         };
         let params: Params = [
-            ("g/A/uiso", -0.1),
+            ("g/A/uiso", -0.1 - 1e-15),
             ("g/A/u22", -0.2),
             ("g/A/u12", -0.3),
             ("g/B/uiso", 0.0),

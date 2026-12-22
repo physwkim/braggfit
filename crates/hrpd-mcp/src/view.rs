@@ -17,7 +17,7 @@ use crate::curves::of_outcome;
 pub use crate::curves::{Curves, Mark, Region, marks, structures, worst_regions};
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
 use crate::result::text;
-pub use crate::result::{Factors, Judged, PatternResult, Refined, problems, state};
+pub use crate::result::{Factors, Judged, PatternResult, Refined, number, problems, state};
 
 pub fn words(error: ProjectError) -> String {
     match error {
