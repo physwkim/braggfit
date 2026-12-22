@@ -87,6 +87,21 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
             links.refine(name, param, one, log);
         }
     }
+    let given = |c: &Contribution| {
+        let shape = c.shape;
+        [shape.asy1, shape.asy2, shape.asy3, shape.asy4].map(|p| p.item)
+    };
+    if let Some(other) = all.iter().find(|c| given(c) != given(all[0])) {
+        let reason = "differ in value or codeword between phases with S_L and D_L, which have one \
+                      shape in a project, that of the first";
+        log.drop(other.shape.asy1.line, "Asy1 to Asy4", reason);
+    }
+    if has_asymmetry(all[0]) {
+        asymmetry(all[0], "pattern", links, log);
+        let keys = asymmetry_keys(setting);
+        writeln!(toml, "shape = {{ name = \"thompson_cox_hastings\"{keys} }}")
+            .expect("a String takes all");
+    }
     let reason = "the program integrates this asymmetry coarsely, which moves narrow peaks at low \
                   angles by up to 0.01° and those above 100° by up to 0.07°; refine the zero and \
                   these again";
@@ -95,6 +110,15 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
     let reason =
         format!("the program has asymmetric peaks only below {limit}°, a project everywhere");
     log.note(setting.pattern.optics.line, "AsyLim", reason);
+}
+
+fn asymmetry_keys(setting: &Setting) -> String {
+    let below = setting.pattern.optics.item.asy_lim.get();
+    let mut keys = String::from(", asymmetry = [0, 0, 0, 0]");
+    if below < 180.0 {
+        write!(keys, ", asymmetry_below = {below:?}").expect("a String takes all");
+    }
+    keys
 }
 
 /// `shape` of a phase, if it is not that of the pattern.
@@ -107,7 +131,7 @@ pub fn shape(
     let Member {
         contribution, name, ..
     } = member;
-    let (shape, widths, sample) = (contribution.shape, contribution.widths, contribution.sample);
+    let (widths, sample) = (contribution.widths, contribution.sample);
     let number = function(setting, contribution);
     let one = Unit::scale(1.0);
     let mut free = |label: &str, param: Param, unit: Unit, log: &mut Log| {
@@ -189,19 +213,11 @@ pub fn shape(
         log.note(sample.shape1.line, "Shape1", reason);
     }
     if number == TCH && is_axial(contribution) {
-        if has_asymmetry(contribution) {
-            let reason = "this correction for asymmetry besides that of S_L and D_L";
-            log.drop(shape.asy1.line, "Asy1 to Asy4", reason);
-        }
         return None;
     }
     if has_asymmetry(contribution) {
         asymmetry(contribution, name, links, log);
-        let below = setting.pattern.optics.item.asy_lim.get();
-        text.push_str(", asymmetry = [0, 0, 0, 0]");
-        if below < 180.0 {
-            write!(text, ", asymmetry_below = {below:?}").expect("a String takes all");
-        }
+        text.push_str(&asymmetry_keys(setting));
         return Some(format!("{{ {text} }}"));
     }
     let others = setting.phases.iter().map(|m| m.contribution);

@@ -677,9 +677,10 @@ fn what_cannot_be_held_is_refused_or_left_out() {
         "  1.00000  0.00000  0.10000  0.00000  0.00000  0.00000  0.02000",
     );
     let refused = refusal(&both);
-    assert!(refused.starts_with("line 45: Asy1 to Asy4"), "{refused}");
+    assert!(refused.contains("Asy1 to Asy4: differ"), "{refused}");
     let p = dropping(&both);
-    assert!(p.notes().contains("line 45: Asy1 to Asy4: left out"));
+    near(p.value("pattern/asymmetry_1"), -0.1);
+    assert!(p.notes().contains("Asy1 to Asy4: left out"));
 
     // Each phase has one more line with this function.
     let codes = "     0.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
@@ -743,6 +744,28 @@ fn neutrons_have_scattering_lengths_and_no_polarization() {
 /// Polarization factor at 2θ = 0 with the monochromator of the fixture.
 fn polarized() -> f64 {
     0.5 + 0.5 * 0.8
+}
+
+#[test]
+fn asymmetry_beside_axial_divergence_is_one_shape() {
+    let axial = "0.00000  0.00000  0.00000  0.00000  0.00000  0.02000  0.03000";
+    assert_eq!(SINGLE.matches(axial).count(), 2);
+    let text = SINGLE.replace(axial, &axial.replacen("  0.00000", "  0.10000", 1));
+    let p = project(&text);
+    let instrument = &p.toml["instrument"];
+    assert!(instrument.get("axial").is_some());
+    let shape = instrument["shape"].as_table().unwrap();
+    assert_eq!(shape["name"].as_str(), Some("thompson_cox_hastings"));
+    near(shape["asymmetry_below"].as_float().unwrap(), 60.0);
+    near(p.value("pattern/asymmetry_1"), -0.1);
+    near(p.value("pattern/asymmetry_3"), 0.0);
+    assert!(
+        p.toml["phase"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|phase| phase.get("shape").is_none())
+    );
 }
 
 #[test]
