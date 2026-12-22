@@ -87,11 +87,11 @@ impl Extinction {
                 let slope = -0.5 * value / base;
                 Extinguished {
                     factor: Effect {
-                            value,
-                            by_two_theta: -slope * (base - 1.0) * cos / sin * degree,
-                            by_cell: [0.0; 6],
-                            by_parameters: vec![slope * rate * square],
-},
+                        value,
+                        by_two_theta: -slope * (base - 1.0) * cos / sin * degree,
+                        by_cell: [0.0; 6],
+                        by_parameters: vec![slope * rate * square],
+                    },
                     by_square: slope * rate * values[0],
                 }
             }
@@ -106,11 +106,11 @@ impl Extinction {
                 let slope = along * d_laue + across * d_bragg;
                 Extinguished {
                     factor: Effect {
-                            value: along * laue + across * bragg,
-                            by_two_theta: 0.5 * sin * (bragg - laue) * degree,
-                            by_cell: by_cell.map(|by| -2.0 * slope * x * by / volume),
-                            by_parameters: vec![slope * rate * square],
-},
+                        value: along * laue + across * bragg,
+                        by_two_theta: 0.5 * sin * (bragg - laue) * degree,
+                        by_cell: by_cell.map(|by| -2.0 * slope * x * by / volume),
+                        by_parameters: vec![slope * rate * square],
+                    },
                     by_square: slope * rate * values[0],
                 }
             }
