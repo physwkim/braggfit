@@ -3,6 +3,7 @@
 mod anisotropy;
 mod background;
 mod links;
+mod magnetic;
 mod peaks;
 mod restraints;
 mod rigid;
@@ -20,13 +21,15 @@ use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinate
 use crate::data::Data;
 use crate::model::{
     Atom, Background, Beta, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase, Point,
+    Symmetry,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Crystal, anisotropy};
 use links::{Links, Unit};
+use magnetic::{element, is_magnetic, is_nuclear, magnetic};
 use restraints::restraints;
 use rigid::{Bodies, Place, bodies};
-use symmetry::{centred_triclinic, own_group};
+use symmetry::{centred_triclinic, closure, own_group};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -50,6 +53,9 @@ pub struct Input {
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
     /// control file with this number, or `hkl` with it, and the extension `.hkl`.
     pub intensities: BTreeMap<usize, String>,
+    /// Text of the table of magnetic form factors that `scripts/fetch-magnetic-form-factors.sh`
+    /// makes, for phases with moments.
+    pub magnetic_form_factors: Option<String>,
     /// Table of the peak shape for `Npr` 8: the name of the control file with `.shp`, or
     /// `global.shp`.
     pub profile: Option<String>,
@@ -354,6 +360,7 @@ fn files(
     for Entry {
         name,
         keys,
+        magnetic,
         tables: own,
         ..
     } in entries
@@ -370,10 +377,15 @@ fn files(
         if own_widths {
             toml.push_str("own_widths = true\n");
         }
+        toml.push_str(&magnetic);
     }
     toml.push_str(&tables);
     toml.push('\n');
     toml.push_str(&links.toml(pcr.refined.line, &pcr.limits, log));
+    if toml.contains("[phase.magnetic]") {
+        let table = (inputs.iter()).find_map(|input| input.magnetic_form_factors.clone());
+        files.push((magnetic::TABLE.into(), table?));
+    }
     files[0] = ("project.toml".into(), toml);
     Some(files)
 }
@@ -383,6 +395,8 @@ struct Entry {
     name: String,
     /// Lines `key = value`.
     keys: Vec<String>,
+    /// `[phase.magnetic]`, or empty.
+    magnetic: String,
     /// By radiation, the lines of `keys` with what the first pattern gives of its own instead of
     /// the tables.
     scattering: [Option<Vec<String>>; 2],
@@ -550,6 +564,7 @@ fn pattern_tables(
                 scattering[usize::from(setting.is_neutron())] = Some(own_scattering(&keys));
                 entries.push(Entry {
                     name: name.clone(),
+                    magnetic: converted.magnetic,
                     tables: converted.tables,
                     scattering,
                     keys,
@@ -1222,6 +1237,8 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     if control.irf != 0 && phase.control.item.jbt == 2 {
         let reason = "extraction starts from equal intensities, for all reflections of the group";
         log.note(line, "Irf", reason);
+    } else if control.irf == -1 && is_magnetic(phase) {
+        // Its reflections come from the symbol all the same.
     } else if control.irf != 0 && listed(phase).is_none() {
         log.drop(
             line,
@@ -1394,6 +1411,8 @@ struct Structure {
     labels: Vec<String>,
     /// Of bodies and restraints.
     tables: Vec<String>,
+    /// `[phase.magnetic]`, or empty.
+    magnetic: String,
 }
 
 fn structure(
@@ -1426,6 +1445,10 @@ fn structure(
     };
     if let Some(user) = &phase.symmetry {
         let of_symbol = own.as_ref().map_or(&info.space_group, |own| &own.group);
+        let own_group = match is_nuclear(phase) {
+            true => own_group,
+            false => closure,
+        };
         match own_group(user, &symbol.item, of_symbol) {
             Ok(given) => own = Some(given),
             Err(issue) => {
@@ -1545,6 +1568,7 @@ fn structure(
     let mut intensity = 1.0;
     let mut labels = Vec::new();
     let mut tables = Vec::new();
+    let mut magnetic = String::new();
     if !phase.atoms.is_empty() && (lebail || listed(phase).is_some()) {
         let reason = "are not used in profile matching";
         log.note(phase.control.line, "atoms", reason);
@@ -1582,7 +1606,12 @@ fn structure(
             unit / (parts * parts) as f64
         };
     } else if !lebail {
-        (intensity, labels, tables) = atoms(
+        Sites {
+            intensity,
+            labels,
+            tables,
+            magnetic,
+        } = atoms(
             setting,
             member,
             (group, unit_cell),
@@ -1598,6 +1627,7 @@ fn structure(
         intensity,
         labels,
         tables,
+        magnetic,
     };
     let is_unweighted = setting.pattern.control.item.iwg == 2;
     if let Some(first) = phase.restraints.first().filter(|_| is_unweighted) {
@@ -1776,8 +1806,17 @@ impl Placed<'_> {
     }
 }
 
-/// The sites, into the CIF and as parameters. Returns the ratio of |F|² to the program's, the
-/// labels and the tables of rigid bodies.
+struct Sites {
+    /// Ratio of |F|² to the program's.
+    intensity: f64,
+    labels: Vec<String>,
+    /// Of rigid bodies.
+    tables: Vec<String>,
+    /// `[phase.magnetic]`, or empty.
+    magnetic: String,
+}
+
+/// The sites, into the CIF and as parameters.
 fn atoms(
     setting: &Setting,
     member: &Member,
@@ -1786,7 +1825,7 @@ fn atoms(
     cif: &mut String,
     links: &mut Links,
     log: &mut Log,
-) -> Option<(f64, Vec<String>, Vec<String>)> {
+) -> Option<Sites> {
     let Member {
         phase,
         contribution,
@@ -1851,9 +1890,31 @@ fn atoms(
             orbit,
         });
     }
+    let moments = if is_magnetic(phase) {
+        let positions: Vec<[f64; 3]> = placed.iter().map(|p| p.xyz).collect();
+        Some(magnetic(
+            setting, member, group, &labels, &positions, links, log,
+        )?)
+    } else {
+        None
+    };
+    // The program sums over half of the operators where nuclei and moments share a phase.
+    let has_centre = |s: &Symmetry| s.header.item[1] == 2;
+    let is_half =
+        is_magnetic(phase) && is_nuclear(phase) && phase.symmetry.as_ref().is_some_and(has_centre);
+    let centre = if is_half { 0.5 } else { 1.0 };
+    if let Some(moments) = &moments {
+        for (site, per_occ) in placed.iter_mut().zip(&moments.per_occ) {
+            site.per_occ = per_occ.unwrap_or(site.per_occ);
+        }
+        let mut mates = moments.mates.iter();
+        placed.retain(|_| !mates.next().is_some_and(|is_mate| *is_mate));
+    }
+    // Records of one atom for different propagation vectors do not share the site.
+    let vector = |site: &Placed| site.atom.moment.as_ref().map(|m| m.numbers.item[1]);
     // The program leaves the unit of Occ open: at the fullest site the atoms add up to one.
     let full = |site: &Placed| {
-        let there = placed.iter().filter(|p| p.is_at(site.xyz));
+        let there = (placed.iter()).filter(|p| p.is_at(site.xyz) && vector(p) == vector(site));
         there
             .map(|p| p.per_occ * p.atom.site.occ.item.value.get())
             .sum::<f64>()
@@ -1920,7 +1981,8 @@ fn atoms(
             log.note(line, label, reason);
             Some(kind)
         };
-        let known = species(&atom.kind);
+        let of_moment = atom.moment.as_ref().and_then(|_| element(atom));
+        let known = of_moment.or_else(|| species(&atom.kind));
         let Some(kind) = known.or_else(|| form.as_ref().and_then(|_| guess())) else {
             let reason = format!("{:?} is not a known kind of atom", atom.kind);
             log.fatal(line, label, reason);
@@ -1960,7 +2022,10 @@ fn atoms(
             tensor_loop.push((label.clone(), tensor));
         }
         let mut b = site.biso.item.value.get();
-        if let Some(beta) = atom.beta {
+        let is_given =
+            |beta: &Beta| is_nuclear(phase) || beta.values().iter().any(|&p| is_active(p));
+        let beta = atom.beta.filter(is_given);
+        if let Some(beta) = beta {
             b = equivalent(&beta.values(), &contribution.cell.values());
             let Beta {
                 b11,
@@ -2001,7 +2066,7 @@ fn atoms(
             None => nonnegative(b_unit.of(b), site.biso.line, "Biso", log),
         };
         let u_name = format!("{prefix}/uiso");
-        let is_isotropic = atom.beta.is_none() && tensor.is_none();
+        let is_isotropic = beta.is_none() && tensor.is_none();
         if is_isotropic {
             links.set(&u_name, u);
         }
@@ -2073,7 +2138,12 @@ fn atoms(
     }
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
-    Some(((unit * points).powi(2), labels, tables))
+    Some(Sites {
+        intensity: (unit * points * centre).powi(2),
+        labels,
+        tables,
+        magnetic: moments.map_or_else(String::new, |moments| moments.toml),
+    })
 }
 
 /// B of the same mean square displacement as the dimensionless β of exp(−h²β₁₁ − … − 2hkβ₁₂ …).

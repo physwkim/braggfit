@@ -337,9 +337,14 @@ pub struct Phase {
     pub bonds: Vec<At<String>>,
     pub space_group: At<String>,
     pub symmetry: Option<Symmetry>,
+    /// Of a magnetic phase without operators of its own: 1 or −1 for each operator of the space
+    /// group, −1 with time reversal.
+    pub time_reversal: Option<At<String>>,
     pub atoms: Vec<Atom>,
     /// `NAMEPAR VALUE CODE`, `Furth` lines.
     pub user: Vec<(String, Param)>,
+    /// Line 44: propagation vectors.
+    pub waves: Vec<[Param; 3]>,
     /// Restraints of distances and angles.
     pub restraints: Vec<At<String>>,
 }
@@ -350,6 +355,26 @@ pub struct Symmetry {
     /// `Nsym Cen Laue`; Nsym is the number of operators.
     pub header: At<[i32; 3]>,
     pub operators: Vec<At<String>>,
+    /// Of a magnetic phase.
+    pub moments: Option<MomentSymmetry>,
+}
+
+/// What the operators do with the moments, by lines for each operator.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MomentSymmetry {
+    /// Matrices, `MagMat` for each operator; none after an operator that starts with `SHUB`, which
+    /// has the matrix on its own line.
+    Matrices {
+        count: i32,
+        lines: Vec<Vec<At<String>>>,
+    },
+    /// Basis functions: the real parts and, with `Ireps` below zero, the imaginary ones.
+    Basis {
+        ireps: i32,
+        /// One for each function: 0 where its coefficient is real, 1 where it is imaginary.
+        imaginary: At<Vec<i32>>,
+        lines: Vec<Vec<At<String>>>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -362,6 +387,18 @@ pub struct Atom {
     pub beta: Option<Beta>,
     /// Of an atom in a rigid body.
     pub rigid: Option<Rigid>,
+    /// Of an atom in a magnetic phase.
+    pub moment: Option<Moment>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moment {
+    /// `Mag Vek`.
+    pub numbers: At<[i32; 2]>,
+    /// `Rx Ry Rz Ix Iy Iz`, `Rm Rphi Rthet Im Iphi Ithet` or the coefficients of basis functions,
+    /// and after them `MagPh`; empty for an atom without moment.
+    pub values: Vec<Param>,
+    pub spherical: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

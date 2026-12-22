@@ -160,7 +160,12 @@ impl Links {
         if number > self.last && self.is_active() {
             self.beyond.insert(number);
         }
-        param.item.is_refined() && self.is_active() && number <= self.last
+        self.can_move(param)
+    }
+
+    /// [`Links::refines`] without a record of a codeword beyond the last.
+    pub fn can_move(&self, param: Param) -> bool {
+        param.item.is_refined() && self.is_active() && param.item.parameter() <= self.last
     }
 
     pub fn set(&mut self, name: impl Into<String>, value: f64) {

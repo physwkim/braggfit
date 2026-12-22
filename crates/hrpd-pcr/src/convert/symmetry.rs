@@ -20,6 +20,59 @@ pub struct Own {
 /// As the program does it: the translations of the lattice are those of the symbol, `Cen` 2 adds
 /// the centre at the origin, and the reflections are those of the symbol.
 pub fn own_group(user: &Symmetry, symbol: &str, of_symbol: &SpaceGroup) -> Result<Own, Issue> {
+    let refuse = |reason: String| Issue::new(user.header.line, "Nsym", reason);
+    let (group, entries, counted) = generated(user, symbol, of_symbol)?;
+    let order = group.operations().len();
+    if counted != order {
+        return Err(refuse(format!(
+            "the program sums over {counted} operations, the group they generate has {order}"
+        )));
+    }
+    if !reflections_agree(of_symbol, &group) {
+        return Err(refuse(format!(
+            "the reflections come from {symbol:?}, which has symmetry or absences that the \
+             operators do not"
+        )));
+    }
+    Ok(Own { group, entries })
+}
+
+/// The smallest group with the operators of a purely magnetic phase and the lattice of the symbol.
+/// The program sums over the operators as they are, so they need not be a group.
+pub fn closure(user: &Symmetry, symbol: &str, of_symbol: &SpaceGroup) -> Result<Own, Issue> {
+    let (group, entries, _) = generated(user, symbol, of_symbol)?;
+    Ok(Own { group, entries })
+}
+
+/// Triclinic symbols of a lattice the tables do not have, `C 1` or `I -1`: that of the primitive
+/// lattice, and the group.
+pub fn centred_triclinic(symbol: &str) -> Option<(&'static str, Own)> {
+    let mut words = symbol.split_whitespace();
+    let (lattice, rest) = (words.next()?.to_ascii_uppercase(), words.next()?);
+    if !["A", "B", "C", "I", "F"].contains(&lattice.as_str()) || words.next().is_some() {
+        return None;
+    }
+    let mut generators = centring(lattice.chars().next()?).ok()?;
+    let mut entries = vec![lattice];
+    let primitive = match rest {
+        "1" => "P 1",
+        "-1" => {
+            generators.push(inversion().ok()?);
+            entries.push("-x,-y,-z".into());
+            "P -1"
+        }
+        _ => return None,
+    };
+    let group = space_group(&generators).ok()?;
+    Some((primitive, Own { group, entries }))
+}
+
+/// The group, its entries, and over how many operations the program sums.
+fn generated(
+    user: &Symmetry,
+    symbol: &str,
+    of_symbol: &SpaceGroup,
+) -> Result<(SpaceGroup, Vec<String>, usize), Issue> {
     let line = user.header.line;
     let refuse = |reason: String| Issue::new(line, "Nsym", reason);
     let engine = |error: EngineError| refuse(error.to_string());
@@ -48,46 +101,13 @@ pub fn own_group(user: &Symmetry, symbol: &str, of_symbol: &SpaceGroup) -> Resul
     }
     let group = space_group(&generators).map_err(engine)?;
     let counted = given.len() * if cen == 2 { 2 } else { 1 } * lattice;
-    let order = group.operations().len();
-    if counted != order {
-        return Err(refuse(format!(
-            "the program sums over {counted} operations, the group they generate has {order}"
-        )));
-    }
-    if !reflections_agree(of_symbol, &group) {
-        return Err(refuse(format!(
-            "the reflections come from {symbol:?}, which has symmetry or absences that the \
-             operators do not"
-        )));
-    }
-    Ok(Own { group, entries })
+    Ok((group, entries, counted))
 }
 
-/// Triclinic symbols of a lattice the tables do not have, `C 1` or `I -1`: that of the primitive
-/// lattice, and the group.
-pub fn centred_triclinic(symbol: &str) -> Option<(&'static str, Own)> {
-    let mut words = symbol.split_whitespace();
-    let (lattice, rest) = (words.next()?.to_ascii_uppercase(), words.next()?);
-    if !["A", "B", "C", "I", "F"].contains(&lattice.as_str()) || words.next().is_some() {
-        return None;
-    }
-    let mut generators = centring(lattice.chars().next()?).ok()?;
-    let mut entries = vec![lattice];
-    let primitive = match rest {
-        "1" => "P 1",
-        "-1" => {
-            generators.push(inversion().ok()?);
-            entries.push("-x,-y,-z".into());
-            "P -1"
-        }
-        _ => return None,
-    };
-    let group = space_group(&generators).ok()?;
-    Some((primitive, Own { group, entries }))
-}
-
-/// `SYMM x,y,z`, or three rows of three integers and a translation.
+/// `SYMM x,y,z`, the first part of `SHUB x,y,z u,v,w`, or three rows of three integers and a
+/// translation.
 fn read(text: &str) -> Result<SymmetryOperation, String> {
+    let text = shub(text).map_or(text, |[position, _]| position);
     let numbers: Option<Vec<f64>> = text.split_whitespace().map(|w| w.parse().ok()).collect();
     let Some(numbers) = numbers else {
         return parse_operation(text).map_err(|e| e.to_string());
@@ -106,6 +126,17 @@ fn read(text: &str) -> Result<SymmetryOperation, String> {
         translation[i] = row[3];
     }
     operation(rotation, translation).map_err(|e| e.to_string())
+}
+
+/// What `SHUB` makes of the position and of the moment.
+pub fn shub(text: &str) -> Option<[&str; 2]> {
+    let (word, rest) = text.trim().split_once(char::is_whitespace)?;
+    if !word.eq_ignore_ascii_case("SHUB") {
+        return None;
+    }
+    let at = rest.find(['u', 'v', 'w', 'U', 'V', 'W'])?;
+    let start = rest[..at].rfind(char::is_whitespace)?;
+    Some([rest[..start].trim(), rest[start..].trim()])
 }
 
 fn written(operation: SymmetryOperation) -> String {

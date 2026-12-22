@@ -1,0 +1,586 @@
+use std::f64::consts::TAU;
+
+use hrpd_pcr::{Input, Options, Pcr, convert_with};
+use num_complex::Complex64;
+
+const MOMENTS: &str = include_str!("data/magnetic.pcr");
+/// Made up; three terms and a constant for each function.
+const TABLE: &str = r#"{
+    "Fe3+": {"j0": [0.4, 12.0, 0.6, 5.0, 0.0, 1.0, 0.0], "j2": [1.0, 15.0, 0.5, 6.0, 0.0, 1.0, 0.0]},
+    "Ho3+": {"j0": [0.5, 18.0, 0.5, 7.0, 0.0, 1.0, 0.0], "j2": [0.3, 18.0, 0.9, 7.0, 0.0, 1.0, 0.0]}
+}"#;
+
+const HEADER: &str = "   1   0   0 0.0 0.0 1.0   1  -1  -1   0   0        0.000   1   7   0";
+const OPERATORS: &str = "   2   1   1   1
+SYMM x,y,z
+MSYM u,v,w,0.0
+SYMM -x,y+1/2,-z+1/2
+MSYM -u,v,-w,0.0
+";
+const ATOM: &str =
+    "Fe      MFE3  1  0  0.21000 0.13000 0.34000 0.30000  1.00000   2.000   1.000  -0.500
+                      0.00    0.00    0.00    0.00     0.00   21.00   31.00    0.00
+     0.000   0.000   0.000   0.000   0.000   0.000  0.00000
+      0.00    0.00    0.00    0.00    0.00    0.00     0.00
+";
+const VECTOR: &str = "   0.5000000   0.0000000   0.0000000
+    0.000000    0.000000    0.000000
+";
+const NUCLEI: &str = "   2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0
+P 21/c                   <--Space group symbol
+";
+
+type Vector = [Complex64; 3];
+
+fn with(text: &str, changes: &[(&str, &str)]) -> String {
+    changes.iter().fold(text.to_owned(), |text, (old, new)| {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        text.replace(old, new)
+    })
+}
+
+fn control(jbt: i32, isy: i32, nvk: i32, atoms: usize) -> String {
+    format!("   {atoms}   0   0 0.0 0.0 1.0  {jbt}  -1  {isy}   0   0   0.000   {nvk}   7   0")
+}
+
+fn vectors(all: &[[f64; 3]]) -> String {
+    let lines = all
+        .iter()
+        .map(|[x, y, z]| format!("{x:12.7}{y:12.7}{z:12.7}\n  0.0  0.0  0.0\n"));
+    lines.collect()
+}
+
+/// A record of fixed values: number of the matrix, of the vector, R, I and the phase.
+fn atom(label: &str, vek: i32, r: [f64; 3], i: [f64; 3], phase: f64) -> String {
+    format!(
+        "{label} MFE3 1 {vek} 0.21 0.13 0.34 0.3 1.0 {} {} {}\n 0 0 0 0 0 0 0 0\n \
+         {} {} {} 0.0 0.0 0.0 {phase}\n 0 0 0 0 0 0 0\n",
+        r[0], r[1], r[2], i[0], i[1], i[2]
+    )
+}
+
+struct Project {
+    toml: toml::Table,
+    files: Vec<(String, String)>,
+}
+
+fn convert(text: &str, table: Option<&str>) -> Result<Project, String> {
+    let pcr = Pcr::parse(text).unwrap().pcr;
+    let input = Input {
+        magnetic_form_factors: table.map(String::from),
+        ..Input::default()
+    };
+    let conversion = convert_with(&pcr, &[input], &Options::default())
+        .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())?;
+    Ok(Project {
+        toml: conversion.files[0].1.parse().unwrap(),
+        files: conversion.files,
+    })
+}
+
+fn project(text: &str) -> Project {
+    convert(text, Some(TABLE)).unwrap_or_else(|reasons| panic!("{reasons}"))
+}
+
+fn refusal(text: &str) -> String {
+    match convert(text, Some(TABLE)) {
+        Ok(_) => panic!("converted"),
+        Err(reasons) => reasons,
+    }
+}
+
+fn number(value: &toml::Value) -> f64 {
+    let whole = value.as_integer().map(|v| v as f64);
+    value.as_float().or(whole).unwrap()
+}
+
+fn cis(turns: f64) -> Complex64 {
+    Complex64::cis(TAU * turns)
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|i| a[i] * b[i]).sum()
+}
+
+/// `-x,y+1/2,-z+1/2` at x.
+fn place(operation: &str, x: [f64; 3]) -> [f64; 3] {
+    let mut rows = operation.split(',').map(|row| {
+        let spaced = row.replace('+', " +").replace('-', " -");
+        let term = |term: &str| {
+            let (sign, body) = match term.strip_prefix('-') {
+                Some(body) => (-1.0, body),
+                None => (1.0, term.trim_start_matches('+')),
+            };
+            let value = match body {
+                "x" => x[0],
+                "y" => x[1],
+                "z" => x[2],
+                _ => {
+                    let (n, d) = body.split_once('/').unwrap_or((body, "1"));
+                    n.parse::<f64>().unwrap() / d.parse::<f64>().unwrap()
+                }
+            };
+            sign * value
+        };
+        spaced.split_whitespace().map(term).sum()
+    });
+    std::array::from_fn(|_| rows.next().unwrap())
+}
+
+const X: [f64; 3] = [0.21, 0.13, 0.34];
+
+impl Project {
+    fn parameters(&self) -> &toml::Table {
+        self.toml["parameters"].as_table().unwrap()
+    }
+
+    fn value(&self, name: &str) -> f64 {
+        let parameters = self.parameters();
+        number(&parameters.get(name).unwrap_or_else(|| panic!("no {name}"))["value"])
+    }
+
+    fn magnetic(&self) -> &toml::Value {
+        let phases = self.toml["phase"].as_array().unwrap();
+        phases.iter().find_map(|p| p.get("magnetic")).unwrap()
+    }
+
+    fn sites(&self) -> &[toml::Value] {
+        self.magnetic()["moments"]["modes"].as_array().unwrap()
+    }
+
+    /// Σ occ·S·exp(2πi q·r) over the images, without the form factor and the ½ of a pair.
+    fn sum(&self, wave: i64, q: [f64; 3]) -> Vector {
+        let mut sum = [Complex64::ZERO; 3];
+        for site in self.sites() {
+            let name = site["name"].as_str().unwrap();
+            let occ = self.value(&format!("Moments/{name}/occ"));
+            let images = site["images"].as_array().unwrap();
+            for mode in site["modes"].as_array().unwrap() {
+                if mode["wave"].as_integer() != Some(wave) {
+                    continue;
+                }
+                let of = Complex64::new(number(&mode["real"]), number(&mode["imaginary"]));
+                let amplitudes = mode["amplitudes"].as_array().unwrap();
+                assert_eq!(amplitudes.len(), images.len());
+                for (image, amplitude) in images.iter().zip(amplitudes) {
+                    let at = place(image.as_str().unwrap(), X);
+                    for (sum, v) in sum.iter_mut().zip(amplitude.as_array().unwrap()) {
+                        let v = Complex64::new(number(&v[0]), number(&v[1]));
+                        *sum += occ * of * v * cis(dot(q, at));
+                    }
+                }
+            }
+        }
+        sum
+    }
+}
+
+/// An operator of the control file, with what it makes of the moment.
+struct Operator {
+    position: &'static str,
+    moment: [[f64; 3]; 3],
+    phase: f64,
+}
+
+fn diagonal(position: &'static str, d: [f64; 3], phase: f64) -> Operator {
+    let moment = std::array::from_fn(|i| std::array::from_fn(|j| if i == j { d[i] } else { 0.0 }));
+    Operator {
+        position,
+        moment,
+        phase,
+    }
+}
+
+/// The program's sum over its operators, eq. 3.50 of its manual without p, f and ½:
+/// Σ M·(R + iI)·exp 2πi[q·(Sx + t) − φ − MagPh].
+fn program(operators: &[Operator], [r, i]: [[f64; 3]; 2], of_atom: f64, q: [f64; 3]) -> Vector {
+    let mut sum = [Complex64::ZERO; 3];
+    for operator in operators {
+        let factor = cis(dot(q, place(operator.position, X)) - operator.phase - of_atom);
+        for (sum, row) in sum.iter_mut().zip(operator.moment) {
+            *sum += Complex64::new(dot(row, r), dot(row, i)) * factor;
+        }
+    }
+    sum
+}
+
+#[track_caller]
+fn same(a: Vector, b: Vector) {
+    let differ = a.iter().zip(b).any(|(a, b)| (a - b).norm() > 1.0e-6);
+    assert!(!differ, "{a:?} for {b:?}");
+}
+
+const NODES: [[f64; 3]; 4] = [
+    [0.0, 0.0, 0.0],
+    [1.0, 0.0, 2.0],
+    [-2.0, 1.0, 1.0],
+    [0.0, 3.0, -1.0],
+];
+
+fn plus(h: [f64; 3], k: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| h[i] + k[i])
+}
+
+fn screw() -> [Operator; 2] {
+    [
+        diagonal("x,y,z", [1.0; 3], 0.0),
+        diagonal("-x,y+1/2,-z+1/2", [-1.0, 1.0, -1.0], 0.0),
+    ]
+}
+
+#[test]
+fn printing_loses_nothing() {
+    let k = vectors(&[[0.3, 0.0, 0.1]]);
+    let general = atom("Fe", 1, [1.0, 2.0, 3.0], [0.5, 0.0, -0.5], 0.125);
+    let numeric = " 1 1 1 1\n 1 0 0 0.0 0 1 0 0.0 0 0 1 0.0\n 1 0 0 0 1 0 0 0 1 0.0\n";
+    let basis = " 1 1 1 -1 3\n 0 0 1\nSYMM x,y,z\nBASR 1 0 0 0 1 0 0 0 1\nBASI 0 0 0 0 0 0 0 0 0\n";
+    let texts = [
+        MOMENTS.to_owned(),
+        with(
+            MOMENTS,
+            &[
+                (HEADER, &control(1, 1, -1, 1)),
+                (OPERATORS, numeric),
+                (VECTOR, &k),
+            ],
+        ),
+        with(
+            MOMENTS,
+            &[
+                (HEADER, &control(1, -2, -1, 1)),
+                (OPERATORS, basis),
+                (ATOM, &general),
+                (VECTOR, &k),
+            ],
+        ),
+        with(MOMENTS, &[(HEADER, &control(-1, -1, 1, 1))]),
+        mixed("1 1", ""),
+    ];
+    for text in texts {
+        let pcr = Pcr::parse(&text).unwrap().pcr;
+        assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+    }
+}
+
+#[test]
+fn moments_of_a_doubled_cell() {
+    let project = project(MOMENTS);
+    let k = [0.5, 0.0, 0.0];
+    for h in NODES {
+        let q = plus(h, k);
+        let expected = program(&screw(), [[2.0, 1.0, -0.5], [0.0; 3]], 0.0, q);
+        same(project.sum(0, q), expected);
+    }
+    let magnetic = project.magnetic();
+    assert_eq!(magnetic["nuclear"].as_bool(), Some(false));
+    assert_eq!(magnetic["operations"].as_array().unwrap().len(), 0);
+    let tie = &project.parameters()["Moments/scale"];
+    assert_eq!(tie["tie"].as_str(), Some("{Nuclei/scale}"));
+    let is_free = |name: &str| project.parameters()[name].get("refine").is_some();
+    assert!(is_free("Moments/Fe/c1") && is_free("Moments/Fe/c2") && !is_free("Moments/Fe/c3"));
+    let form_factor = &project.sites()[0]["form_factor"];
+    assert_eq!(form_factor["ion"].as_str(), Some("Fe3+"));
+    assert_eq!(number(&form_factor["c2"]), 0.0);
+    let table = project
+        .files
+        .iter()
+        .find(|(name, _)| name == "magnetic_form_factors.json");
+    assert_eq!(table.unwrap().1, TABLE);
+}
+
+/// The other part of the coefficient and the vector move nothing where k is half a node.
+#[test]
+fn what_no_reflection_sees_is_not_a_parameter() {
+    let project = project(MOMENTS);
+    let names: Vec<&String> = project.parameters().keys().collect();
+    let hidden = |n: &&&String| n.starts_with("Moments/Fe/s") || n.starts_with("Moments/k");
+    assert_eq!(names.iter().filter(hidden).count(), 0, "{names:?}");
+}
+
+#[test]
+fn matrices_in_numbers_with_a_phase() {
+    let numeric = " 2 1 1 1
+ 1 0 0 0.0  0 1 0 0.0  0 0 1 0.0
+ 1 0 0  0 1 0  0 0 1  0.0
+ -1 0 0 0.0  0 1 0 0.5  0 0 -1 0.5
+ 0 1 0  1 0 0  0 0 -1  0.25
+";
+    let (r, i) = ([1.0, 2.0, 0.0], [0.0, 0.5, 1.5]);
+    let k = [0.3, 0.0, 0.1];
+    let text = with(
+        MOMENTS,
+        &[
+            (HEADER, &control(1, 1, -1, 1)),
+            (OPERATORS, numeric),
+            (ATOM, &atom("Fe", -1, r, i, 0.1)),
+            (VECTOR, &vectors(&[k])),
+        ],
+    );
+    let project = project(&text);
+    let mut second = diagonal("-x,y+1/2,-z+1/2", [0.0, 0.0, -1.0], 0.25);
+    second.moment[0] = [0.0, 1.0, 0.0];
+    second.moment[1] = [1.0, 0.0, 0.0];
+    let operators = [diagonal("x,y,z", [1.0; 3], 0.0), second];
+    for h in NODES {
+        let q = plus(h, k);
+        same(project.sum(0, q), program(&operators, [r, i], 0.1, q));
+    }
+}
+
+#[test]
+fn position_and_moment_on_one_line() {
+    let shub = "   2   1   1   1
+SHUB x,y,z   u,v,w
+SHUB -x,y+1/2,-z+1/2   -u,v,-w
+";
+    let one = project(&with(
+        MOMENTS,
+        &[(HEADER, &control(1, 2, 1, 1)), (OPERATORS, shub)],
+    ));
+    assert_eq!(one.toml, project(MOMENTS).toml);
+}
+
+#[test]
+fn basis_functions_with_an_imaginary_coefficient() {
+    let basis = "   2   1   1  -1   2
+  0  1
+SYMM x,y,z
+BASR   1  0  0   0  1  0
+BASI   0  0  0   0  0  1
+SYMM -x,y+1/2,-z+1/2
+BASR   1  0  0   0 -1  0
+BASI   0  1  0   0  0  1
+";
+    let (c1, c2, k) = (1.5, -0.7, [0.3, 0.0, 0.1]);
+    let text = with(
+        MOMENTS,
+        &[
+            (HEADER, &control(1, -2, -1, 1)),
+            (OPERATORS, basis),
+            (ATOM, &atom("Fe", 0, [c1, c2, 0.0], [0.0; 3], 0.0)),
+            (VECTOR, &vectors(&[k])),
+        ],
+    );
+    let project = project(&text);
+    let i = Complex64::I;
+    let zero = Complex64::ZERO;
+    let one = Complex64::ONE;
+    let functions = [
+        ("x,y,z", [[one, zero, zero], [zero, one, i]]),
+        ("-x,y+1/2,-z+1/2", [[one, i, zero], [zero, -one, i]]),
+    ];
+    for h in NODES {
+        let q = plus(h, k);
+        let mut expected = [zero; 3];
+        for (position, [first, second]) in functions {
+            let factor = cis(dot(q, place(position, X)));
+            for (sum, (a, b)) in expected.iter_mut().zip(first.into_iter().zip(second)) {
+                *sum += (c1 * a + i * c2 * b) * factor;
+            }
+        }
+        same(project.sum(0, q), expected);
+    }
+}
+
+/// k and −k as two vectors, the second also by a node of the lattice away, are one wave.
+#[test]
+fn a_pair_given_as_two_vectors() {
+    let (r, i, k) = ([1.0, 0.0, 0.5], [0.0, 1.0, 0.0], [0.3, 0.0, 0.1]);
+    let away = i.map(|v: f64| -v);
+    let text = |second: [f64; 3], i: [f64; 3], phase: f64| {
+        with(
+            MOMENTS,
+            &[
+                (HEADER, &control(1, -1, 2, 2)),
+                (
+                    ATOM,
+                    &(atom("Fe1", 1, r, i, 0.1) + &atom("Fe2", 2, r, away, phase)),
+                ),
+                (VECTOR, &vectors(&[k, second])),
+            ],
+        )
+    };
+    for second in [[-0.3, 0.0, -0.1], [0.7, 0.0, 0.9]] {
+        let project = project(&text(second, i, -0.1));
+        assert_eq!(project.magnetic()["waves"].as_array().unwrap().len(), 1);
+        assert_eq!(project.sites().len(), 1);
+        for h in NODES {
+            let q = plus(h, k);
+            same(project.sum(0, q), program(&screw(), [r, i], 0.1, q));
+        }
+        let reason = refusal(&text(second, i, 0.1));
+        assert!(reason.contains("no real moment"), "{reason}");
+    }
+}
+
+const CELL: &str = "90.000000 102.000000  90.000000";
+
+#[test]
+fn spherical_components() {
+    let text = with(
+        MOMENTS,
+        &[
+            (HEADER, &control(-1, -1, 1, 1)),
+            ("SYMM -x,y+1/2,-z+1/2", "SYMM -x,-y,z+1/2"),
+            ("MSYM -u,v,-w,0.0", "MSYM -u,-v,w,0.0"),
+            (ATOM, &atom("Fe", 0, [3.0, 40.0, 70.0], [0.0; 3], 0.0)),
+            (NUCLEI, &NUCLEI.replace("P 21/c", "P -1  ")),
+        ],
+    );
+    let oblique = with(MOMENTS, &[(HEADER, &control(-1, -1, 1, 1))]);
+    let reason = refusal(&oblique);
+    assert!(reason.contains("right angles"), "{reason}");
+    let project = project(&text.replace(CELL, "90.000000  90.000000 120.000000"));
+    // x along a, z along c, and b at γ to a.
+    let [phi, theta, gamma] = [40.0, 70.0, 120.0].map(f64::to_radians);
+    let along_b = 3.0 * theta.sin() * phi.sin() / gamma.sin();
+    let along_a = 3.0 * theta.sin() * phi.cos() - along_b * gamma.cos();
+    let r = [along_a, along_b, 3.0 * theta.cos()];
+    let operators = [
+        diagonal("x,y,z", [1.0; 3], 0.0),
+        diagonal("-x,-y,z+1/2", [-1.0, -1.0, 1.0], 0.0),
+    ];
+    for h in NODES {
+        let q = plus(h, [0.5, 0.0, 0.0]);
+        same(
+            project.sum(0, q),
+            program(&operators, [r, [0.0; 3]], 0.0, q),
+        );
+    }
+}
+
+/// The lattice of the symbol multiplies the sum; translations among the operators are terms of it.
+#[test]
+fn centring_of_the_symbol_and_centring_among_the_operators() {
+    let of = |symbol: &str, operators: &str| {
+        let atom = atom("Fe", 0, [2.0, 1.0, -0.5], [0.0; 3], 0.0);
+        project(&with(
+            MOMENTS,
+            &[
+                (HEADER, &control(1, -1, 0, 1)),
+                ("P -1 ", symbol),
+                (OPERATORS, operators),
+                (ATOM, &atom),
+                (&format!("! Propagation vectors\n{VECTOR}"), ""),
+            ],
+        ))
+    };
+    let single = "   1   1   1   1\nSYMM x,y,z\nMSYM u,v,w,0.0\n";
+    let double =
+        "   2   1   1   1\nSYMM x,y,z\nMSYM u,v,w,0.0\nSYMM x+1/2,y+1/2,z\nMSYM u,v,w,0.0\n";
+    let expected = |q| {
+        let operators = [
+            diagonal("x,y,z", [1.0; 3], 0.0),
+            diagonal("x+1/2,y+1/2,z", [1.0; 3], 0.0),
+        ];
+        program(&operators, [[2.0, 1.0, -0.5], [0.0; 3]], 0.0, q)
+    };
+    for project in [of("C -1 ", single), of("P -1 ", double)] {
+        for q in [[1.0, 1.0, 0.0], [2.0, 0.0, 1.0], [1.0, 0.0, 0.0]] {
+            same(project.sum(0, q), expected(q));
+        }
+    }
+}
+
+/// The first phase with moments, its operators from the symbol or from the file.
+fn mixed(signs: &str, operators: &str) -> String {
+    let isy = if operators.is_empty() { 0 } else { -1 };
+    let symmetry = if operators.is_empty() {
+        format!("P 1 21 1                 <--Space group symbol\n {signs}\n")
+    } else {
+        format!("P 21/c                   <--Space group symbol\n{operators}")
+    };
+    let start = MOMENTS.find("Fe      FE ").unwrap();
+    let end = MOMENTS.find("!  Scale  ").unwrap();
+    let atoms = &MOMENTS[start..end];
+    let records = "Fe MFE3 1 0 0.21 0.13 0.34 0.3 1.0 1
+ 0 0 0 0 0
+ 2.0 0.0 1.0 0.0 0.0 0.0 0.0
+ 0 0 0 0 0 0 0
+O O 0 0 0.6 0.4 0.1 0.5 1.0 0
+ 0 0 0 0 0
+";
+    let control =
+        format!("   2   0   0 0.0 0.0 1.0  10   0  {isy}   0   0   0.000   0   7   0\n{symmetry}");
+    with(MOMENTS, &[(NUCLEI, &control), (atoms, records)])
+}
+
+#[test]
+fn nuclei_and_moments_in_one_phase() {
+    let own = |cen: i32, more: &str| {
+        let count = 2 + more.matches("SYMM").count();
+        mixed(
+            "",
+            &format!(
+                "  {count} {cen} 1 1\nSYMM x,y,z\nMSYM u,v,w,0.0\nSYMM -x,y+1/2,-z+1/2\n\
+                 MSYM -u,v,-w,0.0\n{more}"
+            ),
+        )
+    };
+    let inverted = "SYMM -x,-y,-z\nMSYM u,v,w,0.0\nSYMM x,-y+1/2,z+1/2\nMSYM -u,v,-w,0.0\n";
+    let listed = project(&own(1, inverted));
+    let halved = project(&own(2, ""));
+    // The program sums over half of the operators with Cen 2.
+    let ratio = halved.value("Nuclei/scale") / listed.value("Nuclei/scale");
+    assert!((ratio - 0.25).abs() < 1.0e-12, "{ratio}");
+    assert_eq!(listed.sites().len(), 1);
+}
+
+/// The sign of each operator of the symbol: the order of more than two is the program's own.
+#[test]
+fn signs_of_time_reversal() {
+    let project = project(&mixed("1 -1", ""));
+    let modes = project.sites()[0]["modes"].as_array().unwrap();
+    let last = |mode: &toml::Value| {
+        let amplitudes = mode["amplitudes"][1].as_array().unwrap();
+        amplitudes.iter().map(|v| number(&v[0])).collect::<Vec<_>>()
+    };
+    let along: Vec<Vec<f64>> = modes.iter().map(last).collect();
+    // −1 times the turn of an axial vector by the twofold axis along b.
+    assert!(along.contains(&vec![1.0, 0.0, 0.0]), "{along:?}");
+    assert!(along.contains(&vec![0.0, 0.0, 1.0]), "{along:?}");
+    let many = mixed("1 1 1 -1", "").replace("P 1 21 1  ", "P 21 21 21");
+    let many = many.replace(CELL, "90.000000  90.000000  90.000000");
+    let reason = refusal(&many);
+    assert!(reason.contains("order"), "{reason}");
+}
+
+#[test]
+fn a_form_factor_that_is_not_there_is_an_error() {
+    let missing = convert(MOMENTS, None).err().unwrap();
+    assert!(
+        missing.contains("scripts/fetch-magnetic-form-factors.sh"),
+        "{missing}"
+    );
+    assert!(missing.contains("--magnetic-form-factors"), "{missing}");
+    let reason = refusal(&with(MOMENTS, &[("MFE3", "MCO2")]));
+    assert!(
+        reason.contains("Co2+") && reason.contains("scripts/"),
+        "{reason}"
+    );
+    let project = project(&with(MOMENTS, &[("MFE3", "JHO3")]));
+    // g = 5/4 of the ion: c2 = 2/g − 1.
+    assert!((number(&project.sites()[0]["form_factor"]["c2"]) - 0.6).abs() < 1.0e-12);
+}
+
+#[test]
+fn what_has_no_counterpart_is_refused() {
+    let single = with(MOMENTS, &[(VECTOR, &vectors(&[[0.3, 0.0, 0.1]]))]);
+    assert!(refusal(&single).contains("−k is missing"));
+    let centre = with(MOMENTS, &[("   2   1   1   1\n", "   2   2   1   1\n")]);
+    assert!(refusal(&centre).contains("centre of symmetry"));
+    let reasons = |changes: &[(&str, &str)]| {
+        let error = Pcr::parse(&with(MOMENTS, changes)).unwrap_err();
+        error.to_string()
+    };
+    for jbt in [5, 6, -6, 7, 15] {
+        let reason = reasons(&[(HEADER, &control(jbt, -1, 1, 1))]);
+        assert!(reason.contains("Jbt"), "{reason}");
+    }
+    let transform = "Transform to standard: a,b,c;0,0,0\n   2   1   1   1\n";
+    let reason = reasons(&[
+        (HEADER, &control(10, 2, 0, 1)),
+        ("   2   1   1   1\n", transform),
+    ]);
+    assert!(reason.contains("anti-centring"), "{reason}");
+}

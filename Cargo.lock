@@ -1919,6 +1919,8 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hrpd-engine",
+ "hrpd-magnetic",
+ "num-complex",
  "phasesmith-crystallography",
  "phasesmith-io",
  "phasesmith-workflows",

@@ -691,16 +691,11 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     let extra = second
         .as_ref()
         .map(|row| row.at(PhaseExtra::find(|name| row.int(name))));
-    if let Some(At { line, item }) = extra {
-        for (label, value) in [("Hel", item.hel), ("Mom", item.mom)] {
-            if value != 0 {
-                return Err(Issue::new(
-                    line,
-                    label,
-                    "magnetic options are not supported",
-                ));
-            }
-        }
+    if let Some(At { line, item }) = extra
+        && item.mom != 0
+    {
+        let reason = "restraints of moments are not supported";
+        return Err(Issue::new(line, "Mom", reason));
     }
 
     let mut heads = Vec::new();
@@ -745,13 +740,24 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     let symmetry = if control.isy == 0 {
         None
     } else {
-        Some(symmetry(lines)?)
+        Some(symmetry(lines, &control)?)
     };
-    let atoms = if control.jbt == 4 {
+    let time_reversal = if symmetry.is_none() && control.jbt.abs() == 10 {
+        Some(text(lines, "time reversal of the operators")?)
+    } else {
+        None
+    };
+    let atoms = if control.jbt.abs() == 1 {
+        let functions = match symmetry.as_ref().and_then(|s| s.moments.as_ref()) {
+            Some(MomentSymmetry::Basis { imaginary, .. }) => Some(imaginary.item.len()),
+            _ => None,
+        };
+        repeat(nat, || moment_atom(lines, control.jbt < 0, functions))?
+    } else if control.jbt == 4 {
         let mut bodies = Vec::new();
         repeat(nat, || rigid_atom(lines, &mut bodies))?
     } else {
-        repeat(nat, || atom(lines))?
+        repeat(nat, || atom(lines, control.jbt.abs() == 10))?
     };
 
     let mut contributions = Vec::new();
@@ -776,6 +782,10 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         let code = parse_number(line, "code", numbers[1])?;
         Ok((words[0].to_owned(), line.at(Coded { value, code })))
     })?;
+    let waves = repeat(control.nvk.unsigned_abs() as usize, || {
+        let read = coded(lines, "propagation vector", &["kx", "ky", "kz"])?;
+        Ok([read[0], read[1], read[2]])
+    })?;
     let restraints = first.count("Dis")? + first.count("Ang")?;
     let restraints = repeat(restraints, || text(lines, "restraint"))?;
 
@@ -789,31 +799,42 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         bonds,
         space_group,
         symmetry,
+        time_reversal,
         atoms,
         user,
+        waves,
         restraints,
     })
 }
 
 fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
     let kind = match control.jbt {
-        0 | 2 | 3 | -3 | 4 => None,
+        0 | 2 | 3 | -3 | 4 | 1 | -1 | 10 | -10 => None,
         -2 => Some("profile matching with structure factors is"),
         7 | -7 => Some("superspace structures are"),
         6 | -6 => Some("this kind of phase, which the manual does not describe, is"),
-        _ => Some("magnetic structures are"),
+        5 | -5 => Some("conical and helical structures in real space are"),
+        15 | -15 => Some("commensurate modulated structures are"),
+        _ => Some("this kind of phase is"),
     };
     if let Some(kind) = kind {
         return Err(row.issue("Jbt", format!("{}: {kind} not supported", control.jbt)));
     }
-    if control.nvk != 0 {
-        return Err(row.issue("Nvk", "propagation vectors are not supported"));
-    }
-    if !(-1..=1).contains(&control.isy) {
+    if !(-2..=2).contains(&control.isy) {
         return Err(row.issue(
             "Isy",
-            format!("{}: basis functions are not supported", control.isy),
+            format!(
+                "{}: this kind of operators, which the manual does not describe, is not supported",
+                control.isy
+            ),
         ));
+    }
+    let moments = matches!(control.jbt.abs(), 1 | 10);
+    if control.isy.abs() == 2 && !moments {
+        return Err(row.issue("Isy", format!("{} belongs to magnetic phases", control.isy)));
+    }
+    if control.isy == 0 && control.jbt.abs() == 1 {
+        return Err(row.issue("Isy", "0: a magnetic phase needs its operators in the file"));
     }
     Ok(())
 }
@@ -859,35 +880,94 @@ fn space_group(lines: &mut Lines) -> Result<At<String>> {
     Ok(line.at(symbol))
 }
 
-fn symmetry(lines: &mut Lines) -> Result<Symmetry> {
-    let header = integers(lines, "line of Nsym", &["Nsym", "Cen", "Laue", "MagMat"])?;
-    let [nsym, cen, laue, magnetic] = header.item[..] else {
-        unreachable!("four names were asked for");
-    };
-    let count = usize::try_from(nsym).map_err(|_| {
-        Issue::new(
-            header.line,
-            "Nsym",
-            format!("{nsym} is not a number of lines"),
-        )
-    })?;
-    if magnetic != 0 {
-        return Err(Issue::new(
-            header.line,
-            "MagMat",
-            "magnetic symmetry is not supported",
-        ));
+fn symmetry(lines: &mut Lines, control: &PhaseControl) -> Result<Symmetry> {
+    if let Some(line) = lines.peek().filter(|l| l.first_word() == "TRANSFORM") {
+        let reason = "a magnetic space group with its transformations and anti-centring vectors is \
+                      not supported; give the operators with Isy -1";
+        return Err(Issue::new(line.number, "Isy", reason));
     }
+    let of_functions = control.isy == -2;
+    let names: &[&str] = if of_functions {
+        &["Nsym", "Cen", "Laue", "Ireps", "N_Bas"]
+    } else {
+        &["Nsym", "Cen", "Laue", "MagMat"]
+    };
+    let header = integers(lines, "line of Nsym", names)?;
+    let line = header.line;
+    let count = |index: usize| {
+        let value = header.item[index];
+        usize::try_from(value).map_err(|_| {
+            Issue::new(
+                line,
+                names[index],
+                format!("{value} is not a number of lines"),
+            )
+        })
+    };
+    let operators = count(0)?;
+    let magnetic = matches!(control.jbt.abs(), 1 | 10);
+    let mut texts = Vec::new();
+    let moments = if of_functions {
+        let functions = count(4)?;
+        if !(1..=9).contains(&functions) {
+            return Err(Issue::new(
+                line,
+                "N_Bas",
+                format!("{functions}: 1 to 9 basis functions are supported"),
+            ));
+        }
+        let labels = vec!["ICOMPL"; functions];
+        let imaginary = integers(lines, "line of ICOMPL", &labels)?;
+        let ireps = header.item[3];
+        let parts = if ireps < 0 { 2 } else { 1 };
+        let functions = repeat(operators, || {
+            texts.push(text(lines, "symmetry operator")?);
+            repeat(parts, || text(lines, "basis functions"))
+        })?;
+        Some(MomentSymmetry::Basis {
+            ireps,
+            imaginary,
+            lines: functions,
+        })
+    } else {
+        let matrices = count(3)?;
+        if matrices != 0 && !magnetic {
+            return Err(Issue::new(
+                line,
+                "MagMat",
+                "magnetic matrices in a phase that is not magnetic",
+            ));
+        }
+        let matrices = repeat(operators, || {
+            let operator = text(lines, "symmetry operator")?;
+            let own = operator.item.to_uppercase().starts_with("SHUB");
+            texts.push(operator);
+            let count = if own { 0 } else { matrices };
+            repeat(count, || text(lines, "magnetic matrix"))
+        })?;
+        magnetic.then_some(MomentSymmetry::Matrices {
+            count: header.item[3],
+            lines: matrices,
+        })
+    };
     Ok(Symmetry {
         header: At {
-            line: header.line,
-            item: [nsym, cen, laue],
+            line,
+            item: [header.item[0], header.item[1], header.item[2]],
         },
-        operators: repeat(count, || text(lines, "symmetry operator"))?,
+        operators: texts,
+        moments,
     })
 }
 
-fn atom(lines: &mut Lines) -> Result<Atom> {
+const COMPONENTS: [&str; 10] = [
+    "moment 1", "moment 2", "moment 3", "moment 4", "moment 5", "moment 6", "moment 7", "moment 8",
+    "moment 9", "MagPh",
+];
+
+/// An atom of a purely magnetic phase; `functions` is the number of basis functions, if the
+/// moment is made of these.
+fn moment_atom(lines: &mut Lines, spherical: bool, functions: Option<usize>) -> Result<Atom> {
     let (line, words) = lines.mixed("atom", 3)?;
     if parse_number(line, "atom", words[0]).is_ok() {
         return Err(Issue::new(
@@ -897,7 +977,73 @@ fn atom(lines: &mut Lines) -> Result<Atom> {
         ));
     }
     let numbers = split(&words[2..]);
-    let names = ["X", "Y", "Z", "Biso", "Occ", "In", "Fin", "N_t", "Spc"];
+    let names = [
+        "Mag", "Vek", "X", "Y", "Z", "Biso", "Occ", "moment 1", "moment 2", "moment 3",
+    ];
+    if numbers.len() < names.len() {
+        return Err(Issue::new(
+            line.number,
+            format!("atom {}", words[0]),
+            format!("{} is missing", names[numbers.len()]),
+        ));
+    }
+    let values = numbers.iter().zip(names);
+    let values = values.map(|(text, name)| parse_number(line, name, text));
+    let values: Vec<Number> = values.collect::<Result<_>>()?;
+    let numbers = [
+        whole(line.number, "Mag", values[0])?,
+        whole(line.number, "Vek", values[1])?,
+    ];
+    let mut first = join(
+        line.at(values[2..].to_vec()),
+        codes(lines, "the atom", &names[2..])?,
+    );
+    let mut moment = first.split_off(5);
+    let labels: Vec<&str> = if functions.is_some() {
+        COMPONENTS[3..].to_vec()
+    } else {
+        [&COMPONENTS[3..6], &["B11", "B22", "B33"], &COMPONENTS[9..]].concat()
+    };
+    let mut second = coded(lines, "the moment", &labels)?;
+    let beta = if functions.is_some() {
+        None
+    } else {
+        let beta: Vec<Param> = second.drain(3..6).collect();
+        Some(Beta::find(lookup(Beta::LABELS, beta)))
+    };
+    moment.append(&mut second);
+    Ok(Atom {
+        label: words[0].to_owned(),
+        kind: words[1].to_owned(),
+        site: Site::find(lookup(Site::LABELS, first)),
+        numbers: line.at([0; 3]),
+        beta,
+        rigid: None,
+        moment: Some(Moment {
+            numbers: line.at(numbers),
+            values: moment,
+            spherical,
+        }),
+    })
+}
+
+/// An atom of a phase that is not purely magnetic; with `magnetic` it has `Mag Vek` as well.
+fn atom(lines: &mut Lines, magnetic: bool) -> Result<Atom> {
+    let (line, words) = lines.mixed("atom", 3)?;
+    if parse_number(line, "atom", words[0]).is_ok() {
+        return Err(Issue::new(
+            line.number,
+            "atom",
+            "numbers where the label belongs",
+        ));
+    }
+    let numbers = split(&words[2..]);
+    // `In Fin`, or `Mag Vek` before the coordinates.
+    let names = if magnetic {
+        ["Mag", "Vek", "X", "Y", "Z", "Biso", "Occ", "N_t", "Spc"]
+    } else {
+        ["X", "Y", "Z", "Biso", "Occ", "In", "Fin", "N_t", "Spc"]
+    };
     if numbers.len() < 8 {
         let missing = names[numbers.len()];
         return Err(Issue::new(
@@ -929,16 +1075,38 @@ fn atom(lines: &mut Lines) -> Result<Atom> {
         ));
     }
     let n_t = int(7)?;
-    if n_t != 0 && n_t != 2 {
+    let known = matches!(n_t, 0 | 2) || magnetic && matches!(n_t, 1 | -1 | 3 | -3);
+    if !known {
         return Err(Issue::new(
             line.number,
             "N_t",
-            format!("{n_t}: only isotropic (0) and anisotropic (2) atoms are supported"),
+            format!(
+                "{n_t}: only isotropic (0) and anisotropic (2) atoms{} are supported",
+                if magnetic {
+                    " and those with a moment (1, 3, −1, −3)"
+                } else {
+                    ""
+                }
+            ),
         ));
     }
     let codes = codes(lines, "the atom", Site::LABELS)?;
-    let site = join(line.at(values[..5].to_vec()), codes);
-    let beta = if n_t == 2 {
+    let (place, pair) = if magnetic { (2..7, 0) } else { (0..5, 5) };
+    let site = join(line.at(values[place].to_vec()), codes);
+    let pair = [int(pair)?, int(pair + 1)?];
+    let moment = if n_t.abs() % 2 == 1 {
+        let labels = [&COMPONENTS[..6], &COMPONENTS[9..]].concat();
+        coded(lines, "the moment", &labels)?
+    } else {
+        Vec::new()
+    };
+    let moment = magnetic.then(|| Moment {
+        numbers: line.at(pair),
+        values: moment,
+        spherical: n_t < 0,
+    });
+    let [first, last] = if magnetic { [0, 0] } else { pair };
+    let beta = if matches!(n_t, 2 | 3 | -3) {
         let values = coded(lines, "anisotropic displacement", Beta::LABELS)?;
         Some(Beta::find(lookup(Beta::LABELS, values)))
     } else {
@@ -948,9 +1116,10 @@ fn atom(lines: &mut Lines) -> Result<Atom> {
         label: words[0].to_owned(),
         kind,
         site: Site::find(lookup(Site::LABELS, site)),
-        numbers: line.at([int(5)?, int(6)?, int(8)?]),
+        numbers: line.at([first, last, int(8)?]),
         beta,
         rigid: None,
+        moment,
     })
 }
 
@@ -999,6 +1168,7 @@ fn rigid_atom(lines: &mut Lines, bodies: &mut Vec<String>) -> Result<Atom> {
         numbers: line.at([0, 0, species]),
         beta: None,
         rigid: None,
+        moment: None,
     };
     let Some(body) = body else {
         return Ok(atom);

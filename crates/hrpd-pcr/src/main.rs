@@ -37,6 +37,10 @@ enum Command {
         /// Goniometer radius in mm.
         #[arg(long)]
         radius: Option<f64>,
+        /// The table that scripts/fetch-magnetic-form-factors.sh makes, for phases with moments; it
+        /// is copied into the project.
+        #[arg(long)]
+        magnetic_form_factors: Option<PathBuf>,
         /// Leave out, with a note, what a project cannot hold.
         #[arg(long)]
         drop_unsupported: bool,
@@ -52,6 +56,7 @@ fn main() -> ExitCode {
             out,
             pattern,
             radius,
+            magnetic_form_factors,
             drop_unsupported,
         } => {
             let options = Options {
@@ -59,7 +64,13 @@ fn main() -> ExitCode {
                 radius_mm: radius,
                 drop_unsupported,
             };
-            match write_project(&pcr, &data, &out, &options) {
+            match write_project(
+                &pcr,
+                &data,
+                magnetic_form_factors.as_deref(),
+                &out,
+                &options,
+            ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("{error}");
@@ -124,6 +135,7 @@ fn input(
 fn write_project(
     path: &Path,
     data: &[PathBuf],
+    form_factors: Option<&Path>,
     out: &Path,
     options: &Options,
 ) -> Result<(), String> {
@@ -149,7 +161,13 @@ fn write_project(
             data,
         )
     });
-    let inputs = inputs.collect::<Result<Vec<_>, _>>()?;
+    let mut inputs = inputs.collect::<Result<Vec<_>, _>>()?;
+    if let Some(path) = form_factors {
+        let table = read(path)?;
+        for input in &mut inputs {
+            input.magnetic_form_factors = Some(table.clone());
+        }
+    }
     let done = convert_with(&reading.pcr, &inputs, options).map_err(|issues| listed(&issues))?;
     let write = |file: &Path, text: &str| {
         std::fs::write(file, text).map_err(|error| format!("{}: {error}", file.display()))

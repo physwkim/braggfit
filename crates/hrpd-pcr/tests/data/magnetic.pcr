@@ -1,0 +1,64 @@
+COMM Made-up oxide of iron with two moments in a doubled cell
+! Not from any program or data set.
+!Job Npr Nph Nba Nex Nsc Nor Dum Iwg Ilo Ias Res Ste Nre Cry Uni Cor Opt Aut
+   1   7   2   2   0   0   0   0   0   0   0   0   0   0   0   0   0   0   1
+!Ipr Ppl Ioc Mat Pcr Ls1 Ls2 Ls3 NLI Prf Ins Rpa Sym Hkl Fou Sho Ana
+   0   0   0   1   0   0   0   0   0   1   0   0   0   0   0   0   0
+!Lambda1  Lambda2    Ratio    Bkpos    Wdt    Cthm     muR   AsyLim   Rpolarz
+ 1.800000 1.800000  1.00000   50.000  20.000  0.0000  0.0000   60.00    0.0000
+!NCY  Eps  R_at  R_an  R_pr  R_gl     Thmin       Step       Thmax    PSD    Sent0
+ 10  0.10  0.90  0.90  0.90  0.90     10.0000   0.050000   100.0000   0.000   0.000
+!2Theta/TOF/E(Kev)   Background
+       10.0000       100.0000          0.00
+      100.0000       100.0000          0.00
+!
+       4    !Number of refined parameters
+!  Zero    Code    SyCos    Code   SySin    Code  Lambda     Code MORE
+  0.00000    0.0  0.00000    0.0  0.00000    0.0 0.000000    0.00   0
+Nuclei
+!Nat Dis Ang Pr1 Pr2 Pr3 Jbt Irf Isy Str Furth       ATZ    Nvk Npr More
+   2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0
+P 21/c                   <--Space group symbol
+!Atom   Typ       X        Y        Z     Biso       Occ     In Fin N_t Spc
+Fe      FE      0.21000  0.13000  0.34000  0.30000   1.00000   0   0   0    0
+                  0.00     0.00     0.00     0.00     0.00
+O       O       0.60000  0.40000  0.10000  0.50000   1.00000   0   0   0    0
+                  0.00     0.00     0.00     0.00     0.00
+!  Scale          Shape1      Bov      Str1      Str2      Str3   Strain-Model
+ 0.4000000E-01   0.00000   0.00000   0.00000   0.00000   0.00000       0
+      11.00000     0.000     0.000     0.000     0.000     0.000
+     0.040000    -0.030000     0.050000     0.050000     0.040000     0.000000     0.000000       0
+         0.00         0.00         0.00         0.00         0.00         0.00         0.00
+   5.200000   7.400000   6.100000  90.000000 102.000000  90.000000
+    0.00000    0.00000    0.00000    0.00000    0.00000    0.00000
+  0.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.00000
+     0.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00
+Moments
+!Nat Dis Mom Pr1 Pr2 Pr3 Jbt Irf Isy Str Furth       ATZ    Nvk Npr More
+   1   0   0 0.0 0.0 1.0   1  -1  -1   0   0        0.000   1   7   0
+P -1                     <--Space group symbol
+!Nsym Cen Laue MagMat
+   2   1   1   1
+SYMM x,y,z
+MSYM u,v,w,0.0
+SYMM -x,y+1/2,-z+1/2
+MSYM -u,v,-w,0.0
+!Atom   Typ  Mag Vek    X      Y      Z       Biso    Occ      Rx      Ry      Rz
+!     Ix     Iy     Iz    beta11  beta22  beta33    MagPh
+Fe      MFE3  1  0  0.21000 0.13000 0.34000 0.30000  1.00000   2.000   1.000  -0.500
+                      0.00    0.00    0.00    0.00     0.00   21.00   31.00    0.00
+     0.000   0.000   0.000   0.000   0.000   0.000  0.00000
+      0.00    0.00    0.00    0.00    0.00    0.00     0.00
+ 0.4000000E-01   0.00000   0.00000   0.00000   0.00000   0.00000       0
+      11.00000     0.000     0.000     0.000     0.000     0.000
+     0.040000    -0.030000     0.050000     0.050000     0.040000     0.000000     0.000000       0
+         0.00         0.00         0.00         0.00         0.00         0.00         0.00
+   5.200000   7.400000   6.100000  90.000000 102.000000  90.000000
+    0.00000    0.00000    0.00000    0.00000    0.00000    0.00000
+  0.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.00000
+     0.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00
+! Propagation vectors
+   0.5000000   0.0000000   0.0000000
+    0.000000    0.000000    0.000000
+!  2Th1/TOF1    2Th2/TOF2  Pattern to plot
+      10.000     100.000       1

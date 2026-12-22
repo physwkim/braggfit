@@ -295,10 +295,35 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
     writeln!(f, "{:<20} <--Space group symbol", phase.space_group.item)?;
     if let Some(symmetry) = &phase.symmetry {
         let [nsym, cen, laue] = symmetry.header.item;
-        writeln!(f, "{nsym} {cen} {laue} 0")?;
-        for operator in &symmetry.operators {
+        let own = match &symmetry.moments {
+            None => {
+                writeln!(f, "{nsym} {cen} {laue} 0")?;
+                &Vec::new()
+            }
+            Some(MomentSymmetry::Matrices { count, lines }) => {
+                writeln!(f, "{nsym} {cen} {laue} {count}")?;
+                lines
+            }
+            Some(MomentSymmetry::Basis {
+                ireps,
+                imaginary,
+                lines,
+            }) => {
+                let functions = &imaginary.item;
+                writeln!(f, "{nsym} {cen} {laue} {ireps} {}", functions.len())?;
+                line(f, functions)?;
+                lines
+            }
+        };
+        for (index, operator) in symmetry.operators.iter().enumerate() {
             writeln!(f, "{}", operator.item)?;
+            for text in own.get(index).into_iter().flatten() {
+                writeln!(f, "{}", text.item)?;
+            }
         }
+    }
+    if let Some(signs) = &phase.time_reversal {
+        writeln!(f, "{}", signs.item)?;
     }
     for atom in &phase.atoms {
         write!(f, "{:<6} {:<6}", atom.label, atom.kind)?;
@@ -307,13 +332,36 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
             rigid_atom(f, atom)?;
             continue;
         }
+        if let Some(moment) = &atom.moment {
+            let [matrix, wave] = moment.numbers.item;
+            write!(f, " {matrix} {wave}")?;
+            if phase.control.item.jbt.abs() == 1 {
+                moment_atom(f, atom, moment)?;
+                continue;
+            }
+        }
         for value in &site {
             write!(f, " {:>9}", value.item.value)?;
         }
         let [first, last, species] = atom.numbers.item;
-        let n_t = if atom.beta.is_some() { 2 } else { 0 };
-        writeln!(f, " {first} {last} {n_t} {species}")?;
+        let mut n_t = if atom.beta.is_some() { 2 } else { 0 };
+        if let Some(moment) = &atom.moment {
+            if !moment.values.is_empty() {
+                n_t += 1;
+            }
+            if moment.spherical {
+                n_t = -n_t;
+            }
+            writeln!(f, " {n_t} {species}")?;
+        } else {
+            writeln!(f, " {first} {last} {n_t} {species}")?;
+        }
         line(f, site.iter().map(|v| v.item.code))?;
+        if let Some(moment) = &atom.moment
+            && !moment.values.is_empty()
+        {
+            coded(f, &moment.values)?;
+        }
         if let Some(beta) = atom.beta {
             coded(f, &beta.values())?;
         }
@@ -324,10 +372,23 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
     for (name, value) in &phase.user {
         writeln!(f, "{name} {} {}", value.item.value, value.item.code)?;
     }
+    for wave in &phase.waves {
+        coded(f, wave)?;
+    }
     for restraint in &phase.restraints {
         writeln!(f, "{}", restraint.item)?;
     }
     Ok(())
+}
+
+/// What follows `Mag Vek` of an atom in a purely magnetic phase.
+fn moment_atom(f: &mut Formatter, atom: &Atom, moment: &Moment) -> fmt::Result {
+    let (real, rest) = moment.values.split_at(3);
+    let (rest, phase) = rest.split_at(rest.len() - 1);
+    let beta = atom.beta.map(|beta| beta.values()).unwrap_or_default();
+    let beta = &beta[..beta.len().min(3)];
+    coded(f, &[&atom.site.values(), real].concat())?;
+    coded(f, &[rest, beta, phase].concat())
 }
 
 /// What follows label and kind of an atom in a phase of rigid bodies.
