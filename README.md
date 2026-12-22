@@ -383,6 +383,27 @@ beta0 + beta1/d⁴ (back to back), or has the alpha0, alpha1, beta0 and kappa of
 second set for epithermal neutrons, whose names end in `_e`. Start with sigma1 and the rates near those of the
 instrument: a peak below a third of a bin is refused. GSAS files of times are not read.
 
+White X-rays with a detector that measures energies at a fixed angle have energies (keV) in place of angles
+(`load_energies` in a project):
+
+```toml
+[data]
+file = "energies.dat"              # energy, counts, esd
+sampling = { bin_width = 0.02 }    # keV
+[instrument]
+radiation = "xray"                 # without a polarization, which is part of the scale at one angle
+[instrument.energy_dispersive]
+two_theta = 14.0
+spectrum = "beam.dat"              # keV, photons per keV that the detector would count of the beam
+absorption = { shape = "cylinder", size_mm = 0.25, coefficients = [[10, 12.1], [13.04, 5.9], [13.04, 14.2], [60, 0.3]] }
+```
+
+The channel is zero + gain E + gain2 E² with E = hc/(2 d sin θ), the Gaussian variance sigma0 + sigma1 E + sigma2 E² and
+the Lorentzian FWHM gamma0 + gamma1 E, all under `pattern/`. The gain and the cell determine only their ratio, so one of
+them stays fixed. The coefficients are keV and 1/mm, an edge as the same energy twice; `size_mm` is the radius of a
+cylinder (`pattern/radius`) or the thickness of a plate (`pattern/thickness`). With `anomalous = "table"` every
+reflection has the f′ and f″ of its own energy; within 0.2 % of an edge they cannot be trusted.
+
 `hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
 read, is recorded and the next one starts from the one before. The files are cut to the 2θ range of the input's

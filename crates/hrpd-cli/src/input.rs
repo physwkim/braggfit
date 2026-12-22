@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, CorrelatedStrain, Debye,
-    EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, FormFactor, Formula,
-    Harmonics, HklShift, HklShifts, Image, IncidentSpectrum, Internal, Interpolation, Line,
-    LineWidths, Link, Listing, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
-    PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile,
-    Restraint, Roughness, Sampling, ScatteringLength, Setup, Single, Size, SizeShape, Spherical,
-    SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
-    Wavelength, Weighting,
+    EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
+    ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
+    Internal, Interpolation, Line, LineWidths, Link, Listing, Magnetic, MagneticLines, March,
+    Measured, Member, Modulated, Offset, PeakShape, Phase, Pitschke, Plate, Points, PulseShape,
+    Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, ScatteringLength, Setup,
+    Single, Size, SizeShape, SpecimenShape, Spherical, SphericalAxes, State, Strain,
+    StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::magnetic::form_factor;
@@ -402,7 +402,7 @@ impl Data {
     }
 }
 
-/// `"point"` for a step scan, `{ bin_width = … }` (degrees or µs) for a histogram,
+/// `"point"` for a step scan, `{ bin_width = … }` (degrees, µs or keV) for a histogram,
 /// `{ relative_bin_width = Δt/t }` for one of times of flight.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -446,6 +446,41 @@ struct Instrument {
     resolution: Option<ResolutionEntry>,
     /// In place of a wavelength; the data are then times (µs).
     time_of_flight: Option<BankEntry>,
+    /// In place of a wavelength and a polarization; the data are then energies (keV).
+    energy_dispersive: Option<DetectorEntry>,
+}
+
+/// A detector of X-ray energies, see [`EnergyDispersive`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DetectorEntry {
+    two_theta: f64,
+    /// Energy (keV) and photons per keV, of data that are not divided by them.
+    spectrum: Option<PathBuf>,
+    absorption: Option<EnergyAbsorption>,
+}
+
+impl DetectorEntry {
+    fn read(&self, directory: &Path) -> Result<EnergyDispersive, Error> {
+        let table = |file: &PathBuf| table(&directory.join(file));
+        Ok(EnergyDispersive {
+            two_theta: self.two_theta,
+            spectrum: self.spectrum.as_ref().map(table).transpose()?,
+            absorption: self.absorption.clone(),
+        })
+    }
+
+    fn texture_axis(&self) -> Option<TextureAxis> {
+        let absorption = self.absorption.as_ref()?;
+        (absorption.shape == SpecimenShape::Cylinder).then_some(TextureAxis::Spindle)
+    }
+}
+
+/// The first two columns of a file.
+fn table(file: &Path) -> Result<Vec<[f64; 2]>, Error> {
+    let read = Pattern::read(file)?;
+    let points = read.two_theta.iter().zip(&read.intensity);
+    Ok(points.map(|(x, y)| [*x, *y]).collect())
 }
 
 /// A detector bank at a pulsed neutron source, see [`TimeOfFlight`].
@@ -502,11 +537,7 @@ impl BankEntry {
         let spectrum = match &self.spectrum {
             None => None,
             Some(SpectrumEntry::File(file)) => {
-                let read = Pattern::read(&directory.join(file))?;
-                let points = read.two_theta.iter().zip(&read.intensity);
-                Some(IncidentSpectrum::Table(
-                    points.map(|(t, y)| [*t, *y]).collect(),
-                ))
+                Some(IncidentSpectrum::Table(table(&directory.join(file))?))
             }
             Some(SpectrumEntry::Coefficients(entry)) => Some(IncidentSpectrum::Coefficients {
                 range: entry.range,
@@ -727,6 +758,17 @@ struct LineEntry {
 
 impl Instrument {
     fn radiation(&self) -> Result<Radiation, Error> {
+        if self.energy_dispersive.is_some() {
+            return match (self.radiation, &self.polarization) {
+                (RadiationEntry::Xray, None) => Ok(Radiation::XRay { polarization: 1.0 }),
+                (RadiationEntry::Neutron, _) => Err("energy_dispersive is for X-rays".into()),
+                _ => Err(
+                    "energy_dispersive takes no polarization: at one angle it is part of \
+                          the scale"
+                        .into(),
+                ),
+            };
+        }
         match (self.radiation, &self.polarization) {
             (RadiationEntry::Xray, Some(polarization)) => Ok(Radiation::XRay {
                 // p = 1 leaves the Lorentz factor alone.
@@ -745,9 +787,15 @@ impl Instrument {
 
     fn lines(&self) -> Result<Vec<Line>, Error> {
         let positive = |v: f64| v.is_finite() && v > 0.0;
-        if self.time_of_flight.is_some() {
+        for (given, name) in [
+            (self.time_of_flight.is_some(), "time_of_flight"),
+            (self.energy_dispersive.is_some(), "energy_dispersive"),
+        ] {
+            if !given {
+                continue;
+            }
             if self.wavelength.is_some() || !self.lines.is_empty() {
-                return Err("time_of_flight takes the place of a wavelength and of lines".into());
+                return Err(format!("{name} takes the place of a wavelength and of lines").into());
             }
             return Ok(vec![Line::sharp(1.0)]);
         }
@@ -1178,6 +1226,10 @@ impl Input {
         } else if relative_bins.is_some() {
             return Err("a relative_bin_width needs time_of_flight of the instrument".into());
         }
+        if let Some(detector) = &instrument.energy_dispersive {
+            let detector = detector.read(directory)?;
+            terms.push(TermSpec::EnergyDispersive(detector).build(phases)?);
+        }
         let xray = instrument.radiation == RadiationEntry::Xray;
         let seen = |phase: &Phase| {
             let magnetic = phase.magnetic.as_ref();
@@ -1191,6 +1243,8 @@ impl Input {
                 let bank = instrument.time_of_flight.as_ref();
                 let axis = own.specimen.map(Specimen::texture_axis);
                 let axis = axis.or_else(|| bank.and_then(BankEntry::texture_axis));
+                let detector = instrument.energy_dispersive.as_ref();
+                let axis = axis.or_else(|| detector.and_then(DetectorEntry::texture_axis));
                 axis.ok_or_else(|| {
                     let name = &entry.name;
                     format!("{name}: {field} needs [specimen.capillary] or [specimen.plate]")
@@ -1908,6 +1962,55 @@ mod tests {
             ),
         ] {
             let error = project(sampling, &instrument).unwrap_err().to_string();
+            assert!(error.starts_with(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn reads_a_detector_of_energies() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let project = |instrument: &str| -> Result<Project, Error> {
+            let text = text.replace("wavelength = 1.2\npolarization = 0.5", instrument);
+            toml::from_str::<Input>(&text)?.project(&directory)
+        };
+        let detector = "[instrument.energy_dispersive]\ntwo_theta = 40\n";
+        let absorption = "absorption = { shape = \"cylinder\", size_mm = 0.1, coefficients = \
+                          [[1, 9.0], [50, 1.5], [50, 4.5], [170, 0.2]] }";
+        let made = project(&format!("{detector}spectrum = \"tiny.xye\"\n{absorption}")).unwrap();
+        let setup = &made.snapshot().experiment.patterns[0].setup;
+        assert_eq!(setup.radiation, Radiation::XRay { polarization: 1.0 });
+        let measured = Pattern::read(&directory.join("tiny.xye")).unwrap();
+        let points = measured.two_theta.iter().zip(&measured.intensity);
+        assert_eq!(
+            EnergyDispersive::of(setup),
+            Some(EnergyDispersive {
+                spectrum: Some(points.map(|(e, y)| [*e, *y]).collect()),
+                absorption: Some(EnergyAbsorption {
+                    shape: SpecimenShape::Cylinder,
+                    size_mm: 0.1,
+                    coefficients: vec![[1.0, 9.0], [50.0, 1.5], [50.0, 4.5], [170.0, 0.2]],
+                }),
+                ..EnergyDispersive::new(40.0)
+            })
+        );
+        for (before, message) in [
+            (
+                "wavelength = 1.2\n",
+                "energy_dispersive takes the place of a wavelength",
+            ),
+            (
+                "polarization = 0.5\n",
+                "energy_dispersive takes no polarization",
+            ),
+            (
+                "radiation = \"neutron\"\n",
+                "energy_dispersive is for X-rays",
+            ),
+        ] {
+            let error = project(&format!("{before}{detector}"))
+                .unwrap_err()
+                .to_string();
             assert!(error.starts_with(message), "{error}");
         }
     }
