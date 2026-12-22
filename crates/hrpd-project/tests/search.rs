@@ -407,6 +407,7 @@ fn the_cell_and_the_zero_of_the_fit_come_with_the_solution() {
     );
     let solved = &found.candidates[0].solved;
     assert_eq!(solved.values.len(), 11);
+    assert_eq!(found.candidates[0].cell[0], solved.values["g/a"]);
     project
         .execute(Command::TakeSolution(solved.clone()))
         .unwrap();

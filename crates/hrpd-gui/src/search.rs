@@ -325,8 +325,14 @@ fn steps() -> impl Iterator<Item = Vector> {
         .flat_map(move |i| one.into_iter().flat_map(move |j| one.map(|k| [i, j, k])))
 }
 
-pub fn drawing(phase: &Phase, bodies: &[Body], atoms: &BTreeMap<String, Vector>) -> Drawing {
-    let axes = edges(phase.cell());
+/// `cell` in place of that of the phase.
+pub fn drawing(
+    phase: &Phase,
+    cell: [f64; 6],
+    bodies: &[Body],
+    atoms: &BTreeMap<String, Vector>,
+) -> Drawing {
+    let axes = edges(cell);
     let place = |xyz: Vector| -> Vector {
         std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * xyz[k]).sum())
     };
@@ -457,7 +463,7 @@ pub fn drawing_of(snapshot: &Snapshot, one: &Candidate) -> Option<Drawing> {
     let mut phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
     let phase = phases.find(|own| own.name == phase)?;
     let bodies = one.solved.bodies.as_ref().unwrap_or(&experiment.bodies);
-    Some(drawing(phase, bodies, &one.atoms))
+    Some(drawing(phase, one.cell, bodies, &one.atoms))
 }
 
 #[cfg(test)]
@@ -580,7 +586,7 @@ mod tests {
         let snapshot = example();
         let experiment = &snapshot.experiment;
         let phase = &experiment.patterns[0].setup.phases[0];
-        let drawing = drawing(phase, &experiment.bodies, &truth());
+        let drawing = drawing(phase, phase.cell(), &experiment.bodies, &truth());
         assert_eq!(drawing.elements, ["O", "Pb", "S"]);
         assert_eq!(drawing.edges.len(), 12);
         let of = |label: &'static str| drawing.balls.iter().filter(move |b| b.label == label);
@@ -598,11 +604,33 @@ mod tests {
     }
 
     #[test]
+    fn a_solution_is_drawn_in_the_cell_it_was_found_in() {
+        let snapshot = example();
+        let one = Candidate {
+            runs: vec![0],
+            cost: 0.0,
+            spread: 0.0,
+            atoms: truth(),
+            cell: [5.0, 6.0, 7.0, 90.0, 90.0, 90.0],
+            solved: Solved {
+                values: [("sulfate/Pb/x".to_owned(), 0.7479)].into(),
+                bodies: None,
+                restraints: None,
+            },
+        };
+        let drawing = drawing_of(&snapshot, &one).unwrap();
+        for side in [5.0, 6.0, 7.0] {
+            let same = |edge: &&[Vector; 2]| (distance(edge[0], edge[1]) - side).abs() < 1e-9;
+            assert_eq!(drawing.edges.iter().filter(same).count(), 4);
+        }
+    }
+
+    #[test]
     fn an_atom_on_a_corner_is_drawn_on_every_corner() {
         let snapshot = example();
         let phase = &snapshot.experiment.patterns[0].setup.phases[0];
         let one = [("Pb".to_owned(), [0.0; 3])].into();
-        let drawing = drawing(phase, &[], &one);
+        let drawing = drawing(phase, phase.cell(), &[], &one);
         for corner in drawing.edges.iter().flatten() {
             let there = drawing
                 .balls

@@ -81,6 +81,8 @@ pub struct Candidate {
     pub spread: f64,
     /// Coordinates by label.
     pub atoms: BTreeMap<String, [f64; 3]>,
+    /// Of the phase: a, b, c in Å and the angles, as the Le Bail fit left them.
+    pub cell: [f64; 6],
     pub solved: Solved,
 }
 
@@ -351,6 +353,7 @@ impl Search {
             .map_err(words)?;
         let report =
             hrpd_search::search(&problem, &self.options, control, finished).map_err(words)?;
+        let cell = self.phase(&setup)?.cell();
         let candidates = (report.solutions.into_iter())
             .map(|solution| {
                 let values = &report.runs[solution.runs[0]].values;
@@ -362,6 +365,7 @@ impl Search {
                 all.extend(values.clone());
                 Ok(Candidate {
                     atoms: problem.atoms(values)?,
+                    cell,
                     solved: Solved {
                         values: all,
                         bodies: self.bodies.clone(),
