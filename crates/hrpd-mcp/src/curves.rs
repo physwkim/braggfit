@@ -17,7 +17,7 @@ const MAX_CANDIDATES: usize = 20_000_000;
 pub struct Curves {
     pub pattern: String,
     pub axis: Axis,
-    /// Or the times: see `axis`.
+    /// Or the times or energies: see `axis`.
     pub two_theta: Vec<f64>,
     pub observed: Vec<f64>,
     pub sigma: Option<Vec<f64>>,
@@ -180,7 +180,7 @@ pub fn structures(snapshot: &Snapshot) -> Result<Vec<(String, Vec<Phase>)>, Stri
 /// Where a reflection stands in a pattern.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mark {
-    /// Or the time, for a pattern of times of flight.
+    /// Or the time or energy: see [`Axis`].
     pub two_theta: f64,
     pub hkl: [i32; 3],
     pub added: Added,

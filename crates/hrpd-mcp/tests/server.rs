@@ -1607,8 +1607,12 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     let list = |what: &str| offered[what].as_array().unwrap().clone();
 
     let mut taken = BTreeSet::new();
-    let of_time = |example: &Value| example.get("time_of_flight").is_some();
-    let (times, corrections): (Vec<Value>, _) = list("corrections").into_iter().partition(of_time);
+    let of_detector = |example: &Value| {
+        let kinds = ["time_of_flight", "energy_dispersive"];
+        kinds.iter().any(|kind| example.get(kind).is_some())
+    };
+    let (detectors, corrections): (Vec<Value>, _) =
+        list("corrections").into_iter().partition(of_detector);
     for example in corrections {
         let shown = set(json!({ "corrections": [example] }));
         assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
@@ -1639,12 +1643,24 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
         "shape": "default", "lines": [{ "wavelength": 1.0 }],
         "background": { "terms": 1, "parts": [] },
     }));
-    std::fs::write(folder.join("times.xy"), times_of_flight()).unwrap();
-    for example in times {
-        let load = json!({
-            "base_revision": shared.snapshot().revision, "path": "times.xy",
-            "time_of_flight": example["time_of_flight"],
+    std::fs::write(folder.join("time_of_flight.xy"), times_of_flight()).unwrap();
+    std::fs::write(folder.join("energy_dispersive.xy"), energies()).unwrap();
+    let neutrons = shared.snapshot().revision;
+    for example in detectors {
+        let kind_of = kind(&example);
+        let revision = shared.snapshot().revision;
+        // The first is with X-rays and without a magnetic structure.
+        let before = if kind_of == "energy_dispersive" {
+            0
+        } else {
+            neutrons
+        };
+        let back = json!({ "base_revision": revision, "revision": before });
+        client.call("revert", back).unwrap();
+        let mut load = json!({
+            "base_revision": shared.snapshot().revision, "path": format!("{kind_of}.xy"),
         });
+        load[&kind_of] = example[&kind_of].clone();
         client.call("load_data", load).unwrap();
         let shown = client.call("list_models", json!({})).unwrap();
         assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
@@ -1659,6 +1675,113 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
 fn times_of_flight() -> String {
     let times = (0..900).map(|i| 10_000.0 * 1.001f64.powi(i));
     times.map(|time| format!("{time:.3} 1\n")).collect()
+}
+
+/// Intensities of one over energies from 20 to 80 keV.
+fn energies() -> String {
+    let energies = (0..=1200).map(|i| 20.0 + 0.05 * f64::from(i));
+    energies.map(|energy| format!("{energy:.2} 1\n")).collect()
+}
+
+#[test]
+fn a_pattern_of_energies_is_one_everywhere() {
+    let shared = project(60, 5);
+    let place = Place::new("energies", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    let call = |tool: &str, change: Value| {
+        let mut asked = json!({ "base_revision": shared.snapshot().revision });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        client.call(tool, asked)
+    };
+    std::fs::write(folder.join("energies.xy"), energies()).unwrap();
+    let detector = json!({ "two_theta": 14.0 });
+    let alone = json!({ "corrections": [{ "energy_dispersive": detector }] });
+    call("set_model", alone).unwrap_err();
+    let both = json!({
+        "path": "energies.xy", "energy_dispersive": detector,
+        "time_of_flight": { "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back" },
+    });
+    let refused = call("load_data", both).unwrap_err();
+    assert!(refused.contains("not both"), "{refused}");
+    let wrong = json!({ "path": "energies.xy", "energy_dispersive": {} });
+    let refused = call("load_data", wrong).unwrap_err();
+    assert!(refused.contains("two_theta"), "{refused}");
+    let load = json!({ "path": "energies.xy", "max": 70, "energy_dispersive": detector });
+    call("load_data", load).unwrap();
+    let changes = json!([
+        { "name": "pattern/zero", "value": 0.2 },
+        { "name": "pattern/gain", "value": 0.99 },
+        { "name": "pattern/gain2", "value": 1.0e-5 },
+        { "name": "pattern/background/0", "value": 0.1, "refine": true },
+    ]);
+    call("set_parameters", json!({ "changes": changes })).unwrap();
+    call(
+        "set_model",
+        json!({ "excluded": [[40, 41.5]], "sampling": { "bins": { "width": 0.05 } } }),
+    )
+    .unwrap();
+
+    let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
+    assert_eq!(now["energy_kev"], json!([20.0, 70.0]));
+    assert_eq!(now["excluded"], json!([[40.0, 41.5]]));
+    assert_eq!(now["radiation"], "x_ray");
+    for name in [
+        "two_theta",
+        "time_us",
+        "lines",
+        "shape",
+        "axial",
+        "radius_mm",
+    ] {
+        assert!(now.get(name).is_none(), "{name}");
+    }
+    let shown = client.raw("plot", json!({ "min": 30, "max": 60 })).unwrap();
+    assert!(shown.contains("energy 30 to 60 keV"), "{shown}");
+    let refused = client.raw("plot", json!({ "min": 90 })).unwrap_err();
+    assert!(refused.contains(" keV"), "{refused}");
+    client.refine(shared.snapshot().revision);
+    let regions = client.call("get_result", json!({})).unwrap()["worst_regions"].clone();
+    assert!(!regions.as_array().unwrap().is_empty());
+    for region in regions.as_array().unwrap() {
+        assert_eq!(region["axis"], "energy_kev");
+    }
+    for kind in ["xye", "curves", "report"] {
+        let asked = json!({ "kind": kind, "path": format!("{kind}.txt") });
+        client.call("export", asked).unwrap();
+        let text = std::fs::read_to_string(folder.join(format!("{kind}.txt"))).unwrap();
+        // The history has the commands, and the angle of the detector is one.
+        let of_energies = text.replace("\"two_theta\":14.0", "");
+        assert!(!of_energies.contains("theta"), "{text}");
+        assert!(!of_energies.contains(['θ', '°', 'µ']), "{text}");
+        assert!(text.contains(if kind == "report" {
+            " keV"
+        } else {
+            "energy_kev"
+        }));
+    }
+
+    let now = shared.snapshot();
+    let own = |name: &str| now.params[&format!("pattern/{name}")].value;
+    let rows = view::mark_rows(&now, &now.params, "pattern", [20.0, 70.0]).unwrap();
+    assert!(rows[0].marks.len() > 5);
+    for mark in &rows[0].marks {
+        let cell = ["a", "b", "c"].map(|axis| now.params[&format!("g/{axis}")].value);
+        let parts = mark.hkl.iter().zip(cell);
+        let square: f64 = parts.map(|(h, a)| (f64::from(*h) / a).powi(2)).sum();
+        let energy = 12.398_419_84 * square.sqrt() / (2.0 * 7.0f64.to_radians().sin());
+        let wanted = own("zero") + own("gain") * energy + own("gain2") * energy * energy;
+        assert!(
+            (mark.two_theta - wanted).abs() < 1.0e-6,
+            "{mark:?} {wanted}"
+        );
+    }
+    let curves = &view::curves(&shared, &now).unwrap()[0];
+    let points = curves.two_theta.iter().zip(&curves.calculated);
+    let highest = points.max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+    let nearest = (rows[0].marks.iter()).map(|mark| (mark.two_theta - highest).abs());
+    assert!(nearest.fold(f64::MAX, f64::min) < 0.1);
 }
 
 #[test]
@@ -1906,6 +2029,13 @@ fn every_command_has_a_tool() {
     based(
         "import_model",
         json!({ "path": "more.cif", "name": "more" }),
+    );
+    std::fs::write(place.root.join("project/energies.xy"), energies()).unwrap();
+    based(
+        "load_data",
+        json!({
+            "pattern": "second", "path": "energies.xy", "energy_dispersive": { "two_theta": 14.0 },
+        }),
     );
     based("revert", json!({ "revision": 0 }));
     let Reply::History(history) = shared.execute(Command::History).unwrap() else {

@@ -65,6 +65,20 @@ pub fn corrections() -> Vec<Value> {
             } },
             "absorption": { "exponential": { "coefficient": 0.01 } },
         } }),
+        json!({ "energy_dispersive": {
+            "two_theta": 14.0,
+            "spectrum": [[20.0, 100.0], [40.0, 1000.0], [80.0, 200.0]],
+            "absorption": {
+                "shape": "cylinder", "size_mm": 0.5,
+                "coefficients": [[20.0, 0.5], [40.0, 0.1], [40.0, 0.4], [80.0, 0.1]],
+            },
+        } }),
+        json!({ "energy_dispersive": {
+            "two_theta": 14.0, "spectrum": null,
+            "absorption": {
+                "shape": "plate", "size_mm": 0.5, "coefficients": [[20.0, 0.5], [80.0, 0.1]],
+            },
+        } }),
     ]
 }
 

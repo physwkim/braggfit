@@ -164,7 +164,7 @@ pub fn makes_parameters_anew(command: &Command) -> bool {
 /// What a snapshot holds, without its parameters. Only a magnetic or modulated structure has its
 /// numbers in it, as set_model takes them.
 pub fn model(snapshot: &Snapshot) -> Value {
-    /// What a pattern of times of flight does not have or use.
+    /// What a pattern of times of flight or energies does not have or use.
     const OF_ANGLES: [&str; 4] = ["lines", "shape", "axial", "radius_mm"];
 
     let all = snapshot.experiment.patterns.iter();
@@ -241,7 +241,10 @@ pub fn model(snapshot: &Snapshot) -> Value {
             "max_iterations": setup.max_iterations,
             "phases": phases.collect::<Vec<_>>(),
         });
-        if let (Axis::Time, Some(shown)) = (axis, shown.as_object_mut()) {
+        if axis == Axis::Energy {
+            shown["radiation"] = json!("x_ray");
+        }
+        if let (Axis::Time | Axis::Energy, Some(shown)) = (axis, shown.as_object_mut()) {
             shown.retain(|name, _| !OF_ANGLES.contains(&name.as_str()));
         }
         shown
