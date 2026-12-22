@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use hrpd_engine::State;
+use hrpd_engine::{Experiment, State};
 use hrpd_project::search::{Candidate, Found};
 use hrpd_project::{End, JobStatus, Snapshot, Solved};
 use hrpd_search::Contact;
@@ -206,10 +206,28 @@ pub fn solution(status: &JobStatus, number: usize) -> Result<Solved, String> {
     })
 }
 
+/// The phase a solution is of, and its positions: besides them it has the cell and the zero of the
+/// Le Bail fit.
+pub fn positions(experiment: &Experiment, solved: &Solved) -> Option<(String, Vec<String>)> {
+    let bodies = solved.bodies.as_ref().unwrap_or(&experiment.bodies);
+    let phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
+    phases.into_iter().find_map(|phase| {
+        let own = hrpd_search::positions(phase, bodies).ok()?;
+        let own = own
+            .into_keys()
+            .filter(|name| solved.values.contains_key(name));
+        let own: Vec<_> = own.collect();
+        (!own.is_empty()).then(|| (phase.name.clone(), own))
+    })
+}
+
 /// The positions of a solution that no refinement moves until they are freed.
 pub fn still_fixed(snapshot: &Snapshot, solved: &Solved) -> Vec<String> {
-    let fixed = |name: &&String| {
-        (snapshot.params.get(*name)).is_some_and(|param| param.state == State::Fixed)
+    let Some((_, mut positions)) = positions(&snapshot.experiment, solved) else {
+        return Vec::new();
     };
-    solved.values.keys().filter(fixed).cloned().collect()
+    positions.retain(|name| {
+        (snapshot.params.get(name)).is_some_and(|param| param.state == State::Fixed)
+    });
+    positions
 }
