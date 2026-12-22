@@ -1,0 +1,196 @@
+use super::*;
+use phasesmith_core::{TchWidths, TofProfile};
+
+/// Nodes on (0, 1) with their weights.
+fn gauss_legendre(count: usize) -> Vec<(f64, f64)> {
+    let (nodes, weights) = crate::sampling::gauss_legendre(count);
+    let nodes = nodes.into_iter().map(|x| 0.5 * (x + 1.0));
+    nodes.zip(weights).collect()
+}
+
+fn pseudo_voigt(x: f64, fwhm: f64, eta: f64) -> f64 {
+    let gauss = 2.0 / fwhm * (LN_2 / PI).sqrt() * (-4.0 * LN_2 * (x / fwhm).powi(2)).exp();
+    let lorentz = 2.0 / (PI * fwhm) / (1.0 + 4.0 * (x / fwhm).powi(2));
+    (1.0 - eta) * gauss + eta * lorentz
+}
+
+fn emitted(kind: Pulse, t: f64, [alpha, beta, share]: [f64; 3]) -> f64 {
+    match kind {
+        Pulse::BackToBack if t <= 0.0 => alpha * beta / (alpha + beta) * (alpha * t).exp(),
+        Pulse::BackToBack => alpha * beta / (alpha + beta) * (-beta * t).exp(),
+        Pulse::IkedaCarpenter if t <= 0.0 => 0.0,
+        Pulse::IkedaCarpenter => {
+            let prompt = 0.5 * alpha.powi(3) * t * t * (-alpha * t).exp();
+            let gap = alpha - beta;
+            // e^(-βt) ∫ s² e^(-gap s) ds from 0 to t, by quadrature where the integral would cancel.
+            let u = gap * t;
+            let inner = if u.abs() > 3.0 {
+                let left = (-alpha * t).exp() * (2.0 + 2.0 * u + u * u);
+                (2.0 * (-beta * t).exp() - left) / gap.powi(3)
+            } else {
+                let parts = gauss_legendre(20).into_iter();
+                let parts = parts.map(|(s, w)| w * t * (s * t).powi(2) * (-u * s - beta * t).exp());
+                parts.sum()
+            };
+            (1.0 - share) * prompt + share * 0.5 * alpha.powi(3) * beta * inner
+        }
+    }
+}
+
+/// ∫ emitted(t) PV(x - t) dt on panels that are fine around both 0 and x.
+fn convolved(kind: Pulse, x: f64, [fwhm, eta]: [f64; 2], rates: [f64; 3]) -> f64 {
+    let slow = 1.0 / rates[0].min(rates[1]);
+    let ends = [-45.0 * slow, 60.0 * slow];
+    let mut cuts = vec![ends[0], ends[1]];
+    for (centre, step) in [(0.0, 1.0 / rates[0].max(rates[1])), (x, 0.3 * fwhm)] {
+        let mut away = 0.0;
+        let mut step = step;
+        while away < ends[1] - ends[0] {
+            cuts.extend([centre - away, centre + away]);
+            away += step;
+            step *= 1.15;
+        }
+    }
+    cuts.retain(|t| (ends[0]..=ends[1]).contains(t));
+    cuts.sort_by(f64::total_cmp);
+    let rule = gauss_legendre(12);
+    let panel = |pair: &[f64]| -> f64 {
+        let (from, long) = (pair[0], pair[1] - pair[0]);
+        let part = rule.iter().map(|&(u, w)| {
+            let t = from + long * u;
+            w * long * emitted(kind, t, rates) * pseudo_voigt(x - t, fwhm, eta)
+        });
+        part.sum()
+    };
+    cuts.windows(2).map(panel).sum()
+}
+
+const KINDS: [Pulse; 2] = [Pulse::BackToBack, Pulse::IkedaCarpenter];
+
+/// Rates (1/µs) from sharper to much wider than the FWHM of 10 µs, and equal ones.
+fn cases() -> Vec<([f64; 2], [f64; 3])> {
+    let mut cases = Vec::new();
+    for eta in [0.0, 0.4, 1.0] {
+        for (alpha, beta) in [
+            (0.5, 0.03),
+            (0.03, 0.5),
+            (5.0, 2.0),
+            (30.0, 0.05),
+            (0.01, 0.004),
+            (0.3, 0.3),
+            (0.3, 0.286),
+            (0.3, 0.284),
+        ] {
+            cases.push(([10.0, eta], [alpha, beta, 0.35]));
+        }
+    }
+    cases
+}
+
+fn places(rates: [f64; 3]) -> Vec<f64> {
+    let slow = 1.0 / rates[0].min(rates[1]);
+    let wide = [-6.0, -1.5, -0.3, 0.0, 0.7, 3.0].map(|u| u * slow);
+    let near = [-200.0, -40.0, -9.0, -4.0, 0.0, 3.0, 11.0, 60.0, 500.0];
+    wide.into_iter().chain(near).collect()
+}
+
+#[test]
+fn a_pulse_is_its_numerical_convolution() {
+    let mut worst = 0.0_f64;
+    for kind in KINDS {
+        for (widths, rates) in cases() {
+            let places = places(rates);
+            let pairs: Vec<[f64; 2]> = places
+                .iter()
+                .map(|&x| {
+                    [
+                        pulse(kind, x, widths, rates)[0],
+                        convolved(kind, x, widths, rates),
+                    ]
+                })
+                .collect();
+            let height = pairs.iter().fold(0.0_f64, |high, pair| high.max(pair[1]));
+            for (x, [own, other]) in places.iter().zip(pairs) {
+                let off = (own - other).abs() / height;
+                assert!(
+                    off < 1.0e-6,
+                    "{kind:?} {widths:?} {rates:?} {x}: {own} {other}"
+                );
+                worst = worst.max(off);
+            }
+        }
+    }
+    println!("largest difference {worst:.1e} of the height");
+}
+
+#[test]
+fn slopes_of_a_pulse_are_its_differences() {
+    let mut worst = 0.0_f64;
+    for kind in KINDS {
+        for (widths, rates) in cases() {
+            let places = places(rates);
+            let own: Vec<_> = places
+                .iter()
+                .map(|&x| pulse(kind, x, widths, rates))
+                .collect();
+            for slope in 0..SLOPES {
+                let size = match slope {
+                    0 | 1 => widths[0].min(1.0 / rates[0].max(rates[1])).max(1.0),
+                    2 | 5 => 1.0,
+                    _ => rates[slope - 3],
+                };
+                let step = 4.0e-3 * size;
+                let at = |x: f64, by: f64| {
+                    let (mut x, mut widths, mut rates) = (x, widths, rates);
+                    match slope {
+                        0 => x -= by,
+                        1 | 2 => widths[slope - 1] += by,
+                        _ => rates[slope - 3] += by,
+                    }
+                    pulse(kind, x, widths, rates)[0]
+                };
+                let highest =
+                    (own.iter()).fold(0.0_f64, |high, all| high.max(all[1 + slope].abs()));
+                for (&x, all) in places.iter().zip(&own) {
+                    let pair = |h: f64| (at(x, h) - at(x, -h)) / (2.0 * h);
+                    let [a, b, c] = [pair(step), pair(0.5 * step), pair(0.25 * step)];
+                    let [d, e] = [(4.0 * b - a) / 3.0, (4.0 * c - b) / 3.0];
+                    let numeric = (16.0 * e - d) / 15.0;
+                    let off = (all[1 + slope] - numeric).abs();
+                    let off = if highest == 0.0 { off } else { off / highest };
+                    assert!(
+                        off < 1.0e-6,
+                        "{kind:?} {widths:?} {rates:?} {x} slope {slope}: {} {numeric}",
+                        all[1 + slope]
+                    );
+                    worst = worst.max(off);
+                }
+            }
+        }
+    }
+    println!("largest difference {worst:.1e} of the largest slope");
+}
+
+#[test]
+fn back_to_back_exponentials_are_those_of_phasesmith() {
+    for (gauss, lorentz) in [(8.0, 0.0), (6.0, 5.0), (3.0, 9.0)] {
+        let widths = TchWidths {
+            gaussian_fwhm: gauss,
+            lorentzian_fwhm: lorentz,
+        };
+        for (alpha, beta) in [(0.5, 0.03), (0.2, 0.15)] {
+            let other = TofProfile::new(alpha, beta, widths, 20.0).unwrap();
+            let v = gauss * gauss / (8.0 * LN_2);
+            let [[fwhm, ..], [eta, ..]] = crate::shapes::thompson_cox_hastings(v, lorentz).unwrap();
+            let height = other.evaluate(5.0).value;
+            for x in [-60.0, -10.0, -2.0, 0.0, 5.0, 30.0, 100.0] {
+                let own = pulse(Pulse::BackToBack, x, [fwhm, eta], [alpha, beta, 0.0])[0];
+                let off = (own - other.evaluate(x).value).abs() / height;
+                assert!(
+                    off < 1.0e-4,
+                    "{gauss} {lorentz} {alpha} {beta} {x}: {off:e}"
+                );
+            }
+        }
+    }
+}

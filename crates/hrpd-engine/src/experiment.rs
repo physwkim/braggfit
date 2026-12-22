@@ -9,6 +9,7 @@ use crate::pattern::{Column, Evaluation, Intensities, Model, WAVELENGTH};
 use crate::restraints::Restraint;
 use crate::rigid::Body;
 use crate::tie::Resolved;
+use crate::tof::DIF_C;
 
 /// One pattern of an [`Experiment`].
 #[derive(Clone, Debug)]
@@ -308,7 +309,10 @@ impl<'a> Stack<'a> {
                 .map(|(_, name)| name.clone())
         };
         let refined: Vec<Option<String>> = (self.parts.iter())
-            .map(|part| global(part, WAVELENGTH).filter(|name| moves(name)))
+            .map(|part| {
+                let mut scales = [WAVELENGTH, DIF_C].into_iter();
+                scales.find_map(|local| global(part, local).filter(|name| moves(name)))
+            })
             .collect();
         let cells: Vec<Vec<String>> = (self.parts.iter())
             .map(|part| {

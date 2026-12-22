@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 use crate::axial::Axial;
 use crate::model::{Line, Phase, Setup};
 use crate::shapes::{Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings};
+use crate::tof::{Bank, per_degree};
 use crate::{
     Capillary, Distribution, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize,
     Harmonics, HklShift, HklShifts, MagneticLines, March, Offset, Pitschke, Plate, Radiation,
-    ResolutionFile, Roughness, Single, Size, SizeShape, Strain, TextureAxis, upstream,
+    ResolutionFile, Roughness, Single, Size, SizeShape, Strain, TextureAxis, TimeOfFlight,
+    upstream,
 };
 
 /// Largest axial span, in FWHM, that the 48 nodes of [`Axial`] integrate to 0.1 % of the height.
@@ -124,6 +126,14 @@ pub struct Widths {
     pub lorentzian: Effect,
 }
 
+/// Rates (1/µs) at which the pulse of a source rises and falls, and the share of its slow part.
+#[derive(Clone, Debug)]
+pub struct Tails {
+    pub rise: Effect,
+    pub fall: Effect,
+    pub share: Effect,
+}
+
 /// How to make a [`Term`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -211,6 +221,8 @@ pub enum TermSpec {
         bank: usize,
         wavelengths: Option<[f64; 2]>,
     },
+    /// [`Bank::new`]
+    TimeOfFlight(TimeOfFlight),
 }
 
 impl TermSpec {
@@ -284,6 +296,7 @@ impl TermSpec {
                 bank,
                 wavelengths,
             } => Arc::new(ResolutionFile::new(text, res, bank, wavelengths)?),
+            Self::TimeOfFlight(ref bank) => Arc::new(Bank::new(bank)?),
         })
     }
 }
@@ -344,6 +357,11 @@ pub trait Term: Debug + Send + Sync {
     fn widths(&self, _ray: &Ray, _values: &[f64]) -> Option<Widths> {
         None
     }
+
+    /// The pulse of a time-of-flight source.
+    fn tails(&self, _ray: &Ray, _values: &[f64]) -> Option<Tails> {
+        None
+    }
 }
 
 impl Effect {
@@ -357,7 +375,7 @@ impl Effect {
         }
     }
 
-    fn add(&mut self, other: &Self, own: &Range<usize>) {
+    pub(crate) fn add(&mut self, other: &Self, own: &Range<usize>) {
         self.value += other.value;
         self.by_two_theta += other.by_two_theta;
         self.by_wavelength += other.by_wavelength;
@@ -382,7 +400,7 @@ impl Effect {
     }
 
     /// `other` depends on the parameters in `own`.
-    fn times(mut self, other: &Self, own: &Range<usize>) -> Self {
+    pub(crate) fn times(mut self, other: &Self, own: &Range<usize>) -> Self {
         let (a, b) = (self.value, other.value);
         let join = |x: f64, y: f64| x * b + a * y;
         self.value = a * b;
@@ -403,7 +421,7 @@ impl Effect {
     }
 
     /// 1 / self
-    fn inverse(mut self) -> Self {
+    pub(crate) fn inverse(mut self) -> Self {
         let value = 1.0 / self.value;
         let slope = -value * value;
         self.value = value;
@@ -474,11 +492,24 @@ impl Depth {
 pub(crate) struct Terms {
     terms: Vec<(Arc<dyn Term>, Range<usize>)>,
     pub parameters: Vec<Parameter>,
+    /// On an axis of times; also among the terms, at this place.
+    bank: Option<(Arc<Bank>, usize)>,
 }
 
 impl Terms {
-    pub fn new(setup: &Setup, floor: f64) -> Self {
+    pub fn new(setup: &Setup, floor: f64) -> Result<Self, EngineError> {
         let x = &setup.data.two_theta;
+        let ends = [x[0], x[x.len() - 1]];
+        if let Some(bank) = TimeOfFlight::of(setup) {
+            bank.check(setup)?;
+            let bank = Arc::new(Bank::new(&bank)?.over(ends)?);
+            let is_bank =
+                |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::TimeOfFlight(_)));
+            let place = setup.terms.iter().position(is_bank).expect("found above");
+            let mut terms = setup.terms.clone();
+            terms[place] = bank.clone();
+            return Ok(Self::of(terms, Some((bank, place))));
+        }
         let mut terms: Vec<Arc<dyn Term>> = vec![
             Arc::new(LorentzPolarization(match setup.radiation {
                 Radiation::XRay { polarization } => polarization,
@@ -490,13 +521,17 @@ impl Terms {
                 &setup.phases,
                 &LineWidths::of(setup),
                 floor,
-                [x[0], x[x.len() - 1]],
+                ends,
             )),
         ];
         if let Some(radius_mm) = setup.radius_mm {
             terms.push(Arc::new(Displacement { radius_mm }));
         }
         terms.extend(setup.terms.iter().cloned());
+        Ok(Self::of(terms, None))
+    }
+
+    fn of(terms: Vec<Arc<dyn Term>>, bank: Option<(Arc<Bank>, usize)>) -> Self {
         let mut parameters = Vec::new();
         let terms = terms.into_iter().map(|term| {
             let first = parameters.len();
@@ -506,7 +541,61 @@ impl Terms {
         Self {
             terms: terms.collect(),
             parameters,
+            bank,
         }
+    }
+
+    pub fn bank(&self) -> Option<&Bank> {
+        self.bank.as_ref().map(|(bank, _)| &**bank)
+    }
+
+    /// Of the bank, among `values`.
+    pub fn of_bank<'a>(&self, values: &'a [f64]) -> &'a [f64] {
+        let own = self.bank.as_ref().map(|(_, place)| &self.terms[*place].1);
+        own.map_or(&[], |own| &values[own.clone()])
+    }
+
+    /// On an axis of times: `effect` of the term at `place` in µs, when it is in degrees. The angle
+    /// of a bank follows nothing.
+    fn in_time(
+        &self,
+        effect: Effect,
+        place: usize,
+        power: i32,
+        ray: &Ray,
+        values: &[f64],
+    ) -> Effect {
+        let Some((bank, own)) = self.bank.as_ref().filter(|(_, own)| *own != place) else {
+            return effect;
+        };
+        let mut whole = self.none();
+        whole.add(&effect, &self.terms[place].1);
+        let own = &self.terms[*own].1;
+        let unit = per_degree(bank, ray, &values[own.clone()]);
+        (0..power).fold(whole, |whole, _| whole.times(&unit, own))
+    }
+
+    fn gather(
+        &self,
+        total: &mut Effect,
+        effect: Effect,
+        place: usize,
+        power: i32,
+        (ray, values): (&Ray, &[f64]),
+    ) {
+        let effect = self.in_time(effect, place, power, ray, values);
+        let own = match &self.bank {
+            Some((_, bank)) if *bank != place => 0..self.parameters.len(),
+            _ => self.terms[place].1.clone(),
+        };
+        total.add(&effect, &own);
+    }
+
+    fn settled(&self, mut effect: Effect) -> Effect {
+        if self.bank.is_some() {
+            effect.by_two_theta = 0.0;
+        }
+        effect
     }
 
     pub fn conditions(&self) -> Vec<Condition> {
@@ -523,12 +612,13 @@ impl Terms {
     }
 
     pub fn intensity(&self, ray: &Ray, values: &[f64]) -> Effect {
-        self.terms.iter().fold(self.unit(), |total, (term, own)| {
+        let total = self.terms.iter().fold(self.unit(), |total, (term, own)| {
             match term.intensity(ray, &values[own.clone()]) {
                 Some(factor) => total.times(&factor, own),
                 None => total,
             }
-        })
+        });
+        self.settled(total)
     }
 
     /// `factor` of a line with |F|² = `square` after extinction, and by what a relative change of
@@ -541,15 +631,17 @@ impl Terms {
         unit: f64,
         values: &[f64],
     ) -> (Effect, f64) {
-        (self.terms.iter()).fold((factor, 1.0), |(factor, gain), (term, own)| {
-            match term.extinction(ray, square, unit, &values[own.clone()]) {
-                Some(own_part) => (
-                    factor.times(&own_part.factor, own),
-                    gain + square * own_part.by_square / own_part.factor.value,
-                ),
-                None => (factor, gain),
-            }
-        })
+        let (factor, gain) =
+            (self.terms.iter()).fold((factor, 1.0), |(factor, gain), (term, own)| {
+                match term.extinction(ray, square, unit, &values[own.clone()]) {
+                    Some(own_part) => (
+                        factor.times(&own_part.factor, own),
+                        gain + square * own_part.by_square / own_part.factor.value,
+                    ),
+                    None => (factor, gain),
+                }
+            });
+        (self.settled(factor), gain)
     }
 
     pub fn warnings(&self, range: [f64; 2]) -> Vec<String> {
@@ -566,12 +658,27 @@ impl Terms {
 
     pub fn shift(&self, ray: &Ray, values: &[f64]) -> Effect {
         let mut total = self.none();
-        for (term, own) in &self.terms {
+        for (place, (term, own)) in self.terms.iter().enumerate() {
             if let Some(shift) = term.shift(ray, &values[own.clone()]) {
-                total.add(&shift, own);
+                // A larger spacing comes at a smaller angle and later.
+                let later = self.bank.as_ref().is_some_and(|(_, bank)| *bank != place);
+                let shift = if later { shift.scaled(-1.0) } else { shift };
+                self.gather(&mut total, shift, place, 1, (ray, values));
             }
         }
-        total
+        self.settled(total)
+    }
+
+    pub fn tails(&self, ray: &Ray, values: &[f64]) -> Option<Tails> {
+        let (_, place) = self.bank.as_ref()?;
+        let (bank, own) = &self.terms[*place];
+        let tails = bank.tails(ray, &values[own.clone()])?;
+        let [rise, fall, share] = [tails.rise, tails.fall, tails.share].map(|part| {
+            let mut whole = self.none();
+            whole.add(&part, own);
+            whole
+        });
+        Some(Tails { rise, fall, share })
     }
 
     pub fn depth(&self, ray: &Ray, values: &[f64]) -> Option<(Depth, Range<usize>)> {
@@ -603,13 +710,17 @@ impl Terms {
             variance: self.none(),
             lorentzian: self.none(),
         };
-        for (term, own) in &self.terms {
+        for (place, (term, own)) in self.terms.iter().enumerate() {
             if let Some(widths) = term.widths(ray, &values[own.clone()]) {
-                total.variance.add(&widths.variance, own);
-                total.lorentzian.add(&widths.lorentzian, own);
+                let at = (ray, values);
+                self.gather(&mut total.variance, widths.variance, place, 2, at);
+                self.gather(&mut total.lorentzian, widths.lorentzian, place, 1, at);
             }
         }
-        total
+        Widths {
+            variance: self.settled(total.variance),
+            lorentzian: self.settled(total.lorentzian),
+        }
     }
 }
 
@@ -955,14 +1066,18 @@ impl Term for Resolution {
     }
 }
 
+pub(crate) type Broadening = [f64; 5];
+
 /// Every peak as a [`Shape`] needs it.
 pub(crate) struct Peaks<'a> {
     pub position: &'a [f64],
     pub intensity: &'a [f64],
     pub widths: &'a [Widths],
-    /// For each parameter that changes a width, the slopes of every peak's variance and Lorentzian
-    /// width.
-    pub broadening: &'a [Vec<[f64; 2]>],
+    /// On an axis of times.
+    pub tails: &'a [Tails],
+    /// For each parameter that changes a width or a tail, the slopes of every peak's variance,
+    /// Lorentzian width, rise, fall and share.
+    pub broadening: &'a [Vec<Broadening>],
 }
 
 pub(crate) struct Profile {
@@ -1156,7 +1271,8 @@ impl PseudoVoigt {
                 by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta]);
             let chain = |all: [f64; 7]| -> [f64; N] { std::array::from_fn(|i| all[i]) };
             let broadening = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
-                let [by_fwhm, by_eta] = by_widths(slopes[peak]);
+                let [by_variance, by_lorentzian, ..] = slopes[peak];
+                let [by_fwhm, by_eta] = by_widths([by_variance, by_lorentzian]);
                 (row, chain([0.0, 0.0, 0.0, by_fwhm, by_eta, 0.0, 0.0]))
             });
             let ([a, b], [a_by_position, b_by_position], by_own) = self.skew(position, values);

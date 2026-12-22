@@ -114,7 +114,7 @@ impl Cylinder {
 
 /// A and ∂A/∂μR in polar coordinates, split at the angles where a beam grazes the surface; the
 /// nodes crowd there and at the surface. The beam enters along +x and leaves along `two_theta`.
-fn transmission(mu_r: f64, two_theta: f64, angles: usize, radii: usize) -> [f64; 2] {
+pub(crate) fn transmission(mu_r: f64, two_theta: f64, angles: usize, radii: usize) -> [f64; 2] {
     let (u, w) = gauss_legendre(angles);
     let (v, q) = gauss_legendre(radii);
     let rings: Vec<(f64, f64)> = (v.iter().zip(&q))

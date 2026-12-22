@@ -7,9 +7,9 @@ use hrpd_engine::{
     Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment, Image, Internal, Line,
     LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines,
     MagneticSite, March, Moments, Numerical, Offset, Outcome, Params, PeakShape, Phase, Pitschke,
-    Plate, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, Setup, Single, Split,
-    State, Status, Symmetric, TextureAxis, Tls, Triple, Wavelength, Weighting, initial_parameters,
-    lebail, rietveld,
+    Plate, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, Setup,
+    Single, Split, State, Status, Symmetric, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple,
+    Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -79,6 +79,11 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "g/m/S1/distance" | "g/m/O1/distance" => 0.02,
         "g/m/t11" | "g/m/t22" | "g/m/t33" => 0.003,
         "g/m/l33" => 4.0,
+        "pattern/sigma1" => 10.0,
+        "pattern/alpha1" => 0.1 * truth,
+        "pattern/beta0" if truth < 1.0 => 0.004,
+        "pattern/beta0" | "pattern/beta0_t" | "pattern/kappa" => 0.1 * truth,
+        "pattern/crossover" => 0.02,
         _ => 0.008,
     }
 }
@@ -103,6 +108,7 @@ fn exact_tolerance(name: &str, truth: f64) -> f64 {
         "g/m/l33" => 1e-2,
         "g/kz" => 1e-6,
         "g/m/mx" | "g/m/my" | "g/m/mz" | "h/m/mx" | "g/m/c1" | "g/m/c2" => 1e-4,
+        "pattern/sigma1" | "pattern/beta0_t" | "pattern/kappa" => 1e-5 * truth,
         _ if name.starts_with("pattern/background/") => 1e-2,
         _ => 1e-5,
     }
@@ -385,6 +391,75 @@ const EXTINCTION: Case = Case {
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
+    ..RIETVELD
+};
+
+fn bank(setup: &mut Setup, pulse: PulseShape, relative_bins: Option<f64>) {
+    let time: Vec<f64> = (0..2000).map(|i| 6000.0 * 1.0006f64.powi(i)).collect();
+    setup.data = Arc::new(Pattern {
+        intensity: vec![1.0; time.len()],
+        two_theta: time,
+        sigma: None,
+    });
+    setup.radiation = Radiation::Neutron;
+    let bank = TimeOfFlight {
+        relative_bins,
+        ..TimeOfFlight::new(90.0, 5000.0, pulse)
+    };
+    setup.terms = vec![TermSpec::TimeOfFlight(bank).build(&setup.phases).unwrap()];
+}
+
+const BACK_TO_BACK: Case = Case {
+    prepare: |setup| bank(setup, PulseShape::BackToBack, Some(6.0e-4)),
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma1", 30.0),
+        ("pattern/alpha1", 0.2),
+        ("pattern/beta0", 0.05),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const IKEDA_CARPENTER: Case = Case {
+    prepare: |setup| bank(setup, PulseShape::IkedaCarpenter, None),
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma1", 60.0),
+        ("pattern/alpha1", 1.5),
+        ("pattern/kappa", 40.0),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const CROSSOVER: Case = Case {
+    prepare: |setup| bank(setup, PulseShape::Crossover, None),
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/sigma1", 60.0),
+        ("pattern/crossover", 0.45),
+        ("pattern/zero_e", 20.0),
+        ("pattern/crossover_width", 5.0),
+        ("pattern/beta0_t", 30.0),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    free: |name| !matches!(name, "pattern/zero_e" | "pattern/crossover_width"),
     ..RIETVELD
 };
 
@@ -1157,6 +1232,28 @@ fn extinction_recovers_the_truth() {
 #[test]
 fn extinction_pulls_are_standard_normal() {
     pulls_are_standard_normal(&EXTINCTION, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn a_bank_recovers_the_truth() {
+    recovers_the_truth(&BACK_TO_BACK);
+    recovers_the_truth(&IKEDA_CARPENTER);
+    recovers_the_truth(&CROSSOVER);
+}
+
+#[test]
+fn back_to_back_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&BACK_TO_BACK, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn ikeda_carpenter_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&IKEDA_CARPENTER, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn crossover_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&CROSSOVER, [0.432, 0.705, 1.316]);
 }
 
 #[test]

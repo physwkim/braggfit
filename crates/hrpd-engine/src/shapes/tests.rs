@@ -106,13 +106,18 @@ fn profile(
     let [position, intensity] = [0, 1].map(|i| peaks.iter().map(|p| p[i]).collect::<Vec<_>>());
     let widths: Vec<Widths> = position.iter().map(|p| widths(*p, broadening)).collect();
     let slopes = [0, 1].map(|i| {
-        let of = |w: &Widths| [&w.variance, &w.lorentzian].map(|part| part.by_parameters[i]);
+        let of = |w: &Widths| {
+            let [variance, lorentzian] =
+                [&w.variance, &w.lorentzian].map(|part| part.by_parameters[i]);
+            [variance, lorentzian, 0.0, 0.0, 0.0]
+        };
         widths.iter().map(of).collect::<Vec<_>>()
     });
     let peaks = Peaks {
         position: &position,
         intensity: &intensity,
         widths: &widths,
+        tails: &[],
         broadening: &slopes,
     };
     shape.profile(x, &peaks, values).unwrap()

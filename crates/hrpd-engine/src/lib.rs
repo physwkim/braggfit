@@ -35,9 +35,11 @@ mod size;
 mod stats;
 mod strain;
 mod symmetry;
+mod tails;
 mod terms;
 mod texture;
 mod tie;
+mod tof;
 
 pub use absorption::Capillary;
 pub use anomalous::Anomalous;
@@ -78,10 +80,11 @@ pub use symmetry::{
     parse_operation, space_group,
 };
 pub use terms::{
-    Condition, Depth, Effect, LineWidths, Parameter, Ray, Term, TermSpec, Wavelength, Widths,
+    Condition, Depth, Effect, LineWidths, Parameter, Ray, Tails, Term, TermSpec, Wavelength, Widths,
 };
 pub use texture::{March, TextureAxis};
 pub use tie::{Formula, check_ties};
+pub use tof::{Bank, BeamAbsorption, IncidentSpectrum, PulseShape, TimeOfFlight};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {

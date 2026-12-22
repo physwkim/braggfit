@@ -1038,7 +1038,7 @@ impl Shape for Analytic {
                 *total += slope;
             }
             let broadening = peaks.broadening.iter().map(|slopes| {
-                let [by_variance, by_lorentzian] = slopes[peak];
+                let [by_variance, by_lorentzian, ..] = slopes[peak];
                 by_widths(by_variance, by_lorentzian)
             });
             // The sixth is the distance from the peak.

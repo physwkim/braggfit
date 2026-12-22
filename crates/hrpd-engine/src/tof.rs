@@ -1,0 +1,839 @@
+//! One detector bank of a time-of-flight neutron diffractometer. Its scattering angle stays, and
+//! every reflection has its own wavelength λ = 2 d sin θ.
+
+use std::f64::consts::PI;
+use std::sync::OnceLock;
+
+use phasesmith_core::{GridView, TofIncidentSpectrum};
+use serde::{Deserialize, Serialize};
+
+use crate::absorption::transmission;
+use crate::background::{curvature, spline};
+use crate::model::{Radiation, Sampling, Setup};
+use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
+use crate::tails::{Pulse, erfc, pulse};
+use crate::terms::{
+    Condition, Effect, Parameter, Peaks, Profile, PseudoVoigt, Ray, Shape, Tails, Term, TermSpec,
+    Widths,
+};
+use crate::{BackgroundSpec, EngineError, HklShift, upstream};
+
+/// Of difC in the parameters of a [`Bank`].
+pub(crate) const DIF_C: &str = "pattern/difC";
+/// Exponentials end where they have fallen by e⁻¹², 6e-6.
+pub(crate) const FALL: f64 = 12.0;
+
+/// How the pulse of the source looks at the detector. All rates are per µs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PulseShape {
+    /// Back-to-back exponentials, Von Dreele, Jorgensen & Windsor, J. Appl. Cryst. 15 (1982) 581:
+    /// rise α = alpha0 + alpha1/d, fall β = beta0 + beta1/d⁴.
+    BackToBack,
+    /// Ikeda & Carpenter, Nucl. Instrum. Methods A 239 (1985) 536: 1/α = alpha0 + alpha1 λ,
+    /// 1/β = beta0 (µs), slow share R = exp(-81.799/(kappa λ²)).
+    IkedaCarpenter,
+    /// Epithermal and thermal neutrons with their own times, Huq et al., J. Appl. Cryst. 52 (2019)
+    /// 1189, eqs. (5)-(9): t = n (zero_e + difC_e d) + (1 - n) (zero + difC d + difA d² + difB/d),
+    /// n = ½ erfc(crossover_width (crossover - 1/d)), and back-to-back exponentials with
+    /// 1/α = n (alpha0_e + alpha1_e d) + (1 - n) (alpha0_t - alpha1_t/d) µs; the same for β.
+    Crossover,
+}
+
+/// Neutrons per µs by time of flight, for data that are not divided by them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IncidentSpectrum {
+    /// Time (µs) and intensity; between them a cubic spline of the logarithm.
+    Table(Vec<[f64; 2]>),
+    /// P1 + P2 t⁻⁵ exp(-P3/t²) + Σ Pj T_(j-3)(2/t - 1), t in ms, over a range in µs.
+    Coefficients {
+        range: [f64; 2],
+        coefficients: [f64; 12],
+    },
+}
+
+/// Absorption that grows with the wavelength.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeamAbsorption {
+    /// Cylinder in the plane of scattering with μR = muR + muR_per_A λ.
+    Cylinder { mu_r: f64, per_angstrom: f64 },
+    /// Plate perpendicular to the beam with μt = muT + muT_per_A λ.
+    Plate { mu_t: f64, per_angstrom: f64 },
+    /// exp(-absorption λ²)
+    Exponential { coefficient: f64 },
+}
+
+/// [`TermSpec::TimeOfFlight`], which makes a pattern one of a bank: `two_theta` of its data are
+/// then times (µs), and the only one of [`Setup::lines`] is not used.
+///
+/// Position t = zero + difC d + difA d² + difB/d; Gaussian variance sigma0 + sigma1 d² +
+/// sigma2 d⁴ (µs²) and Lorentzian FWHM gamma0 + gamma1 d + gamma2 d² (µs), to which size and
+/// strain add Δt = difC Δd; all these under `pattern/`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimeOfFlight {
+    /// Scattering angle of the bank (degrees).
+    pub two_theta: f64,
+    /// Starting value of `pattern/difC` (µs/Å).
+    pub dif_c: f64,
+    pub pulse: PulseShape,
+    /// Δt/t of bins that grow with the time; the data are then means over them.
+    #[serde(default)]
+    pub relative_bins: Option<f64>,
+    #[serde(default)]
+    pub spectrum: Option<IncidentSpectrum>,
+    #[serde(default)]
+    pub absorption: Option<BeamAbsorption>,
+}
+
+impl TimeOfFlight {
+    #[must_use]
+    pub fn new(two_theta: f64, dif_c: f64, pulse: PulseShape) -> Self {
+        Self {
+            two_theta,
+            dif_c,
+            pulse,
+            relative_bins: None,
+            spectrum: None,
+            absorption: None,
+        }
+    }
+
+    /// That of a pattern, if it is one.
+    #[must_use]
+    pub fn of(setup: &Setup) -> Option<Self> {
+        setup.terms.iter().find_map(|term| match term.spec() {
+            Some(TermSpec::TimeOfFlight(bank)) => Some(bank),
+            _ => None,
+        })
+    }
+
+    /// Refuse what has a meaning on an axis of angles alone.
+    pub(crate) fn check(&self, setup: &Setup) -> Result<(), EngineError> {
+        let specs: Vec<TermSpec> = setup.terms.iter().filter_map(|term| term.spec()).collect();
+        let banks = specs
+            .iter()
+            .filter(|s| matches!(s, TermSpec::TimeOfFlight(_)));
+        let unfit = |spec: &TermSpec| match spec {
+            TermSpec::Capillary { .. } => Some("a capillary: use the absorption of the bank"),
+            TermSpec::Plate { .. } => Some("a flat plate: use the absorption of the bank"),
+            TermSpec::Roughness { .. } | TermSpec::Pitschke { .. } => Some("surface roughness"),
+            TermSpec::Wavelength => Some("a refined wavelength: refine pattern/difC"),
+            TermSpec::LineWidths { .. } => Some("widths of an emission line"),
+            TermSpec::Offset { .. } => Some("an offset capillary"),
+            TermSpec::ResolutionFile { .. } => Some("a resolution file in degrees"),
+            TermSpec::HklShifts { shifts, .. } => shifts
+                .iter()
+                .any(|s| matches!(s, HklShift::Cosine(_) | HklShift::Sine(_)))
+                .then_some("shifts in degrees"),
+            _ => None,
+        };
+        let parts = setup.background_parts.iter().filter_map(|part| part.spec());
+        let widths = setup.phases.iter().any(|phase| phase.own_widths);
+        let shapes = setup.phases.iter().any(|phase| phase.shape.is_some());
+        let refused = [
+            (setup.lines.len() != 1, "several emission lines"),
+            (setup.radiation != Radiation::Neutron, "X-rays"),
+            (setup.axial.is_some(), "axial divergence"),
+            (setup.shape.is_some() || shapes, "a peak shape in degrees"),
+            (setup.radius_mm.is_some(), "a specimen displacement"),
+            (widths, "own widths U, V, W, X, Y of a phase"),
+            (banks.count() > 1, "a second bank"),
+            (
+                parts
+                    .into_iter()
+                    .any(|p| matches!(p, BackgroundSpec::Debye { .. })),
+                "a Debye background",
+            ),
+            (
+                self.relative_bins.is_some() && setup.sampling != Sampling::Point,
+                "both a relative and a constant bin width",
+            ),
+        ];
+        let first = refused.iter().find(|(is, _)| *is).map(|(_, what)| *what);
+        match first.or_else(|| specs.iter().find_map(unfit)) {
+            Some(what) => Err(EngineError::Unsupported(format!(
+                "a time-of-flight pattern cannot have {what}"
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Spectrum {
+    Table {
+        time: Vec<f64>,
+        log: Vec<f64>,
+        bend: Vec<f64>,
+    },
+    Function(TofIncidentSpectrum),
+}
+
+impl Spectrum {
+    fn new(of: &IncidentSpectrum) -> Result<Self, EngineError> {
+        match of {
+            IncidentSpectrum::Table(points) => {
+                let time: Vec<f64> = points.iter().map(|p| p[0]).collect();
+                let rising = time.windows(2).all(|pair| pair[0] < pair[1]);
+                let positive = points.iter().flatten().all(|v| *v > 0.0 && v.is_finite());
+                if points.len() < 2 || !rising || !positive {
+                    return Err(EngineError::Unsupported(
+                        "an incident spectrum needs two points or more, with growing times and \
+                         positive intensities"
+                            .into(),
+                    ));
+                }
+                let log: Vec<f64> = points.iter().map(|p| p[1].ln()).collect();
+                Ok(Self::Table {
+                    bend: curvature(&time, &log),
+                    time,
+                    log,
+                })
+            }
+            IncidentSpectrum::Coefficients {
+                range: [low, high],
+                coefficients,
+            } => {
+                let function = TofIncidentSpectrum::new(*low, *high, *coefficients);
+                let function = function.map_err(upstream)?;
+                let at = |i: u32| low + (high - low) * f64::from(i) / 1000.0;
+                for i in 0..=1000 {
+                    function.evaluate(at(i).min(*high)).map_err(upstream)?;
+                }
+                Ok(Self::Function(function))
+            }
+        }
+    }
+
+    fn range(&self) -> [f64; 2] {
+        match self {
+            Self::Table { time, .. } => [time[0], time[time.len() - 1]],
+            Self::Function(function) => [function.min_tof_us, function.max_tof_us],
+        }
+    }
+
+    /// Value and slope; those of the ends stay beyond them.
+    fn at(&self, time: f64) -> [f64; 2] {
+        let [low, high] = self.range();
+        let inside = time.clamp(low, high);
+        let [value, slope] = match self {
+            Self::Table { time, log, bend } => {
+                let [log, slope] = spline(time, log, bend, inside).expect("inside the table");
+                [log.exp(), log.exp() * slope]
+            }
+            Self::Function(function) => (function.evaluate(inside))
+                .map_or([f64::NAN; 2], |point| [point.value, point.d_value_d_tof_us]),
+        };
+        [value, if inside == time { slope } else { 0.0 }]
+    }
+}
+
+/// (1 - e⁻ˣ)/x and its slope.
+fn mean_fall(x: f64) -> [f64; 2] {
+    if x.abs() < 1.0e-2 {
+        return [
+            1.0 - x / 2.0 * (1.0 - x / 3.0 * (1.0 - x / 4.0 * (1.0 - x / 5.0))),
+            -0.5 + x / 3.0 * (1.0 - 3.0 * x / 8.0 * (1.0 - 4.0 * x / 15.0)),
+        ];
+    }
+    let value = -(-x).exp_m1() / x;
+    [value, ((-x).exp() - value) / x]
+}
+
+/// Transmission of a plate perpendicular to the beam and its slope by μt.
+fn through_plate(mu_t: f64, two_theta: f64) -> [f64; 2] {
+    let secant = 1.0 / two_theta.to_radians().cos();
+    if secant > 0.0 {
+        let out = (-mu_t * secant).exp();
+        let [mean, slope] = mean_fall(mu_t * (1.0 - secant));
+        [out * mean, out * ((1.0 - secant) * slope - secant * mean)]
+    } else {
+        let [mean, slope] = mean_fall(mu_t * (1.0 - secant));
+        [mean, (1.0 - secant) * slope]
+    }
+}
+
+/// The term of [`TermSpec::TimeOfFlight`].
+#[derive(Debug)]
+pub struct Bank {
+    spec: TimeOfFlight,
+    spectrum: Option<Spectrum>,
+    /// Shortest and longest d-spacing of the data, where the conditions hold.
+    range: Option<[f64; 2]>,
+    /// ln A and its slope at even steps of μR.
+    cylinder: OnceLock<Vec<[f64; 2]>>,
+}
+
+/// Positions among the parameters: the time, the variance, the Lorentzian width, then those of
+/// the pulse, then those of the absorption.
+const SIGMA: usize = 4;
+const GAMMA: usize = 7;
+const PULSE: usize = 10;
+
+impl Bank {
+    /// # Errors
+    ///
+    /// When a number has no meaning.
+    pub fn new(spec: &TimeOfFlight) -> Result<Self, EngineError> {
+        let positive = |x: f64| x > 0.0 && x.is_finite();
+        let plate = matches!(spec.absorption, Some(BeamAbsorption::Plate { .. }));
+        let refused = [
+            (
+                !(spec.two_theta > 0.0 && spec.two_theta < 180.0),
+                "a scattering angle between 0 and 180°",
+            ),
+            (!positive(spec.dif_c), "a positive difC"),
+            (
+                spec.relative_bins
+                    .is_some_and(|w| !(positive(w) && w < 1.0)),
+                "a relative bin width between 0 and 1",
+            ),
+            (
+                plate && (spec.two_theta - 90.0).abs() < 1.0,
+                "an angle away from 90° when the specimen is a plate",
+            ),
+        ];
+        if let Some((_, what)) = refused.iter().find(|(is, _)| *is) {
+            return Err(EngineError::Unsupported(format!("a bank needs {what}")));
+        }
+        Ok(Self {
+            spectrum: spec.spectrum.as_ref().map(Spectrum::new).transpose()?,
+            spec: spec.clone(),
+            range: None,
+            cylinder: OnceLock::new(),
+        })
+    }
+
+    /// For data from `first` to `last` µs.
+    pub(crate) fn over(mut self, [first, last]: [f64; 2]) -> Result<Self, EngineError> {
+        if first <= 0.0 {
+            return Err(EngineError::Unsupported(format!(
+                "a time of flight of {first} µs"
+            )));
+        }
+        if let Some([low, high]) = self.spectrum.as_ref().map(Spectrum::range)
+            && !(low <= first && last <= high)
+        {
+            return Err(EngineError::Unsupported(format!(
+                "the incident spectrum goes from {low} to {high} µs and the data from {first} to \
+                 {last} µs"
+            )));
+        }
+        self.range = Some([first, last].map(|t| t / self.spec.dif_c));
+        Ok(self)
+    }
+
+    pub(crate) fn two_theta(&self) -> f64 {
+        self.spec.two_theta
+    }
+
+    pub(crate) fn pulse(&self) -> PulseShape {
+        self.spec.pulse
+    }
+
+    pub(crate) fn wavelength(&self, d: f64) -> f64 {
+        2.0 * d * (0.5 * self.spec.two_theta).to_radians().sin()
+    }
+
+    fn spacing(&self, ray: &Ray) -> f64 {
+        ray.line.wavelength / self.wavelength(1.0)
+    }
+
+    /// Time by d-spacing.
+    pub(crate) fn time(&self, d: f64, values: &[f64]) -> Effect {
+        let mut time = Effect::constant(0.0, values.len());
+        let factors = [1.0, d, d * d, 1.0 / d];
+        let powers = [0.0, 1.0, 2.0, -1.0];
+        for (i, factor) in factors.into_iter().enumerate() {
+            time.value += values[i] * factor;
+            time.by_wavelength += powers[i] * values[i] * factor;
+            time.by_parameters[i] = factor;
+        }
+        if self.spec.pulse == PulseShape::Crossover {
+            let [share, by_d, by_place, by_width] = epithermal(d, &values[PULSE..]);
+            let (zero, dif_c) = (values[PULSE], values[PULSE + 1]);
+            let other = zero + dif_c * d;
+            let step = other - time.value;
+            time.by_wavelength =
+                share * dif_c * d + (1.0 - share) * time.by_wavelength + by_d * step;
+            time.value += share * step;
+            for slope in &mut time.by_parameters[..SIGMA] {
+                *slope *= 1.0 - share;
+            }
+            time.by_parameters[PULSE..PULSE + 4].copy_from_slice(&[
+                share,
+                share * d,
+                by_place * step,
+                by_width * step,
+            ]);
+        }
+        time
+    }
+
+    /// The d-spacing that arrives at `time`.
+    pub(crate) fn arriving(&self, time: f64, values: &[f64]) -> Result<f64, EngineError> {
+        let at = |d: f64| self.time(d, values).value;
+        let start = time / values[1];
+        let refuse = || {
+            EngineError::Unsupported(format!(
+                "the calibration (zero, difC, difA, difB) has no d-spacing for {time} µs"
+            ))
+        };
+        let grown = (0..200).map(|i| start * 1.02f64.powi(i));
+        let mut high = grown
+            .into_iter()
+            .find(|&d| at(d) >= time)
+            .ok_or_else(refuse)?;
+        let shrunk = (0..2000).map(|i| high * 0.98f64.powi(i));
+        let mut low = shrunk
+            .into_iter()
+            .find(|&d| at(d) <= time)
+            .ok_or_else(refuse)?;
+        for _ in 0..100 {
+            let middle = 0.5 * (low + high);
+            match at(middle) < time {
+                true => low = middle,
+                false => high = middle,
+            }
+        }
+        Ok(high)
+    }
+
+    fn absorption(&self, wavelength: f64, values: &[f64]) -> Option<Effect> {
+        let mut effect = Effect::constant(1.0, values.len());
+        let first = self.first_of_absorption();
+        let own = &values[first..];
+        let [value, slope] = match self.spec.absorption? {
+            BeamAbsorption::Cylinder { .. } => self.through_cylinder(own[0] + own[1] * wavelength),
+            BeamAbsorption::Plate { .. } => {
+                through_plate(own[0] + own[1] * wavelength, self.spec.two_theta)
+            }
+            BeamAbsorption::Exponential { .. } => {
+                let square = wavelength * wavelength;
+                effect.value = (-own[0] * square).exp();
+                effect.by_wavelength = -2.0 * own[0] * square * effect.value;
+                effect.by_parameters[first] = -square * effect.value;
+                return Some(effect);
+            }
+        };
+        effect.value = value;
+        effect.by_wavelength = slope * own[1] * wavelength;
+        effect.by_parameters[first] = slope;
+        effect.by_parameters[first + 1] = slope * wavelength;
+        Some(effect)
+    }
+
+    /// Transmission of a cylinder and its slope by μR, from cubic pieces of the logarithm.
+    fn through_cylinder(&self, mu_r: f64) -> [f64; 2] {
+        const STEPS: u32 = 200;
+        const STEP: f64 = 0.1;
+        let exact = |mu_r| transmission(mu_r, self.spec.two_theta.to_radians(), 24, 32);
+        let place = mu_r / STEP;
+        if !(0.0..f64::from(STEPS)).contains(&place) {
+            return exact(mu_r);
+        }
+        let table = self.cylinder.get_or_init(|| {
+            let knots = (0..=STEPS).map(|i| exact(STEP * f64::from(i)));
+            knots.map(|[a, slope]| [a.ln(), STEP * slope / a]).collect()
+        });
+        let k = place as usize;
+        let ([a, m], [b, n], t) = (table[k], table[k + 1], place.fract());
+        let (second, third) = (3.0 * (b - a) - 2.0 * m - n, m + n - 2.0 * (b - a));
+        let value = (a + t * (m + t * (second + t * third))).exp();
+        let slope = m + t * (2.0 * second + 3.0 * t * third);
+        [value, value * slope / STEP]
+    }
+
+    fn first_of_absorption(&self) -> usize {
+        PULSE + self.pulse_parameters().len()
+    }
+
+    fn pulse_parameters(&self) -> Vec<Parameter> {
+        let named = |all: &[(&str, f64)]| -> Vec<Parameter> {
+            let all = all.iter();
+            all.map(|(name, default)| Parameter::new(&format!("pattern/{name}"), *default))
+                .collect()
+        };
+        match self.spec.pulse {
+            PulseShape::BackToBack => named(&[
+                ("alpha0", 0.0),
+                ("alpha1", 1.0),
+                ("beta0", 0.03),
+                ("beta1", 0.01),
+            ]),
+            PulseShape::IkedaCarpenter => {
+                let mut all = named(&[
+                    ("alpha0", 1.0),
+                    ("alpha1", 1.0),
+                    ("beta0", 30.0),
+                    ("kappa", 50.0),
+                ]);
+                for positive in &mut all[2..] {
+                    positive.limits = [1.0e-3, f64::INFINITY];
+                }
+                all
+            }
+            PulseShape::Crossover => {
+                let mut all = named(&[
+                    ("zero_e", 0.0),
+                    ("difC_e", self.spec.dif_c),
+                    ("crossover", 1.0),
+                    ("crossover_width", 1.0),
+                    ("alpha0_e", 0.0),
+                    ("alpha1_e", 2.0),
+                    ("alpha0_t", 5.0),
+                    ("alpha1_t", 0.0),
+                    ("beta0_e", 0.0),
+                    ("beta1_e", 10.0),
+                    ("beta0_t", 30.0),
+                    ("beta1_t", 0.0),
+                ]);
+                all[3].limits = [0.0, f64::INFINITY];
+                all
+            }
+        }
+    }
+}
+
+/// Share of the epithermal neutrons, and its slopes by ln d and by where and how sharply it ends.
+fn epithermal(d: f64, pulse: &[f64]) -> [f64; 4] {
+    let (place, width) = (pulse[2], pulse[3]);
+    let x = width * (place - 1.0 / d);
+    let slope = -(-x * x).exp() / PI.sqrt();
+    [
+        0.5 * erfc(x),
+        slope * width / d,
+        slope * width,
+        slope * (place - 1.0 / d),
+    ]
+}
+
+impl Term for Bank {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::TimeOfFlight(self.spec.clone()))
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let dif_c = self.spec.dif_c;
+        // σ = 0.1 % of the time.
+        let sigma1 = (1.0e-3 * dif_c).powi(2);
+        let mut all = vec![
+            Parameter::new("pattern/zero", 0.0),
+            Parameter::new(DIF_C, dif_c),
+            Parameter::new("pattern/difA", 0.0),
+            Parameter::new("pattern/difB", 0.0),
+            Parameter::new("pattern/sigma0", 0.0),
+            Parameter::new("pattern/sigma1", sigma1),
+            Parameter::new("pattern/sigma2", 0.0),
+            Parameter::new("pattern/gamma0", 0.0),
+            Parameter::new("pattern/gamma1", 0.0),
+            Parameter::new("pattern/gamma2", 0.0),
+        ];
+        all.extend(self.pulse_parameters());
+        let mut absorbing = |name: &str, default: f64| {
+            all.push(Parameter {
+                limits: [0.0, 20.0],
+                intensity_only: true,
+                caution: Some(format!(
+                    "pattern/{name} is refined: it is hardly separable from the displacement \
+                     parameters; better fix it at a measured value"
+                )),
+                ..Parameter::new(&format!("pattern/{name}"), default)
+            });
+        };
+        match self.spec.absorption {
+            Some(BeamAbsorption::Cylinder { mu_r, per_angstrom }) => {
+                absorbing("muR", mu_r);
+                absorbing("muR_per_A", per_angstrom);
+            }
+            Some(BeamAbsorption::Plate { mu_t, per_angstrom }) => {
+                absorbing("muT", mu_t);
+                absorbing("muT_per_A", per_angstrom);
+            }
+            Some(BeamAbsorption::Exponential { coefficient }) => {
+                absorbing("absorption", coefficient);
+            }
+            None => {}
+        }
+        all
+    }
+
+    /// Positive widths and rates over the data.
+    fn conditions(&self) -> Vec<Condition> {
+        const INTERVALS: i32 = 8;
+        let Some([low, high]) = self.range else {
+            return Vec::new();
+        };
+        let names = self.parameters();
+        let mut all = Vec::new();
+        let mut add = |what: &str, d: f64, slack: f64, first: usize, factors: &[f64]| {
+            let named = names[first..].iter().zip(factors);
+            all.push(Condition {
+                offset: 0.0,
+                terms: named.map(|(p, c)| (p.name.clone(), *c)).collect(),
+                slack,
+                broken: format!("the {what} is not positive at d = {d:.3} Å"),
+            });
+        };
+        for i in 0..=INTERVALS {
+            let d = low * (high / low).powf(f64::from(i) / f64::from(INTERVALS));
+            let square = d * d;
+            add(
+                "Gaussian variance (sigma0, sigma1, sigma2)",
+                d,
+                1.0e-9,
+                SIGMA,
+                &[1.0, square, square * square],
+            );
+            add(
+                "Lorentzian width (gamma0, gamma1, gamma2)",
+                d,
+                1.0e-9,
+                GAMMA,
+                &[1.0, d, square],
+            );
+        }
+        for d in [low, high] {
+            let rate = "rate of rise (alpha0, alpha1)";
+            match self.spec.pulse {
+                PulseShape::BackToBack => {
+                    add(rate, d, 0.0, PULSE, &[1.0, 1.0 / d]);
+                    let fall = "rate of fall (beta0, beta1)";
+                    add(fall, d, 0.0, PULSE + 2, &[1.0, d.powi(-4)]);
+                }
+                PulseShape::IkedaCarpenter => {
+                    add(rate, d, 0.0, PULSE, &[1.0, self.wavelength(d)]);
+                }
+                PulseShape::Crossover => {
+                    for (first, what) in [(4, "rise"), (8, "fall")] {
+                        let what = format!("epithermal time of {what}");
+                        add(&what, d, 0.0, PULSE + first, &[1.0, d]);
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// d⁴ sin θ, Von Dreele, Jorgensen & Windsor, J. Appl. Cryst. 15 (1982) 581, times the
+    /// spectrum and the absorption.
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        let d = self.spacing(ray);
+        let mut total = Effect::constant(0.0, values.len());
+        total.value = d.powi(4) * (0.5 * self.spec.two_theta).to_radians().sin();
+        total.by_wavelength = 4.0 * total.value;
+        let all = 0..values.len();
+        if let Some(spectrum) = &self.spectrum {
+            let time = self.time(d, values);
+            let [value, slope] = spectrum.at(time.value);
+            let mut incident = time.scaled(slope);
+            incident.value = value;
+            total = total.times(&incident, &all);
+        }
+        if let Some(absorption) = self.absorption(ray.line.wavelength, values) {
+            total = total.times(&absorption, &all);
+        }
+        Some(total)
+    }
+
+    fn shift(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        Some(self.time(self.spacing(ray), values))
+    }
+
+    fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
+        let d = self.spacing(ray);
+        let sum = |first: usize, factors: [f64; 3], powers: [f64; 3]| {
+            let mut effect = Effect::constant(0.0, values.len());
+            for (i, factor) in factors.into_iter().enumerate() {
+                let part = values[first + i] * factor;
+                effect.value += part;
+                effect.by_wavelength += powers[i] * part;
+                effect.by_parameters[first + i] = factor;
+            }
+            effect.value = effect.value.max(0.0);
+            effect
+        };
+        Some(Widths {
+            variance: sum(SIGMA, [1.0, d * d, d.powi(4)], [0.0, 2.0, 4.0]),
+            lorentzian: sum(GAMMA, [1.0, d, d * d], [0.0, 1.0, 2.0]),
+        })
+    }
+
+    fn tails(&self, ray: &Ray, values: &[f64]) -> Option<Tails> {
+        let d = self.spacing(ray);
+        let own = &values[PULSE..];
+        // From a sum over consecutive parameters.
+        let linear = |first: usize, factors: [f64; 2], powers: [f64; 2]| {
+            let mut effect = Effect::constant(0.0, values.len());
+            for i in 0..2 {
+                let part = own[first + i] * factors[i];
+                effect.value += part;
+                effect.by_wavelength += powers[i] * part;
+                effect.by_parameters[PULSE + first + i] = factors[i];
+            }
+            effect
+        };
+        let none = Effect::constant(0.0, values.len());
+        Some(match self.spec.pulse {
+            PulseShape::BackToBack => Tails {
+                rise: linear(0, [1.0, 1.0 / d], [0.0, -1.0]),
+                fall: linear(2, [1.0, d.powi(-4)], [0.0, -4.0]),
+                share: none,
+            },
+            PulseShape::IkedaCarpenter => {
+                let square = ray.line.wavelength.powi(2);
+                let (beta, kappa) = (1.0 / own[2], own[3]);
+                let mut fall = none.clone();
+                fall.value = beta;
+                fall.by_parameters[PULSE + 2] = -beta * beta;
+                let exponent = 81.799 / (kappa * square);
+                let mut share = none;
+                share.value = (-exponent).exp();
+                share.by_wavelength = 2.0 * exponent * share.value;
+                share.by_parameters[PULSE + 3] = exponent / kappa * share.value;
+                Tails {
+                    rise: linear(0, [1.0, ray.line.wavelength], [0.0, 1.0]).inverse(),
+                    fall,
+                    share,
+                }
+            }
+            PulseShape::Crossover => {
+                let [n, by_d, by_place, by_width] = epithermal(d, own);
+                let mut mix = none.clone();
+                mix.value = n;
+                mix.by_wavelength = by_d;
+                mix.by_parameters[PULSE + 2] = by_place;
+                mix.by_parameters[PULSE + 3] = by_width;
+                let mut rest = mix.clone().scaled(-1.0);
+                rest.value += 1.0;
+                let all = 0..values.len();
+                let mean = |first: usize| {
+                    let cold = linear(first + 2, [1.0, -1.0 / d], [0.0, -1.0]);
+                    let mut time = linear(first, [1.0, d], [0.0, 1.0]).times(&mix, &all);
+                    time.add(&cold.times(&rest, &all), &all);
+                    time.inverse()
+                };
+                Tails {
+                    rise: mean(4),
+                    fall: mean(8),
+                    share: none,
+                }
+            }
+        })
+    }
+}
+
+/// The pulse of the source under the pseudo-Voigt of Thompson, Cox & Hastings.
+pub(crate) struct Pulsed {
+    /// Variance (µs²) every peak has besides its own.
+    pub floor: f64,
+    pub shape: PulseShape,
+}
+
+impl PulseShape {
+    /// First and last time that the pulse of a peak at 0 reaches; `None` without positive rates.
+    pub(crate) fn span(self, tails: &Tails) -> Option<[f64; 2]> {
+        let (rise, fall) = (tails.rise.value, tails.fall.value);
+        if !(rise > 0.0 && fall > 0.0 && rise.is_finite() && fall.is_finite()) {
+            return None;
+        }
+        Some(match self {
+            Self::BackToBack | Self::Crossover => [-FALL / rise, FALL / fall],
+            // t² e⁻ᵅᵗ needs longer than e⁻ᵅᵗ.
+            Self::IkedaCarpenter => [0.0, (1.5 * FALL / rise).max(FALL / fall)],
+        })
+    }
+}
+
+impl Shape for Pulsed {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn end(&self, position: f64, _: &[f64]) -> Option<f64> {
+        Some(position)
+    }
+
+    fn fwhm(
+        &self,
+        position: f64,
+        widths: &Widths,
+        values: &[f64],
+    ) -> Result<[f64; 2], EngineError> {
+        let plain = PseudoVoigt {
+            floor: self.floor,
+            axial: None,
+            asymmetry: None,
+        };
+        plain.fwhm(position, widths, values)
+    }
+
+    fn warning(&self, _: f64, _: f64) -> Option<String> {
+        None
+    }
+
+    fn profile(&self, x: &[f64], peaks: &Peaks, _: &[f64]) -> Result<Profile, EngineError> {
+        GridView::new(x).map_err(upstream)?;
+        let kind = match self.shape {
+            PulseShape::BackToBack | PulseShape::Crossover => Pulse::BackToBack,
+            PulseShape::IkedaCarpenter => Pulse::IkedaCarpenter,
+        };
+        let rows = peaks.broadening.len();
+        let accumulation = accumulate::<6>(x.len(), peaks.intensity, rows, |peak| {
+            let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
+            let tails = &peaks.tails[peak];
+            let [fwhm, eta] =
+                thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
+            let rates = [&tails.rise, &tails.fall, &tails.share].map(|part| part.value);
+            // Without a Lorentzian part nothing is left beyond the exponentials.
+            let support = match (eta[0] == 0.0, self.shape.span(tails)) {
+                (true, Some([low, high])) => {
+                    let reach = 3.0 * fwhm[0];
+                    let first = x.partition_point(|&x| x < position + low - reach);
+                    first
+                        ..x.partition_point(|&x| x <= position + high + reach)
+                            .max(first)
+                }
+                _ => 0..x.len(),
+            };
+            let points: Vec<[f64; 7]> = (x[support.clone()].iter())
+                .map(|x| pulse(kind, x - position, [fwhm[0], eta[0]], rates))
+                .collect();
+            let chains = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
+                let [by_variance, by_lorentzian, rise, fall, share] = slopes[peak];
+                let [by_fwhm, by_eta] =
+                    [fwhm, eta].map(|q| q[1] * by_variance + q[2] * by_lorentzian);
+                (row, [0.0, by_fwhm, by_eta, rise, fall, share])
+            });
+            Ok(Drawn {
+                start: support.start,
+                value: points.iter().map(|point| point[0]).collect(),
+                slopes: std::array::from_fn(|i| points.iter().map(|point| point[i + 1]).collect()),
+                by_position: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                chains: chains.collect(),
+            })
+        })?;
+        Ok(Profile {
+            accumulation,
+            broadening: 0,
+            own: rows,
+        })
+    }
+}
+
+/// Δt per degree of Δ2θ that a term about the specimen gives at the angle of the bank, for a
+/// change of d: Δ2θ = -2 tan θ Δd/d and Δt = difC Δd.
+pub(crate) fn per_degree(bank: &Bank, ray: &Ray, values: &[f64]) -> Effect {
+    let mut effect = Effect::constant(0.0, values.len());
+    let tan = (0.5 * bank.two_theta()).to_radians().tan();
+    let factor = bank.spacing(ray) / (2.0 * tan).to_degrees();
+    effect.value = factor * values[1];
+    effect.by_wavelength = effect.value;
+    effect.by_parameters[1] = factor;
+    effect
+}
+
+#[cfg(test)]
+mod tests;

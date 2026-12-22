@@ -22,14 +22,16 @@ use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
 };
 use crate::reflections::{reflections, smallest_spacing};
-use crate::sampling::{self, Nodes};
+use crate::sampling::{self, Bins, Nodes};
 use crate::shapes::{Analytic, PeakShape, Symmetric};
 use crate::terms::{
-    Condition, Effect, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape, Term,
-    TermSpec, Terms, Widths,
+    Broadening, Condition, Effect, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray,
+    Shape, Tails, Term, TermSpec, Terms, Widths,
 };
+use crate::tof::{FALL, Pulsed};
 use crate::{
-    ELECTRON, EngineError, FEMTOMETRE, Radiation, anomalous, neutron, unsupported, upstream,
+    ELECTRON, EngineError, FEMTOMETRE, Radiation, TimeOfFlight, anomalous, neutron, unsupported,
+    upstream,
 };
 
 /// Free cell lengths stay within this fraction of their value, angles within one degree.
@@ -308,14 +310,18 @@ struct Placed {
     ray: Ray,
     shift: Effect,
     position: f64,
-    /// Where the profile shape stops spreading it.
-    end: f64,
+    /// Over which the profile shape spreads it.
+    span: [f64; 2],
 }
 
-/// Variance (deg²) of a Gaussian a tenth of the mean step wide, far below what the data can show.
+/// Variance of a Gaussian a tenth of the mean step wide, or of the least one of a bank, whose steps
+/// grow; far below what the data can show.
 fn variance_floor(setup: &Setup) -> f64 {
     let x = &setup.data.two_theta;
-    let step = (x[x.len() - 1] - x[0]) / (x.len() - 1) as f64;
+    let step = match TimeOfFlight::of(setup) {
+        None => (x[x.len() - 1] - x[0]) / (x.len() - 1) as f64,
+        Some(_) => (x.windows(2).map(|pair| pair[1] - pair[0])).fold(f64::INFINITY, f64::min),
+    };
     (0.1 * step).powi(2) / (8.0 * std::f64::consts::LN_2)
 }
 
@@ -323,6 +329,10 @@ fn variance_floor(setup: &Setup) -> f64 {
 type Shapes = (Vec<Box<dyn Shape>>, Vec<usize>);
 
 fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
+    if let Some(TimeOfFlight { pulse: shape, .. }) = TimeOfFlight::of(setup) {
+        let pulsed = Pulsed { floor, shape };
+        return Ok((vec![Box::new(pulsed)], vec![0; setup.phases.len()]));
+    }
     let analytic = |shape: &PeakShape, owner: &str| -> Box<dyn Shape> {
         Box::new(Analytic {
             shape: shape.clone(),
@@ -374,6 +384,8 @@ struct Peaks {
     position: Vec<f64>,
     intensity: Vec<f64>,
     widths: Vec<Widths>,
+    /// On an axis of times.
+    tails: Vec<Tails>,
     shift: Vec<Effect>,
     /// Index in [`PhaseModel::anomalous`].
     set: Vec<usize>,
@@ -391,22 +403,26 @@ struct Peaks {
     scale: Vec<f64>,
     /// Of the Bragg angle 2θ (degrees).
     d_bragg_d_spacing: Vec<f64>,
+    /// Relative change of the wavelength.
+    d_wave_d_spacing: Vec<f64>,
 }
 
 /// Derivatives by a component of a propagation vector. All but that of the d-spacing are at
-/// constant 2θ, and that of the factor is relative.
+/// constant 2θ and wavelength, and that of the factor is relative.
 #[derive(Clone, Copy, Default)]
 struct Turn {
     d_spacing: f64,
     factor: f64,
     shift: f64,
-    widths: [f64; 2],
+    broadening: Broadening,
 }
 
 /// One line over the angles the profile shape spreads it.
 struct Arc {
     position: f64,
-    end: f64,
+    span: [f64; 2],
+    /// By how much this lowers it, at the most, as if it were wider.
+    lowered: f64,
     /// Of both halves.
     fwhm: [f64; 2],
     /// How far the depth of the specimen takes it further, with its sign.
@@ -429,11 +445,11 @@ impl Arc {
     }
 
     fn low(&self) -> f64 {
-        self.position.min(self.end) + self.depth.min(0.0)
+        self.span[0] + self.depth.min(0.0)
     }
 
     fn high(&self) -> f64 {
-        self.position.max(self.end) + self.depth.max(0.0)
+        self.span[1] + self.depth.max(0.0)
     }
 }
 
@@ -784,7 +800,7 @@ impl<'a> Model<'a> {
             )));
         }
         let floor = variance_floor(setup);
-        let terms = Terms::new(setup, floor);
+        let terms = Terms::new(setup, floor)?;
         let (shapes, shape_of) = shapes(setup, floor)?;
         let mut entries = BTreeMap::new();
         let mut twice = None;
@@ -1168,14 +1184,34 @@ impl<'a> Model<'a> {
         LatticeBounds::new(&current, lower, upper).map_err(upstream)
     }
 
-    /// Every reflection any emission line can bring below 2θ = `high` within the lattice bounds.
-    fn generate(&mut self, params: &Params, high: f64) -> Result<(), EngineError> {
-        let lines = self.lines(params)?;
+    /// The lines, and 2θ, of the shortest d-spacing that comes within `margin` of the data: above
+    /// the largest angle, or before the first time.
+    fn edge(&self, params: &Params, margin: f64) -> Result<(Vec<Line>, f64), EngineError> {
+        let x = &self.setup.data.two_theta;
+        let mut lines = self.lines(params)?;
+        let Some(bank) = self.terms.bank() else {
+            return Ok((lines, (x[x.len() - 1] + margin).min(HIGHEST)));
+        };
+        let values = self.values(params)?;
+        let d = bank.arriving(x[0] - margin, self.terms.of_bank(&values.terms))?;
+        for line in &mut lines {
+            line.wavelength = bank.wavelength(d);
+        }
+        Ok((lines, bank.two_theta()))
+    }
+
+    /// Every reflection any emission line can bring up to `edge` within the lattice bounds.
+    fn generate(
+        &mut self,
+        params: &Params,
+        (lines, high): (&[Line], f64),
+    ) -> Result<(), EngineError> {
         let shortest = lines
             .iter()
             .map(|l| l.wavelength)
             .fold(f64::INFINITY, f64::min);
-        let shortest = shortest * self.wavelength_bounds(params)?[0] / lines[0].wavelength;
+        let [least, _] = self.wavelength_bounds(params)?;
+        let shortest = shortest * least / self.lines(params)?[0].wavelength;
         for p in 0..self.phases.len() {
             let bounds = self.lattice_bounds(p, params)?;
             let values = self.lattice_values(p, params)?;
@@ -1240,16 +1276,19 @@ impl<'a> Model<'a> {
     pub fn with_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
         self.check_conditions(params)?;
         let x = &self.setup.data.two_theta;
-        let last = x[x.len() - 1];
-        let mut margin = 1.0;
+        // The first margin, and the last.
+        let (mut margin, most) = match self.terms.bank() {
+            None => (1.0, HIGHEST - x[x.len() - 1]),
+            Some(_) => (0.02 * x[0], 0.5 * x[0]),
+        };
         loop {
-            let high = (last + margin).min(HIGHEST);
-            self.generate(params, high)?;
-            let reach = self.set_tails(params, high)?;
-            if reach <= margin || high >= HIGHEST {
+            let (lines, high) = self.edge(params, margin)?;
+            self.generate(params, (&lines, high))?;
+            let reach = self.set_tails(params, (&lines, high))?;
+            if reach <= margin || margin >= most {
                 break;
             }
-            margin = (2.0 * margin).max(reach);
+            margin = (2.0 * margin).max(reach).min(most);
         }
         // Half the limit, so that a small change of the parameters calls for no new reflection.
         let keep: Vec<_> = (self.phases.iter())
@@ -1277,7 +1316,12 @@ impl<'a> Model<'a> {
         self.check_conditions(params)?;
         let x = &self.setup.data.two_theta;
         // The shift between a line's Bragg angle and its place stays below a degree.
-        self.generate(params, (x[x.len() - 1] + 1.0).min(HIGHEST))?;
+        let margin = match self.terms.bank() {
+            None => 1.0,
+            Some(_) => 0.02 * x[0],
+        };
+        let (lines, high) = self.edge(params, margin)?;
+        self.generate(params, (&lines, high))?;
         let keep = (0..self.phases.len()).map(|p| {
             let kept = self.inside(p, params)?.into_iter();
             Ok(kept
@@ -1336,7 +1380,7 @@ impl<'a> Model<'a> {
         self.dense = self.dense(params, 1.0)?;
         self.nodes = Nodes::new(
             &self.setup.data.two_theta,
-            self.setup.sampling,
+            Bins::of(self.setup),
             self.dense.count,
             &self.dense.points,
         )?;
@@ -1384,9 +1428,13 @@ impl<'a> Model<'a> {
         Ok(ranges)
     }
 
-    /// Set [`PhaseModel::tails`]. Returns how far (degrees) above the data the strongest
-    /// reflection would still reach the limit, its width and factor taken at 2θ = `high`.
-    fn set_tails(&mut self, params: &Params, high: f64) -> Result<f64, EngineError> {
+    /// Set [`PhaseModel::tails`]. Returns how far beyond the data the strongest reflection would
+    /// still reach the limit, its width and factor taken at the edge.
+    fn set_tails(
+        &mut self,
+        params: &Params,
+        (edge, high): (&[Line], f64),
+    ) -> Result<f64, EngineError> {
         let x = &self.setup.data.two_theta;
         let (start, last) = (x[0], x[x.len() - 1]);
         let at = self.values(params)?;
@@ -1433,18 +1481,22 @@ impl<'a> Model<'a> {
                         && arc.high() <= last
                     {
                         // No mixture of a Gaussian and a Lorentzian is lower.
-                        let width = arc.mean() + arc.high() - arc.low();
+                        let width = arc.mean() + arc.lowered;
                         let height = 2.0 * area / (std::f64::consts::PI * width);
                         highest = highest.max(height * self.excess(&ray, 0.0, &at)?);
                     }
-                    let angle = |d| ray_at(d).map(|ray| ray.two_theta);
+                    let place = |d| ray_at(d).map(|ray| self.unshifted(&ray, &at));
                     // Where the line is nearest to the data. Beyond 180° it does not exist.
-                    let Some(lowest) = angle(long) else {
+                    let (first, second) = match self.terms.bank() {
+                        None => (long, short),
+                        Some(_) => (short, long),
+                    };
+                    let Some(lowest) = place(first) else {
                         continue;
                     };
-                    let nearest = match angle(short) {
-                        _ if lowest > last => long,
-                        Some(top) if top < start => short,
+                    let nearest = match place(second) {
+                        _ if lowest > last => first,
+                        Some(top) if top < start => second,
                         _ => {
                             tail[r] = f64::INFINITY;
                             continue;
@@ -1465,7 +1517,7 @@ impl<'a> Model<'a> {
                 if first >= indices.len() {
                     continue;
                 }
-                for (l, &line) in lines.iter().enumerate() {
+                for (l, &line) in edge.iter().enumerate() {
                     let top = strength(l).iter().copied().fold(0.0, f64::max);
                     let ray = |hkl| Ray {
                         phase: p,
@@ -1483,12 +1535,13 @@ impl<'a> Model<'a> {
                         .map_or(indices[first], |(_, &hkl)| hkl);
                     let ray = ray(hkl);
                     let [low, high] = self.fwhm(&ray, &at)?;
+                    let after = self.pulse_span(&ray, &at).map_or(0.0, |[_, after]| after);
                     let factor = match areas {
                         true => 1.0,
                         false => self.terms.intensity(&ray, &at.terms).value,
                     };
                     let weight = scale * line.weight / reference.weight;
-                    strongest.push((ray, weight * top * factor * 0.5 * (low + high)));
+                    strongest.push((ray, weight * top * factor * 0.5 * (low + high), after));
                 }
             }
             tails.push(tail);
@@ -1500,7 +1553,7 @@ impl<'a> Model<'a> {
             return Ok(f64::INFINITY);
         }
         let mut furthest = 0.0f64;
-        for (ray, area) in strongest {
+        for (ray, area, after) in strongest {
             let square = area / (std::f64::consts::PI * TAIL * highest);
             let (mut reach, mut before) = (square.sqrt(), 0.0);
             // Heavier tails reach further, where they exceed a Lorentzian by more.
@@ -1508,7 +1561,7 @@ impl<'a> Model<'a> {
                 before = reach;
                 reach = (square * self.excess(&ray, reach, &at)?).sqrt();
             }
-            furthest = furthest.max(reach);
+            furthest = furthest.max(reach + after);
         }
         Ok(furthest)
     }
@@ -1552,6 +1605,20 @@ impl<'a> Model<'a> {
         (source, line): (usize, Line),
         d: f64,
     ) -> Option<Ray> {
+        if let Some(bank) = self.terms.bank() {
+            return Some(Ray {
+                phase: p,
+                hkl,
+                magnetic,
+                cell,
+                line: Line {
+                    wavelength: bank.wavelength(d),
+                    ..line
+                },
+                source,
+                two_theta: bank.two_theta(),
+            });
+        }
         let sine = line.wavelength / (2.0 * d);
         (sine < 1.0).then(|| Ray {
             phase: p,
@@ -1567,22 +1634,59 @@ impl<'a> Model<'a> {
     /// `None` where the profile shape is not defined.
     fn place(&self, ray: Ray, values: &Values) -> Option<Placed> {
         let shift = self.terms.shift(&ray, &values.terms);
-        let position = ray.two_theta + shift.value;
-        self.end(ray.phase, position, values).map(|end| Placed {
+        let position = self.base(&ray) + shift.value;
+        self.span(&ray, position, values).map(|span| Placed {
             ray,
             shift,
             position,
-            end,
+            span,
         })
     }
 
-    /// How far the profile shape spreads a line at `position`; `None` where it is not defined.
-    fn end(&self, phase: usize, position: f64, values: &Values) -> Option<f64> {
+    /// What a line's place is counted from: its Bragg angle; on an axis of times the shift is all.
+    fn base(&self, ray: &Ray) -> f64 {
+        match self.terms.bank() {
+            None => ray.two_theta,
+            Some(_) => 0.0,
+        }
+    }
+
+    /// Place of a line without what the specimen shifts.
+    fn unshifted(&self, ray: &Ray, values: &Values) -> f64 {
+        match self.terms.bank() {
+            None => ray.two_theta,
+            Some(_) => self.terms.shift(ray, &values.terms).value,
+        }
+    }
+
+    /// `ray` at its observed place, as its widths need it.
+    fn shifted(&self, ray: &Ray, position: f64) -> Ray {
+        Ray {
+            two_theta: match self.terms.bank() {
+                None => position,
+                Some(_) => ray.two_theta,
+            },
+            ..ray.clone()
+        }
+    }
+
+    /// First and last time of the pulse around a line's position.
+    fn pulse_span(&self, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
+        let bank = self.terms.bank()?;
+        let tails = self.terms.tails(ray, &values.terms)?;
+        bank.pulse().span(&tails)
+    }
+
+    /// Over which the profile shape spreads a line at `position`; `None` where it is not defined.
+    fn span(&self, ray: &Ray, position: f64, values: &Values) -> Option<[f64; 2]> {
+        if self.terms.bank().is_some() {
+            let inside = (position > 0.0).then(|| self.pulse_span(ray, values));
+            return inside.flatten().map(|span| span.map(|t| position + t));
+        }
         let inside = position > 0.0 && position < 180.0;
-        let k = self.shape_of[phase];
-        inside
-            .then(|| self.shapes[k].end(position, &values.shapes[k]))
-            .flatten()
+        let k = self.shape_of[ray.phase];
+        let end = inside.then(|| self.shapes[k].end(position, &values.shapes[k]));
+        (end.flatten()).map(|end| [position.min(end), position.max(end)])
     }
 
     /// Of a line at the angle of `ray`, from all terms together: one alone may be negative.
@@ -1618,18 +1722,22 @@ impl<'a> Model<'a> {
 
     fn arc(&self, placed: Placed, values: &Values) -> Result<Arc, EngineError> {
         let Placed {
-            ray, position, end, ..
+            ray,
+            position,
+            span,
+            ..
         } = placed;
         let depth = self.terms.depth(&ray, &values.terms);
-        let shifted = Ray {
-            two_theta: position,
-            ..ray
-        };
-        let fwhm = self.fwhm(&shifted, values)?;
+        let fwhm = self.fwhm(&self.shifted(&ray, position), values)?;
         let narrow = fwhm[0].min(fwhm[1]);
         Ok(Arc {
             position,
-            end,
+            span,
+            lowered: match self.terms.bank() {
+                None => span[1] - span[0] + depth.as_ref().map_or(0.0, |(d, _)| d.reach().abs()),
+                // The exponentials alone are at least as high as 1 over their decay times.
+                Some(_) => 0.5 * std::f64::consts::PI * (span[1] - span[0]) / FALL,
+            },
             fwhm,
             depth: depth.as_ref().map_or(0.0, |(depth, _)| depth.reach()),
             layers: depth.map_or(0.0, |(depth, _)| depth.layers(narrow)),
@@ -2093,18 +2201,19 @@ impl<'a> Model<'a> {
                             .collect(),
                     };
                     for (factor, shift) in layers {
-                        let position = ray.two_theta + shift.value;
-                        if self.end(p, position, &at).is_none() {
+                        let position = self.base(&ray) + shift.value;
+                        if self.span(&ray, position, &at).is_none() {
                             continue;
                         }
-                        peaks
-                            .d_bragg_d_spacing
-                            .push((-2.0 * tan(ray.two_theta) / d).to_degrees());
-                        let shifted = Ray {
-                            two_theta: position,
-                            ..ray.clone()
+                        let (d_bragg, d_wave) = match self.terms.bank() {
+                            None => ((-2.0 * tan(ray.two_theta) / d).to_degrees(), 0.0),
+                            Some(_) => (0.0, 1.0 / d),
                         };
+                        peaks.d_bragg_d_spacing.push(d_bragg);
+                        peaks.d_wave_d_spacing.push(d_wave);
+                        let shifted = self.shifted(&ray, position);
                         peaks.widths.push(self.widths(&shifted, &at)?);
+                        peaks.tails.extend(self.terms.tails(&shifted, &at.terms));
                         peaks.position.push(position);
                         peaks.shift.push(shift);
                         peaks.intensity.push(scale * factor.value * strength);
@@ -2174,13 +2283,8 @@ impl<'a> Model<'a> {
                         self.terms.intensity(&own, &at.terms).value
                     }
                 };
-                let widths = self.terms.widths(
-                    &Ray {
-                        two_theta: peaks.position[peak],
-                        ..ray.clone()
-                    },
-                    &at.terms,
-                );
+                let shifted = self.shifted(&ray, peaks.position[peak]);
+                let widths = self.terms.widths(&shifted, &at.terms);
                 [
                     match given {
                         true => 1.0,
@@ -2203,7 +2307,8 @@ impl<'a> Model<'a> {
                     slopes[0] / intensity
                 },
                 shift: slopes[1],
-                widths: [slopes[2], slopes[3]],
+                // The pulse knows no indices.
+                broadening: [slopes[2], slopes[3], 0.0, 0.0, 0.0],
             }
         });
         Ok(turns)
@@ -2215,10 +2320,20 @@ impl<'a> Model<'a> {
 
     /// Several nodes for the points near a line, `margin` FWHM included.
     fn dense(&self, params: &Params, margin: f64) -> Result<Dense, EngineError> {
-        let sampling = self.setup.sampling;
+        let bins = Bins::of(self.setup);
         let x = &self.setup.data.two_theta;
         let arcs = self.arcs(params)?;
-        let narrowest = arcs.iter().map(Arc::narrow).fold(f64::INFINITY, f64::min);
+        // A bank has the narrowest lines and bins together, but not in proportion.
+        let counts = match self.terms.bank() {
+            None => {
+                let narrowest = arcs.iter().map(Arc::narrow).fold(f64::INFINITY, f64::min);
+                sampling::count(bins, x[0], narrowest)?
+            }
+            Some(_) => (arcs.iter())
+                .filter(|arc| x[0] <= arc.high() && arc.low() <= x[x.len() - 1])
+                .map(|arc| sampling::count(bins, arc.position, arc.narrow()))
+                .try_fold(1, |most, count| Ok::<_, EngineError>(most.max(count?)))?,
+        };
         let layers = arcs.iter().map(|arc| arc.layers).fold(0.0, f64::max);
         let layers = (layers * (1.0 + 0.25 * margin)).ceil() as usize;
         if layers > MOST_LAYERS {
@@ -2228,13 +2343,14 @@ impl<'a> Model<'a> {
             )));
         }
         let mut dense = Dense {
-            count: sampling::count(sampling, narrowest)?,
+            count: counts,
             points: vec![false; x.len()],
             layers,
         };
         if dense.count > 1 {
             for line in arcs {
-                let reach = sampling::reach(sampling, line.wide()) + margin * line.wide();
+                let reach =
+                    sampling::reach(bins, line.position, line.wide()) + margin * line.wide();
                 let first = x.partition_point(|&x| x < line.low() - reach);
                 let end = x.partition_point(|&x| x <= line.high() + reach);
                 dense.points[first..end].fill(true);
@@ -2305,7 +2421,7 @@ impl<'a> Model<'a> {
             .into_iter()
             .filter(|arc| inside.contains(&arc.position))
             .map(|arc| {
-                let span = (arc.end - arc.position).abs() / arc.narrow();
+                let span = (arc.span[1] - arc.span[0]) / arc.narrow();
                 (span, arc.position)
             })
             .max_by(|a, b| a.0.total_cmp(&b.0));
@@ -2504,19 +2620,40 @@ impl<'a> Model<'a> {
             .iter()
             .zip(&turning)
             .map(|(&slot, turning)| {
-                let slope = |effect: &Effect, owner: usize| match slot {
+                let slope = |effect: &Effect, peak: usize| match slot {
                     Slot::Term(i) => effect.by_parameters[i],
-                    Slot::Lattice(p, j) if p == owner => by_lattice(&effect.by_cell, p, j),
+                    Slot::Lattice(p, j) if p == peaks.owner[peak].0 => {
+                        let independent = self.phases[p].lattice_names.len();
+                        let d_spacing = d_spacings[p][peaks.owner[peak].1 * independent + j];
+                        by_lattice(&effect.by_cell, p, j)
+                            + effect.by_wavelength * peaks.d_wave_d_spacing[peak] * d_spacing
+                    }
                     Slot::Wavelength => effect.by_wavelength / wavelength,
+                    Slot::Wave(..) => {
+                        effect.by_wavelength
+                            * peaks.d_wave_d_spacing[peak]
+                            * turning[peak].d_spacing
+                    }
                     _ => 0.0,
                 };
-                let slopes: Vec<[f64; 2]> = match slot {
-                    Slot::Wave(..) => turning.iter().map(|turn| turn.widths).collect(),
-                    _ => (peaks.widths.iter().zip(&peaks.owner))
-                        .map(|(w, &(p, _))| [&w.variance, &w.lorentzian].map(|part| slope(part, p)))
-                        .collect(),
-                };
-                slopes.iter().any(|s| *s != [0.0; 2]).then(|| {
+                let slopes: Vec<Broadening> = (0..peaks.owner.len())
+                    .map(|peak| {
+                        let widths = &peaks.widths[peak];
+                        let [variance, lorentzian] =
+                            [&widths.variance, &widths.lorentzian].map(|part| slope(part, peak));
+                        let [rise, fall, share] = peaks.tails.get(peak).map_or([0.0; 3], |tails| {
+                            [&tails.rise, &tails.fall, &tails.share].map(|part| slope(part, peak))
+                        });
+                        let mut all = [variance, lorentzian, rise, fall, share];
+                        if let Some(turn) = turning.get(peak) {
+                            all.iter_mut()
+                                .zip(turn.broadening)
+                                .for_each(|(a, b)| *a += b);
+                        }
+                        all
+                    })
+                    .collect();
+                slopes.iter().any(|s| *s != Broadening::default()).then(|| {
                     broadening.push(slopes);
                     broadening.len() - 1
                 })
@@ -2539,6 +2676,10 @@ impl<'a> Model<'a> {
                     position: &peaks.position[start..end],
                     intensity: &peaks.intensity[start..end],
                     widths: &peaks.widths[start..end],
+                    tails: match peaks.tails.as_slice() {
+                        [] => &[],
+                        tails => &tails[start..end],
+                    },
                     broadening: &broadening,
                 },
                 values,
@@ -2705,14 +2846,18 @@ impl<'a> Model<'a> {
                         };
                         let factor = &peaks.factor[peak];
                         let d_bragg = peaks.d_bragg_d_spacing[peak] * d_spacing;
+                        let d_wave = peaks.d_wave_d_spacing[peak] * d_spacing;
                         let shift = &peaks.shift[peak];
-                        let d_factor =
-                            by_lattice(&factor.by_cell, p, j) + factor.by_two_theta * d_bragg;
+                        let d_factor = by_lattice(&factor.by_cell, p, j)
+                            + factor.by_two_theta * d_bragg
+                            + factor.by_wavelength * d_wave;
                         (
                             peaks.scale[p]
                                 * (d_factor * peaks.strength[peak]
                                     + factor.value * peaks.gain[peak] * structure),
-                            d_bragg * (1.0 + shift.by_two_theta) + by_lattice(&shift.by_cell, p, j),
+                            d_bragg * (1.0 + shift.by_two_theta)
+                                + shift.by_wavelength * d_wave
+                                + by_lattice(&shift.by_cell, p, j),
                         )
                     });
                     widen(&mut values, w);
@@ -2723,13 +2868,18 @@ impl<'a> Model<'a> {
                         let turn = &turning[w][peak];
                         let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
                         let d_bragg = peaks.d_bragg_d_spacing[peak] * turn.d_spacing;
-                        let d_factor = factor.value * turn.factor + factor.by_two_theta * d_bragg;
+                        let d_wave = peaks.d_wave_d_spacing[peak] * turn.d_spacing;
+                        let d_factor = factor.value * turn.factor
+                            + factor.by_two_theta * d_bragg
+                            + factor.by_wavelength * d_wave;
                         let structure = structural(peak, p, r, slot);
                         (
                             peaks.scale[p]
                                 * (d_factor * peaks.strength[peak]
                                     + factor.value * peaks.gain[peak] * structure),
-                            d_bragg * (1.0 + shift.by_two_theta) + turn.shift,
+                            d_bragg * (1.0 + shift.by_two_theta)
+                                + shift.by_wavelength * d_wave
+                                + turn.shift,
                         )
                     });
                     widen(&mut values, w);
@@ -2829,6 +2979,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::PulseShape;
     use crate::made::Made;
     use crate::shapes::{Asymmetry, Split};
     use crate::{
@@ -2898,6 +3049,16 @@ mod tests {
         if let Some(debye) = params.get_mut("pattern/background/debye1") {
             debye.value = 40.0;
         }
+        check_params(setup, params, intensities, structural, 1.0e-3);
+    }
+
+    fn check_params(
+        setup: &Setup,
+        params: Params,
+        intensities: &Intensities,
+        structural: bool,
+        limit: f64,
+    ) {
         let model = Model::new(setup)
             .unwrap()
             .with_reflections(&params)
@@ -2928,21 +3089,155 @@ mod tests {
                 let moved = model.evaluate(&moved, &intensities, &[]).unwrap();
                 model.filtered(moved).y
             };
-            let (up, down) = (at(1.0), at(-1.0));
+            let difference = |sign: f64| -> Vec<f64> {
+                let (up, down) = (at(sign), at(-sign));
+                let pairs = up.iter().zip(&down);
+                pairs.map(|(u, d)| (u - d) / (2.0 * sign * step)).collect()
+            };
+            let up = at(1.0);
             let analytic = &analytic.columns[0].values;
-            let numeric = up.iter().zip(&down).map(|(u, d)| (u - d) / (2.0 * step));
+            // The error of the plain difference grows with the square of the step.
+            let numeric: Vec<f64> = match limit < 1.0e-3 {
+                false => difference(1.0),
+                true => (difference(1.0).iter().zip(difference(2.0)))
+                    .map(|(once, twice)| (4.0 * once - twice) / 3.0)
+                    .collect(),
+            };
             let largest = analytic.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-            let worst = numeric
+            let worst = (numeric.iter())
                 .zip(analytic)
                 .map(|(n, a)| (n - a).abs())
                 .fold(0.0, f64::max);
             println!("{name:<24} {:.1e}", worst / largest);
             let rounding = 1.0e-13 * up.iter().fold(0.0f64, |m, v| m.max(v.abs())) / step;
-            if worst.is_nan() || worst > 1.0e-3 * largest + rounding {
+            if worst.is_nan() || worst > limit * largest + rounding {
                 failed.push(name.clone());
             }
         }
         assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// A bank whose phases have broadening, texture, extinction and shifts of their own.
+    fn bank(bins: Option<f64>, pulse: PulseShape) -> (Setup, Params) {
+        let mut setup = scattering(setup(Sampling::Point));
+        setup.radiation = Radiation::Neutron;
+        let time: Vec<f64> = (0..900).map(|i| 11000.0 * 1.0007f64.powi(i)).collect();
+        setup.data = Arc::new(hrpd_io::Pattern {
+            intensity: vec![100.0; time.len()],
+            two_theta: time,
+            sigma: None,
+        });
+        setup.lines.truncate(1);
+        (setup.axial, setup.radius_mm) = (None, None);
+        let spec = TimeOfFlight {
+            relative_bins: bins,
+            spectrum: Some(crate::IncidentSpectrum::Table(vec![
+                [9000.0, 700.0],
+                [13000.0, 1000.0],
+                [23000.0, 400.0],
+            ])),
+            absorption: Some(crate::BeamAbsorption::Cylinder {
+                mu_r: 0.2,
+                per_angstrom: 0.3,
+            }),
+            ..TimeOfFlight::new(90.0, 5000.0, pulse)
+        };
+        let phase = 0;
+        let specs = [
+            TermSpec::TimeOfFlight(spec),
+            TermSpec::March {
+                phase,
+                direction: [0, 0, 1],
+                axis: crate::TextureAxis::ScatteringVector,
+                r: 0.8,
+            },
+            TermSpec::Strain {
+                phase,
+                strain: 1.0e-3,
+                mixing: 0.4,
+            },
+            TermSpec::Size {
+                phase,
+                diameter: 2000.0,
+                mixing: 0.6,
+                shape: crate::SizeShape::Quadratic,
+                extra: Vec::new(),
+            },
+            TermSpec::HklShifts {
+                phase,
+                shifts: vec![crate::HklShift::Form(2)],
+            },
+            TermSpec::Extinction {
+                phase,
+                model: ExtinctionModel::Sabine,
+                start: 1.0,
+            },
+        ];
+        setup.terms = (specs.iter())
+            .map(|spec| spec.build(&setup.phases).unwrap())
+            .collect();
+        let mut params = initial_parameters(&setup).unwrap();
+        let mut set = |name: &str, value: f64| params.get_mut(name).unwrap().value = value;
+        set("g/scale", 1.0);
+        for (name, value) in [
+            ("zero", -4.0),
+            ("difA", 3.0),
+            ("difB", 2.0),
+            ("sigma0", 5.0),
+            ("sigma1", 25.0),
+            ("sigma2", 1.0),
+            ("gamma0", 1.0),
+            ("gamma1", 2.0),
+            ("gamma2", 0.3),
+        ] {
+            set(&format!("pattern/{name}"), value);
+        }
+        if pulse == PulseShape::Crossover {
+            set("pattern/zero_e", 7.0);
+            set("pattern/difC_e", 4990.0);
+            set("pattern/crossover", 0.4);
+        }
+        for (i, (_, param)) in (params.iter_mut())
+            .filter(|(name, _)| name.contains("/shift_"))
+            .enumerate()
+        {
+            param.value = 0.02 + 0.003 * i as f64;
+        }
+        (setup, params)
+    }
+
+    fn check_bank(pulse: PulseShape) {
+        for bins in [None, Some(7.0e-4)] {
+            let (setup, params) = bank(bins, pulse);
+            check_params(&setup, params, &Intensities::Structure, true, 1.0e-6);
+        }
+        let (setup, params) = bank(None, pulse);
+        check_params(&setup, params, &Intensities::Extracted(&[]), false, 1.0e-6);
+    }
+
+    #[test]
+    fn back_to_back_derivatives_match_finite_differences() {
+        check_bank(PulseShape::BackToBack);
+    }
+
+    #[test]
+    fn ikeda_carpenter_derivatives_match_finite_differences() {
+        check_bank(PulseShape::IkedaCarpenter);
+    }
+
+    #[test]
+    fn crossover_derivatives_match_finite_differences() {
+        check_bank(PulseShape::Crossover);
+    }
+
+    #[test]
+    fn derivatives_of_a_magnetic_wave_in_a_bank_match_finite_differences() {
+        let (mut setup, mut params) = bank(None, PulseShape::BackToBack);
+        setup.phases[0].magnetic = Some(magnetic(&[[0.21, 0.13, 0.32]], true));
+        for (name, param) in initial_parameters(&setup).unwrap() {
+            params.entry(name).or_insert(param);
+        }
+        check_params(&setup, params, &Intensities::Structure, true, 1.0e-6);
     }
 
     /// Bins as wide as the data step, which is about half the FWHM.
