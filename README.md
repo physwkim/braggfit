@@ -15,6 +15,12 @@ scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimen
 scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
 ```
 
+`sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
+such as mythen-reduce writes, and the model is averaged over each bin.
+
+Rebin mythen-reduce data to 0.010° before refining: at 0.003° neighbouring bins of a merged 4B pattern
+correlate by 0.4 and the esds are too small by a factor of about 1.3; at 0.010° the correlation is 0.07.
+
 Exit code 0 is converged, 2 is any other refinement status, 1 is an error. A converged fit also
 ends with 2 and `NOT A SOLUTION` when the peaks leave more than half of the misfit of the bare
 background: the cell, the zero or the structure is wrong. `unexplained` prints that share.
@@ -27,12 +33,13 @@ Known limits:
 - Lattice bounds are enforced; bounds on other parameters are only checked afterwards.
 - The form factors carry no anomalous terms f′ and f″.
 - The axial profile is accurate to 0.1 % of the peak height only while its span at the lowest line is
-  below 14 times the FWHM (PhaseSmith integrates it with a fixed 48 points).
-- The model is evaluated at the bin centres, not averaged over the bin. With 0.010° bins and a
-  0.0105° FWHM this moves x(B) of LaB6 by -0.0014 and its Uiso by +0.0005; with 0.003° bins by nothing.
-- Esds assume independent bins. At 0.003° neighbouring bins of a merged 4B pattern correlate by 0.4,
-  and the esds are too small by a factor of about 1.3.
+  below 14 times the FWHM (PhaseSmith integrates it with a fixed 48 points). A refinement
+  above that prints a warning.
+- Esds assume independent bins and are not scaled for correlation.
+- mythen-reduce shifts single lines by about 0.05–0.1 mdeg, depending on where its grid starts. In the
+  simulated 4B pattern this moves `a` by about ±1 ppm, over ten times the esd.
+- Bins wider than three times the narrowest FWHM are refused.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
-  to 0.5 esd. Tails of reflections outside the data are left out, so end the data between lines.
+  to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.
 
 MIT OR Apache-2.0.
