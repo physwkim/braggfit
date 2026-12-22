@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Refine public patterns, which are not part of the repository, and compare with published values.
-About two minutes for all sets.
+About one minute for all sets on 32 cores.
 
   python3 -I scripts/validate-public.py <directory> [--keep DIR] [pbso4] [lab6] [nac] [capillary] [cpd] [ceo2]
 
@@ -219,8 +219,8 @@ class Run:
             path.with_suffix(".log").write_text(done.stdout + done.stderr)
             return name, Fit(done.stdout + done.stderr, time.monotonic() - start, done.returncode)
 
-        # Each refinement uses up to 8 threads.
-        with ThreadPoolExecutor(max(1, os.cpu_count() // 8)) as pool:
+        # Each refinement has up to 8 threads and keeps two to four of them busy.
+        with ThreadPoolExecutor(max(1, os.cpu_count() // 4)) as pool:
             self.fits = dict(pool.map(one, ((name, text) for name, text in self.jobs.items() if not callable(text))))
             later = [(name, text(self.fits)) for name, text in self.jobs.items() if callable(text)]
             self.fits.update(pool.map(one, later))
