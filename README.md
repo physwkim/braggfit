@@ -14,7 +14,9 @@ $hrpd lebail   <project.toml>
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
 ```
 
-Exit code 0 is converged, 2 is any other refinement status, 1 is an error.
+Exit code 0 is converged, 2 is any other refinement status, 1 is an error. A converged fit also
+ends with 2 and `NOT A SOLUTION` when the peaks leave more than half of the misfit of the bare
+background: the cell, the zero or the structure is wrong. `unexplained` prints that share.
 
 Known limits:
 

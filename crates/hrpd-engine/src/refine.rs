@@ -286,7 +286,9 @@ fn refine(
     let factors = RFactors::new(
         &setup.data.intensity,
         &fit.point.y,
+        &fit.point.detail,
         &sigma,
+        relative,
         fit.active.len(),
     );
     let size = fit.active.len();

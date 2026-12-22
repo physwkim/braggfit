@@ -50,6 +50,10 @@ struct Refine {
     data: Option<PathBuf>,
 }
 
+/// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
+/// or a wrong structure.
+const UNEXPLAINED: f64 = 0.5;
+
 fn open(path: &Path) -> Result<(Input, Project), Error> {
     let input = Input::read(path)?;
     let project = input.project(path.parent().unwrap_or_else(|| Path::new(".")))?;
@@ -168,11 +172,12 @@ fn report(outcome: &Outcome) {
     }
     let f = &outcome.factors;
     println!(
-        "Rp {:.3}%  Rwp {:.3}%  Rexp {:.3}%  chi2 {:.3}  ({} points, {} free)",
+        "Rp {:.3}%  Rwp {:.3}%  Rexp {:.3}%  chi2 {:.3}  unexplained {:.1}%  ({} points, {} free)",
         100.0 * f.rp,
         100.0 * f.rwp,
         100.0 * f.rexp,
         f.chi2,
+        100.0 * f.unexplained,
         f.points,
         f.free
     );
@@ -208,6 +213,13 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
         }
         if !converged {
             println!("the project keeps the values from before this stage");
+            return Ok(ExitCode::from(2));
+        }
+        if outcome.factors.unexplained > UNEXPLAINED {
+            println!(
+                "NOT A SOLUTION: {:.0}% of the peak misfit is left; check the starting cell, zero and structure",
+                100.0 * outcome.factors.unexplained
+            );
             return Ok(ExitCode::from(2));
         }
     }
