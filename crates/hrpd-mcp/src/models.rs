@@ -15,6 +15,10 @@ pub fn corrections() -> Vec<Value> {
         json!({ "capillary": { "mu_r": 0.5 } }),
         json!({ "plate": { "mu_per_cm": 100.0, "thickness_mm": 0.5, "radius_mm": null } }),
         json!({ "roughness": { "p": 0.1, "q": 0.1 } }),
+        json!({ "pitschke": { "c": 0.5, "tau": 0.02 } }),
+        json!({ "offset": { "radius_mm": 200.0 } }),
+        json!("wavelength"),
+        json!({ "line_widths": { "line": 1 } }),
         json!({ "march": {
             "phase": 0, "direction": [0, 0, 1], "axis": "scattering_vector", "r": 0.8,
         } }),
@@ -37,6 +41,7 @@ pub fn corrections() -> Vec<Value> {
             { "rule": { "coefficients": [0, 0, 1], "modulus": 2, "remainder": 0 } },
             { "form": 4 },
         ] } }),
+        json!({ "single": { "phase": 0, "reflections": [[1, 1, 1]] } }),
         json!({ "extinction": { "phase": 0, "model": "sabine", "start": 0.0 } }),
     ]
 }

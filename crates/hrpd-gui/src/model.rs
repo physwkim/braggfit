@@ -2,8 +2,10 @@
 
 use hrpd_engine::{Body, Found, Line, Member, PeakShape, Quantity, Tls, Weighting};
 use hrpd_mcp::view::{self, Centre, Form, Gathered};
-use hrpd_project::Command;
+use hrpd_project::{Command, Snapshot};
 use serde_json::{Value, json};
+
+use crate::cells;
 
 pub type Commands = Result<Vec<Command>, String>;
 
@@ -59,8 +61,49 @@ pub fn set_shape(member: &Member, phase: Option<&str>, shape: Value) -> Commands
     }])
 }
 
-pub fn shape_name(shape: &Value) -> &str {
-    shape["name"].as_str().unwrap_or_default()
+pub fn shape_name(shape: &Value) -> String {
+    let name = shape["name"].as_str().unwrap_or_default().replace('_', " ");
+    match shape.get("asymmetry") {
+        None | Some(Value::Null) => name,
+        Some(_) => format!("{name}, asymmetric"),
+    }
+}
+
+/// `text` is S/L and H/L, or nothing for no axial divergence.
+pub fn set_axial(member: &Member, text: &str) -> Commands {
+    let parts = text
+        .split([' ', ','])
+        .filter(|part| !part.is_empty())
+        .map(cells::parse_value);
+    let axial = match parts.collect::<Result<Vec<_>, _>>()?[..] {
+        [] => None,
+        [s, h] => Some([s, h]),
+        _ => return Err(format!("“{text}” is not S/L and H/L, such as 0.01 0.012")),
+    };
+    Ok(vec![Command::SetAxial {
+        pattern: member.name.clone(),
+        axial,
+    }])
+}
+
+/// An example that the first phase of `member` can take: not every phase has the reflection of
+/// the one for single reflections.
+pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
+    let mut example = example.clone();
+    if example.get("single").is_some() {
+        let angles = &member.setup.data.two_theta;
+        let range = [angles.first(), angles.last()].map(|angle| angle.copied().unwrap_or(0.0));
+        let rows = view::mark_rows(snapshot, &snapshot.params, &member.name, range);
+        let marks = rows.unwrap_or_default().into_iter().next();
+        let marks = marks.map(|(_, marks)| marks).unwrap_or_default();
+        let first = marks
+            .iter()
+            .min_by(|a, b| a.two_theta.total_cmp(&b.two_theta));
+        if let Some(mark) = first {
+            example["single"]["reflections"] = json!([mark.hkl]);
+        }
+    }
+    example
 }
 
 pub fn weighting(weighting: Weighting) -> &'static str {

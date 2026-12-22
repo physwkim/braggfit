@@ -177,6 +177,7 @@ pub fn model(snapshot: &Snapshot) -> Value {
             "lines": setup.lines,
             "radiation": setup.radiation,
             "shape": setup.shape.as_ref().map_or_else(|| json!("default"), |shape| json!(shape)),
+            "axial": setup.axial,
             "sigma_in_data": setup.data.sigma.is_some(),
             "weighting": setup.weighting,
             "weight": member.weight,
@@ -215,6 +216,11 @@ impl Together {
 pub fn shapes() -> Vec<Value> {
     vec![
         json!({ "name": "thompson_cox_hastings" }),
+        json!({
+            "name": "thompson_cox_hastings",
+            "asymmetry": [0.0, 0.0, 0.0, 0.0],
+            "asymmetry_below": 60.0,
+        }),
         json!({ "name": "gaussian" }),
         json!({ "name": "lorentzian" }),
         json!({ "name": "modified_lorentzian" }),

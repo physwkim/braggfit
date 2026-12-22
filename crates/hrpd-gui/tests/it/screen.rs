@@ -191,7 +191,10 @@ impl Screen {
         self.harness.step();
         self.harness
             .key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-        self.harness.get_by_label(field).type_text(text);
+        match text {
+            "" => self.harness.key_press(Key::Delete),
+            text => self.harness.get_by_label(field).type_text(text),
+        }
         self.harness.step();
         self.harness.step();
     }

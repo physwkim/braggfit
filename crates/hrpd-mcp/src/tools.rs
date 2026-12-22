@@ -132,8 +132,14 @@ struct SetModel {
     /// the pattern.
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
-    /// pattern, that of the pattern for a phase.
+    /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
+    /// go with every shape but the split, the triple and the numerical one.
     shape: Option<Value>,
+    /// Axial divergence of a pattern: "none", or {"start": [S/L, H/L]}, half the height of the
+    /// sample and of the receiving slit over the radius, from which pattern/S_L and pattern/H_L
+    /// start. Only with the default shape or thompson_cox_hastings, with asymmetry or without;
+    /// "none" goes with a change to another shape.
+    axial: Option<AxialName>,
     /// How points without a standard uncertainty are weighted.
     weighting: Option<WeightingName>,
     /// How much the pattern counts among several.
@@ -148,9 +154,10 @@ struct SetModel {
     /// excluded too. Their points stay in the project and count nowhere: not in a fit, its
     /// agreement factors, a plot or an exported file. An empty list brings them back.
     excluded: Option<Vec<[f64; 2]>>,
-    /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts); write
-    /// out those that stay, as list_models shows them. `phase` in one is the position in the
-    /// phases of the pattern, from 0.
+    /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts, a
+    /// refinable wavelength, widths of a further emission line, single reflections); write out
+    /// those that stay, as list_models shows them. `phase` in one is the position in the phases of
+    /// the pattern, `line` that in its emission lines, both from 0.
     corrections: Option<Vec<Value>>,
     /// Adds the widths of the instrument from a file, in place of those of another file.
     resolution: Option<ResolutionName>,
@@ -274,6 +281,13 @@ struct LineName {
     weight: Option<f64>,
     /// Full width at half maximum in Å, 0 (sharp) if absent.
     width: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AxialName {
+    None,
+    Start([f64; 2]),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -888,6 +902,7 @@ impl Server {
                 "in_use": model(&snapshot),
                 "together": Together::of(&snapshot),
                 "shapes": shapes(),
+                "axial": ["none", { "start": [0.01, 0.01] }],
                 "corrections": corrections(),
                 "background_parts": background_parts(),
                 "weightings": ["sqrt", "unit", "likelihood"],
@@ -902,7 +917,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, its corrections (absorption, extinction, texture, strain, size, shifts), resolution file, background, weighting, weight, iteration limit or radiation; the symmetry, fixed intensities, scattering curves or scattering lengths of a phase; restraints and rigid bodies. New parameters start fixed."
+        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, its corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections), resolution file, background, weighting, weight, iteration limit or radiation; the symmetry, fixed intensities, scattering curves or scattering lengths of a phase; restraints and rigid bodies. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -923,6 +938,15 @@ impl Server {
                 );
             }
             let mut commands = Vec::new();
+            // Another shape refuses an axial divergence: an old one goes before, a new one comes
+            // after.
+            let axial = |axial| Command::SetAxial {
+                pattern: pattern.clone(),
+                axial,
+            };
+            if let Some(AxialName::None) = asked.axial {
+                commands.push(axial(None));
+            }
             if let Some(shape) = asked.shape {
                 let shape = match shape.as_str() {
                     Some("default") => None,
@@ -937,6 +961,9 @@ impl Server {
                     phase,
                     shape,
                 });
+            }
+            if let Some(AxialName::Start(start)) = asked.axial {
+                commands.push(axial(Some(start)));
             }
             if let Some(weighting) = asked.weighting {
                 commands.push(Command::SetWeighting {

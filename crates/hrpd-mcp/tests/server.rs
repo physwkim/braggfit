@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 
 use hrpd_engine::{
     Amount, BackgroundSpec, Body, Experiment, FormFactor, Interpolation, Line, Listed, Listing,
-    Member, Phase, Quantity, Radiation, Restraint, Sampling, Setup, TermSpec, Weighting,
+    Member, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::{Folders, Http, Opened, Server};
 use hrpd_project::{Author, Command, Method, Origin, Project, Reply};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 const TOKEN: &str = "a-token-for-tests";
@@ -1160,13 +1161,75 @@ fn curve_of_one() -> Value {
     json!({ "gaussians": { "terms": [], "constant": 1.0 } })
 }
 
-/// The names of all commands, as serde lists them for one that does not exist.
-fn commands() -> BTreeSet<String> {
-    let error = serde_json::from_value::<Command>(json!("no such")).unwrap_err();
+/// The names of all variants, as serde lists them for `other`, which does not exist.
+fn variants<T: DeserializeOwned>(other: Value) -> BTreeSet<String> {
+    let error = serde_json::from_value::<T>(other).err().unwrap();
     let error = error.to_string();
     let (_, names) = error.split_once("expected one of").unwrap();
     let names = names.split('`').skip(1).step_by(2);
     names.map(str::to_owned).collect()
+}
+
+fn commands() -> BTreeSet<String> {
+    variants::<Command>(json!("no such"))
+}
+
+/// The kinds that neither a file nor an example stands for would be missing here.
+#[test]
+fn every_correction_shape_and_background_is_offered_and_taken() {
+    let mut experiment = Experiment::clone(&project(60, 5).snapshot().experiment);
+    experiment.patterns[0].setup.lines.push(Line {
+        weight: 0.5,
+        ..Line::sharp(1.0025)
+    });
+    let shared = Project::new(experiment).unwrap();
+    let place = Place::new("offered", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    let row = "0.02 0 0.01 0.01 0.02 0\n";
+    std::fs::write(folder.join("made.irf"), format!("Made up\n{row}{row}")).unwrap();
+    std::fs::write(folder.join("made.xy"), "10 5\n80 5\n").unwrap();
+    let set = |change: Value| {
+        let mut asked = json!({ "base_revision": shared.snapshot().revision });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        let answer = client.call("set_model", asked);
+        answer.unwrap_or_else(|error| panic!("{change}: {error}"));
+        client.call("list_models", json!({})).unwrap()
+    };
+    let kind = |spec: &Value| match spec {
+        Value::String(name) => name.clone(),
+        spec => spec.as_object().unwrap().keys().next().unwrap().clone(),
+    };
+    let offered = client.call("list_models", json!({})).unwrap();
+    let list = |what: &str| offered[what].as_array().unwrap().clone();
+
+    let mut taken = BTreeSet::new();
+    for example in list("corrections") {
+        let shown = set(json!({ "corrections": [example] }));
+        assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
+        taken.insert(kind(&example));
+    }
+    let shown = set(json!({ "corrections": [], "resolution": { "path": "made.irf", "res": 1 } }));
+    taken.insert(kind(&shown["in_use"][0]["corrections"][0]));
+    assert_eq!(taken, variants::<TermSpec>(json!("no such")));
+
+    let mut taken = BTreeSet::new();
+    for example in list("shapes") {
+        set(json!({ "corrections": [], "shape": example }));
+        taken.insert(example["name"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(taken, variants::<PeakShape>(json!({ "name": "no such" })));
+
+    let mut taken = BTreeSet::new();
+    for example in list("background_parts") {
+        set(json!({ "background": { "terms": 1, "parts": [example] } }));
+        taken.insert(kind(&example));
+    }
+    let shown = set(json!({ "background_file": "made.xy" }));
+    let parts = shown["in_use"][0]["background_parts"].clone();
+    taken.insert(kind(parts.as_array().unwrap().last().unwrap()));
+    assert_eq!(taken, variants::<BackgroundSpec>(json!("no such")));
 }
 
 #[test]
@@ -1243,6 +1306,18 @@ fn every_command_has_a_tool() {
             "scattering_lengths": { "O1": [5.0, -2.0] },
         }),
     );
+    let shape = json!({ "name": "thompson_cox_hastings", "asymmetry": [-0.02, 0.0, 0.0, 0.0] });
+    for (shape, axial, kept) in [
+        (shape, json!({ "start": [0.01, 0.02] }), json!([0.01, 0.02])),
+        (json!({ "name": "gaussian" }), json!("none"), json!(null)),
+    ] {
+        based(
+            "set_model",
+            json!({ "pattern": "second", "shape": shape, "axial": axial }),
+        );
+        let shown = client.call("list_models", json!({})).unwrap();
+        assert_eq!(shown["in_use"][1]["axial"], kept);
+    }
     let operations = json!(["x,y,z"]);
     based(
         "set_model",

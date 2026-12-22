@@ -161,7 +161,7 @@ impl Desk<'_> {
             caption(ui, self.colors, label);
             let shown = self.edits.text(key).unwrap_or(now).to_owned();
             let combo = egui::ComboBox::from_id_salt(("choice", key));
-            let combo = combo.selected_text(shown).width(200.0);
+            let combo = combo.selected_text(shown).width(200.0).height(400.0);
             let response = combo.show_ui(ui, |ui| {
                 for (index, option) in options.iter().enumerate() {
                     if ui.selectable_label(option == now, option).clicked() {
@@ -197,7 +197,11 @@ impl Desk<'_> {
             }
             let kind = forms::kind(spec).replace('_', " ");
             let label = leaf.label.strip_prefix(&kind).unwrap_or(&leaf.label).trim();
-            let label = if label.is_empty() { &kind } else { label };
+            let label = match label {
+                "" => &kind,
+                "line" => "line, from 0",
+                label => label,
+            };
             let with = |value: Value| read(forms::with(spec, &leaf.pointer, value));
             let words = forms::choices(last);
             if last == "phase" {

@@ -211,6 +211,10 @@ pub fn describe(origin: &Origin) -> String {
             let lines = lines.collect::<Vec<_>>().join("; ");
             format!("wavelengths of {pattern}: {lines}")
         }
+        Command::SetAxial { pattern, axial } => match axial {
+            None => format!("no axial divergence in {pattern}"),
+            Some([s, h]) => format!("axial divergence of {pattern}: S/L {s}, H/L {h}"),
+        },
         Command::SetExcluded { pattern, regions } => match regions.is_empty() {
             true => format!("nothing excluded from {pattern}"),
             false => {

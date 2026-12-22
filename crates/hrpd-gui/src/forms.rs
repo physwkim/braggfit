@@ -49,6 +49,10 @@ pub fn leaves(value: &Value) -> Vec<Leaf> {
             }),
         }
     }
+    // A correction that is a mere name.
+    if value.is_string() {
+        return Vec::new();
+    }
     let mut all = Vec::new();
     collect(value, String::new(), String::new(), &mut all);
     all
@@ -118,8 +122,11 @@ pub fn with(whole: &Value, pointer: &str, value: Value) -> Value {
     whole
 }
 
-/// The kind of a correction or a background part: its only key.
+/// The kind of a correction or a background part: its only key, or all of it.
 pub fn kind(spec: &Value) -> &str {
+    if let Value::String(name) = spec {
+        return name;
+    }
     let mut keys = spec
         .as_object()
         .into_iter()
@@ -131,6 +138,7 @@ pub fn kind(spec: &Value) -> &str {
 pub fn choices(label: &str) -> &'static [&'static str] {
     match label {
         "axis" => &["scattering_vector", "spindle"],
+        "model" => &["sabine", "empirical"],
         "interpolation" => &["linear", "spline"],
         _ => &[],
     }
@@ -170,6 +178,16 @@ mod tests {
         for example in examples {
             for leaf in leaves(&example) {
                 let name = leaf.pointer.rsplit('/').next().unwrap();
+                if leaf.value.is_string() && name != "shape" {
+                    let other = with(&example, &leaf.pointer, json!("no such"));
+                    let term = serde_json::from_value::<TermSpec>(other.clone()).err();
+                    let part = serde_json::from_value::<BackgroundSpec>(other).err();
+                    let errors = [term.unwrap().to_string(), part.unwrap().to_string()];
+                    let error = errors.iter().find(|e| e.contains("`no such`")).unwrap();
+                    let (_, names) = error.split_once("expected").unwrap();
+                    let names: Vec<_> = names.split('`').skip(1).step_by(2).collect();
+                    assert_eq!(choices(name), names, "{name}");
+                }
                 for choice in choices(name) {
                     let changed = with(&example, &leaf.pointer, json!(choice));
                     let term = serde_json::from_value::<TermSpec>(changed.clone()).is_ok();

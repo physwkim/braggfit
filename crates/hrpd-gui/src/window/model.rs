@@ -186,12 +186,10 @@ impl Model {
             Some(_) => "that of the pattern",
             None => "default",
         };
-        let words = examples
-            .iter()
-            .map(|e| model::shape_name(e).replace('_', " "));
+        let words = examples.iter().map(model::shape_name);
         let words: Vec<String> = std::iter::once(absent.to_owned()).chain(words).collect();
         let now = match own {
-            Some(_) => model::shape_name(&shape).replace('_', " "),
+            Some(_) => model::shape_name(&shape),
             None => absent.to_owned(),
         };
         desk.choice(ui, &key, "shape", &now, &words, |index| {
@@ -203,6 +201,18 @@ impl Model {
         if own.is_some() {
             desk.form(ui, &key, &shape, &[], set);
             desk.json(ui, &key, &shape, set);
+        }
+        if phase.is_none() {
+            let axial = member.setup.axial.map(|axial| axial.map(cells::number));
+            let shown = axial.map_or_else(String::new, |axial| axial.join(" "));
+            let key = format!("{}: axial", member.name);
+            desk.line(ui, &key, "axial divergence", &shown, |text| {
+                model::set_axial(member, text)
+            });
+            let words = "S/L and H/L, such as 0.01 0.012: half the heights of the sample and of the \
+                         receiving slit over the radius. With the default shape and with \
+                         thompson cox hastings only";
+            ui.label(colored(words, desk.colors.muted));
         }
     }
 
@@ -292,6 +302,7 @@ impl Model {
                 "Add part",
                 &now.parts,
                 &view::background_parts(),
+                Value::clone,
                 parts,
             );
             if ui.button("Load measured background…").clicked() {
@@ -312,7 +323,17 @@ impl Model {
             ui.label(colored("none", desk.colors.muted));
         }
         list(ui, desk, &key, &now, &phases, set);
-        add(ui, desk, "Add correction", &now, &view::corrections(), set);
+        let snapshot = &desk.view.snapshot;
+        let fitted = |example: &Value| model::fitted(example, snapshot, member);
+        add(
+            ui,
+            desk,
+            "Add correction",
+            &now,
+            &view::corrections(),
+            fitted,
+            set,
+        );
     }
 
     fn phases(
@@ -568,12 +589,13 @@ fn add(
     title: &str,
     all: &[Value],
     examples: &[Value],
+    fitted: impl Fn(&Value) -> Value,
     set: impl Fn(Vec<Value>) -> model::Commands,
 ) {
     ui.menu_button(title, |ui| {
         for example in examples {
             if ui.button(model::example_name(example)).clicked()
-                && let Ok(commands) = set(model::added(all, example))
+                && let Ok(commands) = set(model::added(all, &fitted(example)))
             {
                 desk.change(commands);
             }

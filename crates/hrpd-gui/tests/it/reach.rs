@@ -4,16 +4,25 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use egui_kittest::kittest::Queryable as _;
+use hrpd_engine::{BackgroundSpec, PeakShape, TermSpec};
+use hrpd_gui::forms::kind;
+use hrpd_gui::model::{example_name, shape_name};
 use hrpd_gui::session::Session;
+use hrpd_mcp::view;
 use hrpd_project::{Command, End, Origin};
-use serde_json::json;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 use crate::common::{folder, save, two_patterns};
 use crate::screen::{SIZES, Screen};
 
-/// The names of all commands, as serde lists them for one that does not exist.
 fn commands() -> BTreeSet<String> {
-    let error = serde_json::from_value::<Command>(json!("no such")).unwrap_err();
+    variants::<Command>(json!("no such"))
+}
+
+/// The names of all variants, as serde lists them for `other`, which does not exist.
+fn variants<T: DeserializeOwned>(other: Value) -> BTreeSet<String> {
+    let error = serde_json::from_value::<T>(other).err().unwrap();
     let error = error.to_string();
     let (_, names) = error.split_once("expected one of").unwrap();
     let names = names.split('`').skip(1).step_by(2);
@@ -89,7 +98,9 @@ fn body(screen: &mut Screen) {
     });
 }
 
+const RESOLUTION: &str = "Made up\n0.02 0 0.01 0.01 0.02 0\n0.02 0 0.01 0.01 0.02 0\n";
 const CURVE: &str = "O1: gaussians 7 10 + 1";
+const AXIAL: &str = "axial divergence first: axial";
 const LENGTH: &str = "scattering length first/g: length";
 
 #[test]
@@ -103,8 +114,7 @@ fn every_command_has_a_widget() {
     };
     let lines = (0..600).map(|i| format!("{} 5.0 1.0\n", 10.0 + 0.1 * f64::from(i)));
     let data = write("data.xye", &lines.collect::<String>());
-    let row = "0.02 0 0.01 0.01 0.02 0\n";
-    let resolution = write("made.irf", &format!("Made up\n{row}{row}"));
+    let resolution = write("made.irf", RESOLUTION);
     let list = write("made.int", "title\ntitle\n1 1 1 8 120.5\n");
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
 
@@ -175,6 +185,8 @@ fn every_command_has_a_widget() {
         "weighting first: weighting",
         "likelihood of counts",
     );
+    enters(&mut screen, AXIAL, "0.01 0.02");
+    enters(&mut screen, AXIAL, "");
     chooses(&mut screen, "shape first: shape", "gaussian");
     enters(&mut screen, "polynomial terms first: background terms", "3");
     changes(&mut screen, "correction", |s| {
@@ -227,6 +239,90 @@ fn every_command_has_a_widget() {
     assert!(copy.exists());
     reached.insert("save".into());
     assert_eq!(reached, commands());
+}
+
+/// The model of the first pattern as it is now, for its kinds of corrections, shape and background.
+fn kinds(screen: &Screen) -> [BTreeSet<String>; 3] {
+    let setup = &screen.session().view().snapshot.experiment.patterns[0].setup;
+    let kinds = |specs: Vec<Value>| specs.iter().map(|spec| kind(spec).to_owned()).collect();
+    let terms = setup.terms.iter().map(|term| json!(term.spec()));
+    let parts = setup.background_parts.iter().map(|part| json!(part.spec()));
+    let shape = json!(setup.shape)["name"].as_str().map(str::to_owned);
+    [
+        kinds(terms.collect()),
+        shape.into_iter().collect(),
+        kinds(parts.collect()),
+    ]
+}
+
+#[test]
+fn every_correction_shape_and_background_has_a_widget() {
+    let folder = folder("kinds");
+    let path = saved(&folder);
+    let resolution = folder.join("made.irf");
+    std::fs::write(&resolution, RESOLUTION).unwrap();
+    let data = folder.join("made.xy");
+    std::fs::write(&data, "10 5\n80 5\n").unwrap();
+    let mut screen = Screen::opened("kinds", &path, SIZES[0]);
+    screen.click("Model");
+    enters(&mut screen, "another line first: line", "1.0025, 0.5");
+
+    let mut reached: [BTreeSet<String>; 3] = Default::default();
+    let mut note = |screen: &Screen| {
+        for (all, now) in reached.iter_mut().zip(kinds(screen)) {
+            all.extend(now);
+        }
+    };
+    let removes = |screen: &mut Screen, kind: &str| {
+        let label = format!("Remove {}", kind.replace('_', " "));
+        changes(screen, "removal", |s| {
+            s.reach(&label);
+            s.click(&label);
+        });
+    };
+    for (button, examples) in [
+        ("Add correction", view::corrections()),
+        ("Add part", view::background_parts()),
+    ] {
+        for example in examples {
+            chooses(&mut screen, button, &example_name(&example));
+            note(&screen);
+            let kind = kind(&example);
+            if matches!(kind, "single" | "march" | "line_widths") {
+                screen.reach(&format!("Remove {}", kind.replace('_', " ")));
+                screen.settle();
+                screen.picture(&format!("correction-{kind}"));
+            }
+            removes(&mut screen, kind);
+        }
+    }
+    for (button, file, kind) in [
+        ("Load resolution file…", &resolution, "resolution_file"),
+        ("Load measured background…", &data, "measured"),
+    ] {
+        loads(&mut screen, button, file);
+        note(&screen);
+        removes(&mut screen, kind);
+    }
+    for shape in view::shapes() {
+        chooses(&mut screen, "shape first: shape", &shape_name(&shape));
+        note(&screen);
+        if shape["asymmetry"].is_array() {
+            enters(&mut screen, AXIAL, "0.01 0.02");
+            screen.reach(AXIAL);
+            screen.settle();
+            screen.picture("axial");
+            enters(&mut screen, AXIAL, "");
+        }
+    }
+    assert_eq!(
+        reached,
+        [
+            variants::<TermSpec>(json!("no such")),
+            variants::<PeakShape>(json!({ "name": "no such" })),
+            variants::<BackgroundSpec>(json!("no such")),
+        ]
+    );
 }
 
 #[test]
