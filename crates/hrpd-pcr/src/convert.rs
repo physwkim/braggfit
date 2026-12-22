@@ -1250,7 +1250,13 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         );
     }
     for command in &phase.commands {
-        log.drop(command.line, "command", format!("{:?}", command.item));
+        let mut reason = format!("{:?}", command.item);
+        let keyword = command.item.split_whitespace().next().unwrap_or_default();
+        if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.to_uppercase().as_str()) {
+            reason += ", the phase as a single layer; a pattern of the three-dimensional crystal \
+                       cannot be compared with FullProf's";
+        }
+        log.drop(command.line, "command", reason);
     }
     let users = phase.user.iter().filter(|_| phase.control.item.jbt != 4);
     for (name, param) in users {

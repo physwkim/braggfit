@@ -1323,3 +1323,29 @@ fn two_readings_at_one_angle() {
     assert!(of(SINGLE, &bare).err().unwrap().contains("twice"));
     assert!(Data::parse_background("title\n20 5\n21 6\n21 7\n").is_err());
 }
+
+#[test]
+fn layer_command_is_said_to_spoil_the_comparison() {
+    let convert = |command: &str| {
+        let text = with(
+            SINGLE,
+            "Hexagonal\n",
+            &format!("Hexagonal\nCOMMANDS\n{command}\nEND_COMMANDS\n"),
+        );
+        let pcr = Pcr::parse(&text).unwrap().pcr;
+        let options = Options {
+            drop_unsupported: true,
+            ..Options::default()
+        };
+        let notes = convert_with(&pcr, &[Input::default()], &options)
+            .unwrap()
+            .notes;
+        notes
+            .iter()
+            .map(ToString::to_string)
+            .find(|n| n.contains(command))
+            .unwrap()
+    };
+    assert!(convert("LAYER_C 10").contains("cannot be compared"));
+    assert!(!convert("SAME_Biso O -0.93").contains("cannot be compared"));
+}
