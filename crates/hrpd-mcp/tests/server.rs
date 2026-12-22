@@ -1,5 +1,7 @@
 //! The tools, called over HTTP as a client does.
 
+mod setup;
+
 use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
@@ -1270,6 +1272,13 @@ fn every_command_has_a_tool() {
             { "name": own, "share": true },
         ] }),
     );
+    // Off again before the excluded region, which it refuses.
+    for filter in [json!(40), json!(null)] {
+        based(
+            "set_model",
+            json!({ "pattern": "second", "background": { "terms": 2, "filter": filter } }),
+        );
+    }
     based(
         "set_model",
         json!({
@@ -1351,6 +1360,7 @@ fn every_command_has_a_tool() {
     let Reply::History(history) = shared.execute(Command::History).unwrap() else {
         panic!("no history");
     };
+    setup::assert_every_field_was_changed(&history);
     let made = history
         .iter()
         .filter_map(|snapshot| match &snapshot.origin {

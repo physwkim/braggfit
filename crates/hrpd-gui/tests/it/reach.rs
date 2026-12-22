@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::common::{folder, save, two_patterns};
 use crate::screen::{SIZES, Screen};
+use crate::setup::assert_every_field_was_changed;
 
 fn commands() -> BTreeSet<String> {
     variants::<Command>(json!("no such"))
@@ -178,6 +179,10 @@ fn every_command_has_a_widget() {
     enters(&mut screen, "weight first: weight", "2");
     enters(&mut screen, "most iterations first: iterations", "3");
     enters(&mut screen, "polarization first: polarization", "0.9");
+    // Off again before the excluded region, which it refuses.
+    let filter = "Fourier filter first: background filter";
+    enters(&mut screen, filter, "100");
+    enters(&mut screen, filter, "");
     enters(&mut screen, "exclude first: excluded", "20 to 21");
     enters(&mut screen, "another line first: line", "1.0025, 0.5");
     chooses(
@@ -237,6 +242,7 @@ fn every_command_has_a_widget() {
     loads(&mut screen, "Add from CIF…", &cif);
 
     let session = screen.session();
+    assert_every_field_was_changed(&session.view().history);
     for snapshot in &session.view().history {
         if let Origin::Changed(command) = &snapshot.origin {
             let command = json!(command);
