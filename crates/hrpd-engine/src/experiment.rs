@@ -406,11 +406,6 @@ impl<'a> Stack<'a> {
         found
     }
 
-    pub fn covers(&self, other: &Self) -> bool {
-        let mut pairs = self.parts.iter().zip(&other.parts);
-        pairs.all(|(own, other)| own.model.covers(&other.model))
-    }
-
     pub fn same_reflections(&self, other: &Self) -> bool {
         let mut pairs = self.parts.iter().zip(&other.parts);
         pairs.all(|(own, other)| own.model.same_reflections(&other.model))

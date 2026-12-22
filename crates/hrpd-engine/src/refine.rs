@@ -226,7 +226,6 @@ fn rietveld_once(
         &resolve(patterns.clone(), params)?,
         |params| Stack::new(patterns, &Reflections::Calculated(params)),
         |stack, params| refine(stack, params, None, control),
-        |old, new| old.covers(new),
     )
 }
 
@@ -250,7 +249,6 @@ fn settle<'a>(
     params: &Params,
     build: impl Fn(&Params) -> Result<Stack<'a>, EngineError>,
     fit: impl Fn(&Stack, &Params) -> Result<Outcome, EngineError>,
-    same: impl Fn(&Stack, &Stack) -> bool,
 ) -> Result<Outcome, EngineError> {
     let model = build(params)?;
     let outcome = fit(&model, params)?;
@@ -258,7 +256,7 @@ fn settle<'a>(
         return Ok(outcome);
     }
     let again = build(&outcome.params)?;
-    if same(&model, &again) && model.nodes_serve(&outcome.params)? {
+    if model.same_reflections(&again) && model.nodes_serve(&outcome.params)? {
         return Ok(outcome);
     }
     fit(&again, &outcome.params)
@@ -299,19 +297,13 @@ fn lebail_once(
             return Err(EngineError::Unsupported(reason));
         }
     }
-    settle(
-        &params,
-        build,
-        |stack, params| {
-            let mut start = Vec::new();
-            for part in &stack.parts {
-                start.extend(partition(part.setup, &part.model, &part.local(params)?)?);
-            }
-            refine(stack, params, Some(start), control)
-        },
-        // A cell that moved can bring other reflections into the data.
-        |old, new| new.same_reflections(old),
-    )
+    settle(&params, build, |stack, params| {
+        let mut start = Vec::new();
+        for part in &stack.parts {
+            start.extend(partition(part.setup, &part.model, &part.local(params)?)?);
+        }
+        refine(stack, params, Some(start), control)
+    })
 }
 
 /// I_k ← Σ_i (y_i - b_i) I_k φ_ki / Σ_j I_j φ_ji, from equal intensities: exactly overlapped

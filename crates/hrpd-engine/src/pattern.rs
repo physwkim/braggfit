@@ -1277,23 +1277,37 @@ impl<'a> Model<'a> {
         self.check_conditions(params)?;
         let x = &self.setup.data.two_theta;
         // The first margin, and the last.
-        let (mut margin, most) = match self.terms.bank() {
+        let (least, most) = match self.terms.bank() {
             None => (1.0, HIGHEST - x[x.len() - 1]),
             Some(_) => (0.02 * x[0], 0.5 * x[0]),
         };
-        loop {
+        // Steps of two, with every reflection inside, so that the set does not follow the
+        // intensities at `params`: models that differ in them alone get the same one.
+        let step = |distance: f64| {
+            let mut step = least;
+            while step < distance {
+                step *= 2.0;
+            }
+            step
+        };
+        let mut margin = least;
+        let keep: Vec<Vec<bool>> = loop {
             let (lines, high) = self.edge(params, margin)?;
             self.generate(params, (&lines, high))?;
-            let reach = self.set_tails(params, (&lines, high))?;
-            if reach <= margin || margin >= most {
-                break;
+            let (reach, distances) = self.set_tails(params, (&lines, high))?;
+            // Half the limit, so that a small change of the parameters calls for no new reflection.
+            let needed = (self.phases.iter().zip(&distances))
+                .flat_map(|(phase, distances)| phase.tails.iter().zip(distances))
+                .filter(|(tail, _)| **tail >= 0.5 * TAIL)
+                .fold(0.0, |furthest: f64, (_, &distance)| furthest.max(distance));
+            let kept = step(needed);
+            let wanted = step(reach.min(most)).max(kept).min(most);
+            if wanted <= margin {
+                let within = |of: &Vec<f64>| of.iter().map(|&far| far <= kept).collect();
+                break distances.iter().map(within).collect();
             }
-            margin = (2.0 * margin).max(reach).min(most);
-        }
-        // Half the limit, so that a small change of the parameters calls for no new reflection.
-        let keep: Vec<_> = (self.phases.iter())
-            .map(|phase| phase.tails.iter().map(|&t| t >= 0.5 * TAIL).collect())
-            .collect();
+            margin = wanted;
+        };
         self.retain(&keep);
         for p in 0..self.phases.len() {
             if self.phases[p].fixed.is_none() {
@@ -1429,12 +1443,13 @@ impl<'a> Model<'a> {
     }
 
     /// Set [`PhaseModel::tails`]. Returns how far beyond the data the strongest reflection would
-    /// still reach the limit, its width and factor taken at the edge.
+    /// still reach the limit, its width and factor taken at the edge, and how far from the data
+    /// each reflection of each phase stays.
     fn set_tails(
         &mut self,
         params: &Params,
         (edge, high): (&[Line], f64),
-    ) -> Result<f64, EngineError> {
+    ) -> Result<(f64, Vec<Vec<f64>>), EngineError> {
         let x = &self.setup.data.two_theta;
         let (start, last) = (x[0], x[x.len() - 1]);
         let at = self.values(params)?;
@@ -1445,7 +1460,7 @@ impl<'a> Model<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         let blank = scales.iter().all(|&scale| scale == 0.0);
         let (mut highest, mut strongest) = (0.0f64, Vec::new());
-        let mut tails = Vec::new();
+        let (mut tails, mut distances) = (Vec::new(), Vec::new());
         for (p, scale) in scales.into_iter().enumerate() {
             let scale = if blank { 1.0 } else { scale.abs() };
             let cell = self.cell(p, params)?;
@@ -1471,6 +1486,7 @@ impl<'a> Model<'a> {
                 Ok(Some((area, self.arc(placed, &at)?)))
             };
             let mut tail = vec![0.0f64; d.len()];
+            let mut far = vec![f64::INFINITY; d.len()];
             for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
                 for (l, &line) in lines.iter().enumerate() {
                     let ray_at =
@@ -1498,13 +1514,14 @@ impl<'a> Model<'a> {
                         _ if lowest > last => first,
                         Some(top) if top < start => second,
                         _ => {
-                            tail[r] = f64::INFINITY;
+                            (tail[r], far[r]) = (f64::INFINITY, 0.0);
                             continue;
                         }
                     };
                     let ray = ray_at(nearest).expect("has an angle");
                     if let Some((area, arc)) = draw(r, l, &ray)? {
                         let distance = (arc.low() - last).max(start - arc.high()).max(0.0);
+                        far[r] = far[r].min(distance);
                         // A Lorentzian this far from its centre.
                         let height =
                             area * arc.mean() / (2.0 * std::f64::consts::PI * distance.powi(2));
@@ -1545,12 +1562,13 @@ impl<'a> Model<'a> {
                 }
             }
             tails.push(tail);
+            distances.push(far);
         }
         for (phase, tail) in self.phases.iter_mut().zip(tails) {
             phase.tails = tail.into_iter().map(|height| height / highest).collect();
         }
         if highest == 0.0 {
-            return Ok(f64::INFINITY);
+            return Ok((f64::INFINITY, distances));
         }
         let mut furthest = 0.0f64;
         for (ray, area, after) in strongest {
@@ -1563,16 +1581,7 @@ impl<'a> Model<'a> {
             }
             furthest = furthest.max(reach + after);
         }
-        Ok(furthest)
-    }
-
-    /// Whether this model holds every reflection that `other` finds above the limit.
-    pub fn covers(&self, other: &Self) -> bool {
-        self.phases.iter().zip(&other.phases).all(|(own, other)| {
-            let own: std::collections::HashSet<_> = own.labels().collect();
-            let mut found = other.labels().zip(&other.tails);
-            found.all(|(label, &tail)| tail < TAIL || own.contains(&label))
-        })
+        Ok((furthest, distances))
     }
 
     pub fn same_reflections(&self, other: &Self) -> bool {
@@ -3683,6 +3692,33 @@ mod tests {
             println!("m {m}: {have} of {of} reflections, {worst:.1e} off");
             // Each of the two lines of a reflection left out is below the limit.
             assert!(worst < 2.0 * TAIL * (of - have + 1) as f64);
+        }
+    }
+
+    /// Which reflections beside the data count must not follow from where the numbers start.
+    #[test]
+    fn the_reflections_do_not_depend_on_the_intensities_at_the_start() {
+        let mut setup = directional(&[[0.13, 0.21, 0.0]], true);
+        let data = Arc::make_mut(&mut setup.data);
+        data.two_theta = (0..200).map(|i| 32.0 + 0.04 * f64::from(i)).collect();
+        data.intensity = vec![100.0; 200];
+        let model = |factor: f64| {
+            let mut params = started(&setup);
+            let moments = ["mx", "my", "mz", "mxi", "myi", "mzi"];
+            for (name, param) in &mut params {
+                if moments
+                    .iter()
+                    .any(|m| name.starts_with("g/one/") && name.ends_with(m))
+                {
+                    param.value *= factor;
+                }
+            }
+            let model = Model::new(&setup).unwrap();
+            model.with_reflections(&params).unwrap()
+        };
+        let one = model(1.0);
+        for factor in [0.5, 0.8, 1.2, 1.7] {
+            assert!(one.same_reflections(&model(factor)), "{factor}");
         }
     }
 
