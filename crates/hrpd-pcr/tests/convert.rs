@@ -1170,6 +1170,24 @@ fn satellites_of_the_triple_pseudo_voigt() {
 }
 
 #[test]
+fn halves_of_the_split_pseudo_voigt() {
+    let cell = "   3.250000   3.250000   5.207000";
+    let split = |codes: &str| {
+        let right = "  0.014 -0.010 0.010 0.30 0.0\n";
+        let text = hexagonal_with(11, "");
+        project(&with(&text, cell, &format!("{right}{codes}{cell}")))
+    };
+    let p = split("  71.0 0.0 0.0 0.0 0.0\n");
+    near(p.value("Hexagonal/wider_U"), 0.002 * VARIANCE);
+    near(p.value("Hexagonal/wider_V"), 0.0);
+    assert!(!p.is_free("Hexagonal/wider_U") && !p.is_free("Hexagonal/wider_V"));
+    // The right half stays where it is.
+    let (master, factor) = p.tie("Hexagonal/wider_W");
+    assert!(master.ends_with("/W"), "{master}");
+    near(factor, -1.0);
+}
+
+#[test]
 fn table_of_the_peak_shape() {
     let text = hexagonal_with(8, "  0.00000     0.00   0.00000   0.00\n");
     assert!(refusal(&text).contains("the file of the peak shape is missing"));

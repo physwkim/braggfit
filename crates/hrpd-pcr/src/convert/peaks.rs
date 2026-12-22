@@ -334,16 +334,8 @@ fn split(contribution: &Contribution, name: &str, links: &mut Links, log: &mut L
     }
     for (label, right, left) in [("U", u, widths.u), ("V", v, widths.v), ("W", w, widths.w)] {
         let name = format!("{name}/wider_{label}");
-        let wider = VARIANCE * (value(right) - value(left));
-        links.set(&name, wider);
-        let same = right.item.is_refined()
-            && left.item.is_refined()
-            && right.item.parameter() != 0
-            && right.item.parameter() == left.item.parameter();
-        if !same {
-            let moved = if right.item.is_refined() { right } else { left };
-            links.refine_alone(name, moved, wider, log);
-        }
+        links.set(&name, VARIANCE * (value(right) - value(left)));
+        difference(name, [left, right], links, log);
     }
 }
 
@@ -456,4 +448,36 @@ pub fn second_widths(setting: &Setting, log: &mut Log) -> Option<String> {
         text.push_str(&format!("{u:?} {v:?} {w:?} 0.0 0.0 0.0\n"));
     }
     Some(text)
+}
+
+/// Whether the difference of the pair changes in a refinement.
+fn is_apart([first, second]: [Param; 2]) -> bool {
+    let [a, b] = [first.item, second.item];
+    let is_same = a.parameter() == b.parameter() && a.parameter() != 0;
+    let is_fixed = !a.is_refined() && !b.is_refined();
+    !is_fixed && !(is_same && a.multiplier() == b.multiplier())
+}
+
+/// Refine `name`, the variance of the second width less that of the first.
+fn difference(name: String, pair: [Param; 2], links: &mut Links, log: &mut Log) {
+    if !is_apart(pair) {
+        return;
+    }
+    let [first, second] = pair;
+    let wider = VARIANCE * (value(second) - value(first));
+    let of = |param: Param, gain: f64| Unit {
+        gain,
+        shift: wider - gain * value(param),
+    };
+    let [a, b] = [first.item, second.item];
+    if !a.is_refined() {
+        links.refine(name, second, of(second, VARIANCE), log);
+    } else if !b.is_refined() {
+        links.refine(name, first, of(first, -VARIANCE), log);
+    } else if a.parameter() == b.parameter() && a.parameter() != 0 && a.multiplier() != 0.0 {
+        let gain = VARIANCE * (b.multiplier() / a.multiplier() - 1.0);
+        links.refine(name, first, of(first, gain), log);
+    } else {
+        links.refine_alone(name, second, wider, log);
+    }
 }
