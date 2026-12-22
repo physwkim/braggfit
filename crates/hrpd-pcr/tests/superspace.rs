@@ -1,6 +1,6 @@
 //! Jbt 7 and -7, made up on the cell of a hexagonal phase.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 use hrpd_pcr::{Conversion, Input, Options, Pcr, convert_with};
 
@@ -233,6 +233,37 @@ fn a_centring_is_one_of_the_generators() {
     assert_eq!(generators(&project), 1);
 }
 
+/// N_type 2 and 3 carry a tensor after the moment.
+#[test]
+fn tensors_of_atoms_in_superspace() {
+    let tensor = "Beta_0(i,j): 0.02 0.02 0.01 0.01 0.0 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n";
+    let iron = atom([0.0; 3], "1.5 41.0", &[TURNING[0]]).replace("1.0 1 0 #", "1.0 3 0 #");
+    let oxygen = "O O 0 0.0 0.0 0.3 0.5 1.0 2 0 #\n 0.0 0.0 0.0 0.0 0.0\n";
+    let phase = Phase {
+        atoms: iron + tensor + oxygen + tensor,
+        ..Phase::default()
+    };
+    let given = Pcr::parse(&phase.text()).unwrap().pcr;
+    let printed = given.to_string();
+    assert_eq!(Pcr::parse(&printed).unwrap().pcr.to_string(), printed);
+    let made = phase.conversion().unwrap_or_else(|e| panic!("{e}"));
+    let file = made
+        .files
+        .iter()
+        .find(|(name, _)| name.starts_with("Moments"));
+    let (_, rows) = file.unwrap().1.split_once("_aniso_U_12\n").unwrap();
+    for (row, label) in rows.lines().zip(["Fe", "O"]) {
+        let words: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(words[0], label);
+        // U11 = β11/(2π²a*²), a* = 2/(√3·a), a = 5.2.
+        let u: f64 = words[1].parse().unwrap();
+        near(&[u], &[0.02 * 3.0 * 5.2 * 5.2 / (8.0 * PI * PI)]);
+    }
+    let without_a_word = phase.text().replacen("Beta_0(i,j): 0.02", "0.02", 1);
+    let reason = Pcr::parse(&without_a_word).unwrap_err().to_string();
+    assert!(reason.contains("Beta"), "{reason}");
+}
+
 #[test]
 fn harmonics_that_are_not_given_are_zero() {
     let waves = [
@@ -350,7 +381,7 @@ fn what_has_no_counterpart_is_refused() {
     };
     assert!(spoilt("7 -1 2 0 0", "7 -1 -1 0 0").contains("Isy"));
     assert!(spoilt("0.000 1 7 0\nP3", "0.000 2 7 0\nP3").contains("Nvk"));
-    assert!(spoilt("0.3 1.0 1 0 #", "0.3 1.0 2 0 #").contains("N_type"));
+    assert!(spoilt("0.3 1.0 1 0 #", "0.3 1.0 4 0 #").contains("N_type"));
     assert!(spoilt("Q_coeff", "Q").contains("Q_coeff"));
     assert!(spoilt("MagM0", "Mcos").contains("MagM0"));
 }

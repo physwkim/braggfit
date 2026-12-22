@@ -1224,12 +1224,12 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
     let count = whole(line.number, NAMES[0], values[0])?;
     let kind = whole(line.number, NAMES[6], values[6])?;
     let harmonics = usize::try_from(count).ok().filter(|n| *n <= 12);
-    let Some(harmonics) = harmonics.filter(|n| kind == 1 || *n == 0) else {
+    let Some(harmonics) = harmonics.filter(|n| matches!(kind, 1 | 3) || *n == 0) else {
         let reason = format!("{count}: not the harmonics of an atom of N_type {kind}");
         return Err(Issue::new(line.number, item, reason));
     };
-    if !(0..=1).contains(&kind) {
-        let reason = format!("N_type {kind}: only 0 and, with a moment, 1 are supported");
+    if !(0..=3).contains(&kind) {
+        let reason = format!("N_type {kind}: not one from 0 to 3");
         return Err(Issue::new(line.number, item, reason));
     }
     let site = join(
@@ -1237,7 +1237,7 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
         codes(lines, "the atom", Site::LABELS)?,
     );
     let mut moment = Vec::new();
-    if kind == 1 {
+    if matches!(kind, 1 | 3) {
         let (mean, wave): (_, [&str; 6]) = if spherical {
             let wave = ["Rcos", "Phicos", "Thetacos", "Rsin", "Phisin", "Thetasin"];
             (["R", "Phi", "Theta"], wave)
@@ -1250,12 +1250,20 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
             moment.extend(after_word(lines, "Mcos-Msin", &wave)?);
         }
     }
+    let beta = match kind {
+        2 | 3 => {
+            // Without a word in front the program loses the first value.
+            let values = after_word(lines, "Beta", Beta::LABELS)?;
+            Some(Beta::find(lookup(Beta::LABELS, values)))
+        }
+        _ => None,
+    };
     Ok(Atom {
         label: words[0].to_owned(),
         kind: words[1].to_owned(),
         site: Site::find(lookup(Site::LABELS, site)),
         numbers: line.at([0; 3]),
-        beta: None,
+        beta,
         rigid: None,
         moment: Some(Moment {
             numbers: line.at([count, 0]),

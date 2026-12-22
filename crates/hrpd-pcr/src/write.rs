@@ -437,19 +437,23 @@ fn superspace_atom(f: &mut Formatter, atom: &Atom, moment: &Moment) -> fmt::Resu
     for value in &site {
         write!(f, " {:>9}", value.item.value)?;
     }
-    writeln!(f, " {} 0", i32::from(!moment.values.is_empty()))?;
+    let beta = atom.beta.map(|beta| beta.values()).unwrap_or_default();
+    let kind = i32::from(!moment.values.is_empty()) + if beta.is_empty() { 0 } else { 2 };
+    writeln!(f, " {kind} 0")?;
     line(f, site.iter().map(|v| v.item.code))?;
-    if moment.values.is_empty() {
+    if let Some((mean, waves)) = moment.values.split_at_checked(3) {
+        write!(f, "MagM0-Moment:")?;
+        coded(f, mean)?;
+        for (index, wave) in waves.chunks(6).enumerate() {
+            write!(f, "Mcos-Msin-{}:", index + 1)?;
+            coded(f, wave)?;
+        }
+    }
+    if beta.is_empty() {
         return Ok(());
     }
-    let (mean, waves) = moment.values.split_at(3);
-    write!(f, "MagM0-Moment:")?;
-    coded(f, mean)?;
-    for (index, wave) in waves.chunks(6).enumerate() {
-        write!(f, "Mcos-Msin-{}:", index + 1)?;
-        coded(f, wave)?;
-    }
-    Ok(())
+    write!(f, "Beta_0(i,j):")?;
+    coded(f, &beta)
 }
 
 /// What follows label and kind of an atom in a phase of rigid bodies.
