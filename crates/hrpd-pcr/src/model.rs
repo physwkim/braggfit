@@ -426,7 +426,8 @@ pub struct Moment {
     /// `Mag Vek`.
     pub numbers: At<[i32; 2]>,
     /// `Rx Ry Rz Ix Iy Iz`, `Rm Rphi Rthet Im Iphi Ithet` or the coefficients of basis functions,
-    /// and after them `MagPh`; empty for an atom without moment.
+    /// and after them `MagPh`; of a cone `Mom Phic Phase`, then `Phi Theta` of the axis and five
+    /// without use; empty for an atom without moment.
     pub values: Vec<Param>,
     pub spherical: bool,
 }

@@ -238,14 +238,16 @@ impl Links {
 
     /// Free `name` in a way of the project's own.
     pub fn free(&mut self, name: String, value: f64) {
+        self.free_together(vec![name], value);
+    }
+
+    /// The same for several that keep one value.
+    pub fn free_together(&mut self, names: Vec<String>, value: f64) {
         if !self.is_active() {
             return;
         }
-        let Some(name) = self.placed(name) else {
-            return;
-        };
-        self.count += 1;
-        let link = Link {
+        let names = names.into_iter().filter_map(|name| self.placed(name));
+        let of = |name| Link {
             line: 0,
             name,
             multiplier: 1.0,
@@ -255,7 +257,11 @@ impl Links {
             shift: 0.0,
             power: Some(1),
         };
-        self.owned.insert(Owner::Own(self.count), vec![link]);
+        let links: Vec<Link> = names.map(of).collect();
+        if !links.is_empty() {
+            self.count += 1;
+            self.owned.insert(Owner::Own(self.count), links);
+        }
     }
 
     fn link(

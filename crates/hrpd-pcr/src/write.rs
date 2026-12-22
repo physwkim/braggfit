@@ -349,7 +349,7 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         if let Some(moment) = &atom.moment {
             let [matrix, wave] = moment.numbers.item;
             write!(f, " {matrix} {wave}")?;
-            if phase.control.item.jbt.abs() == 1 {
+            if matches!(phase.control.item.jbt.abs(), 1 | 5) {
                 moment_atom(f, atom, moment)?;
                 continue;
             }

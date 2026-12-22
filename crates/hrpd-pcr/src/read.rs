@@ -806,7 +806,11 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     } else {
         None
     };
-    let atoms = if control.jbt.abs() == 1 {
+    let atoms = if control.jbt == 5 {
+        repeat(nat, || {
+            moment_atom(lines, false, Some(COMPONENTS.len() - 1))
+        })?
+    } else if control.jbt.abs() == 1 {
         let functions = match symmetry.as_ref().and_then(|s| s.moments.as_ref()) {
             Some(MomentSymmetry::Basis { imaginary, .. }) => Some(imaginary.item.len()),
             _ => None,
@@ -868,11 +872,10 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
 
 fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
     let kind = match control.jbt {
-        0 | 2 | 3 | -3 | 4 | 1 | -1 | 10 | -10 => None,
+        0 | 2 | 3 | -3 | 4 | 5 | 1 | -1 | 10 | -10 => None,
         -2 => Some("profile matching with structure factors is"),
         7 | -7 => Some("superspace structures are"),
         6 | -6 => Some("this kind of phase, which the manual does not describe, is"),
-        5 | -5 => Some("conical and helical structures in real space are"),
         15 | -15 => Some("commensurate modulated structures are"),
         _ => Some("this kind of phase is"),
     };
@@ -888,11 +891,11 @@ fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
             ),
         ));
     }
-    let moments = matches!(control.jbt.abs(), 1 | 10);
+    let moments = matches!(control.jbt.abs(), 1 | 5 | 10);
     if control.isy.abs() == 2 && !moments {
         return Err(row.issue("Isy", format!("{} belongs to magnetic phases", control.isy)));
     }
-    if control.isy == 0 && control.jbt.abs() == 1 {
+    if control.isy == 0 && matches!(control.jbt.abs(), 1 | 5) {
         return Err(row.issue("Isy", "0: a magnetic phase needs its operators in the file"));
     }
     Ok(())
@@ -964,7 +967,7 @@ fn symmetry(lines: &mut Lines, control: &PhaseControl) -> Result<Symmetry> {
         })
     };
     let operators = count(0)?;
-    let magnetic = matches!(control.jbt.abs(), 1 | 10);
+    let magnetic = matches!(control.jbt.abs(), 1 | 5 | 10);
     let mut texts = Vec::new();
     let moments = if of_functions {
         let functions = count(4)?;

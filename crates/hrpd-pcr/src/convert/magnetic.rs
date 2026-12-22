@@ -9,6 +9,7 @@ use hrpd_magnetic::{Operation, Spherical, SphericalAxes};
 use num_complex::Complex64;
 use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 
+use super::cone::cones;
 use super::links::{Links, Unit};
 use super::symmetry::shub;
 use super::{Log, Member, Setting, species};
@@ -24,21 +25,21 @@ type Vector = [Complex64; 3];
 /// A symmetry operator with the translation as it is written, and what it makes of each part a
 /// moment can have: the unit vectors along the axes, for each of the magnetic matrices, or the
 /// basis functions.
-struct Move {
+pub struct Move {
     rotation: Rotation,
     translation: [f64; 3],
     parts: Vec<Vec<Vector>>,
 }
 
-struct Wave {
-    k: [Param; 3],
+pub struct Wave {
+    pub k: [Param; 3],
     /// Whether the program has −k beside it.
-    is_pair: bool,
+    pub is_pair: bool,
 }
 
 /// The vector a record belongs to: its place in the project, and whether it is the −k there.
 #[derive(Clone, Copy, PartialEq)]
-struct Belongs {
+pub struct Belongs {
     wave: usize,
     is_opposite: bool,
 }
@@ -132,11 +133,11 @@ pub struct Magnetic {
 }
 
 pub fn is_magnetic(phase: &Phase) -> bool {
-    matches!(phase.control.item.jbt.abs(), 1 | 10)
+    matches!(phase.control.item.jbt.abs(), 1 | 5 | 10)
 }
 
 pub fn is_nuclear(phase: &Phase) -> bool {
-    phase.control.item.jbt.abs() != 1
+    !matches!(phase.control.item.jbt.abs(), 1 | 5)
 }
 
 /// The element of `MCU2` or `JDY3`.
@@ -256,7 +257,7 @@ fn matrix(text: &str) -> Option<Vec<Vector>> {
 }
 
 /// The operators without the translations of the lattice.
-fn moves(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
+pub fn moves(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
     let mut moves = Vec::new();
     let Some(symmetry) = &phase.symmetry else {
         return of_group(phase, group);
@@ -374,7 +375,7 @@ fn of_group(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
 }
 
 /// The vectors of the project, and what each of the program's is among them.
-fn waves(phase: &Phase, lattice: &[[f64; 3]]) -> (Vec<Wave>, Vec<Belongs>) {
+pub fn waves(phase: &Phase, lattice: &[[f64; 3]]) -> (Vec<Wave>, Vec<Belongs>) {
     const CELL: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let values = |k: &[Param; 3]| k.map(|v| v.item.value.get());
     let mut own: Vec<Wave> = Vec::new();
@@ -939,7 +940,7 @@ fn coefficients(ion: &str, given: &[Number]) -> String {
     )
 }
 
-fn form_factor(setting: &Setting, atom: &Atom, label: &str, log: &mut Log) -> Option<String> {
+pub fn form_factor(setting: &Setting, atom: &Atom, label: &str, log: &mut Log) -> Option<String> {
     let line = atom.numbers.line;
     let given =
         (setting.pattern.scattering.iter()).find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
@@ -1018,6 +1019,39 @@ fn of_symbol(symbol: &str) -> Vec<[f64; 3]> {
     [vec![[0.0; 3]], vectors].concat()
 }
 
+/// Refine wave `i` of the project where its codewords say so.
+pub fn refine_wave(
+    name: &str,
+    i: usize,
+    wave: &Wave,
+    is_centred: bool,
+    links: &mut Links,
+    log: &mut Log,
+) {
+    let start = wave.k.map(|v| v.item.value.get());
+    for (axis, param) in ["kx", "ky", "kz"].into_iter().zip(wave.k) {
+        let parameter = match i {
+            0 => format!("{name}/{axis}"),
+            _ => format!("{name}/{axis}_{}", i + 1),
+        };
+        if !links.can_move(param) {
+            continue;
+        }
+        if is_centred {
+            let reason = "refined with a centred lattice, whose moments are written for its start";
+            log.drop(param.line, axis, reason);
+            continue;
+        }
+        if is_self_opposite(start) {
+            let reason = "refined away from a point where the wave is its own opposite";
+            log.drop(param.line, axis, reason);
+            continue;
+        }
+        links.set(&parameter, param.item.value.get());
+        links.refine(parameter, param, Unit::scale(1.0), log);
+    }
+}
+
 /// The moments of a phase, with the atoms at `positions`.
 pub fn magnetic(
     setting: &Setting,
@@ -1076,6 +1110,9 @@ pub fn magnetic(
             return None;
         }
     };
+    if phase.control.item.jbt == 5 {
+        return cones(setting, member, labels, &axes, links, log);
+    }
 
     let mut per_occ = vec![None; phase.atoms.len()];
     let mut mates = vec![false; phase.atoms.len()];
@@ -1419,28 +1456,7 @@ pub fn magnetic(
         });
     }
     for (i, wave) in own.iter().enumerate() {
-        for (axis, param) in ["kx", "ky", "kz"].into_iter().zip(wave.k) {
-            let parameter = match i {
-                0 => format!("{name}/{axis}"),
-                _ => format!("{name}/{axis}_{}", i + 1),
-            };
-            if !links.can_move(param) {
-                continue;
-            }
-            if lattice.len() > 1 {
-                let reason =
-                    "refined with a centred lattice, whose moments are written for its start";
-                log.drop(param.line, axis, reason);
-                continue;
-            }
-            if is_self_opposite(vectors[i]) {
-                let reason = "refined away from a point where the wave is its own opposite";
-                log.drop(param.line, axis, reason);
-                continue;
-            }
-            links.set(&parameter, param.item.value.get());
-            links.refine(parameter, param, Unit::scale(1.0), log);
-        }
+        refine_wave(name, i, wave, lattice.len() > 1, links, log);
     }
     let head = format!(
         "\n[phase.magnetic]\nnuclear = {}\nwaves = {vectors:?}\noperations = []\n",

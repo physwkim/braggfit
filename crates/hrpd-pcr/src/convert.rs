@@ -2,6 +2,7 @@
 
 mod anisotropy;
 mod background;
+mod cone;
 mod flight;
 mod links;
 mod magnetic;

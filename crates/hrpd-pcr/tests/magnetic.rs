@@ -664,6 +664,153 @@ fn angles_refined_with_the_phase_of_the_ion_become_components() {
     assert!(components.entry("Moments/Fe/c1").get("refine").is_some());
 }
 
+const SINGLE: &str = "   1   1   1   1
+SYMM x,y,z
+MSYM u,v,w,0.0
+";
+
+/// A phase of cones about `axis`, with Irf 0: `Mom Phic Phase` of each atom and its codes.
+fn conical(axis: [f64; 2], codes_of_axis: [f64; 2], atoms: &[([f64; 3], [f64; 3])]) -> String {
+    let records = atoms
+        .iter()
+        .zip(["Fe", "Ho"])
+        .map(|((cone, codes), label)| {
+            let [phi, theta] = axis;
+            let [of_phi, of_theta] = codes_of_axis;
+            let codes = [*codes, [of_phi, of_theta, 0.0]];
+            coded(label, *cone, [phi, theta, 0.0], 0.0, codes)
+        });
+    let control = control(5, -1, -1, atoms.len()).replace("5  -1  -1", "5   0  -1");
+    with(
+        MOMENTS,
+        &[
+            (HEADER, &control),
+            (OPERATORS, SINGLE),
+            (ATOM, &records.collect::<String>()),
+            (VECTOR, &vectors(&[[0.0, 0.12, 0.31]])),
+            (NUCLEI, &NUCLEI.replace("P 21/c", "P -1  ")),
+        ],
+    )
+    .replace(CELL, "90.000000  90.000000 120.000000")
+}
+
+/// Hastings and Corliss: along the axis `Mom` cos β, across it `Mom` sin β turned by
+/// `Phase` + k·(r + L).
+#[test]
+fn cones_turn_about_their_axis_from_cell_to_cell() {
+    let k = [0.0, 0.12, 0.31];
+    for axis in [[0.0, 0.0], [0.0, 180.0], [35.0, 70.0]] {
+        for cone in [[3.0, 40.0, 0.2], [-2.5, 130.0, 0.0], [2.0, 90.0, 0.7]] {
+            let text = conical(axis, [0.0; 2], &[(cone, [0.0; 3])]);
+            let pcr = Pcr::parse(&text).unwrap().pcr;
+            assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+            let project = project(&text);
+            let of = |name: &str| project.value(&format!("Moments/Fe/{name}"));
+            let part = |letter: &str, suffix: &str| {
+                let of = |last: &str| of(&format!("{letter}{last}{suffix}"));
+                along_axes([of("size"), of("phi"), of("theta")], 120.0)
+            };
+            let (mean, real, imaginary) = (part("", ""), part("", "_2"), part("i", "_2"));
+            let [size, beta, phase] = cone;
+            let [phi, theta] = axis;
+            let (sin, cos) = f64::to_radians(beta).sin_cos();
+            for cell in [[0.0; 3], [0.0, 1.0, 0.0], [2.0, 0.0, 1.0], [0.0, 0.0, 5.0]] {
+                let (s, c) = (TAU * dot(k, cell)).sin_cos();
+                let turn = TAU * (phase + dot(k, plus(X, cell)));
+                let along = along_axes([size * cos, phi, theta], 120.0);
+                let first = along_axes([size * sin, phi, theta + 90.0], 120.0);
+                let second = along_axes([size * sin, phi + 90.0, 90.0], 120.0);
+                for i in 0..3 {
+                    let own = mean[i] + c * real[i] + s * imaginary[i];
+                    let program = along[i] + turn.cos() * first[i] + turn.sin() * second[i];
+                    assert!((own - program).abs() < 1.0e-7, "{own} for {program}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn codewords_of_a_cone() {
+    let size = |codes| conical([0.0; 2], [0.0; 2], &[([4.0, 60.0, 0.2], codes)]);
+    let only_size = project(&size([41.0, 0.0, 51.0]));
+    let gains = ["size", "size_2", "isize_2"].map(|last| {
+        let entry = only_size.entry(&format!("Moments/Fe/{last}"));
+        entry.get("factor").map_or(1.0, number)
+    });
+    let ratio = f64::to_radians(60.0).tan();
+    assert_eq!(gains[0], 1.0);
+    assert!((gains[1] - ratio).abs() < 1.0e-9 && (gains[2] - ratio).abs() < 1.0e-9);
+    let (master, factor, offset) = only_size.tie("Moments/Fe/iphi_2");
+    assert_eq!((master, factor), ("{Moments/Fe/phi_2}", 1.0));
+    assert!((offset.rem_euclid(360.0) - 90.0).abs() < 1.0e-9);
+
+    let both = project(&size([41.0, 51.0, 0.0]));
+    for last in ["size", "size_2"] {
+        let entry = both.entry(&format!("Moments/Fe/{last}"));
+        assert!(
+            entry.get("refine").is_some() && entry.get("tie").is_none(),
+            "{last}"
+        );
+    }
+    assert_eq!(both.tie("Moments/Fe/isize_2").0, "{Moments/Fe/size_2}");
+
+    // Two atoms with the same two codewords stay alike.
+    let cone = [4.0, 60.0, 0.2];
+    let codes = [41.0, 51.0, 0.0];
+    let alike = project(&conical(
+        [0.0; 2],
+        [0.0; 2],
+        &[(cone, codes), (cone, codes)],
+    ));
+    assert_eq!(
+        alike.tie("Moments/Ho/size"),
+        ("{Moments/Fe/size}", 1.0, 0.0)
+    );
+    assert_eq!(
+        alike.tie("Moments/Ho/size_2"),
+        ("{Moments/Fe/size_2}", 1.0, 0.0)
+    );
+}
+
+#[test]
+fn what_a_cone_cannot_have_is_refused() {
+    let plain = conical([0.0; 2], [0.0; 2], &[([4.0, 60.0, 0.2], [0.0; 3])]);
+    let double = "   2   1   1   1
+SYMM x,y,z
+MSYM u,v,w,0.0
+SYMM -x,-y,z
+MSYM u,v,w,0.0
+";
+    let one_vector = with(
+        &plain.replace("\n   0.000   -1   7   0", ""),
+        &[(
+            "5   0  -1   0   0   0.000   -1",
+            "5   0  -1   0   0   0.000   1",
+        )],
+    );
+    let cases = [
+        (with(&plain, &[(SINGLE, double)]), "Nsym"),
+        (one_vector, "Nvk"),
+        (
+            conical([0.0; 2], [41.0, 0.0], &[([4.0, 60.0, 0.2], [0.0; 3])]),
+            "axis of a cone",
+        ),
+        (
+            conical(
+                [0.0, 90.0],
+                [0.0; 2],
+                &[([4.0, 60.0, 0.2], [0.0, 0.0, 41.0])],
+            ),
+            "not along c",
+        ),
+    ];
+    for (text, reason) in cases {
+        let reasons = refusal(&text);
+        assert!(reasons.contains(reason), "{reasons}");
+    }
+}
+
 /// S·exp(−2πi MagPh) of two equal parts at right angles is the same helix, turned.
 #[test]
 fn the_phase_of_a_helix_turns_it() {
@@ -918,7 +1065,7 @@ fn what_has_no_counterpart_is_refused() {
         let error = Pcr::parse(&with(MOMENTS, changes)).unwrap_err();
         error.to_string()
     };
-    for jbt in [5, 6, -6, 7, 15] {
+    for jbt in [-5, 6, -6, 7, 15] {
         let reason = reasons(&[(HEADER, &control(jbt, -1, 1, 1))]);
         assert!(reason.contains("Jbt"), "{reason}");
     }
