@@ -480,7 +480,10 @@ pub enum ProjectError {
     Engine(#[from] EngineError),
     #[error("job {0} is running: cancel it or wait for its end")]
     Busy(u64),
-    #[error("there is no job {0}: only the last refinement, sequence and search are kept")]
+    #[error(
+        "there is no job {0}: only the last refinement, the last that made a snapshot, the last \
+         sequence and the last search are kept"
+    )]
     NoJob(u64),
     #[error("there is no revision {0}")]
     NoRevision(u64),
@@ -701,6 +704,12 @@ impl Project {
         let job = owned.jobs.of(kind)?;
         let known = owned.history.iter().any(|s| Arc::ptr_eq(s, job.about()));
         known.then(|| Arc::clone(job))
+    }
+
+    /// The refinement that made the snapshot `revision`, if none has made another since.
+    #[must_use]
+    pub fn refinement_of(&self, revision: u64) -> Option<Arc<Job>> {
+        self.owned().jobs.made(revision).cloned()
     }
 
     /// Receives something after every change of the history, every start and end of a job and

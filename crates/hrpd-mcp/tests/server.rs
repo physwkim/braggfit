@@ -2252,6 +2252,39 @@ fn a_search_takes_nothing_away_and_its_solutions_stay() {
 }
 
 #[test]
+fn a_le_bail_fit_can_be_plotted_until_the_next_one_is_kept() {
+    let shared = project(300, 5);
+    let place = Place::new("fit-stays", Some(shared.clone()));
+    let client = place.client();
+    let revision = || shared.snapshot().revision;
+    let refine = |method: &str| {
+        let asked = json!({ "base_revision": revision(), "method": method });
+        client.call("refine", asked).unwrap()["job"]
+            .as_u64()
+            .unwrap()
+    };
+    let end = |job: u64| {
+        let status = client.until(job, |status| status["state"] != "running");
+        status["state"].as_str().unwrap().to_owned()
+    };
+    let change = json!([{ "name": "g/scale", "refine": false }]);
+    client.set(revision(), change).unwrap();
+    assert_eq!(end(refine("le_bail")), "converged");
+    let fit = revision();
+    let plot = || client.raw("plot", json!({ "revision": fit })).unwrap();
+    let before = plot();
+
+    let one = json!({ "base_revision": fit, "max_iterations": 1 });
+    client.call("set_model", one).unwrap();
+    let change = json!([{ "name": "g/scale", "refine": true, "value": 9.0 }]);
+    client.set(revision(), change).unwrap();
+    let job = refine("rietveld");
+    assert_eq!(plot(), before);
+    assert_ne!(end(job), "converged");
+    assert_eq!(plot(), before);
+}
+
+#[test]
 fn every_command_has_a_tool() {
     let shared = project(300, 5);
     let mut experiment = Experiment::clone(&shared.snapshot().experiment);

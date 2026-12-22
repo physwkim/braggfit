@@ -450,7 +450,8 @@ struct JobId {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Which {
-    /// Of this refinement, also when it did not converge. Only the last one is kept.
+    /// Of this refinement, also when it did not converge. The last one is kept, and the last
+    /// that made a snapshot.
     job: Option<u64>,
     /// Of this snapshot. Without `job` and `revision` it is the last refinement.
     revision: Option<u64>,

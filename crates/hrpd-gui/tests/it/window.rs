@@ -203,6 +203,34 @@ fn a_message_that_goes_moves_nothing_away_from_the_pointer() {
 }
 
 #[test]
+fn the_curve_of_a_le_bail_fit_stays_during_the_next_refinement() {
+    let path = folder("stays").join("p.json");
+    save(&project(8000), &path);
+    let mut screen = open(&path);
+    screen.click("method");
+    screen.click("Le Bail");
+    takes(&mut screen, |s| s.click("Refine"));
+    screen.settle();
+    for cancel in [true, false] {
+        let last = screen.session().view().job.as_ref().unwrap().id;
+        screen.click("Refine");
+        if cancel {
+            screen.session().cancel();
+        }
+        screen.until("end", |s| {
+            let (view, shown) = (s.session().view(), s.session().shown().unwrap());
+            if let Err(reason) = &shown.curves {
+                panic!("{reason}");
+            }
+            let job = view.job.as_ref().unwrap();
+            job.id > last && job.end.is_some()
+        });
+        screen.settle();
+        assert!(screen.session().shown().unwrap().curves.is_ok());
+    }
+}
+
+#[test]
 fn closing_during_a_fit_asks_and_ends_it() {
     let path = folder("closing-window").join("p.json");
     save(&project(40_000), &path);

@@ -3,7 +3,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hrpd_engine::{Status, Weighting};
+use hrpd_engine::{State, Status, Weighting};
 use hrpd_project::{
     Command, End, FileEnd, FileFit, JobStatus, Method, Origin, Project, ProjectError, Reply,
     Sequence, Start,
@@ -277,6 +277,56 @@ fn a_refinement_keeps_its_snapshot_until_it_ends() {
     );
     let missing = project.execute(Command::Restore { revision: 99 });
     assert!(matches!(missing, Err(ProjectError::NoRevision(99))));
+}
+
+#[test]
+fn the_refinement_of_the_last_fit_outlives_those_that_were_not_kept() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let kept = |method| match refine(&project, method) {
+        End::Refined { committed, .. } => committed.map(|snapshot| snapshot.revision),
+        end => panic!("{end:?}"),
+    };
+    let state = |state| {
+        let name = "g/scale".into();
+        project.execute(Command::SetState { name, state }).unwrap();
+    };
+    state(State::Fixed);
+    let changes = project.changes();
+    let first = kept(Method::LeBail).unwrap();
+    // Its job is there as soon as the snapshot is.
+    changes.recv().unwrap();
+    let made = |revision| project.refinement_of(revision).map(|job| job.status());
+    let job = made(first).unwrap();
+    assert_eq!(job.method, Method::LeBail);
+
+    let limit = |max_iterations| {
+        let pattern = "pattern".into();
+        let set = Command::SetMaxIterations {
+            pattern,
+            max_iterations,
+        };
+        project.execute(set).unwrap();
+    };
+    limit(1);
+    state(State::Free {
+        min: None,
+        max: None,
+    });
+    let set = Command::Set {
+        name: "g/scale".into(),
+        value: 5.0,
+    };
+    project.execute(set).unwrap();
+    for _ in 0..2 {
+        assert_eq!(kept(Method::Rietveld), None);
+        assert_eq!(made(first).unwrap().id, job.id);
+    }
+    limit(50);
+    let second = kept(Method::Rietveld).unwrap();
+    assert!(made(second).is_some());
+    let _ = refine(&project, Method::Rietveld);
+    assert!(made(first).is_none());
 }
 
 #[test]

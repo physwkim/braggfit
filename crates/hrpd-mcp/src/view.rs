@@ -390,14 +390,11 @@ fn refinement(project: &Project) -> Option<JobStatus> {
 /// The curves of a snapshot: those of the refinement that made it, or calculated from its
 /// structure.
 pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, String> {
-    if let Some(status) = refinement(project)
-        && let Some(End::Refined {
-            outcome,
-            committed: Some(made),
-        }) = &status.end
-        && made.revision == snapshot.revision
-    {
-        return Ok(of_outcome(&status.snapshot.experiment, outcome));
+    if let Some(job) = project.refinement_of(snapshot.revision) {
+        let status = job.status();
+        if let Some(End::Refined { outcome, .. }) = &status.end {
+            return Ok(of_outcome(&status.snapshot.experiment, outcome));
+        }
     }
     if let Origin::Refined {
         method: Method::LeBail,
@@ -405,8 +402,8 @@ pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, Str
     } = snapshot.origin
     {
         return Err(format!(
-            "snapshot {} is a Le Bail fit, whose intensities are only kept with its job: \
-             refine again to see it",
+            "snapshot {} is a Le Bail fit, whose intensities are only kept until \
+             a later refinement makes a snapshot: refine again to see it",
             snapshot.revision
         ));
     }
