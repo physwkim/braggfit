@@ -1270,3 +1270,71 @@ fn a_magnetic_space_group_without_its_operators_is_refused() {
     let reason = refusal(&of_group(&GROUP.replace("-x,-y,-z,-1", "-x,-y,-z")));
     assert!(reason.contains("1 or -1"), "{reason}");
 }
+
+/// Without propagation vector and with `restraints` of moments.
+fn restrained(text: &str, header: &str, restraints: &str) -> String {
+    let count = restraints.lines().count();
+    let extra =
+        format!("\n   0   0   0   0  {count}   0  1.0  0.0  0.0  0.0    1      0      0      0");
+    let with_more = format!("{} 7   1{extra}", header.strip_suffix("7   0").unwrap());
+    with(text, &[(header, &with_more), (VECTOR, restraints)])
+}
+
+fn restraints(project: &Project) -> Vec<(f64, &str, f64, f64)> {
+    let all = project.toml["restraint"].as_array().unwrap().iter();
+    all.map(|restraint| {
+        let term = &restraint["sum"][0];
+        (
+            number(&term[0]),
+            term[1].as_str().unwrap(),
+            number(&restraint["target"]),
+            number(&restraint["sigma"]),
+        )
+    })
+    .collect()
+}
+
+#[test]
+fn restraints_of_moments_by_size_and_along_one_axis() {
+    let atoms = coded(
+        "Fe",
+        [-3.0, 40.0, 70.0],
+        [0.0; 3],
+        0.0,
+        [[21.0, 0.0, 31.0], [0.0; 3]],
+    );
+    let operators = ["SYMM -x,-y,z+1/2", "MSYM -u,-v,w,0.0"];
+    let text = restrained(
+        &turning("90.000000", operators, &atoms, 0),
+        &control(-1, -1, 0, 1),
+        "Fe 2.5 0.02\n",
+    );
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+    let made = project(&text);
+    let parameter = "Moments/Fe/size";
+    let [found] = restraints(&made)[..] else {
+        panic!()
+    };
+    assert_eq!(found, (found.0, parameter, 2.5, 0.02));
+    assert_eq!(found.0 * made.value(parameter), 3.0);
+
+    let header = control(1, -1, 0, 1);
+    let along = |r: [f64; 3]| {
+        let text = with(
+            MOMENTS,
+            &[(HEADER, &header), (ATOM, &atom("Fe", 0, r, [0.0; 3], 0.0))],
+        );
+        restrained(&text, &header, "Fe 2.5 0.02\n")
+    };
+    let made = project(&along([0.0, 0.0, -2.0]));
+    let [(factor, parameter, ..)] = restraints(&made)[..] else {
+        panic!()
+    };
+    assert!((factor * made.value(parameter) - 2.0).abs() < 1.0e-9);
+
+    let reason = refusal(&along([1.0, 0.0, 2.0]));
+    assert!(reason.contains("not that of one parameter"), "{reason}");
+    let other = along([0.0, 0.0, 2.0]).replace("Fe 2.5 0.02", "FE 2.5 0.02");
+    assert!(refusal(&other).contains("no atom is called FE"));
+}

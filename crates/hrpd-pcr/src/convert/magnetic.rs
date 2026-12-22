@@ -122,8 +122,17 @@ struct Images {
     fold: f64,
 }
 
+/// The size of a moment as a multiple of one parameter.
+pub struct Length {
+    pub factor: f64,
+    pub parameter: String,
+}
+
 /// What the atoms of a phase need to know of its moments.
 pub struct Magnetic {
+    /// By atom, of moments without propagation vector that keep to one direction or are given by
+    /// size and angles.
+    pub sizes: Vec<Option<Length>>,
     /// The table `[phase.magnetic]`.
     pub toml: String,
     /// By atom: occupancy per unit of Occ, where the operators need not be the group.
@@ -1008,6 +1017,29 @@ struct Site<'a> {
     angles: Option<ByAngles>,
 }
 
+impl Site<'_> {
+    /// Of the first image without propagation vector.
+    fn length(&self, phase: &str, axes: &SphericalAxes) -> Option<Length> {
+        let sign = |value: f64| if value < 0.0 { -1.0 } else { 1.0 };
+        let label = self.label;
+        if let Some(angles) = &self.angles {
+            let (size, unit) = angles[0][0][0].as_ref()?.size;
+            return Some(Length {
+                factor: sign(unit.gain * size.item.value.get()),
+                parameter: format!("{phase}/{label}/size"),
+            });
+        }
+        let [mode] = self.modes.as_slice() else {
+            return None;
+        };
+        let length = tidy(axes.spherical(mode.amplitudes[0].map(|v| v.re)).size);
+        (length > 0.0).then(|| Length {
+            factor: length * sign(mode.c.value),
+            parameter: format!("{phase}/{label}/c1"),
+        })
+    }
+}
+
 /// The points of the lattice the symbol names.
 fn of_symbol(symbol: &str) -> Vec<[f64; 3]> {
     let letter = symbol.trim_start().chars().next().unwrap_or('P');
@@ -1342,6 +1374,8 @@ pub fn magnetic(
         mates[a.index] = is_opposite;
     }
 
+    let mut sizes: Vec<Option<Length>> = phase.atoms.iter().map(|_| None).collect();
+    let is_periodic = vectors.iter().all(|k| *k == [0.0; 3]);
     let mut toml = String::new();
     let mut names = BTreeSet::new();
     let mut count = 0;
@@ -1354,6 +1388,9 @@ pub fn magnetic(
             continue;
         };
         let label = site.label;
+        if is_periodic {
+            sizes[site.index] = site.length(name, &axes);
+        }
         let images = &site.images.texts;
         if let Some(angles) = &site.angles {
             for (i, (image, waves)) in images.iter().zip(angles).enumerate() {
@@ -1450,6 +1487,7 @@ pub fn magnetic(
             toml: String::new(),
             per_occ,
             mates,
+            sizes,
         });
     }
     for (i, wave) in own.iter().enumerate() {
@@ -1463,5 +1501,6 @@ pub fn magnetic(
         toml: head + &toml,
         per_occ,
         mates,
+        sizes,
     })
 }

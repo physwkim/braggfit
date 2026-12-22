@@ -750,12 +750,6 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     let extra = second
         .as_ref()
         .map(|row| row.at(PhaseExtra::find(|name| row.int(name))));
-    if let Some(At { line, item }) = extra
-        && item.mom != 0
-    {
-        let reason = "restraints of moments are not supported";
-        return Err(Issue::new(line, "Mom", reason));
-    }
 
     let mut heads = Vec::new();
     match layout {
@@ -876,6 +870,8 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     })?;
     let restraints = first.count("Dis")? + first.count("Ang")?;
     let restraints = repeat(restraints, || text(lines, "restraint"))?;
+    let sizes = second.as_ref().map_or(Ok(0), |row| row.count("Mom"))?;
+    let sizes = repeat(sizes, || text(lines, "restraint of a moment"))?;
 
     Ok(Phase {
         name,
@@ -894,6 +890,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         user,
         waves,
         restraints,
+        sizes,
     })
 }
 

@@ -379,6 +379,8 @@ pub struct Phase {
     pub waves: Vec<[Param; 3]>,
     /// Restraints of distances and angles.
     pub restraints: Vec<At<String>>,
+    /// Restraints of the sizes of moments.
+    pub sizes: Vec<At<String>>,
 }
 
 /// Lines 23 to 24: the user's own operators.

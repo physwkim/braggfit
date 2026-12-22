@@ -295,6 +295,7 @@ pub fn cones(
         toml: head + &toml,
         per_occ: vec![Some(1.0); phase.atoms.len()],
         mates: vec![false; phase.atoms.len()],
+        sizes: Vec::new(),
     })
 }
 

@@ -434,7 +434,7 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
             coded(f, &superspace.broadening)?;
         }
     }
-    for restraint in &phase.restraints {
+    for restraint in phase.restraints.iter().chain(&phase.sizes) {
         writeln!(f, "{}", restraint.item)?;
     }
     Ok(())

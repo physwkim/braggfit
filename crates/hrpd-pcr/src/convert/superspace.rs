@@ -414,5 +414,6 @@ pub fn superspace(
         toml,
         per_occ: vec![None; phase.atoms.len()],
         mates: vec![false; phase.atoms.len()],
+        sizes: Vec::new(),
     })
 }

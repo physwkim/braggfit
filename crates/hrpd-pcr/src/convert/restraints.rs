@@ -2,6 +2,7 @@
 
 use phasesmith_crystallography::SpaceGroup;
 
+use super::magnetic::Length;
 use super::{Log, Structure};
 use crate::model::Phase;
 use crate::text::{At, split};
@@ -124,6 +125,52 @@ pub fn restraints(
         }
     }
     tables
+}
+
+/// `[[restraint]]` for the size of each moment that is a multiple of one parameter.
+pub fn restraints_of_moments(
+    phase: &Phase,
+    name: &str,
+    sizes: &[Option<Length>],
+    log: &mut Log,
+) -> Vec<String> {
+    let mut tables = Vec::new();
+    for restraint in &phase.sizes {
+        match restraint_of_moment(&restraint.item, phase, sizes) {
+            Ok(body) => tables.push(format!("\n[[restraint]]\nphase = \"{name}\"\n{body}\n")),
+            Err(reason) => log.drop(restraint.line, "restraint of a moment", reason),
+        }
+    }
+    tables
+}
+
+fn restraint_of_moment(
+    text: &str,
+    phase: &Phase,
+    sizes: &[Option<Length>],
+) -> Result<String, String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let numbers = words.get(1..).map(split).unwrap_or_default();
+    let numbers: Option<Vec<f64>> = numbers.iter().map(|word| word.parse().ok()).collect();
+    let Some(&[target, sigma, ..]) = numbers.as_deref() else {
+        return Err(format!("{text:?} is not an atom, a moment and its sigma"));
+    };
+    if target < 0.0 || sigma <= 0.0 {
+        return Err(format!("{target} ± {sigma} restrains nothing"));
+    }
+    let label = words[0];
+    // The manual has the first two letters of the label; the program compares all of it.
+    let found = phase.atoms.iter().position(|atom| atom.label == label);
+    let index = found.ok_or_else(|| format!("no atom is called {label}"))?;
+    let Some(Length { factor, parameter }) = sizes.get(index).and_then(Option::as_ref) else {
+        return Err(format!(
+            "{label}: the size of its moment is not that of one parameter without propagation \
+             vector"
+        ));
+    };
+    Ok(format!(
+        "sum = [[{factor:?}, \"{parameter}\"]]\ntarget = {target:?}\nsigma = {sigma:?}"
+    ))
 }
 
 fn restraint_of(

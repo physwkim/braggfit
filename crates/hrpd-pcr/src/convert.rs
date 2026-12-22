@@ -32,7 +32,7 @@ use crate::text::{At, Issue, Number};
 use anisotropy::{Crystal, anisotropy};
 use links::{Links, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic};
-use restraints::restraints;
+use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
 use superspace::superspace;
 use symmetry::{centred_triclinic, closure, own_group};
@@ -1305,9 +1305,9 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     }
     if let Some(extra) = phase.extra {
         let item = extra.item;
-        let labels = ["Hel", "Mom", "Ter", "N_Domains"];
-        for text in set(&labels, &[item.hel, item.mom, item.ter, item.domains]) {
-            log.drop(extra.line, "Hel Mom Ter N_Domains", text);
+        let labels = ["Hel", "Ter", "N_Domains"];
+        for text in set(&labels, &[item.hel, item.ter, item.domains]) {
+            log.drop(extra.line, "Hel Ter N_Domains", text);
         }
     }
     let orientation = contribution.orientation;
@@ -1473,6 +1473,7 @@ struct Structure {
     tables: Vec<String>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
+    sizes: Vec<Option<magnetic::Length>>,
 }
 
 fn structure(
@@ -1660,6 +1661,7 @@ fn structure(
     let mut labels = Vec::new();
     let mut tables = Vec::new();
     let mut magnetic = String::new();
+    let mut sizes = Vec::new();
     if !phase.atoms.is_empty() && (lebail || listed(phase).is_some()) {
         let reason = "are not used in profile matching";
         log.note(phase.control.line, "atoms", reason);
@@ -1706,6 +1708,7 @@ fn structure(
             labels,
             tables,
             magnetic,
+            sizes,
         } = atoms(
             setting,
             member,
@@ -1723,17 +1726,21 @@ fn structure(
         labels,
         tables,
         magnetic,
+        sizes,
     };
     let is_unweighted = setting.pattern.control.item.iwg == 2;
-    if let Some(first) = phase.restraints.first().filter(|_| is_unweighted) {
+    let first = phase.restraints.first().or(phase.sizes.first());
+    if let Some(first) = first.filter(|_| is_unweighted) {
         let reason = "restraints with unit weights";
         log.drop(first.line, "restraints", reason);
     } else if !lebail {
-        if let Some(first) = phase.restraints.first() {
+        if let Some(first) = first {
             let reason = "the program multiplies their weight by its χ²; sigma is as written";
             log.note(first.line, "restraints", reason);
         }
         let own = restraints(phase, name, group, &structure, log);
+        structure.tables.extend(own);
+        let own = restraints_of_moments(phase, name, &structure.sizes, log);
         structure.tables.extend(own);
     }
     Some(structure)
@@ -1936,6 +1943,7 @@ struct Sites {
     tables: Vec<String>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
+    sizes: Vec<Option<magnetic::Length>>,
 }
 
 /// The sites, into the CIF and as parameters.
@@ -2270,11 +2278,13 @@ fn atoms(
     }
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
+    let (magnetic, sizes) = moments.map_or_else(Default::default, |m| (m.toml, m.sizes));
     Some(Sites {
         intensity: (unit * points * centre).powi(2),
         labels,
         tables,
-        magnetic: moments.map_or_else(String::new, |moments| moments.toml),
+        magnetic,
+        sizes,
     })
 }
 
