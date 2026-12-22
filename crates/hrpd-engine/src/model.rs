@@ -10,6 +10,7 @@ use phasesmith_io::{
 };
 use phasesmith_workflows::CancellationToken;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::displacement;
 use crate::form_factors::FormFactor;
@@ -51,6 +52,45 @@ pub struct Phase {
 }
 
 impl Phase {
+    /// Name and value of every field, for tests that a user can reach each of them.
+    #[must_use]
+    pub fn fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+        // Without `..`, so that a new field has to be added here.
+        let Self {
+            name,
+            cif,
+            structure: _,
+            symmetry,
+            anomalous,
+            form_factors,
+            lengths,
+            own_widths,
+            particle_um,
+            shape,
+            intensities,
+            magnetic,
+        } = self;
+        macro_rules! named {
+            ($($field:ident),*) => { vec![$((stringify!($field), json!($field))),*] };
+        }
+        let cif = &**cif;
+        let structure = json!({ "cell": self.cell(), "sites": self.sites() });
+        named!(
+            name,
+            cif,
+            structure,
+            symmetry,
+            anomalous,
+            form_factors,
+            lengths,
+            own_widths,
+            particle_um,
+            shape,
+            intensities,
+            magnetic
+        )
+    }
+
     pub fn from_cif(name: &str, path: &Path) -> Result<Self, EngineError> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| EngineError::Unsupported(format!("{}: {error}", path.display())))?;

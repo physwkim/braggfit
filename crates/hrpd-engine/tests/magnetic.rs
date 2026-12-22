@@ -461,3 +461,12 @@ fn a_magnetic_structure_is_for_neutrons() {
     let error = initial_parameters(&setup).unwrap_err().to_string();
     assert!(error.contains("not for X-rays"), "{error}");
 }
+
+#[test]
+fn a_changed_field_of_a_phase_shows_in_its_fields() {
+    let (magnetic, _) = in_oblique([0.0; 3], true, true);
+    let (bare, own) = (oblique(None).fields(), oblique(Some(magnetic)).fields());
+    let changed = bare.iter().zip(&own).filter(|(bare, own)| bare != own);
+    let changed: Vec<&str> = changed.map(|(_, own)| own.0).collect();
+    assert_eq!(changed, ["magnetic"]);
+}
