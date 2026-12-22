@@ -25,6 +25,10 @@ pub fn corrections() -> Vec<Value> {
         } }),
         json!({ "harmonics": { "phase": 0, "order": 4, "axis": "spindle" } }),
         json!({ "strain": { "phase": 0, "strain": 0.001, "mixing": 0.5 } }),
+        json!({ "correlated_strain": {
+            "phase": 0, "mixing": 0.5,
+            "components": [{ "form": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0], "start": 0.0001 }],
+        } }),
         json!({ "size": {
             "phase": 0, "diameter": 1000.0, "mixing": 0.5, "shape": { "harmonics": 4 },
             "extra": [

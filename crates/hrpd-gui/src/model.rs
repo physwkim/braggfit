@@ -109,6 +109,21 @@ pub fn set_particles(member: &Member, text: &str) -> Commands {
     }])
 }
 
+/// The coefficients of h², k², l², kl, hl and hk in 1/d².
+fn inverse_squares([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [f64; 6] {
+    let [ca, cb, cg] = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
+    let volume = 1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg;
+    [
+        (1.0 - ca * ca) / (a * a),
+        (1.0 - cb * cb) / (b * b),
+        (1.0 - cg * cg) / (c * c),
+        2.0 * (cb * cg - ca) / (b * c),
+        2.0 * (ca * cg - cb) / (a * c),
+        2.0 * (ca * cb - cg) / (a * b),
+    ]
+    .map(|coefficient| coefficient / volume)
+}
+
 /// An example that `member` can take: its first phase need not have the reflection of the one for
 /// single reflections, and its data have their own range.
 pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
@@ -131,6 +146,10 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
     }
     if let Some(covered) = example.pointer_mut("/time_of_flight/spectrum/coefficients/range") {
         *covered = json!(range);
+    }
+    if let Some(form) = example.pointer_mut("/correlated_strain/components/0/form") {
+        // Any symmetry allows 1/d² itself: the same relative change in all directions.
+        *form = json!(inverse_squares(member.setup.phases[0].cell()));
     }
     if example.get("single").is_some() {
         let rows = view::mark_rows(snapshot, &snapshot.params, &member.name, range);
@@ -323,7 +342,39 @@ pub fn line(text: &str, now: Line) -> Result<Line, String> {
 
 #[cfg(test)]
 mod tests {
+    use hrpd_engine::{CorrelatedStrain, Phase, StrainComponent};
+
     use super::*;
+
+    #[test]
+    fn any_symmetry_takes_the_strain_that_is_offered() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../hrpd-engine/tests/data");
+        for file in ["corundum", "fluorite", "general", "oblique", "wurtzite"] {
+            let path = format!("{folder}/{file}.cif");
+            let phase = Phase::from_cif("g", path.as_ref()).unwrap();
+            let form = inverse_squares(phase.cell());
+            let one = StrainComponent { form, start: 1e-3 };
+            CorrelatedStrain::new(0, &phase, &[one], 0.5).unwrap();
+
+            let [a, b, c, alpha, beta, gamma] = phase.cell();
+            let [ca, cb, cg] = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
+            let direct = [
+                [a * a, a * b * cg, a * c * cb],
+                [a * b * cg, b * b, b * c * ca],
+                [a * c * cb, b * c * ca, c * c],
+            ];
+            let [hh, kk, ll, kl, hl, hk] = form;
+            let [kl, hl, hk] = [kl, hl, hk].map(|twice| twice / 2.0);
+            let inverse = [[hh, hk, hl], [hk, kk, kl], [hl, kl, ll]];
+            for (i, row) in direct.iter().enumerate() {
+                for (j, column) in inverse.iter().enumerate() {
+                    let product: f64 = row.iter().zip(column).map(|(x, y)| x * y).sum();
+                    let unit = f64::from(u8::from(i == j));
+                    assert!((product - unit).abs() < 1e-12, "{file}: {product}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_line_keeps_what_is_not_given() {

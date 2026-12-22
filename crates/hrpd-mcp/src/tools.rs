@@ -175,7 +175,9 @@ struct SetModel {
     /// refinable wavelength, widths of a further emission line, widths and shift of the magnetic
     /// lines of a phase, single reflections) and `time_of_flight`; write out
     /// those that stay, as list_models shows them. `phase` in one is the position in the phases of
-    /// the pattern, `line` that in its emission lines, both from 0. `time_of_flight` makes the
+    /// the pattern, `line` that in its emission lines, both from 0. A `form` of `correlated_strain`
+    /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of
+    /// the component, with the symmetry of the phase. `time_of_flight` makes the
     /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,
     /// excluded regions, bins, background points and plots are then times in µs. A pattern of
     /// angles gets one with its data, by load_data. A spectrum has to cover the data.
