@@ -1,6 +1,6 @@
 //! A pattern of times of flight.
 
-use hrpd_engine::{PulseShape, Sampling, TimeOfFlight};
+use hrpd_engine::{BeamAbsorption, PulseShape, Sampling, TimeOfFlight};
 use hrpd_gui::window::Tab;
 
 use crate::common::{folder, project, save, times};
@@ -138,6 +138,27 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
         assert!(data[0] >= 11_000.0 && data[data.len() - 1] <= 20_000.0);
         of_times(&screen);
         assert!(!screen.sees("Load times of flight…"));
+        let list = "absorption pattern: correction 1/time_of_flight/absorption kind";
+        screen.reach(list);
+        screen.click(list);
+        screen.click("cylinder");
+        let field = "per angstrom \
+                     pattern: correction 1/time_of_flight/absorption/cylinder/per_angstrom";
+        screen.until("absorption", |s| s.sees(field));
+        screen.settle();
+        screen.enter(field, "0.16");
+        let per_angstrom = |s: &Screen| {
+            let snapshot = &s.session().view().snapshot;
+            let bank = TimeOfFlight::of(&snapshot.experiment.patterns[0].setup)?;
+            match bank.absorption? {
+                BeamAbsorption::Cylinder { per_angstrom, .. } => Some(per_angstrom),
+                _ => None,
+            }
+        };
+        screen.until("0.16", |s| per_angstrom(s) == Some(0.16));
+        screen.settle();
+        screen.picture("times-absorption");
+        screen.reach("Load data…");
         screen.picture("times-loaded");
         screen.click("History");
         assert!(screen.sees("times of flight of pattern from "));

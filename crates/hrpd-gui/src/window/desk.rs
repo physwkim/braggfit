@@ -192,12 +192,21 @@ impl Desk<'_> {
             let field = format!("{key}{}", leaf.pointer);
             // The kind stands above, and a file is not typed.
             let own = |name: &str| leaf.pointer.contains(name);
+            if leaf.value.is_null() && forms::PARTS.contains(&&*leaf.pointer) {
+                continue;
+            }
             if last == "name" || own("/resolution_file/text") || own("/measured/") {
                 continue;
             }
             let kind = forms::kind(spec).replace('_', " ");
             let label = leaf.label.strip_prefix(&kind).unwrap_or(&leaf.label).trim();
+            // The choice above says of which kind the part is.
+            let part = forms::PARTS
+                .iter()
+                .any(|part| leaf.pointer.starts_with(part));
+            let short = last.replace('_', " ");
             let label = match label {
+                _ if part => &short,
                 "" => &kind,
                 "line" => "line, from 0",
                 label => label,

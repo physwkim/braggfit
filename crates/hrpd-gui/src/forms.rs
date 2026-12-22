@@ -134,6 +134,9 @@ pub fn kind(spec: &Value) -> &str {
     keys.next().map_or("unknown", String::as_str)
 }
 
+/// Parts that need not be there and are one of several kinds.
+pub const PARTS: [&str; 2] = ["/time_of_flight/absorption", "/time_of_flight/spectrum"];
+
 /// The words that a field takes, where they are few.
 pub fn choices(label: &str) -> &'static [&'static str] {
     match label {

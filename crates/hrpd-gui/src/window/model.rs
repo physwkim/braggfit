@@ -434,7 +434,7 @@ impl Model {
                 ..now.clone()
             })
         };
-        list(ui, desk, &key, &now.parts, &[], parts);
+        list(ui, desk, &key, [&now.parts, &[]], &[], parts);
         ui.horizontal(|ui| {
             add(
                 ui,
@@ -462,13 +462,16 @@ impl Model {
         if now.is_empty() {
             ui.label(colored("none", desk.colors.muted));
         }
-        list(ui, desk, &key, &now, &phases, set);
-        let snapshot = &desk.view.snapshot;
-        let fitted = |example: &Value| model::fitted(example, snapshot, member);
+        let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+        let fitted = |example: &Value| model::fitted(example, &snapshot, member);
         // A pattern of angles becomes one of times with its data.
         let of_times = !hrpd_project::are_angles(&member.setup.data);
         let mut offered = view::corrections();
         offered.retain(|example| of_times || example.get("time_of_flight").is_none());
+        let banks = offered.iter();
+        let banks = banks.filter(|example| example.get("time_of_flight").is_some());
+        let examples: Vec<Value> = banks.map(fitted).collect();
+        list(ui, desk, &key, [&now, &examples], &phases, set);
         add(ui, desk, "Add correction", &now, &offered, fitted, set);
     }
 
@@ -728,12 +731,13 @@ fn restraints(ui: &mut Ui, desk: &mut Desk<'_>, all: &[Restraint]) {
     ui.label(colored(hrpd_mcp::restraints::EXAMPLE, desk.colors.muted));
 }
 
-/// Each with its fields and a way to take it out.
+/// Each with its fields and a way to take it out. The kinds of [`crate::forms::PARTS`] come from
+/// `examples`.
 fn list(
     ui: &mut Ui,
     desk: &mut Desk<'_>,
     key: &str,
-    all: &[Value],
+    [all, examples]: [&[Value]; 2],
     phases: &[String],
     set: impl Fn(Vec<Value>) -> model::Commands,
 ) {
@@ -752,6 +756,24 @@ fn list(
             }
         });
         let changed = |spec| set(model::replaced(all, index, spec));
+        for pointer in crate::forms::PARTS {
+            let Some(now) = spec.pointer(pointer) else {
+                continue;
+            };
+            let known = examples.iter().filter_map(|one| one.pointer(pointer));
+            let mut known: Vec<Value> = known.filter(|part| !part.is_null()).cloned().collect();
+            known.insert(0, Value::Null);
+            let word = |part: &Value| match part {
+                Value::Null => "none".to_owned(),
+                part => crate::forms::kind(part).to_owned(),
+            };
+            let words: Vec<String> = known.iter().map(word).collect();
+            let label = pointer.rsplit('/').next().unwrap_or_default();
+            let field = format!("{key}{pointer} kind");
+            desk.choice(ui, &field, label, &word(now), &words, |chosen| {
+                changed(crate::forms::with(spec, pointer, known[chosen].clone()))
+            });
+        }
         desk.form(ui, &key, spec, phases, changed);
         // What a file holds is not shown, so it cannot be typed either.
         if !matches!(&*kind, "resolution file" | "measured") {
