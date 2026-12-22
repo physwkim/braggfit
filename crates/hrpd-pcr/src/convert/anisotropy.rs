@@ -412,6 +412,80 @@ pub struct Crystal {
     rotations: Vec<Rotation>,
     /// Reciprocal metric up to a factor.
     metric: [[f64; 3]; 3],
+    lengths: [f64; 3],
+}
+
+/// A form that counts by the product of some parameters of the program.
+struct Product {
+    params: Vec<usize>,
+    form: Form,
+}
+
+/// The variance of 1/d² in the strain models of correlated metric parameters, whose standard
+/// deviations each multiply a form of the second degree. In models 1 to 6 the program takes them
+/// of the relative lengths, and so Δ(1/d²) = 2·e·(h/a)².
+fn covariance(model: i32, [a, b, c]: [f64; 3]) -> Option<Vec<Product>> {
+    /// Of two deviations: a number or a parameter.
+    enum By {
+        Number(f64),
+        Param(usize),
+    }
+    use By::{Number, Param};
+    let form =
+        |parts: &[(&str, f64)]| -> Form { parts.iter().map(|&(p, x)| (powers(p), x)).collect() };
+    let relative = [("200", a), ("020", b), ("002", c)].map(|(p, x)| form(&[(p, 2.0 / (x * x))]));
+    let plain = ["200", "020", "002"].map(|p| form(&[(p, 1.0)]));
+    let (forms, correlations) = match model {
+        1 => {
+            let x = 2.0 / (a * a);
+            (vec![form(&[("200", x), ("020", -x)])], vec![])
+        }
+        2 => (relative[..1].to_vec(), vec![]),
+        5 => (relative[..2].to_vec(), vec![(0, 1, Param(2))]),
+        6 => {
+            let correlations = vec![(0, 1, Number(-1.0)), (0, 2, Number(1.0))];
+            (relative.to_vec(), correlations)
+        }
+        8 => {
+            let plane = form(&[("200", 1.0), ("110", 1.0), ("020", 1.0)]);
+            (vec![plane, plain[2].clone()], vec![(0, 1, Param(2))])
+        }
+        10 => {
+            let correlations = vec![(0, 1, Param(3)), (0, 2, Param(4)), (1, 2, Param(5))];
+            (plain.to_vec(), correlations)
+        }
+        11 => {
+            let mut forms = plain.to_vec();
+            forms.push(form(&[("110", 1.0)]));
+            let correlations = [(0, 1), (0, 2), (1, 2), (2, 3)];
+            let correlations = correlations.iter().zip(4..);
+            (
+                forms,
+                correlations
+                    .map(|(&(i, j), at)| (i, j, Param(at)))
+                    .collect(),
+            )
+        }
+        _ => return None,
+    };
+    let squares = forms.iter().enumerate().map(|(i, form)| Product {
+        params: vec![i, i],
+        form: product(form, form),
+    });
+    let pairs = correlations.into_iter().map(|(i, j, by)| {
+        let mut params = vec![i, j];
+        let factor = match by {
+            Number(x) => x,
+            Param(at) => {
+                params.push(at);
+                1.0
+            }
+        };
+        let mut form = product(&forms[i], &forms[j]);
+        form.values_mut().for_each(|x| *x *= 2.0 * factor);
+        Product { params, form }
+    });
+    Some(squares.chain(pairs).collect())
 }
 
 impl Crystal {
@@ -436,6 +510,7 @@ impl Crystal {
         let (ab, ac, bc) = (ab * c * c, ac * b * b, bc * a * a);
         Self {
             rotations,
+            lengths: [a, b, c],
             metric: [
                 [(b * c).powi(2) * (1.0 - ca * ca), ab, ac],
                 [ab, (a * c).powi(2) * (1.0 - cb * cb), bc],
@@ -474,6 +549,98 @@ impl Crystal {
         }
     }
 
+    fn symmetric(&self, form: &Form) -> Result<(), &'static str> {
+        let image = mean(form, &self.rotations);
+        let of = |form: &Form, p| form.get(p).copied().unwrap_or(0.0);
+        let largest = form.values().fold(0.0_f64, |m, x| m.max(x.abs()));
+        let mut all = form.keys().chain(image.keys());
+        // Values the file gives with a few digits.
+        all.all(|p| (of(form, p) - of(&image, p)).abs() <= 1.0e-3 * largest)
+            .then_some(())
+            .ok_or("a form without the symmetry of the space group")
+    }
+
+    /// The same as [`Crystal::forms`] for a sum of products of the program's parameters. A
+    /// coefficient that mixes several of them, or several powers of one, is refined on its own.
+    fn products(
+        &self,
+        owner: &str,
+        terms: &[Product],
+        params: &[Param],
+        links: &mut Links,
+        log: &mut Log,
+    ) -> Result<(), &'static str> {
+        let given: Vec<f64> = params.iter().map(|&p| value(p)).collect();
+        let moves: Vec<bool> = (params.iter())
+            .map(|&p| links.refines(p) && p.item.multiplier() != 0.0)
+            .collect();
+        let total = |weight: &dyn Fn(&Product) -> f64| {
+            let mut sum = Form::new();
+            for term in terms {
+                for (powers, x) in &term.form {
+                    *sum.entry(*powers).or_default() += x * weight(term);
+                }
+            }
+            sum
+        };
+        let sum = total(&|term| term.params.iter().map(|&i| given[i]).product());
+        self.symmetric(&sum)?;
+        let together = |i: usize, j: usize| {
+            let (a, b) = (params[i].item.parameter(), params[j].item.parameter());
+            i == j || (a == b && a != 0)
+        };
+        for i in (0..params.len()).filter(|&i| moves[i]) {
+            self.symmetric(&total(&|term| {
+                let share = |(at, &j): (usize, &usize)| {
+                    let others = term.params.iter().enumerate().filter(|(k, _)| *k != at);
+                    let others: f64 = others.map(|(_, &k)| given[k]).product();
+                    match moves[j] && together(i, j) {
+                        true => params[j].item.multiplier() * others,
+                        false => 0.0,
+                    }
+                };
+                term.params.iter().enumerate().map(share).sum()
+            }))?;
+        }
+        for powers in names(&self.rotations, 4) {
+            let name = format!("{owner}{}", label(powers));
+            let ours = sum.get(&powers).copied().unwrap_or(0.0);
+            links.set(&name, ours);
+            let mut gain = 0.0;
+            let mut found: Option<(usize, i32)> = None;
+            let mut is_mixed = false;
+            let mut last = 0;
+            for term in terms {
+                let (moving, fixed): (Vec<usize>, Vec<usize>) =
+                    term.params.iter().partition(|&&i| moves[i]);
+                let rest: f64 = fixed.iter().map(|&i| given[i]).product();
+                let weight = term.form.get(&powers).copied().unwrap_or(0.0) * rest;
+                let (Some(&first), true) = (moving.first(), weight != 0.0) else {
+                    continue;
+                };
+                let n = i32::try_from(moving.len()).expect("three at most");
+                let (first, power) = *found.get_or_insert((first, n));
+                let ratio =
+                    |i: usize| params[i].item.multiplier() / params[first].item.multiplier();
+                let follows = |i: usize| {
+                    let expected = ratio(i) * given[first];
+                    together(i, first) && (given[i] - expected).abs() <= 1.0e-6 * expected.abs()
+                };
+                is_mixed |= n != power || !moving.iter().all(|&i| follows(i));
+                gain += weight * moving.iter().map(|&i| ratio(i)).product::<f64>();
+                last = moving.into_iter().fold(last, usize::max);
+            }
+            match found {
+                Some(_) if is_mixed => links.refine_alone(name, params[last], ours, log),
+                Some((first, n)) if gain != 0.0 => {
+                    links.refine_power(name, params[first], (gain, n), ours, log);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Set the parameters `owner``powers` of the engine from the program's.
     fn forms(
         &self,
@@ -491,14 +658,9 @@ impl Crystal {
                     *sum.entry(powers(p)).or_default() += x * weight(i);
                 }
             }
-            let image = mean(&sum, &self.rotations);
-            let of = |form: &Form, p| form.get(p).copied().unwrap_or(0.0);
-            let largest = sum.values().fold(0.0_f64, |m, x| m.max(x.abs()));
-            let mut all = sum.keys().chain(image.keys());
-            // Values the file gives with a few digits.
-            all.all(|p| (of(&sum, p) - of(&image, p)).abs() <= 1.0e-3 * largest)
-                .then(|| names.iter().map(|p| of(&sum, p)).collect::<Vec<f64>>())
-                .ok_or("a form without the symmetry of the space group")
+            self.symmetric(&sum)?;
+            let of = |p| sum.get(p).copied().unwrap_or(0.0);
+            Ok::<_, &'static str>(names.iter().map(of).collect::<Vec<f64>>())
         };
         let values = sum(&|i| value(params[i]))?;
         let mut moved = Vec::new();
@@ -829,31 +991,17 @@ fn strain(
             log.note(param.line, "Str1 to Str3", reason);
             return None;
         }
-        if model != 8 {
-            if model == 7 || model > 8 {
-                reader.blocks.next();
-            }
+        let mut params = three.to_vec();
+        if model == 7 {
+            reader.blocks.next();
+        } else if model > 8 {
+            params.extend(reader.coded(5));
+        }
+        let Some(terms) = covariance(model, crystal.lengths) else {
             return refuse(&format!("strain model {model}"), log);
-        }
-        // Variance a²m² + c²l⁴ + 2ac·C·ml² with m = h² + hk + k².
-        let [a, c, correlation] = three;
-        let fixed = |value: f64| At {
-            line,
-            item: Coded {
-                value: Number::new(value).expect("a product of numbers of the file"),
-                code: Number::new(0.0).expect("finite"),
-            },
         };
-        let products = [
-            value(a) * value(a),
-            value(c) * value(c),
-            2.0 * value(a) * value(c) * value(correlation),
-        ];
-        if let Err(reason) = forms(HEXAGONAL, &products.map(fixed), links, log) {
+        if let Err(reason) = crystal.products(&format!("{owner}/s"), &terms, &params, links, log) {
             return refuse(reason, log);
-        }
-        for ((name, param), ours) in ["400", "004", "202"].iter().zip(three).zip(products) {
-            links.refine_alone(format!("{owner}/s{name}"), param, ours, log);
         }
         links.set(format!("{owner}/strain_mixing"), 0.0);
         return entry;

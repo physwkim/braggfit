@@ -19,13 +19,35 @@ struct Link {
     line: usize,
     name: String,
     multiplier: f64,
-    /// Change of our value with the program's.
+    /// The program's value.
+    given: f64,
+    /// Our value is `gain`·givenⁿ + `shift`.
     gain: f64,
     value: f64,
-    /// Our value minus `gain` times the program's.
     shift: f64,
-    /// Whether a tie to it can hold beyond the present values.
-    linear: bool,
+    /// n, or none where no such formula holds beyond the present values.
+    power: Option<i32>,
+}
+
+impl Link {
+    /// Whether a straight line gives this value from that of `master` wherever they move.
+    fn follows(&self, master: &Link) -> bool {
+        let parameter = |link: &Link| link.given / link.multiplier;
+        let (a, b) = (parameter(self), parameter(master));
+        match self.power {
+            Some(1) => master.power == Some(1),
+            Some(n) => master.power == Some(n) && (a - b).abs() <= 1.0e-6 * a.abs().max(b.abs()),
+            None => false,
+        }
+    }
+
+    /// Whether it is the same function of the same value, as in another phase or pattern.
+    fn equals(&self, other: &Link) -> bool {
+        let label = |link: &Link| link.name.rsplit('/').next().map(str::to_owned);
+        self.value == other.value
+            && self.multiplier == other.multiplier
+            && label(self) == label(other)
+    }
 }
 
 /// How a value of the control file becomes ours: `gain`·value + `shift`.
@@ -176,12 +198,12 @@ impl Links {
 
     /// Free `name`, unless its codeword refines nothing.
     pub fn refine(&mut self, name: impl Into<String>, param: Param, unit: Unit, log: &mut Log) {
-        self.link(vec![(name.into(), unit)], param, true, log);
+        self.link(vec![(name.into(), unit)], param, Some(1), log);
     }
 
     /// The same for several values that one codeword moves at once.
     pub fn refine_together(&mut self, names: Vec<(String, Unit)>, param: Param, log: &mut Log) {
-        self.link(names, param, true, log);
+        self.link(names, param, Some(1), log);
     }
 
     /// The same for a value that no straight line gives; no other can be tied to it.
@@ -196,7 +218,20 @@ impl Links {
             gain: 0.0,
             shift: ours,
         };
-        self.link(vec![(name.into(), unit)], param, false, log);
+        self.link(vec![(name.into(), unit)], param, None, log);
+    }
+
+    /// The same for a value that is `gain`·xⁿ and a constant, x the program's.
+    pub fn refine_power(
+        &mut self,
+        name: impl Into<String>,
+        param: Param,
+        (gain, n): (f64, i32),
+        ours: f64,
+        log: &mut Log,
+    ) {
+        let unit = Unit::meeting(gain, param.item.value.get().powi(n), ours);
+        self.link(vec![(name.into(), unit)], param, Some(n), log);
     }
 
     /// Free `name` in a way of the project's own.
@@ -212,15 +247,22 @@ impl Links {
             line: 0,
             name,
             multiplier: 1.0,
+            given: value,
             gain: 1.0,
             value,
             shift: 0.0,
-            linear: true,
+            power: Some(1),
         };
         self.owned.insert(Owner::Own(self.count), vec![link]);
     }
 
-    fn link(&mut self, names: Vec<(String, Unit)>, param: Param, linear: bool, log: &mut Log) {
+    fn link(
+        &mut self,
+        names: Vec<(String, Unit)>,
+        param: Param,
+        power: Option<i32>,
+        log: &mut Log,
+    ) {
         let placed = |(name, unit)| Some((self.placed(name)?, unit));
         let names: Vec<(String, Unit)> = names.into_iter().filter_map(placed).collect();
         let coded = param.item;
@@ -243,6 +285,7 @@ impl Links {
             number => Owner::Number(number),
         };
         let links = self.owned.entry(owner).or_default();
+        let given = coded.value.get();
         for (name, unit) in names {
             if links.iter().any(|link| link.name == name) {
                 continue;
@@ -251,10 +294,11 @@ impl Links {
                 line: param.line,
                 name,
                 multiplier: coded.multiplier(),
+                given,
                 gain: unit.gain,
-                value: unit.of(coded.value.get()),
+                value: unit.of(given.powi(power.unwrap_or(1))),
                 shift: unit.shift,
-                linear,
+                power,
             });
         }
     }
@@ -284,39 +328,38 @@ impl Links {
             let place = links.iter().position(|l| l.multiplier == 1.0).unwrap_or(0);
             let limit = (limits.iter())
                 .find(|l| owner == Owner::Number(u32::try_from(l.item.parameter).unwrap_or(0)));
-            let master = &links[place];
+            let mut masters = vec![&links[place]];
             for (i, link) in links.iter().enumerate() {
-                // The same function of the same value stays equal in every pattern.
-                let label = |link: &Link| link.name.rsplit('/').next().map(str::to_owned);
-                let is_equal = link.value == master.value && label(link) == label(master);
-                let is_tied = link.linear && master.linear;
-                if i != place && !is_tied && is_equal && link.multiplier == master.multiplier {
-                    let state = format!("tie = \"{{{}}}\"", master.name);
+                if i != place
+                    && let Some(master) = masters.iter().find(|m| link.follows(m) || link.equals(m))
+                {
+                    let mut state = format!("tie = \"{{{}}}\"", master.name);
+                    if link.follows(master) {
+                        let n = link.power.unwrap_or(1);
+                        let factor =
+                            (link.multiplier / master.multiplier).powi(n) * link.gain / master.gain;
+                        // Values of the control file have the digits it prints them with.
+                        let offset = link.value - factor * master.value;
+                        write!(state, ", factor = {factor:?}").expect("a String takes all");
+                        if offset.abs() >= 1.0e-9 {
+                            write!(state, ", offset = {offset:?}").expect("a String takes all");
+                        }
+                    }
                     states.insert(link.name.clone(), state);
                     continue;
                 }
-                if i == place || !is_tied {
-                    if i != place {
-                        let reason = format!(
-                            "{} is refined without its tie to {}",
-                            link.name, master.name
-                        );
-                        log.note(link.line, "codeword", reason);
-                    }
-                    let mut state = "refine = true".to_owned();
-                    if let Some(limit) = limit.filter(|_| i == place) {
+                let mut state = "refine = true".to_owned();
+                if i == place {
+                    if let Some(limit) = limit {
                         state.push_str(&bounds(link, &limit.item));
                     }
-                    states.insert(link.name.clone(), state);
-                    continue;
-                }
-                let factor = link.multiplier * link.gain / (master.multiplier * master.gain);
-                // Values of the control file have the digits it prints them with.
-                let offset = link.value - factor * master.value;
-                let offset = if offset.abs() < 1.0e-9 { 0.0 } else { offset };
-                let mut state = format!("tie = \"{{{}}}\", factor = {factor:?}", master.name);
-                if offset != 0.0 {
-                    write!(state, ", offset = {offset:?}").expect("a String takes all");
+                } else {
+                    let reason = format!(
+                        "{} is refined without its tie to {}",
+                        link.name, links[place].name
+                    );
+                    log.note(link.line, "codeword", reason);
+                    masters.push(link);
                 }
                 states.insert(link.name.clone(), state);
             }
@@ -339,11 +382,16 @@ impl Links {
 
 /// Limits of the program hold for the first value that moves one to one with the parameter.
 fn bounds(link: &Link, limit: &Limit) -> String {
-    let ours = |v: f64| match link.linear {
-        true => link.gain * v + link.shift,
-        false => v,
+    let ours = |v: f64| match link.power {
+        Some(n) => link.gain * v.powi(n) + link.shift,
+        None => v,
     };
-    let (a, b) = (ours(limit.low.get()), ours(limit.high.get()));
+    let (low, high) = (limit.low.get(), limit.high.get());
+    let turns = link.power == Some(2) && low < 0.0 && high > 0.0;
+    let (a, b) = match turns {
+        true => (ours(0.0), ours(low.abs().max(high))),
+        false => (ours(low), ours(high)),
+    };
     if a == b {
         return String::new();
     }

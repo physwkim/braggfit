@@ -341,3 +341,127 @@ fn indices_that_the_program_would_ignore_are_noted() {
     assert!(note("0 1 1 0 0.02 0 0 0 0 0 0 0 0 0"));
     assert!(!note("1 0 1 0 0.02 0 0 0 0 0 0 0 0 0"));
 }
+
+/// Parameters of a phase of a = 4, b, c = 5 Å with a strain model.
+fn strained(group: &str, b: f64, strain: &str, codes: &str, lines: &str) -> (toml::Table, String) {
+    let at = TEXT.find("P 63 m c").unwrap();
+    let (cubic, own) = TEXT.split_at(at);
+    let cubic = with(
+        cubic,
+        "16    !Number of refined",
+        "20    !Number of refined",
+    );
+    let own = with(own, "P 63 m c", group);
+    let own = with(
+        &own,
+        "0.00000   0.00000   0.00000   0.00000   0.00000       0\n     101.00000     0.000     0.000     0.000     0.000     0.000\n",
+        &format!("0 0 {strain}\n0 0 0 {codes}\n"),
+    );
+    let own = with(
+        &own,
+        "3.250000   3.250000   5.207000  90.000000  90.000000 120.000000\n  141.00000  141.00000  151.00000    0.00000    0.00000  141.00000",
+        &format!("4 {b} 5 90 90 90\n0 0 0 0 0 0"),
+    );
+    let own = with(&own, LAST, &format!("{LAST}{lines}"));
+    let pcr = Pcr::parse(&format!("{cubic}{own}")).unwrap();
+    let options = Options {
+        drop_unsupported: true,
+        ..Options::default()
+    };
+    let result = convert(&pcr.pcr, None, &options).unwrap();
+    let toml: toml::Table = toml::from_str(&result.files[0].1).unwrap();
+    let notes: Vec<String> = result.notes.iter().map(ToString::to_string).collect();
+    (
+        toml["parameters"].as_table().unwrap().clone(),
+        notes.join("\n"),
+    )
+}
+
+#[track_caller]
+fn tied(p: &toml::Table, name: &str, master: &str, factor: f64) {
+    let entry = &p[&format!("Hexagonal/{name}")];
+    let expected = format!("{{Hexagonal/{master}}}");
+    assert_eq!(entry["tie"].as_str(), Some(expected.as_str()), "{entry}");
+    let given = entry["factor"].as_float().unwrap();
+    assert!((given - factor).abs() < 1.0e-9, "{name}: {given}");
+    assert!(entry.get("offset").is_none(), "{entry}");
+}
+
+fn is_free(p: &toml::Table, name: &str) -> bool {
+    let entry = &p[&format!("Hexagonal/{name}")];
+    entry.get("refine").and_then(toml::Value::as_bool) == Some(true)
+}
+
+const TETRAGONAL: &str = "P 4/m m m";
+const ORTHORHOMBIC: &str = "P m m m";
+
+#[test]
+fn strain_with_one_parameter_keeps_its_form_in_a_refinement() {
+    // 4·S²/a⁴ of (h² − k²)², a = 4.
+    let (p, _) = strained(TETRAGONAL, 4.0, "8 0 0 1", "191 0 0", "0 0\n");
+    check(&p, "s400", 1.0);
+    check(&p, "s220", -2.0);
+    check(&p, "s004", 0.0);
+    assert!(is_free(&p, "s400"));
+    tied(&p, "s220", "s400", -2.0);
+    // The same with S/8 as a standard deviation of a*² and one of b*² opposite to it.
+    let extra = "0 -1 0 0 0\n0 0 0 0 0\n0 0\n";
+    let (p, _) = strained(TETRAGONAL, 4.0, "1 1 0 11", "191 191 0", extra);
+    check(&p, "s400", 1.0);
+    check(&p, "s220", -2.0);
+    tied(&p, "s220", "s400", -2.0);
+}
+
+#[test]
+fn a_strain_that_leaves_the_symmetry_is_left_out() {
+    let (_, notes) = strained(TETRAGONAL, 4.0, "8 0 0 2", "191 0 0", "0 0\n");
+    assert!(notes.contains("without the symmetry"), "{notes}");
+    // The values have it, the parameters do not.
+    let extra = "0 -1 0 0 0\n0 0 0 0 0\n0 0\n";
+    let (_, notes) = strained(TETRAGONAL, 4.0, "1 1 0 11", "191 201 0", extra);
+    assert!(notes.contains("without the symmetry"), "{notes}");
+}
+
+#[test]
+fn strain_with_fixed_correlations_of_two_parameters() {
+    // 2·S/a² = 1, 2·S/b² = 3 and 2·S/c² = 2.
+    let (p, notes) = strained(ORTHORHOMBIC, 2.0, "8 6 25 6", "191 201 0", "0 0\n");
+    for (name, value) in [
+        ("s400", 1.0),
+        ("s040", 9.0),
+        ("s004", 4.0),
+        ("s220", -6.0),
+        ("s202", 4.0),
+        ("s022", 0.0),
+    ] {
+        check(&p, name, value);
+    }
+    for name in ["s400", "s040", "s220", "s202"] {
+        assert!(is_free(&p, name), "{name}");
+    }
+    assert!(!is_free(&p, "s004") && !is_free(&p, "s022"));
+    assert!(notes.contains("s220 is refined without its tie"), "{notes}");
+    // One codeword that keeps the ratio leaves one parameter.
+    let (p, _) = strained(ORTHORHOMBIC, 2.0, "8 8 0 6", "191 191 0", "0 0\n");
+    tied(&p, "s040", "s400", 16.0);
+    tied(&p, "s220", "s400", -8.0);
+}
+
+#[test]
+fn strain_of_a_monoclinic_reciprocal_metric() {
+    let extra = "4 0.5 0.25 0.1 -0.5\n0 0 0 0 0\n0 0\n";
+    let (p, _) = strained("P 1 1 2/m", 4.0, "1 2 3 11", "0 0 0", extra);
+    for (name, value) in [
+        ("s400", 1.0),
+        ("s040", 4.0),
+        ("s004", 9.0),
+        // 2·S1·S2·C1 + S4².
+        ("s220", 18.0),
+        ("s202", 1.5),
+        ("s022", 1.2),
+        ("s112", -12.0),
+        ("s310", 0.0),
+    ] {
+        check(&p, name, value);
+    }
+}
