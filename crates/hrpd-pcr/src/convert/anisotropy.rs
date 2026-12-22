@@ -783,7 +783,13 @@ fn strain(
         links.set(&name, 0.0);
         if let Some(Block::Pairs(share)) = reader.blocks.clone().next() {
             reader.blocks.next();
-            links.set(&name, value(share[0]));
+            let given = value(share[0]);
+            let held = given.clamp(0.0, 1.0);
+            if held != given {
+                let reason = format!("{given} is not a share; {held} takes its place");
+                log.drop(share[0].line, "Lorentzian strain", reason);
+            }
+            links.set(&name, held);
             links.refine(&name, share[0], Unit::scale(1.0), log);
         }
         return entry;

@@ -231,3 +231,15 @@ fn shifts() {
     let (_, dropped) = sol("0 0 0 -2\n0 0 0\n0 0 1 2 1 0.3 0\n0 0 1 4 2 0.3 0\n");
     assert!(dropped.contains("several rules"), "{dropped}");
 }
+
+#[test]
+fn a_lorentzian_share_below_zero_is_held_at_zero() {
+    let (_, p, dropped) = converted(&Terms {
+        str: 1,
+        strain: ("0 0 0", 9),
+        lines: "60 70 80\n0 0 0\n-0.002 0\n",
+        ..NONE
+    });
+    assert!(dropped.contains("Lorentzian strain"), "{dropped}");
+    check(&p, "strain_mixing", 0.0);
+}
