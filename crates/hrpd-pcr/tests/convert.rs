@@ -1022,3 +1022,46 @@ fn scans_in_triples_and_with_times() {
     assert_eq!(y, [200.0, 400.0, 200.0, 100.0]);
     assert!(variance.is_empty());
 }
+
+const DISTANCES: &str = "   2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0";
+
+fn restrained(counts: &str, rows: &str) -> String {
+    let text = with(SINGLE, DISTANCES, &DISTANCES.replacen("0   0", counts, 1));
+    let limits = "! Limits for selected parameters";
+    with(&text, limits, &format!("{rows}{limits}"))
+}
+
+#[test]
+fn restraints_name_the_image_of_each_atom() {
+    let rows = "Zn O 25 0.0 0.0 0.0 1.989 0.002\nZn O 28 1.0 1.0-0.5 1.97 0.01\n\
+                O Zn O 25 27 0.0 0.0 0.0 1.0 1.0 0.0 109.5 0.3\n";
+    let p = project(&restrained("2   1", rows));
+    let all = p.toml["restraint"].as_array().unwrap();
+    let atoms = |i: usize, what: &str| -> Vec<&str> {
+        let list = all[i][what].as_array().unwrap();
+        list.iter().map(|atom| atom.as_str().unwrap()).collect()
+    };
+    assert_eq!(atoms(0, "distance"), ["Zn x,y,z", "O x,y,z"]);
+    assert_eq!(atoms(1, "distance"), ["Zn x,y,z", "O -x+1,-y+1,z-1/2"]);
+    assert_eq!(
+        atoms(2, "angle"),
+        ["O x,y,z", "Zn x,y,z", "O -x+y+1,-x+1,z"]
+    );
+    assert_eq!(all[1]["target"].as_float(), Some(1.97));
+    assert_eq!(all[2]["sigma"].as_float(), Some(0.3));
+    assert_eq!(all[2]["phase"].as_str(), Some("Hexagonal"));
+}
+
+#[test]
+fn restraints_that_a_project_cannot_hold() {
+    let reasons = |row: &str| refusal(&restrained("1   0", row));
+    let wrong = reasons("Zn O 25 0.3 0.0 0.0 1.989 0.002\n");
+    assert!(
+        wrong.contains("not an operation of the space group"),
+        "{wrong}"
+    );
+    let nameless = reasons("Zn S 25 0.0 0.0 0.0 1.989 0.002\n");
+    assert!(nameless.contains("no atom is called S"), "{nameless}");
+    let short = reasons("Zn O 25 0.0 0.0 0.0 1.989\n");
+    assert!(short.contains("numbers are missing"), "{short}");
+}

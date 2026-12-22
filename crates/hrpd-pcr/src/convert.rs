@@ -2,9 +2,9 @@
 
 mod anisotropy;
 mod background;
-
 mod links;
 mod peaks;
+mod restraints;
 
 use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
@@ -18,6 +18,7 @@ use crate::model::{Atom, Background, Beta, Contribution, Form, Param, Pattern, P
 use crate::text::{At, Issue, Number};
 use anisotropy::{Crystal, anisotropy};
 use links::{Links, Unit};
+use restraints::restraints;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -336,7 +337,15 @@ fn files(
     if !scopes.is_empty() {
         links.neutral(&scopes, taken.get(scopes.len()..)?);
     }
-    for Entry { name, keys, .. } in entries {
+    let mut restraints = String::new();
+    for Entry {
+        name,
+        keys,
+        restraints: own,
+        ..
+    } in entries
+    {
+        restraints.extend(own);
         write!(
             toml,
             "\n[[phase]]\nname = \"{name}\"\ncif = \"{name}.cif\"\n"
@@ -349,6 +358,7 @@ fn files(
             toml.push_str("own_widths = true\n");
         }
     }
+    toml.push_str(&restraints);
     toml.push('\n');
     toml.push_str(&links.toml(pcr.refined.line, &pcr.limits, log));
     files[0] = ("project.toml".into(), toml);
@@ -365,6 +375,8 @@ struct Entry {
     scattering: [Option<Vec<String>>; 2],
     /// Cell of the first pattern with the phase.
     cell: Vec<Param>,
+    /// Tables of the restraints.
+    restraints: Vec<String>,
 }
 
 impl Entry {
@@ -518,6 +530,7 @@ fn pattern_tables(
                 scattering[usize::from(setting.is_neutron())] = Some(own_scattering(&keys));
                 entries.push(Entry {
                     name: name.clone(),
+                    restraints: converted.restraints,
                     scattering,
                     keys,
                     cell,
@@ -1143,13 +1156,6 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     for (name, param) in &phase.user {
         log.drop(param.line, name, "a parameter of the user's own");
     }
-    if let Some(restraint) = phase.restraints.first() {
-        let reason = format!(
-            "{} restraints of distances and angles",
-            phase.restraints.len()
-        );
-        log.drop(restraint.line, "restraints", reason);
-    }
 }
 
 /// Direction, G₁ and its line when the phase has a texture.
@@ -1269,6 +1275,9 @@ struct Structure {
     cif: String,
     /// By how much the program's intensities exceed ours at the same scale.
     intensity: f64,
+    /// Of the atoms, in their order.
+    labels: Vec<String>,
+    restraints: Vec<String>,
 }
 
 fn structure(
@@ -1398,6 +1407,7 @@ fn structure(
     )
     .ok()?;
     let mut intensity = 1.0;
+    let mut labels = Vec::new();
     if lebail {
         if !phase.atoms.is_empty() {
             log.note(
@@ -1407,7 +1417,7 @@ fn structure(
             );
         }
     } else {
-        intensity = atoms(
+        (intensity, labels) = atoms(
             setting,
             member,
             (group, unit_cell),
@@ -1417,11 +1427,25 @@ fn structure(
             log,
         )?;
     }
-    Some(Structure {
+    let mut structure = Structure {
         toml,
         cif,
         intensity,
-    })
+        labels,
+        restraints: Vec::new(),
+    };
+    let is_unweighted = setting.pattern.control.item.iwg == 2;
+    if let Some(first) = phase.restraints.first().filter(|_| is_unweighted) {
+        let reason = "restraints with unit weights";
+        log.drop(first.line, "restraints", reason);
+    } else if !lebail {
+        if let Some(first) = phase.restraints.first() {
+            let reason = "the program multiplies their weight by its χ²; sigma is as written";
+            log.note(first.line, "restraints", reason);
+        }
+        structure.restraints = restraints(phase, name, group, &structure, log);
+    }
+    Some(structure)
 }
 
 fn refine_cell(
@@ -1584,7 +1608,8 @@ impl Placed<'_> {
     }
 }
 
-/// The sites, into the CIF and as parameters. Returns the ratio of |F|² to the program's.
+/// The sites, into the CIF and as parameters. Returns the ratio of |F|² to the program's and the
+/// labels.
 fn atoms(
     setting: &Setting,
     member: &Member,
@@ -1593,7 +1618,7 @@ fn atoms(
     cif: &mut String,
     links: &mut Links,
     log: &mut Log,
-) -> Option<f64> {
+) -> Option<(f64, Vec<String>)> {
     let Member {
         phase,
         contribution,
@@ -1847,7 +1872,8 @@ fn atoms(
     }
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
-    Some((unit * points).powi(2))
+    let labels = placed.into_iter().map(|site| site.label).collect();
+    Some(((unit * points).powi(2), labels))
 }
 
 /// B of the same mean square displacement as the dimensionless β of exp(−h²β₁₁ − … − 2hkβ₁₂ …).
