@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use egui::{Align, Button, Key, Layout, Modifiers, Ui, ViewportCommand};
+use egui::{
+    Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, Ui, ViewportCommand,
+};
 use hrpd_engine::Amount;
 use hrpd_mcp::Reader;
 use hrpd_project::{Command, Method};
@@ -163,6 +165,12 @@ impl App {
         let render = cc.wgpu_render_state.as_ref();
         let render = render.ok_or("the window has no graphics device")?;
         let ctx = cc.egui_ctx.clone();
+        // The font of the window has no ′ or ″, which refusals about f′ and f″ hold.
+        let mut fonts = FontDefinitions::default();
+        if let Some(window) = fonts.families.get_mut(&FontFamily::Proportional) {
+            window.push("Hack".to_owned());
+        }
+        ctx.set_fonts(fonts);
         let session = Session::start(folder, reader, move || ctx.request_repaint())?;
         if let Some(input) = input {
             session.send(Action::Open(input), 0, Subject::Window);
