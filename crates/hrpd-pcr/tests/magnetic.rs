@@ -169,12 +169,22 @@ impl Project {
         )
     }
 
+    fn position(&self, label: &str) -> [f64; 3] {
+        let mut files = self.files.iter();
+        let (_, cif) = files.find(|(name, _)| name == "Moments.cif").unwrap();
+        let mut atoms = cif.lines().map(|line| line.split_whitespace());
+        let atom = atoms.find(|line| line.clone().next() == Some(label));
+        let mut numbers = atom.unwrap().skip(2).map(|x| x.parse().unwrap());
+        std::array::from_fn(|_| numbers.next().unwrap())
+    }
+
     /// Σ occ·S·exp(2πi q·r) over the images, without the form factor and the ½ of a pair.
     fn sum(&self, wave: i64, q: [f64; 3]) -> Vector {
         let mut sum = [Complex64::ZERO; 3];
         for site in self.sites() {
             let name = site["name"].as_str().unwrap();
             let occ = self.value(&format!("Moments/{name}/occ"));
+            let position = self.position(name);
             let images = site["images"].as_array().unwrap();
             for mode in site["modes"].as_array().unwrap() {
                 if mode["wave"].as_integer() != Some(wave) {
@@ -184,7 +194,7 @@ impl Project {
                 let amplitudes = mode["amplitudes"].as_array().unwrap();
                 assert_eq!(amplitudes.len(), images.len());
                 for (image, amplitude) in images.iter().zip(amplitudes) {
-                    let at = place(image.as_str().unwrap(), X);
+                    let at = place(image.as_str().unwrap(), position);
                     for (sum, v) in sum.iter_mut().zip(amplitude.as_array().unwrap()) {
                         let v = Complex64::new(number(&v[0]), number(&v[1]));
                         *sum += occ * of * v * cis(dot(q, at));
@@ -662,6 +672,106 @@ fn angles_refined_with_the_phase_of_the_ion_become_components() {
     let components = of("51.0");
     assert_eq!(components.sites().len(), 2);
     assert!(components.entry("Moments/Fe/c1").get("refine").is_some());
+}
+
+/// The group of these has its axis along a + c, for which the engine has no cell.
+#[test]
+fn images_under_an_operator_that_swaps_axes_are_atoms_of_their_own() {
+    let r = [3.0, 40.0, 70.0];
+    let of = |codes: [f64; 3]| {
+        let ion = coded("Fe", r, [0.0; 3], 0.0, [codes, [0.0; 3]]);
+        let ion = ion.replacen("\n 0 0 0 0 0 ", "\n 51.00 0 0 0 0 ", 1);
+        let text = turning(
+            " 90.000000",
+            ["SYMM z,-y+1/2,x", "MSYM w,-v,u,0.0"],
+            &ion,
+            1,
+        );
+        let text = with(&text, &[(VECTOR, &vectors(&[[0.0, 0.5, 0.0]]))]);
+        // a and c have to be equal.
+        assert!(refusal(&text).contains("does not go with the operators"));
+        project(&text.replace("7.400000   6.100000", "7.400000   5.200000"))
+    };
+    let swap = Operator {
+        position: "z,-y+1/2,x",
+        moment: [[0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]],
+        phase: 0.0,
+    };
+    let operators = [diagonal("x,y,z", [1.0; 3], 0.0), swap];
+    let check = |sum: &dyn Fn([f64; 3]) -> Vector| {
+        for h in NODES {
+            let q = plus(h, [0.0, 0.5, 0.0]);
+            let expected = program(&operators, [along_axes(r, 90.0), [0.0; 3]], 0.0, q);
+            same(sum(q), expected);
+        }
+    };
+    let fixed = of([0.0; 3]);
+    assert_eq!(fixed.sites().len(), 2);
+    for site in fixed.sites() {
+        assert_eq!(site["images"], vec!["x,y,z".to_owned()].into());
+    }
+    assert_eq!(fixed.tie("Moments/Fe_2/z"), ("{Moments/Fe/x}", 1.0, 0.0));
+    check(&|q| fixed.sum(0, q));
+
+    let turned = of([41.0, 21.0, 31.0]);
+    check(&|q| turned.sum(0, q));
+    for name in ["Fe/c1", "Fe/c2", "Fe/c3"] {
+        let entry = turned.entry(&format!("Moments/{name}"));
+        assert!(entry.get("refine").is_some(), "{name}");
+    }
+}
+
+/// A threefold axis along the diagonal of a cube, which does not turn the angles by a constant.
+#[test]
+fn angles_that_an_operator_mixes_become_components() {
+    let r = [3.0, 40.0, 70.0];
+    let operators = "   3   1   1   1
+SYMM x,y,z
+MSYM u,v,w,0.0
+SYMM z,x,y
+MSYM w,u,v,0.0
+SYMM y,z,x
+MSYM v,w,u,0.0
+";
+    let of = |codes: [f64; 3]| {
+        let ion = coded("Fe", r, [0.0; 3], 0.0, [codes, [0.0; 3]]);
+        let text = with(
+            MOMENTS,
+            &[
+                (HEADER, &control(-1, -1, 1, 1)),
+                (OPERATORS, operators),
+                (ATOM, &ion),
+                (VECTOR, &vectors(&[[0.5; 3]])),
+                (NUCLEI, &NUCLEI.replace("P 21/c", "P -1  ")),
+            ],
+        );
+        let text = text.replace(CELL, "90.000000  90.000000  90.000000");
+        project(&text.replace("7.400000   6.100000", "5.200000   5.200000"))
+    };
+    let turn = |position, columns: [usize; 3]| Operator {
+        position,
+        moment: columns.map(|j| std::array::from_fn(|i| f64::from(u8::from(i == j)))),
+        phase: 0.0,
+    };
+    let operators = [
+        turn("x,y,z", [0, 1, 2]),
+        turn("z,x,y", [2, 0, 1]),
+        turn("y,z,x", [1, 2, 0]),
+    ];
+    for codes in [[0.0, 21.0, 31.0], [41.0, 21.0, 31.0]] {
+        let project = of(codes);
+        assert_eq!(project.sites().len(), 1);
+        assert_eq!(project.sites()[0]["images"].as_array().unwrap().len(), 3);
+        for name in ["c1", "c2", "c3"] {
+            let entry = project.entry(&format!("Moments/Fe/{name}"));
+            assert!(entry.get("refine").is_some(), "{name}");
+        }
+        for h in NODES {
+            let q = plus(h, [0.5; 3]);
+            let expected = program(&operators, [along_axes(r, 90.0), [0.0; 3]], 0.0, q);
+            same(project.sum(0, q), expected);
+        }
+    }
 }
 
 const SINGLE: &str = "   1   1   1   1

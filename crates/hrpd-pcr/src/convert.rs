@@ -4,6 +4,7 @@ mod anisotropy;
 mod background;
 mod cone;
 mod flight;
+mod images;
 mod links;
 mod magnetic;
 mod peaks;
@@ -311,6 +312,8 @@ fn files(
         };
         log.note(pcr.control.line, "NPATT", reason);
     }
+    let apart = images::apart(pcr, log);
+    let pcr = apart.as_ref().unwrap_or(pcr);
     let scopes: Vec<String> = match chosen.len() {
         1 => Vec::new(),
         count => (1..=count).map(|i| format!("p{i}")).collect(),
@@ -1546,11 +1549,18 @@ fn structure(
     }) {
         Ok(found) => found,
         Err(error) => {
-            log.fatal(
-                a.line,
-                "cell",
-                format!("does not go with {}: {error}", symbol.item),
-            );
+            let of = match &phase.symmetry {
+                Some(_) => "the operators of the phase",
+                None => symbol.item.as_str(),
+            };
+            let reason = match error {
+                LatticeError::UnsupportedSetting => format!(
+                    "the engine has no rule for the cell of {of}: an axis or mirror of the group \
+                     lies along a diagonal of the cell; choose cell axes along it"
+                ),
+                error => format!("does not go with {of}: {error}"),
+            };
+            log.fatal(a.line, "cell", reason);
             return None;
         }
     };

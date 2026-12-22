@@ -89,6 +89,16 @@ fn operators_the_program_would_sum_over_in_another_way() {
 }
 
 #[test]
+fn nuclei_with_an_axis_along_a_diagonal() {
+    let text = own("P -1", -1, 1, &["SYMM x,y,z", "SYMM y,x,-z"]);
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let header = lines.iter().position(|l| l.contains("alpha")).unwrap();
+    lines[header + 1] = " 5.4 5.4 9.3 90.0 90.0 90.0".into();
+    let refusal = symmetry(&(lines.join("\n") + "\n")).unwrap_err();
+    assert!(refusal.contains("no rule for the cell"), "{refusal}");
+}
+
+#[test]
 fn triclinic_symbol_of_a_centred_lattice() {
     let text = with(BODIES, "P 21/c ", "C 1 ");
     assert_eq!(symmetry(&text).unwrap(), ["C"]);

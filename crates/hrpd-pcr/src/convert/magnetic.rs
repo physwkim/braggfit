@@ -225,7 +225,7 @@ fn after_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     (start.eq_ignore_ascii_case(word)).then(|| text[word.len()..].trim())
 }
 
-fn position(text: &str) -> Option<(Rotation, [f64; 3])> {
+pub fn position(text: &str) -> Option<(Rotation, [f64; 3])> {
     if let Some(n) = numbers(text).filter(|n| n.len() == 12) {
         let rotation =
             std::array::from_fn(|i| std::array::from_fn(|j| n[4 * i + j].round() as i32));
