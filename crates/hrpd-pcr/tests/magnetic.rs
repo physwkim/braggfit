@@ -149,6 +149,26 @@ impl Project {
         self.magnetic()["moments"]["modes"].as_array().unwrap()
     }
 
+    fn atoms(&self) -> &[toml::Value] {
+        self.magnetic()["moments"]["atoms"].as_array().unwrap()
+    }
+
+    fn entry(&self, name: &str) -> &toml::Value {
+        &self.parameters()[name]
+    }
+
+    /// Master, factor and offset.
+    fn tie(&self, name: &str) -> (&str, f64, f64) {
+        let entry = self.entry(name);
+        let value = |key: &str| entry.get(key).map(number);
+        let master = entry["tie"].as_str().unwrap();
+        (
+            master,
+            value("factor").unwrap(),
+            value("offset").unwrap_or(0.0),
+        )
+    }
+
     /// Σ occ·S·exp(2πi q·r) over the images, without the form factor and the ½ of a pair.
     fn sum(&self, wave: i64, q: [f64; 3]) -> Vector {
         let mut sum = [Complex64::ZERO; 3];
@@ -174,6 +194,41 @@ impl Project {
         }
         sum
     }
+}
+
+/// The same of moments by size and angles, taken from the parameters, in a cell with c at right
+/// angles to a and b.
+fn sum_of_angles(project: &Project, gamma: f64, wave: usize, q: [f64; 3]) -> Vector {
+    let suffix = match wave {
+        0 => String::new(),
+        _ => format!("_{}", wave + 1),
+    };
+    let mut sum = [Complex64::ZERO; 3];
+    for atom in project.atoms() {
+        assert_eq!(atom["spherical"].as_bool(), Some(true));
+        let [name, site, image] =
+            ["name", "site", "image"].map(|key| atom[key].as_str().unwrap().to_owned());
+        let occ = project.value(&format!("Moments/{site}/occ"));
+        let factor = occ * cis(dot(q, place(&image, X)));
+        for (letter, unit) in [("", Complex64::ONE), ("i", Complex64::I)] {
+            let of = |last: &str| format!("Moments/{name}/{letter}{last}{suffix}");
+            if project.parameters().get(&of("size")).is_none() {
+                continue;
+            }
+            let [size, theta, phi] = ["size", "theta", "phi"].map(|last| project.value(&of(last)));
+            for (sum, v) in sum.iter_mut().zip(along_axes([size, phi, theta], gamma)) {
+                *sum += factor * unit * v;
+            }
+        }
+    }
+    sum
+}
+
+fn along_axes([size, phi, theta]: [f64; 3], gamma: f64) -> [f64; 3] {
+    let [phi, theta, gamma] = [phi, theta, gamma].map(f64::to_radians);
+    let along_b = size * theta.sin() * phi.sin() / gamma.sin();
+    let along_a = size * theta.sin() * phi.cos() - along_b * gamma.cos();
+    [along_a, along_b, size * theta.cos()]
 }
 
 /// An operator of the control file, with what it makes of the moment.
@@ -433,10 +488,7 @@ fn spherical_components() {
     assert!(reason.contains("right angles"), "{reason}");
     let project = project(&text.replace(CELL, "90.000000  90.000000 120.000000"));
     // x along a, z along c, and b at γ to a.
-    let [phi, theta, gamma] = [40.0, 70.0, 120.0].map(f64::to_radians);
-    let along_b = 3.0 * theta.sin() * phi.sin() / gamma.sin();
-    let along_a = 3.0 * theta.sin() * phi.cos() - along_b * gamma.cos();
-    let r = [along_a, along_b, 3.0 * theta.cos()];
+    let r = along_axes([3.0, 40.0, 70.0], 120.0);
     let operators = [
         diagonal("x,y,z", [1.0; 3], 0.0),
         diagonal("-x,-y,z+1/2", [-1.0, -1.0, 1.0], 0.0),
@@ -448,6 +500,168 @@ fn spherical_components() {
             program(&operators, [r, [0.0; 3]], 0.0, q),
         );
     }
+}
+
+/// Spherical components with codewords, in a cell with a right angle or `gamma` between a and b.
+fn turning(gamma: &str, operators: [&str; 2], atoms: &str, waves: i32) -> String {
+    let count = atoms.matches("MFE3").count();
+    with(
+        MOMENTS,
+        &[
+            (HEADER, &control(-1, -1, waves, count)),
+            ("SYMM -x,y+1/2,-z+1/2", operators[0]),
+            ("MSYM -u,v,-w,0.0", operators[1]),
+            (ATOM, atoms),
+            (NUCLEI, &NUCLEI.replace("P 21/c", "P -1  ")),
+        ],
+    )
+    .replace(CELL, &format!("90.000000  90.000000 {gamma}"))
+}
+
+/// The same with the codes of R and I.
+fn coded(label: &str, r: [f64; 3], i: [f64; 3], phase: f64, codes: [[f64; 3]; 2]) -> String {
+    let text = |v: [f64; 3]| format!("{} {} {}", v[0], v[1], v[2]);
+    let [of_r, of_i] = codes.map(text);
+    with(
+        &atom(label, 0, r, i, phase),
+        &[
+            ("\n 0 0 0 0 0 0 0 0\n", &format!("\n 0 0 0 0 0 {of_r}\n")),
+            ("\n 0 0 0 0 0 0 0\n", &format!("\n {of_i} 0 0 0 0\n")),
+        ],
+    )
+}
+
+#[test]
+fn angles_keep_a_fixed_size_and_shared_codewords() {
+    let atoms = [
+        coded(
+            "Fe",
+            [3.0, 40.0, 70.0],
+            [0.0; 3],
+            0.0,
+            [[0.0, 21.0, 31.0], [0.0; 3]],
+        ),
+        coded(
+            "Ho",
+            [-2.0, 220.0, 50.0],
+            [0.0; 3],
+            0.0,
+            [[41.0, 20.5, 0.0], [0.0; 3]],
+        ),
+    ]
+    .concat();
+    let project = project(&turning(
+        " 90.000000",
+        ["SYMM -x,y+1/2,-z+1/2", "MSYM -u,v,-w,0.0"],
+        &atoms,
+        1,
+    ));
+    assert_eq!(project.atoms().len(), 4);
+    for name in ["Fe/size", "Fe_2/size", "Ho/theta", "Ho_2/theta"] {
+        let entry = project.entry(&format!("Moments/{name}"));
+        assert!(
+            entry.get("refine").is_none() && entry.get("tie").is_none(),
+            "{name}"
+        );
+    }
+    for name in ["Fe/phi", "Fe/theta", "Ho/size"] {
+        assert!(
+            project
+                .entry(&format!("Moments/{name}"))
+                .get("refine")
+                .is_some(),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        project.tie("Moments/Fe_2/phi"),
+        ("{Moments/Fe/phi}", -1.0, -180.0)
+    );
+    assert_eq!(
+        project.tie("Moments/Fe_2/theta"),
+        ("{Moments/Fe/theta}", -1.0, 180.0)
+    );
+    assert_eq!(
+        project.tie("Moments/Ho/phi"),
+        ("{Moments/Fe/phi}", 0.5, 200.0)
+    );
+    assert_eq!(
+        project.tie("Moments/Ho_2/size"),
+        ("{Moments/Ho/size}", 1.0, 0.0)
+    );
+    let [fe, ho] = [[3.0, 40.0, 70.0], [-2.0, 220.0, 50.0]].map(|of| along_axes(of, 90.0));
+    // Two ions at one place have half of it each.
+    let r = std::array::from_fn(|i| 0.5 * (fe[i] + ho[i]));
+    for h in NODES {
+        let q = plus(h, [0.5, 0.0, 0.0]);
+        same(
+            sum_of_angles(&project, 90.0, 0, q),
+            program(&screw(), [r, [0.0; 3]], 0.0, q),
+        );
+    }
+}
+
+#[test]
+fn a_quarter_turn_of_the_phase_gives_one_part_to_the_other() {
+    let (r, i) = ([3.0, 40.0, 70.0], [1.5, 130.0, 90.0]);
+    let codes = [[41.0, 21.0, 31.0], [41.0, 21.0, 0.0]];
+    let text = turning(
+        "120.000000",
+        ["SYMM -x,-y,z+1/2", "MSYM -u,-v,w,0.25"],
+        &coded("Fe", r, i, 0.0, codes),
+        -1,
+    );
+    let text = with(&text, &[(VECTOR, &vectors(&[[0.31, 0.0, 0.0]]))]);
+    let project = project(&text);
+    let parts = [r, i].map(|of| along_axes(of, 120.0));
+    let operators = [
+        diagonal("x,y,z", [1.0; 3], 0.0),
+        diagonal("-x,-y,z+1/2", [-1.0, -1.0, 1.0], 0.25),
+    ];
+    for h in NODES {
+        let q = plus(h, [0.31, 0.0, 0.0]);
+        same(
+            sum_of_angles(&project, 120.0, 0, q),
+            program(&operators, parts, 0.0, q),
+        );
+    }
+    // −i(R + iI) = I − iR.
+    assert_eq!(
+        project.tie("Moments/Fe_2/size"),
+        ("{Moments/Fe/size}", 1.0, -1.5)
+    );
+    assert_eq!(
+        project.tie("Moments/Fe_2/isize"),
+        ("{Moments/Fe/size}", 1.0, 0.0)
+    );
+    assert_eq!(project.tie("Moments/Fe_2/itheta").1, -1.0);
+}
+
+#[test]
+fn angles_refined_with_the_phase_of_the_ion_become_components() {
+    let r = [3.0, 40.0, 70.0];
+    let codes = [[0.0, 21.0, 31.0], [0.0; 3]];
+    let of = |phase: &str| {
+        let ions = [0.0, 0.1].map(|phase| coded("Fe", r, [0.0; 3], phase, codes));
+        let second = ions[1]
+            .replacen("Fe ", "Ho ", 1)
+            .replace("0 0 0 0 0 0 0\n", &format!("0 0 0 0 0 0 {phase}\n"));
+        let text = turning(
+            " 90.000000",
+            ["SYMM -x,-y,z+1/2", "MSYM -u,-v,w,0.0"],
+            &[ions[0].clone(), second].concat(),
+            -1,
+        );
+        convert(
+            &with(&text, &[(VECTOR, &vectors(&[[0.31, 0.0, 0.0]]))]),
+            Some(TABLE),
+        )
+        .unwrap()
+    };
+    assert_eq!(of("0").atoms().len(), 4);
+    let components = of("51.0");
+    assert_eq!(components.sites().len(), 2);
+    assert!(components.entry("Moments/Fe/c1").get("refine").is_some());
 }
 
 /// The lattice of the symbol multiplies the sum; translations among the operators are terms of it.

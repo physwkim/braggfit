@@ -1,10 +1,11 @@
 //! Magnetic phases. The program's moment is ½(R + iI)·exp(−2πi MagPh), with k and −k as two
 //! vectors; the project's takes R + iI once and holds the pair in one wave, so no factor remains.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use hrpd_engine::{MagneticFormFactor, centring, centring_vectors, space_group};
-use hrpd_magnetic::Operation;
+use hrpd_magnetic::{Operation, Spherical, SphericalAxes};
 use num_complex::Complex64;
 use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 
@@ -512,27 +513,171 @@ fn unit(set: usize, count: usize) -> Vec<Complex64> {
     weights
 }
 
-/// Along the unit vectors of the axes, from the angles Φ from a and Θ from c.
-fn direction(phi: f64, theta: f64, gamma: f64) -> [f64; 3] {
-    let (phi, theta) = (phi.to_radians(), theta.to_radians());
-    let (x, y, z) = (
-        theta.sin() * phi.cos(),
-        theta.sin() * phi.sin(),
-        theta.cos(),
-    );
-    let gamma = gamma.to_radians();
-    let b = y / gamma.sin();
-    let round = |v: f64| if v.abs() < 1.0e-12 { 0.0 } else { v };
-    [x - b * gamma.cos(), b, z].map(round)
+/// The size and the angles of a vector that follows those of an atom: each is `unit`·value of one
+/// of the program's numbers, by codeword and number.
+struct Turned {
+    size: (Param, Unit),
+    theta: (Param, Unit),
+    phi: (Param, Unit),
+}
+
+fn tidy(value: f64) -> f64 {
+    (value * 1.0e9).round() / 1.0e9
+}
+
+impl Turned {
+    /// `matrix` applied to a moment, in components along the axes; none if nothing is left of it,
+    /// and an error if its size and angles are not linear in those given.
+    fn new(
+        axes: &SphericalAxes,
+        matrix: [[f64; 3]; 3],
+        [size, phi, theta]: [Param; 3],
+        links: &Links,
+    ) -> Result<Option<Self>, ()> {
+        const NEAR: f64 = 1.0e-6;
+        let [phi_value, theta_value] = [phi, theta].map(|p| p.item.value.get());
+        let image = |theta: f64, phi: f64| {
+            let size = 1.0;
+            let v = axes.components(Spherical { size, theta, phi });
+            axes.spherical(matrix.map(|row| dot(row, v)))
+        };
+        let of = |gain: f64, theta_unit: Unit, phi_unit: Unit| {
+            let phi_unit = Unit {
+                shift: phi_unit.shift - 360.0 * (phi_unit.shift / 360.0).round(),
+                ..phi_unit
+            };
+            let clean = |unit: Unit| Unit {
+                gain: unit.gain,
+                shift: tidy(unit.shift),
+            };
+            Self {
+                size: (size, Unit::scale(tidy(gain))),
+                theta: (theta, clean(theta_unit)),
+                phi: (phi, clean(phi_unit)),
+            }
+        };
+        let [moves_phi, moves_theta] = [phi, theta].map(|p| links.can_move(p));
+        if !moves_phi && !moves_theta {
+            let own = image(theta_value, phi_value);
+            let fixed = |shift: f64| Unit { gain: 0.0, shift };
+            let is_there = own.size > NEAR;
+            return Ok(is_there.then(|| of(own.size, fixed(own.theta), fixed(own.phi))));
+        }
+        let along = image(90.0, phi_value);
+        let across = moves_phi.then(|| image(90.0, phi_value + 90.0));
+        let has_z = moves_theta || theta_value.to_radians().cos().abs() > NEAR;
+        let up = has_z.then(|| image(0.0, 0.0));
+        let gain = along.size;
+        let sizes = [Some(along), across, up].into_iter().flatten();
+        if sizes.clone().all(|v| v.size < NEAR) {
+            return Ok(None);
+        }
+        let is_flat = |v: Spherical| (v.theta - 90.0).abs() < NEAR * 90.0;
+        let turn = across.map_or(1.0, |v| (v.phi - along.phi).to_radians().sin());
+        let is_turned = is_flat(along)
+            && across.is_none_or(is_flat)
+            && (turn.abs() - 1.0).abs() < NEAR
+            && up.is_none_or(|v| v.theta.to_radians().sin() < NEAR)
+            && sizes.into_iter().all(|v| (v.size - gain).abs() < NEAR);
+        if !is_turned {
+            return Err(());
+        }
+        let theta_unit = match up {
+            Some(up) if up.theta > 90.0 => Unit {
+                gain: -1.0,
+                shift: 180.0,
+            },
+            _ => Unit::scale(1.0),
+        };
+        let phi_unit = Unit {
+            gain: turn.signum(),
+            shift: along.phi - turn.signum() * phi_value,
+        };
+        Ok(Some(of(gain, theta_unit, phi_unit)))
+    }
+
+    fn write(&self, [size, theta, phi]: [String; 3], links: &mut Links, log: &mut Log) {
+        for (name, (param, unit)) in [(size, self.size), (theta, self.theta), (phi, self.phi)] {
+            links.set(&name, unit.gain * param.item.value.get() + unit.shift);
+            if links.can_move(param) && unit.gain != 0.0 {
+                links.refine(name, param, unit, log);
+            }
+        }
+    }
+
+    fn components(&self, axes: &SphericalAxes) -> [f64; 3] {
+        let [size, theta, phi] = [self.size, self.theta, self.phi]
+            .map(|(param, unit)| unit.gain * param.item.value.get() + unit.shift);
+        axes.components(Spherical { size, theta, phi }).map(tidy)
+    }
+}
+
+/// The real and the imaginary part of the moments of a site, by image and wave.
+type ByAngles = Vec<Vec<[Option<Turned>; 2]>>;
+
+/// The moments by sizes and angles, if the operators and the phase let each part follow one part of
+/// the program's.
+fn by_angles(
+    moment: &Moment,
+    images: &Images,
+    (moves, set): (&[Move], usize),
+    (waves, vectors): (&[usize], &[[f64; 3]]),
+    axes: &SphericalAxes,
+    links: &Links,
+) -> Option<ByAngles> {
+    let (phase, values) = moment.values.split_last()?;
+    if !moment.spherical || links.can_move(*phase) || moves[0].parts[set].len() != 3 {
+        return None;
+    }
+    let turn = cis(-phase.item.value.get());
+    let mut all: ByAngles = (images.texts.iter())
+        .map(|_| vectors.iter().map(|_| [None, None]).collect())
+        .collect();
+    for &wave in waves {
+        let columns: [Vec<Vector>; 3] = std::array::from_fn(|i| {
+            let weights: Vec<Complex64> = unit(i, 3).iter().map(|w| w * turn).collect();
+            images.amplitudes(moves, set, wave, &weights)
+        });
+        // Of a wave that is its own opposite only the real part counts.
+        let parts = if is_self_opposite(vectors[wave]) {
+            1
+        } else {
+            2
+        };
+        for (image, at) in all.iter_mut().enumerate() {
+            for (part, own) in at[wave].iter_mut().enumerate().take(parts) {
+                for (given, one) in
+                    (values.as_chunks::<3>().0.iter()).zip([Complex64::ONE, Complex64::I])
+                {
+                    if given[0].item.value.get() == 0.0 && !links.can_move(given[0]) {
+                        continue;
+                    }
+                    let matrix = std::array::from_fn(|j| {
+                        std::array::from_fn(|i| {
+                            let v = columns[i][image][j] * one;
+                            [v.re, v.im][part]
+                        })
+                    });
+                    let Some(turned) = Turned::new(axes, matrix, *given, links).ok()? else {
+                        continue;
+                    };
+                    if own.replace(turned).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    Some(all)
 }
 
 /// The moment of an atom as a sum of the parts, with the phase in the weights, or in the
-/// coefficients if it is refined.
+/// coefficients if it is refined. Angles that move free the components if `is_free`.
 fn plans(
     label: &str,
     moment: &Moment,
     count: usize,
-    gamma: f64,
+    (axes, is_free): (&SphericalAxes, bool),
     links: &Links,
     log: &mut Log,
 ) -> Vec<Plan> {
@@ -551,11 +696,17 @@ fn plans(
             if size == 0.0 && !links.can_move(m) {
                 continue;
             }
-            let direction = direction(phi_value, theta_value, gamma);
-            if links.can_move(phi) || links.can_move(theta) {
+            let direction = axes.components(Spherical {
+                size: 1.0,
+                theta: theta_value,
+                phi: phi_value,
+            });
+            let direction = direction.map(|v| if v.abs() < 1.0e-12 { 0.0 } else { v });
+            if is_free && (links.can_move(phi) || links.can_move(theta)) {
                 let reason = format!(
-                    "{label}: the components along the axes are refined instead of the angles; \
-                     codewords shared with other atoms are lost"
+                    "{label}: the components along the axes are refined instead of the angles, \
+                     as the operators or a refined phase require; a fixed size and codewords \
+                     shared with other atoms are lost"
                 );
                 log.note(line, "Rphi Rthet", reason);
                 for (i, component) in cartesian.iter_mut().enumerate() {
@@ -792,6 +943,20 @@ fn form_factor(setting: &Setting, atom: &Atom, label: &str, log: &mut Log) -> Op
     ))
 }
 
+/// An atom with a moment, before its modes.
+struct Found<'a> {
+    atom: &'a Atom,
+    moment: &'a Moment,
+    label: &'a str,
+    index: usize,
+    set: usize,
+    count: usize,
+    belongs: Vec<Belongs>,
+    x: [f64; 3],
+    images: Images,
+    angles: Option<ByAngles>,
+}
+
 struct Site<'a> {
     atom: &'a Atom,
     label: &'a str,
@@ -801,6 +966,7 @@ struct Site<'a> {
     x: [f64; 3],
     images: Images,
     modes: Vec<Mode>,
+    angles: Option<ByAngles>,
 }
 
 /// The points of the lattice the symbol names.
@@ -860,11 +1026,19 @@ pub fn magnetic(
         return None;
     }
     let cell = member.contribution.cell.values();
-    let [alpha, beta, gamma] = [cell[3], cell[4], cell[5]].map(|p| p.item.value.get());
+    let values = std::array::from_fn(|i| cell[i].item.value.get());
+    let [_, _, _, alpha, beta, _] = values;
+    let axes = match SphericalAxes::new(values) {
+        Ok(axes) => axes,
+        Err(error) => {
+            log.fatal(cell[0].line, "cell", error.to_string());
+            return None;
+        }
+    };
 
     let mut per_occ = vec![None; phase.atoms.len()];
     let mut mates = vec![false; phase.atoms.len()];
-    let mut sites: Vec<Site> = Vec::new();
+    let mut found: Vec<Found> = Vec::new();
     for (index, atom) in phase.atoms.iter().enumerate() {
         let (label, x) = (labels[index].as_str(), positions[index]);
         let images = images(&moves, &summed, &vectors, x);
@@ -896,8 +1070,16 @@ pub fn magnetic(
             continue;
         }
         let count = moves[0].parts[set].len();
-        let plans = plans(label, moment, count, gamma, links, log);
-        if plans.is_empty() {
+        if plans(
+            label,
+            moment,
+            count,
+            (&axes, false),
+            links,
+            &mut Log::default(),
+        )
+        .is_empty()
+        {
             continue;
         }
         let nvk = phase.control.item.nvk;
@@ -932,6 +1114,57 @@ pub fn magnetic(
             log.fatal(line, "Nvk", reason);
             continue;
         }
+        let own: Vec<usize> = (there.iter().filter(|b| !b.is_opposite))
+            .map(|b| b.wave)
+            .collect();
+        let angles = by_angles(
+            moment,
+            &images,
+            (&moves, set),
+            (&own, &vectors),
+            &axes,
+            links,
+        );
+        found.push(Found {
+            atom,
+            moment,
+            label,
+            index,
+            set,
+            count,
+            belongs: there,
+            x,
+            images,
+            angles,
+        });
+    }
+    let moves_angle = |of: &Found| {
+        let given = of.moment.values.as_chunks::<3>().0.iter();
+        let mut angles = given.flat_map(|given| &given[1..]);
+        of.moment.spherical && angles.any(|angle| links.can_move(*angle))
+    };
+    let is_by_angles = found.iter().any(moves_angle) && found.iter().all(|of| of.angles.is_some());
+
+    let nvk = phase.control.item.nvk;
+    let mut sites: Vec<Site> = Vec::new();
+    for of in found {
+        let Found {
+            atom,
+            moment,
+            label,
+            index,
+            set,
+            count,
+            belongs: there,
+            x,
+            images,
+            angles,
+        } = of;
+        let At {
+            line,
+            item: [_, vek],
+        } = moment.numbers;
+        let plans = plans(label, moment, count, (&axes, !is_by_angles), links, log);
         let mut modes = Vec::new();
         for of in there.iter().filter(|b| !b.is_opposite || vek > 0) {
             for plan in &plans {
@@ -999,6 +1232,7 @@ pub fn magnetic(
             x,
             images,
             modes,
+            angles: angles.filter(|_| is_by_angles),
         });
     }
 
@@ -1031,6 +1265,7 @@ pub fn magnetic(
     }
 
     let mut toml = String::new();
+    let mut names = BTreeSet::new();
     let mut count = 0;
     for site in sites.iter().filter(|site| !mates[site.index]) {
         if site.modes.is_empty() {
@@ -1042,6 +1277,43 @@ pub fn magnetic(
         };
         let label = site.label;
         let images = &site.images.texts;
+        if let Some(angles) = &site.angles {
+            for (i, (image, waves)) in images.iter().zip(angles).enumerate() {
+                let mut own = label.to_owned();
+                if i > 0 {
+                    own = format!("{label}_{}", i + 1);
+                    while labels.contains(&own) || !names.insert(own.clone()) {
+                        own.push('_');
+                    }
+                }
+                let mut moments = Vec::new();
+                for (wave, parts) in waves.iter().enumerate() {
+                    let suffix = match wave {
+                        0 => String::new(),
+                        _ => format!("_{}", wave + 1),
+                    };
+                    for (part, letter) in parts.iter().zip(["", "i"]) {
+                        let Some(part) = part else { continue };
+                        let parameters = ["size", "theta", "phi"]
+                            .map(|of| format!("{name}/{own}/{letter}{of}{suffix}"));
+                        part.write(parameters, links, log);
+                    }
+                    let [real, imaginary] = [0, 1].map(|part| {
+                        (parts[part].as_ref()).map_or([0.0; 3], |part| part.components(&axes))
+                    });
+                    moments.push(format!("{{ real = {real:?}, imaginary = {imaginary:?} }}"));
+                }
+                let moments = moments.join(", ");
+                write!(
+                    toml,
+                    "\n[[phase.magnetic.moments.atoms]]\nname = {own:?}\nsite = {label:?}\n\
+                     image = {image:?}\nform_factor = {form}\nspherical = true\n\
+                     moments = [{moments}]\n"
+                )
+                .ok()?;
+            }
+            continue;
+        }
         write!(
             toml,
             "\n[[phase.magnetic.moments.modes]]\nname = {label:?}\nsite = {label:?}\n\
