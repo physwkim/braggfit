@@ -1,0 +1,635 @@
+//! What is asked of a search for a structure, and what its solutions look like.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use hrpd_engine::{Body, Experiment, Params, Phase, State};
+use hrpd_mcp::search::positions;
+use hrpd_project::search::Candidate;
+use hrpd_project::{Command, Origin, Search, Snapshot, Solved};
+use hrpd_search::{Contact, Options, Overlap};
+
+use crate::cells::{parse_value, parse_whole};
+use crate::model::region;
+
+/// A known distance as it is typed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Near {
+    Nearest {
+        atom: String,
+        number: String,
+        to: String,
+        distance: String,
+        sigma: String,
+    },
+    Apart {
+        atoms: [String; 2],
+        least: String,
+        sigma: String,
+    },
+}
+
+impl Near {
+    pub fn nearest() -> Self {
+        Self::Nearest {
+            atom: String::new(),
+            number: "4".into(),
+            to: String::new(),
+            distance: String::new(),
+            sigma: "0.05".into(),
+        }
+    }
+
+    pub fn apart() -> Self {
+        Self::Apart {
+            atoms: Default::default(),
+            least: String::new(),
+            sigma: "0.1".into(),
+        }
+    }
+
+    fn read(&self, phase: &Phase) -> Result<Contact, String> {
+        let sites = phase.sites();
+        let atom = |label: &str| match sites.iter().any(|site| site.label == label) {
+            true => Ok(label.to_owned()),
+            false if label.is_empty() => Err("a known distance needs its atoms".to_owned()),
+            false => Err(format!("{} has no atom {label}", phase.name)),
+        };
+        let above = |text: &str, what: &str| match parse_value(text) {
+            Ok(value) if value > 0.0 => Ok(value),
+            _ => Err(format!(
+                "{what} “{text}” of a known distance is not above 0"
+            )),
+        };
+        match self {
+            Self::Nearest {
+                atom: from,
+                number,
+                to,
+                distance,
+                sigma,
+            } => {
+                let to = to.split([' ', ',']).filter(|label| !label.is_empty());
+                let to = to.map(atom).collect::<Result<Vec<_>, _>>()?;
+                if to.is_empty() {
+                    return Err(format!("name the atoms that are near {from}"));
+                }
+                Ok(Contact::Nearest {
+                    atom: atom(from)?,
+                    to,
+                    number: parse_whole(number)?,
+                    distance: above(distance, "the length")?,
+                    sigma: above(sigma, "the tolerance")?,
+                })
+            }
+            Self::Apart {
+                atoms: [one, other],
+                least,
+                sigma,
+            } => Ok(Contact::Apart {
+                atoms: [atom(one)?, atom(other)?],
+                least: above(least, "the length")?,
+                sigma: above(sigma, "the tolerance")?,
+            }),
+        }
+    }
+}
+
+/// The search as it is typed.
+#[derive(Clone, Debug)]
+pub struct Form {
+    pub phase: String,
+    pub pattern: String,
+    /// In place of the Le Bail fit.
+    pub list: Option<PathBuf>,
+    pub runs: String,
+    pub cycles: String,
+    pub seed: String,
+    pub threads: String,
+    pub cooling: String,
+    pub temperatures: String,
+    pub contact_weight: String,
+    pub same_within: String,
+    pub overlap_within: String,
+    pub overlap_error: String,
+    /// Bodies of the model whose atoms are searched one by one.
+    pub apart: BTreeSet<String>,
+    /// Limits by name of a position.
+    pub limits: BTreeMap<String, String>,
+    pub fixed: BTreeSet<String>,
+    pub contacts: Vec<Near>,
+}
+
+impl Default for Form {
+    fn default() -> Self {
+        let (options, overlap) = (Options::default(), Overlap::default());
+        Self {
+            phase: String::new(),
+            pattern: String::new(),
+            list: None,
+            runs: options.runs.to_string(),
+            cycles: options.cycles.to_string(),
+            seed: options.seed.to_string(),
+            threads: options.threads.to_string(),
+            cooling: options.cooling.to_string(),
+            temperatures: options.temperatures.to_string(),
+            contact_weight: options.contact_weight.to_string(),
+            same_within: options.same_within.to_string(),
+            overlap_within: overlap.within.to_string(),
+            overlap_error: overlap.error.to_string(),
+            apart: BTreeSet::new(),
+            limits: BTreeMap::new(),
+            fixed: BTreeSet::new(),
+            contacts: Vec::new(),
+        }
+    }
+}
+
+impl Form {
+    /// Takes the first pattern and phase in the place of what there is not.
+    pub fn follow(&mut self, experiment: &Experiment) {
+        let patterns = &experiment.patterns;
+        let known = patterns.iter().find(|member| member.name == self.pattern);
+        let Some(member) = known.or(patterns.first()) else {
+            return;
+        };
+        self.pattern.clone_from(&member.name);
+        let phases = &member.setup.phases;
+        if !phases.iter().any(|phase| phase.name == self.phase) {
+            let first = phases.first().map(|phase| phase.name.clone());
+            self.phase = first.unwrap_or_default();
+        }
+    }
+
+    pub fn phase<'a>(&self, experiment: &'a Experiment) -> Option<&'a Phase> {
+        let mut patterns = experiment.patterns.iter();
+        let member = patterns.find(|member| member.name == self.pattern)?;
+        let mut phases = member.setup.phases.iter();
+        phases.find(|phase| phase.name == self.phase)
+    }
+
+    fn bodies(&self, experiment: &Experiment) -> Vec<Body> {
+        let kept = |body: &&Body| body.phase != self.phase || !self.apart.contains(&body.name);
+        experiment.bodies.iter().filter(kept).cloned().collect()
+    }
+
+    /// The positions of the phase and what the search does with each if nothing is typed.
+    pub fn positions(&self, snapshot: &Snapshot) -> Result<Params, String> {
+        let Some(phase) = self.phase(&snapshot.experiment) else {
+            return Ok(Params::new());
+        };
+        let bodies = self.bodies(&snapshot.experiment);
+        let found = hrpd_search::positions(phase, &bodies);
+        let mut found = found.map_err(|error| error.to_string())?;
+        for (name, param) in &mut found {
+            let own = snapshot.params.get(name).map(|own| &own.state);
+            if let Some(
+                state @ (State::Tied(_)
+                | State::Free {
+                    min: Some(_),
+                    max: Some(_),
+                }),
+            ) = own
+            {
+                param.state = state.clone();
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn read(&self, snapshot: &Snapshot) -> Result<Search, String> {
+        let experiment = &snapshot.experiment;
+        let phase = self.phase(experiment).ok_or("choose a phase")?;
+        let positions = self.positions(snapshot)?;
+        let known = |name: &String| {
+            let state = positions.get(name).map(|param| &param.state);
+            state.is_some_and(|state| !matches!(state, State::Tied(_)))
+        };
+        let typed = self.limits.iter();
+        let typed = typed.filter(|(name, text)| {
+            known(name) && !self.fixed.contains(*name) && !text.trim().is_empty()
+        });
+        let limits = typed.map(|(name, text)| {
+            let limits = region(text)
+                .map_err(|_| format!("{name}: “{text}” is not a range such as 0 to 0.5"))?;
+            Ok((name.clone(), limits))
+        });
+        let whole = |what: &str, text: &str, least: usize| match parse_whole(text) {
+            Ok(number) if number >= least => Ok(number),
+            _ => Err(format!(
+                "{what}: “{text}” is not a whole number from {least}"
+            )),
+        };
+        let number = |what: &str, text: &str| {
+            let value = parse_value(text).map_err(|reason| format!("{what}: {reason}"))?;
+            match value >= 0.0 {
+                true => Ok(value),
+                false => Err(format!("{what}: {text} is below 0")),
+            }
+        };
+        let bodies = self.bodies(experiment);
+        Ok(Search {
+            phase: Some(self.phase.clone()),
+            pattern: Some(self.pattern.clone()),
+            intensities: self.list.clone(),
+            bodies: (bodies.len() < experiment.bodies.len()).then_some(bodies),
+            limits: limits.collect::<Result<_, String>>()?,
+            fixed: self.fixed.iter().filter(|n| known(n)).cloned().collect(),
+            contacts: (self.contacts.iter())
+                .map(|near| near.read(phase))
+                .collect::<Result<_, _>>()?,
+            overlap: Overlap {
+                within: number("overlap", &self.overlap_within)?,
+                error: number("added error", &self.overlap_error)?,
+            },
+            options: Options {
+                seed: whole("random numbers", &self.seed, 0)? as u64,
+                runs: whole("runs", &self.runs, 1)?,
+                threads: whole("threads", &self.threads, 0)?,
+                cycles: whole("moves", &self.cycles, 1)?,
+                cooling: number("cooling", &self.cooling)?,
+                temperatures: whole("temperatures", &self.temperatures, 1)?,
+                contact_weight: number("weight of distances", &self.contact_weight)?,
+                same_within: number("one structure within", &self.same_within)?,
+            },
+        })
+    }
+}
+
+/// Whether the atoms of the model are where a solution has them.
+pub fn holds(snapshot: &Snapshot, solved: &Solved) -> bool {
+    let Some((_, positions)) = positions(&snapshot.experiment, solved) else {
+        return false;
+    };
+    positions.iter().all(|name| {
+        let now = snapshot.params.get(name).map(|now| now.value);
+        now == solved.values.get(name).copied()
+    })
+}
+
+/// The solution that was taken over and has not moved since.
+pub fn taken<'a>(history: &'a [std::sync::Arc<Snapshot>], now: &Snapshot) -> Option<&'a Solved> {
+    let solved = history.iter().rev().filter_map(|s| match &s.origin {
+        Origin::Changed(Command::TakeSolution(solved)) => Some(solved),
+        _ => None,
+    });
+    solved.into_iter().find(|solved| holds(now, solved))
+}
+
+pub type Vector = [f64; 3];
+
+/// An atom in a drawing of the cell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ball {
+    pub label: String,
+    /// Position in [`Drawing::elements`].
+    pub element: usize,
+    /// Å from the middle of the cell.
+    pub at: Vector,
+}
+
+/// The atoms of a solution in one cell. A rigid body is drawn whole, even where it leaves the cell.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawing {
+    pub elements: Vec<String>,
+    pub balls: Vec<Ball>,
+    pub edges: Vec<[Vector; 2]>,
+    /// Å between the nearest atoms of two elements, the shortest first.
+    pub shortest: Vec<(String, f64)>,
+}
+
+/// Fractions of the cell below which two images are one atom.
+const COINCIDENT: f64 = 1e-3;
+
+/// Columns are the edges of the cell in Å.
+fn edges([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [Vector; 3] {
+    let [ca, cb, cg] = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
+    let sg = gamma.to_radians().sin();
+    let y = (ca - cb * cg) / sg;
+    let z = (1.0 - cb * cb - y * y).max(0.0).sqrt();
+    [[a, 0.0, 0.0], [b * cg, b * sg, 0.0], [c * cb, c * y, c * z]]
+}
+
+fn length(v: Vector) -> f64 {
+    v.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+pub fn distance(a: Vector, b: Vector) -> f64 {
+    length(std::array::from_fn(|i| a[i] - b[i]))
+}
+
+/// Every step of -1, 0 and 1 cells.
+fn steps() -> impl Iterator<Item = Vector> {
+    let one = [-1.0, 0.0, 1.0];
+    one.into_iter()
+        .flat_map(move |i| one.into_iter().flat_map(move |j| one.map(|k| [i, j, k])))
+}
+
+pub fn drawing(phase: &Phase, bodies: &[Body], atoms: &BTreeMap<String, Vector>) -> Drawing {
+    let axes = edges(phase.cell());
+    let place = |xyz: Vector| -> Vector {
+        std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * xyz[k]).sum())
+    };
+    let sites = phase.sites();
+    let elements: BTreeSet<String> = sites.iter().map(|site| site.element.clone()).collect();
+    let elements: Vec<String> = elements.into_iter().collect();
+    let element = |label: &str| {
+        let site = sites.iter().find(|site| site.label == label)?;
+        elements.iter().position(|own| *own == site.element)
+    };
+    let mut units: Vec<Vec<&String>> = Vec::new();
+    for body in bodies.iter().filter(|body| body.phase == phase.name) {
+        let labels = body.atoms.iter().flatten();
+        units.push(labels.filter(|label| atoms.contains_key(*label)).collect());
+    }
+    let alone = |label: &&String| !units.iter().any(|unit| unit.contains(label));
+    let alone: Vec<_> = atoms
+        .keys()
+        .filter(alone)
+        .map(|label| vec![label])
+        .collect();
+    units.extend(alone);
+
+    let mut found = Drawing::default();
+    let mut nearest: BTreeMap<[usize; 2], f64> = BTreeMap::new();
+    let operations: Vec<_> = (phase.space_group().operations().iter())
+        .map(|operation| {
+            let rotation = operation.rotation().map(|row| row.map(f64::from));
+            (rotation, operation.translation().map(|t| t.as_f64()))
+        })
+        .collect();
+    let apply = |(rotation, translation): &([Vector; 3], Vector), xyz: Vector| -> Vector {
+        std::array::from_fn(|i| {
+            translation[i] + (0..3).map(|k| rotation[i][k] * xyz[k]).sum::<f64>()
+        })
+    };
+    for unit in units.iter().filter(|unit| !unit.is_empty()) {
+        let first = atoms[unit[0]];
+        for operation in &operations {
+            let middle = apply(operation, first).map(|x| {
+                let inside = x - (x + COINCIDENT).floor();
+                if inside.abs() < COINCIDENT {
+                    0.0
+                } else {
+                    inside
+                }
+            });
+            for step in steps() {
+                let origin: Vector = std::array::from_fn(|i| middle[i] + step[i]);
+                if origin
+                    .iter()
+                    .any(|x| !(-COINCIDENT..=1.0 + COINCIDENT).contains(x))
+                {
+                    continue;
+                }
+                let start = found.balls.len();
+                for label in unit {
+                    // The nearest image to the first atom of the body.
+                    let own = atoms[*label];
+                    let own = std::array::from_fn(|i| own[i] - (own[i] - first[i]).round());
+                    let turned = [apply(operation, own), apply(operation, first)];
+                    let at = place(std::array::from_fn(|i| {
+                        origin[i] + turned[0][i] - turned[1][i] - 0.5
+                    }));
+                    let Some(element) = element(label) else {
+                        continue;
+                    };
+                    let drawn = |ball: &Ball| ball.label == **label && distance(ball.at, at) < 0.05;
+                    if !found.balls[..start].iter().any(drawn) {
+                        found.balls.push(Ball {
+                            label: (*label).clone(),
+                            element,
+                            at,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let list: Vec<(usize, Vector)> = (atoms.iter())
+        .filter_map(|(label, xyz)| Some((element(label)?, *xyz)))
+        .collect();
+    for (index, (one, from)) in list.iter().enumerate() {
+        for (other, to) in &list[index..] {
+            let mut least = f64::INFINITY;
+            for operation in &operations {
+                let image = apply(operation, *to);
+                let off: Vector = std::array::from_fn(|i| {
+                    let off = image[i] - from[i];
+                    off - off.round()
+                });
+                for step in steps() {
+                    let far = length(place(std::array::from_fn(|i| off[i] + step[i])));
+                    // The atom itself, also on a symmetry element.
+                    if far > 0.05 {
+                        least = least.min(far);
+                    }
+                }
+            }
+            let pair = [*one.min(other), *one.max(other)];
+            let known = nearest.entry(pair).or_insert(f64::INFINITY);
+            *known = known.min(least);
+        }
+    }
+    let pairs = nearest.into_iter();
+    found.shortest = pairs
+        .map(|([a, b], far)| (format!("{}–{}", elements[a], elements[b]), far))
+        .collect();
+    found.shortest.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for axis in 0..3 {
+        for corner in 0..4 {
+            let mut from = [-0.5; 3];
+            from[(axis + 1) % 3] += f64::from(corner & 1);
+            from[(axis + 2) % 3] += f64::from(corner >> 1);
+            let mut to = from;
+            to[axis] += 1.0;
+            found.edges.push([place(from), place(to)]);
+        }
+    }
+    found.elements = elements;
+    found
+}
+
+/// Of a solution, with the bodies it was found with.
+pub fn drawing_of(snapshot: &Snapshot, one: &Candidate) -> Option<Drawing> {
+    let experiment = &snapshot.experiment;
+    let (phase, _) = positions(experiment, &one.solved)?;
+    let mut phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
+    let phase = phases.find(|own| own.name == phase)?;
+    let bodies = one.solved.bodies.as_ref().unwrap_or(&experiment.bodies);
+    Some(drawing(phase, bodies, &one.atoms))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn example() -> std::sync::Arc<Snapshot> {
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let (_, project) = hrpd_cli::open(&examples.join("search.toml")).unwrap();
+        project.snapshot()
+    }
+
+    fn form(snapshot: &Snapshot) -> Form {
+        let mut form = Form::default();
+        form.follow(&snapshot.experiment);
+        form
+    }
+
+    #[test]
+    fn a_form_that_nobody_touched_asks_for_the_defaults() {
+        let snapshot = example();
+        let form = form(&snapshot);
+        let search = form.read(&snapshot).unwrap();
+        let defaults = Search {
+            phase: Some("sulfate".into()),
+            pattern: Some("pattern".into()),
+            ..Search::default()
+        };
+        assert_eq!(search, defaults);
+        let positions = form.positions(&snapshot).unwrap();
+        let free = positions
+            .iter()
+            .filter(|(_, param)| param.state != State::Fixed);
+        let inside =
+            |name: &str| name.starts_with("sulfate/so4/") && name.matches('/').count() == 3;
+        assert_eq!(free.clone().count(), 9);
+        assert!(free.into_iter().all(|(name, _)| !inside(name)));
+    }
+
+    #[test]
+    fn what_is_typed_is_asked_for() {
+        let snapshot = example();
+        let mut form = form(&snapshot);
+        let type_limits = |form: &mut Form, name: &str, text: &str| {
+            form.limits.insert(name.into(), text.into());
+        };
+        type_limits(&mut form, "sulfate/Pb/x", " 0 to 0.5 ");
+        type_limits(&mut form, "sulfate/Pb/y", " ");
+        type_limits(&mut form, "sulfate/Pb/z", "0 to 1");
+        type_limits(&mut form, "gone/Pb/z", "no range");
+        form.fixed.insert("sulfate/Pb/z".into());
+        form.contacts = vec![
+            Near::Nearest {
+                atom: "S".into(),
+                number: "4".into(),
+                to: "O1, O2 O3 O4".into(),
+                distance: "1.48".into(),
+                sigma: "0.05".into(),
+            },
+            Near::Apart {
+                atoms: ["Pb".into(), "Pb".into()],
+                least: "3.5".into(),
+                sigma: "0.1".into(),
+            },
+        ];
+        let search = form.read(&snapshot).unwrap();
+        let limits = [("sulfate/Pb/x".to_owned(), [0.0, 0.5])];
+        assert_eq!(search.limits, limits.into());
+        assert_eq!(search.fixed.len(), 1);
+        assert_eq!(search.contacts.len(), 2);
+        assert_eq!(search.bodies, None);
+
+        form.apart.insert("so4".into());
+        assert_eq!(form.positions(&snapshot).unwrap().len(), 18);
+        assert_eq!(form.read(&snapshot).unwrap().bodies, Some(Vec::new()));
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_named() {
+        let snapshot = example();
+        let refused = |change: &dyn Fn(&mut Form)| {
+            let mut form = form(&snapshot);
+            change(&mut form);
+            form.read(&snapshot).unwrap_err()
+        };
+        assert!(refused(&|f| f.runs = "0".into()).starts_with("runs: “0”"));
+        assert!(refused(&|f| f.cooling = "x".into()).starts_with("cooling: "));
+        let limits = |f: &mut Form| {
+            f.limits.insert("sulfate/Pb/x".into(), "from 0".into());
+        };
+        assert!(refused(&limits).contains("sulfate/Pb/x: “from 0” is not a range"));
+        assert!(refused(&|f| f.contacts.push(Near::nearest())).contains("name the atoms"));
+        assert!(refused(&|f| f.contacts.push(Near::apart())).contains("needs its atoms"));
+        let unknown = |f: &mut Form| {
+            f.contacts.push(Near::Apart {
+                atoms: ["Pb".into(), "Fe".into()],
+                least: "1".into(),
+                sigma: "1".into(),
+            });
+        };
+        assert_eq!(refused(&unknown), "sulfate has no atom Fe");
+    }
+
+    /// The atoms from which the pattern of the example was calculated.
+    fn truth() -> BTreeMap<String, Vector> {
+        [
+            ("Pb", [0.7479, 0.3427, 0.2009]),
+            ("S", [0.0148, 0.3741, 0.2429]),
+            ("O1", [0.0310, 0.5061, 0.4024]),
+            ("O2", [0.0855, 0.4138, 0.0024]),
+            ("O3", [0.8151, 0.3278, 0.2261]),
+            ("O4", [0.1278, 0.2487, 0.3408]),
+        ]
+        .map(|(label, xyz)| (label.to_owned(), xyz))
+        .into()
+    }
+
+    #[test]
+    fn a_body_is_drawn_whole() {
+        let snapshot = example();
+        let experiment = &snapshot.experiment;
+        let phase = &experiment.patterns[0].setup.phases[0];
+        let drawing = drawing(phase, &experiment.bodies, &truth());
+        assert_eq!(drawing.elements, ["O", "Pb", "S"]);
+        assert_eq!(drawing.edges.len(), 12);
+        let of = |label: &'static str| drawing.balls.iter().filter(move |b| b.label == label);
+        let images = phase.space_group().operations().len();
+        assert_eq!((of("Pb").count(), of("S").count()), (images, images));
+        for sulfur in of("S") {
+            let oxygen = drawing.balls.iter().filter(|ball| ball.element == 0);
+            let bonds = oxygen.filter(|ball| (distance(ball.at, sulfur.at) - 1.48).abs() < 0.01);
+            assert_eq!(bonds.count(), 4);
+        }
+        let bond = drawing.shortest.iter().find(|(pair, _)| pair == "O–S");
+        assert!((bond.unwrap().1 - 1.48).abs() < 0.01);
+        assert!(drawing.shortest.is_sorted_by(|a, b| a.1 <= b.1));
+        assert_eq!(drawing.shortest.len(), 6);
+    }
+
+    #[test]
+    fn an_atom_on_a_corner_is_drawn_on_every_corner() {
+        let snapshot = example();
+        let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+        let one = [("Pb".to_owned(), [0.0; 3])].into();
+        let drawing = drawing(phase, &[], &one);
+        for corner in drawing.edges.iter().flatten() {
+            let there = drawing
+                .balls
+                .iter()
+                .filter(|b| distance(b.at, *corner) < 1e-6);
+            assert_eq!(there.count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_solution_is_known_by_its_positions_alone() {
+        let snapshot = example();
+        let names = form(&snapshot).positions(&snapshot).unwrap().into_keys();
+        let mut solved = Solved {
+            values: names
+                .map(|name| (name.clone(), snapshot.params[&name].value))
+                .collect(),
+            bodies: None,
+            restraints: None,
+        };
+        let found = positions(&snapshot.experiment, &solved).unwrap();
+        solved.values.insert("pattern/zero".into(), 7.0);
+        solved.values.insert("sulfate/a".into(), 7.0);
+        assert_eq!(positions(&snapshot.experiment, &solved).unwrap(), found);
+        assert_eq!(found.0, "sulfate");
+        assert!(holds(&snapshot, &solved));
+        *solved.values.get_mut("sulfate/Pb/x").unwrap() += 0.1;
+        assert!(!holds(&snapshot, &solved));
+    }
+}

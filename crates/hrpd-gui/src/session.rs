@@ -13,7 +13,8 @@ use hrpd_engine::{Experiment, Found, Member, Params, State};
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Beside, Folders, Http, Reader, Server};
 use hrpd_project::{
-    Caller, Command, Job, JobStatus, Method, Project, ProjectError, Reply, Sequence, Snapshot,
+    Caller, Command, Job, JobStatus, Method, Project, ProjectError, Reply, Search, Sequence,
+    Snapshot,
 };
 use serde_json::Value;
 
@@ -44,6 +45,7 @@ pub enum Action {
     /// Frees parameters and refines.
     Stage(Vec<(String, State)>, Method),
     Sequence(Sequence),
+    Search(Box<Search>),
     Open(PathBuf),
     Save(PathBuf),
     Pcr(Pcr),
@@ -552,7 +554,7 @@ fn words(error: ProjectError) -> String {
              Look at the values it has now and enter this again"
         ),
         ProjectError::Busy(_) => {
-            "not applied: a refinement is running. Cancel it or wait for its end".into()
+            "not applied: a refinement or a search is running. Cancel it or wait for its end".into()
         }
         other => other.to_string(),
     }
@@ -637,6 +639,7 @@ impl Worker {
                 return self.start(Command::Refine { method }, base);
             }
             Action::Sequence(sequence) => return self.start(Command::Sequence(sequence), base),
+            Action::Search(search) => return self.start(Command::Search(search), base),
             Action::Open(path) => return self.open(&path, base),
             Action::Save(path) => {
                 let saved = self.project.execute(Command::Save { path: path.clone() });

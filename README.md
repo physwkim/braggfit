@@ -466,6 +466,9 @@ Over MCP `search` starts it and `take_solution` takes a solution over. The stage
 first, else the intensities come from a profile that does not fit. The `[search]` of an input is not read there either;
 give its fields to the tool.
 
+In the window the tab Search does the same: choose phase and pattern and start it. It draws each solution and warns when
+one run alone found the best. The solution is one step in the tab History, and a button then frees its positions.
+
 A saved project is JSON with the data, the CIF texts and the whole history. It has a format version, and one from a
 newer version is refused. Saving replaces the old file only when the new one is complete.
 

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::common::{folder, save, two_patterns};
 use crate::screen::{SIZES, Screen};
+use crate::search::{few, quick, search};
 use crate::setup::assert_every_field_was_changed;
 
 fn commands() -> BTreeSet<String> {
@@ -224,6 +225,15 @@ fn every_command_has_a_widget() {
     });
     reached.insert("cancel".into());
 
+    let few = write("few.int", &few());
+    quick(&mut screen, &few);
+    search(&mut screen);
+    reached.insert("search".into());
+    changes(&mut screen, "solution", |s| {
+        s.reach("Take over solution 1");
+        s.click("Take over solution 1");
+    });
+
     screen.click("Model");
     enters(&mut screen, "weight first: weight", "2");
     enters(&mut screen, "most iterations first: iterations", "3");
@@ -319,9 +329,7 @@ fn every_command_has_a_widget() {
     screen.until("file", |s| !s.session().unsaved());
     assert!(copy.exists());
     reached.insert("save".into());
-    // To be taken off here as soon as they have one.
-    let without = ["search", "take_solution"].map(str::to_owned).into();
-    assert_eq!(reached, &commands() - &without);
+    assert_eq!(reached, commands());
 }
 
 /// The model of the first pattern as it is now, for its kinds of corrections, shape and background.

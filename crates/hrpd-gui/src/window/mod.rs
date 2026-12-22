@@ -9,6 +9,7 @@ pub mod model;
 mod modulated;
 pub mod parameters;
 pub mod result;
+pub mod search;
 pub mod sequence;
 pub mod server;
 
@@ -49,6 +50,7 @@ pub enum Purpose {
     PcrIons,
     SequenceFiles,
     SequenceTable,
+    SearchList,
     Data {
         pattern: String,
         min: Option<f64>,
@@ -100,15 +102,17 @@ pub enum Tab {
     Result,
     History,
     Sequence,
+    Search,
     Ai,
 }
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Parameters, "Parameters"),
     (Tab::Model, "Model"),
     (Tab::Result, "Result"),
     (Tab::History, "History"),
     (Tab::Sequence, "Sequence"),
+    (Tab::Search, "Search"),
     (Tab::Ai, "AI"),
 ];
 
@@ -143,6 +147,7 @@ pub struct App {
     model: model::Model,
     history: history::History,
     sequence: sequence::Sequence,
+    search: search::Search,
     server: server::Server,
     method: Method,
     /// What the last action came to: whether it failed, and the words.
@@ -203,6 +208,7 @@ impl App {
             model: model::Model::default(),
             history: history::History::default(),
             sequence: sequence::Sequence::new(render),
+            search: search::Search::default(),
             server: server::Server::default(),
             method: Method::Rietveld,
             notice: None,
@@ -300,6 +306,10 @@ impl App {
             }
             Purpose::SequenceTable => {
                 self.sequence.table = Some(path);
+                return;
+            }
+            Purpose::SearchList => {
+                self.search.form.list = Some(path);
                 return;
             }
             Purpose::Data {
@@ -805,6 +815,7 @@ impl App {
             }
             Tab::History => self.history.show(ui, &desk),
             Tab::Sequence => self.sequence.show(ui, &desk, &mut requests),
+            Tab::Search => self.search.show(ui, &desk, &mut requests),
             Tab::Ai => self.server.show(ui, &desk, place),
         }
         self.requests(&ui.ctx().clone(), requests);
@@ -914,8 +925,14 @@ impl App {
                 Leaving::Close => "Close hrpd?",
                 Leaving::Open => "Open another project?",
             });
-            if self.session.view().running().is_some() {
-                ui.label("A refinement is running. It is cancelled and its result is lost.");
+            if let Some(job) = self.session.view().running() {
+                let what = match job.run_count {
+                    0 => "refinement",
+                    _ => "search",
+                };
+                ui.label(format!(
+                    "A {what} is running. It is cancelled and its result is lost."
+                ));
             }
             if self.session.unsaved() {
                 ui.label("Changes since the last save are lost unless you save them.");
@@ -1028,7 +1045,9 @@ fn question(purpose: &Purpose, place: &Place) -> Question {
         Purpose::SequenceTable => ask("Write the results to", new("-sequence.csv")),
         Purpose::Resolution { .. } => ask("Choose the resolution file", None),
         Purpose::Background { .. } => ask("Choose the measured background", None),
-        Purpose::Intensities { .. } => ask("Choose the list of intensities", None),
+        Purpose::Intensities { .. } | Purpose::SearchList => {
+            ask("Choose the list of intensities", None)
+        }
         Purpose::Ions | Purpose::PcrIons => ask("Choose the table of magnetic form factors", None),
     }
 }
@@ -1051,6 +1070,7 @@ impl eframe::App for App {
             self.leave(&ctx, leaving);
         }
         let view = self.session.view();
+        self.search.follow(&view);
         let place = self.session.place();
         let shown = self.session.shown();
         let colors = colors(ui.visuals().dark_mode);

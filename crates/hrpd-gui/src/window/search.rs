@@ -1,0 +1,702 @@
+use std::sync::Arc;
+
+use egui::{
+    Align2, Button, CollapsingHeader, Color32, ComboBox, FontId, Grid, ProgressBar, ScrollArea,
+    Sense, Stroke, TextEdit, Ui, pos2, vec2,
+};
+use egui_extras::{Column, TableBuilder};
+use hrpd_engine::{Param, State};
+use hrpd_mcp::search::{doubts, still_fixed};
+use hrpd_project::search::{Candidate, Found};
+use hrpd_project::{Command, End, JobStatus};
+
+use super::desk::{Desk, caption, colored, fact, heading, long_name, name};
+use super::{Purpose, Request};
+use crate::cells::{limits, number, parse_optional};
+use crate::plot::Colors;
+use crate::search::{Drawing, Form, Near, Vector, distance, drawing_of, taken};
+use crate::session::{Action, Subject};
+
+pub struct Search {
+    pub form: Form,
+    /// Why the form was not sent.
+    refused: Option<String>,
+    /// The last one of this project: a refinement after it is the last job of the project.
+    last: Option<JobStatus>,
+    chosen: usize,
+    /// Job and candidate that `drawing` is of.
+    drawn: Option<(u64, usize)>,
+    drawing: Option<Drawing>,
+    turn: [Vector; 3],
+    /// Å below which two atoms are joined by a line.
+    joined: String,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            form: Form::default(),
+            refused: None,
+            last: None,
+            chosen: 0,
+            drawn: None,
+            drawing: None,
+            turn: START,
+            joined: "2".into(),
+        }
+    }
+}
+
+/// Along a, a little from the side and from above.
+const START: [Vector; 3] = [
+    [-0.3420, 0.9397, 0.0],
+    [-0.2432, -0.0885, 0.9659],
+    [0.9077, 0.3304, 0.2588],
+];
+
+fn text(ui: &mut Ui, label: &str, text: &mut String, wide: f32) {
+    let response = ui.add(TextEdit::singleline(text).desired_width(wide));
+    name(ui.ctx(), response.id, label);
+}
+
+fn line(ui: &mut Ui, colors: &Colors, label: &str, about: &str, value: &mut String) {
+    ui.horizontal(|ui| {
+        caption(ui, colors, label);
+        text(ui, &format!("{label} of the search"), value, 70.0);
+        ui.label(colored(about, colors.muted));
+    });
+}
+
+fn choice<'a>(
+    ui: &mut Ui,
+    label: &str,
+    now: &mut String,
+    options: impl IntoIterator<Item = &'a str>,
+    wide: f32,
+) {
+    let combo = ComboBox::from_id_salt(label.to_owned()).width(wide);
+    let response = combo.selected_text(now.as_str()).show_ui(ui, |ui| {
+        for option in options {
+            ui.selectable_value(now, option.to_owned(), option);
+        }
+    });
+    name(ui.ctx(), response.response.id, label);
+}
+
+/// The positions with the range in which each is searched.
+fn places(ui: &mut Ui, form: &mut Form, id: &str, positions: &[(&String, &Param)]) {
+    Grid::new(id).striped(true).show(ui, |ui| {
+        for (position, param) in positions {
+            ui.scope(|ui| {
+                ui.set_width(210.0);
+                long_name(ui, position, Sense::hover());
+            });
+            if let State::Tied(_) = param.state {
+                ui.label(limits(&param.state));
+                ui.end_row();
+                continue;
+            }
+            let inside = param.state == State::Fixed;
+            let fixed = form.fixed.contains(*position);
+            let hint = match (&param.state, inside || fixed) {
+                (_, true) => number(param.value),
+                (State::Free { min: None, .. }, _) => "anywhere".into(),
+                (state, _) => limits(state),
+            };
+            let typed = form.limits.entry((*position).clone()).or_default();
+            let edit = TextEdit::singleline(typed).hint_text(hint);
+            let response = ui.add_enabled(!fixed, edit.min_size(vec2(130.0, 0.0)));
+            name(ui.ctx(), response.id, &format!("range of {position}"));
+            if !inside {
+                let mut held = fixed;
+                let tick = ui.checkbox(&mut held, "fixed");
+                name(ui.ctx(), tick.id, &format!("fix {position}"));
+                if tick.changed() {
+                    match held {
+                        true => form.fixed.insert((*position).clone()),
+                        false => form.fixed.remove(*position),
+                    };
+                }
+            }
+            ui.end_row();
+        }
+    });
+}
+
+impl Search {
+    /// Keeps what a search found as long as its project is open.
+    pub fn follow(&mut self, view: &crate::session::View) {
+        let known = |job: &JobStatus| view.history.iter().any(|s| Arc::ptr_eq(s, &job.snapshot));
+        self.last = self.last.take().filter(&known);
+        // The job outlives the project that it was for.
+        let job = view.job.as_ref().filter(|job| job.run_count > 0);
+        let Some(job) = job.filter(|job| known(job)) else {
+            return;
+        };
+        let old = self.last.as_ref();
+        if old.is_none_or(|old| old.id != job.id) {
+            self.chosen = 0;
+        }
+        if old.is_none_or(|old| old.id != job.id || old.end.is_none()) {
+            self.last = Some(job.clone());
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let experiment = &desk.view.snapshot.experiment;
+        self.form.follow(experiment);
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if self.form.phase.is_empty() {
+                let text = "A search needs a pattern and a phase with its atoms.";
+                ui.label(colored(text, desk.colors.muted));
+                return;
+            }
+            self.ask(ui, desk, requests);
+            ui.separator();
+            self.results(ui, desk);
+        });
+    }
+
+    fn ask(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let colors = desk.colors;
+        let experiment = &desk.view.snapshot.experiment;
+        let about = "Looks for the positions of the atoms of a phase that explain its integrated \
+                     intensities. They come from a Le Bail fit of the pattern, so first refine \
+                     background, cell and peak shape by Le Bail until the curve fits.";
+        ui.label(colored(about, colors.muted));
+        ui.horizontal(|ui| {
+            caption(ui, colors, "phase");
+            let member = (experiment.patterns.iter()).find(|m| m.name == self.form.pattern);
+            let phases = member.into_iter().flat_map(|member| &member.setup.phases);
+            let phases = phases.map(|phase| phase.name.as_str());
+            choice(ui, "phase to solve", &mut self.form.phase, phases, 180.0);
+        });
+        ui.horizontal(|ui| {
+            caption(ui, colors, "pattern");
+            let patterns = experiment.patterns.iter().map(|m| m.name.as_str());
+            choice(
+                ui,
+                "pattern to solve from",
+                &mut self.form.pattern,
+                patterns,
+                180.0,
+            );
+        });
+        self.form.follow(experiment);
+        CollapsingHeader::new("More about the search").show(ui, |ui| self.more(ui, desk, requests));
+        ui.horizontal(|ui| {
+            let ready = desk.view.running().is_none();
+            if ui
+                .add_enabled(ready, Button::new("Start the search"))
+                .clicked()
+            {
+                match self.form.read(&desk.view.snapshot) {
+                    Ok(search) => {
+                        self.refused = None;
+                        let base = desk.view.snapshot.revision;
+                        let action = Action::Search(Box::new(search));
+                        desk.session.send(action, base, Subject::Window);
+                    }
+                    Err(reason) => self.refused = Some(reason),
+                }
+            }
+            ui.label(colored("The model stays as it is.", colors.muted));
+        });
+        if let Some(reason) = &self.refused {
+            ui.label(colored(format!("⚠ {reason}"), colors.critical));
+        }
+    }
+
+    fn more(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let colors = desk.colors;
+        let snapshot = &desk.view.snapshot;
+        let form = &mut self.form;
+        for (label, about, value) in [
+            ("runs", "each from another random start", &mut form.runs),
+            (
+                "moves",
+                "of each position at one temperature",
+                &mut form.cycles,
+            ),
+            (
+                "random numbers",
+                "the same number, the same result",
+                &mut form.seed,
+            ),
+        ] {
+            line(ui, colors, label, about, value);
+        }
+
+        heading(ui, "Positions");
+        let bodies = &snapshot.experiment.bodies;
+        for body in bodies.iter().filter(|body| body.phase == form.phase) {
+            let mut whole = !form.apart.contains(&body.name);
+            let label = format!("move {} as one rigid body", body.name);
+            if ui.checkbox(&mut whole, label).changed() {
+                match whole {
+                    true => form.apart.remove(&body.name),
+                    false => form.apart.insert(body.name.clone()),
+                };
+            }
+        }
+        let note = "Without limits a position is searched everywhere in the cell. A group of known \
+                    shape is best made a rigid body first, in the tab Model.";
+        ui.label(colored(note, colors.muted));
+        match form.positions(snapshot) {
+            Err(reason) => {
+                ui.label(colored(format!("⚠ {reason}"), colors.critical));
+            }
+            Ok(positions) => {
+                let (inner, outer): (Vec<_>, Vec<_>) =
+                    (positions.iter()).partition(|(_, param)| param.state == State::Fixed);
+                places(ui, form, "positions", &outer);
+                if !inner.is_empty() {
+                    CollapsingHeader::new("Inside the rigid bodies").show(ui, |ui| {
+                        let note = "The shape is fixed. What has a range is searched too.";
+                        ui.label(colored(note, colors.muted));
+                        places(ui, form, "inside", &inner);
+                    });
+                }
+                let note = "A range is written as 0 to 0.5.";
+                ui.label(colored(note, colors.muted));
+            }
+        }
+
+        heading(ui, "Known distances");
+        let labels: Vec<String> = (form.phase(&snapshot.experiment).into_iter())
+            .flat_map(|phase| phase.sites())
+            .map(|site| site.label)
+            .collect();
+        let atoms = || labels.iter().map(String::as_str);
+        let mut gone = None;
+        for (index, near) in form.contacts.iter_mut().enumerate() {
+            let own = |what: &str| format!("{what} of distance {}", index + 1);
+            ui.horizontal_wrapped(|ui| {
+                match near {
+                    Near::Nearest {
+                        atom,
+                        number,
+                        to,
+                        distance,
+                        sigma,
+                    } => {
+                        choice(ui, &own("atom"), atom, atoms(), 50.0);
+                        ui.label("has");
+                        text(ui, &own("number"), number, 24.0);
+                        ui.label("of");
+                        text(ui, &own("neighbours"), to, 100.0);
+                        ui.label("at");
+                        text(ui, &own("length"), distance, 45.0);
+                        ui.label("±");
+                        text(ui, &own("tolerance"), sigma, 40.0);
+                    }
+                    Near::Apart {
+                        atoms: [one, other],
+                        least,
+                        sigma,
+                    } => {
+                        choice(ui, &own("atom"), one, atoms(), 50.0);
+                        ui.label("and");
+                        choice(ui, &own("other atom"), other, atoms(), 50.0);
+                        ui.label("not nearer than");
+                        text(ui, &own("length"), least, 45.0);
+                        ui.label("±");
+                        text(ui, &own("tolerance"), sigma, 40.0);
+                    }
+                }
+                ui.label("Å");
+                let remove = ui.button("×");
+                name(
+                    ui.ctx(),
+                    remove.id,
+                    &format!("Remove distance {}", index + 1),
+                );
+                if remove.clicked() {
+                    gone = Some(index);
+                }
+            });
+        }
+        if let Some(index) = gone {
+            form.contacts.remove(index);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Add neighbours at a distance").clicked() {
+                form.contacts.push(Near::nearest());
+            }
+            if ui.button("Add a least distance").clicked() {
+                form.contacts.push(Near::apart());
+            }
+        });
+
+        heading(ui, "Intensities");
+        ui.horizontal(|ui| {
+            caption(ui, colors, "from");
+            if ui.button("Choose a list…").clicked() {
+                requests.push(Request::Files(Purpose::SearchList));
+            }
+            match &form.list {
+                None => {
+                    ui.label("the Le Bail fit of the pattern");
+                }
+                Some(path) => {
+                    let remove = ui.button("×");
+                    name(ui.ctx(), remove.id, "Use the Le Bail fit");
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.add(egui::Label::new(file.as_ref()).truncate())
+                        .on_hover_text(path.display().to_string());
+                    if remove.clicked() {
+                        form.list = None;
+                    }
+                }
+            }
+        });
+        for (label, about, value) in [
+            (
+                "overlap",
+                "peak widths within which two count as one",
+                &mut form.overlap_within,
+            ),
+            (
+                "added error",
+                "of each intensity, as a part of it",
+                &mut form.overlap_error,
+            ),
+        ] {
+            line(ui, colors, label, about, value);
+        }
+
+        heading(ui, "Annealing");
+        for (label, about, value) in [
+            ("temperatures", "at most", &mut form.temperatures),
+            (
+                "cooling",
+                "of one temperature to the next",
+                &mut form.cooling,
+            ),
+            (
+                "weight of distances",
+                "against the misfit",
+                &mut form.contact_weight,
+            ),
+            (
+                "one structure within",
+                "Å: runs that count as the same",
+                &mut form.same_within,
+            ),
+            ("threads", "0 for all processors", &mut form.threads),
+        ] {
+            line(ui, colors, label, about, value);
+        }
+    }
+
+    fn results(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        let colors = desk.colors;
+        self.free(ui, desk);
+        let Some(job) = self.last.clone() else {
+            ui.label(colored("Nothing was searched yet.", colors.muted));
+            return;
+        };
+        let done = job.runs.len();
+        let of = format!("{done} of {} runs", job.run_count);
+        match &job.end {
+            None => {
+                let lowest = job.runs.iter().map(|run| run.cost).reduce(f64::min);
+                let text = match lowest {
+                    None => format!("{of} done"),
+                    Some(cost) => format!("{of} done, lowest cost {cost:.2}"),
+                };
+                let part = done as f32 / job.run_count as f32;
+                ui.add(ProgressBar::new(part).text(text).desired_width(360.0));
+                if ui.button("Stop the search").clicked() {
+                    desk.session.cancel();
+                }
+            }
+            Some(End::Failed(reason)) => {
+                ui.label(colored(format!("⚠ {reason}"), colors.critical));
+            }
+            Some(End::Search { found, cancelled }) => {
+                if *cancelled {
+                    ui.label(colored(format!("⚠ stopped after {of}"), colors.critical));
+                }
+                self.found(ui, desk, &job, found);
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn found(&mut self, ui: &mut Ui, desk: &Desk<'_>, job: &JobStatus, found: &Found) {
+        let colors = desk.colors;
+        for doubt in doubts(found) {
+            ui.label(colored(format!("⚠ {doubt}"), colors.warning));
+        }
+        let from = match &found.factors {
+            None => format!("{} intensities of the list", found.observed),
+            Some(fit) => format!(
+                "{} intensities of a Le Bail fit with Rwp {:.2} %, χ² {:.2}",
+                found.observed,
+                100.0 * fit.rwp,
+                fit.chi2
+            ),
+        };
+        ui.label(from);
+        if found.candidates.is_empty() {
+            ui.label("No run came to an end.");
+            return;
+        }
+        self.chosen = self.chosen.min(found.candidates.len() - 1);
+        let runs = found.runs.len();
+        TableBuilder::new(ui)
+            .id_salt("solutions")
+            .striped(true)
+            .sense(Sense::click())
+            .max_scroll_height(150.0)
+            .auto_shrink([false, true])
+            .columns(Column::exact(80.0), 2)
+            .column(Column::exact(90.0))
+            .column(Column::remainder())
+            .header(20.0, |mut header| {
+                for (text, about) in [
+                    ("solution", "The lowest cost first"),
+                    ("runs", "How many runs ended here: the more, the safer"),
+                    (
+                        "cost",
+                        "Misfit of the intensities and of the known distances",
+                    ),
+                    ("spread Å", "How far the atoms of these runs are apart"),
+                ] {
+                    header.col(|ui| {
+                        ui.label(colored(text, colors.muted)).on_hover_text(about);
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(20.0, found.candidates.len(), |mut row| {
+                    let index = row.index();
+                    let one = &found.candidates[index];
+                    row.set_selected(index == self.chosen);
+                    row.col(|ui| {
+                        let label = egui::Label::new((index + 1).to_string());
+                        let label = ui.add(label.selectable(false).sense(Sense::click()));
+                        name(ui.ctx(), label.id, &format!("Solution {}", index + 1));
+                        if label.clicked() {
+                            self.chosen = index;
+                        }
+                    });
+                    let texts = [
+                        format!("{} of {runs}", one.runs.len()),
+                        format!("{:.3}", one.cost),
+                        match one.runs.len() {
+                            1 => "–".into(),
+                            _ => format!("{:.3}", one.spread),
+                        },
+                    ];
+                    for text in texts {
+                        row.col(|ui| {
+                            ui.add(egui::Label::new(text).selectable(false));
+                        });
+                    }
+                    if row.response().clicked() {
+                        self.chosen = index;
+                    }
+                });
+            });
+        let one = &found.candidates[self.chosen];
+        ui.horizontal(|ui| {
+            let label = format!("Take over solution {}", self.chosen + 1);
+            let ready = desk.view.running().is_none();
+            if ui.add_enabled(ready, Button::new(label)).clicked() {
+                desk.change(vec![Command::TakeSolution(one.solved.clone())]);
+            }
+            let text = "The tab History takes all of it back in one step.";
+            ui.label(colored(text, colors.muted));
+        });
+        let wanted = (job.id, self.chosen);
+        if self.drawn != Some(wanted) {
+            self.drawing = drawing_of(&job.snapshot, one);
+            self.drawn = Some(wanted);
+        }
+        self.structure(ui, colors);
+        self.coordinates(ui, colors, one);
+    }
+
+    fn coordinates(&self, ui: &mut Ui, colors: &Colors, one: &Candidate) {
+        CollapsingHeader::new("Coordinates").show(ui, |ui| {
+            Grid::new("coordinates")
+                .striped(true)
+                .spacing([18.0, 4.0])
+                .show(ui, |ui| {
+                    for text in ["atom", "x", "y", "z"] {
+                        ui.label(colored(text, colors.muted));
+                    }
+                    ui.end_row();
+                    for (label, xyz) in &one.atoms {
+                        ui.label(label);
+                        for value in xyz {
+                            ui.label(format!("{value:.4}"));
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    fn structure(&mut self, ui: &mut Ui, colors: &Colors) {
+        let Some(drawing) = &self.drawing else {
+            return;
+        };
+        let kinds = [
+            colors.observed,
+            colors.calculated,
+            colors.background,
+            colors.magnetic,
+        ];
+        let color = |element: usize| kinds.get(element).copied().unwrap_or(colors.muted);
+        ui.horizontal_wrapped(|ui| {
+            for (index, element) in drawing.elements.iter().enumerate() {
+                let size = vec2(12.0, ui.spacing().interact_size.y);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                ui.painter().circle_filled(rect.center(), 5.0, color(index));
+                ui.label(element);
+            }
+            ui.separator();
+            ui.label("lines up to");
+            text(ui, "length of lines", &mut self.joined, 40.0);
+            ui.label("Å");
+            if ui.button("Turn back").clicked() {
+                self.turn = START;
+            }
+        });
+        let size = vec2(ui.available_width(), 280.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::drag());
+        name(ui.ctx(), response.id, "structure");
+        if response.dragged() {
+            let by = response.drag_delta() * 0.01;
+            self.turn = turned(self.turn, f64::from(by.x), f64::from(by.y));
+        }
+        let turn = self.turn;
+        let seen = |at: Vector| turn.map(|row| (0..3).map(|k| row[k] * at[k]).sum::<f64>());
+        // The same for every direction, so that turning does not change the size.
+        let corners = drawing.edges.iter().flatten();
+        let balls = drawing.balls.iter().map(|ball| &ball.at);
+        let radius = (corners.chain(balls))
+            .map(|at| distance(*at, [0.0; 3]))
+            .fold(1.0, f64::max);
+        let scale = 0.48 * f64::from(rect.width().min(1.35 * rect.height())) / radius;
+        let screen = |at: Vector| {
+            let [x, y, _] = seen(at);
+            rect.center() + vec2((x * scale) as f32, (-y * scale) as f32)
+        };
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, colors.surface);
+        for [from, to] in &drawing.edges {
+            painter.line_segment([screen(*from), screen(*to)], Stroke::new(1.0, colors.muted));
+        }
+        // Farther away is nearer to the colour of the surface.
+        let faded = |color: Color32, depth: f64| {
+            let share = (0.7 + 0.3 * depth / radius).clamp(0.4, 1.0);
+            colors.surface.lerp_to_gamma(color, share as f32)
+        };
+        let joined = parse_optional(&self.joined).ok().flatten().unwrap_or(0.0);
+        let mut marks: Vec<(f64, Mark)> = Vec::new();
+        for (index, ball) in drawing.balls.iter().enumerate() {
+            marks.push((seen(ball.at)[2], Mark::Ball(index)));
+            for other in index + 1..drawing.balls.len() {
+                let far = drawing.balls[other].at;
+                let length = distance(ball.at, far);
+                if length > 0.1 && length <= joined {
+                    let depth = 0.5 * (seen(ball.at)[2] + seen(far)[2]);
+                    marks.push((depth, Mark::Line(index, other)));
+                }
+            }
+        }
+        marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let pointer = response.hover_pos();
+        let mut under = None;
+        for (depth, mark) in marks {
+            match mark {
+                Mark::Line(a, b) => {
+                    let ends = [a, b].map(|i| screen(drawing.balls[i].at));
+                    painter.line_segment(ends, Stroke::new(2.0, faded(colors.ink, depth)));
+                }
+                Mark::Ball(index) => {
+                    let ball = &drawing.balls[index];
+                    let at = screen(ball.at);
+                    let size = 6.0 + (1.5 * depth / radius) as f32;
+                    painter.circle(
+                        at,
+                        size,
+                        faded(color(ball.element), depth),
+                        Stroke::new(1.5, colors.surface),
+                    );
+                    if pointer.is_some_and(|p| p.distance(at) <= size + 2.0) {
+                        under = Some((at, &ball.label));
+                    }
+                }
+            }
+        }
+        let corner = pos2(rect.left() + 6.0, rect.bottom() - 6.0);
+        let font = FontId::proportional(12.0);
+        let hint = match under {
+            Some((at, label)) => {
+                painter.circle_stroke(at, 9.0, Stroke::new(1.5, colors.ink));
+                label.as_str()
+            }
+            None => "drag to turn, point at an atom for its name",
+        };
+        painter.text(corner, Align2::LEFT_BOTTOM, hint, font, colors.muted);
+        let shortest = drawing.shortest.iter().take(4);
+        let shortest = shortest.map(|(pair, far)| format!("{pair} {far:.2}"));
+        let shortest: Vec<String> = shortest.collect();
+        fact(ui, colors, "shortest, Å", &shortest.join(", "));
+    }
+
+    /// The solution that was taken over stays fixed until somebody frees it.
+    fn free(&self, ui: &mut Ui, desk: &Desk<'_>) {
+        let snapshot = &desk.view.snapshot;
+        let Some(solved) = taken(&desk.view.history, snapshot) else {
+            return;
+        };
+        let fixed = still_fixed(snapshot, solved);
+        if fixed.is_empty() {
+            return;
+        }
+        heading(ui, "The solution is in the model");
+        let about = "Its positions are fixed. Refine the scale by Rietveld first, then free them \
+                     and refine again.";
+        ui.label(about);
+        let label = format!("Free the {} positions", fixed.len());
+        let ready = desk.view.running().is_none();
+        let button = ui.add_enabled(ready, Button::new(label));
+        if button.on_hover_text(fixed.join("\n")).clicked() {
+            let free = |name| Command::SetState {
+                name,
+                state: State::Free {
+                    min: None,
+                    max: None,
+                },
+            };
+            desk.change(fixed.into_iter().map(free).collect());
+        }
+        ui.separator();
+    }
+}
+
+enum Mark {
+    Ball(usize),
+    Line(usize, usize),
+}
+
+/// Turned about the axes of the screen, by the angles in radians that a drag stands for.
+fn turned(rows: [Vector; 3], right: f64, down: f64) -> [Vector; 3] {
+    let mix = |a: Vector, b: Vector, angle: f64| -> [Vector; 2] {
+        let (sine, cosine) = angle.sin_cos();
+        [
+            std::array::from_fn(|i| cosine * a[i] + sine * b[i]),
+            std::array::from_fn(|i| cosine * b[i] - sine * a[i]),
+        ]
+    };
+    let [x, y, z] = rows;
+    let [x, z] = mix(x, z, right);
+    let [z, y] = mix(z, y, down);
+    [x, y, z]
+}

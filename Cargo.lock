@@ -1862,6 +1862,7 @@ dependencies = [
  "hrpd-mcp",
  "hrpd-pcr",
  "hrpd-project",
+ "hrpd-search",
  "image",
  "pollster 0.4.0",
  "rfd",
