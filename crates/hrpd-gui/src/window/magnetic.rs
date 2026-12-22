@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use egui::{CollapsingHeader, ComboBox, Grid, TextEdit, Ui};
 use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Phase};
 use hrpd_mcp::magnetic::{self as shared, Choices, Moment, Wanted};
-use hrpd_project::{Command, Snapshot};
+use hrpd_project::{Command, Snapshot, forms};
 
 use super::desk::{Desk, caption, colored, fact, heading, name};
 use super::{Purpose, Request};
@@ -521,7 +521,11 @@ fn components(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, index: usize, found: 
     let key = format!("{phase}/{}: given by", own.name);
     desk.choice(ui, &key, "given by", shown, &words, |chosen| {
         let made = magnetic::with_spherical(now.magnetic.clone(), index, chosen == 1);
-        Ok(vec![set(phase, Some(made))])
+        Ok(forms::switched(
+            &now.phase,
+            &desk.view.snapshot.params,
+            made,
+        ))
     });
     if own.spherical {
         size_and_angles(ui, desk, now, &own.name);

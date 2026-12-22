@@ -805,6 +805,65 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
     }
 }
 
+#[test]
+fn an_image_changes_its_form_with_its_atom() {
+    let mut setup = crate::common::setup(800, 1.0);
+    let phase = &mut setup.phases[0];
+    let k = [0.0, 0.0, 0.5];
+    for (site, moment) in [("Pb1", [1.2, 1.6, 0.0]), ("S1", [-1.2, 1.6, 0.0])] {
+        let now = phase.magnetic.as_ref();
+        let made = hrpd_mcp::magnetic::with_atom(phase, now, k, site, moment, None);
+        phase.magnetic = Some(made.unwrap());
+    }
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    let project = hrpd_project::Project::new(setup).unwrap();
+    for (last, formula) in [
+        ("mx", "-1 * {g/Pb1/mx}"),
+        ("my", "g/Pb1/my"),
+        ("mz", "-1 * {g/Pb1/mz}"),
+    ] {
+        let state = hrpd_engine::State::Tied(hrpd_engine::Formula::parse(formula).unwrap());
+        let name = format!("g/S1/{last}");
+        let command = hrpd_project::Command::SetState { name, state };
+        project.execute(command).unwrap();
+    }
+    let list = "given by g/Pb1: given by";
+    for size in SIZES {
+        let path = folder("image-form").join("p.json");
+        save(&project, &path);
+        let mut screen = Screen::opened("", &path, size);
+        let tie = |screen: &Screen, last: &str| {
+            let params = &screen.session().view().snapshot.params;
+            match &params[&format!("g/S1/{last}")].state {
+                hrpd_engine::State::Tied(formula) => formula.to_string(),
+                other => panic!("{last} {other:?}"),
+            }
+        };
+        screen.click("Model");
+        screen.reach("Magnetic structure of g");
+        screen.reach(list);
+        screen.click(list);
+        takes(&mut screen, |s| s.click("size and angles"));
+        assert_eq!(tie(&screen, "size"), "{g/Pb1/size}");
+        assert_eq!(tie(&screen, "phi"), "-1 * {g/Pb1/phi} + 180");
+        screen.settle();
+        assert!(!screen.sees("no longer tied"));
+        screen.reach(list);
+        screen.picture("image-form");
+        screen.click("Parameters");
+        screen.settle();
+        screen.picture("image-ties");
+
+        screen.click("Model");
+        screen.reach(list);
+        screen.click(list);
+        takes(&mut screen, |s| s.click("components"));
+        assert_eq!(tie(&screen, "mx"), "-1 * {g/Pb1/mx}");
+        assert_eq!(tie(&screen, "my"), "{g/Pb1/my}");
+        assert!(!screen.sees("no longer tied"));
+    }
+}
+
 fn waves(screen: &Screen) -> hrpd_engine::Modulated {
     let snapshot = &screen.session().view().snapshot;
     let found = hrpd_mcp::modulated::current(snapshot, "g").unwrap();

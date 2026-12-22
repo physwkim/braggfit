@@ -4,13 +4,14 @@
 
 mod cut;
 mod file;
+pub mod forms;
 mod job;
 pub mod magnetic;
 pub mod moments;
 pub mod numbers;
 mod sequence;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -66,15 +67,24 @@ impl Snapshot {
     }
 
     /// What was tied in `before` and is not any more, with its formula. A magnetic or modulated
-    /// structure that is changed loses the ties to parameters that go with it.
+    /// structure that is changed loses the ties to parameters that go with it, unless
+    /// [`forms::switched`] gave the same atom new ones in their place.
     #[must_use]
     pub fn lost_ties(&self, before: &Self) -> Vec<String> {
         let tied = |param: &Param| matches!(param.state, State::Tied(_));
+        let atom = |name: &str| Some(name.rsplit_once('/')?.0.to_owned());
+        let anew: BTreeSet<Option<String>> = (self.params.iter())
+            .filter(|(name, param)| tied(param) && !before.params.contains_key(*name))
+            .map(|(name, _)| atom(name))
+            .collect();
         let lost = before.params.iter().filter_map(|(name, was)| {
             let State::Tied(formula) = &was.state else {
                 return None;
             };
-            let stays = self.params.get(name).is_some_and(tied);
+            let stays = match self.params.get(name) {
+                Some(param) => tied(param),
+                None => anew.contains(&atom(name)),
+            };
             (!stays).then(|| format!("no longer tied: {name} = {formula}"))
         });
         lost.collect()

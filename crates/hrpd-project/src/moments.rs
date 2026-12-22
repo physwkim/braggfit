@@ -202,12 +202,9 @@ fn of_waves<'a>((site, moment): (&'a str, &'a ModulatedMoment)) -> Entry<'a> {
     }
 }
 
-/// With a parameter changed by `by`, and all that symmetry ties to it. Only the engine knows that,
-/// and it says so at the end of a fit: this is one of the phase alone, cancelled before its first
-/// step.
-fn moved(phase: &Phase, name: &str, by: f64) -> Result<Phase, String> {
-    let words = |error: EngineError| error.to_string();
-    let setup = Setup {
+/// A neutron pattern with nothing but this phase.
+pub(crate) fn alone(phase: &Phase) -> Setup {
+    Setup {
         data: Arc::new(Pattern {
             two_theta: vec![10.0, 11.0, 12.0],
             intensity: vec![1.0; 3],
@@ -226,17 +223,24 @@ fn moved(phase: &Phase, name: &str, by: f64) -> Result<Phase, String> {
         background_filter: None,
         max_iterations: 1,
         terms: Vec::new(),
-    };
+    }
+}
+
+/// The phase after `change` of its parameters, with all that symmetry ties to them. Only the engine
+/// knows that, and it says so at the end of a fit: this one is cancelled before its first step.
+pub(crate) fn placed(
+    phase: &Phase,
+    change: impl FnOnce(&mut Params) -> Result<(), String>,
+) -> Result<Phase, String> {
+    let words = |error: EngineError| error.to_string();
+    let setup = alone(phase);
     let mut params = initial_parameters(&setup).map_err(words)?;
     for param in params.values_mut() {
         if let State::Free { .. } = param.state {
             param.state = State::Fixed;
         }
     }
-    params
-        .get_mut(name)
-        .ok_or_else(|| format!("no parameter {name}"))?
-        .value += by;
+    change(&mut params)?;
     let background = params.get_mut("pattern/background/0");
     background.ok_or("no background")?.state = State::Free {
         min: None,
@@ -247,6 +251,14 @@ fn moved(phase: &Phase, name: &str, by: f64) -> Result<Phase, String> {
     let outcome = rietveld(&Experiment::from(setup), &params, &control).map_err(words)?;
     let mut phases = (outcome.patterns.into_iter()).flat_map(|fitted| fitted.phases);
     phases.next().ok_or_else(|| "no phase".into())
+}
+
+fn moved(phase: &Phase, name: &str, by: f64) -> Result<Phase, String> {
+    placed(phase, |params| {
+        let param = params.get_mut(name);
+        param.ok_or_else(|| format!("no parameter {name}"))?.value += by;
+        Ok(())
+    })
 }
 
 /// The largest moment that an atom of each entry has anywhere in the crystal, all waves together.

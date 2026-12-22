@@ -1451,6 +1451,59 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
 }
 
 #[test]
+fn an_image_changes_its_form_with_its_atom() {
+    let shared = project(600, 5);
+    let place = Place::new("image-form", Some(shared.clone()));
+    let client = place.client();
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let set = |atoms: &Value| {
+        let magnetic = json!({ "waves": [[0.0, 0.0, 0.31]], "moments": { "atoms": atoms } });
+        let base = shared.snapshot().revision;
+        let asked = json!({ "base_revision": base, "radiation": "neutron", "magnetic": magnetic });
+        client.call("set_model", asked).unwrap()
+    };
+    let atom = |name: &str, site: &str, real: [f64; 3]| {
+        json!({
+            "name": name, "site": site, "image": "x,y,z", "moments": [{ "real": real }],
+            "form_factor": { "table": "ions.txt", "ion": "MX2" },
+        })
+    };
+    let one = [1.2, 0.8, 0.5];
+    set(&json!([
+        atom("A", "Pb1", one),
+        atom("B", "S1", one.map(|v| -v))
+    ]));
+    let ties = ["mx", "my", "mz"].map(
+        |last| json!({ "name": format!("g/B/{last}"), "tie": format!("-1 * {{g/A/{last}}}") }),
+    );
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "changes": ties });
+    client.call("set_parameters", asked).unwrap();
+    let calculated = || match shared.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    let before = calculated();
+    for (to, last) in [(true, "size"), (false, "mx")] {
+        let shown = client.call("list_models", json!({})).unwrap();
+        let mut atoms = shown["in_use"][0]["phases"][0]["magnetic"]["moments"]["atoms"].clone();
+        atoms[0]["spherical"] = json!(to);
+        let answer = set(&atoms);
+        assert!(answer.get("notes").is_none(), "{answer}");
+        let snapshot = shared.snapshot();
+        let state = &snapshot.params[&format!("g/B/{last}")].state;
+        assert!(
+            matches!(state, hrpd_engine::State::Tied(_)),
+            "{last} {state:?}"
+        );
+        let largest = before.iter().copied().fold(0.0, f64::max);
+        for (a, b) in before.iter().zip(calculated()) {
+            assert!((a - b).abs() < 1.0e-6 * largest, "{a} {b}");
+        }
+    }
+}
+
+#[test]
 fn a_phase_gets_waves_and_satellites_with_their_order() {
     let shared = project(300, 5);
     let place = Place::new("modulated", Some(shared.clone()));

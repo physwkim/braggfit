@@ -9,7 +9,7 @@ use hrpd_engine::{
 };
 use hrpd_pcr::Options;
 use hrpd_project::{
-    Author, Caller, Command, Method, Project, ProjectError, Reply, Sequence, Snapshot, Start,
+    Author, Caller, Command, Method, Project, ProjectError, Reply, Sequence, Snapshot, Start, forms,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -1203,15 +1203,19 @@ impl Server {
             if let (Some(given), Some(phase)) = (asked.magnetic, &phase) {
                 let own = magnetic::phase(&snapshot, Some(phase))?;
                 let wanted = magnetic::read(given, &own, |path| table(server, path))?;
-                let set = Command::SetMagnetic {
-                    phase: phase.clone(),
-                    magnetic: wanted.clone(),
-                };
-                // One with the numbers of a fit differs from the one that the fit started from.
-                if wanted.is_none() {
-                    without = Some(set);
-                } else if magnetic::current(&snapshot, phase)? != wanted {
-                    commands.push(set);
+                match wanted {
+                    None => {
+                        without = Some(Command::SetMagnetic {
+                            phase: phase.clone(),
+                            magnetic: None,
+                        });
+                    }
+                    // One with the numbers of a fit differs from the one that the fit started from.
+                    Some(wanted) => {
+                        if own.magnetic.as_ref() != Some(&wanted) {
+                            commands.extend(forms::switched(&own, &snapshot.params, wanted));
+                        }
+                    }
                 }
             }
             if let Some(asked) = asked.corrections {

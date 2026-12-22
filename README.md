@@ -244,8 +244,9 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   representation of an atom's site with "Use this representation", or give moments by atom. Choose the table of form
   factors and enter the ion: until then it is 1 at every angle and the moment
   comes out wrong, which the tab says beside the field. "given by" changes an atom between components and size and
-  angles at the moment that it has; its new parameters start fixed. Free the coefficients in the tab Parameters
-  and refine.
+  angles at the moment that it has; its new parameters start fixed. Atoms that are tied to it change with it and get
+  ties that say the same. Where no such ties exist, only this atom changes and a note names the ties that were lost.
+  Free the coefficients in the tab Parameters and refine.
 - **Command line:** put `[phase.magnetic]` in the input and free the moments after the scale:
 
   ```toml
@@ -260,8 +261,9 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   `"magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1,
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
   folder that the server was given. An atom takes `"spherical": true`, and a moment `{ "size": 3.8, "theta": 90,
-  "phi": 30 }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment. Then
-  `set_parameters` with `"refine": true`, `refine` and `get_result`.
+  "phi": 30 }`; adding or removing `spherical` in the structure that `list_models` shows keeps the moment and
+  changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
+  `"refine": true`, `refine` and `get_result`.
 
 The tab Result, `get_result` and `hrpd rietveld` name before the R values a site without a form factor, a moment that is
 zero within its esd, one above that of the free ion by more than its esd, and coefficients correlated by more than 0.9.
