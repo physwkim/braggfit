@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 
-use crate::EngineError;
 use crate::energy::GAIN;
 use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
@@ -11,6 +10,7 @@ use crate::restraints::Restraint;
 use crate::rigid::Body;
 use crate::tie::Resolved;
 use crate::tof::DIF_C;
+use crate::{EngineError, unsupported};
 
 /// One pattern of an [`Experiment`].
 #[derive(Clone, Debug)]
@@ -343,6 +343,31 @@ impl<'a> Stack<'a> {
             "{name} cannot be refined with the cell of every phase: the lines give only their \
              ratio. Fix it, or the cell of one phase whose cell is known"
         )))
+    }
+
+    /// Refuse to refine a cell that only lists of intensities have: their reflections have no places.
+    pub fn check_cells(&self, now: &Resolved) -> Result<(), EngineError> {
+        let cells = |of_lists: bool| {
+            let parts = (self.parts.iter()).filter(move |part| part.model.is_list() == of_lists);
+            parts.flat_map(|part| {
+                let own = part.model.lattice_names();
+                own.filter_map(|local| {
+                    let mut names = part.names.iter();
+                    names.find(|(l, _)| l == local).map(|(_, name)| name)
+                })
+            })
+        };
+        let placed: BTreeSet<&String> = cells(false).collect();
+        let moves = |name: &&String| now.free.contains(*name) || now.slopes.contains_key(*name);
+        match cells(true)
+            .filter(moves)
+            .find(|name| !placed.contains(name))
+        {
+            Some(name) => Err(unsupported(format!(
+                "{name} cannot be refined: a list of intensities says nothing of the cell"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// The error for a name that is not a parameter.

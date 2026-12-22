@@ -378,7 +378,9 @@ fn refine(
     observed.extend(restraints.iter().map(|restraint| restraint.target));
     sigma.extend(restraints.iter().map(|restraint| restraint.sigma));
     let Resolved { free, slopes, .. } = stack.known.resolve(params)?;
-    stack.check_wavelengths(&stack.known.resolve(params)?)?;
+    let now = stack.known.resolve(params)?;
+    stack.check_wavelengths(&now)?;
+    stack.check_cells(&now)?;
     // A Uiso tied to one that may go below zero goes there with it.
     let below: Vec<bool> = (free.iter())
         .map(|name| {
@@ -625,7 +627,11 @@ fn refine(
             found.extend(model.displacement_warnings(&local)?);
             textures = model.textures(&local)?;
             found.extend(texture_warnings(&textures));
-            if let Some(quantities) = Quantities::new(part.setup)? {
+            let quantities = match model.is_list() {
+                true => None,
+                false => Quantities::new(part.setup)?,
+            };
+            if let Some(quantities) = quantities {
                 let at = |params: &Params| {
                     let contents = model.contents(&part.local(params)?)?;
                     Ok::<_, EngineError>(quantities.at(&contents))

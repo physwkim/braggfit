@@ -1,0 +1,265 @@
+//! Integrated intensities, of a crystal or of groups of powder lines, in the place of a pattern.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Phase, Setup, Weighting};
+use crate::terms::{Condition, Effect, Parameter, Term, TermSpec};
+use crate::{EngineError, unsupported};
+
+const MOST_DOMAINS: usize = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListKind {
+    /// Scale × |F|² of single reflections. The Friedel mates are apart, but for a phase with
+    /// [`Phase::modulated`], which has their mean.
+    Crystal,
+    /// Scale × multiplicity × |F|² × the Lorentz, polarization and other factors of a powder line,
+    /// as the mean of the Friedel mates.
+    Powder,
+}
+
+/// One reflection that an observation has in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Component {
+    pub hkl: [i32; 3],
+    /// Of a phase with [`Phase::magnetic`] n for hkl + k and -n for hkl - k of its propagation
+    /// vector number n; of one with [`Phase::modulated`] the order. Zero has the nuclear part and
+    /// the magnetic one of k = 0 together.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub satellite: i32,
+    /// Position in [`Setup::phases`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub phase: usize,
+    /// Twin or other domain, from 0; `hkl` is in the axes of the domain.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub domain: usize,
+    /// For a powder `None` is the sum over all that the Laue class makes equal, and a number counts
+    /// this reflection so many times. For a crystal `None` is 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiplicity: Option<u32>,
+}
+
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// What the points of a [`Setup`] are when they are not those of a pattern: the `two_theta` of
+/// each is the number of its observation, from 1, its `intensity` the sum over the components.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntensityList {
+    pub kind: ListKind,
+    #[serde(with = "shared")]
+    pub observations: Arc<Vec<Vec<Component>>>,
+}
+
+mod shared {
+    use super::{Arc, Component, Deserialize, Serialize};
+    use serde::{Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        list: &Arc<Vec<Vec<Component>>>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        (**list).serialize(to)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Arc<Vec<Vec<Component>>>, D::Error> {
+        Vec::deserialize(from).map(Arc::new)
+    }
+}
+
+impl IntensityList {
+    #[must_use]
+    pub fn of(setup: &Setup) -> Option<Self> {
+        setup.terms.iter().find_map(|term| match term.spec() {
+            Some(TermSpec::Intensities(list)) => Some(list),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn check(&self, setup: &Setup) -> Result<(), EngineError> {
+        let powder = self.kind == ListKind::Powder;
+        let specs: Vec<Option<TermSpec>> = setup.terms.iter().map(|term| term.spec()).collect();
+        let lists = (specs.iter()).filter(|s| matches!(s, Some(TermSpec::Intensities(_))));
+        let taken = |spec: &Option<TermSpec>| match spec {
+            Some(TermSpec::Intensities(_) | TermSpec::Extinction { .. }) => true,
+            Some(
+                TermSpec::Capillary { .. } | TermSpec::March { .. } | TermSpec::Harmonics { .. },
+            ) => powder,
+            _ => false,
+        };
+        let phases = &setup.phases;
+        let background = setup.background_terms > 0
+            || !setup.background_parts.is_empty()
+            || setup.background_filter.is_some();
+        let refused = [
+            (lists.count() > 1, "a second list"),
+            (setup.lines.len() != 1, "several emission lines"),
+            (background, "a background"),
+            (setup.axial.is_some(), "axial divergence"),
+            (
+                setup.shape.is_some() || phases.iter().any(|phase| phase.shape.is_some()),
+                "a peak shape",
+            ),
+            (setup.radius_mm.is_some(), "a specimen displacement"),
+            (
+                phases.iter().any(|phase| phase.own_widths),
+                "widths of a phase",
+            ),
+            (
+                phases.iter().any(|phase| phase.particle_um.is_some()),
+                "a correction for microabsorption",
+            ),
+            (
+                phases.iter().any(|phase| phase.intensities.is_some()),
+                "a phase with given intensities",
+            ),
+            (
+                setup.weighting == Some(Weighting::Likelihood),
+                "the likelihood of counts",
+            ),
+            (
+                !specs.iter().all(taken),
+                match self.kind {
+                    ListKind::Crystal => "corrections other than extinction",
+                    ListKind::Powder => {
+                        "corrections other than extinction, texture and the absorption of a \
+                         capillary"
+                    }
+                },
+            ),
+        ];
+        match refused.iter().find(|(is, _)| *is) {
+            Some((_, what)) => Err(unsupported(format!(
+                "a list of intensities cannot have {what}"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Those of the point at `number`.
+    pub(crate) fn components(&self, number: f64) -> Result<&[Component], EngineError> {
+        let index = (number.fract() == 0.0 && number >= 1.0).then(|| number as usize - 1);
+        let own = index.and_then(|i| self.observations.get(i));
+        own.map(Vec::as_slice).ok_or_else(|| {
+            unsupported(format!(
+                "the list has {} intensities and none with the number {number}",
+                self.observations.len()
+            ))
+        })
+    }
+}
+
+/// The fractions of the domains, `<phase>/twin2` and so on; the first has the rest.
+#[derive(Clone, Debug)]
+pub struct Integrated {
+    list: IntensityList,
+    names: Vec<String>,
+    /// By phase, the place of the second domain among the names and how many follow the first.
+    own: Vec<(usize, usize)>,
+}
+
+impl Integrated {
+    pub fn new(list: &IntensityList, phases: &[Phase]) -> Result<Self, EngineError> {
+        let mut domains = vec![1; phases.len()];
+        for (n, components) in (1..).zip(&*list.observations) {
+            if components.is_empty() {
+                return Err(unsupported(format!("intensity {n} has no reflection")));
+            }
+            for component in components {
+                let Some(domains) = domains.get_mut(component.phase) else {
+                    return Err(unsupported(format!(
+                        "intensity {n} is of phase {}, which is missing",
+                        component.phase
+                    )));
+                };
+                if component.domain >= MOST_DOMAINS {
+                    return Err(unsupported(format!(
+                        "intensity {n} is of domain {}, and at most {MOST_DOMAINS} are possible",
+                        component.domain + 1
+                    )));
+                }
+                if component.hkl == [0; 3] && component.satellite == 0 {
+                    return Err(unsupported(format!("intensity {n} is that of 0 0 0")));
+                }
+                if component.multiplicity == Some(0) {
+                    return Err(unsupported(format!("intensity {n} has multiplicity 0")));
+                }
+                *domains = (*domains).max(component.domain + 1);
+            }
+        }
+        let (mut names, mut own) = (Vec::new(), Vec::new());
+        for (phase, domains) in phases.iter().zip(domains) {
+            own.push((names.len(), domains - 1));
+            names.extend((2..=domains).map(|n| format!("{}/twin{n}", phase.name)));
+        }
+        Ok(Self {
+            list: list.clone(),
+            names,
+            own,
+        })
+    }
+
+    pub(crate) fn list(&self) -> &IntensityList {
+        &self.list
+    }
+
+    /// Of a domain in its phase.
+    pub(crate) fn share(&self, component: &Component, values: &[f64]) -> Effect {
+        let (first, others) = self.own[component.phase];
+        let others = first..first + others;
+        let mut share = Effect::constant(0.0, values.len());
+        match component.domain {
+            0 => {
+                share.value = 1.0 - values[others.clone()].iter().sum::<f64>();
+                share.by_parameters[others].fill(-1.0);
+            }
+            domain => {
+                share.value = values[first + domain - 1];
+                share.by_parameters[first + domain - 1] = 1.0;
+            }
+        }
+        share
+    }
+}
+
+impl Term for Integrated {
+    fn parameters(&self) -> Vec<Parameter> {
+        let shares = (self.own.iter())
+            .flat_map(|&(_, others)| std::iter::repeat_n(1.0 / (1 + others) as f64, others));
+        let named = self.names.iter().zip(shares);
+        named
+            .map(|(name, share)| Parameter {
+                limits: [0.0, 1.0],
+                intensity_only: true,
+                ..Parameter::new(name, share)
+            })
+            .collect()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::Intensities(self.list.clone()))
+    }
+
+    fn conditions(&self, _: &[f64]) -> Vec<Condition> {
+        let several = self.own.iter().filter(|(_, others)| *others > 0);
+        several
+            .map(|&(first, others)| {
+                let names = &self.names[first..first + others];
+                Condition {
+                    offset: 1.0,
+                    terms: names.iter().map(|name| (name.clone(), -1.0)).collect(),
+                    slack: 1.0e-9,
+                    broken: format!("{} add up to more than 1", names.join(", ")),
+                }
+            })
+            .collect()
+    }
+}

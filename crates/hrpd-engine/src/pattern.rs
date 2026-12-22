@@ -1,5 +1,7 @@
 //! The calculated pattern and its derivatives, shared by Rietveld and Le Bail refinement.
 
+mod integrated;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc as Shared, OnceLock};
 
@@ -7,6 +9,7 @@ use hrpd_magnetic::Complex64;
 use phasesmith_crystallography::{
     CellGeometry, P1ParameterLayout, ScatteringAmplitudeUnit, ScatteringBatch,
     StructureFactorBatchView, UnitCell, calculate_powder_structure_factor_selected_with_context,
+    calculate_structure_factor_selected_with_context,
 };
 use phasesmith_execution::ExecutionContext;
 use phasesmith_workflows::{
@@ -228,6 +231,8 @@ pub(crate) struct Model<'a> {
     dense: Dense,
     /// Quadrature points on (0, 1) and weights for [`crate::terms::Depth::layer`].
     layers: Vec<(f64, f64)>,
+    /// Of every point, when they are integrated intensities.
+    observed: Vec<Vec<integrated::Part>>,
 }
 
 /// More layers than this would take minutes.
@@ -442,6 +447,8 @@ struct Peaks {
     d_bragg_d_spacing: Vec<f64>,
     /// Relative change of the wavelength.
     d_wave_d_spacing: Vec<f64>,
+    /// The point that has the whole of it, for integrated intensities.
+    point: Vec<usize>,
 }
 
 /// Derivatives by a component of a propagation vector. All but that of the d-spacing are at
@@ -804,7 +811,8 @@ struct Atoms<'a> {
     displacements: &'a [Displacement],
 }
 
-/// Derivatives of the multiplicity times the mean |F|² of the Friedel mates by the U_ij.
+/// Derivatives of the multiplicity times the mean |F|² of the Friedel mates by the U_ij, or of
+/// |F|² of the reflection itself.
 ///
 /// With the real and the imaginary parts of the scattering factors summed apart, P and Q, the
 /// mates are P ± iQ but for a conjugation, and the mean of their |F|² is |P|² + |Q|².
@@ -814,6 +822,7 @@ fn by_tensor(
     s: &[f64],
     atoms: &Atoms,
     scattering: [&[f64]; 2],
+    mates_apart: bool,
 ) -> Result<Vec<f64>, EngineError> {
     use std::f64::consts::{PI, TAU};
     let sites = phase.sites.len();
@@ -861,8 +870,17 @@ fn by_tensor(
         }
         let multiplicity = phase.multiplicity[r] as f64;
         let mut row = Vec::with_capacity(6 * sites);
+        let [[p0, p1], [q0, q1]] = sums;
+        let [re, im] = [p0 - q1, p1 + q0];
         for (site, slopes) in slopes.iter().enumerate() {
             for slope in slopes {
+                if mates_apart {
+                    let [f, g] = scattering.map(|part| part[r * sites + site]);
+                    let by_re = f * slope[0] - g * slope[1];
+                    let by_im = f * slope[1] + g * slope[0];
+                    row.push(2.0 * multiplicity * (re * by_re + im * by_im));
+                    continue;
+                }
                 let parts = sums.iter().zip(scattering).map(|(sum, part)| {
                     part[r * sites + site] * (sum[0] * slope[0] + sum[1] * slope[1])
                 });
@@ -901,7 +919,10 @@ impl<'a> Model<'a> {
         }
         let floor = variance_floor(setup);
         let terms = Terms::new(setup, floor)?;
-        let (shapes, shape_of) = shapes(setup, floor)?;
+        let (shapes, shape_of) = match terms.list() {
+            None => shapes(setup, floor)?,
+            Some(_) => (Vec::new(), vec![0; setup.phases.len()]),
+        };
         let mut entries = BTreeMap::new();
         let mut twice = None;
         let mut add = |name: String, slot, default| {
@@ -1007,6 +1028,7 @@ impl<'a> Model<'a> {
             nodes: Nodes::default(),
             dense: Dense::default(),
             layers: Vec::new(),
+            observed: Vec::new(),
         })
     }
 
@@ -1292,7 +1314,11 @@ impl<'a> Model<'a> {
 
     /// Names of the cell lengths of all phases.
     pub fn cell_lengths(&self) -> impl Iterator<Item = &str> {
-        let names = self.phases.iter().flat_map(|phase| &phase.lattice_names);
+        let phases = match self.terms.list() {
+            None => self.phases.as_slice(),
+            Some(_) => &[],
+        };
+        let names = phases.iter().flat_map(|phase| &phase.lattice_names);
         let length = |name: &&str| ["/a", "/b", "/c"].iter().any(|end| name.ends_with(end));
         names.map(String::as_str).filter(length)
     }
@@ -1407,6 +1433,9 @@ impl<'a> Model<'a> {
     /// nodes for the peak widths at `params`.
     pub fn with_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
         self.check_conditions(params)?;
+        if self.terms.list().is_some() {
+            return self.with_observations(params);
+        }
         let x = &self.setup.data.two_theta;
         // The first margin, and the last.
         let (least, most) = match self.terms.bank() {
@@ -1463,6 +1492,11 @@ impl<'a> Model<'a> {
     /// data can determine, and the nodes.
     pub fn with_observed_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
         self.check_conditions(params)?;
+        if self.terms.list().is_some() {
+            return Err(unsupported(
+                "a list of intensities has none left to extract".into(),
+            ));
+        }
         let x = &self.setup.data.two_theta;
         // The shift between a line's Bragg angle and its place stays below a degree.
         let margin = match self.terms.bank() {
@@ -2199,6 +2233,8 @@ impl<'a> Model<'a> {
         let cell = self.unit_cell(p, params)?;
         let geometry = cell.geometry().map_err(upstream)?;
         let s: Vec<f64> = d.iter().map(|d| 0.5 / d).collect();
+        let mates_apart =
+            (self.terms.list()).is_some_and(|list| list.kind == crate::ListKind::Crystal);
         let mut scattering = phase.scattering.evaluate(&s)?;
         let rows = (scattering.real.chunks_mut(anomalous.len()))
             .zip(scattering.imag.chunks_mut(anomalous.len()));
@@ -2225,6 +2261,7 @@ impl<'a> Model<'a> {
                     displacements: &displacements,
                 },
                 [&scattering.real, &scattering.imag],
+                mates_apart,
             )?,
             false => Vec::new(),
         };
@@ -2269,7 +2306,11 @@ impl<'a> Model<'a> {
                 Displacement::Anisotropic(_) => 0.0,
             })
             .collect();
-        let mut result = calculate_powder_structure_factor_selected_with_context(
+        let calculate = match mates_apart {
+            true => calculate_structure_factor_selected_with_context,
+            false => calculate_powder_structure_factor_selected_with_context,
+        };
+        let mut result = calculate(
             cell,
             phase.lattice.space_group(),
             StructureFactorBatchView {
@@ -2341,6 +2382,9 @@ impl<'a> Model<'a> {
         structures: &[Vec<Structure>],
         intensities: &Intensities,
     ) -> Result<Peaks, EngineError> {
+        if self.terms.list().is_some() {
+            return self.contributions(params, d, structures);
+        }
         let mut peaks = Peaks::default();
         let at = self.values(params)?;
         let lines = self.lines(params)?;
@@ -2571,6 +2615,9 @@ impl<'a> Model<'a> {
 
     /// Whether the nodes chosen for earlier parameters still serve at these.
     pub fn nodes_serve(&self, params: &Params) -> Result<bool, EngineError> {
+        if self.terms.list().is_some() {
+            return Ok(true);
+        }
         let needed = self.dense(params, 0.0)?;
         let mut pairs = needed.points.iter().zip(&self.dense.points);
         Ok(needed.count <= self.dense.count
@@ -2623,6 +2670,9 @@ impl<'a> Model<'a> {
     /// The reflections that the calculated pattern is without, though they have a Bragg angle.
     /// `extracted` are intensities from the data, given for the reference line.
     pub fn left_out(&self, params: &Params, extracted: bool) -> Result<Vec<String>, EngineError> {
+        if self.terms.list().is_some() {
+            return Ok(Vec::new());
+        }
         let at = self.values(params)?;
         let lines = self.lines(params)?;
         let mut found = Vec::new();
@@ -2686,6 +2736,9 @@ impl<'a> Model<'a> {
 
     /// What the shapes have to say about the line in the data that they spread the most.
     pub fn shape_warning(&self, params: &Params) -> Result<Option<String>, EngineError> {
+        if self.terms.list().is_some() {
+            return Ok(None);
+        }
         let x = &self.setup.data.two_theta;
         let inside = x[0]..=x[x.len() - 1];
         let widest = self
@@ -2966,6 +3019,9 @@ impl<'a> Model<'a> {
             &values[row * points..(row + 1) * points]
         };
         let samples = |peak: usize| {
+            if let Some(&point) = peaks.point.get(peak) {
+                return (point, [1.0, 0.0].as_slice());
+            }
             let mut profiles = profiles.iter();
             let found = profiles.find(|(.., run)| run.contains(&peak));
             let (profile, .., run) = found.expect("every peak has a shape");
@@ -2991,13 +3047,14 @@ impl<'a> Model<'a> {
                 .zip(&part.value)
                 .for_each(|(b, v)| *b += v);
         }
-        let mut y = profiles[0].0.y.clone();
-        for other in profiles[1..]
-            .iter()
-            .map(|(profile, ..)| &profile.y)
-            .chain([&background])
-        {
-            y.iter_mut().zip(other).for_each(|(y, other)| *y += other);
+        let mut y = background.clone();
+        for (profile, ..) in &profiles {
+            y.iter_mut()
+                .zip(&profile.y)
+                .for_each(|(y, other)| *y += other);
+        }
+        for (&point, intensity) in peaks.point.iter().zip(&peaks.intensity) {
+            y[point] += intensity;
         }
 
         // Derivatives of |F|² (times multiplicity) by one structural parameter.
@@ -3273,7 +3330,7 @@ mod tests {
         initial_parameters,
     };
 
-    fn setup(sampling: Sampling) -> Setup {
+    pub(super) fn setup(sampling: Sampling) -> Setup {
         let points = if sampling == Sampling::Point {
             900
         } else {
@@ -3343,7 +3400,7 @@ mod tests {
         check_params(setup, params, intensities, structural, 1.0e-3);
     }
 
-    fn check_params(
+    pub(super) fn check_params(
         setup: &Setup,
         params: Params,
         intensities: &Intensities,
@@ -4367,7 +4424,7 @@ mod tests {
         check_setup(&setup, &Intensities::Structure, true);
     }
 
-    fn magnetic(waves: &[[f64; 3]], nuclear: bool) -> crate::Magnetic {
+    pub(super) fn magnetic(waves: &[[f64; 3]], nuclear: bool) -> crate::Magnetic {
         let factor = crate::MagneticFormFactor::from(vec![crate::RadialTerm {
             weight: 1.0,
             order: 0,
@@ -4399,7 +4456,7 @@ mod tests {
     }
 
     /// Everything that depends on the direction of a reflection.
-    fn directional(waves: &[[f64; 3]], nuclear: bool) -> Setup {
+    pub(super) fn directional(waves: &[[f64; 3]], nuclear: bool) -> Setup {
         let mut setup = setup(Sampling::Point);
         setup.radiation = Radiation::Neutron;
         setup.phases[0]
@@ -4476,7 +4533,7 @@ mod tests {
         }
     }
 
-    fn modulated(radiation: Radiation) -> Setup {
+    pub(super) fn modulated(radiation: Radiation) -> Setup {
         use crate::{Harmonic, ModulatedAtom, ModulatedMoment};
         let crate::Moments::Atoms(atoms) = magnetic(&[[0.0; 3]], true).moments else {
             unreachable!()
