@@ -244,8 +244,8 @@ fn a_lorentzian_share_below_zero_is_held_at_zero() {
     check(&p, "strain_mixing", 0.0);
 }
 
-/// The phase with special reflections, and profile function `npr`.
-fn single(npr: i32, special: &[&str]) -> (toml::Table, toml::Table, String) {
+/// A file whose second phase has special reflections and profile function `npr`.
+fn with_special(npr: i32, special: &[&str]) -> Conversion {
     let count = special.len();
     let more = format!("0 0 0 0 0 0 1.0 0 0 0 0 {count} 0 0\n");
     let text = with(
@@ -263,7 +263,11 @@ fn single(npr: i32, special: &[&str]) -> (toml::Table, toml::Table, String) {
         drop_unsupported: true,
         ..Options::default()
     };
-    let result = convert(&pcr, None, &options).unwrap();
+    convert(&pcr, None, &options).unwrap()
+}
+
+fn single(npr: i32, special: &[&str]) -> (toml::Table, toml::Table, String) {
+    let result = with_special(npr, special);
     let project = result.files.iter().find(|f| f.0 == "project.toml");
     let toml: toml::Table = toml::from_str(&project.unwrap().1).unwrap();
     (
@@ -320,4 +324,16 @@ fn single_reflections_count_with_npr_7_only() {
     let (phase, _, dropped) = single(5, &[line]);
     assert!(!phase.contains_key("single"));
     assert!(dropped.contains("Npr"), "{dropped}");
+}
+
+#[test]
+fn indices_that_the_program_would_ignore_are_noted() {
+    let note = |line: &str| {
+        let notes = with_special(7, &[line]).notes;
+        notes
+            .iter()
+            .any(|n| n.to_string().contains("equivalent of"))
+    };
+    assert!(note("0 1 1 0 0.02 0 0 0 0 0 0 0 0 0"));
+    assert!(!note("1 0 1 0 0.02 0 0 0 0 0 0 0 0 0"));
 }

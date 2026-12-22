@@ -310,6 +310,34 @@ fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
     std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
 }
 
+/// Whether the program lists the reflection by these indices rather than by equivalent ones; it
+/// lists h k l and -h -k -l once. None if its choice for the setting is not known.
+fn is_listed(hkl: [i32; 3], rotations: &[Rotation]) -> Option<bool> {
+    let [h, k, l] = hkl;
+    let maps_to = |indices| rotations.iter().any(|r| image([1, 2, 4], r) == indices);
+    let hexagonal = maps_to([2, -3, 4]);
+    let first = |a: i32, b: i32| a > 0 || (a == 0 && b >= 0);
+    Some(match rotations.len() {
+        2 => l > 0 || (l == 0 && first(h, k)),
+        4 if maps_to([1, -2, -4]) => h >= 0 && first(l, k),
+        4 if maps_to([-1, 2, -4]) => k >= 0 && first(l, h),
+        4 if maps_to([-1, -2, 4]) => l >= 0 && first(k, h),
+        8 if maps_to([-1, 2, 4]) && maps_to([1, -2, 4]) => h >= 0 && k >= 0 && l >= 0,
+        8 | 12 if maps_to([-1, -2, 4]) && (hexagonal || maps_to([-2, 1, 4])) => {
+            l >= 0 && h >= 0 && (k > 0 || (h == 0 && k == 0))
+        }
+        6 if hexagonal && l == 0 => h > 0 && k >= 0,
+        6 if hexagonal => l > 0 && ((h >= 0 && k >= 0) || (k < 0 && h > -k)),
+        12 if hexagonal && maps_to([2, 1, -4]) => h >= 0 && k >= 0 && (l > 0 || (l == 0 && h >= k)),
+        12 if hexagonal && maps_to([2, 1, 4]) => h >= k && k >= 0 && (k > 0 || l >= 0),
+        16 if maps_to([-2, 1, 4]) => h >= k && k >= 0 && l >= 0,
+        24 if hexagonal => h >= k && k >= 0 && l >= 0,
+        24 => l >= 0 && ((h > l && k >= l) || (h == k && k == l)),
+        48 => h >= k && k >= l && l >= 0,
+        _ => return None,
+    })
+}
+
 /// The program applies a rule to one of the equivalent reflections, the engine to all.
 fn check_rules(rules: &[Rule], rotations: &[Rotation]) -> Result<(), &'static str> {
     for hkl in reflections() {
@@ -893,6 +921,12 @@ fn single(
             log.drop(line, item, "Del_U and Del_Y, which are for time of flight");
         }
         if is_used {
+            if is_listed(hkl, &crystal.rotations) == Some(false) {
+                let reason = format!(
+                    "FullProf lists an equivalent of {h} {k} {l} and ignores these; here they apply"
+                );
+                log.note(line, item, reason);
+            }
             chosen.push(hkl);
         }
     }
@@ -946,4 +980,50 @@ pub fn anisotropy(
         }
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use phasesmith_io::space_group_by_symbol;
+
+    use super::*;
+
+    fn rotations(symbol: &str, cell: [f64; 6]) -> Vec<Rotation> {
+        let group = space_group_by_symbol(symbol).unwrap().space_group;
+        Crystal::new(&group, cell).rotations
+    }
+
+    #[test]
+    fn one_of_the_equivalent_reflections_is_listed() {
+        const HEXAGONAL: [f64; 6] = [7.0, 7.0, 9.0, 90.0, 90.0, 120.0];
+        const OTHER: [f64; 6] = [7.0, 7.0, 7.0, 90.0, 90.0, 90.0];
+        for (symbol, cell, listed, ignored) in [
+            ("P -1", OTHER, [1, -2, 0], [1, 2, -3]),
+            ("P 1 2/m 1", OTHER, [-1, 2, 3], [1, -2, 3]),
+            ("P 1 1 2/m", OTHER, [-1, 2, 3], [1, -2, 3]),
+            ("P m m m", OTHER, [1, 2, 3], [-1, 2, 3]),
+            ("P 4/m", OTHER, [0, 1, 3], [1, 0, 3]),
+            ("P 4/m m m", OTHER, [2, 1, 3], [1, 2, 3]),
+            ("P -3", HEXAGONAL, [2, -1, 3], [1, -2, 3]),
+            ("P -3 m 1", HEXAGONAL, [1, 2, 3], [2, 1, -3]),
+            ("P -3 1 m", HEXAGONAL, [2, 1, -3], [1, 2, 3]),
+            ("P 6/m", HEXAGONAL, [0, 1, 3], [1, 0, 3]),
+            ("P 6/m m m", HEXAGONAL, [2, 1, 3], [1, 2, 3]),
+            ("P m -3", OTHER, [2, 3, 1], [1, 2, 3]),
+            ("P m -3 m", OTHER, [3, 2, 1], [2, 3, 1]),
+        ] {
+            let rotations = rotations(symbol, cell);
+            assert_eq!(is_listed(listed, &rotations), Some(true), "{symbol}");
+            assert_eq!(is_listed(ignored, &rotations), Some(false), "{symbol}");
+            for hkl in reflections().filter(|hkl| hkl.iter().all(|i| i.abs() < 5)) {
+                let mut images: Vec<_> = rotations.iter().map(|r| image(hkl, r)).collect();
+                images.sort();
+                images.dedup();
+                let listed = images
+                    .iter()
+                    .filter(|i| is_listed(**i, &rotations) == Some(true));
+                assert_eq!(listed.count(), 1, "{symbol} {hkl:?}");
+            }
+        }
+    }
 }
