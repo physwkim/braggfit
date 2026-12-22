@@ -378,6 +378,14 @@ fn refine(
     sigma.extend(restraints.iter().map(|restraint| restraint.sigma));
     let Resolved { free, slopes, .. } = stack.known.resolve(params)?;
     stack.check_wavelengths(&stack.known.resolve(params)?)?;
+    // A Uiso tied to one that may go below zero goes there with it.
+    let below: Vec<bool> = (free.iter())
+        .map(|name| {
+            let asked =
+                matches!(params[name].state, State::Free { min: Some(min), .. } if min < 0.0);
+            asked && stack.is_isotropic_displacement(name)
+        })
+        .collect();
     let mut unknowns = Vec::new();
     let mut tied_limits = Vec::new();
     for (name, param) in params {
@@ -401,7 +409,17 @@ fn refine(
                     degenerate: false,
                 });
             }
-            State::Fixed | State::Tied(_) => tied_limits.push((name, [low, high])),
+            State::Fixed | State::Tied(_) => {
+                // What follows no free one stays where the user put it.
+                let held = slopes.get(name).is_some_and(|slopes| {
+                    let mut by = slopes.iter().zip(&below);
+                    !by.any(|(s, below)| *below && *s != 0.0)
+                });
+                if !held && stack.is_isotropic_displacement(name) {
+                    low = f64::NEG_INFINITY;
+                }
+                tied_limits.push((name, [low, high]));
+            }
         }
     }
     if free.is_empty() && extracted.is_none() {

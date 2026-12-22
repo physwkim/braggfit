@@ -248,6 +248,71 @@ fn a_limit_of_a_tied_parameter_holds_its_source() {
     }
 }
 
+/// Data that ask for a Uiso below zero get one only where the user has let it go there.
+#[test]
+fn a_displacement_goes_below_zero_where_the_user_allows_it() {
+    let (mut setup, mut truth) = exact();
+    truth.get_mut("g/Pb1/uiso").unwrap().value = -0.002;
+    truth.get_mut("g/S1/uiso").unwrap().value = -0.001;
+    let made = calculate(&setup, &truth).unwrap();
+    Arc::make_mut(&mut setup.data).intensity = made.calculated;
+    let unphysical = |warnings: &[String]| {
+        let found = warnings.iter().filter(|w| w.contains("not physical"));
+        found
+            .map(|w| w.split(':').next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(unphysical(&made.warnings), ["g/Pb1", "g/S1"]);
+
+    let sulphur = tied("{g/Pb1/uiso} + 0.001");
+    let changes = |state| {
+        [
+            ("g/scale", 0.0101, FREE),
+            ("g/Pb1/uiso", 0.004, state),
+            ("g/S1/uiso", 0.0, sulphur.clone()),
+        ]
+    };
+    for state in [FREE, bounds(0.0, 0.05)] {
+        let outcome = fit(&setup, &start(&truth, &changes(state)));
+        let lead = result(&outcome, "g/Pb1/uiso");
+        assert!(lead.at_bound && (0.0..1.0e-9).contains(&lead.value));
+        assert!(unphysical(&outcome.warnings).is_empty());
+    }
+    let outcome = fit(&setup, &start(&truth, &changes(bounds(-0.05, 0.05))));
+    for name in ["g/scale", "g/Pb1/uiso", "g/S1/uiso"] {
+        let found = result(&outcome, name);
+        let off = found.value - truth[name].value;
+        assert!(off.abs() < 0.01 * found.esd.unwrap(), "{name} {off}");
+    }
+    assert_eq!(unphysical(&outcome.warnings), ["g/Pb1", "g/S1"]);
+    let outcome = fit(&setup, &start(&truth, &changes(bounds(-0.0015, 0.05))));
+    let lead = result(&outcome, "g/Pb1/uiso");
+    assert!(lead.at_bound && (lead.value + 0.0015).abs() < 1.0e-9);
+
+    // What the user fixes there stays, and what is tied to it follows.
+    let fixed = [
+        ("g/scale", 0.0101, FREE),
+        ("g/Pb1/uiso", -0.002, State::Fixed),
+        ("g/S1/uiso", 0.0, sulphur.clone()),
+    ];
+    let outcome = fit(&setup, &start(&truth, &fixed));
+    assert_eq!(result(&outcome, "g/S1/uiso").value, -0.001);
+    assert_eq!(unphysical(&outcome.warnings), ["g/Pb1", "g/S1"]);
+
+    let freed = [("g/Pb1/uiso", -0.002, FREE)];
+    let error = rietveld(&setup, &start(&truth, &freed), &Control::default()).unwrap_err();
+    assert!(
+        error.to_string().contains("outside the 0 to inf"),
+        "{error}"
+    );
+    // No other quantity follows.
+    let occupancy = [("g/S1/occ", 0.5, bounds(-1.0, 2.0))];
+    let refused = calculate(&setup, &start(&truth, &[("g/S1/occ", -0.1, FREE)]));
+    assert!(refused.is_err());
+    let outcome = fit(&setup, &start(&truth, &occupancy));
+    assert!(result(&outcome, "g/S1/occ").value > 0.0);
+}
+
 /// Boron of LaB6 sits at (x, ½, ½) of a cubic cell: x moves, the others are not parameters.
 #[test]
 fn symmetry_removes_what_it_fixes() {

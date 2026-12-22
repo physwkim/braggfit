@@ -1010,3 +1010,37 @@ fn waves_of_a_phase_go_to_every_pattern_that_has_it() {
     assert!((0..2).all(|i| before[i].calculated == now[i].calculated));
     assert!(!project.snapshot().params.contains_key(name));
 }
+
+/// Its lower limit takes a displacement below zero, and the saved project goes on from there.
+#[test]
+fn a_displacement_below_zero_is_refined_saved_and_reopened() {
+    let project = project(50);
+    let name = "g/Pb1/uiso";
+    let value = project.snapshot().params[name].value;
+    let set = |value| Command::Set {
+        name: name.into(),
+        value,
+    };
+    let limits = State::Free {
+        min: Some(-0.05),
+        max: None,
+    };
+    project.execute(sqrt()).unwrap();
+    project.execute(set(-0.001)).unwrap();
+    project
+        .execute(Command::SetState {
+            name: name.into(),
+            state: limits.clone(),
+        })
+        .unwrap();
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("below-zero.json");
+    (project.execute(Command::Save { path: path.clone() })).unwrap();
+    let opened = Project::open(&path).unwrap();
+    assert_eq!(opened.snapshot().params[name].state, limits);
+    assert!(matches!(
+        refine(&opened, Method::Rietveld),
+        End::Refined { .. }
+    ));
+    let found = opened.snapshot().params[name].value;
+    assert!((found - value).abs() < 1.0e-6, "{found}");
+}

@@ -385,6 +385,14 @@ impl<'a> Stack<'a> {
         Ok(limits)
     }
 
+    /// A Uiso, which the user may let go below zero.
+    pub fn is_isotropic_displacement(&self, name: &str) -> bool {
+        self.parts.iter().any(|part| {
+            let local = part.local_name(name);
+            local.is_some_and(|local| part.model.is_isotropic_displacement(local))
+        })
+    }
+
     /// Parameters that mean nothing at these values.
     pub fn idle(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         let mut found = Vec::new();

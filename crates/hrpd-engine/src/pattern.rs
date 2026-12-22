@@ -1135,10 +1135,27 @@ impl<'a> Model<'a> {
             Some(Slot::BackgroundPart(k, i)) => {
                 self.setup.background_parts[k].parameters()[i].limits
             }
+            Some(Slot::UIso(..)) => {
+                let asked = match params[name].state {
+                    State::Free { min, .. } => min.unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                [asked.min(0.0), f64::INFINITY]
+            }
             // PhaseSmith evaluates no negative ones.
-            Some(Slot::Scale(_) | Slot::Occupancy(..) | Slot::UIso(..)) => [0.0, f64::INFINITY],
+            Some(Slot::Scale(_) | Slot::Occupancy(..)) => [0.0, f64::INFINITY],
             _ => [f64::NEG_INFINITY, f64::INFINITY],
         })
+    }
+
+    pub fn is_isotropic_displacement(&self, name: &str) -> bool {
+        matches!(
+            self.entries.get(name),
+            Some(Entry {
+                slot: Slot::UIso(..),
+                ..
+            })
+        )
     }
 
     /// The emission lines at the refined wavelength.
@@ -1940,21 +1957,24 @@ impl<'a> Model<'a> {
             .collect()
     }
 
-    /// Atoms whose tensor describes no real displacement.
+    /// Atoms whose displacement no real atom has.
     pub fn displacement_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         let mut warnings = Vec::new();
         for (p, phase) in self.setup.phases.iter().enumerate() {
             let geometry = self.unit_cell(p, params)?.geometry().map_err(upstream)?;
             let sites = phase.atoms().iter();
             for (site, displacement) in sites.zip(self.displacements(p, params)?) {
-                let Displacement::Anisotropic(tensor) = displacement else {
-                    continue;
+                let (least, what) = match displacement {
+                    Displacement::Isotropic(u) => (u, "the mean-square displacement"),
+                    Displacement::Anisotropic(tensor) => (
+                        displacement::smallest(tensor, &geometry),
+                        "the displacement tensor is not positive definite, its smallest \
+                         principal value",
+                    ),
                 };
-                let least = displacement::smallest(tensor, &geometry);
                 if least < -1.0e-9 {
                     warnings.push(format!(
-                        "{}/{}: the displacement tensor is not positive definite, its smallest \
-                         principal value is {least:.5} Å²",
+                        "{}/{}: {what} is {least:.5} Å², and one below zero is not physical",
                         phase.name, site.site_id
                     ));
                 }
@@ -2156,11 +2176,11 @@ impl<'a> Model<'a> {
             )?,
             false => Vec::new(),
         };
-        // PhaseSmith takes no tensor that is not positive definite. An isotropic part makes it
-        // so, and the scattering factor takes that part out again.
+        // PhaseSmith takes no negative displacement and no tensor that is not positive definite.
+        // An isotropic part makes them so, and the scattering factor takes it out again.
         let lifts: Vec<f64> = (displacements.iter())
             .map(|u| match u {
-                Displacement::Isotropic(_) => 0.0,
+                Displacement::Isotropic(u) => (-u).max(0.0),
                 Displacement::Anisotropic(tensor) => displacement::lift(*tensor, &geometry),
             })
             .collect();
@@ -2193,7 +2213,7 @@ impl<'a> Model<'a> {
             .collect();
         let isotropic: Vec<f64> = (displacements.iter())
             .map(|u| match u {
-                Displacement::Isotropic(u) => *u,
+                Displacement::Isotropic(u) => u.max(0.0),
                 Displacement::Anisotropic(_) => 0.0,
             })
             .collect();
@@ -2221,11 +2241,13 @@ impl<'a> Model<'a> {
             None,
         )
         .map_err(upstream)?;
-        // The part added above follows the angles of the cell, which PhaseSmith does not know.
+        // The part added to a tensor follows the angles of the cell, which PhaseSmith does not
+        // know.
         let count = s.len();
         for angle in 3..6 {
             let slopes = unit_slopes(&cell_array(&cell), angle)?;
-            for (site, lift) in lifts.iter().enumerate().filter(|(_, lift)| **lift > 0.0) {
+            let lifted = lifts.iter().enumerate();
+            for (site, lift) in lifted.filter(|(site, lift)| mask[*site] && **lift > 0.0) {
                 for (c, slope) in slopes.iter().enumerate().filter(|(_, s)| **s != 0.0) {
                     let row = &by_tensor[(6 * site + c) * count..][..count];
                     let target = &mut result.d_intensity[angle * count..][..count];
@@ -3622,6 +3644,39 @@ mod tests {
             .set_anisotropic(|label| label != "S1")
             .unwrap();
         check_setup(&general, &Intensities::Structure, true);
+    }
+
+    /// The factor exp(−8π²Us²) is smooth through zero, and nothing in it is special there.
+    #[test]
+    fn a_displacement_below_zero_goes_on_from_the_ones_above() {
+        let mut setup = scattering(setup(Sampling::Point));
+        let strength = |setup: &Setup, u: f64| {
+            let mut params = initial_parameters(setup).unwrap();
+            for (name, param) in &mut params {
+                if name.ends_with("/uiso") {
+                    param.value += u;
+                }
+            }
+            let model = (Model::new(setup).unwrap())
+                .with_reflections(&params)
+                .unwrap();
+            let lattice = model.lattice_values(0, &params).unwrap();
+            let indices = model.phases[0].indices(&[]);
+            let (d, _) = spacing(&model.phases[0], &lattice, &indices).unwrap();
+            let made = model.structures(0, &d, &params).unwrap();
+            (d, made[0].intensity.clone())
+        };
+        // The same for every atom, it is a factor of the whole |F|².
+        let ((d, above), (_, below)) = (strength(&setup, 0.0), strength(&setup, -0.05));
+        let top = above.iter().copied().fold(0.0, f64::max);
+        for ((d, above), below) in d.iter().zip(&above).zip(&below) {
+            let expected = above * (4.0 * std::f64::consts::PI.powi(2) * 0.05 / (d * d)).exp();
+            assert!((below - expected).abs() < 1.0e-9 * expected.max(1.0e-6 * top));
+        }
+        for site in &mut setup.phases[0].structure.sites {
+            site.u_iso_angstrom2 = Some(-0.004);
+        }
+        check_setup(&setup, &Intensities::Structure, true);
     }
 
     /// Two atoms each with a direction of negative mean-square displacement.

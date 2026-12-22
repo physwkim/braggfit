@@ -61,6 +61,10 @@ pattern that matches it; two matching patterns of equal length are an error. A f
 within its bounds; one that ends on a bound is marked and has no esd. Coordinates and cell
 constants that the space group fixes are not parameters.
 
+A refined `uiso` stops at zero unless its own `min` is below zero, as in `"g/O2/uiso" = { min = -0.02 }`; what is tied
+to it may then go below zero too. A value fixed below zero is calculated as it stands. U_ij have no limit. A displacement
+that ends below zero is not physical, and the result says so.
+
 `anomalous = "table"` under `[[phase]]` adds f′ and f″ at every emission line, 0.103 to 4.133 Å, from
 [EPDL2025](THIRD-PARTY-NOTICES.md). `anomalous = { Pb1 = [-4.0, 8.5] }` sets single atoms and takes the others
 from the table; without the key both are zero. f′ contains the relativistic correction E_tot/mc²
