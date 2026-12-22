@@ -26,7 +26,7 @@ pub enum ListKind {
 }
 
 /// One reflection that an observation has in it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Component {
     pub hkl: [i32; 3],
@@ -45,6 +45,10 @@ pub struct Component {
     /// this reflection so many times. For a crystal `None` is 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multiplicity: Option<u32>,
+    /// Real and imaginary part (electrons or fm) of what atoms outside the model add to F, for the
+    /// origin and the sign of the phase that F = Σ f exp(2πi h·x) has. Of a crystal only.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub partial: [f64; 2],
 }
 
 fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
@@ -206,6 +210,26 @@ impl Integrated {
                 }
                 if component.multiplicity == Some(0) {
                     return Err(unsupported(format!("intensity {n} has multiplicity 0")));
+                }
+                if component.partial != [0.0; 2] {
+                    let own = &phases[component.phase];
+                    let has_waves = own.magnetic.is_some() || own.modulated.is_some();
+                    let what = if component.partial.iter().any(|part| !part.is_finite()) {
+                        "that is no number"
+                    } else if list.kind == ListKind::Powder {
+                        "and is of a powder"
+                    } else if has_waves {
+                        "and is of a phase that is magnetic or modulated"
+                    } else if list.half_wavelength {
+                        "for λ and none for λ/2, of which the list has a share"
+                    } else {
+                        ""
+                    };
+                    if !what.is_empty() {
+                        return Err(unsupported(format!(
+                            "intensity {n} has a partial structure factor {what}"
+                        )));
+                    }
                 }
                 *domains = (*domains).max(component.domain + 1);
             }

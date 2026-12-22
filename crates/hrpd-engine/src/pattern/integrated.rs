@@ -20,8 +20,8 @@ pub(super) struct Part {
     is_half: bool,
 }
 
-/// The indices, the wave, the order and how often it counts.
-type Key = ([i32; 3], usize, i32, u32);
+/// The indices, the wave, the order, how often it counts and the bits of [`Component::partial`].
+type Key = ([i32; 3], usize, i32, u32, [u64; 2]);
 
 /// What a [`Part`] is made of before the number of main reflections is known.
 type Found = (Component, Vec<(usize, usize)>, f64, bool);
@@ -81,9 +81,13 @@ impl Model<'_> {
             let all = nuclear.iter().chain(&satellites);
             phase.multiplicity = all.map(|key| key.3 as usize).collect();
             phase.hkl = nuclear.iter().map(|key| key.0).collect();
+            phase.partial = nuclear
+                .iter()
+                .map(|key| key.4.map(f64::from_bits))
+                .collect();
             let satellites = satellites.into_iter();
             phase.satellites = satellites
-                .map(|(hkl, wave, order, multiplicity)| Satellite {
+                .map(|(hkl, wave, order, multiplicity, _)| Satellite {
                     hkl,
                     wave,
                     order,
@@ -221,6 +225,8 @@ impl Model<'_> {
             )))
         };
         let own = self.own(p, params)?;
+        // Adding zero takes the sign off a zero.
+        let partial = component.partial.map(|part| (part + 0.0).to_bits());
         // A magnetic wave and whether it is hkl + k; or the order of a modulated structure.
         let (is_main, satellites): (bool, Vec<(usize, i32)>) = match waves {
             None if number != 0 => {
@@ -267,12 +273,12 @@ impl Model<'_> {
         let key = |hkl: [i32; 3], (wave, order): (usize, i32), count: u32| {
             let is_opposite = matches!(waves, Some(Waves::Magnetic(_))) && order < 0;
             match is_opposite {
-                true => (hkl.map(|i| -i), wave, 1, count),
-                false => (hkl, wave, order, count),
+                true => (hkl.map(|i| -i), wave, 1, count, [0; 2]),
+                false => (hkl, wave, order, count, [0; 2]),
             }
         };
         if let Some(count) = (component.multiplicity).or((kind == ListKind::Crystal).then_some(1)) {
-            let main = is_main.then_some((0, (hkl, 0, 0, count)));
+            let main = is_main.then_some((0, (hkl, 0, 0, count, partial)));
             let others = satellites.iter().map(|&own| (1, key(hkl, own, count)));
             return Ok((main.into_iter().chain(others).collect(), f64::from(count)));
         }
@@ -296,7 +302,7 @@ impl Model<'_> {
         let mut count = 0.0;
         if is_main {
             let own = images(hkl.map(f64::from)).len();
-            keys.push((0, (hkl, 0, 0, own as u32)));
+            keys.push((0, (hkl, 0, 0, own as u32, partial)));
             count = own as f64;
         }
         for (wave, order) in satellites {
@@ -550,6 +556,64 @@ mod tests {
     }
 
     const HALF: &str = "pattern/half_wavelength";
+
+    fn with_partial(mut all: Vec<Vec<Component>>) -> Vec<Vec<Component>> {
+        for (i, component) in all.iter_mut().flatten().enumerate() {
+            let i = i as f64;
+            component.partial = [20.0 * (1.3 * i).sin(), 15.0 * (0.7 * i).cos()];
+        }
+        all
+    }
+
+    #[test]
+    fn derivatives_with_a_partial_structure_factor_match_finite_differences() {
+        for radiation in [X_RAYS, Radiation::Neutron] {
+            for cif in ["oblique.cif", "general.cif"] {
+                let all = with_partial(twinned(some(&[0])));
+                let own = list(of(cif, radiation), ListKind::Crystal, all);
+                check(
+                    &with_extinction(own, 0.02),
+                    &[("g/twin2", 0.3), ("g/extinction", 0.02)],
+                );
+            }
+        }
+    }
+
+    /// Those of atoms that the model does not have, against the whole structure.
+    #[test]
+    fn a_partial_structure_factor_stands_for_the_atoms_that_are_left_out() {
+        for radiation in [X_RAYS, Radiation::Neutron] {
+            let whole = of("oblique.cif", radiation);
+            let all: Vec<_> = some(&[0]).into_iter().map(|own| vec![own]).collect();
+            let sums = |setup: &Setup, all: &[Vec<Component>]| {
+                let own = list(setup.clone(), ListKind::Crystal, all.to_vec());
+                let mut params = initial_parameters(&own).unwrap();
+                params.get_mut("g/scale").unwrap().value = 1.0;
+                calculate(&own, &params).unwrap().calculated
+            };
+            let mut less = whole.clone();
+            let left = less.phases[0].structure.sites.pop().unwrap();
+            // |A + P|² for P = x and P = ix gives A of the atoms that are left out.
+            let mut other = whole.clone();
+            other.phases[0].structure.sites = vec![left];
+            let with = |p: [f64; 2]| {
+                let mut all = all.clone();
+                all.iter_mut().flatten().for_each(|own| own.partial = p);
+                sums(&other, &all)
+            };
+            let [none, real, imaginary] = [[0.0; 2], [3.0, 0.0], [0.0, 3.0]].map(with);
+            let mut added = all.clone();
+            for (i, own) in added.iter_mut().flatten().enumerate() {
+                own.partial = [&real, &imaginary].map(|sum| (sum[i] - none[i] - 9.0) / 6.0);
+            }
+            let (found, wanted) = (sums(&less, &added), sums(&whole, &all));
+            let largest = wanted.iter().copied().fold(0.0, f64::max);
+            for (found, wanted) in found.iter().zip(&wanted) {
+                let off = (found - wanted).abs();
+                assert!(off < 1.0e-9 * largest, "{found} {wanted}");
+            }
+        }
+    }
 
     #[test]
     fn derivatives_with_a_share_of_half_the_wavelength_match_finite_differences() {

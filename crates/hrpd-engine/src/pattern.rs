@@ -176,6 +176,8 @@ struct PhaseModel {
     /// Of the space group. `multiplicity` and `tails` go on with the satellites, which are magnetic
     /// or all that a modulated structure has.
     hkl: Vec<[i32; 3]>,
+    /// [`crate::Component::partial`] of each of `hkl`; empty without a list.
+    partial: Vec<[f64; 2]>,
     satellites: Vec<Satellite>,
     multiplicity: Vec<usize>,
     /// Largest value inside the data, for any cell the bounds allow, as a fraction of the
@@ -689,6 +691,7 @@ impl PhaseModel {
             warnings,
             waves,
             hkl: Vec::new(),
+            partial: Vec::new(),
             satellites: Vec::new(),
             multiplicity: Vec::new(),
             tails: Vec::new(),
@@ -833,7 +836,8 @@ fn by_tensor(
         .map_err(upstream)?;
     let rows = execution().map_ordered(count, 16, |r| {
         let hkl = phase.hkl[r].map(f64::from);
-        let mut sums = [[0.0; 2]; 2];
+        // The part of the atoms outside the model goes with P.
+        let mut sums = [phase.partial.get(r).copied().unwrap_or_default(), [0.0; 2]];
         let mut slopes = vec![[[0.0; 2]; 6]; sites];
         let places = images.source_site.iter().zip(&images.fractional_xyz);
         for ((&site, xyz), rotation) in places.zip(&images.representative_rotation) {
@@ -2334,6 +2338,18 @@ impl<'a> Model<'a> {
             None,
         )
         .map_err(upstream)?;
+        // |F + P|² = |F|² + 2 Re(F P*) + |P|².
+        let partial = phase.partial.iter().enumerate();
+        for (r, &[a, b]) in partial.filter(|(_, own)| **own != [0.0; 2]) {
+            let multiplicity = phase.multiplicity[r] as f64;
+            let f = 2.0 * (a * result.values.f_real[r] + b * result.values.f_imag[r]);
+            result.values.intensity[r] += multiplicity * (f + a * a + b * b);
+            let by_f = (result.d_f_real.iter().zip(&result.d_f_imag)).skip(r);
+            let slopes = result.d_intensity.iter_mut().skip(r).step_by(d.len());
+            for (slope, (re, im)) in slopes.zip(by_f.step_by(d.len())) {
+                *slope += 2.0 * multiplicity * (a * re + b * im);
+            }
+        }
         // The part added to a tensor follows the angles of the cell, which PhaseSmith does not
         // know.
         let count = s.len();

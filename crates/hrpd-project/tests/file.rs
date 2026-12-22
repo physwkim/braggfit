@@ -398,6 +398,7 @@ fn everything() -> Project {
                 twins: Vec::new(),
                 half_wavelength: true,
                 min_over_sigma: Some(-1.0e3),
+                partial: None,
             },
             wavelength: Some(0.71),
         },

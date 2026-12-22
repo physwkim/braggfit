@@ -24,7 +24,7 @@ pub enum IntensityFormat {
 }
 
 /// One reflection in an observation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Indexed {
     pub hkl: [i32; 3],
     /// Place in [`Intensities::waves`] of the propagation vector that `hkl` is taken with.
@@ -35,6 +35,9 @@ pub struct Indexed {
     pub domain: usize,
     /// As the file gives it.
     pub multiplicity: Option<u32>,
+    /// The two numbers after σ and the code in a file of FullProf, which are the real and the
+    /// imaginary part of a partial structure factor if the job says so.
+    pub partial: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -348,6 +351,7 @@ fn fullprof(text: &str) -> Result<Intensities, PatternError> {
         ));
     }
     let coded = kinds.get(real + 2) == Some(&Kind::Whole);
+    let partial = real + 2 + usize::from(coded);
 
     let (line, head) = next("needs the wavelength and what the values are on the line after it")?;
     let head = numbers(head);
@@ -428,9 +432,13 @@ fn fullprof(text: &str) -> Result<Intensities, PatternError> {
                 wave,
                 [found[real]?, found[real + 1].unwrap_or(0.0)],
                 code,
+                match found.get(partial..partial + 2) {
+                    Some(&[Some(a), Some(b)]) => Some([a, b]),
+                    _ => None,
+                },
             ))
         };
-        let (hkl, wave, values, code) =
+        let (hkl, wave, values, code, partial) =
             read().ok_or_else(|| fail(line, "does not follow the format"))?;
         let wave = match wave {
             None if hkl == [0; 3] => return Err(fail(line, "is no reflection")),
@@ -441,6 +449,7 @@ fn fullprof(text: &str) -> Result<Intensities, PatternError> {
         let mut reflection = Indexed {
             hkl,
             wave,
+            partial,
             ..Indexed::default()
         };
         if !powder {
@@ -572,6 +581,25 @@ mod tests {
         // 0.5 and 0.4 cos² are 5/9 and 4/9 cos² but for the scale.
         let (_, own) = of("1.5 0 2\n 0.8 0.5");
         assert!((own.unwrap() - 5.0 / 9.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn a_partial_structure_factor_is_read_where_the_format_has_it() {
+        let of = |format: &str, lines: &str| {
+            let text = format!("title\n{format}\n1.5 0 0\n{lines}");
+            let list = Intensities::parse(&text, IntensityFormat::Fullprof).unwrap();
+            let all = list.observations.iter();
+            all.map(|own| own.reflections[0].partial)
+                .collect::<Vec<_>>()
+        };
+        let lines =
+            "   1   0   0    1.00    0.10   1    0.50   -2.25\n   2   0   0    1.00    0.10   1\n";
+        let own = of("(3i4,2f8.2,i4,3f8.2)", lines);
+        assert_eq!(own, [Some([0.5, -2.25]), None]);
+        assert_eq!(of("(3i4,2f8.2,i4)", lines), [None, None]);
+        let lines = "   1   0   0    1.00    0.10    0.50   -2.25\n   2   0   0    1.00    0.10    0.00    0.00\n";
+        let own = of("(3i4,2f8.2,2f8.2)", lines);
+        assert_eq!(own, [Some([0.5, -2.25]), Some([0.0, 0.0])]);
     }
 
     #[test]

@@ -698,6 +698,47 @@ fn weak_intensities_are_left_out_and_the_others_keep_their_numbers() {
 }
 
 #[test]
+fn partial_structure_factors_are_taken_when_asked_for() {
+    let text = "t\n(3i4,2f8.2,2f8.3)\n1 0 0\n   1   1   0    1.00    1.00   0.500  -0.250\n   1   1   1    1.00    1.00   0.000   0.125\n";
+    let of = |text: &str, change: &dyn Fn(&mut ListFile)| {
+        taken(text, IntensityFormat::Fullprof, |own| {
+            own.partial = Some(10.0);
+            change(own);
+        })
+    };
+    let partial = |list: &IntensityList| -> Vec<[f64; 2]> {
+        list.observations.iter().map(|own| own[0].partial).collect()
+    };
+    let (list, _) = of(text, &|_| ()).unwrap();
+    assert_eq!(partial(&list), [[5.0, -2.5], [0.0, 1.25]]);
+    let back: IntensityList = serde_json::from_str(&serde_json::to_string(&list).unwrap()).unwrap();
+    assert_eq!(back, list);
+    let (list, _) = of(text, &|own| own.partial = None).unwrap();
+    assert_eq!(partial(&list), [[0.0; 2]; 2]);
+    let short = text.replace("   0.000   0.125", "");
+    let said = reason(of(&short, &|_| ()));
+    assert!(said.contains("structure factor for 1 1 1"), "{said}");
+    let said = reason(of(text, &|own| own.partial = Some(0.0)));
+    assert!(said.contains("other than 0"), "{said}");
+    let unit = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let said = reason(of(text, &|own| own.twins = vec![unit]));
+    assert!(said.contains("that a matrix brings"), "{said}");
+
+    let phases = setup("general.cif", vec![1.0]).phases;
+    let built = |change: &dyn Fn(&mut IntensityList)| {
+        let mut own = of(text, &|_| ()).unwrap().0;
+        change(&mut own);
+        reason(TermSpec::Intensities(own).build(&phases))
+    };
+    let said = built(&|own| own.kind = ListKind::Powder);
+    assert!(said.contains("and is of a powder"), "{said}");
+    let said = built(&|own| own.half_wavelength = true);
+    assert!(said.contains("none for λ/2"), "{said}");
+    let said = built(&|own| Arc::make_mut(&mut own.observations)[0][0].partial[1] = f64::NAN);
+    assert!(said.contains("that is no number"), "{said}");
+}
+
+#[test]
 fn what_a_file_is_taken_for_has_to_fit_it() {
     let text = "1 2 0 5 1\n0 2 1 6 1 2\n";
     let of = |text: &str, change: &dyn Fn(&mut ListFile)| {

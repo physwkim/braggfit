@@ -40,6 +40,10 @@ pub struct ListFile {
     /// Leaves out what is below this many σ. The others keep their numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_over_sigma: Option<f64>,
+    /// Takes the partial structure factors of the file, times this, for [`Component::partial`]: 1
+    /// for electrons, 10 for the 10⁻¹² cm of neutron lengths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<f64>,
 }
 
 impl ListFile {
@@ -52,6 +56,7 @@ impl ListFile {
             twins: Vec::new(),
             half_wavelength: false,
             min_over_sigma: None,
+            partial: None,
         }
     }
 
@@ -128,6 +133,25 @@ impl ListFile {
         let satellites = (file.waves.iter())
             .map(|wave| satellite(&places, &phase.name, *wave))
             .collect::<Result<Vec<_>, _>>()?;
+        if let Some(factor) = self.partial {
+            let mut all = file.observations.iter().flat_map(|own| &own.reflections);
+            let lacking = all.find(|own| own.partial.is_none());
+            if let Some([h, k, l]) = lacking.map(|own| own.hkl) {
+                return Err(unsupported(format!(
+                    "the file has no partial structure factor for {h} {k} {l}"
+                )));
+            }
+            if !factor.is_finite() || factor == 0.0 {
+                return Err(unsupported(
+                    "the factor of the partial structure factors has to be a number other than 0"
+                        .into(),
+                ));
+            }
+        }
+        let partial = |own: &Indexed| match (self.partial, own.partial) {
+            (Some(factor), Some(own)) => own.map(|part| factor * part),
+            _ => [0.0; 2],
+        };
         let mut seen = vec![false; self.twins.len()];
         let components = |own: &Indexed, seen: &mut [bool]| {
             let first = Component {
@@ -136,6 +160,7 @@ impl ListFile {
                 phase: own.phase.unwrap_or(index),
                 domain: own.domain,
                 multiplicity: own.multiplicity,
+                partial: partial(own),
             };
             let mut all = vec![first];
             for (domain, twin) in (1..).zip(&self.twins) {
@@ -209,6 +234,8 @@ impl ListFile {
             "the file has the domains of the reflections, so the twins need no matrices"
         } else if is_named {
             "the file names phases, so list the reflections of each domain in it"
+        } else if self.partial.is_some() {
+            "the file has no partial structure factors for a twin that a matrix brings"
         } else if self.twins.len() >= MOST_DOMAINS {
             "too many domains"
         } else if (self.twins.iter()).any(|twin| {
