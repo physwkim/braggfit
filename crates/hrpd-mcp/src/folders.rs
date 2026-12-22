@@ -1,0 +1,225 @@
+use std::collections::BTreeSet;
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+/// The only places a server writes to.
+#[derive(Debug)]
+pub struct Folders {
+    project: PathBuf,
+    export: Option<PathBuf>,
+    /// The files this server made, which alone it may write again: any other may be input data.
+    /// The lock is held while a file is checked and written.
+    own: Mutex<BTreeSet<PathBuf>>,
+}
+
+fn real(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+impl Folders {
+    /// Both must exist.
+    pub fn new(project: &Path, export: Option<&Path>) -> Result<Self, String> {
+        let folder = |path: &Path| {
+            let path = real(path)?;
+            match path.is_dir() {
+                true => Ok(path),
+                false => Err(format!("{} is not a folder", path.display())),
+            }
+        };
+        Ok(Self {
+            project: folder(project)?,
+            export: export.map(folder).transpose()?,
+            own: Mutex::default(),
+        })
+    }
+
+    #[must_use]
+    pub fn project(&self) -> &Path {
+        &self.project
+    }
+
+    /// Where a relative path to write starts from.
+    #[must_use]
+    pub fn output(&self) -> &Path {
+        self.export.as_deref().unwrap_or(&self.project)
+    }
+
+    /// A path to read; a relative one starts from the project folder.
+    #[must_use]
+    pub fn input(&self, path: &Path) -> PathBuf {
+        self.project.join(path)
+    }
+
+    fn inside(&self, path: &Path) -> bool {
+        path.starts_with(&self.project) || (self.export.iter()).any(|f| path.starts_with(f))
+    }
+
+    /// Where `path` leads once links and `..` are resolved, if that is inside the folders.
+    fn resolve(&self, path: &Path) -> Result<PathBuf, String> {
+        let asked = self.output().join(path);
+        let refuse = |reason: &str| Err(format!("{}: {reason}", path.display()));
+        let (Some(parent), Some(name)) = (asked.parent(), asked.file_name()) else {
+            return refuse("not a file name");
+        };
+        let mut target = real(parent)?.join(name);
+        // Also true of a link that leads nowhere, which `exists` denies.
+        if target.symlink_metadata().is_ok() {
+            target = real(&target)?;
+            if target.is_dir() {
+                return refuse("is a folder");
+            }
+        }
+        if !self.inside(&target) {
+            return refuse("is outside the project folder and the export folder");
+        }
+        Ok(target)
+    }
+
+    /// Lets `write` fill the file at `path`. An existing file is refused unless it is one of ours.
+    pub fn write<T>(
+        &self,
+        path: &Path,
+        write: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<(PathBuf, T), String> {
+        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+        let target = self.resolve(path)?;
+        let known = own.contains(&target) && target.exists();
+        if !known {
+            let options = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target);
+            options.map_err(|error| match error.kind() {
+                std::io::ErrorKind::AlreadyExists => format!(
+                    "{}: exists and was not written by this server, so it is left alone; choose \
+                     another name",
+                    target.display()
+                ),
+                _ => format!("{}: {error}", target.display()),
+            })?;
+        }
+        match write(&target) {
+            Ok(value) => {
+                own.insert(target.clone());
+                Ok((target, value))
+            }
+            Err(reason) => {
+                if !known {
+                    let _ = std::fs::remove_file(&target);
+                }
+                Err(reason)
+            }
+        }
+    }
+
+    pub fn write_text(&self, path: &Path, text: &str) -> Result<PathBuf, String> {
+        let write = |target: &Path| {
+            std::fs::write(target, text).map_err(|error| format!("{}: {error}", target.display()))
+        };
+        self.write(path, write).map(|(path, ())| path)
+    }
+
+    /// Makes a folder of a new name, `name` or `name-2` and so on, in the project folder.
+    pub fn make(&self, name: &str) -> Result<PathBuf, String> {
+        for number in 1..=1000 {
+            let path = self.project.join(match number {
+                1 => name.to_owned(),
+                _ => format!("{name}-{number}"),
+            });
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            }
+        }
+        Err(format!("{name}: there are 1000 folders of this name"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// A new folder with `project`, `export` and `outside` in it.
+    fn place(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("hrpd-mcp-{}-{name}", std::process::id()));
+        for folder in ["project", "export", "outside"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        root
+    }
+
+    fn folders(root: &Path) -> Folders {
+        Folders::new(&root.join("project"), Some(&root.join("export"))).unwrap()
+    }
+
+    #[test]
+    fn files_go_into_both_folders_and_nowhere_else() {
+        let root = place("where");
+        let folders = folders(&root);
+        for inside in [
+            Path::new("a.txt"),
+            Path::new("../project/b.txt"),
+            &root.join("project/c.txt"),
+        ] {
+            assert!(folders.write_text(inside, "x").is_ok(), "{inside:?}");
+        }
+        assert!(root.join("export/a.txt").exists());
+        assert!(root.join("project/b.txt").exists());
+
+        symlink(root.join("outside"), root.join("project/link")).unwrap();
+        symlink(root.join("outside/new"), root.join("project/dangling")).unwrap();
+        std::fs::write(root.join("outside/old"), "old").unwrap();
+        symlink(root.join("outside/old"), root.join("project/file")).unwrap();
+        for outside in [
+            Path::new("../outside/x"),
+            Path::new("../x"),
+            &root.join("outside/x"),
+            &root.join("project/../outside/x"),
+            &root.join("project/link/x"),
+            &root.join("project/dangling"),
+            &root.join("project/file"),
+            &root.join("export-2"),
+            Path::new(".."),
+            Path::new(""),
+        ] {
+            assert!(folders.write_text(outside, "x").is_err(), "{outside:?}");
+        }
+        let left: Vec<_> = std::fs::read_dir(root.join("outside")).unwrap().collect();
+        assert_eq!(left.len(), 1);
+        assert_eq!(std::fs::read(root.join("outside/old")).unwrap(), b"old");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_files_of_the_server_are_written_again() {
+        let root = place("again");
+        let folders = folders(&root);
+        std::fs::write(root.join("project/data.xye"), "data").unwrap();
+        let data = root.join("project/data.xye");
+        assert!(folders.write_text(&data, "x").is_err());
+        assert_eq!(std::fs::read(&data).unwrap(), b"data");
+
+        let own = Path::new("own.txt");
+        folders.write_text(own, "1").unwrap();
+        folders.write_text(own, "2").unwrap();
+        assert_eq!(std::fs::read(root.join("export/own.txt")).unwrap(), b"2");
+
+        let failed = folders.write(Path::new("no.txt"), |_| Err::<(), _>("no".into()));
+        assert!(failed.is_err() && !root.join("export/no.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_new_folder_never_takes_the_place_of_one() {
+        let root = place("make");
+        let folders = folders(&root);
+        let (a, b) = (folders.make("x").unwrap(), folders.make("x").unwrap());
+        assert_ne!(a, b);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

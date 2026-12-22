@@ -1,0 +1,85 @@
+//! MCP server for a project of powder diffraction refinements: the tools of the design, over
+//! stdio or over HTTP on this computer. Every change goes through [`hrpd_project::Project`].
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use hrpd_engine::State;
+use hrpd_project::Project;
+use rmcp::ServiceExt as _;
+
+mod cif;
+mod curves;
+mod folders;
+mod http;
+mod plot;
+mod result;
+mod tools;
+
+pub use folders::Folders;
+pub use http::{Http, new_token};
+
+/// A project read from a file.
+#[derive(Debug)]
+pub struct Opened {
+    pub project: Project,
+    /// The parameters that each stage of the input frees, with their bounds.
+    pub stages: Vec<Vec<(String, State)>>,
+}
+
+/// Reads the input files of the program that runs the server.
+pub type Reader = Arc<dyn Fn(&Path) -> Result<Opened, String> + Send + Sync>;
+
+/// Clones serve the same project.
+#[derive(Clone)]
+pub struct Server {
+    project: Arc<Mutex<Option<Project>>>,
+    folders: Arc<Folders>,
+    reader: Reader,
+    /// The last job this server started.
+    job: Arc<Mutex<Option<u64>>>,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("project", &self.project)
+            .field("folders", &self.folders)
+            .field("job", &self.job)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Server {
+    /// Without a `project` the client has to open one first. Commands that others give to a
+    /// clone of `project` meanwhile are seen here, and the other way round.
+    #[must_use]
+    pub fn new(project: Option<Project>, folders: Folders, reader: Reader) -> Self {
+        Self {
+            project: Arc::new(Mutex::new(project)),
+            folders: Arc::new(folders),
+            reader,
+            job: Arc::default(),
+        }
+    }
+
+    /// Serves one client on the standard input and output until it closes them.
+    pub fn stdio(self) -> std::io::Result<()> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let ended = runtime.block_on(async {
+            let running = self.serve(rmcp::transport::stdio()).await;
+            let running = running.map_err(std::io::Error::other)?;
+            running.waiting().await.map_err(std::io::Error::other)
+        });
+        // Reading the standard input cannot be interrupted.
+        runtime.shutdown_background();
+        ended.map(|_| ())
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Project>> {
+        self.project.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}

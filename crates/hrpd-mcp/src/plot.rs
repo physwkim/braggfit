@@ -1,0 +1,348 @@
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PremultipliedColorU8, Rect,
+    Stroke, Transform,
+};
+
+const INK: [u8; 3] = [0x19, 0x19, 0x19];
+const SECOND_INK: [u8; 3] = [0x66, 0x66, 0x66];
+const GRID: [u8; 3] = [0xe7, 0xe7, 0xe7];
+const AXIS: [u8; 3] = [0xc2, 0xc2, 0xc2];
+const OBSERVED: [u8; 3] = [0x25, 0x7d, 0xe0];
+const CALCULATED: [u8; 3] = [0xf4, 0x72, 0x30];
+const BACKGROUND: [u8; 3] = [0x00, 0xb8, 0x94];
+
+const TEXT: f32 = 15.0;
+const LEFT: f32 = 110.0;
+const RIGHT: f32 = 24.0;
+const TOP: f32 = 72.0;
+const BOTTOM: f32 = 52.0;
+const DIFFERENCE: f32 = 130.0;
+const MARK_ROW: f32 = 20.0;
+const GAP: f32 = 14.0;
+/// Above the difference, for its title.
+const TITLE: f32 = 24.0;
+
+/// What a picture shows; the curves are those inside the range.
+#[derive(Debug)]
+pub struct Figure<'a> {
+    pub title: &'a str,
+    pub range: [f64; 2],
+    pub two_theta: &'a [f64],
+    pub observed: &'a [f64],
+    pub calculated: &'a [f64],
+    pub background: &'a [f64],
+    /// 2θ of the reflections of each phase.
+    pub marks: &'a [(String, Vec<f64>)],
+    /// Square roots of the intensities, which show weak peaks beside strong ones.
+    pub square_root: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+struct Canvas<'a> {
+    pixels: Pixmap,
+    font: FontRef<'a>,
+}
+
+fn paint(color: [u8; 3]) -> Paint<'static> {
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(color[0], color[1], color[2], 255);
+    paint
+}
+
+impl Canvas<'_> {
+    fn line(&mut self, points: impl IntoIterator<Item = (f32, f32)>, color: [u8; 3], width: f32) {
+        let mut path = PathBuilder::new();
+        for (index, (x, y)) in points.into_iter().enumerate() {
+            match index {
+                0 => path.move_to(x, y),
+                _ => path.line_to(x, y),
+            }
+        }
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        if let Some(path) = path.finish() {
+            let (paint, at) = (paint(color), Transform::identity());
+            self.pixels.stroke_path(&path, &paint, &stroke, at, None);
+        }
+    }
+
+    /// A line for each run of neighbouring points; `runs` are their lengths.
+    fn runs(&mut self, mut points: &[(f32, f32)], runs: &[usize], color: [u8; 3], width: f32) {
+        for length in runs {
+            let (run, rest) = points.split_at(*length);
+            self.line(run.iter().copied(), color, width);
+            points = rest;
+        }
+    }
+
+    fn dots(&mut self, points: impl IntoIterator<Item = (f32, f32)>, color: [u8; 3], radius: f32) {
+        let mut path = PathBuilder::new();
+        for (x, y) in points {
+            path.push_circle(x, y, radius);
+        }
+        if let Some(path) = path.finish() {
+            let (paint, at) = (paint(color), Transform::identity());
+            (self.pixels).fill_path(&path, &paint, FillRule::Winding, at, None);
+        }
+    }
+
+    fn width(&self, text: &str) -> f32 {
+        let font = self.font.as_scaled(PxScale::from(TEXT));
+        text.chars().map(|c| font.h_advance(font.glyph_id(c))).sum()
+    }
+
+    /// `text` from `x`, on the baseline `y`.
+    fn text(&mut self, text: &str, x: f32, y: f32, color: [u8; 3]) {
+        let scale = PxScale::from(TEXT);
+        let mut pen = x;
+        for c in text.chars() {
+            let id = self.font.glyph_id(c);
+            let glyph = id.with_scale_and_position(scale, point(pen, y));
+            pen += self.font.as_scaled(scale).h_advance(id);
+            let Some(outline) = self.font.outline_glyph(glyph) else {
+                continue;
+            };
+            let bounds = outline.px_bounds();
+            let (width, height) = (self.pixels.width(), self.pixels.height());
+            let pixels = self.pixels.pixels_mut();
+            outline.draw(|dx, dy, coverage| {
+                let (px, py) = (bounds.min.x + dx as f32, bounds.min.y + dy as f32);
+                if px < 0.0 || py < 0.0 || px >= width as f32 || py >= height as f32 {
+                    return;
+                }
+                let pixel = &mut pixels[(py as u32 * width + px as u32) as usize];
+                let cover = coverage.clamp(0.0, 1.0);
+                let mix = |ink: u8, under: u8| {
+                    (f32::from(ink) * cover + f32::from(under) * (1.0 - cover)).round() as u8
+                };
+                let mixed = PremultipliedColorU8::from_rgba(
+                    mix(color[0], pixel.red()),
+                    mix(color[1], pixel.green()),
+                    mix(color[2], pixel.blue()),
+                    255,
+                );
+                if let Some(mixed) = mixed {
+                    *pixel = mixed;
+                }
+            });
+        }
+    }
+
+    fn text_right(&mut self, text: &str, x: f32, y: f32, color: [u8; 3]) {
+        self.text(text, x - self.width(text), y, color);
+    }
+
+    /// `text` cut to what fits in `room`.
+    fn fitted(&self, text: &str, room: f32) -> String {
+        if self.width(text) <= room {
+            return text.to_owned();
+        }
+        let mut cut: String = text.to_owned();
+        while cut.pop().is_some() && self.width(&cut) + self.width("…") > room {}
+        cut + "…"
+    }
+}
+
+/// Round numbers from `low` to `high`, at most `count` or so.
+fn ticks(low: f64, high: f64, count: f64) -> (Vec<f64>, usize) {
+    let rough = (high - low) / count.max(1.0);
+    let power = 10f64.powf(rough.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0]
+        .map(|factor| factor * power)
+        .into_iter()
+        .find(|step| *step >= rough)
+        .unwrap_or(10.0 * power);
+    let first = (low / step - 1e-9).ceil() as i64;
+    let last = (high / step + 1e-9).floor() as i64;
+    let decimals = (-(step * 1.000_001).log10().floor()).max(0.0) as usize;
+    ((first..=last).map(|i| i as f64 * step).collect(), decimals)
+}
+
+fn number(value: f64, decimals: usize) -> String {
+    if value.abs() >= 1e6 {
+        return format!("{value:.2e}");
+    }
+    let value = if value == 0.0 { 0.0 } else { value };
+    format!("{value:.decimals$}")
+}
+
+#[derive(Clone, Copy)]
+struct Scale {
+    values: [f64; 2],
+    pixels: [f32; 2],
+}
+
+impl Scale {
+    fn at(&self, value: f64) -> f32 {
+        let [low, high] = self.values;
+        let share = ((value - low) / (high - low)) as f32;
+        self.pixels[0] + share * (self.pixels[1] - self.pixels[0])
+    }
+}
+
+/// The PNG of a figure.
+pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
+    if figure.two_theta.len() < 2 {
+        return Err("fewer than two points in this range".into());
+    }
+    let root = |value: f64| match figure.square_root {
+        true => value.max(0.0).sqrt(),
+        false => value,
+    };
+    let marks = MARK_ROW * figure.marks.len() as f32;
+    let (width, height) = (figure.width as f32, figure.height as f32 + marks);
+    let font = FontRef::try_from_slice(epaint_default_fonts::HACK_REGULAR)
+        .map_err(|error| error.to_string())?;
+    let pixels = Pixmap::new(figure.width, height as u32).ok_or("no picture of this size")?;
+    let mut canvas = Canvas { pixels, font };
+    canvas.pixels.fill(Color::WHITE);
+
+    let x = Scale {
+        values: figure.range,
+        pixels: [LEFT, width - RIGHT],
+    };
+    let bottom = height - BOTTOM;
+    let difference_top = bottom - DIFFERENCE;
+    let marks_top = difference_top - TITLE - marks;
+    let curves = figure.observed.iter().chain(figure.calculated);
+    let (mut low, mut high) = (f64::MAX, f64::MIN);
+    for value in curves.chain(figure.background).map(|v| root(*v)) {
+        (low, high) = (low.min(value), high.max(value));
+    }
+    if !(low.is_finite() && high.is_finite()) {
+        return Err("the curves hold values that are not numbers".into());
+    }
+    // Zero is in the picture when it is near, so that heights can be compared.
+    if low > 0.0 && low < 0.5 * high {
+        low = 0.0;
+    }
+    let spread = (high - low).max(1e-9 * high.abs()).max(1e-9);
+    let y = Scale {
+        values: [low - 0.02 * spread, high + 0.04 * spread],
+        pixels: [marks_top - GAP, TOP],
+    };
+    let differences: Vec<f64> = (figure.observed.iter().zip(figure.calculated))
+        .map(|(o, c)| o - c)
+        .collect();
+    let largest = differences.iter().fold(1e-9_f64, |a, b| a.max(b.abs()));
+    let difference = Scale {
+        values: [-1.08 * largest, 1.08 * largest],
+        pixels: [bottom, difference_top],
+    };
+
+    let (across, decimals) = ticks(figure.range[0], figure.range[1], f64::from(width) / 110.0);
+    for value in &across {
+        let at = x.at(*value);
+        canvas.line([(at, TOP), (at, y.pixels[0])], GRID, 1.0);
+        canvas.line([(at, difference_top), (at, bottom)], GRID, 1.0);
+        let label = number(*value, decimals);
+        let half = 0.5 * canvas.width(&label);
+        canvas.text(&label, at - half, bottom + 20.0, SECOND_INK);
+    }
+    for (scale, count) in [
+        (y, ((y.pixels[0] - TOP) / 60.0).max(3.0)),
+        (difference, 5.0),
+    ] {
+        let (up, decimals) = ticks(scale.values[0], scale.values[1], f64::from(count));
+        for value in up {
+            let at = scale.at(value);
+            canvas.line([(LEFT, at), (width - RIGHT, at)], GRID, 1.0);
+            canvas.text_right(&number(value, decimals), LEFT - 8.0, at + 5.0, SECOND_INK);
+        }
+    }
+    for scale in [y, difference] {
+        let floor = scale.pixels[0];
+        canvas.line([(LEFT, floor), (width - RIGHT, floor)], AXIS, 1.0);
+    }
+
+    let points = |scale: Scale, values: Vec<f64>| -> Vec<(f32, f32)> {
+        let pairs = figure.two_theta.iter().zip(values);
+        pairs.map(|(t, v)| (x.at(*t), scale.at(v))).collect()
+    };
+    // Lines stop where data are left out.
+    let mut steps: Vec<f64> = (figure.two_theta.windows(2))
+        .map(|pair| pair[1] - pair[0])
+        .collect();
+    let usual = *steps
+        .select_nth_unstable_by(figure.two_theta.len() / 2 - 1, f64::total_cmp)
+        .1;
+    let runs: Vec<usize> = (figure.two_theta.chunk_by(|a, b| b - a <= 10.0 * usual))
+        .map(<[f64]>::len)
+        .collect();
+    let rooted = |values: &[f64]| values.iter().map(|v| root(*v)).collect::<Vec<_>>();
+    canvas.runs(
+        &points(y, rooted(figure.background)),
+        &runs,
+        BACKGROUND,
+        2.0,
+    );
+    canvas.dots(points(y, rooted(figure.observed)), OBSERVED, 2.0);
+    canvas.runs(
+        &points(y, rooted(figure.calculated)),
+        &runs,
+        CALCULATED,
+        1.5,
+    );
+    let zero = difference.at(0.0);
+    canvas.line([(LEFT, zero), (width - RIGHT, zero)], AXIS, 1.0);
+    canvas.runs(&points(difference, differences), &runs, INK, 1.2);
+
+    for (row, (name, positions)) in figure.marks.iter().enumerate() {
+        let top = marks_top + MARK_ROW * row as f32;
+        let label = canvas.fitted(name, LEFT - 16.0);
+        canvas.text_right(&label, LEFT - 8.0, top + 14.0, SECOND_INK);
+        let mut path = PathBuilder::new();
+        for position in positions {
+            let bar = Rect::from_xywh(x.at(*position) - 0.75, top + 3.0, 1.5, MARK_ROW - 6.0);
+            if let Some(bar) = bar {
+                path.push_rect(bar);
+            }
+        }
+        if let Some(path) = path.finish() {
+            let (paint, at) = (paint(SECOND_INK), Transform::identity());
+            (canvas.pixels).fill_path(&path, &paint, FillRule::Winding, at, None);
+        }
+    }
+
+    let title = canvas.fitted(figure.title, width - 32.0);
+    canvas.text(&title, 16.0, 24.0, INK);
+    let quantity = match figure.square_root {
+        true => "√intensity",
+        false => "Intensity",
+    };
+    canvas.text(quantity, 16.0, 52.0, SECOND_INK);
+    canvas.text(
+        "Observed - calculated",
+        16.0,
+        difference_top - 8.0,
+        SECOND_INK,
+    );
+    let mut pen = width - RIGHT;
+    for (name, color) in [
+        ("background", BACKGROUND),
+        ("calculated", CALCULATED),
+        ("observed", OBSERVED),
+    ] {
+        pen -= canvas.width(name);
+        canvas.text(name, pen, 52.0, SECOND_INK);
+        pen -= 8.0;
+        match name {
+            "observed" => canvas.dots([(pen - 10.0, 47.0)], color, 4.0),
+            _ => canvas.line([(pen - 20.0, 47.0), (pen, 47.0)], color, 2.0),
+        }
+        pen -= 40.0;
+    }
+    let label = "2θ (degrees)";
+    let middle = 0.5 * (LEFT + width - RIGHT - canvas.width(label));
+    canvas.text(label, middle, height - 12.0, SECOND_INK);
+    canvas
+        .pixels
+        .encode_png()
+        .map_err(|error| error.to_string())
+}
