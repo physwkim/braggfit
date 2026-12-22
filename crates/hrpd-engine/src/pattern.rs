@@ -9,8 +9,7 @@ use phasesmith_crystallography::{
 };
 use phasesmith_execution::ExecutionContext;
 use phasesmith_workflows::{
-    LatticeBounds, LatticeParameterization, LatticeReflectionDomain, SiteCoordinateModel,
-    cw_lattice_geometry,
+    LatticeBounds, LatticeParameterization, SiteCoordinateModel, cw_lattice_geometry,
 };
 
 use crate::background::{Curve, fourier_filter};
@@ -20,6 +19,7 @@ use crate::form_factors::{FormFactors, form_factor};
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
 };
+use crate::reflections::reflections;
 use crate::sampling::{self, Nodes};
 use crate::shapes::{Analytic, PeakShape, Symmetric};
 use crate::terms::{
@@ -34,8 +34,6 @@ const COORDINATE_TOLERANCE: f64 = 1.0e-4;
 const EIGHT_PI_SQUARED: f64 = 8.0 * std::f64::consts::PI * std::f64::consts::PI;
 /// U_ij (Å²) of a CIF are taken to be rounded to this.
 const TENSOR_ROUNDING: f64 = 1.0e-4;
-/// Generation starts here (2θ, degrees); every reflection below it lies beyond any real cell.
-const LOWEST: f64 = 0.01;
 const HIGHEST: f64 = 179.0;
 /// A reflection outside the data belongs to the model when its tail reaches this fraction of the
 /// highest calculated point inside them.
@@ -975,22 +973,14 @@ impl<'a> Model<'a> {
             let values = self.lattice_values(p, params)?;
             let model = &mut self.phases[p];
             let cell = model.lattice.to_cell(&values).map_err(upstream)?;
-            let current = LatticeParameterization::new(model.lattice.space_group().clone(), cell)
-                .map_err(upstream)?;
-            let generated = LatticeReflectionDomain::new(
-                current,
-                bounds,
-                shortest,
-                [LOWEST, high],
-                1.0,
-                true,
-                2_000_000,
-                1.0,
-            )
-            .and_then(|domain| domain.generate(cell, None))
-            .map_err(upstream)?;
-            model.hkl = generated.hkl;
-            model.multiplicity = generated.multiplicity;
+            let corners = bounds.corner_values().into_iter().map(|values| {
+                let cell = model.lattice.to_cell(&values).map_err(upstream)?;
+                Ok(cell_array(&cell))
+            });
+            let corners = corners.collect::<Result<Vec<_>, EngineError>>()?;
+            let group = model.lattice.space_group();
+            (model.hkl, model.multiplicity) =
+                reflections(group, cell_array(&cell), &corners, shortest, high)?;
             model.tails = vec![f64::INFINITY; model.hkl.len()];
             if let Some(fixed) = &model.fixed {
                 let listed = model.hkl.iter().map(|&hkl| fixed.get(hkl));
@@ -2481,6 +2471,15 @@ mod tests {
         setup.phases = vec![Phase::from_cif("g", &cif).unwrap()];
         setup.phases[0].anomalous = anomalous;
         setup
+    }
+
+    /// Its longest axis is forty times the shortest.
+    #[test]
+    fn a_long_cell_can_be_calculated() {
+        let mut setup = setup(Sampling::Point);
+        setup.phases[0].structure.cell.c_angstrom = 200.0;
+        let params = initial_parameters(&setup).unwrap();
+        calculate(&setup, &params).unwrap();
     }
 
     #[test]

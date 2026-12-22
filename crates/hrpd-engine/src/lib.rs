@@ -24,6 +24,7 @@ mod pattern;
 mod plate;
 mod quantity;
 mod refine;
+mod reflections;
 mod restraints;
 mod rigid;
 mod sampling;
