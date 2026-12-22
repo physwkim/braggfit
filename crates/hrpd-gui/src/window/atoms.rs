@@ -153,6 +153,7 @@ impl Atoms {
         egui::ScrollArea::vertical()
             .id_salt("geometry")
             .max_height(12.0 * high)
+            .min_scrolled_height(12.0 * high)
             .auto_shrink([false, true])
             .show_rows(ui, high, count, |ui, range| {
                 for one in &geometry.found[range] {
