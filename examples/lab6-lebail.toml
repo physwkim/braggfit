@@ -1,0 +1,61 @@
+# Le Bail extraction of NIST SRM 660c LaB6, laboratory Cu Kα with a graphite diffracted-beam monochromator.
+# Fetch the data first: scripts/fetch-nist-660c.sh
+
+[data]
+file = "../data/nist660c/100a.xye"
+
+[instrument]
+# cos²(2·26.6°) graphite monochromator: p = 1 / (1 + cos² 2θm).
+polarization = 0.5557
+# Finger-Cox-Jephcoat S/L and H/L: starting values, refined as one number in the last stage.
+# 15 mm specimen and slit lengths over 217.5 and 330 mm give 0.0345 and 0.0227.
+axial = [0.02, 0.02]
+radius_mm = 217.5
+
+# Cu Kα as four Lorentzian lines: Mendenhall et al., J. Phys. B 50 (2017) 115004, Table IV.
+# Weight is the integrated area, width the FWHM in Å.
+[[instrument.line]]
+wavelength = 1.5405925
+weight = 3.91
+width = 4.36e-4
+
+[[instrument.line]]
+wavelength = 1.5410769
+weight = 0.474
+width = 5.58e-4
+
+[[instrument.line]]
+wavelength = 1.5443873
+weight = 1.53
+width = 4.87e-4
+
+[[instrument.line]]
+wavelength = 1.5446782
+weight = 0.754
+width = 6.30e-4
+
+[model]
+background_terms = 8
+max_iterations = 200
+
+[[phase]]
+name = "LaB6"
+cif = "LaB6.cif"
+
+[[stage]]
+free = ["pattern/background/*"]
+
+[[stage]]
+free = ["LaB6/a", "pattern/displacement"]
+
+[[stage]]
+free = ["pattern/W", "pattern/X", "pattern/Y"]
+
+[[stage]]
+free = ["pattern/U", "pattern/V"]
+
+[[stage]]
+free = ["pattern/S_L"]
+
+[parameters]
+"pattern/H_L" = { tie = "pattern/S_L" }
