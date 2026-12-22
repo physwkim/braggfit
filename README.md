@@ -235,6 +235,7 @@ coefficients of the form factor and the name of its ion, not the table. `magneti
 `<phase>/magnetic_U`, `_W`, `_X`, `_Y` and `_shift` for the magnetic lines alone. `satellite_widths = true`, also with
 `[phase.modulated]`, adds `<phase>/satellite_size1`, `…2`: 1000/D (Å⁻¹) of the length D over which a wave keeps its
 phase, one for each k or for each harmonic, which broadens the satellites alone.
+In the window and in `set_model` these are the corrections `magnetic_lines` and `satellite_size`.
 
 A magnetic refinement starts from a nuclear one whose scale, cell and widths have converged. The scale stays free: the
 moment is measured against it. No table of magnetic form factors is shipped, because its licence is not settled;

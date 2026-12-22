@@ -20,6 +20,7 @@ pub fn corrections() -> Vec<Value> {
         json!("wavelength"),
         json!({ "line_widths": { "line": 1 } }),
         json!({ "magnetic_lines": { "phase": 0 } }),
+        json!({ "satellite_size": { "phase": 0 } }),
         json!({ "march": {
             "phase": 0, "direction": [0, 0, 1], "axis": "scattering_vector", "r": 0.8,
         } }),
