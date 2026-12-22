@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::Phase;
-use crate::terms::{Effect, Parameter, Ray};
+use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
 
 /// Å per electron: the classical electron radius of CODATA 2022.
 pub const ELECTRON: f64 = 2.817_940_320_5e-5;
@@ -32,8 +32,6 @@ pub struct Extinction {
     phase: usize,
     name: String,
     model: ExtinctionModel,
-    /// Å per unit of the structure factor.
-    unit: f64,
     start: f64,
 }
 
@@ -46,21 +44,20 @@ pub struct Extinguished {
 }
 
 impl Extinction {
-    /// `index` is the position of `phase` in [`crate::Setup::phases`]; `unit` is [`ELECTRON`] or
-    /// [`FEMTOMETRE`], whatever the structure factors are in.
+    /// `index` is the position of `phase` in [`crate::Setup::phases`].
     #[must_use]
-    pub fn new(index: usize, phase: &Phase, model: ExtinctionModel, unit: f64, start: f64) -> Self {
+    pub fn new(index: usize, phase: &Phase, model: ExtinctionModel, start: f64) -> Self {
         Self {
             phase: index,
             name: format!("{}/extinction", phase.name),
             model,
-            unit,
             start,
         }
     }
+}
 
-    #[must_use]
-    pub fn parameters(&self) -> Vec<Parameter> {
+impl Term for Extinction {
+    fn parameters(&self) -> Vec<Parameter> {
         vec![Parameter {
             limits: [0.0, f64::INFINITY],
             intensity_only: true,
@@ -68,10 +65,33 @@ impl Extinction {
         }]
     }
 
-    /// `square` is |F|² of the conventional cell for one reflection, without its multiplicity;
-    /// `None` for the other phases.
-    #[must_use]
-    pub fn factor(&self, ray: &Ray, square: f64, values: &[f64]) -> Option<Extinguished> {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::Extinction {
+            phase: self.phase,
+            model: self.model,
+            start: self.start,
+        })
+    }
+
+    fn warnings(&self, _: [f64; 2]) -> Vec<String> {
+        match self.model {
+            ExtinctionModel::Sabine => vec![format!(
+                "{}: UNVERIFIED: the extinction formula of Sabine has not been compared with \
+                 published values; it is for neutrons, or X-rays polarised perpendicular to the \
+                 plane of diffraction",
+                self.name
+            )],
+            ExtinctionModel::Empirical => Vec::new(),
+        }
+    }
+
+    fn extinction(
+        &self,
+        ray: &Ray,
+        square: f64,
+        unit: f64,
+        values: &[f64],
+    ) -> Option<Extinguished> {
         if ray.phase != self.phase {
             return None;
         }
@@ -97,7 +117,7 @@ impl Extinction {
             }
             ExtinctionModel::Sabine => {
                 let (volume, by_cell) = volume(ray.cell);
-                let rate = (wavelength * self.unit * MICROMETRE / volume).powi(2);
+                let rate = (wavelength * unit * MICROMETRE / volume).powi(2);
                 let x = rate * square * values[0];
                 let (laue, d_laue) = laue(x);
                 let bragg = (1.0 + x).sqrt().recip();
@@ -189,8 +209,8 @@ mod tests {
         }
     }
 
-    fn extinction(model: ExtinctionModel, unit: f64) -> Extinction {
-        Extinction::new(1, &phase(), model, unit, 0.0)
+    fn extinction(model: ExtinctionModel) -> Extinction {
+        Extinction::new(1, &phase(), model, 0.0)
     }
 
     /// The integral of the generating function, by a rule that converges exponentially.
@@ -216,13 +236,14 @@ mod tests {
 
     #[test]
     fn weak_and_strong_extinction_have_their_limits() {
-        let sabine = extinction(ExtinctionModel::Sabine, ELECTRON);
+        let sabine = extinction(ExtinctionModel::Sabine);
         let (volume, _) = volume(ray(20.0).cell);
         // A path that makes x = 1 for this reflection.
         let square = 2500.0;
         let path = volume / (1.3 * ELECTRON * MICROMETRE * 50.0);
         let at = |two_theta, times: f64| {
-            let found = sabine.factor(&ray(two_theta), square, &[times * path * path]);
+            let found =
+                sabine.extinction(&ray(two_theta), square, ELECTRON, &[times * path * path]);
             found.unwrap().factor.value
         };
         assert_eq!(at(40.0, 0.0), 1.0);
@@ -237,8 +258,10 @@ mod tests {
         let laue = (2.0 / std::f64::consts::PI).sqrt() * root;
         assert!((at(90.0, 1.0e8) / (0.5 * (laue + root)) - 1.0).abs() < 1.0e-7);
 
-        let empirical = extinction(ExtinctionModel::Empirical, ELECTRON);
-        let own = empirical.factor(&ray(30.0), square, &[0.7]).unwrap();
+        let empirical = extinction(ExtinctionModel::Empirical);
+        let own = empirical
+            .extinction(&ray(30.0), square, ELECTRON, &[0.7])
+            .unwrap();
         let expected = (1.0 + 0.001 * 0.7 * square * 1.3f64.powi(3) / 0.5).powf(-0.5);
         assert!((own.factor.value - expected).abs() < 1.0e-14);
     }
@@ -251,7 +274,7 @@ mod tests {
             (ExtinctionModel::Sabine, FEMTOMETRE, 40.0),
             (ExtinctionModel::Empirical, ELECTRON, 0.4),
         ] {
-            let own = extinction(model, unit);
+            let own = extinction(model);
             for two_theta in [12.0, 75.0, 140.0] {
                 // 2θ, |F|², the parameter, the cell
                 let start = ray(two_theta);
@@ -263,7 +286,7 @@ mod tests {
                         cell: std::array::from_fn(|i| all[3 + i]),
                         ..start.clone()
                     };
-                    own.factor(&ray, all[1], &all[2..3]).unwrap()
+                    own.extinction(&ray, all[1], unit, &all[2..3]).unwrap()
                 };
                 let found = at(&all);
                 let effect = &found.factor;
@@ -295,12 +318,12 @@ mod tests {
 
     #[test]
     fn other_phases_are_left_alone() {
-        let own = extinction(ExtinctionModel::Sabine, ELECTRON);
+        let own = extinction(ExtinctionModel::Sabine);
         let other = Ray {
             phase: 0,
             ..ray(30.0)
         };
-        assert!(own.factor(&other, 100.0, &[1.0]).is_none());
+        assert!(own.extinction(&other, 100.0, ELECTRON, &[1.0]).is_none());
         let [parameter] = &own.parameters()[..] else {
             panic!("one parameter");
         };

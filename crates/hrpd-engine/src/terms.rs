@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Line, Phase, Setup};
 use crate::pattern::execution;
 use crate::{
-    Capillary, Distribution, EngineError, ExtraSize, Harmonics, HklShift, HklShifts, March, Plate,
-    Radiation, ResolutionFile, Roughness, Size, SizeShape, Strain, TextureAxis, upstream,
+    Capillary, Distribution, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize,
+    Harmonics, HklShift, HklShifts, March, Plate, Radiation, ResolutionFile, Roughness, Size,
+    SizeShape, Strain, TextureAxis, upstream,
 };
 
 /// Largest axial span, in FWHM, that PhaseSmith's fixed 48-point quadrature of the
@@ -160,6 +161,12 @@ pub enum TermSpec {
         phase: usize,
         shifts: Vec<HklShift>,
     },
+    /// [`Extinction::new`]
+    Extinction {
+        phase: usize,
+        model: ExtinctionModel,
+        start: f64,
+    },
     /// [`ResolutionFile::new`]
     ResolutionFile {
         text: String,
@@ -219,6 +226,11 @@ impl TermSpec {
                 phase: index,
                 ref shifts,
             } => Arc::new(HklShifts::new(index, phase(index)?, shifts)?),
+            Self::Extinction {
+                phase: index,
+                model,
+                start,
+            } => Arc::new(Extinction::new(index, phase(index)?, model, start)),
             Self::ResolutionFile {
                 ref text,
                 res,
@@ -245,6 +257,19 @@ pub trait Term: Debug + Send + Sync {
 
     /// Multiplies the integrated intensity.
     fn intensity(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
+        None
+    }
+
+    /// Multiplies the integrated intensity too, by the strength of the reflection itself. `square`
+    /// is |F|² of the conventional cell in the square of a `unit` given in Å; `None` for the
+    /// phases it is not about.
+    fn extinction(
+        &self,
+        _ray: &Ray,
+        _square: f64,
+        _unit: f64,
+        _values: &[f64],
+    ) -> Option<Extinguished> {
         None
     }
 
@@ -448,6 +473,27 @@ impl Terms {
             match term.intensity(ray, &values[own.clone()]) {
                 Some(factor) => total.times(&factor, own),
                 None => total,
+            }
+        })
+    }
+
+    /// `factor` of a line with |F|² = `square` after extinction, and by what a relative change of
+    /// |F|² has to be multiplied to be that of the intensity.
+    pub fn extinguish(
+        &self,
+        factor: Effect,
+        ray: &Ray,
+        square: f64,
+        unit: f64,
+        values: &[f64],
+    ) -> (Effect, f64) {
+        (self.terms.iter()).fold((factor, 1.0), |(factor, gain), (term, own)| {
+            match term.extinction(ray, square, unit, &values[own.clone()]) {
+                Some(own_part) => (
+                    factor.times(&own_part.factor, own),
+                    gain + square * own_part.by_square / own_part.factor.value,
+                ),
+                None => (factor, gain),
             }
         })
     }

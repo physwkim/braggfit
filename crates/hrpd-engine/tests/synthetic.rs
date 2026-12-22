@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Asymmetry, Capillary, Control, EngineError, Formula, Line, March, Outcome, Params,
-    PeakShape, Phase, Plate, Radiation, Roughness, Sampling, Setup, Split, State, Status,
-    Symmetric, TextureAxis, Weighting, lebail, rietveld,
+    Anomalous, Asymmetry, Capillary, Control, EngineError, Extinction, ExtinctionModel, Formula,
+    Line, March, Outcome, Params, PeakShape, Phase, Plate, Radiation, Roughness, Sampling, Setup,
+    Split, State, Status, Symmetric, TextureAxis, Weighting, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -45,7 +45,7 @@ const LAB6_TRUTH: [(&str, f64); 10] = [
     ("pattern/background/1", -15.0),
 ];
 
-fn start_offset(name: &str) -> f64 {
+fn start_offset(name: &str, truth: f64) -> f64 {
     match name {
         "g/scale" | "h/scale" => 2.0e-5,
         "h/a" => 0.001,
@@ -59,6 +59,7 @@ fn start_offset(name: &str) -> f64 {
         "pattern/U" | "pattern/V" => 0.001,
         "pattern/W" => 0.001,
         "pattern/X" | "pattern/Y" => 0.008,
+        "g/extinction" => 0.5 * truth,
         "pattern/muR" => 0.3,
         "pattern/mu" => 5.0,
         "pattern/zero" => -0.02,
@@ -70,7 +71,7 @@ fn start_offset(name: &str) -> f64 {
 
 fn exact_tolerance(name: &str, truth: f64) -> f64 {
     match name {
-        "g/scale" | "h/scale" => 1e-4 * truth,
+        "g/scale" | "h/scale" | "g/extinction" => 1e-4 * truth,
         "h/a" => 1e-6,
         "h/W" | "h/wider_W" | "pattern/eta_slope" => 1e-5,
         "pattern/eta" | "h/eta" | "h/eta_right" | "pattern/m" => 1e-4,
@@ -157,7 +158,7 @@ fn setup_and_start(case: &Case, truth: &[f64], seed: Option<u64>) -> (Setup, Par
         if matches!(param.state, State::Tied(_)) {
             continue;
         }
-        param.value = value + start_offset(name);
+        param.value = value + start_offset(name, value);
         param.state = State::Free {
             min: None,
             max: None,
@@ -247,6 +248,47 @@ const CAPILLARY: Case = Case {
         ("g/c", 8.0013),
         ("g/Pb1/uiso", 0.012),
         ("pattern/muR", 1.5),
+        ("pattern/W", 0.003),
+        ("pattern/zero", 0.031),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const EXTINCTION: Case = Case {
+    prepare: |setup| {
+        let model = ExtinctionModel::Empirical;
+        setup.terms = vec![Arc::new(Extinction::new(0, &setup.phases[0], model, 0.0))];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/extinction", 0.02),
+        ("pattern/W", 0.003),
+        ("pattern/zero", 0.031),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const SABINE: Case = Case {
+    prepare: |setup| {
+        setup.radiation = Radiation::Neutron;
+        let model = ExtinctionModel::Sabine;
+        setup.terms = vec![Arc::new(Extinction::new(0, &setup.phases[0], model, 0.0))];
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/extinction", 2.0e4),
         ("pattern/W", 0.003),
         ("pattern/zero", 0.031),
         ("pattern/background/0", 80.0),
@@ -592,6 +634,22 @@ fn capillary_recovers_the_truth() {
 #[test]
 fn capillary_pulls_are_standard_normal() {
     pulls_are_standard_normal(&CAPILLARY, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn extinction_recovers_the_truth() {
+    recovers_the_truth(&EXTINCTION);
+    recovers_the_truth(&SABINE);
+}
+
+#[test]
+fn extinction_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&EXTINCTION, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn sabine_extinction_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&SABINE, [0.432, 0.705, 1.316]);
 }
 
 #[test]

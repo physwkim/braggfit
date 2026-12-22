@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Anomalous, BackgroundSpec, ExtraSize, Formula, HklRule, HklShift, Interpolation, Line, Member,
-    SizeShape, State, TermSpec, TextureAxis,
+    Anomalous, BackgroundSpec, ExtinctionModel, ExtraSize, Formula, HklRule, HklShift,
+    Interpolation, Line, Member, SizeShape, State, TermSpec, TextureAxis,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -82,6 +82,11 @@ fn everything() -> Project {
         TermSpec::HklShifts {
             phase: 0,
             shifts: vec![HklShift::Cosine([0, 0, 1]), HklShift::Form(2)],
+        },
+        TermSpec::Extinction {
+            phase: 0,
+            model: ExtinctionModel::Empirical,
+            start: 0.02,
         },
         TermSpec::ResolutionFile {
             text: LAW.into(),

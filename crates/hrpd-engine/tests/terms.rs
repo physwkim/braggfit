@@ -133,6 +133,11 @@ fn a_term_gives_back_what_it_was_made_from() {
                 HklShift::Form(2),
             ],
         },
+        TermSpec::Extinction {
+            phase: 0,
+            model: ExtinctionModel::Sabine,
+            start: 0.5,
+        },
         TermSpec::ResolutionFile {
             text: "One line\n0.02 -0.01 0.01 0.01 0.02 0\n0.02 -0.01 0.01 0.01 0.02 0\n".into(),
             res: 1,

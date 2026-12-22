@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Author, Command, Origin, ProjectError, Snapshot};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.

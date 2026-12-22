@@ -26,7 +26,7 @@ use crate::terms::{
     Condition, Effect, Parameter, Peaks as ShapePeaks, Profile, PseudoVoigt, Ray, Shape, Terms,
     Widths,
 };
-use crate::{EngineError, Radiation, anomalous, neutron, upstream};
+use crate::{ELECTRON, EngineError, FEMTOMETRE, Radiation, anomalous, neutron, upstream};
 
 /// Free cell lengths stay within this fraction of their value, angles within one degree.
 const LATTICE_RANGE: f64 = 0.01;
@@ -341,6 +341,8 @@ struct Peaks {
     /// times |F|², or the extracted intensity at unit scale.
     factor: Vec<Effect>,
     strength: Vec<f64>,
+    /// Relative change of the intensity per relative change of |F|², at constant factor.
+    gain: Vec<f64>,
     /// One per phase.
     scale: Vec<f64>,
     /// Of the Bragg angle 2θ (degrees).
@@ -1029,7 +1031,8 @@ impl<'a> Model<'a> {
             // Area and arc of a line.
             let draw = |r: usize, l: usize, ray: &Ray| -> Result<Option<(f64, Arc)>, EngineError> {
                 let weight = scale * ray.line.weight / reference.weight * strength(l)[r];
-                let area = weight * self.terms.intensity(ray, &at.terms).value;
+                let factor = self.terms.intensity(ray, &at.terms);
+                let area = weight * self.extinguish(factor, ray, strength(l)[r], r, &at).0.value;
                 let Some(placed) = self.place(ray.clone(), &at) else {
                     return Ok(None);
                 };
@@ -1492,6 +1495,23 @@ impl<'a> Model<'a> {
         })
     }
 
+    /// [`Terms::extinguish`] for a reflection of this multiplicity × |F|².
+    fn extinguish(
+        &self,
+        factor: Effect,
+        ray: &Ray,
+        strength: f64,
+        r: usize,
+        at: &Values,
+    ) -> (Effect, f64) {
+        let square = strength / self.phases[ray.phase].multiplicity[r] as f64;
+        let unit = match self.setup.radiation {
+            Radiation::XRay { .. } => ELECTRON,
+            Radiation::Neutron => FEMTOMETRE,
+        };
+        (self.terms).extinguish(factor, ray, square, unit, &at.terms)
+    }
+
     fn peaks(
         &self,
         params: &Params,
@@ -1541,6 +1561,14 @@ impl<'a> Model<'a> {
                         }
                     }
                     .scaled(weight);
+                    let strength = match intensities {
+                        Intensities::Structure => structures[p][self.phases[p].set[l]].intensity[r],
+                        Intensities::Extracted(values) => values[self.phases[p].first + r],
+                    };
+                    let (factor, gain) = match intensities {
+                        Intensities::Structure => self.extinguish(factor, &ray, strength, r, &at),
+                        Intensities::Extracted(_) => (factor, 1.0),
+                    };
                     let layers = match self.terms.depth(&ray, &at.terms) {
                         None => vec![(factor, shift)],
                         Some((depth, own)) => (self.layers.iter())
@@ -1548,10 +1576,6 @@ impl<'a> Model<'a> {
                                 Terms::in_layer(&factor, &shift, &depth.layer(x, w), &own)
                             })
                             .collect(),
-                    };
-                    let strength = match intensities {
-                        Intensities::Structure => structures[p][self.phases[p].set[l]].intensity[r],
-                        Intensities::Extracted(values) => values[self.phases[p].first + r],
                     };
                     for (factor, shift) in layers {
                         let position = ray.two_theta + shift.value;
@@ -1570,6 +1594,7 @@ impl<'a> Model<'a> {
                         peaks.shift.push(shift);
                         peaks.intensity.push(scale * factor.value * strength);
                         peaks.strength.push(strength);
+                        peaks.gain.push(gain);
                         peaks.set.push(self.phases[p].set[l]);
                         peaks.owner.push((p, r));
                         peaks.factor.push(factor);
@@ -2032,7 +2057,8 @@ impl<'a> Model<'a> {
                             by_lattice(&factor.by_cell, p, j) + factor.by_two_theta * d_bragg;
                         (
                             peaks.scale[p]
-                                * (d_factor * peaks.strength[peak] + factor.value * structure),
+                                * (d_factor * peaks.strength[peak]
+                                    + factor.value * peaks.gain[peak] * structure),
                             d_bragg * (1.0 + shift.by_two_theta) + by_lattice(&shift.by_cell, p, j),
                         )
                     });
@@ -2044,7 +2070,10 @@ impl<'a> Model<'a> {
                 | Slot::UIso(p, _)
                 | Slot::UAniso(p, ..) => accumulate(p, &|peak, p, r| {
                     (
-                        peaks.scale[p] * peaks.factor[peak].value * structural(peak, p, r, slot),
+                        peaks.scale[p]
+                            * peaks.factor[peak].value
+                            * peaks.gain[peak]
+                            * structural(peak, p, r, slot),
                         0.0,
                     )
                 }),
@@ -2131,7 +2160,9 @@ mod tests {
     use super::*;
     use crate::made::Made;
     use crate::shapes::{Asymmetry, Split, Symmetric};
-    use crate::{Line, Sampling, Weighting, calculate, initial_parameters};
+    use crate::{
+        Extinction, ExtinctionModel, Line, Sampling, Weighting, calculate, initial_parameters,
+    };
 
     fn setup(sampling: Sampling) -> Setup {
         let points = if sampling == Sampling::Point {
@@ -2466,7 +2497,13 @@ mod tests {
         data.two_theta.truncate(300);
         data.intensity.truncate(300);
         let phase = &setup.phases[0];
-        let terms: [Arc<dyn crate::Term>; 8] = [
+        let terms: [Arc<dyn crate::Term>; 9] = [
+            Arc::new(crate::Extinction::new(
+                0,
+                phase,
+                ExtinctionModel::Empirical,
+                0.4,
+            )),
             Arc::new(crate::Strain::new(0, phase, 2.0e-3, 0.4).unwrap()),
             Arc::new(crate::Size::new(0, phase, 600.0, 0.6, shape, &extra).unwrap()),
             Arc::new(crate::HklShifts::new(0, phase, &shifts).unwrap()),
@@ -2674,6 +2711,31 @@ mod tests {
             let mut setup = setup(Sampling::Point);
             let march = crate::March::new(0, &setup.phases[0], [1, 0, 2], axis, 0.6).unwrap();
             setup.terms.push(Arc::new(march));
+            check_setup(&setup, &Intensities::Structure, true);
+        }
+    }
+
+    #[test]
+    fn extinction_derivatives_match_finite_differences() {
+        for (model, radiation, start) in [
+            (ExtinctionModel::Sabine, Radiation::Neutron, 1.0e4),
+            (ExtinctionModel::Sabine, setup(BINS).radiation, 4.0),
+            (ExtinctionModel::Empirical, setup(BINS).radiation, 0.02),
+        ] {
+            let mut setup = setup(BINS);
+            setup.radiation = radiation;
+            let phase = &setup.phases[0];
+            let plain = started(&setup);
+            let without = calculate(&setup, &plain).unwrap().calculated;
+            setup
+                .terms
+                .push(Arc::new(Extinction::new(0, phase, model, start)));
+            let mut params = started(&setup);
+            params.get_mut("g/scale").unwrap().value = plain["g/scale"].value;
+            let with = calculate(&setup, &params).unwrap().calculated;
+            let top = |y: &[f64]| y.iter().fold(0.0f64, |m, v| m.max(*v));
+            let left = top(&with) / top(&without);
+            assert!((0.2..0.95).contains(&left), "{model:?} {start}: {left}");
             check_setup(&setup, &Intensities::Structure, true);
         }
     }

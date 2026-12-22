@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Anomalous, Background, Capillary, Debye, EngineError, Experiment, ExtraSize, Formula,
-    Harmonics, HklShift, HklShifts, Interpolation, Line, March, Measured, Member, PeakShape, Phase,
-    Plate, Points, Radiation, ResolutionFile, Roughness, Sampling, Setup, Size, SizeShape, State,
-    Strain, Term, TextureAxis, Weighting,
+    Anomalous, Background, Capillary, Debye, EngineError, Experiment, Extinction, ExtinctionModel,
+    ExtraSize, Formula, Harmonics, HklShift, HklShifts, Interpolation, Line, March, Measured,
+    Member, PeakShape, Phase, Plate, Points, Radiation, ResolutionFile, Roughness, Sampling, Setup,
+    Size, SizeShape, State, Strain, Term, TextureAxis, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
@@ -378,6 +378,7 @@ struct PhaseFile {
     /// Shifts by reflection indices.
     #[serde(default)]
     shifts: Vec<HklShift>,
+    extinction: Option<ExtinctionEntry>,
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
@@ -415,6 +416,15 @@ struct SizeEntry {
 
 fn sphere() -> SizeShape {
     SizeShape::Harmonics(0)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtinctionEntry {
+    model: ExtinctionModel,
+    /// Value of the parameter to start from.
+    #[serde(default)]
+    start: f64,
 }
 
 #[derive(Deserialize)]
@@ -579,6 +589,9 @@ impl Input {
             }
             if !entry.shifts.is_empty() {
                 terms.push(Arc::new(HklShifts::new(index, phase, &entry.shifts)?));
+            }
+            if let Some(ExtinctionEntry { model, start }) = entry.extinction {
+                terms.push(Arc::new(Extinction::new(index, phase, model, start)));
             }
             if let Some(MarchEntry { direction, r }) = entry.march {
                 let axis = axis("march")?;
@@ -1014,6 +1027,7 @@ mod tests {
                 { rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } },
             ] }
             shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
+            extinction = { model = "empirical", start = 0.1 }
             [specimen.capillary]
             "#)
         .unwrap();
@@ -1038,6 +1052,11 @@ mod tests {
             TermSpec::HklShifts {
                 phase: 0,
                 shifts: vec![HklShift::Cosine([0, 0, 1]), HklShift::Form(2)],
+            },
+            TermSpec::Extinction {
+                phase: 0,
+                model: ExtinctionModel::Empirical,
+                start: 0.1,
             },
         ];
         assert_eq!(found, expected);

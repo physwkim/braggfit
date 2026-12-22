@@ -90,6 +90,7 @@ strain = { start = 1e-3, mixing = 0.5 }      # Stephens (1999): PbSO4/s400, …,
 size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/size_…, PbSO4/size_mixing
 shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
+extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
 ```
 
 `mixing` is the Lorentzian share, `start` the strain Δd/d (rms) in every direction to start from. `size` takes `shape = { harmonics = 4 }`
@@ -99,6 +100,10 @@ or `"quadratic"` for a size that depends on the direction, and `extra`, a list o
 form of that degree in h k l. A fit with `texture_order` prints the texture index and the lowest density of the
 distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
 `size` and X or an isotropic P.
+
+`extinction` divides |F|² by (1 + 0.001 X |F|² λ³ / sin 2θ)^½ with `model = "empirical"`. `model = "sabine"` is the
+formula of Sabine (1988), whose parameter is the squared path through a crystallite (µm²); it has not been compared with
+published values, and every fit with it says so.
 
 `resolution = { file = "instrument.irf", res = 1 }` under `[instrument]` adds the widths of a resolution file to
 those of the sample; `bank` counts from 0, and `wavelengths = [λ1, λ2]` says which lines two sets of constants are for.
