@@ -96,7 +96,7 @@ struct SiteModel {
 
 enum Scattering {
     XRay(FormFactors),
-    /// Length (fm) by site, the same at every angle.
+    /// Real part of the length (fm) by site, the same at every angle.
     Neutron(Vec<f64>),
 }
 
@@ -130,7 +130,7 @@ struct PhaseModel {
     lattice_names: Vec<String>,
     sites: Vec<SiteModel>,
     scattering: Scattering,
-    /// f′ and f″ by site, each set once.
+    /// f′ and f″ by site, each set once; for neutrons 0 and b″ (fm).
     anomalous: Vec<Vec<[f64; 2]>>,
     /// Index in `anomalous` for every emission line.
     set: Vec<usize>,
@@ -489,15 +489,22 @@ impl PhaseModel {
             .map(|n| n.trim_end_matches("_angstrom").trim_end_matches("_deg"))
             .map(|n| format!("{}/{n}", phase.name))
             .collect();
+        let constant = |values: Vec<[f64; 2]>| anomalous::Resolved {
+            values: vec![values; setup.lines.len()],
+            warnings: Vec::new(),
+        };
+        let mut lengths = Vec::new();
         let anomalous::Resolved {
             values,
             mut warnings,
         } = match setup.radiation {
-            Radiation::XRay { .. } if fixed.is_none() => anomalous::resolve(phase, &setup.lines)?,
-            _ => anomalous::Resolved {
-                values: vec![vec![[0.0; 2]; atoms.len()]; setup.lines.len()],
-                warnings: Vec::new(),
-            },
+            _ if fixed.is_some() => constant(vec![[0.0; 2]; atoms.len()]),
+            Radiation::XRay { .. } => anomalous::resolve(phase, &setup.lines)?,
+            Radiation::Neutron => {
+                let known = neutron::lengths(phase)?;
+                lengths.extend(known.iter().map(|length| length.real));
+                constant(known.iter().map(|b| [0.0, b.imaginary.abs()]).collect())
+            }
         };
         warnings.extend(adapted(phase)?);
         let mut anomalous: Vec<Vec<[f64; 2]>> = Vec::new();
@@ -510,12 +517,11 @@ impl PhaseModel {
         });
         let set = set.collect();
         let scattering = match setup.radiation {
-            _ if fixed.is_some() => Scattering::Neutron(Vec::new()),
-            Radiation::XRay { .. } => {
+            Radiation::XRay { .. } if fixed.is_none() => {
                 let species = species(phase, &mut warnings);
                 Scattering::XRay(FormFactors::new(phase, species)?)
             }
-            Radiation::Neutron => Scattering::Neutron(neutron::lengths(phase)?),
+            _ => Scattering::Neutron(lengths),
         };
         Ok(Self {
             fixed: fixed.transpose()?,
@@ -2991,18 +2997,61 @@ mod tests {
         check_setup(&setup, &Intensities::Structure, true);
     }
 
-    /// Half the sum of |F|² of the Friedel mates, atom by atom, for each emission line.
+    /// As large an imaginary part as that of natural gadolinium, on two of the four atoms.
+    fn absorbing(imaginary: [f64; 2]) -> Setup {
+        let mut setup = setup(Sampling::Point);
+        setup.radiation = Radiation::Neutron;
+        setup.phases[0].anomalous = crate::Anomalous::default();
+        setup.phases[0].lengths = [
+            ("Pb1".into(), [6.5, imaginary[0]].into()),
+            ("O1".into(), [-3.0, imaginary[1]].into()),
+        ]
+        .into();
+        setup
+    }
+
+    #[test]
+    fn complex_length_derivatives_match_finite_differences() {
+        check_setup(&absorbing([13.82, 5.0]), &Intensities::Structure, true);
+        let mut tensors = absorbing([13.82, 5.0]);
+        tensors.phases[0]
+            .set_anisotropic(|label| label != "S1")
+            .unwrap();
+        check_setup(&tensors, &Intensities::Structure, true);
+    }
+
     #[test]
     fn anomalous_intensities_match_a_direct_sum() {
-        let setup = scattering(setup(Sampling::Point));
-        let params = initial_parameters(&setup).unwrap();
-        let model = (Model::new(&setup).unwrap())
+        matches_a_direct_sum(&scattering(setup(Sampling::Point)), &[0, 1]);
+    }
+
+    #[test]
+    fn complex_length_intensities_match_a_direct_sum() {
+        matches_a_direct_sum(&absorbing([13.82, 5.0]), &[0, 0]);
+    }
+
+    /// Both ways to print an absorber may stand in one list.
+    #[test]
+    fn the_sign_of_an_imaginary_part_does_not_matter() {
+        let y = |setup: &Setup| {
+            let params = initial_parameters(setup).unwrap();
+            calculate(setup, &params).unwrap().calculated
+        };
+        let expected = y(&absorbing([13.82, 5.0]));
+        assert_eq!(y(&absorbing([-13.82, 5.0])), expected);
+        assert_ne!(y(&absorbing([0.0, 0.0])), expected);
+    }
+
+    /// Half the sum of |F|² of the Friedel mates, atom by atom, for each emission line.
+    fn matches_a_direct_sum(setup: &Setup, sets: &[usize]) {
+        let params = initial_parameters(setup).unwrap();
+        let model = (Model::new(setup).unwrap())
             .with_reflections(&params)
             .unwrap();
         let phase = &model.phases[0];
         let (d, _) = spacing(phase, &model.lattice_values(0, &params).unwrap()).unwrap();
         let structures = model.structures(0, &d, &params).unwrap();
-        assert_eq!(phase.set, [0, 1]);
+        assert_eq!(phase.set, sets);
         let sites = setup.phases[0].sites();
         // P 2₁2₁2₁: x,y,z; ½−x,−y,½+z; −x,½+y,½−z; ½+x,½−y,−z.
         let images = |[x, y, z]: [f64; 3]| {

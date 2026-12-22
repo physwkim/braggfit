@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::displacement;
 use crate::form_factors::FormFactor;
+use crate::neutron::ScatteringLength;
 use crate::restraints::{Covariance, Restrained};
 use crate::{
     Anomalous, Background, Distribution, EngineError, Formula, Listing, PeakShape, RFactors, Term,
@@ -33,7 +34,7 @@ pub struct Phase {
     /// X-ray form factors by site label, in place of the tabulated ones.
     pub form_factors: BTreeMap<String, FormFactor>,
     /// Coherent neutron scattering lengths (fm) by site label, in place of the tabulated ones.
-    pub lengths: BTreeMap<String, f64>,
+    pub lengths: BTreeMap<String, ScatteringLength>,
     /// Parameters U, V, W, X, Y of this phase alone, which add to those of the pattern.
     pub own_widths: bool,
     /// Diameter of the particles, taken as uniform spheres. Given for every phase of a mixture it

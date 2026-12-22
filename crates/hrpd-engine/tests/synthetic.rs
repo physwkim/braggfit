@@ -403,6 +403,26 @@ const SABINE: Case = Case {
     ..RIETVELD
 };
 
+const ABSORBER: Case = Case {
+    prepare: |setup| {
+        setup.radiation = Radiation::Neutron;
+        setup.phases[0].lengths = [("Pb1".into(), [6.5, -13.82].into())].into();
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("pattern/W", 0.003),
+        ("pattern/zero", 0.031),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// Three counts at most points.
 const COUNTED: Case = Case {
     prepare: |setup| setup.weighting = Some(Weighting::Likelihood),
@@ -1049,6 +1069,16 @@ fn extinction_recovers_the_truth() {
 #[test]
 fn extinction_pulls_are_standard_normal() {
     pulls_are_standard_normal(&EXTINCTION, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn complex_lengths_recover_the_truth() {
+    recovers_the_truth(&ABSORBER);
+}
+
+#[test]
+fn complex_length_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&ABSORBER, [0.432, 0.705, 1.316]);
 }
 
 #[test]

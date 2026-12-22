@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Anomalous, BackgroundSpec, Body, Experiment, FormFactor, Line, Listing, Member, Params,
-    PeakShape, Phase, Radiation, Restraint, Sampling, Setup, Site, TermSpec, Weighting,
+    PeakShape, Phase, Radiation, Restraint, Sampling, ScatteringLength, Setup, Site, TermSpec,
+    Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -110,7 +111,7 @@ struct SavedPhase {
     cell: [f64; 6],
     sites: Vec<Site>,
     anomalous: Anomalous,
-    lengths: BTreeMap<String, f64>,
+    lengths: BTreeMap<String, ScatteringLength>,
     own_widths: bool,
     particle_um: Option<f64>,
     /// Since version 2.

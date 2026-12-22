@@ -9,7 +9,8 @@ use hrpd_engine::{
     ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image,
     Internal, Interpolation, Line, Link, Listing, March, Measured, Member, Offset, PeakShape,
     Phase, Plate, Points, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling,
-    Setup, Size, SizeShape, State, Strain, Term, TextureAxis, Tls, Wavelength, Weighting,
+    ScatteringLength, Setup, Size, SizeShape, State, Strain, Term, TextureAxis, Tls, Wavelength,
+    Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project, Reply};
@@ -657,9 +658,10 @@ struct PhaseFile {
     /// For X-rays, by atom: `{ O1 = { gaussians = { terms = [[a, b], …], constant = c } } }`, or
     /// `{ table = [[sin θ/λ, f], …] }`, in place of those of the built-in table.
     form_factors: Option<BTreeMap<String, FormFactor>>,
-    /// For neutrons: coherent scattering lengths (fm) by atom, `{ Li1 = -2.22 }`, in place of
+    /// For neutrons: coherent scattering lengths (fm) by atom, `{ Li1 = -2.22 }` or for an
+    /// absorber `{ Gd1 = [6.5, -13.82] }` with its imaginary part, in place of
     /// those of the built-in table.
-    lengths: Option<BTreeMap<String, f64>>,
+    lengths: Option<BTreeMap<String, ScatteringLength>>,
     march: Option<MarchEntry>,
     /// Even degree up to which harmonics describe the preferred orientation.
     texture_order: Option<usize>,
@@ -1461,10 +1463,11 @@ mod tests {
             toml::from_str::<Input>(&format!("{text}\n{phase}"))?.project(&directory)
         };
         let neutron = "radiation = \"neutron\"";
-        let given = project(neutron, "lengths = { Pb1 = 9.5 }").unwrap();
+        let given = project(neutron, "lengths = { Pb1 = 9.5, O1 = [5.8, -0.1] }").unwrap();
         let setup = &given.snapshot().experiment.patterns[0].setup;
         assert_eq!(setup.radiation, Radiation::Neutron);
-        assert_eq!(setup.phases[0].lengths["Pb1"], 9.5);
+        assert_eq!(setup.phases[0].lengths["Pb1"], 9.5.into());
+        assert_eq!(setup.phases[0].lengths["O1"], [5.8, -0.1].into());
         let factors = "form_factors = { S1 = { table = [[0, 16], [2, 1]] }, \
                        Pb1 = { gaussians = { terms = [[70, 3]], constant = 1 } } }";
         let given = project(polarization, factors).unwrap();
@@ -1752,7 +1755,7 @@ mod tests {
         assert_eq!((x.weight, n.weight), (1.0, 2.0));
         let (x, n) = (&x.setup.phases[0], &n.setup.phases[0]);
         assert!(x.anomalous.table && x.lengths.is_empty());
-        assert!(!n.anomalous.table && n.lengths["Pb1"] == 9.5);
+        assert!(!n.anomalous.table && n.lengths["Pb1"] == 9.5.into());
     }
 
     #[test]

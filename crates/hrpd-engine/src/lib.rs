@@ -53,6 +53,7 @@ pub use model::{
     Control, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,
     Site, State, Status, Step, Texture, Value, Weighting,
 };
+pub use neutron::ScatteringLength;
 pub use offset::Offset;
 pub use plate::{Plate, Roughness};
 pub use refine::{

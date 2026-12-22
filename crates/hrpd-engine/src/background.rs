@@ -612,7 +612,7 @@ mod tests {
         for (a, b) in fourier_filter(&both, 0).iter().zip(&both) {
             assert!((a - b).abs() < 1e-11);
         }
-        assert_eq!(fourier_filter(&[], 5), []);
+        assert!(fourier_filter(&[], 5).is_empty());
         assert_eq!(fourier_filter(&[2.0], 5), [2.0]);
     }
 

@@ -120,6 +120,11 @@ fn everything() -> Project {
     let mut second = setup(40);
     second.phases[0].own_widths = true;
     second.weighting = Some(Weighting::Likelihood);
+    second.phases[0].lengths = [
+        ("O1".to_owned(), 5.803.into()),
+        ("Pb1".to_owned(), [0.1 + 0.2, -13.82].into()),
+    ]
+    .into();
     second.phases[0].form_factors = [
         (
             "Pb1",
