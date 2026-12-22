@@ -265,6 +265,23 @@ fn everything() -> Project {
                 max: None,
             },
         },
+        Command::SetAnomalous {
+            pattern: "one".into(),
+            phase: "g".into(),
+            anomalous: Anomalous {
+                table: true,
+                sites: [("O1".to_owned(), vec![[0.1 + 0.2, 0.03]])].into(),
+            },
+        },
+        Command::SetOwnWidths {
+            pattern: "one".into(),
+            phase: "g".into(),
+            own_widths: true,
+        },
+        Command::SetParticles {
+            pattern: "one".into(),
+            particle_um: [("g".to_owned(), 28.5)].into(),
+        },
     ] {
         project.execute(command).unwrap();
     }

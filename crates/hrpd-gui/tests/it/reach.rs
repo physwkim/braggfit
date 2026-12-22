@@ -102,6 +102,10 @@ fn body(screen: &mut Screen) {
 const RESOLUTION: &str = "Made up\n0.02 0 0.01 0.01 0.02 0\n0.02 0 0.01 0.01 0.02 0\n";
 const CURVE: &str = "O1: gaussians 7 10 + 1";
 const AXIAL: &str = "axial divergence first: axial";
+const ANOMALOUS: &str = "f′ and f″ first/g: anomalous";
+const PAIR: &str = "f′ f″ of an atom first/g: f′ f″";
+const WIDTHS: &str = "widths first/g: widths";
+const PARTICLES: &str = "particles (µm) first: particles";
 const LENGTH: &str = "scattering length first/g: length";
 
 #[test]
@@ -193,6 +197,7 @@ fn every_command_has_a_widget() {
     enters(&mut screen, AXIAL, "0.01 0.02");
     enters(&mut screen, AXIAL, "");
     chooses(&mut screen, "shape first: shape", "gaussian");
+    chooses(&mut screen, "shape first/g: shape", "gaussian");
     enters(&mut screen, "polynomial terms first: background terms", "3");
     let radius = "radius (mm) first: radius";
     enters(&mut screen, radius, "217.5");
@@ -230,6 +235,11 @@ fn every_command_has_a_widget() {
     enters(&mut screen, symmetry, "x,y,z; -x,y+1/2,-z");
     let curve = "scattering curve first/g: scattering";
     enters(&mut screen, curve, CURVE);
+    chooses(&mut screen, ANOMALOUS, "from the table");
+    enters(&mut screen, PAIR, "Pb1: -4 8.5");
+    chooses(&mut screen, WIDTHS, "own ones, added to those");
+    enters(&mut screen, PARTICLES, "g: 28");
+    enters(&mut screen, PARTICLES, "");
     chooses(&mut screen, "radiation first: radiation", "neutrons");
     enters(&mut screen, LENGTH, "O1: 5 - 2i");
     let sum = "sum: 1 g/Pb1/x + 1 g/S1/x = 0.55 ± 0.01";
@@ -406,6 +416,69 @@ fn a_body_a_curve_and_distances_are_shown() {
         assert!(screen.sees("no scattering curves for g in first"));
         screen.settle();
         screen.picture("history-atoms");
+    }
+}
+
+#[test]
+fn a_phase_takes_anomalous_scattering_widths_and_a_particle_size() {
+    for size in SIZES {
+        let folder = folder("phase");
+        let mut screen = Screen::opened("phase", &saved(&folder), size);
+        screen.click("Model");
+        let phase = |screen: &Screen| {
+            let snapshot = &screen.session().view().snapshot;
+            snapshot.experiment.patterns[0].setup.phases[0].clone()
+        };
+        chooses(&mut screen, ANOMALOUS, "from the table");
+        enters(&mut screen, PAIR, "Pb1: -4 8.5");
+        let now = phase(&screen).anomalous;
+        assert!(now.table);
+        assert_eq!(now.sites, [("Pb1".to_owned(), vec![[-4.0, 8.5]])].into());
+        chooses(&mut screen, WIDTHS, "own ones, added to those");
+        assert!(phase(&screen).own_widths);
+        assert!(
+            screen
+                .session()
+                .view()
+                .snapshot
+                .params
+                .contains_key("first/g/X")
+        );
+        enters(&mut screen, PARTICLES, "g: 28");
+        assert_eq!(phase(&screen).particle_um, Some(28.0));
+        screen.settle();
+        screen.picture("particles");
+
+        let before = revision(screen.session());
+        for (field, text, reason) in [
+            (PAIR, "Q: 1 1", "not an atom"),
+            (PARTICLES, "g: 28, k: 5", "no phase is named k"),
+            (PARTICLES, "28", "is not of the form"),
+        ] {
+            screen.reach(field);
+            screen.enter(field, text);
+            screen.until("refusal", |s| s.sees(reason));
+        }
+        assert_eq!(revision(screen.session()), before);
+        screen.reach("Remove f′ and f″ of Pb1 in g");
+        screen.settle();
+        screen.picture("anomalous");
+        changes(&mut screen, "removal", |s| {
+            s.click("Remove f′ and f″ of Pb1 in g");
+        });
+        assert!(phase(&screen).anomalous.sites.is_empty());
+        chooses(&mut screen, WIDTHS, "those of the pattern");
+        chooses(&mut screen, "radiation first: radiation", "neutrons");
+        enters(&mut screen, PARTICLES, "");
+        assert_eq!(phase(&screen).particle_um, None);
+        screen.click("History");
+        for words in [
+            "f′ and f″ for Pb1 of g in first, the others from the table",
+            "own widths for g in first",
+            "particles in first: g 28 µm",
+        ] {
+            assert!(screen.sees(words), "{words}");
+        }
     }
 }
 

@@ -1,14 +1,25 @@
-//! Which fields of [`Setup`] the changes of a project have reached. The tests of the server and of
-//! the window share it.
+//! Which fields of [`Setup`] and [`Phase`] the changes of a project have reached. The tests of the
+//! server and of the window share it.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use hrpd_engine::Setup;
+use hrpd_engine::{Phase, Setup};
 use hrpd_project::{Origin, Snapshot};
 
 /// Fields that neither the tools nor the window change on purpose, each with the reason.
-const NOT_REACHED: [(&str, &str); 0] = [];
+const NOT_REACHED: [(&str, &str); 4] = [
+    (
+        "phase magnetic",
+        "no command yet; the window for it is designed",
+    ),
+    ("phase name", "parameters, restraints and bodies go by it"),
+    ("phase cif", "comes with a new phase"),
+    (
+        "phase structure",
+        "comes with the CIF; the parameters move it",
+    ),
+];
 
 /// Kinds of [`hrpd_engine::TermSpec`] that are not offered, each with the reason.
 pub const NOT_OFFERED: [(&str, &str); 1] = [(
@@ -53,14 +64,38 @@ fn fields(setup: &Setup) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Checks that the commands in `history` have changed every field of a setup that they should.
+/// Written by hand, because `Phase` has private fields: this does not catch a new one.
+fn phase_fields(phase: &Phase) -> Vec<(&'static str, String)> {
+    vec![
+        ("phase name", phase.name.clone()),
+        ("phase cif", phase.cif().to_string()),
+        ("phase structure", format!("{:?}", phase.sites())),
+        ("phase symmetry", format!("{:?}", phase.symmetry())),
+        ("phase anomalous", format!("{:?}", phase.anomalous)),
+        ("phase form_factors", format!("{:?}", phase.form_factors)),
+        ("phase lengths", format!("{:?}", phase.lengths)),
+        ("phase own_widths", format!("{:?}", phase.own_widths)),
+        ("phase particle_um", format!("{:?}", phase.particle_um)),
+        ("phase shape", format!("{:?}", phase.shape)),
+        ("phase intensities", format!("{:?}", phase.intensities)),
+        ("phase magnetic", format!("{:?}", phase.magnetic)),
+    ]
+}
+
+/// Checks that the commands in `history` have changed every field of a setup and its phases that
+/// they should.
 pub fn assert_every_field_was_changed(history: &[Arc<Snapshot>]) {
     let mut changed = BTreeSet::new();
     let mut all = BTreeSet::new();
     for pair in history.windows(2) {
         let [before, after] = [&pair[0], &pair[1]].map(|s| &s.experiment.patterns);
         for (before, after) in before.iter().zip(after) {
-            for (old, new) in fields(&before.setup).into_iter().zip(fields(&after.setup)) {
+            let [mut old, mut new] = [before, after].map(|member| fields(&member.setup));
+            for (before, after) in before.setup.phases.iter().zip(&after.setup.phases) {
+                old.extend(phase_fields(before));
+                new.extend(phase_fields(after));
+            }
+            for (old, new) in old.into_iter().zip(new) {
                 all.insert(old.0);
                 if matches!(pair[1].origin, Origin::Changed(_)) && old.1 != new.1 {
                     changed.insert(old.0);

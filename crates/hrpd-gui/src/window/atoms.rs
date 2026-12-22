@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use egui::{TextEdit, Ui};
-use hrpd_engine::{Body, Member, Phase, Radiation};
+use hrpd_engine::{Anomalous, Body, Member, Phase, Radiation};
 use hrpd_mcp::view::{self, Form};
 use hrpd_project::Command;
 use serde_json::{Value, json};
@@ -171,7 +171,8 @@ pub fn scattering(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member, phase: &Pha
                 lengths,
             },
         };
-        of.show(ui, desk, &phase.name, "length", &format!("{at}: length"));
+        let words = ["length", "scattering length"];
+        of.show(ui, desk, &phase.name, words, &format!("{at}: length"));
     } else {
         let of = Given {
             all: &phase.form_factors,
@@ -183,8 +184,33 @@ pub fn scattering(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member, phase: &Pha
                 form_factors,
             },
         };
-        of.show(ui, desk, &phase.name, "curve", &format!("{at}: scattering"));
+        let words = ["curve", "scattering curve"];
+        of.show(ui, desk, &phase.name, words, &format!("{at}: scattering"));
+        anomalous(ui, desk, member, phase, &at);
     }
+}
+
+fn anomalous(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member, phase: &Phase, at: &str) {
+    let Anomalous { table, sites } = &phase.anomalous;
+    let set = |table, sites| Command::SetAnomalous {
+        pattern: member.name.clone(),
+        phase: phase.name.clone(),
+        anomalous: Anomalous { table, sites },
+    };
+    let words = ["0 unless given", "from the table"].map(str::to_owned);
+    let now = &words[usize::from(*table)];
+    let key = format!("{at}: anomalous");
+    desk.choice(ui, &key, "f′ and f″", now, &words, |index| {
+        Ok(vec![set(index == 1, sites.clone())])
+    });
+    let of = Given {
+        all: sites,
+        text: |label, pairs| curves::anomalous_text(label, pairs),
+        parse: curves::parse_anomalous,
+        set: |sites| set(*table, sites),
+    };
+    let words = ["f′ and f″", "f′ f″ of an atom"];
+    of.show(ui, desk, &phase.name, words, &format!("{at}: f′ f″"));
 }
 
 struct Given<'a, T, S> {
@@ -195,7 +221,8 @@ struct Given<'a, T, S> {
 }
 
 impl<T: Clone, S: Fn(BTreeMap<String, T>) -> Command> Given<'_, T, S> {
-    fn show(&self, ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, what: &str, key: &str) {
+    fn show(&self, ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, words: [&str; 2], key: &str) {
+        let [what, caption] = words;
         for (label, one) in self.all {
             ui.horizontal(|ui| {
                 let remove = ui.button("Remove");
@@ -209,7 +236,7 @@ impl<T: Clone, S: Fn(BTreeMap<String, T>) -> Command> Given<'_, T, S> {
                 ui.add(egui::Label::new((self.text)(label, one)).truncate());
             });
         }
-        desk.line(ui, key, &format!("scattering {what}"), "", |text| {
+        desk.line(ui, key, caption, "", |text| {
             let (label, one) = (self.parse)(text)?;
             let mut more = self.all.clone();
             more.insert(label, one);

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Found as Measured, Params};
+use hrpd_engine::{Body, Found as Measured, Params, Radiation};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Method, Origin, Project, ProjectError, Reply, Report,
     Snapshot,
@@ -164,6 +164,15 @@ pub fn model(snapshot: &Snapshot) -> Value {
             }
             if !phase.lengths.is_empty() {
                 shown["scattering_lengths"] = json!(phase.lengths);
+            }
+            if setup.radiation != Radiation::Neutron {
+                shown["anomalous"] = json!(phase.anomalous);
+            }
+            if phase.own_widths {
+                shown["own_widths"] = json!(true);
+            }
+            if let Some(size) = phase.particle_um {
+                shown["particle_um"] = json!(size);
             }
             shown
         });

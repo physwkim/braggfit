@@ -10,36 +10,56 @@ pub const EXAMPLE: &str = "O1: gaussians 3 13.3, 2.3 5.7 + 0.25 is Σ a exp(−b
 pub const LENGTH: &str = "O1: 5.803 is a scattering length in fm; Gd1: 6.5 - 13.82i has an \
                           imaginary part, negative where the nucleus absorbs";
 
-pub fn text(label: &str, curve: &FormFactor) -> String {
-    let pairs = |pairs: &[[f64; 2]]| {
-        let pairs: Vec<String> = pairs
-            .iter()
-            .map(|[a, b]| format!("{} {}", number(*a), number(*b)))
-            .collect();
-        pairs.join(", ")
+pub const ANOMALOUS: &str = "Pb1: -4 8.5 is f′ and f″ in electrons for every emission line; \
+                             Pb1: -4 8.5, -3.9 8.4 has a pair for each line";
+
+pub fn anomalous_text(label: &str, by_line: &[[f64; 2]]) -> String {
+    format!("{label}: {}", pairs_text(by_line))
+}
+
+/// Reads what [`anomalous_text`] writes.
+pub fn parse_anomalous(text: &str) -> Result<(String, Vec<[f64; 2]>), String> {
+    let form = || format!("“{text}” is not of the form {ANOMALOUS}");
+    let (label, pairs) = text.split_once(':').ok_or_else(form)?;
+    match (label.trim(), parse_pairs(pairs)) {
+        ("", _) | (_, None) => Err(form()),
+        (label, Some(pairs)) => Ok((label.to_owned(), pairs)),
+    }
+}
+
+fn pairs_text(pairs: &[[f64; 2]]) -> String {
+    let pairs: Vec<String> = pairs
+        .iter()
+        .map(|[a, b]| format!("{} {}", number(*a), number(*b)))
+        .collect();
+    pairs.join(", ")
+}
+
+fn parse_pairs(text: &str) -> Option<Vec<[f64; 2]>> {
+    let pair = |pair: &str| {
+        let mut numbers = pair.split_whitespace();
+        match (numbers.next(), numbers.next(), numbers.next()) {
+            (Some(a), Some(b), None) => Some([parse_value(a).ok()?, parse_value(b).ok()?]),
+            _ => None,
+        }
     };
+    text.split(',').map(pair).collect()
+}
+
+pub fn text(label: &str, curve: &FormFactor) -> String {
     match curve {
         FormFactor::Gaussians { terms, constant } => {
             let constant = number(*constant);
-            format!("{label}: gaussians {} + {constant}", pairs(terms))
+            format!("{label}: gaussians {} + {constant}", pairs_text(terms))
         }
-        FormFactor::Table(table) => format!("{label}: table {}", pairs(table)),
+        FormFactor::Table(table) => format!("{label}: table {}", pairs_text(table)),
     }
 }
 
 /// Reads what [`text`] writes.
 pub fn parse(text: &str) -> Result<(String, FormFactor), String> {
     let form = || format!("“{text}” is not of the form {EXAMPLE}");
-    let pairs = |text: &str| -> Result<Vec<[f64; 2]>, String> {
-        let pair = |pair: &str| {
-            let mut numbers = pair.split_whitespace();
-            match (numbers.next(), numbers.next(), numbers.next()) {
-                (Some(a), Some(b), None) => Ok([parse_value(a)?, parse_value(b)?]),
-                _ => Err(form()),
-            }
-        };
-        text.split(',').map(pair).collect()
-    };
+    let pairs = |text: &str| parse_pairs(text).ok_or_else(form);
     let (label, curve) = text.split_once(':').ok_or_else(form)?;
     let (kind, numbers) = curve.trim().split_once(' ').ok_or_else(form)?;
     let curve = match kind {
@@ -152,6 +172,25 @@ mod tests {
             "O1: 5 + 2",
         ] {
             assert!(parse_length(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn f_prime_and_f_double_prime_are_read_as_they_are_written() {
+        for line in ["Pb1: -4 8.5", "Pb1: -4 8.5, -3.9 8.4"] {
+            let (label, pairs) = parse_anomalous(line).unwrap();
+            assert_eq!(anomalous_text(&label, &pairs), line);
+        }
+        for line in [
+            "",
+            "Pb1",
+            "Pb1:",
+            ": 1 2",
+            "Pb1: 1",
+            "Pb1: 1 2 3",
+            "Pb1: 1 2,",
+        ] {
+            assert!(parse_anomalous(line).is_err(), "{line}");
         }
     }
 

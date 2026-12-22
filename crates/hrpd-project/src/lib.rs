@@ -13,10 +13,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Background, BackgroundSpec, Body, Calculation, Covariance, Debye, EngineError,
-    Experiment, FormFactor, Found, Fraction, Line, Listing, Magnetic, Measured, Member, Outcome,
-    Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
-    ScatteringLength, Setup, State, Status, TermSpec, Texture, Value, Weighting,
+    Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Covariance, Debye,
+    EngineError, Experiment, FormFactor, Found, Fraction, Line, Listing, Magnetic, Measured,
+    Member, Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint,
+    Sampling, ScatteringLength, Setup, State, Status, TermSpec, Texture, Value, Weighting,
 };
 use hrpd_io::{Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -326,6 +326,24 @@ pub enum Command {
     SetMagnetic {
         phase: String,
         magnetic: Option<Magnetic>,
+    },
+    /// Where f′ and f″ of a phase of a pattern come from.
+    SetAnomalous {
+        pattern: String,
+        phase: String,
+        anomalous: Anomalous,
+    },
+    /// Whether a phase of a pattern has widths U, V, W, X and Y that add to those of the pattern.
+    SetOwnWidths {
+        pattern: String,
+        phase: String,
+        own_widths: bool,
+    },
+    /// Diameters of the particles by phase of a pattern (µm), which correct the weight fractions
+    /// for microabsorption: of all phases, or none.
+    SetParticles {
+        pattern: String,
+        particle_um: BTreeMap<String, f64>,
     },
     /// Every restraint, in place of those there are.
     SetRestraints(Vec<Restraint>),
@@ -652,6 +670,9 @@ impl Project {
             | Command::SetFormFactors { .. }
             | Command::SetScatteringLengths { .. }
             | Command::SetMagnetic { .. }
+            | Command::SetAnomalous { .. }
+            | Command::SetOwnWidths { .. }
+            | Command::SetParticles { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
@@ -1075,6 +1096,33 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         Command::SetMagnetic { phase, magnetic } => {
             set_magnetic(&mut next, current, phase, magnetic.as_ref())?;
         }
+        Command::SetAnomalous {
+            pattern,
+            phase,
+            anomalous,
+        } => {
+            let setup = &mut member(&mut next, pattern)?.setup;
+            if setup.radiation == Radiation::Neutron {
+                let reason = format!("{phase}: f′ and f″ are for X-rays");
+                return Err(EngineError::Unsupported(reason));
+            }
+            phase_mut(setup, phase)?.anomalous.clone_from(anomalous);
+            hrpd_engine::initial_parameters(&*next.experiment)?;
+        }
+        Command::SetOwnWidths {
+            pattern,
+            phase,
+            own_widths,
+        } => {
+            let common = Arc::clone(&next.experiment);
+            let setup = &mut member(&mut next, pattern)?.setup;
+            phase_mut(setup, phase)?.own_widths = *own_widths;
+            renew(&mut next, current, &common)?;
+        }
+        Command::SetParticles {
+            pattern,
+            particle_um,
+        } => set_particles(&mut member(&mut next, pattern)?.setup, particle_um)?,
         Command::SetRestraints(restraints) => {
             Arc::make_mut(&mut next.experiment)
                 .restraints
@@ -1285,6 +1333,36 @@ fn set_intensities(
     own.intensities = intensities;
     let common = Arc::clone(&next.experiment);
     renew(next, current, &common)
+}
+
+fn set_particles(
+    setup: &mut Setup,
+    particle_um: &BTreeMap<String, f64>,
+) -> Result<(), EngineError> {
+    if !particle_um.is_empty() && setup.radiation == Radiation::Neutron {
+        return Err(EngineError::Unsupported(
+            "particle sizes correct for microabsorption, which is for X-rays".into(),
+        ));
+    }
+    for (phase, size) in particle_um {
+        phase_mut(setup, phase)?;
+        if !(size.is_finite() && *size > 0.0) {
+            return Err(EngineError::Unsupported(format!(
+                "{phase}: a particle size of {size} µm: it has to be above 0"
+            )));
+        }
+    }
+    for phase in &mut setup.phases {
+        phase.particle_um = particle_um.get(&phase.name).copied();
+        if phase.particle_um.is_none() && !particle_um.is_empty() {
+            return Err(EngineError::Unsupported(format!(
+                "{} has no particle size; the correction for microabsorption needs one for every \
+                 phase",
+                phase.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn phase_mut<'a>(setup: &'a mut Setup, name: &str) -> Result<&'a mut Phase, EngineError> {

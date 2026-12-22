@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation, Sampling,
-    ScatteringLength, State, Weighting,
+    Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation,
+    Sampling, ScatteringLength, State, Weighting,
 };
 use hrpd_pcr::Options;
 use hrpd_project::{
@@ -127,9 +127,9 @@ struct SetModel {
     base_revision: u64,
     /// Not needed when there is only one.
     pattern: Option<String>,
-    /// The phase that `symmetry`, `intensities`, `form_factors` and `scattering_lengths` are for;
-    /// not needed when there is only one. With `shape`, gives this phase its own peak shape instead of changing that of
-    /// the pattern.
+    /// The phase that `symmetry`, `intensities`, `form_factors`, `scattering_lengths`, `anomalous`
+    /// and `own_widths` are for; not needed when there is only one. With `shape`, gives this phase
+    /// its own peak shape instead of changing that of the pattern.
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
@@ -181,6 +181,15 @@ struct SetModel {
     /// Replaces all scattering lengths (fm) given for atoms of the phase, by label: a number, or
     /// [real, imaginary]; an atom left out has that of the table. For neutrons only.
     scattering_lengths: Option<BTreeMap<String, Value>>,
+    /// Replaces f′ and f″ of the phase. Not for neutrons.
+    anomalous: Option<AnomalousName>,
+    /// Whether the phase has <phase>/U, V, W, X and Y, which add to the widths of the pattern. With
+    /// those of every phase free, those of the pattern have to be fixed.
+    own_widths: Option<bool>,
+    /// Replaces the particle diameters (µm) of the pattern, by phase: {"A": 28.0, "B": 5.0}. They
+    /// correct the weight fractions of a mixture for microabsorption and change no fit; give every
+    /// phase one, or an empty object for no correction. Not for neutrons.
+    particle_um: Option<BTreeMap<String, f64>>,
     /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a
     /// distance in phase A, "A: O - Si - O x,-y,z = 109.5 ± 1" for the angle at the second atom,
     /// "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01" for parameters. An atom takes a symmetry
@@ -294,6 +303,17 @@ struct LineName {
 enum AxialName {
     None,
     Start([f64; 2]),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AnomalousName {
+    /// f′ and f″ of the atoms not in `sites`: those of the built-in table, or 0.
+    table: bool,
+    /// [f′, f″] (electrons) by atom label: {"Pb1": [[-4.0, 8.5]]} for all emission lines, or one
+    /// pair for each line.
+    #[serde(default)]
+    sites: BTreeMap<String, Vec<[f64; 2]>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -928,6 +948,7 @@ impl Server {
                 "radiations": ["neutron", { "x_ray": { "polarization": 0.95 } }],
                 "form_factors": example_form_factors(),
                 "scattering_lengths": example_scattering_lengths(),
+                "anomalous": [{ "table": true }, { "table": true, "sites": { "Pb1": [[-4.0, 8.5]] } }],
                 "restraints": example_restraints(),
                 "bodies": example_bodies(),
             }))
@@ -936,7 +957,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections), resolution file, background, weighting, weight, iteration limit or radiation; the symmetry, fixed intensities, scattering curves or scattering lengths of a phase; restraints and rigid bodies. New parameters start fixed."
+        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, f′ and f″ or own widths of a phase; restraints and rigid bodies. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -948,11 +969,13 @@ impl Server {
             let of_phase = asked.symmetry.is_some()
                 || asked.intensities.is_some()
                 || asked.form_factors.is_some()
-                || asked.scattering_lengths.is_some();
+                || asked.scattering_lengths.is_some()
+                || asked.anomalous.is_some()
+                || asked.own_widths.is_some();
             if asked.phase.is_some() && asked.shape.is_none() && !of_phase {
                 return Err(
-                    "`phase` needs `shape`, `symmetry`, `intensities`, `form_factors` or \
-                     `scattering_lengths`"
+                    "`phase` needs `shape`, `symmetry`, `intensities`, `form_factors`, \
+                     `scattering_lengths`, `anomalous` or `own_widths`"
                         .into(),
                 );
             }
@@ -1171,10 +1194,30 @@ impl Server {
                     });
                     commands.push(Command::SetScatteringLengths {
                         pattern: pattern.clone(),
-                        phase,
+                        phase: phase.clone(),
                         lengths: read.collect::<Result<_, String>>()?,
                     });
                 }
+                if let Some(AnomalousName { table, sites }) = asked.anomalous {
+                    commands.push(Command::SetAnomalous {
+                        pattern: pattern.clone(),
+                        phase: phase.clone(),
+                        anomalous: Anomalous { table, sites },
+                    });
+                }
+                if let Some(own_widths) = asked.own_widths {
+                    commands.push(Command::SetOwnWidths {
+                        pattern: pattern.clone(),
+                        phase,
+                        own_widths,
+                    });
+                }
+            }
+            if let Some(particle_um) = asked.particle_um {
+                commands.push(Command::SetParticles {
+                    pattern: pattern.clone(),
+                    particle_um,
+                });
             }
             if let Some(texts) = asked.restraints {
                 let read = texts.iter().map(|text| restraints::parse(text));

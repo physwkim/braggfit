@@ -86,6 +86,29 @@ pub fn set_axial(member: &Member, text: &str) -> Commands {
     }])
 }
 
+/// The sizes (µm) by phase, as [`set_particles`] reads them.
+pub fn particles(member: &Member) -> String {
+    let sizes = member.setup.phases.iter().filter_map(|phase| {
+        let size = cells::number(phase.particle_um?);
+        Some(format!("{}: {size}", phase.name))
+    });
+    sizes.collect::<Vec<_>>().join(", ")
+}
+
+pub fn set_particles(member: &Member, text: &str) -> Commands {
+    let form = || format!("“{text}” is not of the form g: 28, k: 5");
+    let one = |part: &str| {
+        let (phase, size) = part.rsplit_once(':').ok_or_else(form)?;
+        let size = cells::parse_value(size.trim()).map_err(|_| form())?;
+        Ok((phase.trim().to_owned(), size))
+    };
+    let parts = text.split(',').filter(|_| !text.trim().is_empty());
+    Ok(vec![Command::SetParticles {
+        pattern: member.name.clone(),
+        particle_um: parts.map(one).collect::<Result<_, String>>()?,
+    }])
+}
+
 /// An example that the first phase of `member` can take: not every phase has the reflection of
 /// the one for single reflections.
 pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
@@ -151,6 +174,8 @@ pub fn composed(command: &Command) -> bool {
             | Command::SetShape { .. }
             | Command::SetFormFactors { .. }
             | Command::SetScatteringLengths { .. }
+            | Command::SetAnomalous { .. }
+            | Command::SetParticles { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
     )

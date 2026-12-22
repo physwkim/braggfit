@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, BackgroundSpec, EngineError, Experiment, FormFactor, Formula, FourierMoment,
+    Amount, Anomalous, BackgroundSpec, EngineError, Experiment, FormFactor, Formula, FourierMoment,
     Interpolation, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, Member, Moments,
     RadialTerm, Radiation, Sampling, ScatteringLength, State, Status, TermSpec, Weighting,
 };
@@ -254,6 +254,128 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
     let now = calculated();
     assert!((0..3).all(|i| before[i].calculated == now[i].calculated));
     assert!(!project.snapshot().params.contains_key("g/m/mx"));
+}
+
+#[test]
+fn f_prime_and_f_double_prime_come_from_the_table_or_by_atom() {
+    let set = |table, sites: &[(&str, &[[f64; 2]])]| Command::SetAnomalous {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        anomalous: Anomalous {
+            table,
+            sites: (sites.iter())
+                .map(|(label, pairs)| ((*label).to_owned(), pairs.to_vec()))
+                .collect(),
+        },
+    };
+    let project = project(50);
+    let calculated = || match project.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    let none = calculated();
+    project.execute(set(true, &[])).unwrap();
+    let table = calculated();
+    assert_ne!(table, none);
+    let one = [("Pb1", &[[-4.0, 8.5]][..])];
+    project.execute(set(true, &one)).unwrap();
+    let both = calculated();
+    assert_ne!(both, table);
+    project.execute(set(false, &one)).unwrap();
+    assert_ne!(calculated(), both);
+
+    let before = project.snapshot().revision;
+    for (sites, reason) in [
+        (("Q", &[[1.0, 1.0]][..]), "g/Q, which is not an atom"),
+        (("Pb1", &[[-4.0, -8.5]][..]), "not negative"),
+        (("Pb1", &[[-4.0, 8.5]; 3][..]), "3 pairs of f′ and f″ for"),
+    ] {
+        let refused = project.execute(set(true, &[sites])).unwrap_err();
+        assert!(refused.to_string().contains(reason), "{refused}");
+    }
+    assert_eq!(project.snapshot().revision, before);
+    project.execute(set(false, &[])).unwrap();
+    assert_eq!(calculated(), none);
+
+    let neutrons = Command::SetRadiation {
+        pattern: "pattern".into(),
+        radiation: Radiation::Neutron,
+    };
+    project.execute(neutrons).unwrap();
+    let refused = project.execute(set(true, &[])).unwrap_err().to_string();
+    assert!(refused.contains("for X-rays"), "{refused}");
+}
+
+#[test]
+fn own_widths_bring_their_parameters_and_leave_the_others() {
+    let project = project(50);
+    let set = |own_widths| Command::SetOwnWidths {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        own_widths,
+    };
+    let value = |name: &str, value| Command::Set {
+        name: name.into(),
+        value,
+    };
+    project.execute(value("pattern/W", 0.02)).unwrap();
+    let before = project.snapshot().params.clone();
+    project.execute(set(true)).unwrap();
+    let new: Vec<String> = (project.snapshot().params.keys())
+        .filter(|name| !before.contains_key(*name))
+        .cloned()
+        .collect();
+    assert_eq!(new, ["g/U", "g/V", "g/W", "g/X", "g/Y"]);
+    project.execute(value("g/X", 0.1)).unwrap();
+    project.execute(set(true)).unwrap();
+    assert_eq!(project.snapshot().params["g/X"].value, 0.1);
+    project.execute(set(false)).unwrap();
+    assert_eq!(project.snapshot().params, before);
+}
+
+#[test]
+fn particle_sizes_are_given_for_all_phases_or_none() {
+    let project = project(50);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
+    let name = "k".into();
+    project.execute(Command::AddPhase { name, path }).unwrap();
+    let set = |sizes: &[(&str, f64)]| Command::SetParticles {
+        pattern: "pattern".into(),
+        particle_um: (sizes.iter())
+            .map(|(phase, size)| ((*phase).to_owned(), *size))
+            .collect(),
+    };
+    let sizes = || {
+        let snapshot = project.snapshot();
+        let phases = &snapshot.experiment.patterns[0].setup.phases;
+        phases.iter().map(|p| p.particle_um).collect::<Vec<_>>()
+    };
+    for (given, reason) in [
+        (&[("g", 28.0)][..], "k has no particle size"),
+        (&[("g", 28.0), ("k", 0.0)], "k: a particle size of 0 µm"),
+        (
+            &[("g", 28.0), ("k", 5.0), ("q", 1.0)],
+            "no phase is named q",
+        ),
+    ] {
+        let refused = project.execute(set(given)).unwrap_err().to_string();
+        assert!(refused.contains(reason), "{refused}");
+    }
+    assert_eq!(sizes(), [None; 2]);
+    let both = [("g", 28.0), ("k", 5.0)];
+    project.execute(set(&both)).unwrap();
+    assert_eq!(sizes(), [Some(28.0), Some(5.0)]);
+    project.execute(set(&[])).unwrap();
+    assert_eq!(sizes(), [None; 2]);
+
+    let neutrons = Command::SetRadiation {
+        pattern: "pattern".into(),
+        radiation: Radiation::Neutron,
+    };
+    project.execute(neutrons).unwrap();
+    let refused = project.execute(set(&both)).unwrap_err().to_string();
+    assert!(refused.contains("for X-rays"), "{refused}");
+    project.execute(set(&[])).unwrap();
 }
 
 #[test]

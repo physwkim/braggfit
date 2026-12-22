@@ -390,6 +390,16 @@ impl Model {
                     operations: operations.filter(|part| !part.is_empty()).collect(),
                 }])
             });
+            let words = ["those of the pattern", "own ones, added to those"].map(str::to_owned);
+            let key = format!("{}/{}: widths", member.name, phase.name);
+            let now = &words[usize::from(phase.own_widths)];
+            desk.choice(ui, &key, "widths", now, &words, |index| {
+                Ok(vec![Command::SetOwnWidths {
+                    pattern: member.name.clone(),
+                    phase: phase.name.clone(),
+                    own_widths: index == 1,
+                }])
+            });
             self.intensities(ui, desk, member, index, requests);
             scattering(ui, desk, member, phase);
         }
@@ -399,6 +409,23 @@ impl Model {
                 Radiation::Neutron => crate::curves::LENGTH,
             };
             ui.label(colored(example, desk.colors.muted));
+        }
+        let phases = &member.setup.phases;
+        let x_rays = member.setup.radiation != Radiation::Neutron;
+        if x_rays && !phases.is_empty() {
+            ui.label(colored(crate::curves::ANOMALOUS, desk.colors.muted));
+        }
+        // Sizes from before a change to neutrons stop a fit until they are removed.
+        if x_rays && !phases.is_empty() || phases.iter().any(|phase| phase.particle_um.is_some()) {
+            heading(ui, "Microabsorption");
+            let key = format!("{}: particles", member.name);
+            let shown = model::particles(member);
+            desk.line(ui, &key, "particles (µm)", &shown, |text| {
+                model::set_particles(member, text)
+            });
+            let words = "Diameters of the particles of every phase, such as g: 28, k: 5. They \
+                         correct the weight fractions and change no fit";
+            ui.label(colored(words, desk.colors.muted));
         }
         heading(ui, "Another phase");
         ui.horizontal(|ui| {

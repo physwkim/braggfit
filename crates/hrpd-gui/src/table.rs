@@ -257,6 +257,39 @@ pub fn describe(origin: &Origin) -> String {
             phase,
             lengths,
         } => given("scattering lengths", lengths, phase, pattern),
+        Command::SetAnomalous {
+            pattern,
+            phase,
+            anomalous,
+        } => {
+            let given = given("f′ and f″", &anomalous.sites, phase, pattern);
+            match (anomalous.table, anomalous.sites.is_empty()) {
+                (true, true) => format!("f′ and f″ of {phase} in {pattern} from the table"),
+                (true, false) => format!("{given}, the others from the table"),
+                (false, _) => given,
+            }
+        }
+        Command::SetOwnWidths {
+            pattern,
+            phase,
+            own_widths,
+        } => match own_widths {
+            true => format!("own widths for {phase} in {pattern}"),
+            false => format!("no own widths for {phase} in {pattern}"),
+        },
+        Command::SetParticles {
+            pattern,
+            particle_um,
+        } => match particle_um.is_empty() {
+            true => format!("no particle sizes in {pattern}"),
+            false => {
+                let sizes = particle_um.iter();
+                let sizes: Vec<String> = sizes
+                    .map(|(phase, size)| format!("{phase} {} µm", crate::cells::number(*size)))
+                    .collect();
+                format!("particles in {pattern}: {}", sizes.join(", "))
+            }
+        },
         Command::Restore { revision } => format!("back to {revision}"),
         other => match view::brief_command(other) {
             Value::Object(named) => named
