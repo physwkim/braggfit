@@ -1,0 +1,5 @@
+# These run their 64 seeds on every core by themselves.
+[[profile.default.overrides]]
+filter = 'package(hrpd-engine) and test(pulls)'
+threads-required = 8
+priority = 50
