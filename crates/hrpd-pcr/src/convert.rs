@@ -14,7 +14,7 @@ use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
 use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinateModel};
 
 use crate::data::Data;
-use crate::model::{Atom, Beta, Contribution, Form, Param, Pattern, Pcr, Phase};
+use crate::model::{Atom, Background, Beta, Contribution, Form, Param, Pattern, Pcr, Phase, Point};
 use crate::text::{At, Issue, Number};
 use anisotropy::{Crystal, anisotropy};
 use links::{Links, Unit};
@@ -29,9 +29,21 @@ pub struct Options {
     pub drop_unsupported: bool,
 }
 
+/// What a pattern reads besides the control file.
+#[derive(Clone, Debug, Default)]
+pub struct Input {
+    /// May be missing when only a calculation is wanted.
+    pub data: Option<Data>,
+    /// Text of the resolution file, whose name [`Pattern::resolution`] holds.
+    pub resolution: Option<String>,
+    /// The measured background, which has the name of the control file or the data, with `.bac`.
+    pub background: Option<Data>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Conversion {
-    /// Name and contents: `project.toml`, `data.xye` and one CIF per phase.
+    /// Name and contents: `project.toml`, `data.xye`, one CIF per phase, and a resolution file and
+    /// a measured background where the pattern has them.
     pub files: Vec<(String, String)>,
     /// What differs from the program, or was left out.
     pub notes: Vec<Issue>,
@@ -75,6 +87,8 @@ const TOLERANCE: f64 = 1.0e-4;
 /// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
 const DEUTERIUM: f64 = 6.671;
 const DEFAULT_RADIUS: f64 = 200.0;
+const RESOLUTION: &str = "resolution.irf";
+const BACKGROUND: &str = "background.xye";
 /// The program's intensities over ours for neutrons at the same scale.
 const NEUTRON: f64 = 0.005;
 
@@ -105,6 +119,7 @@ fn set(labels: &[&str], values: &[i32]) -> Vec<String> {
 struct Setting<'a> {
     pcr: &'a Pcr,
     pattern: &'a Pattern,
+    input: &'a Input,
     /// The phases in the pattern.
     phases: Vec<Member<'a>>,
 }
@@ -117,6 +132,10 @@ struct Member<'a> {
 }
 
 impl Setting<'_> {
+    fn has_second_widths(&self) -> bool {
+        self.pattern.optics.item.ratio.get() < 0.0
+    }
+
     /// Whether the detector stands around the specimen, not in focusing geometry.
     fn is_round(&self) -> bool {
         self.is_neutron() || self.pattern.control.item.ilo == 3
@@ -131,15 +150,24 @@ impl Setting<'_> {
     }
 }
 
-/// Convert one pattern. `data` may be missing when only a calculation is wanted. The error holds
-/// every reason against the conversion.
+/// [`convert_with`] the data alone.
 pub fn convert(
     pcr: &Pcr,
     data: Option<&Data>,
     options: &Options,
 ) -> Result<Conversion, Vec<Issue>> {
+    let data = data.cloned();
+    let input = Input {
+        data,
+        ..Input::default()
+    };
+    convert_with(pcr, &input, options)
+}
+
+/// Convert one pattern. The error holds every reason against the conversion.
+pub fn convert_with(pcr: &Pcr, input: &Input, options: &Options) -> Result<Conversion, Vec<Issue>> {
     let mut log = Log::default();
-    let files = files(pcr, data, options, &mut log);
+    let files = files(pcr, input, options, &mut log);
     let Log {
         mut fatal,
         mut dropped,
@@ -162,7 +190,7 @@ pub fn convert(
 
 fn files(
     pcr: &Pcr,
-    data: Option<&Data>,
+    input: &Input,
     options: &Options,
     log: &mut Log,
 ) -> Option<Vec<(String, String)>> {
@@ -197,6 +225,7 @@ fn files(
     let setting = Setting {
         pcr,
         pattern: &pcr.patterns[index],
+        input,
         phases: phases.collect(),
     };
     if setting.phases.is_empty() {
@@ -204,7 +233,7 @@ fn files(
         return None;
     }
     check_pattern(&setting, log);
-    let data = observed(&setting, data, log)?;
+    let data = observed(&setting, input.data.as_ref(), log)?;
     let lebail = is_lebail(&setting, log)?;
     let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item);
     if !links.is_active() {
@@ -221,8 +250,11 @@ fn files(
     toml.push_str("\n[instrument]\n");
     let intensity = optics(&setting, options, &mut toml, &mut links, log)?;
     let mut terms = 1;
-    background(&setting, &data, &mut terms, &mut links, log);
+    let parts = background(&setting, &data, &mut terms, &mut links, log);
     writeln!(toml, "\n[model]\nbackground_terms = {terms}").ok()?;
+    if !parts.is_empty() {
+        write!(toml, "\n[background]\n{parts}").ok()?;
+    }
     let own_widths = peaks::own_widths(&setting);
     if own_widths {
         for label in ["U", "V", "W", "X", "Y"] {
@@ -239,8 +271,20 @@ fn files(
     }
     let mut files = vec![
         (String::new(), String::new()),
-        ("data.xye".into(), data.text()),
+        ("data.xye".into(), data.observed.text()),
     ];
+    if let Some(text) = &input.resolution
+        && setting.pattern.control.item.res != 0
+    {
+        files.push((RESOLUTION.into(), text.clone()));
+    } else if setting.has_second_widths() {
+        files.push((RESOLUTION.into(), peaks::second_widths(&setting, log)?));
+    }
+    if let Background::File(_) | Background::Filter(_) = setting.pattern.background
+        && let Some(measured) = &input.background
+    {
+        files.push((BACKGROUND.into(), measured.text()));
+    }
     for member in &setting.phases {
         let Member {
             contribution, name, ..
@@ -308,11 +352,12 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
         let reason = format!("{}: only constant wavelengths, 0 to 3", control.job);
         log.fatal(line, "Job", reason);
     }
-    if control.res != 0 {
+    if control.res != 0 && setting.input.resolution.is_none() {
+        let name = pattern.resolution.as_ref().map_or("", |name| &name.item);
         log.fatal(
             line,
             "Res",
-            "an instrumental resolution file is not supported",
+            format!("the resolution file {name:?} is missing"),
         );
     }
     if control.cor != 0 {
@@ -379,22 +424,6 @@ struct Observed {
     observed: Data,
     /// First and last angle before regions were taken out.
     scan: [f64; 2],
-}
-
-impl Observed {
-    fn text(&self) -> String {
-        let data = &self.observed;
-        let mut text = String::new();
-        for (i, (x, y)) in data.two_theta.iter().zip(&data.intensity).enumerate() {
-            // The angles of a step scan are sums, whose last digits mean nothing.
-            write!(text, "{:.6} {y:?}", x).expect("a String takes all");
-            if let Some(sigma) = &data.sigma {
-                write!(text, " {:?}", sigma[i]).expect("a String takes all");
-            }
-            text.push('\n');
-        }
-        text
-    }
 }
 
 fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Observed> {
@@ -483,20 +512,18 @@ fn optics(
     let pattern = setting.pattern;
     let At { line, item: optics } = pattern.optics;
     let [first, second, ratio] = [optics.lambda1, optics.lambda2, optics.ratio].map(Number::get);
-    if ratio < 0.0 {
-        log.fatal(
-            line,
-            "Ratio",
-            "a second wavelength with widths of its own is not supported",
-        );
+    let res = pattern.control.item.res;
+    if setting.has_second_widths() && res != 0 {
+        let reason = "a second wavelength with widths of its own besides a resolution file";
+        log.fatal(line, "Ratio", reason);
         return None;
     }
-    if first <= 0.0 || (ratio > 0.0 && second <= 0.0) {
+    if first <= 0.0 || (ratio != 0.0 && second <= 0.0) {
         log.fatal(line, "Lambda1 Lambda2", "the wavelengths must be positive");
         return None;
     }
     // The program takes no notice of the ratio of two equal wavelengths.
-    let split = ratio > 0.0 && first != second;
+    let split = ratio != 0.0 && first != second;
     if !split {
         writeln!(toml, "wavelength = {first:?}").ok()?;
     }
@@ -506,6 +533,14 @@ fn optics(
     } else {
         polarization(setting, toml, log)?
     };
+    if res != 0 || setting.has_second_widths() {
+        let res = if res == 0 { 1 } else { res };
+        write!(toml, "resolution = {{ file = \"{RESOLUTION}\", res = {res}").ok()?;
+        if split {
+            write!(toml, ", wavelengths = [{first:?}, {second:?}]").ok()?;
+        }
+        toml.push_str(" }\n");
+    }
     peaks::axial(setting, toml, links, log);
 
     let shifts = pattern.shifts;
@@ -546,7 +581,7 @@ fn optics(
         }
     }
     if split {
-        for (wavelength, weight) in [(first, 1.0), (second, ratio)] {
+        for (wavelength, weight) in [(first, 1.0), (second, ratio.abs())] {
             writeln!(
                 toml,
                 "\n[[instrument.line]]\nwavelength = {wavelength:?}\nweight = {weight:?}"
@@ -568,7 +603,6 @@ fn optics(
         .phases
         .iter()
         .any(|m| march(m.contribution, pattern.control.item.nor).is_some());
-    let depth = is_active(shifts.sysin);
     if mu_r > 0.0 {
         writeln!(toml, "\n[specimen.capillary]\nmu_r = {mu_r:?}").ok()?;
         log.note(
@@ -660,30 +694,73 @@ fn is_shared(setting: &Setting, of: impl Fn(&Contribution) -> Param) -> bool {
     !own && params.all(|param| param.item == first.item)
 }
 
+/// The constant of the engine's polynomial, zero.
+fn no_polynomial(terms: &mut usize, links: &mut Links) {
+    *terms = 1;
+    links.set("pattern/background/0", 0.0);
+}
+
+/// The background; returns the keys of its table besides the polynomial of `terms` terms.
 fn background(
     setting: &Setting,
     data: &Observed,
     terms: &mut usize,
     links: &mut Links,
     log: &mut Log,
-) {
-    let background = &setting.pattern.background;
-    let optics = setting.pattern.optics.item;
+) -> String {
+    let given = &setting.pattern.background;
+    let line = given.line();
     let two_theta = &data.observed.two_theta;
     let range = [two_theta[0], two_theta[two_theta.len() - 1]];
-    let line = background.line();
-    let origin = optics.bkpos.get();
-    let Some(series) = (origin != 0.0)
-        .then(|| background.series(origin, data.scan, range, optics.lambda1.get()))
-        .flatten()
-    else {
-        log.fatal(
-            line,
-            "background",
-            "from a file, or with points out of order or Bkpos = 0",
-        );
-        return;
-    };
+    match given {
+        Background::Linear(points) | Background::Spline(points) => {
+            no_polynomial(terms, links);
+            return through_points(given, points, range, links, log);
+        }
+        Background::File(_) | Background::Filter(_) => {
+            no_polynomial(terms, links);
+            if setting.input.background.is_none() {
+                log.fatal(line, "background", "its file (.bac) is missing");
+            }
+            return from_file(given, links, log);
+        }
+        _ => {}
+    }
+    let mut keys = String::new();
+    if let Background::Debye {
+        amplitudes,
+        distances,
+        ..
+    } = given
+    {
+        let used: Vec<(&Param, &Param)> = amplitudes
+            .iter()
+            .zip(distances)
+            .filter(|(amplitude, _)| is_active(**amplitude))
+            .collect();
+        if !used.is_empty() {
+            let one = Unit::scale(1.0);
+            let mut starts = Vec::new();
+            for (i, (amplitude, distance)) in used.into_iter().enumerate() {
+                for (label, param) in [("debye", amplitude), ("distance", distance)] {
+                    let name = format!("pattern/background/{label}{}", i + 1);
+                    links.set(&name, param.item.value.get());
+                    links.refine(name, *param, one, log);
+                }
+                starts.push(distance.item.value.get());
+            }
+            if starts.iter().any(|r| *r <= 0.0) {
+                log.fatal(line, "background", "a distance is not positive");
+            }
+            keys = format!("distances = {starts:?}\n");
+        }
+    }
+    let origin = setting.pattern.optics.item.bkpos.get();
+    if origin == 0.0 {
+        log.fatal(setting.pattern.optics.line, "Bkpos", "is zero");
+        return keys;
+    }
+    let series = given.series(origin, data.scan, range);
     if series.deviation > 0.0 {
         let reason = format!(
             "fitted with {} Chebyshev terms, off by up to {:.3}",
@@ -693,7 +770,7 @@ fn background(
         log.note(line, "background", reason);
     }
     *terms = series.coefficients.len();
-    let refined = background.is_refined() && links.is_active();
+    let refined = given.is_series_refined() && links.is_active();
     if refined {
         log.note(
             line,
@@ -708,6 +785,89 @@ fn background(
             links.free(name, value);
         }
     }
+    keys
+}
+
+fn through_points(
+    given: &Background,
+    points: &[Point],
+    range: [f64; 2],
+    links: &mut Links,
+    log: &mut Log,
+) -> String {
+    let line = given.line();
+    let ordered = |w: &[Point]| w[0].two_theta.get() < w[1].two_theta.get();
+    if points.len() < 2 || !points.windows(2).all(ordered) {
+        log.fatal(line, "background", "its points are not in order");
+        return String::new();
+    }
+    let is_spline = matches!(given, Background::Spline(_));
+    let mut knots: Vec<(f64, Param)> = points
+        .iter()
+        .map(|p| (p.two_theta.get(), p.value))
+        .collect();
+    let (first, last) = (knots[0], knots[knots.len() - 1]);
+    let (before, after) = (range[0] < first.0, range[1] > last.0);
+    if is_spline && (before || after) {
+        let reason = "beyond its points the spline goes on as a straight line";
+        log.note(line, "background", reason);
+    } else {
+        // The program keeps the outer heights, the engine goes on with the slope.
+        if before {
+            knots.insert(0, (range[0], first.1));
+        }
+        if after {
+            knots.push((range[1], last.1));
+        }
+    }
+    let mut list = Vec::new();
+    let mut heights: Vec<(Param, Vec<String>)> = Vec::new();
+    for (i, (two_theta, height)) in knots.into_iter().enumerate() {
+        let name = format!("pattern/background/point{}", i + 1);
+        links.set(&name, height.item.value.get());
+        list.push(format!("[{two_theta:?}, {:?}]", height.item.value.get()));
+        match heights.last_mut() {
+            Some((param, names)) if *param == height => names.push(name),
+            _ => heights.push((height, vec![name])),
+        }
+    }
+    for (height, names) in heights {
+        let names = names.into_iter().map(|n| (n, Unit::scale(1.0)));
+        links.refine_together(names.collect(), height, log);
+    }
+    let kind = if is_spline { "spline" } else { "linear" };
+    format!(
+        "points = [{}]\ninterpolation = \"{kind}\"\n",
+        list.join(", ")
+    )
+}
+
+fn from_file(given: &Background, links: &mut Links, log: &mut Log) -> String {
+    let mut keys = format!("file = \"{BACKGROUND}\"\n");
+    match given {
+        Background::File(parameters) => {
+            for (label, param) in ["scale", "offset", "stretch", "shift"]
+                .into_iter()
+                .zip(parameters)
+            {
+                let mut param = *param;
+                if label == "scale" && param.item.value.get() == 0.0 {
+                    param.item.value = Number::new(1.0).expect("finite");
+                }
+                let name = format!("pattern/background/file_{label}");
+                links.set(&name, param.item.value.get());
+                links.refine(name, param, Unit::scale(1.0), log);
+            }
+        }
+        Background::Filter(window) => match window.item.first().copied().map(usize::try_from) {
+            Some(Ok(window)) if window > 0 => {
+                writeln!(keys, "filter = {window}").expect("a String takes all");
+            }
+            _ => log.fatal(window.line, "FWINDOW", "is not positive"),
+        },
+        _ => {}
+    }
+    keys
 }
 
 fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {

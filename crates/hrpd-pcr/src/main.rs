@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use hrpd_pcr::{Data, Issue, Options, Pcr, convert};
+use hrpd_pcr::{Background, Data, Input, Issue, Options, Pattern, Pcr, convert_with};
 
 /// Reads FullProf control files (PCR) and converts them.
 #[derive(Parser)]
@@ -20,7 +20,8 @@ enum Command {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
-    /// Write a project of hrpd: project.toml, data.xye and a CIF per phase.
+    /// Write a project of hrpd: project.toml, data.xye and a CIF per phase. A resolution file and a
+    /// measured background are looked for beside the control file and the data.
     Convert {
         pcr: PathBuf,
         /// The data file, in the format the control file names; without it the observed
@@ -76,6 +77,33 @@ fn read(path: &Path) -> Result<String, String> {
     }
 }
 
+fn input(pattern: &Pattern, pcr: &Path, data: Option<&Path>) -> Result<Input, String> {
+    let named = |path: &Path, parsed: Result<Data, Issue>| {
+        parsed.map_err(|issue| format!("{}: {issue}", path.display()))
+    };
+    let mut input = Input::default();
+    if let Some(data) = data {
+        let format = pattern.output.item.ins;
+        input.data = Some(named(data, Data::parse(&read(data)?, format))?);
+    }
+    if let Some(name) = &pattern.resolution {
+        let path = pcr.with_file_name(&name.item);
+        if path.is_file() {
+            input.resolution = Some(read(&path)?);
+        }
+    }
+    if let Background::File(_) | Background::Filter(_) = pattern.background {
+        let places = [Some(pcr), data].into_iter().flatten();
+        let path = places
+            .map(|p| p.with_extension("bac"))
+            .find(|p| p.is_file());
+        if let Some(path) = path {
+            input.background = Some(named(&path, Data::parse_background(&read(&path)?))?);
+        }
+    }
+    Ok(input)
+}
+
 fn write_project(
     path: &Path,
     data: Option<&Path>,
@@ -88,18 +116,13 @@ fn write_project(
         lines.collect::<Vec<_>>().join("\n")
     };
     let reading = Pcr::parse(&read(path)?).map_err(|issue| listed(&[issue]))?;
-    let observed = match data {
-        Some(data) => {
-            let patterns = &reading.pcr.patterns;
-            let pattern = patterns.get(options.pattern.map_or(0, |n| n.saturating_sub(1)));
-            let format = pattern.map_or(0, |p| p.output.item.ins);
-            let parsed = Data::parse(&read(data)?, format);
-            Some(parsed.map_err(|issue| format!("{}: {issue}", data.display()))?)
-        }
-        None => None,
+    let patterns = &reading.pcr.patterns;
+    let pattern = patterns.get(options.pattern.map_or(0, |n| n.saturating_sub(1)));
+    let input = match pattern {
+        Some(pattern) => input(pattern, path, data)?,
+        None => Input::default(),
     };
-    let done =
-        convert(&reading.pcr, observed.as_ref(), options).map_err(|issues| listed(&issues))?;
+    let done = convert_with(&reading.pcr, &input, options).map_err(|issues| listed(&issues))?;
     let write = |file: &Path, text: &str| {
         std::fs::write(file, text).map_err(|error| format!("{}: {error}", file.display()))
     };

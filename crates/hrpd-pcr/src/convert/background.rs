@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use crate::model::{Background, Param, Point};
+use crate::model::{Background, Param};
 
 pub struct Series {
     pub coefficients: Vec<f64>,
@@ -15,6 +15,9 @@ pub struct Series {
 const MOST_TERMS: usize = 24;
 /// Accepted deviation, in parts of the largest background.
 const CLOSE: f64 = 2.0e-3;
+/// With `Nba` = −3 the last three of 12 coefficients belong to 1/T, 1/T² and 1/T³, T in degrees,
+/// as measured with the program; the manual says powers.
+const POWERS: usize = 9;
 const NODES: usize = 2000;
 
 fn chebyshev(coefficients: &[f64], t: f64) -> f64 {
@@ -41,86 +44,30 @@ fn used(parameters: &[Param]) -> usize {
     parameters.iter().rposition(used).map_or(0, |i| i + 1)
 }
 
-fn segment(x: &[f64], at: f64) -> usize {
-    x.partition_point(|&v| v <= at).clamp(1, x.len() - 1) - 1
-}
-
-/// Second derivatives of the natural cubic spline.
-fn curvatures(x: &[f64], y: &[f64]) -> Vec<f64> {
-    let n = x.len();
-    let (mut upper, mut right) = (vec![0.0; n], vec![0.0; n]);
-    for i in 1..n.saturating_sub(1) {
-        let (before, after) = (x[i] - x[i - 1], x[i + 1] - x[i]);
-        let slope = (y[i + 1] - y[i]) / after - (y[i] - y[i - 1]) / before;
-        let pivot = 2.0 * (before + after) - before * upper[i - 1];
-        upper[i] = after / pivot;
-        right[i] = (6.0 * slope - before * right[i - 1]) / pivot;
-    }
-    for i in (1..n.saturating_sub(1)).rev() {
-        right[i] -= upper[i] * right[i + 1];
-    }
-    right
-}
-
 type Function = Box<dyn Fn(f64) -> f64>;
 
-fn through(points: &[Point], cubic: bool) -> Function {
-    let x: Vec<f64> = points.iter().map(|p| p.two_theta.get()).collect();
-    let y: Vec<f64> = points.iter().map(|p| p.value.item.value.get()).collect();
-    let bend = match cubic {
-        true => curvatures(&x, &y),
-        false => vec![0.0; x.len()],
-    };
-    Box::new(move |at| {
-        let i = segment(&x, at);
-        let width = x[i + 1] - x[i];
-        let b = ((at - x[i]) / width).clamp(0.0, 1.0);
-        let a = 1.0 - b;
-        let cubic = (a * a * a - a) * bend[i] + (b * b * b - b) * bend[i + 1];
-        a * y[i] + b * y[i + 1] + cubic * width * width / 6.0
-    })
-}
-
 impl Background {
-    /// Whether any coefficient or height is refined.
-    pub fn is_refined(&self) -> bool {
-        let any = |values: &[Param]| values.iter().any(|v| v.item.is_refined());
+    /// Whether any coefficient of the part that becomes a series is refined.
+    pub fn is_series_refined(&self) -> bool {
+        self.smooth().iter().any(|v| v.item.is_refined())
+    }
+
+    fn smooth(&self) -> &[Param] {
         match self {
-            Self::Polynomial(v) | Self::Cosine(v) | Self::Chebyshev(v) | Self::File(v) => any(v),
-            Self::Debye {
-                polynomial,
-                amplitudes,
-                distances,
-            } => any(polynomial) || any(amplitudes) || any(distances),
-            Self::Filter(_) => false,
-            Self::Linear(points) | Self::Spline(points) => {
-                points.iter().any(|p| p.value.item.is_refined())
-            }
+            Self::Polynomial(v) | Self::Cosine(v) | Self::Chebyshev(v) => v,
+            Self::Debye { polynomial, .. } => polynomial,
+            Self::File(_) | Self::Filter(_) | Self::Linear(_) | Self::Spline(_) => &[],
         }
     }
 
     /// The function of 2θ and, where it is a polynomial, its number of terms. `scan` is the range
     /// of the data the program reads.
-    fn function(
-        &self,
-        origin: f64,
-        scan: [f64; 2],
-        wavelength: f64,
-    ) -> Option<(Function, Option<usize>)> {
-        let polynomial = |parameters: &[Param]| -> (Function, usize) {
-            let c = values(parameters);
-            (
-                Box::new(move |x| power(&c, x / origin - 1.0)),
-                used(parameters),
-            )
-        };
-        Some(match self {
-            Self::Polynomial(parameters) => {
-                let (function, terms) = polynomial(parameters);
-                (function, Some(terms))
-            }
-            Self::Cosine(parameters) => {
-                let c = values(parameters);
+    fn function(&self, origin: f64, scan: [f64; 2]) -> (Function, Option<usize>) {
+        let parameters = self.smooth();
+        let c = values(parameters);
+        let terms = used(parameters);
+        match self {
+            Self::Cosine(_) => {
                 let function = move |x: f64| {
                     let terms = c.iter().enumerate();
                     terms
@@ -129,55 +76,24 @@ impl Background {
                 };
                 (Box::new(function), None)
             }
-            Self::Chebyshev(parameters) => {
-                let c = values(parameters);
+            Self::Chebyshev(_) => {
                 let [low, high] = scan;
                 let function = move |x| chebyshev(&c, (2.0 * x - low - high) / (high - low));
-                (Box::new(function), Some(used(parameters)))
+                (Box::new(function), Some(terms))
             }
-            Self::Debye {
-                polynomial: first,
-                amplitudes,
-                distances,
-            } => {
-                let (smooth, terms) = polynomial(first);
-                let waves: Vec<(f64, f64)> = values(amplitudes)
-                    .into_iter()
-                    .zip(values(distances))
-                    .collect();
-                if waves.iter().all(|(amplitude, _)| *amplitude == 0.0) {
-                    return Some((smooth, Some(terms)));
-                }
-                let function = move |x: f64| {
-                    let q = 4.0 * PI * (0.5 * x).to_radians().sin() / wavelength;
-                    let wave = |&(amplitude, r): &(f64, f64)| match q * r {
-                        0.0 => amplitude,
-                        u => amplitude * u.sin() / u,
-                    };
-                    smooth(x) + waves.iter().map(wave).sum::<f64>()
+            _ => {
+                let function = move |x| {
+                    let (powers, inverse) = c.split_at(c.len().min(POWERS));
+                    power(powers, x / origin - 1.0) + power(inverse, 1.0 / x) / x
                 };
-                (Box::new(function), None)
+                (Box::new(function), (terms <= POWERS).then_some(terms))
             }
-            Self::Linear(points) | Self::Spline(points) => {
-                let ordered = |w: &[Point]| w[0].two_theta.get() < w[1].two_theta.get();
-                if points.len() < 2 || !points.windows(2).all(ordered) {
-                    return None;
-                }
-                (through(points, matches!(self, Self::Spline(_))), None)
-            }
-            Self::File(_) | Self::Filter(_) => return None,
-        })
+        }
     }
 
-    /// Series over `range`, or `None` for a background that is not in the control file.
-    pub fn series(
-        &self,
-        origin: f64,
-        scan: [f64; 2],
-        range: [f64; 2],
-        wavelength: f64,
-    ) -> Option<Series> {
-        let (function, terms) = self.function(origin, scan, wavelength)?;
+    /// Series over `range` of what is not a term of the engine by itself.
+    pub fn series(&self, origin: f64, scan: [f64; 2], range: [f64; 2]) -> Series {
+        let (function, terms) = self.function(origin, scan);
         let [low, high] = range;
         let nodes: Vec<(f64, f64)> = (0..NODES)
             .map(|i| {
@@ -196,10 +112,10 @@ impl Background {
                 .fold(0.0, f64::max)
         };
         if let Some(terms) = terms {
-            return Some(Series {
+            return Series {
                 coefficients: (0..terms.max(1)).map(project).collect(),
                 deviation: 0.0,
-            });
+            };
         }
         let largest = nodes.iter().fold(0.0, |m: f64, (_, y)| m.max(y.abs()));
         let mut coefficients = Vec::new();
@@ -207,10 +123,10 @@ impl Background {
             coefficients.push(project(coefficients.len()));
             let deviation = deviation(&coefficients);
             if deviation <= CLOSE * largest || coefficients.len() == MOST_TERMS {
-                return Some(Series {
+                return Series {
                     coefficients,
                     deviation,
-                });
+                };
             }
         }
     }

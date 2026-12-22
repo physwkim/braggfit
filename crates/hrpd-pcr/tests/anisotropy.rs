@@ -81,7 +81,7 @@ fn quartic_strain() {
     let (phase, p, dropped) = converted(&Terms {
         str: 1,
         strain: ("0 0 0", 9),
-        lines: "60 70 80\n171 0 0\n0.3 0\n",
+        lines: "60 70 80\n271 0 0\n0.3 0\n",
         ..NONE
     });
     assert_eq!(dropped, "");
@@ -124,7 +124,7 @@ fn strain_of_two_axes() {
 fn products_of_a_general_size_count_twice() {
     let (phase, p, _) = converted(&Terms {
         str: 2,
-        lines: "50 50 70 0 0 25\n171 171 0 0 0 170.5\n",
+        lines: "50 50 70 0 0 25\n271 271 0 0 0 270.5\n",
         ..NONE
     });
     assert_eq!(phase["size"]["shape"].as_str(), Some("quadratic"));

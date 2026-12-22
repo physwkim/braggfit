@@ -274,7 +274,10 @@ pub fn widths(
         let factor = if "UVW".contains(label) { VARIANCE } else { 1.0 };
         // IG/cos²θ is IG + IG·tan²θ.
         let isotropic = "UW".contains(label);
-        let shift = if isotropic { factor * value(size) } else { 0.0 };
+        let mut shift = if isotropic { factor * value(size) } else { 0.0 };
+        if setting.has_second_widths() && "UVW".contains(label) {
+            shift -= factor * value(param);
+        }
         let unit = Unit {
             gain: factor,
             shift,
@@ -286,7 +289,7 @@ pub fn widths(
                 name,
                 Unit {
                     gain: factor,
-                    shift: factor * value(param),
+                    shift: unit.of(value(param)) - factor * value(size),
                 },
             ));
         }
@@ -298,4 +301,38 @@ pub fn widths(
     } else {
         links.refine_together(parts, size, log);
     }
+}
+
+/// The widths of the two wavelengths as a resolution file; the parameters of the project add to
+/// both.
+pub fn second_widths(setting: &Setting, log: &mut Log) -> Option<String> {
+    let rows = |c: &Contribution| -> Option<[[f64; 3]; 2]> {
+        let [u, v, w] = c.second[..] else { return None };
+        Some([[c.widths.u, c.widths.v, c.widths.w], [u, v, w]].map(|row| row.map(value)))
+    };
+    let first = setting.phases[0].contribution;
+    let line = setting.pattern.optics.line;
+    let widths = rows(first)?;
+    if setting
+        .phases
+        .iter()
+        .any(|m| rows(m.contribution) != Some(widths))
+    {
+        let reason = "widths of the second wavelength that differ between phases";
+        log.fatal(line, "Ratio", reason);
+        return None;
+    }
+    let ours = [first.widths.u, first.widths.v, first.widths.w];
+    let labels = ["U2", "V2", "W2"];
+    for ((one, two), label) in ours.iter().zip(&first.second).zip(labels) {
+        if two.item.code.get() != one.item.code.get() {
+            let reason = "refined apart from the width of the first wavelength";
+            log.drop(two.line, label, reason);
+        }
+    }
+    let mut text = String::from("Widths of two wavelengths\n! U V W X Y Z\n!\n");
+    for [u, v, w] in widths {
+        text.push_str(&format!("{u:?} {v:?} {w:?} 0.0 0.0 0.0\n"));
+    }
+    Some(text)
 }

@@ -247,7 +247,8 @@ pub struct Pattern {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Background {
-    /// In powers of 2θ/Bkpos − 1: 6 coefficients, 12 with `Nba` = −3.
+    /// In powers of 2θ/Bkpos − 1: 6 coefficients; with `Nba` = −3 the powers up to 8, 1/T, 1/T²
+    /// and 1/T³.
     Polynomial(Vec<Param>),
     /// `Nba` = −4: Σ cₖ cos(k·2θ), 18 coefficients.
     Cosine(Vec<Param>),

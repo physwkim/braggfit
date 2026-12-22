@@ -1,5 +1,7 @@
 //! The data files a control file goes with.
 
+use std::fmt::Write;
+
 use crate::text::Issue;
 
 /// An observed pattern.
@@ -42,13 +44,40 @@ impl Data {
         match ins {
             0 => stepped(&lines, 1),
             4 | -4 => stepped(&lines, 2),
-            10 => columns(&lines),
+            10 => headed_columns(&lines),
             _ => Err(Issue::new(
                 1,
                 "Ins",
                 format!("{ins}: this data format is not supported"),
             )),
         }
+    }
+
+    /// A measured background: the first angle, the step and the last one before the heights, or a
+    /// comment before pairs of angle and height.
+    pub fn parse_background(text: &str) -> Result<Self, Issue> {
+        let lines: Vec<Numbered> = (1..).zip(text.lines()).collect();
+        if let Some(first) = lines.first()
+            && grid(first.1).is_some()
+            && let Ok(data) = stepped(&lines, 1)
+        {
+            return Ok(data);
+        }
+        columns(lines.get(1..).unwrap_or_default(), [1.0, 1.0])
+    }
+
+    /// Columns of 2θ, intensity and σ if there is one.
+    pub(crate) fn text(&self) -> String {
+        let mut text = String::new();
+        for (i, (x, y)) in self.two_theta.iter().zip(&self.intensity).enumerate() {
+            // The angles of a step scan are sums, whose last digits mean nothing.
+            write!(text, "{x:.6} {y:?}").expect("a String takes all");
+            if let Some(sigma) = &self.sigma {
+                write!(text, " {:?}", sigma[i]).expect("a String takes all");
+            }
+            text.push('\n');
+        }
+        text
     }
 
     /// Zero intensity from `min` to `max`, for a calculation without data.
@@ -122,7 +151,7 @@ fn stepped(lines: &[Numbered], rows: usize) -> Result<Data, Issue> {
 }
 
 /// 2θ, intensity and perhaps σ after six lines, which with `XYDATA` may hold factors.
-fn columns(lines: &[Numbered]) -> Result<Data, Issue> {
+fn headed_columns(lines: &[Numbered]) -> Result<Data, Issue> {
     let (header, body) = lines.split_at(COLUMNS_HEADER.min(lines.len()));
     let mut factors = [1.0, 1.0];
     if header
@@ -142,6 +171,10 @@ fn columns(lines: &[Numbered]) -> Result<Data, Issue> {
             }
         }
     }
+    columns(body, factors)
+}
+
+fn columns(body: &[Numbered], factors: [f64; 2]) -> Result<Data, Issue> {
     let mut data = Data::default();
     let mut sigma = Vec::new();
     for (number, text) in body {

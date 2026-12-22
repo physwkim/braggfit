@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use hrpd_pcr::{Conversion, Data, Options, Pcr, convert};
+use hrpd_pcr::{Conversion, Data, Input, Options, Pcr, convert_with};
 
 const SINGLE: &str = include_str!("data/two-phases.pcr");
 const MULTI: &str = include_str!("data/two-patterns.pcr");
@@ -49,6 +49,12 @@ impl Project {
         (master, entry["factor"].as_float().unwrap())
     }
 
+    /// Where the points of the background are.
+    fn points(&self) -> Vec<f64> {
+        let points = self.toml["background"]["points"].as_array().unwrap();
+        points.iter().map(|point| number(&point[0])).collect()
+    }
+
     fn notes(&self) -> String {
         let notes = self.conversion.notes.iter();
         notes.map(|n| format!("{n}\n")).collect()
@@ -71,8 +77,12 @@ impl Project {
 }
 
 fn attempt(text: &str, options: &Options) -> Result<Project, String> {
+    supplied(text, &Input::default(), options)
+}
+
+fn supplied(text: &str, input: &Input, options: &Options) -> Result<Project, String> {
     let pcr = Pcr::parse(text).unwrap().pcr;
-    let conversion = convert(&pcr, None, options).map_err(|issues| {
+    let conversion = convert_with(&pcr, input, options).map_err(|issues| {
         let lines = issues.iter().map(|issue| format!("{issue}\n"));
         lines.collect::<String>()
     })?;
@@ -272,7 +282,7 @@ fn tensor(p: &Project) -> Vec<f64> {
 
 #[test]
 fn beta_becomes_a_displacement_tensor() {
-    let codes = " 171.00   171.00   181.00   170.50     0.00     0.00";
+    let codes = " 271.00   271.00   281.00   270.50     0.00     0.00";
     let p = project(&anisotropic(
         "0.02 0.02 0.006 0.01 0.0 0.0",
         codes,
@@ -306,7 +316,7 @@ fn an_overall_displacement_is_isotropic_in_a_tensor() {
 
 #[test]
 fn a_code_against_the_site_symmetry_is_noted() {
-    let codes = " 171.00     0.00     0.00     0.00     0.00     0.00";
+    let codes = " 271.00     0.00     0.00     0.00     0.00     0.00";
     let p = project(&anisotropic(
         "0.02 0.02 0.006 0.01 0.0 0.0",
         codes,
@@ -388,18 +398,14 @@ fn polarization_and_wavelengths_in_the_scale() {
         0.9,
     );
     near(p.value("Cubic/scale"), 1.2e-3 * 0.5);
-    let ratio = optics(
-        laboratory,
-        " 1.5406 1.5444 -0.5 50.0 20.0  0.8 0.0 60.0 0.0",
-    );
-    let widths = "  0.0 0.0 0.0\n  0.0 0.0 0.0\n";
-    let ratio = with(&ratio, "\nHexagonal\n", &format!("\n{widths}Hexagonal\n"));
-    let ratio = with(&ratio, "! Limits", &format!("{widths}! Limits"));
-    assert!(refusal(&ratio).contains("line 8: Ratio"));
 }
 
 /// The fixture with this kind of background and these rows of it.
 fn background(kind: &str, rows: &str) -> Project {
+    project(&with_background(kind, rows))
+}
+
+fn with_background(kind: &str, rows: &str) -> String {
     let text = with(
         SINGLE,
         "2   4   1   1   1",
@@ -413,7 +419,7 @@ fn background(kind: &str, rows: &str) -> Project {
         // Coefficients stand after the zero, points before the excluded regions.
         [&text[..from], &text[to..after], rows, &text[after..]].concat()
     };
-    project(&place(&text))
+    place(&text)
 }
 
 #[test]
@@ -443,12 +449,134 @@ fn every_background_is_the_same_function() {
 }
 
 #[test]
-fn a_background_through_points_is_fitted_and_its_error_told() {
-    let p = project(SINGLE);
-    for (x, y) in [(30.0, 92.0), (52.5, 75.0), (80.0, 72.5)] {
-        assert!((p.background(x) - y).abs() < 0.3, "{x}");
+fn negative_powers_end_the_long_polynomial() {
+    let none = "  0 0 0 0 0 0\n";
+    let p = background(
+        "-3",
+        &format!("  5.0 0 0 0 0 0\n{none}  0 0 0 0 100.0 0\n{none}"),
+    );
+    for x in [20.0, 47.0, 100.0] {
+        let expected = 5.0 + 100.0 / (x * x);
+        assert!(
+            (p.background(x) - expected).abs() < 1.0e-2,
+            "{x}: {} {expected}",
+            p.background(x)
+        );
     }
-    assert!(p.notes().contains("Chebyshev terms, off by up to"));
+}
+
+#[test]
+fn a_background_through_points_keeps_them() {
+    let p = project(SINGLE);
+    let points = p.points();
+    assert_eq!(points, [20.0, 45.0, 60.0, 100.0]);
+    near(p.value("pattern/background/point2"), 80.0);
+    assert!(p.is_free("pattern/background/point2"));
+    assert!(!p.is_free("pattern/background/point3"));
+}
+
+#[test]
+fn lines_through_points_are_level_beyond_the_ends() {
+    let p = project(&with(
+        &with(
+            SINGLE,
+            "       20.0000       100.0000",
+            "       25.0000       100.0000",
+        ),
+        "      100.0000        75.0000",
+        "       90.0000        75.0000",
+    ));
+    let points = p.points();
+    assert_eq!(points.len(), 6);
+    assert!(points[0] <= 20.0 && points[5] >= 100.0, "{points:?}");
+    let (master, factor) = p.tie("pattern/background/point2");
+    assert_eq!((master, factor), ("pattern/background/point1", 1.0));
+    near(p.value("pattern/background/point6"), 75.0);
+}
+
+fn number(value: &toml::Value) -> f64 {
+    let whole = value.as_integer().map(|v| v as f64);
+    value.as_float().or(whole).unwrap()
+}
+
+#[test]
+fn a_diffuse_background_keeps_its_distances() {
+    let none = "  0 0 0 0 0 0\n";
+    let rows = format!(
+        "  50.0 0 0 0 0 0\n{none}  7.0 0 0 0 0 0\n  271.0 0 0 0 0 0\n  2.5 0 0 0 0 0\n{none}"
+    );
+    let p = background("-1", &rows);
+    let distances = p.toml["background"]["distances"].as_array().unwrap();
+    assert_eq!(distances.iter().map(number).collect::<Vec<_>>(), [2.5]);
+    near(p.value("pattern/background/debye1"), 7.0);
+    assert!(p.is_free("pattern/background/debye1"));
+    assert!(!p.is_free("pattern/background/distance1"));
+}
+
+#[test]
+fn a_measured_background_needs_its_file() {
+    let text = with_background("1", "  1.2 7.0 0.01 0.5\n  271.0 0 0 0\n");
+    assert!(refusal(&text).contains("background"));
+    let input = Input {
+        background: Some(Data {
+            two_theta: vec![20.0, 100.0],
+            intensity: vec![5.0, 9.0],
+            sigma: None,
+        }),
+        ..Input::default()
+    };
+    let p = supplied(&text, &input, &Options::default()).ok().unwrap();
+    let file = p.toml["background"]["file"].as_str().unwrap();
+    assert!(p.file(file).starts_with("20.0"));
+    near(p.value("pattern/background/file_scale"), 1.2);
+    near(p.value("pattern/background/file_offset"), 7.0);
+    near(p.value("pattern/background/file_stretch"), 0.01);
+    near(p.value("pattern/background/file_shift"), 0.5);
+    assert!(p.is_free("pattern/background/file_scale"));
+}
+
+#[test]
+fn a_resolution_file_goes_along() {
+    let text = with(
+        SINGLE,
+        "   0   7   2   4   1   1   1   0   0   0   0   0",
+        "   0   7   2   4   1   1   1   0   0   0   0   1",
+    );
+    let text = with(&text, "!Ipr", "instrument.irf\n!Ipr");
+    assert!(refusal(&text).contains("the resolution file"));
+    let input = Input {
+        resolution: Some("own\n!\n!\n 0.1 -0.1 0.1 0 0 0\n".into()),
+        ..Input::default()
+    };
+    let p = supplied(&text, &input, &Options::default()).ok().unwrap();
+    let resolution = &p.toml["instrument"]["resolution"];
+    assert_eq!(resolution["res"].as_integer(), Some(1));
+    assert_eq!(resolution["wavelengths"].as_array().unwrap().len(), 2);
+    let file = resolution["file"].as_str().unwrap();
+    assert_eq!(Some(p.file(file)), input.resolution.as_deref());
+}
+
+#[test]
+fn a_second_wavelength_with_widths_of_its_own() {
+    let widths = "  0.014 -0.011 0.010\n  71.0 0.0 61.0\n";
+    let text = with(SINGLE, "1.544400  0.50000", "1.544400 -0.50000");
+    let text = with(&text, "\nHexagonal\n", &format!("\n{widths}Hexagonal\n"));
+    let text = with(&text, "! Limits", &format!("{widths}! Limits"));
+    let p = project(&text);
+    let file = p.file(p.toml["instrument"]["resolution"]["file"].as_str().unwrap());
+    let rows: Vec<&str> = file.lines().skip(3).collect();
+    assert_eq!(
+        rows,
+        [
+            "0.012 -0.01 0.009 0.0 0.0 0.0",
+            "0.014 -0.011 0.01 0.0 0.0 0.0"
+        ]
+    );
+    let line = &p.toml["instrument"]["line"].as_array().unwrap()[1];
+    near(line["weight"].as_float().unwrap(), 0.5);
+    near(p.value("pattern/U"), 0.0);
+    assert!(p.is_free("pattern/U"));
+    assert!(refusal(&text.replace("  71.0 0.0 61.0", "  71.0 0.0 271.0")).contains("W2"));
 }
 
 #[test]
@@ -577,7 +705,7 @@ fn asymmetry_is_combined() {
         );
         project(&with(SINGLE, row, &new))
     };
-    let p = asymmetric("161.00  171.00");
+    let p = asymmetric("261.00  271.00");
     near(p.value("Cubic/asymmetry_1"), -0.16);
     near(p.value("Cubic/asymmetry_2"), -0.02);
     near(p.value("Cubic/asymmetry_3"), -0.042);
@@ -587,7 +715,7 @@ fn asymmetry_is_combined() {
     // The axial divergence of the other phase stays with that phase.
     assert!(p.toml["instrument"].get("axial").is_some());
 
-    let p = asymmetric(" 0.00  171.00");
+    let p = asymmetric(" 0.00  271.00");
     let (master, factor) = p.tie("Cubic/asymmetry_1");
     assert_eq!(master, "Cubic/asymmetry_2");
     near(factor, 3.0);
