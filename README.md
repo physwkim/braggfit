@@ -36,6 +36,18 @@ as the size of one count. The output then has the deviance.
 `excluded = [[20.0, 21.5], [35.2, 35.6]]` under `[data]` leaves out the points of these 2θ regions, both limits
 included. They stay in the project, count nowhere, and come back when the region is taken out.
 
+The axis of a pattern of times of flight is the time in µs everywhere: excluded regions, bin width, nodes of the
+background, plots and exports. In the window and by MCP the bank is the correction `time_of_flight`, which also holds the
+shape of the peaks, and the order of the steps matters:
+
+1. set the radiation to neutrons and leave one wavelength, without `radius_mm`, axial divergence, a peak shape or widths of
+   a phase of its own;
+2. load the file of the times: "Load data…" in the tab Model, `load_data` by MCP;
+3. add the bank: "Add correction" in the tab Model, or `set_model` with one of the examples that `list_models` gives.
+
+A PCR file with moments needs the table of magnetic form factors (see below): "Choose table…" in the window's form for a PCR file,
+`magnetic_form_factors` in `import_model`.
+
 `hrpd params` lists every parameter by name. In `[parameters]` each one is fixed, free or tied:
 
 ```toml
