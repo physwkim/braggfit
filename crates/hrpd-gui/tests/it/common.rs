@@ -179,7 +179,10 @@ pub fn by_command_line(input: &Path, saved: &Path) {
 
 pub fn folder(name: &str) -> PathBuf {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let root = root.join("hrpd-gui").join(name);
+    // Tests run at the same time, and a thread has the name of its test.
+    let thread = std::thread::current();
+    let test = thread.name().unwrap().replace("::", "-");
+    let root = root.join("hrpd-gui").join(test).join(name);
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     root
