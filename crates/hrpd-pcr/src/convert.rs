@@ -397,7 +397,7 @@ fn files(
     toml.push_str(&tables);
     toml.push('\n');
     toml.push_str(&links.toml(pcr.refined.line, &pcr.limits, log));
-    if toml.contains("[phase.magnetic]") {
+    if toml.contains(&format!("table = {:?}", magnetic::TABLE)) {
         let table = (inputs.iter()).find_map(|input| input.magnetic_form_factors.clone());
         files.push((magnetic::TABLE.into(), table?));
     }

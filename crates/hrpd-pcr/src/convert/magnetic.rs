@@ -12,7 +12,7 @@ use super::links::{Links, Unit};
 use super::symmetry::shub;
 use super::{Log, Member, Setting, species};
 use crate::model::{Atom, Form, Moment, MomentSymmetry, Param, Phase};
-use crate::text::{At, Issue, IssueKind};
+use crate::text::{At, Issue, IssueKind, Number};
 
 pub const TABLE: &str = "magnetic_form_factors.json";
 const SCRIPT: &str = "scripts/fetch-magnetic-form-factors.sh";
@@ -733,14 +733,33 @@ fn is_close(a: &[Vector], b: impl Iterator<Item = Complex64>) -> bool {
     (a.iter().flatten().zip(b)).all(|(a, b)| (a - b).norm() <= 1.0e-3 * size)
 }
 
+/// `A a B b C c D` of f = Σ A exp(−a s²) + D, of which the manual uses the first two alone where B
+/// is 0.
+fn coefficients(ion: &str, given: &[Number]) -> String {
+    let value = |i: usize| given.get(i).map_or(0.0, |v| v.get());
+    let used = if value(2) == 0.0 { 2 } else { 7 };
+    let value = |i: usize| if i < used { value(i) } else { 0.0 };
+    let gaussians = [0, 2, 4].map(|i| [value(i), value(i + 1)]);
+    let constant = value(6);
+    format!(
+        "{{ ion = {ion:?}, terms = [{{ weight = 1.0, order = 0, gaussians = {gaussians:?}, \
+         constant = {constant:?} }}] }}"
+    )
+}
+
 fn form_factor(setting: &Setting, atom: &Atom, label: &str, log: &mut Log) -> Option<String> {
     let line = atom.numbers.line;
     let given =
         (setting.pattern.scattering.iter()).find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
-    if let Some(given) = given.filter(|s| s.item.form != Form::Tabulated) {
-        let reason = "a magnetic form factor of the user's own";
-        log.fatal(given.line, &atom.kind, reason);
-        return None;
+    match given.map(|s| (s.line, &s.item.form)) {
+        Some((_, Form::Gaussians(values))) => return Some(coefficients(&atom.kind, &values.item)),
+        Some((line, Form::Table(_))) => {
+            let reason = "a magnetic form factor as a table: only three Gaussians and a constant \
+                          can be converted";
+            log.fatal(line, &atom.kind, reason);
+            return None;
+        }
+        Some((_, Form::Tabulated)) | None => {}
     }
     let Some((kind, element, charge)) = ion(&atom.kind) else {
         let reason = format!("{:?} is not a known magnetic ion", atom.kind);

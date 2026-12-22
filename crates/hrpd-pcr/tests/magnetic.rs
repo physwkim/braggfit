@@ -1,5 +1,6 @@
 use std::f64::consts::TAU;
 
+use hrpd_engine::MagneticFormFactor;
 use hrpd_pcr::{Input, IssueKind, Options, Pcr, convert_with};
 use num_complex::Complex64;
 
@@ -561,6 +562,39 @@ fn a_form_factor_that_is_not_there_is_an_error() {
     let project = project(&with(MOMENTS, &[("MFE3", "JHO3")]));
     // g = 5/4 of the ion: c2 = 2/g − 1.
     assert!((number(&project.sites()[0]["form_factor"]["c2"]) - 0.6).abs() < 1.0e-12);
+}
+
+#[test]
+fn a_form_factor_by_its_coefficients() {
+    let own = |nsc: &str, lines: &str| {
+        let control = "   1   7   2   2   0   0   0 ";
+        with(
+            MOMENTS,
+            &[
+                (control, &format!("   1   7   2   2   0  {nsc}   0 ")),
+                (
+                    "       4    !Number",
+                    &format!("mfe3 0.0 0.0 1\n{lines}\n       4    !Number"),
+                ),
+            ],
+        )
+    };
+    let term = |lines: &str| {
+        let project = convert(&own(" 1", lines), None).unwrap();
+        let given = project.sites()[0]["form_factor"].clone();
+        let read: MagneticFormFactor = given.try_into().unwrap();
+        assert_eq!(read.ion.as_deref(), Some("MFE3"));
+        read.terms[0]
+    };
+    let whole = term("0.5 5.0 0.3 3.0 0.1 1.0 0.1");
+    assert_eq!((whole.weight, whole.order, whole.constant), (1.0, 0, 0.1));
+    assert_eq!(whole.gaussians, [[0.5, 5.0], [0.3, 3.0], [0.1, 1.0]]);
+    let first = term("1.0 5.0 0.0 3.0 0.1 1.0 0.1");
+    assert_eq!(first.constant, 0.0);
+    assert_eq!(first.gaussians, [[1.0, 5.0], [0.0, 0.0], [0.0, 0.0]]);
+
+    let table = own("-1", "0.0 1.0\n500.0 0.8\n1000.0 0.4\n-100");
+    assert!(refusal(&table).contains("as a table"));
 }
 
 #[test]
