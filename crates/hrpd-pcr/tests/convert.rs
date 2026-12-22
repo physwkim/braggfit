@@ -744,6 +744,18 @@ fn shifts_of_a_cylinder_are_offsets_from_the_axis() {
 }
 
 #[test]
+fn the_sign_of_mu_r_does_not_change_the_absorption() {
+    let absorbing = |mu_r: &str| {
+        let line = "0.8000  0.0000   60.00";
+        project(&with(SINGLE, line, &format!("0.8000  {mu_r}   60.00")))
+    };
+    let (above, below) = (absorbing("0.7"), absorbing("-0.7"));
+    assert_eq!(above.toml, below.toml);
+    assert_ne!(above.toml, project(SINGLE).toml);
+    assert!(below.notes().contains("another formula"));
+}
+
+#[test]
 fn microabsorption_is_the_roughness_of_a_plate() {
     let more = |line: &str| {
         let text = with(

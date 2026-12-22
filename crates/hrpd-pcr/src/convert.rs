@@ -890,7 +890,8 @@ fn optics(
         }
     };
     let [offset, depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !setting.is_round());
-    let mu_r = optics.mu_r.get();
+    // The sign chooses between two formulas for the same cylinder.
+    let mu_r = optics.mu_r.get().abs();
     let mut constant = 1.0;
     let given = pattern.microabsorption;
     let mut rough = given.filter(|m| [m.p0, m.cp].into_iter().any(is_active));
@@ -944,7 +945,7 @@ fn optics(
     }
 
     let other = optics.second_mu_r.get();
-    if split && other != 0.0 && other != mu_r {
+    if split && other != 0.0 && other.abs() != mu_r {
         log.drop(
             line,
             "2nd-muR",
@@ -963,8 +964,13 @@ fn optics(
         log.note(
             line,
             "muR",
-            "absorption is integrated over the cylinder, not taken from a polynomial; above 1 the \
-             two give different intensities",
+            if optics.mu_r.get() < 0.0 {
+                "is negative: this is the absorption of a cylinder by another formula, here the \
+                 integral over the cylinder"
+            } else {
+                "absorption is integrated over the cylinder, not taken from a polynomial; above 1 \
+                 the two give different intensities"
+            },
         );
         if depth {
             log.drop(
@@ -973,8 +979,6 @@ fn optics(
                 "transparency of a flat plate besides the absorption of a cylinder",
             );
         }
-    } else if mu_r < 0.0 {
-        log.fatal(line, "muR", "is negative");
     } else if depth || rough.is_some() {
         writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
     }
