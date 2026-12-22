@@ -14,6 +14,7 @@ use rsplot::{
 
 use crate::picture::{self, Observed, Scale};
 use crate::session::Shown;
+use crate::table::shortened;
 
 pub struct Colors {
     pub ink: Color32,
@@ -589,7 +590,9 @@ pub fn draw_marks(
         }
         let at = pos2(strip.left() - 6.0, top + pitch / 2.0);
         let ending = shown.scattering.ending();
-        let name = shorten(&shown.phase, 11 - ending.len()) + ending;
+        let most = 11 - ending.len();
+        let phase = shortened(&shown.phase, |text| text.chars().count() <= most);
+        let name = format!("{phase}{ending}");
         let font = FontId::proportional(11.0);
         ui.painter()
             .text(at, Align2::RIGHT_CENTER, name, font, colors.muted);

@@ -5,11 +5,12 @@ use egui_extras::{Column, TableBuilder};
 use hrpd_project::{End, Method, Sequence as Order, Start};
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
-use super::desk::{Desk, colored, name};
+use super::desk::{Desk, colored, long_name, name};
 use super::{Purpose, Request, method_choice};
 use crate::plot;
 use crate::runs;
 use crate::session::{Action, Subject};
+use crate::table;
 
 pub struct Sequence {
     pub files: Vec<PathBuf>,
@@ -95,7 +96,8 @@ impl Sequence {
                         Some(path) => {
                             let file = path.file_name().unwrap_or_default().to_string_lossy();
                             let shown = path.display().to_string();
-                            ui.label(plot::shorten(&file, 24)).on_hover_text(shown);
+                            let file = table::shortened(&file, |text| text.chars().count() <= 24);
+                            ui.label(file.as_ref()).on_hover_text(shown);
                             if ui.button("×").clicked() {
                                 self.table = None;
                             }
@@ -193,9 +195,13 @@ impl Sequence {
                     let value = chosen
                         .as_deref()
                         .and_then(|c| runs::value(&job.files[index], c));
+                    line.col(|ui| {
+                        ui.label((index + 1).to_string());
+                    });
+                    line.col(|ui| {
+                        long_name(ui, &row.name, egui::Sense::hover());
+                    });
                     let texts = [
-                        (index + 1).to_string(),
-                        row.name.clone(),
                         number(row.rwp_percent),
                         number(row.chi2),
                         value.map_or_else(String::new, |(v, e)| crate::cells::value(v, e)),

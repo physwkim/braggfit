@@ -1,5 +1,6 @@
 //! The rows of the parameter table and of the history.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -452,6 +453,31 @@ fn fields(path: &str, from: &Value, to: &Value, all: &mut Vec<Difference>) {
     }
 }
 
+/// The longest that `fits` of a name without a part of its middle. Two thirds are of its end, which
+/// has the atom and what is refined of it.
+pub fn shortened(name: &str, fits: impl Fn(&str) -> bool) -> Cow<'_, str> {
+    if fits(name) {
+        return name.into();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    let with = |kept: usize| -> String {
+        let (start, end) = (
+            &chars[..kept / 3],
+            &chars[chars.len() - (kept - kept / 3)..],
+        );
+        start.iter().chain(&['…']).chain(end).collect()
+    };
+    let (mut kept, mut too_many) = (0, chars.len());
+    while too_many - kept > 1 {
+        let half = usize::midpoint(kept, too_many);
+        match fits(&with(half)) {
+            true => kept = half,
+            false => too_many = half,
+        }
+    }
+    with(kept).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +525,15 @@ mod tests {
     fn json_is_told_in_words() {
         let value = serde_json::json!({ "peak_shape": ["a_b", null, 2], "none": [] });
         assert_eq!(short(&value), "none none; peak shape a b, none, 2");
+    }
+
+    #[test]
+    fn a_long_name_loses_its_middle() {
+        let fits = |most| move |text: &str| text.chars().count() <= most;
+        let name = "magnetite at 300 K/Fe_tetrahedral/uiso";
+        assert_eq!(shortened(name, fits(38)), name);
+        assert_eq!(shortened(name, fits(22)), "magneti…trahedral/uiso");
+        assert_eq!(shortened("äöü/é", fits(4)), "ä…/é");
+        assert_eq!(shortened(name, |_| false), "…");
     }
 }

@@ -15,7 +15,7 @@ use hrpd_io::Pattern;
 use hrpd_project::{Command, Method, Project};
 use serde_json::{Value, json};
 
-fn cif() -> PathBuf {
+pub fn cif() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif")
 }
 

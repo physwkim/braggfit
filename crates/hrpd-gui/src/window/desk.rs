@@ -9,6 +9,7 @@ use crate::forms;
 use crate::model::{self, Commands};
 use crate::plot::Colors;
 use crate::session::{Action, Session, Subject, View};
+use crate::table;
 
 pub struct Desk<'a> {
     pub session: &'a Session,
@@ -274,6 +275,24 @@ pub fn fact(ui: &mut Ui, colors: &Colors, label: &str, value: &str) {
 pub fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(text).strong());
+}
+
+/// A name in the room that there is, without its middle if that is too little; the whole then
+/// shows under the pointer.
+pub fn long_name(ui: &mut Ui, whole: &str, sense: egui::Sense) -> Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let room = ui.available_width();
+    let fits = |text: &str| {
+        let line = (ui.painter()).layout_no_wrap(text.into(), font.clone(), Color32::PLACEHOLDER);
+        line.size().x <= room
+    };
+    let shown = table::shortened(whole, fits);
+    let response = ui.add(egui::Label::new(shown.as_ref()).truncate().sense(sense));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, whole));
+    match shown == whole {
+        true => response,
+        false => response.on_hover_text(whole),
+    }
 }
 
 pub fn colored(text: impl Into<String>, color: Color32) -> RichText {

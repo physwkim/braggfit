@@ -3,7 +3,7 @@ use egui_extras::{Column, TableBuilder};
 use hrpd_engine::State;
 use hrpd_project::Command;
 
-use super::desk::{Desk, colored, name};
+use super::desk::{Desk, colored, long_name, name};
 use crate::cells;
 use crate::session::Place;
 use crate::table::{self, Only, Row};
@@ -123,8 +123,7 @@ impl Parameters {
             }
         });
         line.col(|ui| {
-            let label = egui::Label::new(parameter).truncate();
-            let response = ui.add(label.sense(egui::Sense::click()));
+            let response = long_name(ui, parameter, egui::Sense::click());
             response.context_menu(|ui| self.menu(ui, row, desk));
         });
         let value = format!("{parameter} value");

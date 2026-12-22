@@ -1105,6 +1105,28 @@ fn structure_vectors(screen: &Screen) -> usize {
 }
 
 #[test]
+fn a_long_name_in_the_table_keeps_its_end() {
+    let mut setup = setup(800, 1.0);
+    let names = ["magnetite_300K_grain_1", "magnetite_300K_grain_2"];
+    let phase = |name| hrpd_engine::Phase::from_cif(name, &crate::common::cif()).unwrap();
+    setup.phases = names.map(phase).to_vec();
+    let path = folder("long-names").join("p.json");
+    save(&Project::new(setup).unwrap(), &path);
+    let name = "magnetite_300K_grain_2/Pb1/uiso";
+    for size in SIZES {
+        let mut screen = Screen::opened("long-names", &path, size);
+        screen.settle();
+        screen.enter("filter", "*uiso");
+        let label = screen
+            .harness
+            .get_by_role_and_label(egui::accesskit::Role::Label, name);
+        label.hover();
+        screen.harness.run_steps(60);
+        screen.picture("long-names");
+    }
+}
+
+#[test]
 fn a_curve_that_leaves_the_view_is_told() {
     let path = folder("left-view").join("p.json");
     save(&project(2000), &path);
