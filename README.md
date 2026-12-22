@@ -56,7 +56,9 @@ constants that the space group fixes are not parameters.
 [EPDL2025](THIRD-PARTY-NOTICES.md). `anomalous = { Pb1 = [-4.0, 8.5] }` sets single atoms and takes the others
 from the table; without the key both are zero. f′ contains the relativistic correction E_tot/mc²
 (Kissel and Pratt 1990, the "3/5 Cromer-Liberman" value) and not the older 5/3 of it. Published
-tables differ by up to 0.6 electrons for Pb and 0.3 for La even with the same correction. A line within
+tables differ by up to 0.6 electrons for Pb and 0.3 for La even with the same correction. Chantler's (FFAST) is the
+lowest of them near 8 keV: for Ce at 1.5405 Å it lies 0.18 below ours, and the dispersion integral of its own f″ lies
+0.19 above its f′. The nuclear Thomson term −Z²m/M (−0.013 for Ce), which FFAST lists apart, is not in f′. A line within
 1 % or 100 eV of an absorption edge prints a warning, a line on the edge or outside the table is an error.
 
 The X-ray form factor is that of the ion a CIF names (`Pb2+`, `O2-`). An ion that is not in the table counts as the
