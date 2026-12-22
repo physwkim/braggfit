@@ -13,6 +13,7 @@ mod cif;
 mod curves;
 mod folders;
 mod http;
+pub mod magnetic;
 mod models;
 mod pcr;
 mod plot;

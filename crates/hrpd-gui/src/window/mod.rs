@@ -62,6 +62,8 @@ pub enum Purpose {
         phase: String,
         amount: Amount,
     },
+    /// The table of magnetic form factors.
+    Ions,
 }
 
 /// What a panel wants of the window.
@@ -314,6 +316,16 @@ impl App {
                 path,
                 amount,
             }),
+            Purpose::Ions => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => self.model.magnetic.table = Some((name.into_owned(), text)),
+                    Err(error) => {
+                        self.notice = Some((true, format!("{}: {error}", path.display())));
+                    }
+                }
+                return;
+            }
         };
         self.session.send(action, base, Subject::Window);
     }
@@ -941,6 +953,7 @@ fn question(purpose: &Purpose, place: &Place) -> Question {
         Purpose::Resolution { .. } => ask("Choose the resolution file", None),
         Purpose::Background { .. } => ask("Choose the measured background", None),
         Purpose::Intensities { .. } => ask("Choose the list of intensities", None),
+        Purpose::Ions => ask("Choose the table of magnetic form factors", None),
     }
 }
 

@@ -196,6 +196,10 @@ included; run `scripts/fetch-magnetic-form-factors.sh` or supply your own table 
 the coefficients. `magnetic_widths = true` under `[[phase]]` adds `<phase>/magnetic_U`, `_W`, `_X`, `_Y` and `_shift` for the
 magnetic lines alone.
 
+In the window the Model tab has a section "Magnetic structure" under each phase of a neutron pattern: enter k, take a
+representation of an atom's site or give moments atom by atom, and choose the form factor's table and ion. For an AI the
+tool `representations` lists the same and `set_model` puts one in the model.
+
 - For moments in a phase of their own (`nuclear = false`), tie cell and scale to the nuclear phase; with a cell n times as
   large, its scale is that of the nuclear phase / n². Such a phase has no weight fraction and is not in X-ray patterns.
 - Of an incommensurate wave the data do not determine the common phase angle: fix one component, such as `my` for a helix

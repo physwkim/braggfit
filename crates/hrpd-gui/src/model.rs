@@ -170,6 +170,7 @@ pub fn composed(command: &Command) -> bool {
     matches!(
         command,
         Command::SetTerms { .. }
+            | Command::SetMagnetic { .. }
             | Command::SetBackground { .. }
             | Command::SetShape { .. }
             | Command::SetFormFactors { .. }

@@ -1,9 +1,9 @@
 //! What a project shows, in the form that every front end gives it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Found as Measured, Params, Radiation};
+use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Radiation};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Method, Origin, Project, ProjectError, Reply, Report,
     Snapshot,
@@ -18,6 +18,7 @@ use crate::curves::of_outcome;
 pub use crate::curves::{
     Curves, Mark, MarkRow, Region, Scattering, marks, structures, worst_regions,
 };
+use crate::magnetic;
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
 use crate::restraints;
 use crate::result::text;
@@ -144,8 +145,18 @@ pub fn pattern_name(snapshot: &Snapshot, asked: Option<&str>) -> Result<String, 
     one(names, asked, "pattern", |name| name)
 }
 
-/// What a snapshot holds, without its parameters.
+/// What a snapshot holds, without its parameters. Only a magnetic structure has its numbers in it,
+/// as set_model takes them.
 pub fn model(snapshot: &Snapshot) -> Value {
+    let all = snapshot.experiment.patterns.iter();
+    let own = all.flat_map(|member| &member.setup.phases);
+    let own = own.filter(|phase| phase.magnetic.is_some());
+    let now: BTreeMap<&String, Option<Magnetic>> = own
+        .map(|phase| {
+            let now = magnetic::current(snapshot, &phase.name);
+            (&phase.name, now.ok().flatten())
+        })
+        .collect();
     let patterns = snapshot.experiment.patterns.iter().map(|member| {
         let setup = &member.setup;
         let two_theta = &setup.data.two_theta;
@@ -173,6 +184,10 @@ pub fn model(snapshot: &Snapshot) -> Value {
             }
             if let Some(size) = phase.particle_um {
                 shown["particle_um"] = json!(size);
+            }
+            if let Some(own) = &phase.magnetic {
+                let now = now.get(&phase.name).and_then(Option::as_ref);
+                shown["magnetic"] = json!(now.unwrap_or(own));
             }
             shown
         });
@@ -597,12 +612,20 @@ pub fn mark_rows(
             continue;
         };
         for phase in &phases {
-            let marks = marks(&member.setup, params, pattern, phase, range)?;
-            rows.push(MarkRow {
-                phase: phase.name.clone(),
-                scattering: Scattering::Nuclear,
-                marks,
-            });
+            let own = phase.magnetic.as_ref();
+            for scattering in [Scattering::Nuclear, Scattering::Magnetic] {
+                let there = match scattering {
+                    Scattering::Nuclear => own.is_none_or(|magnetic| magnetic.nuclear),
+                    Scattering::Magnetic => own.is_some(),
+                };
+                if there {
+                    rows.push(MarkRow {
+                        phase: phase.name.clone(),
+                        scattering,
+                        marks: marks(&member.setup, params, pattern, phase, scattering, range)?,
+                    });
+                }
+            }
         }
     }
     Ok(rows)

@@ -7,6 +7,8 @@ use phasesmith_crystallography::{PreparedReflectionGenerator, ReflectionRange, U
 use phasesmith_io::{CifReadLimits, CifStructure, parse_cif_text};
 use serde::Serialize;
 
+use crate::magnetic;
+
 const MAX_CANDIDATES: usize = 20_000_000;
 
 /// One pattern with what was calculated for it.
@@ -218,13 +220,14 @@ pub struct MarkRow {
     pub marks: Vec<Mark>,
 }
 
-/// The reflections of a phase between `from` and `to`, for the first line of the pattern,
+/// The reflections of a phase of one kind between `from` and `to`, for the first line of the pattern,
 /// with the shifts of the zero and of the specimen displacement.
 pub fn marks(
     setup: &Setup,
     params: &Params,
     pattern: &str,
     phase: &Phase,
+    scattering: Scattering,
     [from, to]: [f64; 2],
 ) -> Result<Vec<Mark>, String> {
     let line = setup.lines.first().ok_or("no wavelength")?;
@@ -240,6 +243,22 @@ pub fn marks(
         });
         two_theta + zero + moved
     };
+    let place = |hkl, wave, d: f64| Mark {
+        two_theta: shift(2.0 * (0.5 * line.wavelength / d).min(1.0).asin().to_degrees()),
+        hkl,
+        wave,
+        d,
+    };
+    let within = |mark: &Mark| (from..=to).contains(&mark.two_theta);
+    if scattering == Scattering::Magnetic {
+        let Some(own) = &phase.magnetic else {
+            return Ok(Vec::new());
+        };
+        let widest = (0.5 * (to + 1.0).min(179.9)).to_radians().sin();
+        let found = magnetic::reflections(phase, own, 0.5 * line.wavelength / widest)?;
+        let marks = found.iter().map(|r| place(r.hkl, Some(r.wave), r.spacing));
+        return Ok(marks.filter(within).collect());
+    }
     let group = phase.space_group().clone();
     let [a, b, c, alpha, beta, gamma] = phase.cell();
     let generator = PreparedReflectionGenerator::new(group, true, MAX_CANDIDATES)
@@ -262,15 +281,7 @@ pub fn marks(
         .map_err(|error| error.to_string())?;
     Ok(reflections
         .iter()
-        .map(|r| {
-            let sine = (0.5 * line.wavelength / r.d_spacing_angstrom).min(1.0);
-            Mark {
-                two_theta: shift(2.0 * sine.asin().to_degrees()),
-                hkl: r.conventional_hkl,
-                wave: None,
-                d: r.d_spacing_angstrom,
-            }
-        })
-        .filter(|mark| (from..=to).contains(&mark.two_theta))
+        .map(|r| place(r.conventional_hkl, None, r.d_spacing_angstrom))
+        .filter(within)
         .collect())
 }

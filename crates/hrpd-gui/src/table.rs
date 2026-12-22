@@ -290,6 +290,14 @@ pub fn describe(origin: &Origin) -> String {
                 format!("particles in {pattern}: {}", sizes.join(", "))
             }
         },
+        Command::SetMagnetic { phase, magnetic } => {
+            let Some(magnetic) = magnetic else {
+                return format!("no magnetic structure in {phase}");
+            };
+            let waves = magnetic.waves.iter().copied().map(hrpd_mcp::magnetic::wave);
+            let waves = waves.collect::<Vec<_>>().join(" ");
+            format!("magnetic structure of {phase} with k = {waves}")
+        }
         Command::Restore { revision } => format!("back to {revision}"),
         other => match view::brief_command(other) {
             Value::Object(named) => named

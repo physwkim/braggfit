@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::common::{folder, save, two_patterns};
 use crate::screen::{SIZES, Screen};
-use crate::setup::{NOT_OFFERED, NOT_OFFERED_COMMANDS, assert_every_field_was_changed};
+use crate::setup::assert_every_field_was_changed;
 
 fn commands() -> BTreeSet<String> {
     variants::<Command>(json!("no such"))
@@ -107,6 +107,20 @@ const PAIR: &str = "f′ f″ of an atom first/g: f′ f″";
 const WIDTHS: &str = "widths first/g: widths";
 const PARTICLES: &str = "particles (µm) first: particles";
 const LENGTH: &str = "scattering length first/g: length";
+
+/// A moment on one atom of the phase g, which has neutrons.
+fn magnetic(screen: &mut Screen) {
+    screen.settle();
+    screen.reach("Magnetic structure of g");
+    screen.click("Magnetic structure of g");
+    screen.reach("wave vector k g");
+    screen.typed("wave vector k g", "0 0 1/2");
+    enters(
+        screen,
+        "moment of an atom g: moment of an atom",
+        "Pb1: 0 1 0",
+    );
+}
 
 #[test]
 fn every_command_has_a_widget() {
@@ -242,6 +256,7 @@ fn every_command_has_a_widget() {
     enters(&mut screen, PARTICLES, "");
     chooses(&mut screen, "radiation first: radiation", "neutrons");
     enters(&mut screen, LENGTH, "O1: 5 - 2i");
+    magnetic(&mut screen);
     let sum = "sum: 1 g/Pb1/x + 1 g/S1/x = 0.55 ± 0.01";
     enters(&mut screen, "add restraint", sum);
     body(&mut screen);
@@ -266,7 +281,6 @@ fn every_command_has_a_widget() {
     screen.until("file", |s| !s.session().unsaved());
     assert!(copy.exists());
     reached.insert("save".into());
-    reached.extend(NOT_OFFERED_COMMANDS.map(|(name, _)| name.to_owned()));
     assert_eq!(reached, commands());
 }
 
@@ -295,6 +309,8 @@ fn every_correction_shape_and_background_has_a_widget() {
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("Model");
     enters(&mut screen, "another line first: line", "1.0025, 0.5");
+    chooses(&mut screen, "radiation first: radiation", "neutrons");
+    magnetic(&mut screen);
 
     let mut reached: [BTreeSet<String>; 3] = Default::default();
     let mut note = |screen: &Screen| {
@@ -344,7 +360,6 @@ fn every_correction_shape_and_background_has_a_widget() {
             enters(&mut screen, AXIAL, "");
         }
     }
-    reached[0].extend(NOT_OFFERED.map(|(kind, _)| kind.to_owned()));
     assert_eq!(
         reached,
         [

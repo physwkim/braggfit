@@ -1,123 +1,681 @@
-//! The magnetic structures that symmetry allows with a wave vector.
+//! The magnetic structure of a phase: wave vectors, what symmetry allows with them, moments.
 
-use egui::{ComboBox, Grid, TextEdit, Ui};
-use hrpd_engine::{Member, Phase, Site};
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::desk::{Desk, caption, colored, fact, name};
+use egui::{CollapsingHeader, ComboBox, Grid, TextEdit, Ui};
+use hrpd_engine::{Magnetic, Moments, Phase};
+use hrpd_mcp::magnetic::{self as shared, Choices, Moment, Wanted};
+use hrpd_project::Snapshot;
+
+use super::desk::{Desk, caption, colored, fact, heading, name};
+use super::{Purpose, Request};
 use crate::cells;
-use crate::magnetic::{self, Choices};
+use crate::magnetic::{self, Number, set};
 
 #[derive(Default)]
-pub struct Magnetic {
-    phase: usize,
+pub struct Structures {
+    /// Name and content of the table of form factors.
+    pub table: Option<(String, String)>,
+    phases: BTreeMap<String, State>,
+}
+
+struct State {
+    /// Wave vector for a phase without a structure.
+    k: String,
+    wave: usize,
     site: usize,
-    wave: String,
     representation: usize,
+    /// Of the representation, those to use.
+    vectors: BTreeSet<usize>,
+    /// The one whose amplitudes are shown.
     vector: usize,
+    start: String,
     /// What the choices were worked out from, and they.
     found: Option<(Asked, Result<Choices, String>)>,
+    /// The structure at a revision.
+    now: Option<(u64, Result<Option<Now>, String>)>,
 }
 
-#[derive(PartialEq)]
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            k: String::new(),
+            wave: 0,
+            site: 0,
+            representation: 0,
+            vectors: BTreeSet::new(),
+            vector: 0,
+            start: "1".into(),
+            found: None,
+            now: None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
 struct Asked {
     revision: u64,
-    phase: String,
     site: usize,
-    wave: String,
+    k: [f64; 3],
 }
 
-impl Magnetic {
-    /// Nothing here changes the model.
-    pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, member: &Member) {
-        let phases = &member.setup.phases;
-        self.phase = self.phase.min(phases.len().saturating_sub(1));
-        let Some(phase) = phases.get(self.phase) else {
-            return;
+#[derive(Clone)]
+struct Now {
+    phase: Phase,
+    magnetic: Magnetic,
+    /// By entry of the structure.
+    moments: Vec<(String, Vec<Moment>)>,
+}
+
+impl Now {
+    fn of(snapshot: &Snapshot, phase: &str) -> Result<Option<Self>, String> {
+        let Some(phase) = shared::placed(snapshot, phase)? else {
+            return Ok(None);
         };
-        if phases.len() > 1 {
-            let names: Vec<String> = phases.iter().map(|phase| phase.name.clone()).collect();
-            pick(ui, desk, "phase", &names, &mut self.phase);
-        }
-        let sites = phase.sites();
-        self.site = self.site.min(sites.len().saturating_sub(1));
-        let Some(site) = sites.get(self.site) else {
-            ui.label("this phase has no atoms");
-            return;
+        let Some(magnetic) = phase.magnetic.clone() else {
+            return Ok(None);
         };
-        let labels: Vec<String> = sites.iter().map(|site| site.label.clone()).collect();
-        pick(ui, desk, "atom", &labels, &mut self.site);
-        ui.horizontal(|ui| {
-            caption(ui, desk.colors, "wave vector k");
-            let edit = TextEdit::singleline(&mut self.wave).desired_width(150.0);
-            let response = ui.add(edit.hint_text("0 0 1/2"));
-            name(ui.ctx(), response.id, "wave vector k magnetic");
-        });
-        if self.wave.trim().is_empty() {
-            let words = "along a*, b* and c*; shows what symmetry allows and changes nothing";
-            ui.label(colored(words, desk.colors.muted));
-            return;
-        }
-        self.find(desk.view.snapshot.revision, phase, site);
-        let Some((_, found)) = &self.found else {
-            return;
-        };
-        match found {
+        let moments = shared::moments(&phase, &magnetic)?;
+        Ok(Some(Self {
+            phase,
+            magnetic,
+            moments,
+        }))
+    }
+}
+
+impl Structures {
+    /// For a phase of a neutron pattern.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        desk: &mut Desk<'_>,
+        phase: &Phase,
+        requests: &mut Vec<Request>,
+    ) {
+        let title = format!("Magnetic structure of {}", phase.name);
+        let section = CollapsingHeader::new(title).default_open(phase.magnetic.is_some());
+        let table = &self.table;
+        let state = self.phases.entry(phase.name.clone()).or_default();
+        section.show(ui, |ui| match state.now(&desk.view.snapshot, phase) {
             Err(reason) => {
                 ui.label(colored(reason, desk.colors.critical));
+                remove(ui, desk, phase);
             }
-            Ok(choices) => {
-                star(ui, desk, choices);
-                let words = choices.representations.iter().enumerate();
-                let words = words.map(|(i, r)| {
-                    let count = match r.vectors.len() {
-                        0 => "no basis vector here".to_owned(),
-                        1 => "1 basis vector".to_owned(),
-                        count => format!("{count} basis vectors"),
-                    };
-                    format!("{}: dimension {}, {count}", i + 1, r.dimension)
-                });
-                let words: Vec<String> = words.collect();
-                pick(ui, desk, "representation", &words, &mut self.representation);
-                let chosen = &choices.representations[self.representation.min(words.len() - 1)];
-                Grid::new("characters").striped(true).show(ui, |ui| {
-                    ui.label(colored("operation", desk.colors.muted));
-                    ui.label(colored("character", desk.colors.muted));
-                    ui.end_row();
-                    for (operation, character) in choices.operations.iter().zip(&chosen.characters)
-                    {
-                        ui.label(operation);
-                        ui.label(magnetic::complex(*character));
-                        ui.end_row();
+            Ok(None) => {
+                state.typed_wave(ui, desk, phase);
+                let k = match state.k.trim() {
+                    "" => None,
+                    k => Some(shared::parse_wave(k)),
+                };
+                match k {
+                    None => {}
+                    Some(Err(reason)) => {
+                        ui.label(colored(reason, desk.colors.critical));
                     }
+                    Some(Ok(k)) => {
+                        state.representations(ui, desk, phase, None, k, requests);
+                        heading(ui, "Moments by atom");
+                        another_atom(ui, desk, phase, None, k);
+                    }
+                }
+            }
+            Ok(Some(now)) => {
+                waves(ui, desk, &now);
+                state.wave = state.wave.min(now.magnetic.waves.len() - 1);
+                moments(ui, desk, &now, table.as_ref(), requests);
+                let words = format!("Representations of {}", phase.name);
+                CollapsingHeader::new(words).show(ui, |ui| {
+                    let all = now.magnetic.waves.iter().copied().map(shared::wave);
+                    let all: Vec<String> = all.collect();
+                    if all.len() > 1 {
+                        pick(ui, desk, "for", &phase.name, &all, &mut state.wave);
+                    }
+                    let k = now.magnetic.waves[state.wave];
+                    state.representations(ui, desk, &now.phase, Some(&now.magnetic), k, requests);
                 });
-                vectors(ui, desk, choices, self.representation, &mut self.vector);
+                remove(ui, desk, phase);
+            }
+        });
+    }
+}
+
+impl State {
+    /// Working the values out builds the model, so it is done once for a revision.
+    fn now(&mut self, snapshot: &Snapshot, phase: &Phase) -> Result<Option<Now>, String> {
+        if phase.magnetic.is_none() {
+            return Ok(None);
+        }
+        match &self.now {
+            Some((revision, now)) if *revision == snapshot.revision => now.clone(),
+            _ => {
+                let now = Now::of(snapshot, &phase.name);
+                self.now = Some((snapshot.revision, now.clone()));
+                now
             }
         }
     }
 
-    fn find(&mut self, revision: u64, phase: &Phase, site: &Site) {
-        let asked = Asked {
-            revision,
-            phase: phase.name.clone(),
-            site: self.site,
-            wave: self.wave.clone(),
-        };
-        if self.found.as_ref().is_some_and(|(of, _)| *of == asked) {
+    fn typed_wave(&mut self, ui: &mut Ui, desk: &Desk<'_>, phase: &Phase) {
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "wave vector k");
+            let edit = TextEdit::singleline(&mut self.k).desired_width(150.0);
+            let response = ui.add(edit.hint_text("0 0 1/2"));
+            let words = format!("wave vector k {}", phase.name);
+            name(ui.ctx(), response.id, &words);
+        });
+        let words = "along a*, b* and c*. The model changes when a representation or a moment is \
+                     given below";
+        ui.label(colored(words, desk.colors.muted));
+    }
+
+    fn representations(
+        &mut self,
+        ui: &mut Ui,
+        desk: &mut Desk<'_>,
+        phase: &Phase,
+        before: Option<&Magnetic>,
+        k: [f64; 3],
+        requests: &mut Vec<Request>,
+    ) {
+        let sites = phase.sites();
+        let labels: Vec<String> = sites.iter().map(|site| site.label.clone()).collect();
+        if labels.is_empty() {
+            ui.label("this phase has no atoms");
             return;
         }
-        let found = magnetic::parse_wave(&self.wave);
-        let found = found.and_then(|k| magnetic::choices(phase, site.xyz, k));
-        (self.representation, self.vector) = (0, 0);
-        if let Ok(choices) = &found {
+        pick(ui, desk, "atom", &phase.name, &labels, &mut self.site);
+        self.find(desk.view.snapshot.revision, phase, sites[self.site].xyz, k);
+        let Some((_, found)) = &self.found else {
+            return;
+        };
+        let choices = match found {
+            Ok(choices) => choices,
+            Err(reason) => {
+                ui.label(colored(reason, desk.colors.critical));
+                return;
+            }
+        };
+        star(ui, desk, choices);
+        let words = choices.representations.iter().enumerate();
+        let words = words.map(|(i, r)| {
+            let count = match r.vectors.len() {
+                0 => "no basis vector here".to_owned(),
+                1 => "1 basis vector".to_owned(),
+                count => format!("{count} basis vectors"),
+            };
+            format!("{}: dimension {}, {count}", i + 1, r.dimension)
+        });
+        let words: Vec<String> = words.collect();
+        let was = self.representation;
+        pick(
+            ui,
+            desk,
+            "representation",
+            &phase.name,
+            &words,
+            &mut self.representation,
+        );
+        let chosen = &choices.representations[self.representation];
+        if was != self.representation {
+            self.vectors = chosen.first().into_iter().collect();
+        }
+        characters(ui, desk, &phase.name, choices, self.representation);
+        if chosen.vectors.is_empty() {
+            return;
+        }
+        vectors(
+            ui,
+            desk,
+            &phase.name,
+            choices,
+            self.representation,
+            &mut self.vector,
+        );
+        ui.horizontal_wrapped(|ui| {
+            caption(ui, desk.colors, "use basis vectors");
+            for index in 0..chosen.vectors.len() {
+                let mut on = self.vectors.contains(&index);
+                let number = index + 1;
+                let response = ui.checkbox(&mut on, number.to_string());
+                let words = format!("use basis vector {number} {}", phase.name);
+                name(ui.ctx(), response.id, &words);
+                match on {
+                    true => self.vectors.insert(index),
+                    false => self.vectors.remove(&index),
+                };
+            }
+        });
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "first coefficient");
+            let edit = TextEdit::singleline(&mut self.start).desired_width(60.0);
+            let response = ui.add(edit);
+            let words = format!("first coefficient {}", phase.name);
+            name(ui.ctx(), response.id, &words);
+            let button = ui.button("Use this representation");
+            let words = format!("Use this representation {}", phase.name);
+            name(ui.ctx(), button.id, &words);
+            if !button.clicked() {
+                return;
+            }
+            let label = &labels[self.site];
+            let made = cells::parse_value(&self.start).and_then(|start| {
+                let vectors: Vec<usize> = self.vectors.iter().copied().collect();
+                let wanted = Wanted {
+                    site: label,
+                    wave: self.wave.min(before.map_or(0, |own| own.waves.len() - 1)),
+                    choices,
+                    representation: self.representation,
+                    vectors: &vectors,
+                    form_factor: before.and_then(|own| form_factor_of(own, label)),
+                    start,
+                };
+                shared::with_representation(phase, before, wanted)
+            });
+            match made {
+                Ok(made) => desk.change(vec![set(&phase.name, Some(made))]),
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        });
+        if before.is_some_and(|own| matches!(own.moments, Moments::Atoms(_))) {
+            let words = "The moments that are given by atom are lost with it, for all atoms. \
+                         Undo brings them back";
+            ui.label(colored(words, desk.colors.warning));
+        }
+    }
+
+    fn find(&mut self, revision: u64, phase: &Phase, position: [f64; 3], k: [f64; 3]) {
+        let asked = Asked {
+            revision,
+            site: self.site,
+            k,
+        };
+        let before = self.found.as_ref().map(|(asked, _)| asked.clone());
+        if before.as_ref() == Some(&asked) {
+            return;
+        }
+        let found = shared::choices(phase, position, k);
+        let same = before.is_some_and(|b| (b.site, b.k) == (asked.site, asked.k));
+        if let (Ok(choices), false) = (&found, same) {
             let mut all = choices.representations.iter();
+            self.vector = 0;
             self.representation = all.position(|r| !r.vectors.is_empty()).unwrap_or(0);
+            let chosen = choices.representations.get(self.representation);
+            let first = chosen.map(|chosen| chosen.first()).unwrap_or_default();
+            self.vectors = first.into_iter().collect();
         }
         self.found = Some((asked, found));
     }
 }
 
+/// That of the same atom, which stays when its moments are given in another way.
+fn form_factor_of(magnetic: &Magnetic, label: &str) -> Option<hrpd_engine::MagneticFormFactor> {
+    match &magnetic.moments {
+        Moments::Atoms(atoms) => atoms.iter().find(|own| own.site == label),
+        Moments::Modes(_) => None,
+    }
+    .map(|own| own.form_factor.clone())
+}
+
+fn remove(ui: &mut Ui, desk: &Desk<'_>, phase: &Phase) {
+    let words = format!("Remove the magnetic structure of {}", phase.name);
+    if ui.button(words).clicked() {
+        desk.change(vec![set(&phase.name, None)]);
+    }
+}
+
+fn waves(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now) {
+    let phase = &now.phase.name;
+    let all = &now.magnetic.waves;
+    for (index, k) in all.iter().enumerate() {
+        let number = index + 1;
+        let key = format!("{phase}: wave vector {number}");
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, &format!("wave vector k{number}"));
+            let label = format!("wave vector k{number} {phase}");
+            desk.edit(ui, &key, &label, &magnetic::shown(*k), 150.0, |text| {
+                let wanted = kept(*k, shared::parse_wave(text)?);
+                let mut changed = now.magnetic.clone();
+                changed.waves[index] = wanted;
+                let named = |i: usize| format!("k{}{}", AXES[i], magnetic::suffix(index));
+                let numbers = numbers(named, *k, wanted);
+                let made = magnetic::values(&desk.view.snapshot.params, phase, &numbers, changed);
+                let whole = made.iter().any(crate::model::composed);
+                if whole && matches!(now.magnetic.moments, Moments::Modes(_)) {
+                    return Err(format!(
+                        "the basis vectors belong to {}; add the other wave vector, choose its \
+                         representation and remove this one",
+                        shared::wave(*k)
+                    ));
+                }
+                Ok(made)
+            });
+            if all.len() > 1 {
+                let remove = ui.button("Remove");
+                name(ui.ctx(), remove.id, &format!("Remove k{number} of {phase}"));
+                if remove.clicked() {
+                    let left = magnetic::without_wave(now.magnetic.clone(), index);
+                    desk.change(vec![set(phase, left)]);
+                }
+            }
+        });
+        desk.reason(ui, &key);
+    }
+    let key = format!("{phase}: another wave vector");
+    desk.line(ui, &key, "another k", "", |text| {
+        let k = shared::parse_wave(text)?;
+        let made = magnetic::with_wave(now.magnetic.clone(), k);
+        Ok(vec![set(phase, Some(made))])
+    });
+}
+
+const AXES: [&str; 3] = ["x", "y", "z"];
+
+/// What is shown has fewer digits: a component that was not touched stays as it is.
+fn kept(was: [f64; 3], wanted: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| {
+        let shown = cells::parse_value(&cells::number(was[i]));
+        match shown == Ok(wanted[i]) {
+            true => was[i],
+            false => wanted[i],
+        }
+    })
+}
+
+fn numbers(name: impl Fn(usize) -> String, was: [f64; 3], wanted: [f64; 3]) -> Vec<Number> {
+    let number = |i: usize| Number {
+        name: name(i),
+        was: was[i],
+        wanted: wanted[i],
+    };
+    (0..3).map(number).collect()
+}
+
+/// Whether every cell has the moment or its opposite, so that there is no sine part.
+fn commensurate(k: [f64; 3]) -> bool {
+    let halves = |c: f64| (2.0 * c - (2.0 * c).round()).abs() < 1.0e-6;
+    k.into_iter().all(halves)
+}
+
+fn moments(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    now: &Now,
+    table: Option<&(String, String)>,
+    requests: &mut Vec<Request>,
+) {
+    let phase = &now.phase.name;
+    let words = ["nuclear and magnetic", "magnetic alone"].map(str::to_owned);
+    let shown = &words[usize::from(!now.magnetic.nuclear)];
+    let key = format!("{phase}: reflections");
+    desk.choice(ui, &key, "reflections", shown, &words, |index| {
+        let nuclear = index == 0;
+        let made = Magnetic {
+            nuclear,
+            ..now.magnetic.clone()
+        };
+        Ok(vec![set(phase, Some(made))])
+    });
+    let by_atom = matches!(now.magnetic.moments, Moments::Atoms(_));
+    if by_atom {
+        let shown = now.magnetic.operations.join("; ");
+        let key = format!("{phase}: magnetic symmetry");
+        desk.line(ui, &key, "magnetic symmetry", &shown, |text| {
+            let operations = text.split(';').map(|part| part.trim().to_owned());
+            let made = Magnetic {
+                operations: operations.filter(|part| !part.is_empty()).collect(),
+                ..now.magnetic.clone()
+            };
+            Ok(vec![set(phase, Some(made))])
+        });
+        let words = "generators such as x,-y+1/2,z,-1, with −1 for time reversal; empty for the \
+                     given atoms alone";
+        ui.label(colored(words, desk.colors.muted));
+    }
+    ui.horizontal(|ui| {
+        caption(ui, desk.colors, "form factors");
+        let button = ui.button("Choose table…");
+        let words = format!("Choose table… {phase}");
+        name(ui.ctx(), button.id, &words);
+        if button.clicked() {
+            requests.push(Request::Files(Purpose::Ions));
+        }
+        ui.label(table.map_or("no table chosen", |(name, _)| name));
+    });
+    for (index, (own, found)) in now.moments.iter().enumerate() {
+        ui.horizontal(|ui| {
+            heading(ui, &format!("Moment {own}"));
+            if now.moments.len() > 1 {
+                let remove = ui.button("Remove");
+                name(ui.ctx(), remove.id, &format!("Remove moment {phase}/{own}"));
+                if remove.clicked() {
+                    let left = magnetic::without_atom(now.magnetic.clone(), index);
+                    desk.change(vec![set(phase, left)]);
+                }
+            }
+        });
+        match by_atom {
+            true => components(ui, desk, now, index, &found[0]),
+            false => coefficients(ui, desk, now, index),
+        }
+        computed(ui, desk, now, &format!("{phase}/{own}"), found);
+        ion(ui, desk, now, index, table);
+    }
+    if by_atom {
+        let k = now.magnetic.waves[0];
+        another_atom(ui, desk, &now.phase, Some(&now.magnetic), k);
+        return;
+    }
+    let words = "The representation and its coefficients are lost with it: each atom keeps the \
+                 moment above and is free from the others. Undo brings them back";
+    ui.add_space(4.0);
+    if ui
+        .button(format!("Give the moments of {phase} by atom"))
+        .clicked()
+    {
+        match shared::as_components(&now.phase, &now.magnetic) {
+            Ok(made) => desk.change(vec![set(phase, Some(made))]),
+            Err(reason) => requests.push(Request::Refuse(reason)),
+        }
+    }
+    ui.label(colored(words, desk.colors.warning));
+}
+
+/// The fields of an atom whose moment is given.
+fn components(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, index: usize, found: &Moment) {
+    let Moments::Atoms(atoms) = &now.magnetic.moments else {
+        return;
+    };
+    let phase = &now.phase.name;
+    let own = &atoms[index];
+    if own.image != "x,y,z" {
+        fact(ui, desk.colors, "image", &own.image);
+    }
+    for (wave, k) in now.magnetic.waves.iter().enumerate() {
+        let of = match now.magnetic.waves.len() {
+            1 => String::new(),
+            _ => format!(" k{}", wave + 1),
+        };
+        let mut part = |ui: &mut Ui, label: &str, sine: bool| {
+            let was = match sine {
+                true => found.moments[wave].imaginary,
+                false => found.moments[wave].real,
+            };
+            let letter = if sine { "i" } else { "m" };
+            let key = format!("{phase}/{}{of}: {label}", own.name);
+            let label = format!("{label}{of}");
+            desk.line(ui, &key, &label, &magnetic::shown(was), |text| {
+                let wanted = kept(was, magnetic::vector(text)?);
+                let mut changed = now.magnetic.clone();
+                if let Moments::Atoms(atoms) = &mut changed.moments {
+                    let moment = &mut atoms[index].moments[wave];
+                    match sine {
+                        true => moment.imaginary = wanted,
+                        false => moment.real = wanted,
+                    }
+                }
+                let suffix = magnetic::suffix(wave);
+                let named = |i: usize| format!("{}/{letter}{}{suffix}", own.name, AXES[i]);
+                let numbers = numbers(named, was, wanted);
+                let params = &desk.view.snapshot.params;
+                Ok(magnetic::values(params, phase, &numbers, changed))
+            });
+        };
+        if commensurate(*k) {
+            part(ui, "moment (μB)", false);
+        } else {
+            part(ui, "cosine part (μB)", false);
+            part(ui, "sine part (μB)", true);
+        }
+    }
+}
+
+/// The fields of an atom whose moments come from basis vectors.
+fn coefficients(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, index: usize) {
+    let Moments::Modes(sites) = &now.magnetic.moments else {
+        return;
+    };
+    let phase = &now.phase.name;
+    let own = &sites[index];
+    let params = std::sync::Arc::clone(&desk.view.snapshot);
+    let params = &params.params;
+    for (at, mode) in own.modes.iter().enumerate() {
+        let number = at + 1;
+        let [cosine, sine] = ["c", "s"].map(|part| format!("{}/{part}{number}", own.name));
+        let both = params.contains_key(&format!("{phase}/{sine}")) || mode.imaginary != 0.0;
+        let shown = match both {
+            true => [mode.real, mode.imaginary].map(cells::number).join(" "),
+            false => cells::number(mode.real),
+        };
+        let key = format!("{phase}/{}: coefficient {number}", own.name);
+        let label = match now.magnetic.waves.len() {
+            1 => format!("vector {number}"),
+            _ => format!("vector {number}, k{}", mode.wave + 1),
+        };
+        desk.line(ui, &key, &label, &shown, |text| {
+            let typed = magnetic::numbers(text)?;
+            let (real, imaginary) = match (&typed[..], both) {
+                ([real], false) => (*real, 0.0),
+                ([real, imaginary], _) => (*real, *imaginary),
+                _ => {
+                    let words = if both { "two numbers" } else { "one number" };
+                    return Err(format!("“{text}” is not {words}"));
+                }
+            };
+            let was = [mode.real, mode.imaginary, 0.0];
+            let wanted = kept(was, [real, imaginary, 0.0]);
+            let mut changed = now.magnetic.clone();
+            if let Moments::Modes(sites) = &mut changed.moments {
+                let mode = &mut sites[index].modes[at];
+                [mode.real, mode.imaginary, _] = wanted;
+            }
+            let names = [cosine, sine, String::new()];
+            let numbers = numbers(|i| names[i].clone(), was, wanted);
+            Ok(magnetic::values(params, phase, &numbers, changed))
+        });
+    }
+    let words = "coefficients of the basis vectors; two numbers are the cosine and the sine part";
+    ui.label(colored(words, desk.colors.muted));
+}
+
+/// What the moments are now, which nobody types.
+fn computed(ui: &mut Ui, desk: &Desk<'_>, now: &Now, id: &str, found: &[Moment]) {
+    let waves = &now.magnetic.waves;
+    let sines = !waves.iter().all(|k| commensurate(*k));
+    Grid::new(("moments", id)).striped(true).show(ui, |ui| {
+        let titles = ["atom at", "along a", "along b", "along c", "size (μB)"];
+        for title in titles {
+            ui.label(colored(title, desk.colors.muted));
+        }
+        ui.end_row();
+        for atom in found {
+            for (wave, moment) in atom.moments.iter().enumerate() {
+                let position = atom.position.map(short).join(" ");
+                ui.label(match waves.len() {
+                    1 => position,
+                    _ => format!("{position}, k{}", wave + 1),
+                });
+                for i in 0..3 {
+                    ui.label(match sines {
+                        true => {
+                            format!("{}, {}", short(moment.real[i]), short(moment.imaginary[i]))
+                        }
+                        false => short(moment.real[i]),
+                    });
+                }
+                ui.label(short(atom.sizes[wave]));
+                ui.end_row();
+            }
+        }
+    });
+    if sines {
+        let words = "cosine part, sine part: with φ = 2πk·R the cell at R has cosine part · cos φ \
+                     + sine part · sin φ";
+        ui.label(colored(words, desk.colors.muted));
+    }
+}
+
+fn short(value: f64) -> String {
+    ((1000.0 * value).round() / 1000.0 + 0.0).to_string()
+}
+
+fn ion(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    now: &Now,
+    index: usize,
+    table: Option<&(String, String)>,
+) {
+    let phase = &now.phase.name;
+    let (own, form_factor) = match &now.magnetic.moments {
+        Moments::Atoms(atoms) => (&atoms[index].name, &atoms[index].form_factor),
+        Moments::Modes(sites) => (&sites[index].name, &sites[index].form_factor),
+    };
+    fact(
+        ui,
+        desk.colors,
+        "form factor",
+        &magnetic::form_factor(form_factor),
+    );
+    let key = format!("{phase}/{own}: ion");
+    desk.line(ui, &key, "ion", "", |text| {
+        let form_factor = magnetic::ion(text, table.map(|(_, text)| &**text))?;
+        let mut changed = now.magnetic.clone();
+        match &mut changed.moments {
+            Moments::Atoms(atoms) => atoms[index].form_factor = form_factor,
+            Moments::Modes(sites) => sites[index].form_factor = form_factor,
+        }
+        Ok(vec![set(phase, Some(changed))])
+    });
+    let words = "an ion of the table, such as Mn3+, or Mn3+, 0.2 with the coefficient of ⟨j2⟩";
+    ui.label(colored(words, desk.colors.muted));
+}
+
+fn another_atom(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    phase: &Phase,
+    before: Option<&Magnetic>,
+    k: [f64; 3],
+) {
+    let key = format!("{}: moment of an atom", phase.name);
+    desk.line(ui, &key, "moment of an atom", "", |text| {
+        let atom = magnetic::atom(text)?;
+        let mut made = shared::with_atom(phase, before, k, atom.label, atom.moment, None)?;
+        if let (Some(image), Moments::Atoms(atoms)) = (atom.image, &mut made.moments)
+            && let Some(last) = atoms.last_mut()
+        {
+            last.image = image.to_owned();
+        }
+        Ok(vec![set(&phase.name, Some(made))])
+    });
+    let words = "such as Mn1: 0 0 3.8 in μB along a, b and c, or Mn1 -x,y+1/2,-z: 0 0 3.8 for the \
+                 atom that the operation makes of it";
+    ui.label(colored(words, desk.colors.muted));
+}
+
 fn star(ui: &mut Ui, desk: &Desk<'_>, choices: &Choices) {
-    let arms: Vec<String> = choices.arms.iter().copied().map(magnetic::wave).collect();
+    let arms: Vec<String> = choices.arms.iter().copied().map(shared::wave).collect();
     fact(ui, desk.colors, "star of k", &arms.join(" "));
     let opposite = match choices.opposite {
         true => "in the star",
@@ -126,17 +684,44 @@ fn star(ui: &mut Ui, desk: &Desk<'_>, choices: &Choices) {
     fact(ui, desk.colors, "−k", opposite);
 }
 
-fn vectors(ui: &mut Ui, desk: &Desk<'_>, choices: &Choices, chosen: usize, now: &mut usize) {
-    let all = &choices.representations[chosen].vectors;
-    if all.is_empty() {
-        return;
-    }
+fn characters(ui: &mut Ui, desk: &Desk<'_>, phase: &str, choices: &Choices, chosen: usize) {
+    let grid = Grid::new(("characters", phase)).striped(true);
+    grid.show(ui, |ui| {
+        ui.label(colored("operation", desk.colors.muted));
+        ui.label(colored("character", desk.colors.muted));
+        ui.end_row();
+        let characters = &choices.representations[chosen].characters;
+        for (operation, character) in choices.operations.iter().zip(characters) {
+            ui.label(operation);
+            ui.label(shared::complex(*character));
+            ui.end_row();
+        }
+    });
+    let words = "The number is that of this program; compare the characters with a table";
+    ui.label(colored(words, desk.colors.muted));
+}
+
+fn vectors(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    phase: &str,
+    choices: &Choices,
+    chosen: usize,
+    now: &mut usize,
+) {
+    let chosen = &choices.representations[chosen];
+    let all = &chosen.vectors;
     let words = (0..all.len()).map(|i| format!("{} of {}", i + 1, all.len()));
     let words: Vec<String> = words.collect();
-    pick(ui, desk, "basis vector", &words, now);
+    pick(ui, desk, "basis vector", phase, &words, now);
     let vector = &all[*now];
+    if chosen.dimension > 1 {
+        let words = format!("{} of {}", vector.partner + 1, chosen.dimension);
+        fact(ui, desk.colors, "dimension", &words);
+    }
     let positions = &choices.orbits[vector.orbit].positions;
-    Grid::new("basis vector").striped(true).show(ui, |ui| {
+    let grid = Grid::new(("basis vector", phase)).striped(true);
+    grid.show(ui, |ui| {
         for title in ["atom at", "along a", "along b", "along c"] {
             ui.label(colored(title, desk.colors.muted));
         }
@@ -144,7 +729,7 @@ fn vectors(ui: &mut Ui, desk: &Desk<'_>, choices: &Choices, chosen: usize, now: 
         for (position, amplitude) in positions.iter().zip(&vector.amplitudes) {
             ui.label(position.map(cells::number).join(" "));
             for part in amplitude {
-                ui.label(magnetic::complex(*part));
+                ui.label(shared::complex(*part));
             }
             ui.end_row();
         }
@@ -153,16 +738,22 @@ fn vectors(ui: &mut Ui, desk: &Desk<'_>, choices: &Choices, chosen: usize, now: 
     ui.label(colored(words, desk.colors.muted));
 }
 
-fn pick(ui: &mut Ui, desk: &Desk<'_>, label: &str, words: &[String], now: &mut usize) {
+fn pick(ui: &mut Ui, desk: &Desk<'_>, label: &str, phase: &str, words: &[String], now: &mut usize) {
     *now = (*now).min(words.len() - 1);
     ui.horizontal(|ui| {
         caption(ui, desk.colors, label);
-        let combo = ComboBox::from_id_salt(label).width(230.0).height(400.0);
+        let combo = ComboBox::from_id_salt((label, phase))
+            .width(230.0)
+            .height(400.0);
         let response = combo.selected_text(&words[*now]).show_ui(ui, |ui| {
             for (index, word) in words.iter().enumerate() {
                 ui.selectable_value(now, index, word);
             }
         });
-        name(ui.ctx(), response.response.id, &format!("{label} magnetic"));
+        name(
+            ui.ctx(),
+            response.response.id,
+            &format!("{label} {phase} magnetic"),
+        );
     });
 }

@@ -8,8 +8,7 @@ use hrpd_engine::{Phase, Setup};
 use hrpd_project::{Origin, Snapshot};
 
 /// Fields that neither the tools nor the window change on purpose, each with the reason.
-const NOT_REACHED: [(&str, &str); 4] = [
-    ("phase magnetic", "set_magnetic is not offered yet"),
+const NOT_REACHED: [(&str, &str); 3] = [
     ("phase name", "parameters, restraints and bodies go by it"),
     ("phase cif", "comes with a new phase"),
     (
@@ -17,18 +16,6 @@ const NOT_REACHED: [(&str, &str); 4] = [
         "comes with the CIF; the parameters move it",
     ),
 ];
-
-/// Kinds of [`hrpd_engine::TermSpec`] that are not offered, each with the reason.
-pub const NOT_OFFERED: [(&str, &str); 1] = [(
-    "magnetic_lines",
-    "needs a phase with a magnetic structure, which no tool or widget makes yet",
-)];
-
-/// Commands without a tool or a widget, each with the reason.
-pub const NOT_OFFERED_COMMANDS: [(&str, &str); 1] = [(
-    "set_magnetic",
-    "the window for magnetic phases is only designed",
-)];
 
 /// Without `..`, so that a new field does not compile until it is written down here. The tests then
 /// fail until a tool and a widget change it, or [`NOT_REACHED`] says why none does.

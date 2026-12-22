@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation,
-    Sampling, ScatteringLength, State, Weighting,
+    Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, Magnetic, Params, PeakShape,
+    Radiation, Sampling, ScatteringLength, State, Weighting,
 };
 use hrpd_pcr::Options;
 use hrpd_project::{
@@ -18,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::magnetic;
 use crate::plot::{Figure, draw};
 use crate::restraints;
 use crate::view::{
@@ -127,8 +128,8 @@ struct SetModel {
     base_revision: u64,
     /// Not needed when there is only one.
     pattern: Option<String>,
-    /// The phase that `symmetry`, `intensities`, `form_factors`, `scattering_lengths`, `anomalous`
-    /// and `own_widths` are for; not needed when there is only one. With `shape`, gives this phase
+    /// The phase that `symmetry`, `intensities`, `form_factors`, `scattering_lengths`, `anomalous`,
+    /// `own_widths` and `magnetic` are for; not needed when there is only one. With `shape`, gives this phase
     /// its own peak shape instead of changing that of the pattern.
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
@@ -161,7 +162,8 @@ struct SetModel {
     /// agreement factors, a plot or an exported file. An empty list brings them back.
     excluded: Option<Vec<[f64; 2]>>,
     /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts, a
-    /// refinable wavelength, widths of a further emission line, single reflections); write out
+    /// refinable wavelength, widths of a further emission line, widths and shift of the magnetic
+    /// lines of a phase, single reflections); write out
     /// those that stay, as list_models shows them. `phase` in one is the position in the phases of
     /// the pattern, `line` that in its emission lines, both from 0.
     corrections: Option<Vec<Value>>,
@@ -190,6 +192,14 @@ struct SetModel {
     /// correct the weight fractions of a mixture for microabsorption and change no fit; give every
     /// phase one, or an empty object for no correction. Not for neutrons.
     particle_um: Option<BTreeMap<String, f64>>,
+    /// The magnetic structure of the phase in every neutron pattern, as list_models shows it, or
+    /// "none". Moments (μ_B) are given in one of three ways: by atom ("atoms"), as coefficients of
+    /// basis vectors ("modes"), or with those of a representation as the tool representations
+    /// numbers them ("representations", `vectors` left out for a first choice of them). The moment
+    /// in the cell at R is real·cos(2πk·R) + imaginary·sin(2πk·R), along unit vectors parallel to
+    /// a, b and c. `form_factor` is one as shown, or an ion of a table file with c₂ of ⟨j₂⟩.
+    /// Give those of the numbers that stay as list_models shows them.
+    magnetic: Option<Value>,
     /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a
     /// distance in phase A, "A: O - Si - O x,-y,z = 109.5 ± 1" for the angle at the second atom,
     /// "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01" for parameters. An atom takes a symmetry
@@ -257,6 +267,17 @@ struct Geometry {
     revision: Option<u64>,
     /// The longest distance in Å, at most 5; 2.5 if left out.
     reach: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Representations {
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    /// Label of an atom of the phase; its symmetry equivalents belong to it.
+    atom: String,
+    /// Propagation vector in reciprocal lattice units.
+    k: [f64; 3],
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -488,6 +509,20 @@ type Answer = Result<CallToolResult, String>;
 fn answer(value: &impl Serialize) -> Answer {
     let text = serde_json::to_string(value).map_err(|error| error.to_string())?;
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+}
+
+fn read_magnetic(
+    server: &Server,
+    snapshot: &Snapshot,
+    phase: &str,
+    given: Value,
+) -> Result<Option<Magnetic>, String> {
+    let phase = magnetic::phase(snapshot, Some(phase))?;
+    magnetic::read(given, &phase, |path| {
+        let path = server.folders.input(Path::new(path));
+        let text = std::fs::read_to_string(&path);
+        text.map_err(|error| format!("{}: {error}", path.display()))
+    })
 }
 
 fn caller(base: u64) -> Caller {
@@ -949,6 +984,7 @@ impl Server {
                 "form_factors": example_form_factors(),
                 "scattering_lengths": example_scattering_lengths(),
                 "anomalous": [{ "table": true }, { "table": true, "sites": { "Pb1": [[-4.0, 8.5]] } }],
+                "magnetic": magnetic::examples(),
                 "restraints": example_restraints(),
                 "bodies": example_bodies(),
             }))
@@ -957,7 +993,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, f′ and f″ or own widths of a phase; restraints and rigid bodies. New parameters start fixed."
+        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, f′ and f″, own widths or magnetic structure of a phase; restraints and rigid bodies. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -971,11 +1007,12 @@ impl Server {
                 || asked.form_factors.is_some()
                 || asked.scattering_lengths.is_some()
                 || asked.anomalous.is_some()
-                || asked.own_widths.is_some();
+                || asked.own_widths.is_some()
+                || asked.magnetic.is_some();
             if asked.phase.is_some() && asked.shape.is_none() && !of_phase {
                 return Err(
                     "`phase` needs `shape`, `symmetry`, `intensities`, `form_factors`, \
-                     `scattering_lengths`, `anomalous` or `own_widths`"
+                     `scattering_lengths`, `anomalous`, `own_widths` or `magnetic`"
                         .into(),
                 );
             }
@@ -1077,6 +1114,33 @@ impl Server {
             let members = &snapshot.experiment.patterns;
             let setup = members.iter().find(|member| member.name == pattern);
             let setup = &setup.ok_or("the project was changed meanwhile")?.setup;
+            let names = || {
+                setup
+                    .phases
+                    .iter()
+                    .map(|phase| phase.name.clone())
+                    .collect()
+            };
+            let phase = match of_phase {
+                true => Some(one(names(), asked.phase.as_deref(), "phase", |name| name)?),
+                false => None,
+            };
+            // Widths of magnetic lines need the structure: a new one goes before the corrections,
+            // the old one after them.
+            let mut without = None;
+            if let (Some(given), Some(phase)) = (asked.magnetic, &phase) {
+                let wanted = read_magnetic(server, &snapshot, phase, given)?;
+                let set = Command::SetMagnetic {
+                    phase: phase.clone(),
+                    magnetic: wanted.clone(),
+                };
+                // One with the numbers of a fit differs from the one that the fit started from.
+                if wanted.is_none() {
+                    without = Some(set);
+                } else if magnetic::current(&snapshot, phase)? != wanted {
+                    commands.push(set);
+                }
+            }
             if let Some(asked) = asked.corrections {
                 let loaded = setup.terms.iter().filter_map(|term| term.spec());
                 commands.push(Command::SetTerms {
@@ -1084,6 +1148,7 @@ impl Server {
                     terms: terms(asked, loaded.collect())?,
                 });
             }
+            commands.extend(without);
             if let Some(file) = asked.resolution {
                 commands.push(Command::LoadResolution {
                     pattern: pattern.clone(),
@@ -1119,13 +1184,7 @@ impl Server {
                 });
             }
             let mut list = None;
-            if of_phase {
-                let names = setup
-                    .phases
-                    .iter()
-                    .map(|phase| phase.name.clone())
-                    .collect();
-                let phase = one(names, asked.phase.as_deref(), "phase", |name| name)?;
+            if let Some(phase) = phase {
                 // A list fits one symmetry and rules out bodies and restraints of the atoms: an old
                 // one goes before these are set, a new one comes after.
                 if let Some(IntensitiesName::Atoms) = asked.intensities {
@@ -1353,6 +1412,23 @@ impl Server {
                 "revision": snapshot.revision,
                 "found": found.collect::<Vec<_>>(),
             }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "What a propagation vector allows the magnetic moments of an atom to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`."
+    )]
+    async fn representations(
+        &self,
+        Parameters(asked): Parameters<Representations>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = server.project()?.snapshot();
+            let phase = magnetic::phase(&snapshot, asked.phase.as_deref())?;
+            let site = magnetic::site(&phase, &asked.atom)?;
+            let choices = magnetic::choices(&phase, site.xyz, asked.k)?;
+            answer(&magnetic::shown(&choices))
         })
         .await
     }

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::atoms::{Atoms, scattering};
 use super::desk::{Desk, colored, fact, heading, name};
-use super::magnetic::Magnetic;
+use super::magnetic::Structures;
 use super::{Purpose, Request};
 use crate::cells;
 use crate::model::{self, Background};
@@ -17,7 +17,7 @@ pub struct Model {
     pub phase_name: String,
     pub resolution: Resolution,
     atoms: Atoms,
-    magnetic: Magnetic,
+    pub magnetic: Structures,
 }
 
 pub struct Resolution {
@@ -35,7 +35,7 @@ impl Default for Model {
                 bank: "0".into(),
             },
             atoms: Atoms::default(),
-            magnetic: Magnetic::default(),
+            magnetic: Structures::default(),
         }
     }
 }
@@ -69,8 +69,6 @@ impl Model {
             });
             part("Rigid bodies").show(ui, |ui| self.atoms.bodies(ui, desk, requests));
             part("Distances and angles").show(ui, |ui| self.atoms.geometry(ui, desk, requests));
-            let magnetic = CollapsingHeader::new("Magnetic representations");
-            magnetic.show(ui, |ui| self.magnetic.show(ui, desk, member));
         });
     }
 
@@ -402,17 +400,17 @@ impl Model {
             });
             self.intensities(ui, desk, member, index, requests);
             scattering(ui, desk, member, phase);
-        }
-        if !member.setup.phases.is_empty() {
-            let example = match member.setup.radiation {
-                Radiation::XRay { .. } => crate::curves::EXAMPLE,
-                Radiation::Neutron => crate::curves::LENGTH,
-            };
-            ui.label(colored(example, desk.colors.muted));
+            if member.setup.radiation == Radiation::Neutron {
+                if index == 0 {
+                    ui.label(colored(crate::curves::LENGTH, desk.colors.muted));
+                }
+                self.magnetic.show(ui, desk, phase, requests);
+            }
         }
         let phases = &member.setup.phases;
         let x_rays = member.setup.radiation != Radiation::Neutron;
         if x_rays && !phases.is_empty() {
+            ui.label(colored(crate::curves::EXAMPLE, desk.colors.muted));
             ui.label(colored(crate::curves::ANOMALOUS, desk.colors.muted));
         }
         // Sizes from before a change to neutrons stop a fit until they are removed.

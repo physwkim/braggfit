@@ -14,7 +14,8 @@ use hrpd_engine::{
     Member, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
-use hrpd_mcp::{Folders, Http, Opened, Server};
+use hrpd_mcp::view::Scattering;
+use hrpd_mcp::{Folders, Http, Opened, Server, magnetic};
 use hrpd_project::{Author, Command, Method, Origin, Project, Reply};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -271,6 +272,7 @@ fn the_tools_are_those_of_the_design() {
             "open_project",
             "plot",
             "refine",
+            "representations",
             "revert",
             "run_sequence",
             "set_model",
@@ -1161,6 +1163,20 @@ fn scattering_lengths_are_those_of_the_project() {
     assert!(place.saved(&direct, "direct.json") == place.saved(&served, "served.json"));
 }
 
+fn ions() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-cli/tests/data/made_up_ions.txt")
+}
+
+fn structure_of_one() -> Value {
+    json!({
+        "waves": [[0.0, 0.0, 0.5]],
+        "moments": { "representations": [{
+            "site": "Pb1", "number": 1,
+            "form_factor": { "table": "ions.txt", "ion": "MX2", "c2": 0.1 },
+        }] },
+    })
+}
+
 fn curve_of_one() -> Value {
     json!({ "gaussians": { "terms": [], "constant": 1.0 } })
 }
@@ -1176,6 +1192,126 @@ fn variants<T: DeserializeOwned>(other: Value) -> BTreeSet<String> {
 
 fn commands() -> BTreeSet<String> {
     variants::<Command>(json!("no such"))
+}
+
+#[test]
+fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
+    let shared = project(600, 5);
+    let place = Place::new("magnetic", Some(shared.clone()));
+    let client = place.client();
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let set = |magnetic: &Value| {
+        let base = shared.snapshot().revision;
+        let asked = json!({ "base_revision": base, "radiation": "neutron", "magnetic": magnetic });
+        client.call("set_model", asked)
+    };
+    let k = [0.0, 0.0, 0.31];
+    let asked = json!({ "atom": "Pb1", "k": k });
+    let found = client.call("representations", asked).unwrap();
+    assert_eq!(found["opposite_in_star"], true);
+    assert_eq!(found["star"].as_array().unwrap().len(), 2);
+    let all = found["representations"].as_array().unwrap();
+    assert_eq!(all.len(), 2);
+    let count = all[1]["vectors"].as_array().unwrap().len();
+
+    let ion = json!({ "table": "ions.txt", "ion": "MX2" });
+    let chosen = |given: Value| {
+        let mut entry = json!({ "site": "Pb1", "number": 2, "form_factor": ion, "start": 2.0 });
+        let fields = entry.as_object_mut().unwrap();
+        fields.extend(given.as_object().unwrap().clone());
+        json!({ "waves": [k], "moments": { "representations": [entry] } })
+    };
+    let shown = set(&chosen(json!({}))).unwrap();
+    let mut own = shown["model"][0]["phases"][0]["magnetic"].clone();
+    let modes = &own["moments"]["modes"][0]["modes"];
+    assert_eq!(modes.as_array().unwrap().len(), count);
+    assert_eq!(modes[0]["real"], 2.0);
+
+    // What is shown is taken again as it is, also with the numbers that parameters have.
+    let value = json!([{ "name": "g/Pb1/c2", "value": 0.7 }]);
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "changes": value });
+    client.call("set_parameters", asked).unwrap();
+    own["moments"]["modes"][0]["modes"][1]["real"] = json!(0.7);
+    let shown = client.call("list_models", json!({})).unwrap();
+    assert_eq!(shown["in_use"][0]["phases"][0]["magnetic"], own);
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "magnetic": own });
+    let refused = client.call("set_model", asked).unwrap_err();
+    assert!(refused.contains("nothing to change"), "{refused}");
+
+    for (given, why) in [
+        (json!({ "site": "Fe1" }), "no atom Fe1"),
+        (json!({ "number": 3 }), "no representation 3"),
+        (json!({ "number": 0 }), "from 1"),
+        (json!({ "vectors": [99] }), "no basis vector 99"),
+        (json!({ "wave": 1 }), "no wave 1"),
+        (json!({ "vector": [1] }), "vector"),
+        (
+            json!({ "form_factor": { "table": "ions.txt", "ion": "No9" } }),
+            "No9",
+        ),
+        (
+            json!({ "form_factor": { "table": "none.txt", "ion": "MX2" } }),
+            "none.txt",
+        ),
+    ] {
+        let refused = set(&chosen(given)).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+
+    // The magnetic reflections have their own row, after that of the nuclear ones.
+    let now = shared.snapshot();
+    let rows = hrpd_mcp::view::mark_rows(&now, &now.params, "pattern", [15.0, 40.0]).unwrap();
+    let kinds: Vec<Scattering> = rows.iter().map(|row| row.scattering).collect();
+    assert_eq!(kinds, [Scattering::Nuclear, Scattering::Magnetic]);
+    assert!(rows[0].marks.iter().all(|mark| mark.wave.is_none()));
+    let (inside, wavelength) = (&rows[1].marks, 1.0);
+    assert!(!inside.is_empty());
+    for mark in inside {
+        let [h, l] = [mark.hkl[0], mark.hkl[2]].map(f64::from);
+        let l = l + k[2];
+        let q = (h / 6.0).powi(2) + (f64::from(mark.hkl[1]) / 7.0).powi(2) + (l / 8.0).powi(2);
+        let wanted = 2.0 * (0.5 * wavelength * q.sqrt()).asin().to_degrees();
+        assert!((mark.two_theta - wanted).abs() < 1.0e-2, "{mark:?}");
+    }
+
+    // Every form that list_models offers, for the atom and the ion that are here.
+    let offered = client.call("list_models", json!({})).unwrap()["magnetic"].clone();
+    for example in offered.as_array().unwrap() {
+        let text = example.to_string();
+        let text = text.replace("Mn1", "Pb1").replace("Mn3+", "MX2");
+        set(&serde_json::from_str(&text).unwrap()).unwrap();
+    }
+    set(&own).unwrap();
+
+    // The same moments, given by atom, give the same pattern.
+    let calculated = || match shared.execute(Command::Calculate { revision: None }) {
+        Ok(Reply::Calculated { patterns, .. }) => patterns[0].calculated.clone(),
+        other => panic!("{other:?}"),
+    };
+    let with_modes = calculated();
+    let snapshot = shared.snapshot();
+    let phase = magnetic::phase(&snapshot, None).unwrap();
+    let now = magnetic::current(&snapshot, "g").unwrap().unwrap();
+    let atoms = magnetic::as_components(&phase, &now).unwrap();
+    let to_atoms = |magnetic| Command::SetMagnetic {
+        phase: "g".into(),
+        magnetic,
+    };
+    shared.execute(to_atoms(Some(atoms))).unwrap();
+    let with_atoms = calculated();
+    shared.execute(to_atoms(None)).unwrap();
+    let without = calculated();
+    let far = |a: &[f64], b: &[f64]| {
+        let apart = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+        apart.fold(0.0, f64::max)
+    };
+    let effect = far(&with_modes, &without);
+    assert!(effect > 0.1, "{effect}");
+    // The tail of a weak reflection outside the data may count in one and not in the other.
+    let apart = far(&with_modes, &with_atoms);
+    assert!(apart < 1.0e-4 * effect, "{apart} of {effect}");
 }
 
 /// The kinds that neither a file nor an example stands for would be missing here.
@@ -1201,6 +1337,8 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
         answer.unwrap_or_else(|error| panic!("{change}: {error}"));
         client.call("list_models", json!({})).unwrap()
     };
+    std::fs::copy(ions(), folder.join("ions.txt")).unwrap();
+    set(json!({ "radiation": "neutron", "magnetic": structure_of_one() }));
     let kind = |spec: &Value| match spec {
         Value::String(name) => name.clone(),
         spec => spec.as_object().unwrap().keys().next().unwrap().clone(),
@@ -1216,7 +1354,6 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     }
     let shown = set(json!({ "corrections": [], "resolution": { "path": "made.irf", "res": 1 } }));
     taken.insert(kind(&shown["in_use"][0]["corrections"][0]));
-    taken.extend(setup::NOT_OFFERED.map(|(kind, _)| kind.to_owned()));
     assert_eq!(taken, variants::<TermSpec>(json!("no such")));
 
     let mut taken = BTreeSet::new();
@@ -1258,6 +1395,7 @@ fn every_command_has_a_tool() {
         "made.irf",
         "Made up\n0.02 0 0.01 0.01 0.02 0\n0.02 0 0.01 0.01 0.02 0\n",
     );
+    std::fs::copy(ions(), folder.join("ions.txt")).unwrap();
     write("made.int", "title\ntitle\n1 1 1 8 120.5\n");
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
     std::fs::copy(cif, folder.join("more.cif")).unwrap();
@@ -1331,7 +1469,13 @@ fn every_command_has_a_tool() {
         json!({
             "pattern": "second", "radiation": "neutron",
             "scattering_lengths": { "O1": [5.0, -2.0] },
+            "magnetic": structure_of_one(),
+            "corrections": [{ "magnetic_lines": { "phase": 0 } }],
         }),
+    );
+    based(
+        "set_model",
+        json!({ "pattern": "second", "magnetic": "none", "corrections": [] }),
     );
     let shape = json!({ "name": "thompson_cox_hastings", "asymmetry": [-0.02, 0.0, 0.0, 0.0] });
     for (shape, axial, kept) in [
@@ -1420,6 +1564,5 @@ fn every_command_has_a_tool() {
     let base = shared.snapshot().revision;
     let saved = json!({ "base_revision": base, "path": "saved.json" });
     asked("open", "open_project", saved);
-    reached.extend(setup::NOT_OFFERED_COMMANDS.map(|(name, _)| name.to_owned()));
     assert_eq!(reached, commands());
 }

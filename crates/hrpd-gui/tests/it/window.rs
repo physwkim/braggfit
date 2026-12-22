@@ -579,17 +579,23 @@ fn frame_time_of_30000_points() {
     }
 }
 
+fn neutrons(points: usize) -> hrpd_project::Project {
+    let mut setup = crate::common::setup(points, 1.0);
+    setup.radiation = hrpd_engine::Radiation::Neutron;
+    hrpd_project::Project::new(setup).unwrap()
+}
+
 #[test]
 fn the_representations_of_a_wave_vector_are_listed() {
     let path = folder("representations").join("p.json");
-    save(&project(800), &path);
-    let (wave, vector) = ("wave vector k magnetic", "basis vector magnetic");
+    save(&neutrons(800), &path);
+    let (wave, vector) = ("wave vector k g", "basis vector g magnetic");
     for size in SIZES {
         let mut screen = Screen::opened("", &path, size);
         let before = screen.session().view().snapshot.revision;
         screen.click("Model");
-        screen.reach("Magnetic representations");
-        screen.click("Magnetic representations");
+        screen.reach("Magnetic structure of g");
+        screen.click("Magnetic structure of g");
         screen.reach(wave);
         screen.typed(wave, "0 0");
         assert!(screen.sees("is not a wave vector"));
@@ -611,4 +617,149 @@ fn the_representations_of_a_wave_vector_are_listed() {
         assert!(screen.sees("3 of 3") && !screen.sees("of 12"));
         assert_eq!(screen.session().view().snapshot.revision, before);
     }
+}
+
+fn structure(screen: &Screen) -> hrpd_engine::Magnetic {
+    let snapshot = &screen.session().view().snapshot;
+    let found = hrpd_mcp::magnetic::current(snapshot, "g").unwrap();
+    found.unwrap()
+}
+
+/// Until the model has changed.
+#[track_caller]
+fn takes(screen: &mut Screen, act: impl FnOnce(&mut Screen)) {
+    let before = screen.session().view().snapshot.revision;
+    act(screen);
+    screen.until("change", |s| s.session().view().snapshot.revision > before);
+}
+
+#[test]
+fn a_representation_becomes_the_moments_of_a_phase() {
+    use hrpd_engine::Moments;
+
+    let ions = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ions = ions.join("../hrpd-cli/tests/data/made_up_ions.txt");
+    for size in SIZES {
+        let path = folder("magnetic").join("p.json");
+        save(&neutrons(800), &path);
+        let mut screen = Screen::opened("", &path, size);
+        screen.click("Model");
+        screen.reach("Magnetic structure of g");
+        screen.click("Magnetic structure of g");
+        screen.reach("wave vector k g");
+        screen.typed("wave vector k g", "0 0 0.31");
+        let using = "Use this representation g";
+        screen.reach(using);
+        screen.typed("first coefficient g", "2");
+        // Of dimension 1, so that all are chosen.
+        let count = structure_vectors(&screen);
+        assert!(count > 1);
+        takes(&mut screen, |s| {
+            s.reach(using);
+            s.click(using);
+        });
+        let made = structure(&screen);
+        let Moments::Modes(sites) = &made.moments else {
+            panic!("{made:?}");
+        };
+        assert_eq!((sites.len(), sites[0].modes.len()), (1, count));
+        assert_eq!((sites[0].modes[0].real, sites[0].modes[1].real), (2.0, 0.0));
+        let site = sites[0].name.clone();
+
+        // A coefficient is a parameter: the change is of its value alone.
+        let first = format!("vector 1 g/{site}: coefficient 1");
+        screen.reach(&first);
+        takes(&mut screen, |s| s.enter(&first, "3 0.5"));
+        let snapshot = screen.session().view().snapshot.clone();
+        assert_eq!(snapshot.params[&format!("g/{site}/c1")].value, 3.0);
+        screen.settle();
+        assert!(!screen.sees("⟨j0⟩") && screen.sees("no ion chosen yet"));
+
+        let ion = format!("ion g/{site}: ion");
+        screen.reach(&ion);
+        screen.enter(&ion, "MX2, 0.1");
+        assert!(screen.sees("choose the table of form factors first"));
+        screen.pick(&ions);
+        screen.reach("Choose table… g");
+        screen.click("Choose table… g");
+        screen.until("table", |s| s.sees("made_up_ions.txt"));
+        screen.reach(&ion);
+        takes(&mut screen, |s| s.enter(&ion, "MX2, 0.1"));
+        screen.settle();
+        assert!(screen.sees("⟨j0⟩ + 0.1 ⟨j2⟩"));
+        // The number that a field changed stays when the structure is given anew.
+        let kept = screen.session().view().snapshot.params[&format!("g/{site}/c1")].value;
+        assert_eq!(kept, 3.0);
+        screen.reach("reflections g: reflections");
+        screen.picture("magnetic-coefficients");
+        screen.reach(&ion);
+        screen.picture("magnetic-moments");
+
+        let member = &screen.session().view().snapshot.experiment.patterns[0];
+        let name = member.name.clone();
+        let snapshot = screen.session().view().snapshot.clone();
+        let rows = hrpd_mcp::view::mark_rows(&snapshot, &snapshot.params, &name, [15.0, 75.0]);
+        assert_eq!(rows.unwrap().len(), 2);
+
+        // The other way to give moments keeps them.
+        let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+        let before = hrpd_mcp::magnetic::moments(phase, &structure(&screen)).unwrap();
+        let by_atom = "Give the moments of g by atom";
+        screen.reach(by_atom);
+        takes(&mut screen, |s| s.click(by_atom));
+        let made = structure(&screen);
+        let after = hrpd_mcp::magnetic::moments(phase, &made).unwrap();
+        let before = before.iter().flat_map(|(_, all)| all);
+        let after = after.iter().flat_map(|(_, all)| all);
+        let mut count = 0;
+        for (a, b) in before.zip(after) {
+            count += 1;
+            assert_eq!(a.position, b.position);
+            assert!((a.sizes[0] - b.sizes[0]).abs() < 1.0e-9);
+        }
+        assert_eq!(count, sites[0].images.len());
+
+        let moment = format!("cosine part (μB) g/{site}: cosine part (μB)");
+        screen.reach(&moment);
+        takes(&mut screen, |s| s.enter(&moment, "0 1.5 0"));
+        let Moments::Atoms(atoms) = structure(&screen).moments else {
+            panic!("moments by atom");
+        };
+        assert_eq!(atoms[0].moments[0].real, [0.0, 1.5, 0.0]);
+        screen.settle();
+        screen.reach(&moment);
+        screen.picture("magnetic-atoms");
+        // Another wave vector, which goes again.
+        let another = "another k g: another wave vector";
+        screen.reach(another);
+        takes(&mut screen, |s| s.enter(another, "1/2 0 0"));
+        assert_eq!(structure(&screen).waves.len(), 2);
+        let less = "Remove k2 of g";
+        screen.until("second k", |s| s.harness.query_by_label(less).is_some());
+        screen.reach(less);
+        takes(&mut screen, |s| s.click(less));
+        assert_eq!(structure(&screen).waves, [[0.0, 0.0, 0.31]]);
+        let away = "Remove the magnetic structure of g";
+        screen.reach(away);
+        takes(&mut screen, |s| s.click(away));
+        let snapshot = screen.session().view().snapshot.clone();
+        assert!(snapshot.params.keys().all(|name| !name.contains("/m")));
+        assert!(
+            screen.session().view().snapshot.experiment.patterns[0]
+                .setup
+                .phases[0]
+                .magnetic
+                .is_none()
+        );
+    }
+}
+
+/// How many basis vectors are chosen: every dimension of a representation has its own.
+fn structure_vectors(screen: &Screen) -> usize {
+    (1..)
+        .take_while(|n| {
+            let label = format!("use basis vector {n} g");
+            screen.harness.query_by_label(&label).is_some()
+        })
+        .count()
 }
