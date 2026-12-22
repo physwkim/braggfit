@@ -704,20 +704,23 @@ pub(crate) struct PseudoVoigt {
 /// that slope for κ = (0.07842/5)/1.0743, and is v to 1 part in 10⁴ from G = 0.12 L.
 const VOIGT: f64 = 0.07842 / 5.0 / 1.0743;
 
+/// The Gaussian variance to give the polynomial for the variance `v` and the Lorentzian FWHM `l`,
+/// and its slopes by both.
+pub(crate) fn voigt_variance(v: f64, l: f64) -> [f64; 3] {
+    let unit = VOIGT * VOIGT / (8.0 * LN_2);
+    let s = unit * l * l;
+    let root = v.hypot(s);
+    let cube = root.powi(3);
+    [
+        v * v / root,
+        v * (v * v + 2.0 * s * s) / cube,
+        -v * v * s / cube * 2.0 * unit * l,
+    ]
+}
+
 impl PseudoVoigt {
-    /// The Gaussian variance for the polynomial, and its slopes by the variance above the floor
-    /// and by the Lorentzian FWHM.
     fn variance(&self, widths: &Widths) -> [f64; 3] {
-        let (v, l) = (widths.variance.value + self.floor, widths.lorentzian.value);
-        let unit = VOIGT * VOIGT / (8.0 * LN_2);
-        let s = unit * l * l;
-        let root = v.hypot(s);
-        let cube = root.powi(3);
-        [
-            v * v / root,
-            v * (v * v + 2.0 * s * s) / cube,
-            -v * v * s / cube * 2.0 * unit * l,
-        ]
+        voigt_variance(widths.variance.value + self.floor, widths.lorentzian.value)
     }
 }
 

@@ -6,7 +6,7 @@ use phasesmith_core::profile::{DenseJacobian, PatternDerivatives, SupportJacobia
 use phasesmith_core::{Accumulation, TchShape, TchWidths};
 
 use crate::pattern::execution;
-use crate::terms::{Parameter, Peaks, Profile, Shape, Widths};
+use crate::terms::{Parameter, Peaks, Profile, Shape, Widths, voigt_variance};
 use crate::{EngineError, upstream};
 
 /// Beyond this many FWHM a Gaussian is below 10⁻⁴³ of its height.
@@ -253,22 +253,6 @@ fn skew(point: Point, x: f64, quantities: &Four) -> Point {
         by_x: point.by_x * factor + point.value * slope,
         by,
     }
-}
-
-/// The Gaussian variance that gives the Thompson-Cox-Hastings polynomial the slope of a Voigt
-/// function where the Lorentzian FWHM is left alone, with its slopes by both widths. The same
-/// as in [`crate::terms::PseudoVoigt`], which explains it.
-fn voigt_variance(v: f64, l: f64) -> [f64; 3] {
-    let voigt = 0.07842 / 5.0 / 1.0743;
-    let unit = voigt * voigt / (8.0 * LN_2);
-    let s = unit * l * l;
-    let root = v.hypot(s);
-    let cube = root.powi(3);
-    [
-        v * v / root,
-        v * (v * v + 2.0 * s * s) / cube,
-        -v * v * s / cube * 2.0 * unit * l,
-    ]
 }
 
 /// H and η with their slopes by the variance and by the Lorentzian FWHM.
