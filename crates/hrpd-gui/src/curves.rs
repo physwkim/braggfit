@@ -1,11 +1,14 @@
-//! Scattering curves of atoms as one line of text.
+//! Scattering curves and scattering lengths of atoms as one line of text.
 
-use hrpd_engine::FormFactor;
+use hrpd_engine::{FormFactor, ScatteringLength};
 
 use crate::cells::{number, parse_value};
 
 pub const EXAMPLE: &str = "O1: gaussians 3 13.3, 2.3 5.7 + 0.25 is Σ a exp(−b s²) + c with s = \
                            sin θ/λ; O1: table 0 8, 0.5 2.3, 2 0.5 has pairs of s and f₀";
+
+pub const LENGTH: &str = "O1: 5.803 is a scattering length in fm; Gd1: 6.5 - 13.82i has an \
+                          imaginary part, negative where the nucleus absorbs";
 
 pub fn text(label: &str, curve: &FormFactor) -> String {
     let pairs = |pairs: &[[f64; 2]]| {
@@ -56,6 +59,49 @@ pub fn parse(text: &str) -> Result<(String, FormFactor), String> {
     }
 }
 
+pub fn length_text(label: &str, length: ScatteringLength) -> String {
+    let ScatteringLength { real, imaginary } = length;
+    let real = number(real);
+    match imaginary {
+        0.0 => format!("{label}: {real}"),
+        _ => {
+            let sign = if imaginary < 0.0 { '-' } else { '+' };
+            format!("{label}: {real} {sign} {}i", number(imaginary.abs()))
+        }
+    }
+}
+
+/// Reads what [`length_text`] writes, with or without spaces.
+pub fn parse_length(text: &str) -> Result<(String, ScatteringLength), String> {
+    let form = || format!("“{text}” is not of the form {LENGTH}");
+    let (label, length) = text.split_once(':').ok_or_else(form)?;
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(form());
+    }
+    let length = length.trim().replace('−', "-");
+    let Some(whole) = length.strip_suffix('i') else {
+        let real = parse_value(&length).map_err(|_| form())?;
+        return Ok((label.to_owned(), real.into()));
+    };
+    // The sign between the parts or at the start, not that of an exponent.
+    let sign = whole
+        .char_indices()
+        .rev()
+        .find(|&(at, c)| matches!(c, '+' | '-') && !whole[..at].ends_with(['e', 'E']));
+    let part = |text: &str| parse_value(text).map_err(|_| form());
+    let (real, imaginary) = match sign {
+        Some((at, sign)) => {
+            let size = part(&whole[at + 1..])?;
+            let real = whole[..at].trim();
+            let real = if real.is_empty() { 0.0 } else { part(real)? };
+            (real, if sign == '-' { -size } else { size })
+        }
+        None => (0.0, part(whole)?),
+    };
+    Ok((label.to_owned(), [real, imaginary].into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,6 +118,41 @@ mod tests {
         }
         let (_, curve) = parse("O: gaussians 3 1").unwrap();
         assert_eq!(text("O", &curve), "O: gaussians 3 1 + 0");
+    }
+
+    #[test]
+    fn a_length_is_read_as_it_is_written() {
+        for line in [
+            "O1: 5.803",
+            "H1: -3.739",
+            "Gd1: 6.5 - 13.82i",
+            "X: -1 + 0.5i",
+        ] {
+            let (label, length) = parse_length(line).unwrap();
+            assert_eq!(length_text(&label, length), line);
+        }
+        for (line, expected) in [
+            ("O1:5-2i", [5.0, -2.0]),
+            ("O1: 1e-3 + 2e-4i", [1e-3, 2e-4]),
+            ("O1: -2i", [0.0, -2.0]),
+            ("O1: 5 − 2i", [5.0, -2.0]),
+        ] {
+            assert_eq!(parse_length(line).unwrap().1, expected.into(), "{line}");
+        }
+        for line in [
+            "",
+            "O1",
+            "O1:",
+            ": 5",
+            "O1: i",
+            "O1: 5 + i2",
+            "O1: 5 2",
+            "O1: 5 2i",
+            "O1: 5 - - 2i",
+            "O1: 5 + 2",
+        ] {
+            assert!(parse_length(line).is_err(), "{line}");
+        }
     }
 
     #[test]

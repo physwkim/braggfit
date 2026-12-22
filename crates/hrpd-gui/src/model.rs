@@ -107,6 +107,7 @@ pub fn composed(command: &Command) -> bool {
             | Command::SetBackground { .. }
             | Command::SetShape { .. }
             | Command::SetFormFactors { .. }
+            | Command::SetScatteringLengths { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
     )

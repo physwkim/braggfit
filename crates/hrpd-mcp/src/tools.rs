@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation, State,
-    Weighting,
+    Amount, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation,
+    ScatteringLength, State, Weighting,
 };
 use hrpd_pcr::Options;
 use hrpd_project::{
@@ -22,9 +22,10 @@ use crate::plot::{Figure, draw};
 use crate::restraints;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves, curves_text,
-    data_text, example_bodies, example_form_factors, example_restraints, found, geometry, history,
-    job_status, mark_rows, matches, model, of_job, one, parts, pattern_name, progress, report_text,
-    shapes, shown, structure, terms, words,
+    data_text, example_bodies, example_form_factors, example_restraints,
+    example_scattering_lengths, found, geometry, history, job_status, mark_rows, matches, model,
+    of_job, one, parts, pattern_name, progress, report_text, shapes, shown, structure, terms,
+    words,
 };
 use crate::{Opened, Server, read_pcr};
 
@@ -126,8 +127,8 @@ struct SetModel {
     base_revision: u64,
     /// Not needed when there is only one.
     pattern: Option<String>,
-    /// The phase that `symmetry`, `intensities` and `form_factors` are for; not needed when there
-    /// is only one. With `shape`, gives this phase its own peak shape instead of changing that of
+    /// The phase that `symmetry`, `intensities`, `form_factors` and `scattering_lengths` are for;
+    /// not needed when there is only one. With `shape`, gives this phase its own peak shape instead of changing that of
     /// the pattern.
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
@@ -164,6 +165,9 @@ struct SetModel {
     /// Replaces all scattering curves given for atoms of the phase, by label: as list_models shows
     /// them. Not for neutrons.
     form_factors: Option<BTreeMap<String, Value>>,
+    /// Replaces all scattering lengths (fm) given for atoms of the phase, by label: a number, or
+    /// [real, imaginary]; an atom left out has that of the table. For neutrons only.
+    scattering_lengths: Option<BTreeMap<String, Value>>,
     /// Replaces all restraints of the project, one text each: "A: Si - O = 1.61 ± 0.01" for a
     /// distance in phase A, "A: O - Si - O x,-y,z = 109.5 ± 1" for the angle at the second atom,
     /// "sum: 1 A/Si/occ + 1 A/Al/occ = 1 ± 0.01" for parameters. An atom takes a symmetry
@@ -889,6 +893,7 @@ impl Server {
                 "weightings": ["sqrt", "unit", "likelihood"],
                 "radiations": ["neutron", { "x_ray": { "polarization": 0.95 } }],
                 "form_factors": example_form_factors(),
+                "scattering_lengths": example_scattering_lengths(),
                 "restraints": example_restraints(),
                 "bodies": example_bodies(),
             }))
@@ -897,7 +902,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, its corrections (absorption, extinction, texture, strain, size, shifts), resolution file, background, weighting, weight, iteration limit or radiation; the symmetry, fixed intensities or scattering curves of a phase; restraints and rigid bodies. New parameters start fixed."
+        description = "Choose the peak shape of a pattern or of one phase, its corrections (absorption, extinction, texture, strain, size, shifts), resolution file, background, weighting, weight, iteration limit or radiation; the symmetry, fixed intensities, scattering curves or scattering lengths of a phase; restraints and rigid bodies. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -908,10 +913,13 @@ impl Server {
             let pattern = pattern_name(&project.snapshot(), asked.pattern.as_deref())?;
             let of_phase = asked.symmetry.is_some()
                 || asked.intensities.is_some()
-                || asked.form_factors.is_some();
+                || asked.form_factors.is_some()
+                || asked.scattering_lengths.is_some();
             if asked.phase.is_some() && asked.shape.is_none() && !of_phase {
                 return Err(
-                    "`phase` needs `shape`, `symmetry`, `intensities` or `form_factors`".into(),
+                    "`phase` needs `shape`, `symmetry`, `intensities`, `form_factors` or \
+                     `scattering_lengths`"
+                        .into(),
                 );
             }
             let mut commands = Vec::new();
@@ -1084,8 +1092,23 @@ impl Server {
                     });
                     commands.push(Command::SetFormFactors {
                         pattern: pattern.clone(),
-                        phase,
+                        phase: phase.clone(),
                         form_factors: read.collect::<Result<_, String>>()?,
+                    });
+                }
+                if let Some(asked) = asked.scattering_lengths {
+                    let read = asked.into_iter().map(|(label, length)| {
+                        let wrong = format!(
+                            "scattering_lengths: {label}: {length} is neither a number nor [real, \
+                             imaginary]"
+                        );
+                        let length = serde_json::from_value::<ScatteringLength>(length);
+                        length.map(|length| (label, length)).map_err(|_| wrong)
+                    });
+                    commands.push(Command::SetScatteringLengths {
+                        pattern: pattern.clone(),
+                        phase,
+                        lengths: read.collect::<Result<_, String>>()?,
                     });
                 }
             }

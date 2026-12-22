@@ -1,7 +1,9 @@
 //! What is known of the atoms beside the data: rigid bodies, curves, distances and angles.
 
+use std::collections::BTreeMap;
+
 use egui::{TextEdit, Ui};
-use hrpd_engine::{Body, Member, Phase};
+use hrpd_engine::{Body, Member, Phase, Radiation};
 use hrpd_mcp::view::{self, Form};
 use hrpd_project::Command;
 use serde_json::{Value, json};
@@ -154,32 +156,64 @@ impl Atoms {
     }
 }
 
-pub fn form_factors(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member, phase: &Phase) {
-    let set = |form_factors| {
-        vec![Command::SetFormFactors {
-            pattern: member.name.clone(),
-            phase: phase.name.clone(),
-            form_factors,
-        }]
-    };
-    for (label, curve) in &phase.form_factors {
-        ui.horizontal(|ui| {
-            let remove = ui.button("Remove");
-            let words = format!("Remove curve of {label} in {}", phase.name);
-            name(ui.ctx(), remove.id, &words);
-            if remove.clicked() {
-                let mut left = phase.form_factors.clone();
-                left.remove(label);
-                desk.change(set(left));
-            }
-            ui.add(egui::Label::new(curves::text(label, curve)).truncate());
+/// What is given for single atoms in place of the table: curves for X-rays, lengths for neutrons.
+pub fn scattering(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member, phase: &Phase) {
+    let at = format!("{}/{}", member.name, phase.name);
+    let neutrons = member.setup.radiation == Radiation::Neutron;
+    if neutrons {
+        let of = Given {
+            all: &phase.lengths,
+            text: |label, length| curves::length_text(label, *length),
+            parse: curves::parse_length,
+            set: |lengths| Command::SetScatteringLengths {
+                pattern: member.name.clone(),
+                phase: phase.name.clone(),
+                lengths,
+            },
+        };
+        of.show(ui, desk, &phase.name, "length", &format!("{at}: length"));
+    } else {
+        let of = Given {
+            all: &phase.form_factors,
+            text: curves::text,
+            parse: curves::parse,
+            set: |form_factors| Command::SetFormFactors {
+                pattern: member.name.clone(),
+                phase: phase.name.clone(),
+                form_factors,
+            },
+        };
+        of.show(ui, desk, &phase.name, "curve", &format!("{at}: scattering"));
+    }
+}
+
+struct Given<'a, T, S> {
+    all: &'a BTreeMap<String, T>,
+    text: fn(&str, &T) -> String,
+    parse: fn(&str) -> Result<(String, T), String>,
+    set: S,
+}
+
+impl<T: Clone, S: Fn(BTreeMap<String, T>) -> Command> Given<'_, T, S> {
+    fn show(&self, ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, what: &str, key: &str) {
+        for (label, one) in self.all {
+            ui.horizontal(|ui| {
+                let remove = ui.button("Remove");
+                let words = format!("Remove {what} of {label} in {phase}");
+                name(ui.ctx(), remove.id, &words);
+                if remove.clicked() {
+                    let mut left = self.all.clone();
+                    left.remove(label);
+                    desk.change(vec![(self.set)(left)]);
+                }
+                ui.add(egui::Label::new((self.text)(label, one)).truncate());
+            });
+        }
+        desk.line(ui, key, &format!("scattering {what}"), "", |text| {
+            let (label, one) = (self.parse)(text)?;
+            let mut more = self.all.clone();
+            more.insert(label, one);
+            Ok(vec![(self.set)(more)])
         });
     }
-    let key = format!("{}/{}: scattering", member.name, phase.name);
-    desk.line(ui, &key, "scattering curve", "", |text| {
-        let (label, curve) = curves::parse(text)?;
-        let mut more = phase.form_factors.clone();
-        more.insert(label, curve);
-        Ok(set(more))
-    });
 }

@@ -239,16 +239,12 @@ pub fn describe(origin: &Origin) -> String {
             pattern,
             phase,
             form_factors,
-        } => {
-            let atoms: Vec<&str> = form_factors.keys().map(String::as_str).collect();
-            match atoms.is_empty() {
-                true => format!("no scattering curves for {phase} in {pattern}"),
-                false => {
-                    let atoms = atoms.join(", ");
-                    format!("scattering curves for {atoms} of {phase} in {pattern}")
-                }
-            }
-        }
+        } => given("scattering curves", form_factors, phase, pattern),
+        Command::SetScatteringLengths {
+            pattern,
+            phase,
+            lengths,
+        } => given("scattering lengths", lengths, phase, pattern),
         Command::Restore { revision } => format!("back to {revision}"),
         other => match view::brief_command(other) {
             Value::Object(named) => named
@@ -257,6 +253,14 @@ pub fn describe(origin: &Origin) -> String {
                 .collect(),
             value => short(&value),
         },
+    }
+}
+
+fn given<T>(what: &str, by_atom: &BTreeMap<String, T>, phase: &str, pattern: &str) -> String {
+    let atoms: Vec<&str> = by_atom.keys().map(String::as_str).collect();
+    match atoms.is_empty() {
+        true => format!("no {what} for {phase} in {pattern}"),
+        false => format!("{what} for {} of {phase} in {pattern}", atoms.join(", ")),
     }
 }
 

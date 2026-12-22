@@ -4,7 +4,7 @@ use hrpd_mcp::view;
 use hrpd_project::Command;
 use serde_json::{Value, json};
 
-use super::atoms::{Atoms, form_factors};
+use super::atoms::{Atoms, scattering};
 use super::desk::{Desk, colored, fact, heading, name};
 use super::{Purpose, Request};
 use crate::cells;
@@ -343,10 +343,14 @@ impl Model {
                 }])
             });
             self.intensities(ui, desk, member, index, requests);
-            form_factors(ui, desk, member, phase);
+            scattering(ui, desk, member, phase);
         }
         if !member.setup.phases.is_empty() {
-            ui.label(colored(crate::curves::EXAMPLE, desk.colors.muted));
+            let example = match member.setup.radiation {
+                Radiation::XRay { .. } => crate::curves::EXAMPLE,
+                Radiation::Neutron => crate::curves::LENGTH,
+            };
+            ui.label(colored(example, desk.colors.muted));
         }
         heading(ui, "Another phase");
         ui.horizontal(|ui| {

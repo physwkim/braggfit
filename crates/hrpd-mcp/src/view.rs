@@ -160,6 +160,9 @@ pub fn model(snapshot: &Snapshot) -> Value {
             if !phase.form_factors.is_empty() {
                 shown["form_factors"] = json!(phase.form_factors);
             }
+            if !phase.lengths.is_empty() {
+                shown["scattering_lengths"] = json!(phase.lengths);
+            }
             shown
         });
         let measured = snapshot
@@ -244,6 +247,11 @@ pub fn example_form_factors() -> Value {
         "O1": { "gaussians": { "terms": [[3.0, 13.3], [2.3, 5.7]], "constant": 0.25 } },
         "O2": { "table": [[0.0, 8.0], [0.5, 2.3], [1.0, 1.4], [2.0, 0.5]] },
     })
+}
+
+/// Both ways to give the scattering length (fm) of an atom.
+pub fn example_scattering_lengths() -> Value {
+    json!({ "O1": 5.803, "Gd1": [6.5, -13.82] })
 }
 
 pub fn example_restraints() -> Vec<&'static str> {
@@ -639,7 +647,7 @@ pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, S
 mod tests {
     use std::collections::BTreeMap;
 
-    use hrpd_engine::{FormFactor, PeakShape};
+    use hrpd_engine::{FormFactor, PeakShape, ScatteringLength};
 
     use super::*;
 
@@ -659,13 +667,16 @@ mod tests {
     }
 
     #[test]
-    fn every_restraint_and_form_factor_that_is_offered_is_taken() {
+    fn every_restraint_curve_and_length_that_is_offered_is_taken() {
         for text in example_restraints() {
             restraints::parse(text).unwrap();
         }
         let curves: BTreeMap<String, FormFactor> =
             serde_json::from_value(example_form_factors()).unwrap();
         assert_eq!(curves.len(), 2);
+        let lengths: BTreeMap<String, ScatteringLength> =
+            serde_json::from_value(example_scattering_lengths()).unwrap();
+        assert_eq!(json!(lengths), example_scattering_lengths());
     }
 
     #[test]

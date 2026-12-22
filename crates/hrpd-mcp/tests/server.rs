@@ -1106,6 +1106,56 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
     assert_eq!(served.snapshot().revision, before);
 }
 
+#[test]
+fn scattering_lengths_are_those_of_the_project() {
+    let (direct, served) = (project(300, 5), project(300, 5));
+    let place = Place::new("lengths", Some(served.clone()));
+    let client = place.client();
+    let ask = |mut arguments: Value| {
+        arguments["base_revision"] = json!(served.snapshot().revision);
+        client.call("set_model", arguments)
+    };
+    let refused = ask(json!({ "scattering_lengths": { "O1": 5.0 } })).unwrap_err();
+    assert!(refused.contains("for neutrons"), "{refused}");
+    let given = json!({ "O1": [5.8, -1.25], "Pb1": 9.4 });
+    let answer = ask(json!({ "radiation": "neutron", "scattering_lengths": given })).unwrap();
+    assert_eq!(answer["model"][0]["phases"][0]["scattering_lengths"], given);
+    let before = served.snapshot().revision;
+    for (length, reason) in [
+        (json!({ "O1": "5.8" }), "O1: \"5.8\" is neither"),
+        (json!({ "O1": [5.8] }), "is neither"),
+        (json!({ "Q": 1.0 }), "g/Q: not a number or not an atom"),
+    ] {
+        let refused = ask(json!({ "scattering_lengths": length })).unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+    assert_eq!(served.snapshot().revision, before);
+    let answer = ask(json!({ "phase": "g", "scattering_lengths": {} })).unwrap();
+    let phase = &answer["model"][0]["phases"][0];
+    assert!(phase.get("scattering_lengths").is_none(), "{phase}");
+
+    let set = |lengths| Command::SetScatteringLengths {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        lengths,
+    };
+    let both = [
+        ("O1".to_owned(), [5.8, -1.25].into()),
+        ("Pb1".to_owned(), 9.4.into()),
+    ];
+    for command in [
+        Command::SetRadiation {
+            pattern: "pattern".into(),
+            radiation: Radiation::Neutron,
+        },
+        set(both.into()),
+        set([].into()),
+    ] {
+        direct.execute(command).unwrap();
+    }
+    assert!(place.saved(&direct, "direct.json") == place.saved(&served, "served.json"));
+}
+
 fn curve_of_one() -> Value {
     json!({ "gaussians": { "terms": [], "constant": 1.0 } })
 }
@@ -1186,6 +1236,13 @@ fn every_command_has_a_tool() {
             json!({ "pattern": "second", "intensities": intensities }),
         );
     }
+    based(
+        "set_model",
+        json!({
+            "pattern": "second", "radiation": "neutron",
+            "scattering_lengths": { "O1": [5.0, -2.0] },
+        }),
+    );
     let operations = json!(["x,y,z"]);
     based(
         "set_model",

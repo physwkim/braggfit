@@ -90,6 +90,7 @@ fn body(screen: &mut Screen) {
 }
 
 const CURVE: &str = "O1: gaussians 7 10 + 1";
+const LENGTH: &str = "scattering length first/g: length";
 
 #[test]
 fn every_command_has_a_widget() {
@@ -200,6 +201,8 @@ fn every_command_has_a_widget() {
     enters(&mut screen, symmetry, "x,y,z; -x,y+1/2,-z");
     let curve = "scattering curve first/g: scattering";
     enters(&mut screen, curve, CURVE);
+    chooses(&mut screen, "radiation first: radiation", "neutrons");
+    enters(&mut screen, LENGTH, "O1: 5 - 2i");
     let sum = "sum: 1 g/Pb1/x + 1 g/S1/x = 0.55 ± 0.01";
     enters(&mut screen, "add restraint", sum);
     body(&mut screen);
@@ -288,5 +291,42 @@ fn a_body_a_curve_and_distances_are_shown() {
         assert!(screen.sees("no scattering curves for g in first"));
         screen.settle();
         screen.picture("history-atoms");
+    }
+}
+
+#[test]
+fn a_length_with_an_imaginary_part_is_given_and_taken_back() {
+    for size in SIZES {
+        let folder = folder("lengths");
+        let mut screen = Screen::opened("lengths", &saved(&folder), size);
+        screen.click("Model");
+        chooses(&mut screen, "radiation first: radiation", "neutrons");
+        enters(&mut screen, LENGTH, "Pb1: 9.4");
+        enters(&mut screen, LENGTH, "O1: 5.8 - 1.25i");
+        let lengths = |screen: &Screen| {
+            let snapshot = &screen.session().view().snapshot;
+            snapshot.experiment.patterns[0].setup.phases[0]
+                .lengths
+                .clone()
+        };
+        let both = [
+            ("O1".to_owned(), [5.8, -1.25].into()),
+            ("Pb1".to_owned(), 9.4.into()),
+        ];
+        assert_eq!(lengths(&screen), both.into());
+
+        let before = revision(screen.session());
+        screen.enter(LENGTH, "Q: 1");
+        screen.until("refusal", |s| s.sees("not an atom"));
+        assert_eq!(revision(screen.session()), before);
+        screen.reach("Remove length of O1 in g");
+        screen.settle();
+        screen.picture("lengths");
+        changes(&mut screen, "removal", |s| {
+            s.click("Remove length of O1 in g");
+        });
+        assert_eq!(lengths(&screen), [("Pb1".to_owned(), 9.4.into())].into());
+        screen.click("History");
+        assert!(screen.sees("scattering lengths for O1, Pb1 of g in first"));
     }
 }
