@@ -27,7 +27,7 @@ without esds and get the square root of the uncorrected intensity, times the cor
 
 Changed after the first run: the capillary weights, which were one and so differed between a
 corrected and an uncorrected file; a displacement factor put into the capillary patterns, as
-refined values ended at zero; U and V fixed at zero where the Gaussian part vanishes. The CaF2 of
+refined values ended at zero. The CaF2 of
 nac was to be 5 to 15 wt% ("about 10 %" in the tutorial, which also refines neutron patterns); its
 lines in this pattern ask for 1.4.
 """
@@ -210,7 +210,7 @@ def pbso4(run):
     data = run.data("pbso4", counts(source / "PBSO4.XRA"))
     (run.work / "PbSO4.cif").write_text((source / "PbSO4-Wyckoff.cif").read_text())
     stages = [["PbSO4/scale", "pattern/background/*"], WIDTHS, ["PbSO4/a", "PbSO4/b", "PbSO4/c", "pattern/displacement"],
-              ["PbSO4/*/uiso"], ["PbSO4/*/x", "PbSO4/*/y", "PbSO4/*/z"], ["pattern/S_L"]]
+              ["PbSO4/*/uiso"], ["PbSO4/*/x", "PbSO4/*/y", "PbSO4/*/z"], GAUSS, ["pattern/S_L"]]
     # The wavelengths the round robin gave out; other ones change the cell.
     lines = [(1.5405, 1.0, 0.0), (1.5443, 0.5, 0.0)]
     for name, anomalous in [("pbso4-with", 'anomalous = "table"\n'), ("pbso4-without", "")]:
@@ -315,7 +315,7 @@ def capillary(run):
         metal, anions = ("Ce", ["ceria/O/uiso"]) if phase == "ceria" else ("Hf", ["hafnia/O1/uiso"])
         # The ceria lines are too broad for a cell from the starting widths.
         shape = [WIDTHS, [*cell, "pattern/zero"]] if phase == "ceria" else [[*cell, "pattern/zero"], WIDTHS]
-        stages = [[f"{phase}/scale", "pattern/background/*"], *shape, [f"{phase}/{metal}/uiso", *anions]]
+        stages = [[f"{phase}/scale", "pattern/background/*"], *shape, [f"{phase}/{metal}/uiso", *anions], GAUSS]
         run.fit(name, toml(data, [(phase, 'anomalous = "table"\n')], lines, '"corrected"' if phase == "ceria" else 0.5, stages, background=16,
                            span=(8, 138) if phase == "ceria" else (8, 90), specimen=f"[specimen.capillary]\nmu_r = {mu_r}\n",
                            parameters='"hafnia/O2/uiso" = { tie = "hafnia/O1/uiso" }\n' if phase == "hafnia" else ""))
@@ -353,7 +353,7 @@ def cpd(run):
     rows = columns(run.source / "cpd-qpa-round-robin/data/cpd-2.prn")
     assert all(count == round(count) for _, count in rows), "not raw counts"
     data = run.data("cpd", rows)
-    stages = [["*/scale", "pattern/background/*"], ["*/a", "corundum/c", "zincite/c", "brucite/c", "pattern/displacement"], WIDTHS, ["pattern/S_L"]]
+    stages = [["*/scale", "pattern/background/*"], ["*/a", "corundum/c", "zincite/c", "brucite/c", "pattern/displacement"], WIDTHS, GAUSS, ["pattern/S_L"]]
     for name, march in [("cpd-with", "march = { direction = [0, 0, 1], r = 0.8 }\n"), ("cpd-without", "")]:
         phases = [(phase, 'anomalous = "table"\n' + (march if phase == "brucite" else "")) for phase in WEIGHED]
         run.fit(name, toml(data, phases, COPPER, GRAPHITE, [*stages, ["brucite/march"]] if march else stages, axial=0.02, radius=173.0,
@@ -387,7 +387,7 @@ def main():
     if unknown := set(chosen) - set(sets):
         parser.error(f"unknown: {', '.join(unknown)}")
     build = ["cargo", "build", "--release", "-q", "--manifest-path", ROOT / "Cargo.toml"]
-    subprocess.run(build, check=True)
+    subprocess.run([*build, "-p", "hrpd-cli"], check=True)
     subprocess.run([*build, "-p", "hrpd-engine", "--examples"], check=True)
     with tempfile.TemporaryDirectory() as scratch:
         work = arguments.keep or pathlib.Path(scratch)
