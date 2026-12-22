@@ -205,7 +205,7 @@ pub fn marks(
         });
         two_theta + zero + moved
     };
-    let group = read_cif(phase)?.space_group;
+    let group = phase.space_group().clone();
     let [a, b, c, alpha, beta, gamma] = phase.cell();
     let generator = PreparedReflectionGenerator::new(group, true, MAX_CANDIDATES)
         .map_err(|error| error.to_string())?;

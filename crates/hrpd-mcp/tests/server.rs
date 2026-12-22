@@ -879,3 +879,33 @@ fn a_structure_follows_values_that_were_only_set() {
             < 1e-9
     );
 }
+
+#[test]
+fn a_phase_with_its_own_symmetry_is_shown_and_written_with_it() {
+    let shared = project(500, 20);
+    let place = Place::new("symmetry", Some(shared.clone()));
+    let marks = || {
+        let now = shared.snapshot();
+        let rows = hrpd_mcp::view::mark_rows(&now, &now.params, "pattern", [15.0, 40.0]).unwrap();
+        let marks: Vec<[i32; 3]> = rows[0].1.iter().map(|mark| mark.hkl).collect();
+        marks
+    };
+    // Absent only by the 2₁ along a.
+    assert!(!marks().contains(&[3, 0, 0]), "{:?}", marks());
+    shared
+        .execute(Command::SetSymmetry {
+            phase: "g".into(),
+            operations: vec!["-x,-y,z+1/2".into()],
+        })
+        .unwrap();
+    assert!(marks().contains(&[3, 0, 0]), "{:?}", marks());
+    place
+        .client()
+        .call("export", json!({ "kind": "cif", "path": "own.cif" }))
+        .unwrap();
+    let path = place.root.join("project/own.cif");
+    let written = Phase::from_cif("g", &path).unwrap();
+    assert_eq!(written.space_group().operations().len(), 2);
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(!text.contains("P 21 21 21"), "{text}");
+}

@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use hrpd_engine::Phase;
 use phasesmith_crystallography::{Rational, SpaceGroup};
-use phasesmith_io::CifStructure;
 
 use crate::curves::read_cif;
 
@@ -89,7 +88,7 @@ fn quoted(text: &str) -> String {
 
 fn block(
     phase: &Phase,
-    read: &CifStructure,
+    symbol: Option<&str>,
     esd: &impl Fn(&str) -> Option<f64>,
     least: i32,
 ) -> String {
@@ -104,11 +103,11 @@ fn block(
             let _ = writeln!(text, "_cell_{} {value}", CELL[i].0);
         }
     }
-    if let Some(symbol) = read.metadata.get("space_group_hm") {
+    if let Some(symbol) = symbol {
         let _ = writeln!(text, "_space_group_name_H-M_alt {}", quoted(symbol));
     }
     text += "loop_\n_space_group_symop_operation_xyz\n";
-    for operation in operations(&read.space_group) {
+    for operation in operations(phase.space_group()) {
         let _ = writeln!(text, "'{operation}'");
     }
     let sites = phase.sites();
@@ -155,7 +154,7 @@ fn block(
 
 /// How many positions the operations make of each site.
 fn orbits(phase: &Phase) -> Result<Vec<usize>, String> {
-    let group = read_cif(phase)?.space_group;
+    let group = phase.space_group();
     (phase.sites().iter())
         .map(|site| {
             let made = group.expand_sites(&[site.xyz], 1e-6);
@@ -169,9 +168,12 @@ fn orbits(phase: &Phase) -> Result<Vec<usize>, String> {
 /// move an atom at x, 2x off its special position; all digits are written then.
 pub fn write(phase: &Phase, esd: impl Fn(&str) -> Option<f64>) -> Result<String, String> {
     let (read, before) = (read_cif(phase)?, orbits(phase)?);
+    let symbol = read.metadata.get("space_group_hm");
+    // It names the group of the CIF that was read.
+    let symbol = symbol.filter(|_| phase.symmetry().is_empty());
     let mut problem = "atoms leave their special positions".to_owned();
     for least in [0, 12] {
-        let text = block(phase, &read, &esd, least);
+        let text = block(phase, symbol.map(|symbol| &**symbol), &esd, least);
         match Phase::from_cif_text(&phase.name, Arc::from(text.as_str())) {
             Ok(written) if orbits(&written)? == before => return Ok(text),
             Ok(_) => {}
