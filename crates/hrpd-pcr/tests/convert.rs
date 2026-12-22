@@ -469,16 +469,21 @@ fn the_choice_of_origin_with_a_centre() {
 
 #[test]
 fn what_cannot_be_held_is_refused_or_left_out() {
-    let asymmetric = with(
+    // The first phase has S_L and D_L.
+    let both = with(
         SINGLE,
-        "  0.90000  0.00000  0.00000",
-        "  0.90000  0.00000  0.10000",
+        "  1.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000",
+        "  1.00000  0.00000  0.10000  0.00000  0.00000  0.00000  0.02000",
     );
-    let refused = refusal(&asymmetric);
-    assert!(refused.starts_with("line 61: Asy1 to Asy4"), "{refused}");
-    let p = dropping(&asymmetric);
-    assert!(p.notes().contains("line 61: Asy1 to Asy4: left out"));
+    let refused = refusal(&both);
+    assert!(refused.starts_with("line 45: Asy1 to Asy4"), "{refused}");
+    let p = dropping(&both);
+    assert!(p.notes().contains("line 45: Asy1 to Asy4: left out"));
 
+    // Each phase has one more line with this function.
+    let codes = "     0.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
+    let numerical = shaped("8").replace(codes, &format!("{codes} 0.0 0.0 0.0 0.0\n"));
+    assert!(refusal(&numerical).contains("Npr: 8: a project has no such peak shape"));
     let unknown = with(SINGLE, "Zn      ZN  ", "Zn      QQ  ");
     assert!(refusal(&unknown).contains("line 51: Zn: \"QQ\" is not a known kind"));
 }
@@ -503,6 +508,81 @@ fn neutrons_have_scattering_lengths_and_no_polarization() {
 /// Polarization factor at 2θ = 0 with the monochromator of the fixture.
 fn polarized() -> f64 {
     0.5 + 0.5 * 0.8
+}
+
+/// The fixture with another function for both phases.
+fn shaped(function: &str) -> String {
+    let text = with(
+        SINGLE,
+        "   0   7   2   4",
+        &format!("   0   {function}   2   4"),
+    );
+    let ours = format!("0.000   0   {function}   0\n");
+    assert_eq!(text.matches("0.000   0   7   0\n").count(), 2);
+    let text = text.replace("0.000   0   7   0\n", &ours);
+    with(&text, "0.1200000E-02   0.00000", "0.1200000E-02   0.30000")
+}
+
+fn shape(p: &Project, phase: usize) -> &toml::Table {
+    let phase = &p.toml["phase"].as_array().unwrap()[phase];
+    phase["shape"].as_table().unwrap()
+}
+
+#[test]
+fn x_and_y_belong_to_the_function() {
+    let p = project(&shaped("5"));
+    assert_eq!(shape(&p, 0)["name"].as_str(), Some("pseudo_voigt"));
+    near(p.value("Cubic/eta"), 0.3);
+    near(p.value("Cubic/eta_slope"), 0.05);
+    assert!(p.is_free("Cubic/eta_slope"));
+    assert_eq!(p.tie("Hexagonal/eta_slope"), ("Cubic/eta_slope", 1.0));
+    near(p.value("pattern/X"), 0.0);
+    near(p.value("pattern/Y"), 0.0);
+
+    let p = project(&shaped("6"));
+    assert_eq!(shape(&p, 1)["name"].as_str(), Some("pearson_vii"));
+    near(p.value("Cubic/m"), 0.3);
+    near(p.value("Cubic/m_1"), 5.0);
+    near(p.value("Cubic/m_2"), 400.0);
+}
+
+#[test]
+fn asymmetry_is_combined() {
+    let row = "  1.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000  0.03000\n     \
+               0.00     0.00     0.00     0.00     0.00";
+    let asymmetric = |codes: &str| {
+        let new = format!(
+            "  1.00000  0.00000  0.10  0.02  0.03  0.004  0.0  0.0\n  0.00  0.00 {codes}  0.00"
+        );
+        project(&with(SINGLE, row, &new))
+    };
+    let p = asymmetric("161.00  171.00");
+    near(p.value("Cubic/asymmetry_1"), -0.16);
+    near(p.value("Cubic/asymmetry_2"), -0.02);
+    near(p.value("Cubic/asymmetry_3"), -0.042);
+    near(p.value("Cubic/asymmetry_4"), -0.004);
+    assert!(p.is_free("Cubic/asymmetry_1") && p.is_free("Cubic/asymmetry_2"));
+    assert_eq!(shape(&p, 0)["asymmetry_below"].as_float(), Some(60.0));
+    // The axial divergence of the other phase stays with that phase.
+    assert!(p.toml["instrument"].get("axial").is_some());
+
+    let p = asymmetric(" 0.00  171.00");
+    let (master, factor) = p.tie("Cubic/asymmetry_1");
+    assert_eq!(master, "Cubic/asymmetry_2");
+    near(factor, 3.0);
+}
+
+#[test]
+fn a_phase_without_axial_divergence_beside_one_with() {
+    let row = "  0.90000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000  0.03000";
+    let p = project(&with(
+        SINGLE,
+        row,
+        &row.replace("0.02000  0.03000", "0.0  0.0"),
+    ));
+    assert!(p.toml["instrument"].get("axial").is_some());
+    let name = shape(&p, 1)["name"].as_str();
+    assert_eq!(name, Some("thompson_cox_hastings"));
 }
 
 #[test]

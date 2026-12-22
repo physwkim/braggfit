@@ -2,6 +2,7 @@
 
 mod background;
 mod links;
+mod peaks;
 
 use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
@@ -214,13 +215,19 @@ fn files(
     let mut terms = 1;
     background(&setting, &data, &mut terms, &mut links, log);
     writeln!(toml, "\n[model]\nbackground_terms = {terms}").ok()?;
-    let own_widths = own_widths(&setting);
+    let own_widths = peaks::own_widths(&setting);
     if own_widths {
         for label in ["U", "V", "W", "X", "Y"] {
             links.set(format!("pattern/{label}"), 0.0);
         }
     } else {
-        widths("pattern", setting.phases[0].contribution, &mut links, log);
+        peaks::widths(
+            &setting,
+            "pattern",
+            setting.phases[0].contribution,
+            &mut links,
+            log,
+        );
     }
     let mut files = vec![
         (String::new(), String::new()),
@@ -242,9 +249,12 @@ fn files(
             links.refine(&name, scale, unit, log);
         }
         toml.push_str(&converted.toml);
+        if let Some(shape) = peaks::shape(&setting, member, &mut links, log) {
+            writeln!(toml, "shape = {shape}").ok()?;
+        }
         if own_widths {
             toml.push_str("own_widths = true\n");
-            widths(name, contribution, &mut links, log);
+            peaks::widths(&setting, name, contribution, &mut links, log);
         }
         files.push((format!("{name}.cif"), converted.cif));
     }
@@ -488,7 +498,7 @@ fn optics(
     } else {
         polarization(setting, toml, log)?
     };
-    axial(setting, toml, links, log);
+    peaks::axial(setting, toml, links, log);
 
     let shifts = pattern.shifts;
     links.set("pattern/zero", shifts.zero.item.value.get());
@@ -630,109 +640,6 @@ fn is_shared(setting: &Setting, of: impl Fn(&Contribution) -> Param) -> bool {
     !own && params.all(|param| param.item == first.item)
 }
 
-fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut Log) {
-    let shape = setting.phases[0].contribution.shape;
-    let pair = [shape.s_l, shape.d_l];
-    let same = |of: fn(&Contribution) -> Param| is_shared(setting, of);
-    if !same(|c| c.shape.s_l) || !same(|c| c.shape.d_l) {
-        let reason = format!(
-            "differ between phases in value or codeword; a project has one pair, that of {}",
-            setting.phases[0].name
-        );
-        log.drop(pair[0].line, "S_L D_L", reason);
-    }
-    let [s, h] = pair.map(|p| p.item.value.get());
-    if s <= 0.0 && h <= 0.0 {
-        if let Some(param) = pair.iter().find(|p| is_active(**p)) {
-            log.drop(
-                param.line,
-                "S_L D_L",
-                "axial divergence that starts from zero or below",
-            );
-        }
-        return;
-    }
-    writeln!(toml, "axial = [{:?}, {:?}]", s.max(0.0), h.max(0.0)).expect("a String takes all");
-    let reason = "the program computes this asymmetry in another way; the same values give \
-                  somewhat different low-angle peaks, so refine them again";
-    log.note(pair[0].line, "S_L D_L", reason);
-    let limit = setting.pattern.optics.item.asy_lim.get();
-    let reason =
-        format!("the program has asymmetric peaks only below {limit}°, a project everywhere");
-    log.note(setting.pattern.optics.line, "AsyLim", reason);
-    for ((name, param), label) in ["pattern/S_L", "pattern/H_L"]
-        .into_iter()
-        .zip(pair)
-        .zip(["S_L", "D_L"])
-    {
-        let value = nonnegative(param.item.value.get(), param.line, label, log);
-        links.set(name, value);
-        links.refine(name, param, Unit::scale(1.0), log);
-    }
-}
-
-/// Whether the phases need widths of their own.
-fn own_widths(setting: &Setting) -> bool {
-    let labels: [fn(&Contribution) -> Param; 6] = [
-        |c| c.widths.u,
-        |c| c.widths.v,
-        |c| c.widths.w,
-        |c| c.widths.x,
-        |c| c.widths.y,
-        |c| c.widths.gau_siz,
-    ];
-    !labels.into_iter().all(|of| is_shared(setting, of))
-}
-
-/// Widths of one phase as the parameters `owner/U` and so on.
-fn widths(owner: &str, contribution: &Contribution, links: &mut Links, log: &mut Log) {
-    let widths = contribution.widths;
-    let size = widths.gau_siz;
-    // Lorentzian terms: X is that of strain here and that of size in a project.
-    let mut parts = Vec::new();
-    for (label, param, factor) in [
-        ("U", widths.u, VARIANCE),
-        ("V", widths.v, VARIANCE),
-        ("W", widths.w, VARIANCE),
-        ("X", widths.y, 1.0),
-        ("Y", widths.x, 1.0),
-    ] {
-        let name = format!("{owner}/{label}");
-        let value = param.item.value.get();
-        // IG/cos²θ is IG + IG·tan²θ.
-        let isotropic = ["U", "W"].contains(&label);
-        let shift = if isotropic {
-            factor * size.item.value.get()
-        } else {
-            0.0
-        };
-        let unit = Unit {
-            gain: factor,
-            shift,
-        };
-        links.set(&name, unit.of(value));
-        links.refine(&name, param, unit, log);
-        if isotropic {
-            parts.push((
-                name,
-                Unit {
-                    gain: factor,
-                    shift: factor * value,
-                },
-            ));
-        }
-    }
-    if size.item.is_refined() && (widths.u.item.is_refined() || widths.w.item.is_refined()) {
-        log.drop(
-            size.line,
-            "GauSiz",
-            "refined together with U or W, of which it is a part",
-        );
-    } else {
-        links.refine_together(parts, size, log);
-    }
-}
-
 fn background(
     setting: &Setting,
     data: &Observed,
@@ -793,13 +700,6 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         line,
         item: control,
     } = contribution.control;
-    if ![0, 7].contains(&control.npr) {
-        log.fatal(
-            line,
-            "Npr",
-            format!("{}: this phase has another peak shape", control.npr),
-        );
-    }
     let own: &[i32] = if setting.is_neutron() {
         &[0, 1, 3]
     } else {
@@ -836,11 +736,6 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             "absorption of this phase alone",
         );
     }
-    let shape = contribution.shape;
-    let asymmetry = [shape.asy1, shape.asy2, shape.asy3, shape.asy4];
-    if let Some(param) = asymmetry.into_iter().find(|p| is_active(*p)) {
-        log.drop(param.line, "Asy1 to Asy4", "this correction for asymmetry");
-    }
     let (sample, widths) = (contribution.sample, contribution.widths);
     let strains = [sample.str1, sample.str2, sample.str3];
     for (model, item, params) in [
@@ -862,13 +757,6 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
                 format!("broadening by direction, model {model}"),
             ),
         }
-    }
-    if is_active(sample.shape1) {
-        log.note(
-            sample.shape1.line,
-            "Shape1",
-            "has no effect with Npr = 7 and is left out",
-        );
     }
     for block in &contribution.anisotropic {
         let params = match block {
@@ -945,8 +833,8 @@ fn exact(value: f64) -> f64 {
     }
 }
 
-/// `TI+4` is Ti4+ in the tables; returns the element too.
-fn species(kind: &str) -> Option<(String, String)> {
+/// `TI+4` is Ti4+ in the tables.
+fn species(kind: &str) -> Option<String> {
     let letters: String = kind.chars().take_while(char::is_ascii_alphabetic).collect();
     let mut symbol = letters.to_ascii_lowercase();
     symbol.get_mut(..1)?.make_ascii_uppercase();
@@ -958,9 +846,9 @@ fn species(kind: &str) -> Option<(String, String)> {
     let digits: String = rest.chars().filter(char::is_ascii_digit).collect();
     let signs: String = rest.chars().filter(|c| !c.is_ascii_digit()).collect();
     match (signs.as_str(), digits.as_str()) {
-        ("", "") => Some((symbol.clone(), symbol)),
-        ("+" | "-", "") => Some((format!("{symbol}1{signs}"), symbol)),
-        ("+" | "-", _) => Some((format!("{symbol}{digits}{signs}"), symbol)),
+        ("", "") => Some(symbol),
+        ("+" | "-", "") => Some(format!("{symbol}1{signs}")),
+        ("+" | "-", _) => Some(format!("{symbol}{digits}{signs}")),
         _ => None,
     }
 }
@@ -1420,7 +1308,7 @@ fn atoms(
     } in &placed
     {
         let line = atom.numbers.line;
-        let Some((kind, element)) = species(&atom.kind) else {
+        let Some(kind) = species(&atom.kind) else {
             let own = (setting.pattern.scattering.iter())
                 .any(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
             let reason = match own {
@@ -1430,16 +1318,6 @@ fn atoms(
             log.fatal(line, label, format!("{:?} {reason}", atom.kind));
             continue;
         };
-        if kind != element {
-            log.note(
-                line,
-                label,
-                format!(
-                    "{}: the engine has the form factor of the neutral atom",
-                    atom.kind
-                ),
-            );
-        }
         let prefix = format!("{name}/{label}");
         let site = atom.site;
         let model = match SiteCoordinateModel::new(group, *xyz, TOLERANCE) {
