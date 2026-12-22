@@ -3,7 +3,7 @@
 use phasesmith_crystallography::{PreparedXrayScattering, ScatteringBatch, xray_species_metadata};
 use serde::{Deserialize, Serialize};
 
-use crate::background::{curvature, increasing, interval};
+use crate::background::{curvature, increasing, spline};
 use crate::{EngineError, Phase, upstream};
 
 /// f₀ (electrons) of an atom by s = sin θ/λ (Å⁻¹), in place of the built-in table.
@@ -43,8 +43,8 @@ impl FormFactor {
 /// The form factors of the atoms of a phase.
 pub(crate) struct FormFactors {
     table: PreparedXrayScattering,
-    /// By position of the atom, with its name and the curvatures of a table.
-    own: Vec<(usize, String, FormFactor, Vec<f64>)>,
+    /// By position of the atom, with its name and the s, f₀ and curvatures of a table.
+    own: Vec<(usize, String, FormFactor, [Vec<f64>; 3])>,
 }
 
 impl FormFactors {
@@ -60,16 +60,17 @@ impl FormFactors {
                 return Err(refuse("not an atom of the phase"));
             };
             factor.check().map_err(refuse)?;
-            let bend = match factor {
-                FormFactor::Gaussians { .. } => Vec::new(),
+            let curve = match factor {
+                FormFactor::Gaussians { .. } => Default::default(),
                 FormFactor::Table(pairs) => {
                     let (s, f): (Vec<_>, Vec<_>) = pairs.iter().map(|&[s, f]| (s, f)).unzip();
-                    curvature(&s, &f)
+                    let bend = curvature(&s, &f);
+                    [s, f, bend]
                 }
             };
             // Any entry that exists: its values are replaced.
             "H".clone_into(&mut species[i]);
-            own.push((i, name, factor.clone(), bend));
+            own.push((i, name, factor.clone(), curve));
         }
         Ok(Self {
             table: PreparedXrayScattering::new(species).map_err(upstream)?,
@@ -79,7 +80,7 @@ impl FormFactors {
 
     pub fn evaluate(&self, s: &[f64]) -> Result<ScatteringBatch, EngineError> {
         let mut batch = self.table.evaluate(s).map_err(upstream)?;
-        for (i, name, factor, bend) in &self.own {
+        for (i, name, factor, [knots, heights, bend]) in &self.own {
             for (row, &s) in s.iter().enumerate() {
                 let at = row * batch.site_count + i;
                 [batch.real[at], batch.d_real_d_s[at]] = match factor {
@@ -89,7 +90,7 @@ impl FormFactors {
                             [f + term, slope - 2.0 * b * s * term]
                         })
                     }
-                    FormFactor::Table(pairs) => spline(pairs, bend, s).ok_or_else(|| {
+                    FormFactor::Table(_) => spline(knots, heights, bend, s).ok_or_else(|| {
                         EngineError::Unsupported(format!(
                             "form factor of {name}: the table does not reach sin θ/λ = {s:.4}"
                         ))
@@ -99,25 +100,6 @@ impl FormFactors {
         }
         Ok(batch)
     }
-}
-
-/// Value and slope, or nothing beyond the ends.
-fn spline(pairs: &[[f64; 2]], bend: &[f64], x: f64) -> Option<[f64; 2]> {
-    if !(pairs[0][0]..=pairs[pairs.len() - 1][0]).contains(&x) {
-        return None;
-    }
-    let knots: Vec<f64> = pairs.iter().map(|p| p[0]).collect();
-    let i = interval(&knots, x);
-    let ([left, low], [right, high]) = (pairs[i], pairs[i + 1]);
-    let step = right - left;
-    let b = (x - left) / step;
-    let a = 1.0 - b;
-    let sixth = step * step / 6.0;
-    Some([
-        a * low + b * high + ((a * a * a - a) * bend[i] + (b * b * b - b) * bend[i + 1]) * sixth,
-        (high - low) / step
-            + ((3.0 * b * b - 1.0) * bend[i + 1] - (3.0 * a * a - 1.0) * bend[i]) * step / 6.0,
-    ])
 }
 
 /// The entry for an atom of this charge in the built-in table of Waasmaier & Kirfel, Acta Cryst.

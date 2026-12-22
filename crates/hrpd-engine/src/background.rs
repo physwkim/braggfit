@@ -155,6 +155,26 @@ pub(crate) fn curvature(x: &[f64], y: &[f64]) -> Vec<f64> {
     m
 }
 
+/// Value and slope of the natural spline through the points, or nothing beyond the ends. `bend` is
+/// its [`curvature`].
+pub(crate) fn spline(x: &[f64], y: &[f64], bend: &[f64], at: f64) -> Option<[f64; 2]> {
+    if !(x[0]..=x[x.len() - 1]).contains(&at) {
+        return None;
+    }
+    let i = interval(x, at);
+    let step = x[i + 1] - x[i];
+    let b = (at - x[i]) / step;
+    let a = 1.0 - b;
+    let sixth = step * step / 6.0;
+    Some([
+        a * y[i]
+            + b * y[i + 1]
+            + ((a * a * a - a) * bend[i] + (b * b * b - b) * bend[i + 1]) * sixth,
+        (y[i + 1] - y[i]) / step
+            + ((3.0 * b * b - 1.0) * bend[i + 1] - (3.0 * a * a - 1.0) * bend[i]) * step / 6.0,
+    ])
+}
+
 impl Background for Points {
     fn spec(&self) -> Option<BackgroundSpec> {
         let points = self.two_theta.iter().zip(&self.heights);

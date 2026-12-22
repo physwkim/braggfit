@@ -79,8 +79,14 @@ parameters `pattern/m`, or `<phase>/m` for a shape of the phase:
 | `split_pseudo_voigt` | `eta`, `eta_right = [0.5, 0]`, `wider = [0, 0, 0]` | also `eta_right`, `eta_right_slope`, `wider_U`, `wider_V`, `wider_W` |
 
 | `triple_pseudo_voigt` | `eta`; `satellites` and `offset` have to be given | also `satellite_above`, `satellite_below`, `satellite_offset`: shares of the area at Δλ/λ = ± the offset |
+| `numerical` | `angles` (2θ) and `table` have to be given | |
 
-All but the split and the triple one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
+Each entry of the `table` of a numerical profile is a distance from the peak, in FWHM, and the height there at each of
+the `angles`: `angles = [30, 90], table = [[-3, 0, 0], …, [0, 1, 0.98], …, [3, 0, 0]]`. The heights are brought to unit
+area, and interpolated linearly between two angles. FullProf has the same in its `.shp` files, with a slope after each
+height, which is left out here.
+
+All but the split, the triple and the numerical one take `asymmetry = [-0.05, 0, 0, 0]`, the parameters `asymmetry_1` to
 `asymmetry_4` (Bérar and Baldinozzi 1993; the first is negative for a tail towards low angles), which act below
 `asymmetry_below` (degrees 2θ, 180 without it). `axial` acts on the phases without a shape of their own under an instrument without one, and
 is an error if there are none.

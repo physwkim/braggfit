@@ -57,7 +57,7 @@ pub use refine::{
 };
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
-pub use shapes::{Asymmetry, PeakShape, Split, Symmetric, Triple};
+pub use shapes::{Asymmetry, Numerical, PeakShape, Split, Symmetric, Triple};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, Size, SizeShape};
 pub use stats::RFactors;
 pub use strain::Strain;

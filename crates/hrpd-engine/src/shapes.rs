@@ -1,11 +1,13 @@
 //! Peak shapes of closed form, all of unit area.
 
 use std::f64::consts::{LN_2, PI};
+use std::sync::Arc;
 
 use phasesmith_core::profile::{DenseJacobian, PatternDerivatives, SupportJacobian};
 use phasesmith_core::{Accumulation, TchShape, TchWidths};
 use serde::{Deserialize, Serialize};
 
+use crate::background::{curvature, increasing, spline};
 use crate::pattern::execution;
 use crate::terms::{Parameter, Peaks, Profile, Shape, Widths, voigt_variance};
 use crate::{EngineError, upstream};
@@ -81,13 +83,116 @@ pub struct Triple {
     pub offset: f64,
 }
 
+/// A measured or calculated profile, given at one or more angles. Its FWHM is 1, so that the widths
+/// scale it. Between two angles it is interpolated linearly, beyond the first and the last it
+/// is that of the nearest one: FullProf manual (2001), `CODFIL.shp`.
+#[derive(Debug, PartialEq)]
+pub struct Numerical {
+    /// 2θ in degrees.
+    angles: Vec<f64>,
+    table: Vec<Vec<f64>>,
+    x: Vec<f64>,
+    /// Of every angle the heights at unit area, and the second derivatives of the natural spline
+    /// through them.
+    curves: Vec<[Vec<f64>; 2]>,
+}
+
+impl Numerical {
+    /// Every entry of `table` is a distance from the peak and the height there at every angle, of
+    /// any area; the height beyond the first and the last distance is 0.
+    pub fn new(angles: Vec<f64>, table: Vec<Vec<f64>>) -> Result<Self, String> {
+        let columns = angles.len() + 1;
+        let numbers = || angles.iter().chain(table.iter().flatten());
+        if angles.is_empty() || table.len() < 3 || table.iter().any(|row| row.len() != columns) {
+            return Err(
+                "table needs three or more entries, each of a distance and a height for every \
+                 one of angles"
+                    .into(),
+            );
+        }
+        if numbers().any(|value| !value.is_finite()) {
+            return Err("table or angles is not a finite number".into());
+        }
+        let x: Vec<f64> = table.iter().map(|row| row[0]).collect();
+        if !increasing(&x) || !increasing(&angles) {
+            return Err("the distances of table and the angles have to increase".into());
+        }
+        if !(x[0] < 0.0 && x[x.len() - 1] > 0.0) {
+            return Err("table has to reach to both sides of the peak at 0".into());
+        }
+        let mut curves = Vec::new();
+        for column in 1..columns {
+            let mut y: Vec<f64> = table.iter().map(|row| row[column]).collect();
+            let mut bend = curvature(&x, &y);
+            let pieces = (1..x.len()).map(|i| {
+                let step = x[i] - x[i - 1];
+                0.5 * step * (y[i - 1] + y[i]) - step.powi(3) / 24.0 * (bend[i - 1] + bend[i])
+            });
+            let area: f64 = pieces.sum();
+            if area <= 0.0 {
+                return Err("a profile of table has no positive area".into());
+            }
+            for value in y.iter_mut().chain(&mut bend) {
+                *value /= area;
+            }
+            curves.push([y, bend]);
+        }
+        Ok(Self {
+            angles,
+            table,
+            x,
+            curves,
+        })
+    }
+
+    /// Index of the profile at this 2θ, with the fraction of the way to the next, and its slope.
+    fn place(&self, position: f64) -> [f64; 2] {
+        let last = self.angles.len() - 1;
+        let next = self.angles.partition_point(|angle| *angle <= position);
+        if next == 0 || next > last {
+            return [if next == 0 { 0.0 } else { last as f64 }, 0.0];
+        }
+        let slope = 1.0 / (self.angles[next] - self.angles[next - 1]);
+        let along = (position - self.angles[next - 1]) * slope;
+        [(next - 1) as f64 + along, slope]
+    }
+
+    fn at(&self, x: f64, fwhm: f64, place: f64) -> Point {
+        let u = x / fwhm;
+        let first = (place as usize).min(self.curves.len().saturating_sub(2));
+        let along = place - first as f64;
+        let height = |i: usize| {
+            let [y, bend] = &self.curves[i];
+            spline(&self.x, y, bend, u).unwrap_or_default()
+        };
+        let here = height(first);
+        let next = match self.curves.len() {
+            1 => here,
+            _ => height(first + 1),
+        };
+        let [value, slope] = [0, 1].map(|i| (here[i] + along * (next[i] - here[i])) / fwhm);
+        Point {
+            value,
+            by_x: slope / fwhm,
+            by: [
+                -(value + u * slope) / fwhm,
+                (next[0] - here[0]) / fwhm,
+                0.0,
+                0.0,
+                0.0,
+            ],
+        }
+    }
+}
+
 /// Written as a [`Named`].
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Named", into = "Named")]
 pub enum PeakShape {
     Symmetric(Symmetric, Option<Asymmetry>),
     Split(Split),
     Triple(Triple),
+    Numerical(Arc<Numerical>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,10 +207,11 @@ enum Name {
     ThompsonCoxHastings,
     SplitPseudoVoigt,
     TriplePseudoVoigt,
+    Numerical,
 }
 
 /// A [`PeakShape`] in a file: its name, and the starting values that it takes.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Named {
     name: Name,
@@ -121,6 +227,10 @@ struct Named {
     satellites: Option<[f64; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     offset: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    angles: Option<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    table: Option<Vec<Vec<f64>>>,
     /// Makes a symmetric shape asymmetric.
     #[serde(skip_serializing_if = "Option::is_none")]
     asymmetry: Option<[f64; 4]>,
@@ -142,11 +252,17 @@ impl TryFrom<Named> for PeakShape {
             wider,
             satellites,
             offset,
+            angles,
+            table,
             asymmetry,
             asymmetry_below,
         } = named;
         let split = name == Name::SplitPseudoVoigt;
         let triple = name == Name::TriplePseudoVoigt;
+        let numerical = name == Name::Numerical;
+        if !numerical && (angles.is_some() || table.is_some()) {
+            return Err("angles and table belong to the shape numerical".into());
+        }
         let given =
             |key, values: Option<&[f64]>, belongs| (key, values.map(<[f64]>::to_vec), belongs);
         for (key, values, belongs) in [
@@ -163,7 +279,7 @@ impl TryFrom<Named> for PeakShape {
             given(
                 "asymmetry",
                 asymmetry.as_ref().map(|v| &v[..]),
-                !(split || triple),
+                !(split || triple || numerical),
             ),
             given(
                 "asymmetry_below",
@@ -201,6 +317,12 @@ impl TryFrom<Named> for PeakShape {
                     wider: wider.unwrap_or_default(),
                 }));
             }
+            Name::Numerical => {
+                let (Some(angles), Some(table)) = (angles, table) else {
+                    return Err("numerical needs angles and table".into());
+                };
+                return Ok(Self::Numerical(Arc::new(Numerical::new(angles, table)?)));
+            }
             Name::TriplePseudoVoigt => {
                 let (Some(satellites), Some(offset)) = (satellites, offset) else {
                     return Err("triple_pseudo_voigt needs satellites and offset".into());
@@ -222,24 +344,27 @@ impl TryFrom<Named> for PeakShape {
 
 impl From<PeakShape> for Named {
     fn from(shape: PeakShape) -> Self {
-        let (name, eta, m) = match shape {
+        let (name, eta, m) = match &shape {
             PeakShape::Symmetric(symmetric, _) => match symmetric {
                 Symmetric::Gaussian => (Name::Gaussian, None, None),
                 Symmetric::Lorentzian => (Name::Lorentzian, None, None),
                 Symmetric::ModifiedLorentzian => (Name::ModifiedLorentzian, None, None),
                 Symmetric::IntermediateLorentzian => (Name::IntermediateLorentzian, None, None),
-                Symmetric::PseudoVoigt { eta } => (Name::PseudoVoigt, Some(eta), None),
-                Symmetric::PearsonVii { m } => (Name::PearsonVii, None, Some(m)),
+                Symmetric::PseudoVoigt { eta } => (Name::PseudoVoigt, Some(*eta), None),
+                Symmetric::PearsonVii { m } => (Name::PearsonVii, None, Some(*m)),
                 Symmetric::ThompsonCoxHastings => (Name::ThompsonCoxHastings, None, None),
             },
             PeakShape::Split(split) => (Name::SplitPseudoVoigt, Some(split.eta), None),
             PeakShape::Triple(triple) => (Name::TriplePseudoVoigt, Some(triple.eta), None),
+            PeakShape::Numerical(_) => (Name::Numerical, None, None),
         };
-        let (asymmetry, split, triple) = match shape {
-            PeakShape::Symmetric(_, asymmetry) => (asymmetry, None, None),
-            PeakShape::Split(split) => (None, Some(split), None),
-            PeakShape::Triple(triple) => (None, None, Some(triple)),
-        };
+        let (mut asymmetry, mut split, mut triple, mut numerical) = (None, None, None, None);
+        match shape {
+            PeakShape::Symmetric(_, given) => asymmetry = given,
+            PeakShape::Split(given) => split = Some(given),
+            PeakShape::Triple(given) => triple = Some(given),
+            PeakShape::Numerical(given) => numerical = Some(given),
+        }
         Self {
             name,
             eta,
@@ -248,6 +373,8 @@ impl From<PeakShape> for Named {
             wider: split.map(|split| split.wider),
             satellites: triple.map(|triple| triple.satellites),
             offset: triple.map(|triple| triple.offset),
+            angles: numerical.as_ref().map(|given| given.angles.clone()),
+            table: numerical.map(|given| given.table.clone()),
             asymmetry: asymmetry.map(|asymmetry| asymmetry.p),
             asymmetry_below: asymmetry.map(|asymmetry| asymmetry.below),
         }
@@ -269,7 +396,7 @@ type Five = [f64; 5];
 
 /// The numbers that fix the shape of one peak. For a symmetric shape: H, then η or m, then the
 /// factors of Fa and Fb; for a split one: H and η of the low-angle half, then of the other; for a
-/// triple one: H, η, D, X and Y.
+/// triple one: H, η, D, X and Y; for a numerical one: H and the place among its profiles.
 struct Quantities {
     value: Five,
     /// At constant widths.
@@ -530,7 +657,7 @@ impl Analytic {
             q.by_variance[i] = by_v;
             q.by_lorentzian[i] = by_l;
         };
-        match self.shape {
+        match &self.shape {
             PeakShape::Symmetric(symmetric, asymmetry) => {
                 let own = match symmetric {
                     Symmetric::ThompsonCoxHastings => {
@@ -574,6 +701,10 @@ impl Analytic {
                     q.by_own[i + 1][of] = position;
                 }
             }
+            PeakShape::Numerical(numerical) => {
+                width(0, single_width(v, l)?);
+                [q.value[1], q.by_position[1]] = numerical.place(position);
+            }
             PeakShape::Triple(_) => {
                 let (sin, cos) = (0.5 * position).to_radians().sin_cos();
                 width(0, single_width(v, l)?);
@@ -597,8 +728,12 @@ impl Analytic {
     /// The shape of one peak by the distance from it.
     fn at(&self, q: &Five) -> Box<dyn Fn(f64) -> Point> {
         let q = *q;
-        let (symmetric, asymmetry) = match self.shape {
-            PeakShape::Symmetric(symmetric, asymmetry) => (symmetric, asymmetry),
+        let (symmetric, asymmetry) = match &self.shape {
+            PeakShape::Symmetric(symmetric, asymmetry) => (*symmetric, *asymmetry),
+            PeakShape::Numerical(numerical) => {
+                let numerical = Arc::clone(numerical);
+                return Box::new(move |x| numerical.at(x, q[0], q[1]));
+            }
             PeakShape::Split(_) => return Box::new(move |x| split(x, &q)),
             PeakShape::Triple(_) => return Box::new(move |x| triple(x, &q)),
         };
@@ -622,14 +757,13 @@ impl Analytic {
 
     /// The indices of `x` where a peak is not negligible.
     fn support(&self, x: &[f64], position: f64, fwhm: f64) -> std::ops::Range<usize> {
-        match self.shape {
-            PeakShape::Symmetric(Symmetric::Gaussian, _) => {
-                let radius = GAUSSIAN_SUPPORT * fwhm;
-                x.partition_point(|x| *x < position - radius)
-                    ..x.partition_point(|x| *x <= position + radius)
-            }
-            _ => 0..x.len(),
-        }
+        let [low, high] = match &self.shape {
+            PeakShape::Symmetric(Symmetric::Gaussian, _) => [-GAUSSIAN_SUPPORT, GAUSSIAN_SUPPORT],
+            PeakShape::Numerical(numerical) => [numerical.x[0], numerical.x[numerical.x.len() - 1]],
+            _ => return 0..x.len(),
+        };
+        x.partition_point(|x| *x < position + low * fwhm)
+            ..x.partition_point(|x| *x <= position + high * fwhm)
     }
 }
 
@@ -705,7 +839,7 @@ struct Part {
 
 impl Shape for Analytic {
     fn parameters(&self) -> Vec<Parameter> {
-        let mut parameters = match self.shape {
+        let mut parameters = match &self.shape {
             PeakShape::Symmetric(symmetric, asymmetry) => {
                 let mut parameters = symmetric.parameters();
                 let p = asymmetry.iter().flat_map(|a| a.p).enumerate();
@@ -728,6 +862,7 @@ impl Shape for Analytic {
             ]
             .map(|(name, value)| Parameter::new(name, value))
             .into(),
+            PeakShape::Numerical(_) => Vec::new(),
             PeakShape::Triple(Triple {
                 eta,
                 satellites,
@@ -737,7 +872,7 @@ impl Shape for Analytic {
                 ("eta_slope", eta[1]),
                 ("satellite_above", satellites[0]),
                 ("satellite_below", satellites[1]),
-                ("satellite_offset", offset),
+                ("satellite_offset", *offset),
             ]
             .map(|(name, value)| Parameter::new(name, value))
             .into(),
@@ -760,7 +895,7 @@ impl Shape for Analytic {
     ) -> Result<[f64; 2], EngineError> {
         let q = self.quantities(position, widths, values)?.value;
         Ok(match self.shape {
-            PeakShape::Symmetric(..) | PeakShape::Triple(_) => [q[0]; 2],
+            PeakShape::Symmetric(..) | PeakShape::Triple(_) | PeakShape::Numerical(_) => [q[0]; 2],
             PeakShape::Split(_) => [q[0], q[2]],
         })
     }

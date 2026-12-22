@@ -776,7 +776,7 @@ impl PhaseFile {
         let mut phase = Phase::from_cif(&self.name, &directory.join(&self.cif))?;
         phase.own_widths = self.own_widths;
         phase.particle_um = self.particle_um;
-        phase.shape = self.shape;
+        phase.shape = self.shape.clone();
         if let Some(patterns) = &self.anisotropic {
             let sites = phase.sites();
             for pattern in patterns {
@@ -900,7 +900,9 @@ impl Input {
                 terms.push(Arc::new(March::new(index, phase, direction, axis, r)?));
             }
             let shape = own.shapes.and_then(|given| given.get(&entry.name));
-            phase.shape = shape.copied().or(phase.shape);
+            if let Some(shape) = shape {
+                phase.shape = Some(shape.clone());
+            }
             match instrument.radiation {
                 RadiationEntry::Xray => {
                     let given = own.anomalous.and_then(|given| given.get(&entry.name));
@@ -944,7 +946,7 @@ impl Input {
             radiation: instrument.radiation()?,
             axial: instrument.axial,
             radius_mm: instrument.radius_mm,
-            shape: instrument.shape,
+            shape: instrument.shape.clone(),
             phases,
             background_terms: own.background_terms,
             background_parts: parts.transpose()?.unwrap_or_default(),
@@ -1752,6 +1754,18 @@ mod tests {
             (
                 r#"{ name = "triple_pseudo_voigt", satellites = [0.2, 0.3] }"#,
                 "needs satellites and offset",
+            ),
+            (
+                r#"{ name = "numerical", angles = [50] }"#,
+                "angles and table",
+            ),
+            (
+                r#"{ name = "gaussian", angles = [50] }"#,
+                "belong to the shape numerical",
+            ),
+            (
+                r#"{ name = "numerical", angles = [50], table = [[-1, 0], [0, 1]] }"#,
+                "three or more",
             ),
         ] {
             let error = two(&format!("shape = {shape}")).err().unwrap().to_string();

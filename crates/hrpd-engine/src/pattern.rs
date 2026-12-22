@@ -291,9 +291,9 @@ fn variance_floor(setup: &Setup) -> f64 {
 type Shapes = (Vec<Box<dyn Shape>>, Vec<usize>);
 
 fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
-    let analytic = |shape: PeakShape, owner: &str| -> Box<dyn Shape> {
+    let analytic = |shape: &PeakShape, owner: &str| -> Box<dyn Shape> {
         Box::new(Analytic {
-            shape,
+            shape: shape.clone(),
             floor,
             owner: owner.to_owned(),
         })
@@ -308,7 +308,7 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
     }
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
     if shared {
-        shapes.push(match setup.shape {
+        shapes.push(match &setup.shape {
             Some(shape) => analytic(shape, "pattern"),
             None => Box::new(PseudoVoigt {
                 floor,
@@ -319,7 +319,7 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
     }
     let mut of = Vec::new();
     for phase in &setup.phases {
-        of.push(match phase.shape {
+        of.push(match &phase.shape {
             None => 0,
             Some(shape) => {
                 shapes.push(analytic(shape, &phase.name));
@@ -2658,7 +2658,7 @@ mod tests {
         for (own, name) in own.iter().zip(["g", "h", "i"]) {
             let mut phase = phase.clone();
             phase.name = name.into();
-            phase.shape = *own;
+            phase.shape.clone_from(own);
             setup.phases.push(phase);
         }
         setup
@@ -2673,7 +2673,7 @@ mod tests {
             (BINS, Intensities::Structure, true),
         ] {
             let own = [Some(SPLIT), None, Some(PEARSON)];
-            let of_three = shaped(sampling, Some(mixed), &own);
+            let of_three = shaped(sampling, Some(mixed.clone()), &own);
             check_setup(&of_three, &intensities, structural);
         }
         let mut beside_the_default = shaped(Sampling::Point, None, &[None, Some(PEARSON)]);

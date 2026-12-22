@@ -189,6 +189,14 @@ fn everything() -> Project {
                     "offset": 0.003}"#,
             ),
         },
+        Command::SetShape {
+            pattern: "two".into(),
+            phase: None,
+            shape: shape(
+                r#"{"name": "numerical", "angles": [30.0, 90.5],
+                    "table": [[-1.5, 0.0, 0.0], [-0.1, 0.9, 0.7], [0.3, 0.5, 0.8], [2, 0, 0]]}"#,
+            ),
+        },
         Command::SetMaxIterations {
             pattern: "one".into(),
             max_iterations: 60,

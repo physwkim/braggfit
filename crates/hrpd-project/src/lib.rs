@@ -748,7 +748,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         } => {
             *slot(&mut next, pattern, phase.as_deref())? = None;
             let common = Arc::clone(&next.experiment);
-            *slot(&mut next, pattern, phase.as_deref())? = *shape;
+            *slot(&mut next, pattern, phase.as_deref())? = shape.clone();
             renew(&mut next, current, &common)?;
         }
         Command::SetTerms { pattern, terms } => {

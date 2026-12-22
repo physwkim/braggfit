@@ -31,12 +31,37 @@ const TRIPLE: Triple = Triple {
     offset: 0.003,
 };
 
+const ANGLES: [f64; 2] = [20.0, 120.0];
+
+/// Tabulated in [`numerical`] at the two angles: a Gaussian, and 1/cosh with a longer tail at the
+/// high angles. The FWHM of the second is 1.05.
+fn tabulated(u: f64) -> [f64; 2] {
+    [
+        (-4.0 * LN_2 * u * u).exp(),
+        1.0 / (u * if u < 0.0 { 2.8 } else { 2.4 }).cosh(),
+    ]
+}
+
+fn numerical() -> PeakShape {
+    let table = (-500..=600).map(|i| {
+        let u = 0.02 * f64::from(i);
+        let [first, second] = tabulated(u);
+        vec![u, 3.0 * first, 500.0 * second]
+    });
+    let numerical = Numerical::new(ANGLES.into(), table.collect()).unwrap();
+    PeakShape::Numerical(Arc::new(numerical))
+}
+
 fn every() -> Vec<Analytic> {
     let symmetric = SYMMETRIC
         .iter()
         .flat_map(|s| [None, Some(ASYMMETRY)].map(|asymmetry| PeakShape::Symmetric(*s, asymmetry)));
     symmetric
-        .chain([PeakShape::Split(SPLIT), PeakShape::Triple(TRIPLE)])
+        .chain([
+            PeakShape::Split(SPLIT),
+            PeakShape::Triple(TRIPLE),
+            numerical(),
+        ])
         .map(|shape| Analytic {
             shape,
             floor: FLOOR,
@@ -158,7 +183,15 @@ fn by_definition(shape: &Analytic, position: f64, x: f64) -> f64 {
         eta * scaled(&power(1.0), lorentzian_bell, h, x)
             + (1.0 - eta) * scaled(&gaussian, gaussian_bell, h, x)
     };
-    match shape.shape {
+    match &shape.shape {
+        PeakShape::Numerical(_) => {
+            let share = ((position - ANGLES[0]) / (ANGLES[1] - ANGLES[0])).clamp(0.0, 1.0);
+            let [first, second] = [0, 1].map(|i| {
+                let area = integral(1.0, |u| tabulated(u)[i]);
+                tabulated(x / single(v))[i] / (area * single(v))
+            });
+            (1.0 - share) * first + share * second
+        }
         PeakShape::Split(s) => {
             let t = (0.5 * position).to_radians().tan();
             let more = s.wider[0] * t * t + s.wider[1] * t + s.wider[2];
@@ -304,6 +337,36 @@ fn derivatives_are_those_of_the_pattern() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn numbers_that_are_no_profile_are_refused() {
+    let table = |x: [f64; 3], y: [f64; 3]| x.iter().zip(y).map(|(x, y)| vec![*x, y]).collect();
+    let good = || table([-1.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    assert!(Numerical::new(vec![50.0], good()).is_ok());
+    for (angles, table, reason) in [
+        (vec![], good(), "three or more"),
+        (vec![50.0, 60.0], good(), "three or more"),
+        (vec![f64::NAN], good(), "finite"),
+        (
+            vec![50.0],
+            table([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            "increase",
+        ),
+        (
+            vec![50.0],
+            table([0.0, 1.0, 2.0], [0.0, 1.0, 0.0]),
+            "both sides",
+        ),
+        (
+            vec![50.0],
+            table([-1.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+            "area",
+        ),
+    ] {
+        let error = Numerical::new(angles, table).unwrap_err();
+        assert!(error.contains(reason), "{error}");
     }
 }
 
