@@ -1,0 +1,10 @@
+# Rietveld refinement of what `hrpd search examples/search.toml --save solved.json` found.
+
+[[stage]]
+free = ["sulfate/scale"]
+
+[[stage]]
+free = ["sulfate/Pb/x", "sulfate/Pb/y", "sulfate/Pb/z", "sulfate/so4/x", "sulfate/so4/y", "sulfate/so4/z"]
+
+[[stage]]
+free = ["sulfate/so4/theta", "sulfate/so4/phi", "sulfate/so4/chi", "sulfate/Pb/uiso"]

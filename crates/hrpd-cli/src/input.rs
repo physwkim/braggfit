@@ -17,12 +17,12 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_project::magnetic::form_factor;
-use hrpd_project::{Command, Project, Reply};
+use hrpd_project::{Command, Project, Reply, Search};
 use serde::Deserialize;
 
 pub type Error = Box<dyn std::error::Error>;
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
     /// Of a single pattern; several are given as `[[pattern]]`.
@@ -45,6 +45,8 @@ pub struct Input {
     restraints: Vec<RestraintEntry>,
     #[serde(default, rename = "stage")]
     pub stages: Vec<Stage>,
+    /// The intensities are relative to the folder of the input.
+    pub search: Option<Search>,
 }
 
 /// A rigid body: the atoms as the CIF has them, in the axes that `centre`, `along` and `beside`
@@ -359,10 +361,21 @@ struct Data {
     #[serde(default)]
     excluded: Vec<[f64; 2]>,
     weighting: Option<String>,
+    /// See [`Input::without_data`].
+    #[serde(skip)]
+    absent: bool,
 }
 
 impl Data {
     fn read(&self, directory: &Path) -> Result<Pattern, Error> {
+        if self.absent {
+            let two_theta: Vec<f64> = (10..170).map(f64::from).collect();
+            return Ok(Pattern {
+                intensity: vec![1.0; two_theta.len()],
+                two_theta,
+                sigma: None,
+            });
+        }
         let data = Pattern::read(&directory.join(&self.file))?;
         if self.min.is_none() && self.max.is_none() {
             return Ok(data);
@@ -1205,6 +1218,41 @@ impl Input {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(toml::from_str(&text)?)
+    }
+
+    /// The input, or one without anything else, with the stages of a file that has only those.
+    pub fn staged(input: Option<Self>, path: &Path) -> Result<Self, Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Stages {
+            stage: Vec<Stage>,
+        }
+        let of_file = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+        let text = std::fs::read_to_string(path).map_err(|error| of_file(&error))?;
+        let Stages { stage } = toml::from_str(&text).map_err(|error| of_file(&error))?;
+        Ok(Self {
+            stages: stage,
+            ..input.unwrap_or_default()
+        })
+    }
+
+    /// The input with a flat pattern in place of `[data]`, for work that does not look at it.
+    /// `None` if it has data.
+    #[must_use]
+    pub fn without_data(mut self) -> Option<Self> {
+        if self.data.is_some() || !self.patterns.is_empty() {
+            return None;
+        }
+        self.data = Some(Data {
+            file: PathBuf::new(),
+            sampling: SamplingEntry::Point,
+            min: None,
+            max: None,
+            excluded: Vec::new(),
+            weighting: Some("unit".into()),
+            absent: true,
+        });
+        Some(self)
     }
 
     fn setup(&self, own: &Own, phases: &[Phase], directory: &Path) -> Result<Setup, Error> {

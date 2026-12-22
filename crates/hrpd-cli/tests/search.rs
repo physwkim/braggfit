@@ -1,0 +1,140 @@
+//! `hrpd search` from the input to the refinement of what it found.
+
+use std::f64::consts::PI;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn hrpd(arguments: &[&Path]) -> (i32, String) {
+    let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+        .args(arguments)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(done.stdout).unwrap() + &String::from_utf8_lossy(&done.stderr);
+    (done.status.code().unwrap(), text)
+}
+
+fn folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+const ATOMS: [(f64, f64, [f64; 3]); 3] = [
+    (9.0, 0.010, [0.15, 0.22, 0.31]),
+    (3.0, 0.008, [0.4, 0.1, 0.7]),
+    (6.0, 0.015, [0.6, 0.35, 0.12]),
+];
+
+/// |F|² of general.cif, P 21 21 21 with a, b, c = 6, 7, 8 Å and lengths of 9, 3 and 6 fm.
+fn intensities() -> String {
+    let mut list = "made up\n(3i4,2f12.4)\n 1.5000 0 0\n".to_owned();
+    for h in 0..7_i32 {
+        for k in 0..8_i32 {
+            for l in 0..9_i32 {
+                let s = f64::from(h * h) / 36.0 + f64::from(k * k) / 49.0 + f64::from(l * l) / 64.0;
+                if !(0.001..=1.0).contains(&s) {
+                    continue;
+                }
+                let mut sum = [0.0; 2];
+                for (length, u, [x, y, z]) in ATOMS {
+                    let weight = length * (-2.0 * PI * PI * u * s).exp();
+                    for [x, y, z] in [
+                        [x, y, z],
+                        [0.5 - x, -y, 0.5 + z],
+                        [-x, 0.5 + y, 0.5 - z],
+                        [0.5 + x, 0.5 - y, -z],
+                    ] {
+                        let phase = f64::from(h) * x + f64::from(k) * y + f64::from(l) * z;
+                        sum[0] += weight * (2.0 * PI * phase).cos();
+                        sum[1] += weight * (2.0 * PI * phase).sin();
+                    }
+                }
+                let square = sum[0].powi(2) + sum[1].powi(2);
+                if square > 1.0e-6 {
+                    list += &format!("{h:4}{k:4}{l:4}{square:12.4}{:12.4}\n", 1.0 + 0.02 * square);
+                }
+            }
+        }
+    }
+    list
+}
+
+#[test]
+fn a_list_of_intensities_needs_no_pattern() {
+    let folder = folder("search_list");
+    std::fs::write(folder.join("made.int"), intensities()).unwrap();
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
+    let input = folder.join("list.toml");
+    let text = format!(
+        "[instrument]\nradiation = \"neutron\"\nwavelength = 1.5\n\
+         [[phase]]\nname = \"g\"\ncif = {cif:?}\nlengths = {{ Pb1 = 9, S1 = 3, O1 = 6 }}\n\
+         [parameters]\n\"g/*/x\" = {{ value = 0.33 }}\n\
+         [search]\nintensities = \"made.int\"\noptions = {{ runs = 4, cycles = 60 }}\n"
+    );
+    std::fs::write(&input, text).unwrap();
+
+    let (code, said) = hrpd(&["search".as_ref(), &input]);
+    assert_eq!(code, 0, "{said}");
+    let (_, best) = said.split_once("== solution 1: ").unwrap();
+    let cost = best.split_once("cost ").unwrap().1.split(' ').next();
+    assert!(cost.unwrap().parse::<f64>().unwrap() < 1.0e-3, "{said}");
+
+    let saved = folder.join("made.json");
+    let (code, said) = hrpd(&["search".as_ref(), &input, "--save".as_ref(), &saved]);
+    assert!(code == 1 && said.contains("no project to save"), "{said}");
+    let (code, said) = hrpd(&["lebail".as_ref(), &input]);
+    assert!(code == 1 && said.contains("needs [data]"), "{said}");
+}
+
+#[test]
+fn the_example_is_solved_and_refined() {
+    let folder = folder("search_example");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let saved = folder.join("solved.json");
+    let input = examples.join("search.toml");
+    let (code, said) = hrpd(&[
+        "search".as_ref(),
+        &input,
+        "--runs".as_ref(),
+        "2".as_ref(),
+        "--save".as_ref(),
+        &saved,
+    ]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("2 of 2 runs"), "{said}");
+
+    let stages = examples.join("search-stages.toml");
+    let (code, said) = hrpd(&["rietveld".as_ref(), &saved, "--stages".as_ref(), &stages]);
+    assert_eq!(code, 0, "{said}");
+    let (_, last) = said.split_once("== stage 3 of 3").unwrap();
+    let chi2 = last.split_once("chi2 ").unwrap().1.split(' ').next();
+    assert!(chi2.unwrap().parse::<f64>().unwrap() < 1.1, "{said}");
+}
+
+#[test]
+fn a_saved_project_takes_its_settings_from_a_file() {
+    let folder = folder("search_settings");
+    let settings = folder.join("settings.toml");
+    std::fs::write(&settings, "phase = \"none\"\n").unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let saved = folder.join("tiny.json");
+    let (_, said) = hrpd(&[
+        "lebail".as_ref(),
+        &data.join("tiny.toml"),
+        "--save".as_ref(),
+        &saved,
+    ]);
+    assert!(saved.exists(), "{said}");
+    let search = || hrpd(&["search".as_ref(), &saved, "--settings".as_ref(), &settings]);
+    let (code, said) = search();
+    assert!(
+        code == 1 && said.contains("no phase is named none"),
+        "{said}"
+    );
+    std::fs::write(&settings, "phases = \"g\"\n").unwrap();
+    let (code, said) = search();
+    assert!(
+        code == 1 && said.contains("settings.toml") && said.contains("phases"),
+        "{said}"
+    );
+}

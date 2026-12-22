@@ -1,0 +1,67 @@
+# A structure from its powder pattern: Pb and a sulfate group of known shape, both anywhere in the cell.
+# The compound is made up and search.xy is simulated with counting noise from
+#   Pb 0.7479 0.3427 0.2009   S 0.0148 0.3741 0.2429
+#   O  0.0310 0.5061 0.4024   0.0855 0.4138 0.0024   0.8151 0.3278 0.2261   0.1278 0.2487 0.3408
+# A powder pattern does not tell it from its mirror image, nor from either with another origin.
+#
+#   hrpd search   examples/search.toml --save solved.json
+#   hrpd rietveld solved.json --stages examples/search-stages.toml
+
+[data]
+file = "search.xy"
+sampling = "point"
+weighting = "sqrt"
+
+[instrument]
+polarization = 0.5
+radius_mm = 217.5
+axial = [0.02, 0.02]
+
+[[instrument.line]]
+wavelength = 1.5406
+weight = 1.0
+[[instrument.line]]
+wavelength = 1.5444
+weight = 0.5
+
+[model]
+background_terms = 3
+
+# Composition, cell and space group count; the coordinates of the CIF do not.
+[[phase]]
+name = "sulfate"
+cif = "search.cif"
+anomalous = "table"
+
+# Å, about the centre: six unknowns instead of fifteen.
+[[body]]
+name = "so4"
+atoms = ["S", "O1", "O2", "O3", "O4"]
+centre = "S"
+cartesian = [
+    [0, 0, 0],
+    [0.8545, 0.8545, 0.8545],
+    [-0.8545, -0.8545, 0.8545],
+    [-0.8545, 0.8545, -0.8545],
+    [0.8545, -0.8545, -0.8545],
+]
+
+[search]
+options = { runs = 10 }
+
+# Not needed here; it shows how a distance comes in.
+[[search.contacts]]
+apart = { atoms = ["Pb", "Pb"], least = 3.5, sigma = 0.1 }
+
+# Of the Le Bail fit that gives the intensities.
+[[stage]]
+free = ["pattern/background/*"]
+
+[[stage]]
+free = ["sulfate/a", "sulfate/b", "sulfate/c", "pattern/W"]
+
+[[stage]]
+free = ["pattern/U", "pattern/V", "pattern/X"]
+
+[parameters]
+"pattern/W" = { value = 0.01 }
