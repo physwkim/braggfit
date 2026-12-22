@@ -1,7 +1,12 @@
-//! Merged powder patterns: 2θ (degrees), intensity and optional standard uncertainty.
+//! Merged powder patterns: 2θ (degrees), intensity and optional standard uncertainty; and
+//! instrument resolution files.
 
 use std::fmt::Write as _;
 use std::path::Path;
+
+mod irf;
+
+pub use irf::{Bank, Form, Irf, Law, Resolution, TimeOfFlight};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern {
