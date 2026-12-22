@@ -187,6 +187,8 @@ impl<'a> Quantities<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use std::path::Path;
 
     use super::*;
@@ -208,11 +210,11 @@ mod tests {
             phase
         });
         Setup {
-            data: hrpd_io::Pattern {
+            data: Arc::new(hrpd_io::Pattern {
                 two_theta: vec![20.0, 20.1, 20.2],
                 intensity: vec![1.0; 3],
                 sigma: None,
-            },
+            }),
             sampling: Sampling::Point,
             weighting: None,
             lines: vec![Line::sharp(1.541)],

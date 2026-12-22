@@ -1,7 +1,8 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use hrpd_engine::{
-    Cancel, Line, Params, Phase, Radiation, Sampling, Setup, State, Status, calculate,
+    Control, Line, Params, Phase, Radiation, Sampling, Setup, State, Status, calculate,
     initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
@@ -25,11 +26,11 @@ const TRUTH: [(&str, f64); 9] = [
 fn setup(two_theta: Vec<f64>, sampling: Sampling) -> Setup {
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
     Setup {
-        data: Pattern {
+        data: Arc::new(Pattern {
             intensity: vec![1.0; two_theta.len()],
             sigma: Some(vec![1.0; two_theta.len()]),
             two_theta,
-        },
+        }),
         sampling,
         weighting: None,
         lines: vec![Line::sharp(0.62)],
@@ -64,14 +65,15 @@ fn averaged() -> (Setup, Params) {
         });
     let fine = setup(fine.collect(), Sampling::Point);
     let pattern = calculate(&fine, &truth).unwrap().calculated;
-    binned.data.intensity = pattern
+    Arc::make_mut(&mut binned.data).intensity = pattern
         .as_chunks::<FINE>()
         .0
         .iter()
         .map(|chunk| chunk.iter().sum::<f64>() / FINE as f64)
         .collect();
     // Counting statistics of about 10⁶ counts in the strongest point.
-    binned.data.sigma = Some(binned.data.intensity.iter().map(|y| y.sqrt()).collect());
+    Arc::make_mut(&mut binned.data).sigma =
+        Some(binned.data.intensity.iter().map(|y| y.sqrt()).collect());
     (binned, truth)
 }
 
@@ -99,7 +101,7 @@ fn start(truth: &Params, names: &[&str]) -> Params {
 fn rietveld_of_binned_data_recovers_the_structure() {
     let (mut setup, truth) = averaged();
     let start = start(&truth, &TRUTH.map(|(name, _)| name));
-    let outcome = rietveld(&setup, &start, &Cancel::default()).unwrap();
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     let error = |params: &Params, name: &str| (params[name].value - truth[name].value).abs();
     for name in ["g/B/x", "g/B/uiso", "g/La/uiso", "g/a", "pattern/W"] {
@@ -112,7 +114,7 @@ fn rietveld_of_binned_data_recovers_the_structure() {
 
     // Taking the same data for a step scan is what the bin average corrects.
     setup.sampling = Sampling::Point;
-    let outcome = rietveld(&setup, &start, &Cancel::default()).unwrap();
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
     println!("points: {:.1e}", error(&outcome.params, "g/B/x"));
     assert!(error(&outcome.params, "g/B/x") > 1e-4);
 }
@@ -122,7 +124,7 @@ fn lebail_of_binned_data_recovers_the_cell_and_widths() {
     let (setup, truth) = averaged();
     let names = ["g/a", "pattern/W", "pattern/X", "pattern/zero"];
     let start = start(&truth, &names);
-    let outcome = lebail(&setup, &start, &Cancel::default()).unwrap();
+    let outcome = lebail(&setup, &start, &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     for (name, tolerance) in names.into_iter().zip([1e-6, 1e-6, 1e-5, 1e-6]) {
         let error = (outcome.params[name].value - truth[name].value).abs();

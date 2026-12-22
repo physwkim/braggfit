@@ -5,6 +5,8 @@ use std::sync::OnceLock;
 
 use phasesmith_crystallography::xray_species_metadata;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{EngineError, Line, Phase};
 
 const HC: f64 = 12_398.419_84;
@@ -13,7 +15,7 @@ const HC: f64 = 12_398.419_84;
 const NEAR: [f64; 2] = [100.0, 0.01];
 
 /// Where the f′ and f″ (electrons, f″ positive) of a phase come from.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Anomalous {
     /// From the built-in table for every atom that is not in `sites`; otherwise those are zero.
     pub table: bool,

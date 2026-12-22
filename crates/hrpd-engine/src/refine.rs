@@ -2,7 +2,7 @@
 
 use crate::experiment::{Patterns, Reflections, Stack};
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
-use crate::model::{Cancel, Fitted, Outcome, Param, Params, Setup, State, Status, Value};
+use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Value};
 use crate::pattern::{Intensities, Model};
 use crate::quantity::Quantities;
 use crate::tie::Resolved;
@@ -116,14 +116,14 @@ pub fn shared<'a>(
 pub fn rietveld<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
-    cancel: &Cancel,
+    control: &Control,
 ) -> Result<Outcome, EngineError> {
     let patterns = patterns.into();
     check_bounds(params)?;
     settle(
         &Resolved::new(params)?.params,
         |params| Stack::new(&patterns, &Reflections::Calculated(params)),
-        |stack, params| refine(stack, params, None, cancel),
+        |stack, params| refine(stack, params, None, control),
         |old, new| old.covers(new),
     )
 }
@@ -170,7 +170,7 @@ fn settle<'a>(
 pub fn lebail<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
-    cancel: &Cancel,
+    control: &Control,
 ) -> Result<Outcome, EngineError> {
     let patterns = patterns.into();
     if patterns.setups().any(|setup| setup.sigma().is_none()) {
@@ -195,7 +195,7 @@ pub fn lebail<'a>(
             for part in &stack.parts {
                 start.extend(partition(part.setup, &part.model, &part.local(params)?)?);
             }
-            refine(stack, params, Some(start), cancel)
+            refine(stack, params, Some(start), control)
         },
         // A cell that moved can bring other reflections into the data.
         |old, new| new.same_reflections(old),
@@ -241,7 +241,7 @@ fn refine(
     stack: &Stack,
     params: &Params,
     extracted: Option<Vec<f64>>,
-    cancel: &Cancel,
+    control: &Control,
 ) -> Result<Outcome, EngineError> {
     let several = stack.parts.len() > 1;
     let mut observed = Vec::new();
@@ -366,7 +366,7 @@ fn refine(
         sigma: &sigma,
         relative,
         max_iterations: setups.map(|s| s.max_iterations).max().unwrap_or(0),
-        cancel,
+        control,
     };
     let mut fit = problem.minimize(&unknowns, evaluate)?;
     if stack.parts.iter().any(|part| part.weight != 1.0) && !fit.covariance.is_empty() {

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use hrpd_engine::*;
 use hrpd_io::Pattern;
@@ -7,11 +8,11 @@ fn setup() -> Setup {
     let two_theta: Vec<f64> = (0..3000).map(|i| 15.0 + 0.02 * f64::from(i)).collect();
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
     Setup {
-        data: Pattern {
+        data: Arc::new(Pattern {
             intensity: vec![10.0; two_theta.len()],
             two_theta,
             sigma: None,
-        },
+        }),
         sampling: Sampling::Point,
         weighting: Some(Weighting::Sqrt),
         lines: vec![Line::sharp(1.0)],
@@ -31,7 +32,7 @@ fn one_coordinate_stays_fixed_while_the_others_refine() {
     let mut truth = initial_parameters(&setup).unwrap();
     truth.get_mut("g/scale").unwrap().value = 1.0;
     truth.get_mut("pattern/background/0").unwrap().value = 20.0;
-    setup.data.intensity = calculate(&setup, &truth).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
 
     let mut start = truth.clone();
     start.get_mut("g/Pb1/x").unwrap().value += 0.004;
@@ -42,7 +43,7 @@ fn one_coordinate_stays_fixed_while_the_others_refine() {
             max: None,
         };
     }
-    let outcome = rietveld(&setup, &start, &Cancel::default()).unwrap();
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     let value = |name: &str| outcome.params[name].value;
     assert_eq!(value("g/Pb1/y"), truth["g/Pb1/y"].value);
@@ -77,7 +78,7 @@ fn a_line_near_180_degrees_does_not_disturb_the_cell() {
     println!("jump {:.1e} of {height:.1}", jump / height);
     assert!(jump < 1e-4 * height);
 
-    setup.data.intensity = pattern(6.0);
+    Arc::make_mut(&mut setup.data).intensity = pattern(6.0);
     let mut start = truth.clone();
     for (name, by) in [("g/a", 0.004), ("g/scale", 0.05)] {
         let param = start.get_mut(name).unwrap();
@@ -87,7 +88,7 @@ fn a_line_near_180_degrees_does_not_disturb_the_cell() {
             max: None,
         };
     }
-    let outcome = rietveld(&setup, &start, &Cancel::default()).unwrap();
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     let off = outcome.params["g/a"].value - 6.0;
     assert!(off.abs() < 1e-7, "{off:e}");

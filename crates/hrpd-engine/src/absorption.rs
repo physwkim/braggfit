@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::{Arc, Mutex};
 
 use crate::sampling::gauss_legendre;
-use crate::terms::{Effect, Factor, Parameter, Ray, Term};
+use crate::terms::{Effect, Factor, Parameter, Ray, Term, TermSpec};
 
 /// Transmission of a cylinder bathed in a parallel beam at right angles to its axis:
 /// A = 1/(πR²) ∫ exp(-μ (l_in + l_out)) dS, International Tables C, sec. 6.3.3. A(μR = 0) = 1.
@@ -35,6 +35,10 @@ impl Capillary {
 }
 
 impl Term for Capillary {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::Capillary { mu_r: self.mu_r })
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         vec![Parameter {
             limits: [0.0, 20.0],

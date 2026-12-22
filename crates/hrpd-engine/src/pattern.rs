@@ -1822,11 +1822,11 @@ mod tests {
             width,
         };
         Setup {
-            data: hrpd_io::Pattern {
+            data: Arc::new(hrpd_io::Pattern {
                 intensity: vec![100.0; two_theta.len()],
                 two_theta,
                 sigma: None,
-            },
+            }),
             sampling,
             weighting: Some(Weighting::Sqrt),
             lines: vec![line(1.5406, 1.0, 5.0e-4), line(1.5444, 0.5, 6.0e-4)],
@@ -2016,8 +2016,9 @@ mod tests {
             (5.0, Some(1.0)),
         ] {
             let mut setup = setup(Sampling::Point);
-            setup.data.two_theta = (0..1000).map(|i| 25.0 + 0.01 * f64::from(i)).collect();
-            setup.data.intensity = vec![100.0; 1000];
+            Arc::make_mut(&mut setup.data).two_theta =
+                (0..1000).map(|i| 25.0 + 0.01 * f64::from(i)).collect();
+            Arc::make_mut(&mut setup.data).intensity = vec![100.0; 1000];
             setup.axial = None;
             setup.lines.truncate(1);
             let plate = crate::Plate::new(mu, thickness, setup.radius_mm).unwrap();
@@ -2181,11 +2182,11 @@ mod tests {
         let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
         let phase = Phase::from_cif("g", &cif).unwrap();
         let on_grid = |two_theta: Vec<f64>, sampling, axial| Setup {
-            data: hrpd_io::Pattern {
+            data: Arc::new(hrpd_io::Pattern {
                 intensity: vec![1.0; two_theta.len()],
                 two_theta,
                 sigma: None,
-            },
+            }),
             lines: vec![Line::sharp(0.62)],
             radius_mm: None,
             axial,

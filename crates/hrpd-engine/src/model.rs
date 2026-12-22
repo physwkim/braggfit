@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hrpd_io::Pattern;
 use phasesmith_crystallography::UnitCell;
 use phasesmith_io::{
-    CifAnisotropicDisplacement, CifReadLimits, CifStructure, DisplacementConvention, read_cif_file,
+    CifAnisotropicDisplacement, CifAtomSite, CifReadLimits, CifStructure, DisplacementConvention,
+    parse_cif_text,
 };
 use phasesmith_workflows::CancellationToken;
+use serde::{Deserialize, Serialize};
 
 use crate::displacement;
 use crate::{Anomalous, EngineError, Formula, RFactors, Term, upstream};
@@ -17,6 +19,8 @@ pub(crate) const DEFAULT_U_ISO: f64 = 0.005;
 #[derive(Clone, Debug)]
 pub struct Phase {
     pub name: String,
+    /// What `structure` was read from, before a refinement moved it.
+    cif: Arc<str>,
     pub(crate) structure: CifStructure,
     pub anomalous: Anomalous,
     /// Coherent neutron scattering lengths (fm) by site label, in place of the tabulated ones.
@@ -30,13 +34,19 @@ pub struct Phase {
 
 impl Phase {
     pub fn from_cif(name: &str, path: &Path) -> Result<Self, EngineError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| EngineError::Unsupported(format!("{}: {error}", path.display())))?;
+        Self::from_cif_text(name, text.into())
+    }
+
+    pub fn from_cif_text(name: &str, cif: Arc<str>) -> Result<Self, EngineError> {
         if !Self::valid_name(name) {
             return Err(EngineError::Unsupported(format!(
                 "invalid phase name {name:?}"
             )));
         }
         let mut read =
-            read_cif_file(path, None, false, CifReadLimits::default()).map_err(upstream)?;
+            parse_cif_text(&cif, None, false, CifReadLimits::default()).map_err(upstream)?;
         let cell = read.structure.cell;
         for site in &mut read.structure.sites {
             if let (None, Some(tensor)) = (site.u_iso_angstrom2, &site.anisotropic_displacement) {
@@ -46,6 +56,7 @@ impl Phase {
         }
         Ok(Self {
             name: name.to_owned(),
+            cif,
             structure: read.structure,
             anomalous: Anomalous::default(),
             lengths: BTreeMap::new(),
@@ -82,12 +93,36 @@ impl Phase {
                 site.anisotropic_displacement = None;
             } else if site.anisotropic_displacement.is_none() {
                 let u = site.u_iso_angstrom2.unwrap_or(DEFAULT_U_ISO);
-                site.anisotropic_displacement = Some(CifAnisotropicDisplacement {
-                    u_cif_angstrom2: displacement::isotropic(u, cell)?,
-                    source_convention: DisplacementConvention::CifU,
-                    standard_uncertainty: [None; 6],
-                });
+                site.anisotropic_displacement = Some(tensor(displacement::isotropic(u, cell)?));
             }
+        }
+        Ok(())
+    }
+
+    /// The text the phase was read from; its cell and atoms can have moved since.
+    #[must_use]
+    pub fn cif(&self) -> &Arc<str> {
+        &self.cif
+    }
+
+    /// Puts back what [`Self::cell`] and [`Self::sites`] gave.
+    pub fn restore(&mut self, cell: [f64; 6], sites: &[Site]) -> Result<(), EngineError> {
+        let own = &mut self.structure.sites;
+        let same = |(a, b): (&CifAtomSite, &Site)| {
+            (&a.site_id, &a.element_symbol) == (&b.label, &b.element)
+        };
+        if own.len() != sites.len() || !own.iter().zip(sites).all(same) {
+            return Err(EngineError::Unsupported(format!(
+                "{}: these are not the atoms of its CIF",
+                self.name
+            )));
+        }
+        self.structure.cell = unit_cell(cell);
+        for (own, site) in own.iter_mut().zip(sites) {
+            own.fractional_xyz = site.xyz;
+            own.occupancy = site.occupancy;
+            own.u_iso_angstrom2 = site.u_iso;
+            own.anisotropic_displacement = site.u_aniso.map(tensor);
         }
         Ok(())
     }
@@ -115,6 +150,14 @@ impl Phase {
     }
 }
 
+fn tensor(u: [f64; 6]) -> CifAnisotropicDisplacement {
+    CifAnisotropicDisplacement {
+        u_cif_angstrom2: u,
+        source_convention: DisplacementConvention::CifU,
+        standard_uncertainty: [None; 6],
+    }
+}
+
 pub(crate) fn cell_array(cell: &UnitCell) -> [f64; 6] {
     [
         cell.a_angstrom,
@@ -138,7 +181,7 @@ pub(crate) fn unit_cell([a, b, c, alpha, beta, gamma]: [f64; 6]) -> UnitCell {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Site {
     pub label: String,
     pub element: String,
@@ -151,7 +194,8 @@ pub struct Site {
 }
 
 /// Weighting of a pattern that carries no standard uncertainty.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Weighting {
     /// σ = √max(I, 1), for raw counts.
     Sqrt,
@@ -160,7 +204,8 @@ pub enum Weighting {
 }
 
 /// What one data point is a measurement of.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Sampling {
     /// The pattern at its 2θ, as in a step scan.
     Point,
@@ -169,7 +214,7 @@ pub enum Sampling {
 }
 
 /// One Lorentzian component of the source spectrum.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub wavelength: f64,
     /// Integrated intensity; only ratios between lines matter.
@@ -190,7 +235,8 @@ impl Line {
 }
 
 /// What is scattered, and by what in the atom.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Radiation {
     XRay {
         /// Weight of the angle-independent term of the polarization factor
@@ -203,7 +249,7 @@ pub enum Radiation {
 
 #[derive(Clone, Debug)]
 pub struct Setup {
-    pub data: Pattern,
+    pub data: Arc<Pattern>,
     pub sampling: Sampling,
     /// Ignored when the data carry σ.
     pub weighting: Option<Weighting>,
@@ -244,14 +290,15 @@ impl Setup {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum State {
     Fixed,
     Free { min: Option<f64>, max: Option<f64> },
     Tied(Formula),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Param {
     pub value: f64,
     pub state: State,
@@ -259,16 +306,45 @@ pub struct Param {
 
 pub type Params = BTreeMap<String, Param>;
 
-#[derive(Clone, Debug, Default)]
-pub struct Cancel(pub(crate) CancellationToken);
+/// Where a running refinement is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Step {
+    /// Starts again when a fit is repeated for other reflections.
+    pub iteration: usize,
+    /// Reduced χ².
+    pub chi2: f64,
+}
 
-impl Cancel {
+/// Watches and stops a refinement from another thread; clones act on the same one.
+#[derive(Clone, Debug, Default)]
+pub struct Control {
+    cancel: CancellationToken,
+    step: Arc<Mutex<Option<Step>>>,
+}
+
+impl Control {
+    /// Takes effect at the next iteration.
     pub fn cancel(&self) {
-        let _ = self.0.request("cancelled by caller");
+        let _ = self.cancel.request("cancelled by caller");
+    }
+
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_requested()
+    }
+
+    #[must_use]
+    pub fn step(&self) -> Option<Step> {
+        *self.step.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn report(&self, step: Step) {
+        *self.step.lock().unwrap_or_else(PoisonError::into_inner) = Some(step);
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Converged,
     NotConverged(String),
@@ -276,7 +352,7 @@ pub enum Status {
 }
 
 /// One non-fixed parameter after refinement.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Value {
     pub name: String,
     pub value: f64,
@@ -285,7 +361,7 @@ pub struct Value {
 }
 
 /// Weight fraction of a phase in a mixture whose phases are all crystalline and all in the model.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fraction {
     pub phase: String,
     pub value: f64,

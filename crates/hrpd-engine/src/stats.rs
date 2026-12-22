@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
+
 /// Toby, Powder Diffraction 21 (2006) 67, eqs. for Rp, Rwp, Rexp and χ² with w = 1/σ².
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RFactors {
     pub rp: f64,
     pub rwp: f64,

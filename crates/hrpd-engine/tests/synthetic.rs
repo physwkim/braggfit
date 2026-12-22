@@ -3,8 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, Cancel, Capillary, EngineError, Formula, Line, March, Outcome, Params, Phase, Plate,
-    Radiation, Roughness, Sampling, Setup, State, Status, TextureAxis, Weighting, lebail, rietveld,
+    Anomalous, Capillary, Control, EngineError, Formula, Line, March, Outcome, Params, Phase,
+    Plate, Radiation, Roughness, Sampling, Setup, State, Status, TextureAxis, Weighting, lebail,
+    rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -83,11 +84,11 @@ fn blank_setup(cif: &str) -> Setup {
     let two_theta: Vec<f64> = (0..4500).map(|i| 12.0 + 0.02 * f64::from(i)).collect();
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join(cif);
     Setup {
-        data: Pattern {
+        data: Arc::new(Pattern {
             intensity: vec![1.0; two_theta.len()],
             two_theta,
             sigma: None,
-        },
+        }),
         sampling: Sampling::Point,
         weighting: Some(Weighting::Sqrt),
         lines: vec![Line::sharp(1.2)],
@@ -121,8 +122,8 @@ fn structural_truth(setup: &Setup, params: &Params) -> Vec<f64> {
 /// a Le Bail extraction has no term for.
 fn extracted_truth(setup: &Setup, params: &Params) -> Vec<f64> {
     let mut setup = setup.clone();
-    setup.data.intensity = structural_truth(&setup, params);
-    let mut outcome = lebail(&setup, params, &Cancel::default()).unwrap();
+    Arc::make_mut(&mut setup.data).intensity = structural_truth(&setup, params);
+    let mut outcome = lebail(&setup, params, &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     outcome.patterns.remove(0).calculated
 }
@@ -138,9 +139,9 @@ fn setup_and_start(case: &Case, truth: &[f64], seed: Option<u64>) -> (Setup, Par
         for (value, sigma) in y.iter_mut().zip(&sigma) {
             *value += sigma * normal();
         }
-        setup.data.sigma = Some(sigma);
+        Arc::make_mut(&mut setup.data).sigma = Some(sigma);
     }
-    setup.data.intensity = y;
+    Arc::make_mut(&mut setup.data).intensity = y;
     for (name, value) in case.refined() {
         let param = params.get_mut(name).unwrap();
         if matches!(param.state, State::Tied(_)) {
@@ -172,7 +173,7 @@ struct Case {
     cif: &'static str,
     prepare: fn(&mut Setup),
     truth: &'static [(&'static str, f64)],
-    method: fn(&Setup, &Params, &Cancel) -> Result<Outcome, EngineError>,
+    method: fn(&Setup, &Params, &Control) -> Result<Outcome, EngineError>,
     pattern: fn(&Setup, &Params) -> Vec<f64>,
     free: fn(&str) -> bool,
     /// True at the truth.
@@ -274,7 +275,7 @@ const TEXTURED_CAPILLARY: Case = Case {
 /// Thin, so that both the thickness and the transparency show.
 const PLATE: Case = Case {
     prepare: |setup| {
-        let data = &mut setup.data;
+        let data = Arc::make_mut(&mut setup.data);
         data.two_theta = (0..1500).map(|i| 12.0 + 0.04 * f64::from(i)).collect();
         data.intensity = vec![0.0; 1500];
         setup.terms = vec![Arc::new(Plate::new(50.0, Some(0.05), Some(200.0)).unwrap())];
@@ -393,7 +394,7 @@ fn recovers_the_truth(case: &Case) {
     } = *case;
     let (setup, params) = at_the_truth(case);
     let (setup, params) = setup_and_start(case, &pattern(&setup, &params), None);
-    let outcome = method(&setup, &params, &Cancel::default()).unwrap();
+    let outcome = method(&setup, &params, &Control::default()).unwrap();
     assert_eq!(
         outcome.status,
         Status::Converged,
@@ -425,8 +426,8 @@ fn pulls_are_standard_normal(case: &Case, limits: [f64; 3]) {
     // The first of a mixture's fractions; for two phases the other one has the same pull.
     let first = |outcome: &Outcome| outcome.patterns[0].fractions.first().cloned();
     let (mut exact, params_exact) = setup_and_start(case, &truth, None);
-    exact.data.sigma = Some(truth.iter().map(|value| value.sqrt()).collect());
-    let mixed = method(&exact, &params_exact, &Cancel::default()).unwrap();
+    Arc::make_mut(&mut exact.data).sigma = Some(truth.iter().map(|value| value.sqrt()).collect());
+    let mixed = method(&exact, &params_exact, &Control::default()).unwrap();
     let true_fraction = first(&mixed).map(|fraction| fraction.value);
     let next = AtomicU64::new(1);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
@@ -440,7 +441,7 @@ fn pulls_are_standard_normal(case: &Case, limits: [f64; 3]) {
                 }
                 let (setup, params) =
                     setup_and_start(case, &truth, Some(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
-                let outcome = method(&setup, &params, &Cancel::default()).unwrap();
+                let outcome = method(&setup, &params, &Control::default()).unwrap();
                 assert_eq!(outcome.status, Status::Converged, "seed {seed}");
                 let pull = |(name, truth): (&str, f64)| {
                     let value = outcome.values.iter().find(|v| v.name == name).unwrap();
@@ -600,7 +601,7 @@ fn lines_without_a_gaussian_part_converge() {
         .map(|seed| {
             let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let (setup, params) = setup_and_start(&case, &truth, Some(seed));
-            let outcome = rietveld(&setup, &params, &Cancel::default()).unwrap();
+            let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
             format!("{:?} {}", outcome.status, outcome.iterations)
         })
         .collect();

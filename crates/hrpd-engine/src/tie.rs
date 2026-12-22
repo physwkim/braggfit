@@ -3,12 +3,15 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::EngineError;
 use crate::model::{Params, State};
 
 /// A formula of other parameters with + - * / and parentheses, their names in braces:
 /// `1 - {A/Fe/occ}`. Text without braces is the name of one parameter.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct Formula {
     text: String,
     root: Node,
@@ -25,6 +28,20 @@ enum Node {
 impl fmt::Display for Formula {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(&self.text)
+    }
+}
+
+impl From<Formula> for String {
+    fn from(formula: Formula) -> Self {
+        formula.text
+    }
+}
+
+impl TryFrom<String> for Formula {
+    type Error = EngineError;
+
+    fn try_from(text: String) -> Result<Self, EngineError> {
+        Self::parse(&text)
     }
 }
 
@@ -47,19 +64,21 @@ impl Formula {
     }
 
     /// `factor × self + offset`
-    #[must_use]
-    pub fn linear(self, factor: f64, offset: f64) -> Self {
-        let pair = |a, sign, b| Node::Pair(Box::new(a), sign, Box::new(b));
-        let Self { mut text, mut root } = self;
+    pub fn linear(self, factor: f64, offset: f64) -> Result<Self, EngineError> {
+        let mut text = self.text;
+        if factor == 1.0 && offset == 0.0 {
+            return Self::parse(&text);
+        }
+        if let Node::Name(name) = self.root {
+            text = format!("{{{name}}}");
+        }
         if factor != 1.0 {
             text = format!("{factor} * ({text})");
-            root = pair(Node::Number(factor), '*', root);
         }
         if offset != 0.0 {
             text = format!("{text} + {offset}");
-            root = pair(root, '+', Node::Number(offset));
         }
-        Self { text, root }
+        Self::parse(&text)
     }
 
     fn names(&self) -> Vec<&str> {
@@ -339,8 +358,14 @@ mod tests {
         ] {
             assert!(Formula::parse(text).is_err(), "{text}");
         }
-        let linear = Formula::parse("p/b").unwrap().linear(2.0, -1.0);
-        assert_eq!(linear.to_string(), "2 * (p/b) + -1");
+        let linear = Formula::parse("p/b").unwrap().linear(2.0, -1.0).unwrap();
+        assert_eq!(linear.to_string(), "2 * ({p/b}) + -1");
+        assert!(
+            Formula::parse("p/b")
+                .unwrap()
+                .linear(f64::NAN, 0.0)
+                .is_err()
+        );
     }
 
     #[test]

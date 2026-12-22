@@ -1,7 +1,7 @@
 //! Weighted least squares with analytic derivatives and box limits.
 
 use crate::EngineError;
-use crate::model::Cancel;
+use crate::model::{Control, Step};
 use crate::pattern::Column;
 
 /// Largest distance to the minimum, in standard uncertainties, accepted as converged.
@@ -118,7 +118,7 @@ pub(crate) struct Problem<'a> {
     /// The σ are relative: uncertainties scale with the reduced χ².
     pub relative: bool,
     pub max_iterations: usize,
-    pub cancel: &'a Cancel,
+    pub control: &'a Control,
 }
 
 struct Normal {
@@ -297,6 +297,10 @@ impl Problem<'_> {
         let mut iterations = 0;
         loop {
             let normal = self.normal(&point);
+            self.control.report(Step {
+                iteration: iterations,
+                chi2: normal.chi2 / freedom,
+            });
             let constraints = point.constraints.clone();
             let n = unknowns.len();
             let diagonal = |i: usize| normal.matrix[i * n + i];
@@ -383,7 +387,7 @@ impl Problem<'_> {
                 };
                 return Ok(finish(end, newton, covariance, values, point));
             }
-            if self.cancel.0.is_requested() {
+            if self.control.is_cancelled() {
                 return Ok(finish(End::Cancelled, newton, Vec::new(), values, point));
             }
             if iterations == self.max_iterations {
@@ -770,7 +774,7 @@ mod tests {
                 sigma: &[1.0; POINTS],
                 relative: false,
                 max_iterations: 100,
-                cancel: &Cancel::default(),
+                control: &Control::default(),
             };
             let fit = problem
                 .minimize(&unknowns, |x| {

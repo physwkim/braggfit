@@ -1,10 +1,11 @@
 //! Several patterns refined together: against each alone, exact data and noise.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Cancel, EngineError, Experiment, Formula, Line, Member, Outcome, Param, Params, Phase,
+    Control, EngineError, Experiment, Formula, Line, Member, Outcome, Param, Params, Phase,
     Radiation, Sampling, Setup, State, Status, Weighting, calculate_all, initial_parameters,
     lebail, rietveld,
 };
@@ -22,11 +23,11 @@ fn member(name: &str, wavelength: f64, radiation: Radiation) -> Member {
         name: name.into(),
         weight: 1.0,
         setup: Setup {
-            data: Pattern {
+            data: Arc::new(Pattern {
                 intensity: vec![1.0; two_theta.len()],
                 two_theta,
                 sigma: None,
-            },
+            }),
             sampling: Sampling::Point,
             weighting: Some(Weighting::Sqrt),
             lines: vec![Line::sharp(wavelength)],
@@ -90,8 +91,8 @@ fn put(both: &mut Experiment, params: &Params) {
     let calculated = calculate_all(&*both, params).unwrap();
     for (member, calculated) in both.patterns.iter_mut().zip(calculated) {
         let sigma = calculated.calculated.iter().map(|y| y.sqrt()).collect();
-        member.setup.data.sigma = Some(sigma);
-        member.setup.data.intensity = calculated.calculated;
+        Arc::make_mut(&mut member.setup.data).sigma = Some(sigma);
+        Arc::make_mut(&mut member.setup.data).intensity = calculated.calculated;
     }
 }
 
@@ -120,11 +121,11 @@ fn one_pattern_gives_what_its_setup_gives() {
     for name in ["g/a", "g/scale", "pattern/W", "pattern/background/0"] {
         params.get_mut(name).unwrap().state = FREE;
     }
-    let alone = rietveld(&one.setup, &params, &Cancel::default()).unwrap();
+    let alone = rietveld(&one.setup, &params, &Control::default()).unwrap();
     let wrapped = Experiment {
         patterns: vec![one],
     };
-    let member = rietveld(&wrapped, &params, &Cancel::default()).unwrap();
+    let member = rietveld(&wrapped, &params, &Control::default()).unwrap();
     assert_eq!(alone.params, member.params);
     assert_eq!(alone.patterns[0].calculated, member.patterns[0].calculated);
 }
@@ -132,7 +133,7 @@ fn one_pattern_gives_what_its_setup_gives() {
 #[test]
 fn x_rays_and_neutrons_recover_the_truth() {
     let (both, truth) = exact(Radiation::Neutron);
-    let outcome = rietveld(&both, &start(&truth), &Cancel::default()).unwrap();
+    let outcome = rietveld(&both, &start(&truth), &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     for (name, ..) in TRUTH {
         let found = fitted(&outcome, name);
@@ -163,7 +164,7 @@ fn a_pattern_can_have_its_own_cell() {
         tied.get_mut(&own).unwrap().state = State::Tied(formula);
     }
     for params in [free, tied] {
-        let outcome = rietveld(&both, &params, &Cancel::default()).unwrap();
+        let outcome = rietveld(&both, &params, &Control::default()).unwrap();
         assert_eq!(outcome.status, Status::Converged);
         for name in [
             "g/a", "g/b", "g/c", "two/g/a", "two/g/b", "two/g/c", "two/zero",
@@ -180,7 +181,7 @@ fn a_pattern_can_have_its_own_cell() {
         let mut next = both.clone();
         next.patterns[0].setup.phases.clone_from(&one.phases);
         next.patterns[1].setup.phases.clone_from(&two.phases);
-        rietveld(&next, &outcome.params, &Cancel::default()).unwrap();
+        rietveld(&next, &outcome.params, &Control::default()).unwrap();
     }
 }
 
@@ -188,7 +189,7 @@ fn a_pattern_can_have_its_own_cell() {
 fn le_bail_shares_the_cell() {
     let (mut both, truth) = exact(Radiation::Neutron);
     for member in &mut both.patterns {
-        let data = &mut member.setup.data;
+        let data = Arc::make_mut(&mut member.setup.data);
         *data = data.window(14.0, 50.0);
     }
     put(&mut both, &truth);
@@ -201,7 +202,7 @@ fn le_bail_shares_the_cell() {
         param.value += TRUTH.iter().find(|t| t.0 == name).unwrap().2;
         param.state = FREE;
     }
-    let outcome = lebail(&both, &params, &Cancel::default()).unwrap();
+    let outcome = lebail(&both, &params, &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     for name in names {
         let found = fitted(&outcome, name);
@@ -210,7 +211,7 @@ fn le_bail_shares_the_cell() {
         assert!(off < 0.5, "{name} {off} {found:?}");
     }
     params.get_mut("two/g/scale").unwrap().state = FREE;
-    let error = lebail(&both, &params, &Cancel::default()).unwrap_err();
+    let error = lebail(&both, &params, &Control::default()).unwrap_err();
     assert!(error.to_string().contains("two"), "{error}");
 }
 
@@ -219,7 +220,7 @@ fn an_experiment_that_makes_no_sense_is_refused() {
     let refused = |change: fn(&mut Experiment)| {
         let (mut both, params) = exact(XRAY);
         change(&mut both);
-        let error = rietveld(&both, &start(&params), &Cancel::default()).unwrap_err();
+        let error = rietveld(&both, &start(&params), &Control::default()).unwrap_err();
         assert!(matches!(error, EngineError::Unsupported(_)), "{error}");
     };
     refused(|both| both.patterns[1].name = "one".into());
@@ -227,7 +228,7 @@ fn an_experiment_that_makes_no_sense_is_refused() {
     refused(|both| both.patterns[1].weight = 0.0);
     refused(|both| both.patterns.clear());
     refused(|both| {
-        both.patterns[1].setup.data.sigma = None;
+        Arc::make_mut(&mut both.patterns[1].setup.data).sigma = None;
         both.patterns[1].setup.weighting = Some(Weighting::Unit);
     });
     refused(|both| {
@@ -242,7 +243,7 @@ fn an_experiment_that_makes_no_sense_is_refused() {
     let mut params = initial_parameters(&both).unwrap();
     params.get_mut("g/a").unwrap().state = FREE;
     params.insert("two/g/b".into(), params["g/a"].clone());
-    let error = rietveld(&both, &params, &Cancel::default()).unwrap_err();
+    let error = rietveld(&both, &params, &Control::default()).unwrap_err();
     assert!(matches!(error, EngineError::Symmetry(_)), "{error}");
 }
 
@@ -278,13 +279,13 @@ fn two_wavelengths(weight: f64) {
             let mut normal = normals(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let mut noisy = both.clone();
             for member in &mut noisy.patterns {
-                let data = &mut member.setup.data;
+                let data = Arc::make_mut(&mut member.setup.data);
                 let sigma = data.sigma.as_ref().unwrap();
                 for (y, sigma) in data.intensity.iter_mut().zip(sigma) {
                     *y += sigma * normal();
                 }
             }
-            let outcome = rietveld(&noisy, &start(&truth), &Cancel::default()).unwrap();
+            let outcome = rietveld(&noisy, &start(&truth), &Control::default()).unwrap();
             assert_eq!(outcome.status, Status::Converged, "seed {seed}");
             pulls.push(TRUTH.map(|(name, ..)| {
                 let found = fitted(&outcome, name);

@@ -1,7 +1,7 @@
 //! A flat plate in symmetric reflection.
 
 use crate::EngineError;
-use crate::terms::{Depth, Effect, Factor, PER_DEGREE, Parameter, Ray, Term};
+use crate::terms::{Depth, Effect, Factor, PER_DEGREE, Parameter, Ray, Term, TermSpec};
 
 /// Attenuation lengths beyond which nothing is left.
 const OPAQUE: f64 = 700.0;
@@ -67,6 +67,14 @@ impl Plate {
 }
 
 impl Term for Plate {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::Plate {
+            mu_per_cm: self.mu_per_cm,
+            thickness_mm: self.thickness_mm,
+            radius_mm: self.radius_mm,
+        })
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         let caution = |name: &str, others: &str| {
             Some(format!(
@@ -137,6 +145,13 @@ pub struct Roughness {
 }
 
 impl Term for Roughness {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::Roughness {
+            p: self.p,
+            q: self.q,
+        })
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         let parameter = |name: &str, default, limits| Parameter {
             limits,

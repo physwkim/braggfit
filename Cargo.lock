@@ -216,6 +216,7 @@ dependencies = [
  "phasesmith-io",
  "phasesmith-model",
  "phasesmith-workflows",
+ "serde",
  "thiserror",
 ]
 

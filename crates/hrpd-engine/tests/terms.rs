@@ -13,11 +13,11 @@ fn setup(terms: Vec<Arc<dyn Term>>) -> Setup {
     let two_theta: Vec<f64> = (0..1000).map(|i| 15.0 + 0.03 * f64::from(i)).collect();
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
     Setup {
-        data: Pattern {
+        data: Arc::new(Pattern {
             intensity: vec![10.0; two_theta.len()],
             two_theta,
             sigma: None,
-        },
+        }),
         sampling: Sampling::Point,
         weighting: Some(Weighting::Sqrt),
         lines: vec![Line::sharp(1.1)],
@@ -40,7 +40,7 @@ fn a_new_term_refines() {
     set("g/made/k", 0.3);
     set("g/made/shift", 0.02);
     set("g/made/s", 0.01);
-    setup.data.intensity = calculate(&setup, &truth).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
 
     let mut start = truth.clone();
     let moved = [
@@ -59,7 +59,7 @@ fn a_new_term_refines() {
             max: None,
         };
     }
-    let outcome = rietveld(&setup, &start, &Cancel::default()).unwrap();
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     for (name, by) in moved {
         let off = outcome.params[name].value - truth[name].value;
@@ -76,4 +76,39 @@ fn a_name_belongs_to_one_term() {
             .to_string()
             .contains("two parameters are named g/made/")
     );
+}
+
+#[test]
+fn a_term_gives_back_what_it_was_made_from() {
+    let phases = setup(Vec::new()).phases;
+    for spec in [
+        TermSpec::Capillary { mu_r: 0.3 },
+        TermSpec::Plate {
+            mu_per_cm: 12.0,
+            thickness_mm: Some(0.5),
+            radius_mm: Some(200.0),
+        },
+        TermSpec::Plate {
+            mu_per_cm: 12.0,
+            thickness_mm: Some(0.5),
+            radius_mm: None,
+        },
+        TermSpec::Roughness { p: 0.1, q: 0.2 },
+        TermSpec::March {
+            phase: 0,
+            direction: [1, 0, 2],
+            axis: TextureAxis::ScatteringVector,
+            r: 0.8,
+        },
+    ] {
+        let term = spec.build(&phases).unwrap();
+        assert_eq!(term.spec(), Some(spec));
+    }
+    let missing = TermSpec::March {
+        phase: 1,
+        direction: [0, 0, 1],
+        axis: TextureAxis::Spindle,
+        r: 1.0,
+    };
+    assert!(missing.build(&phases).is_err());
 }

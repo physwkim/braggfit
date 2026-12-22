@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Cancel, Capillary, Line, Params, Phase, Radiation, Sampling, Setup, State, calculate,
+    Capillary, Control, Line, Params, Phase, Radiation, Sampling, Setup, State, calculate,
     initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
@@ -15,11 +15,11 @@ fn pattern(span: f64, axial: Option<[f64; 2]>) -> (Setup, Params) {
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
     let two_theta: Vec<f64> = (0..2500).map(|i| 8.0 + 0.002 * f64::from(i)).collect();
     let mut setup = Setup {
-        data: Pattern {
+        data: Arc::new(Pattern {
             intensity: vec![1.0; two_theta.len()],
             sigma: Some(vec![1.0; two_theta.len()]),
             two_theta,
-        },
+        }),
         sampling: Sampling::Point,
         weighting: None,
         lines: vec![Line::sharp(WAVELENGTH)],
@@ -38,7 +38,7 @@ fn pattern(span: f64, axial: Option<[f64; 2]>) -> (Setup, Params) {
     params.get_mut("pattern/W").unwrap().value = fwhm * fwhm / (8.0 * std::f64::consts::LN_2);
     params.get_mut("pattern/X").unwrap().value = 0.0;
     params.get_mut("pattern/background/0").unwrap().value = 100.0;
-    setup.data.intensity = calculate(&setup, &params).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &params).unwrap().calculated;
     params.get_mut("pattern/background/0").unwrap().state = State::Free {
         min: None,
         max: None,
@@ -55,7 +55,7 @@ fn an_axial_span_above_14_fwhm_is_reported() {
     ] {
         let (setup, params) = pattern(span, axial);
         for refine in [rietveld, lebail] {
-            let outcome = refine(&setup, &params, &Cancel::default()).unwrap();
+            let outcome = refine(&setup, &params, &Control::default()).unwrap();
             assert_eq!(outcome.warnings.len(), warnings, "{:?}", outcome.warnings);
         }
     }
@@ -64,13 +64,14 @@ fn an_axial_span_above_14_fwhm_is_reported() {
 #[test]
 fn intensities_held_at_zero_are_reported() {
     let (mut setup, params) = pattern(1.0, None);
-    let points = setup.data.two_theta.iter().zip(&mut setup.data.intensity);
+    let data = Arc::make_mut(&mut setup.data);
+    let points = data.two_theta.iter().zip(&mut data.intensity);
     for (x, y) in points {
         if *x > 10.0 {
             *y = 100.0 - f64::from((x - 12.12).abs() < 0.1);
         }
     }
-    let outcome = lebail(&setup, &params, &Cancel::default()).unwrap();
+    let outcome = lebail(&setup, &params, &Control::default()).unwrap();
     println!("{:?}", outcome.warnings);
     assert_eq!(outcome.warnings.len(), 1);
     assert!(outcome.warnings[0].starts_with("1 of 2 "));
@@ -84,7 +85,7 @@ fn refining_the_absorption_is_cautioned_and_refused_without_a_structure() {
         (initial_parameters(&setup).unwrap().into_iter()).filter(|(name, _)| name == "pattern/muR"),
     );
     let cautioned = |params: &Params| {
-        let outcome = rietveld(&setup, params, &Cancel::default()).unwrap();
+        let outcome = rietveld(&setup, params, &Control::default()).unwrap();
         (outcome.warnings.iter()).any(|w| w.starts_with("pattern/muR is refined"))
     };
     assert!(!cautioned(&params));
@@ -93,7 +94,7 @@ fn refining_the_absorption_is_cautioned_and_refused_without_a_structure() {
         max: None,
     };
     assert!(cautioned(&params));
-    let error = lebail(&setup, &params, &Cancel::default()).unwrap_err();
+    let error = lebail(&setup, &params, &Control::default()).unwrap_err();
     let error = error.to_string();
     assert!(
         error.starts_with("pattern/muR is not a Le Bail parameter: it changes only"),

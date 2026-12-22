@@ -12,10 +12,11 @@ use phasesmith_core::{
     Accumulation, GridView, OwnedCwContributionArrays, OwnedCwContributions, ProfileAccuracy,
     SupportPolicy, TchShape, TchWidths, accumulate_cw_contributions_with_accuracy,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::model::{Line, Phase, Setup};
 use crate::pattern::execution;
-use crate::{EngineError, Radiation, upstream};
+use crate::{Capillary, EngineError, March, Plate, Radiation, Roughness, TextureAxis, upstream};
 
 /// Largest axial span, in FWHM, that PhaseSmith's fixed 48-point quadrature of the
 /// Finger-Cox-Jephcoat profile integrates to 0.1 % of the peak height.
@@ -112,10 +113,65 @@ pub struct Widths {
     pub lorentzian: Effect,
 }
 
+/// How to make a [`Term`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermSpec {
+    Capillary {
+        mu_r: f64,
+    },
+    Plate {
+        mu_per_cm: f64,
+        thickness_mm: Option<f64>,
+        radius_mm: Option<f64>,
+    },
+    Roughness {
+        p: f64,
+        q: f64,
+    },
+    March {
+        /// Position in [`Setup::phases`].
+        phase: usize,
+        direction: [i32; 3],
+        axis: TextureAxis,
+        r: f64,
+    },
+}
+
+impl TermSpec {
+    pub fn build(&self, phases: &[Phase]) -> Result<Arc<dyn Term>, EngineError> {
+        Ok(match *self {
+            Self::Capillary { mu_r } => Arc::new(Capillary::new(mu_r)),
+            Self::Plate {
+                mu_per_cm,
+                thickness_mm,
+                radius_mm,
+            } => Arc::new(Plate::new(mu_per_cm, thickness_mm, radius_mm)?),
+            Self::Roughness { p, q } => Arc::new(Roughness { p, q }),
+            Self::March {
+                phase: index,
+                direction,
+                axis,
+                r,
+            } => {
+                let phase = phases.get(index).ok_or_else(|| {
+                    EngineError::Unsupported(format!("texture of phase {index}, which is missing"))
+                })?;
+                Arc::new(March::new(index, phase, direction, axis, r)?)
+            }
+        })
+    }
+}
+
 /// One physical effect on the peaks, with its parameters. `values` are in the order of
 /// `parameters`.
 pub trait Term: Debug + Send + Sync {
     fn parameters(&self) -> Vec<Parameter>;
+
+    /// What a project file keeps of it; a project with a term that has none cannot be saved.
+    fn spec(&self) -> Option<TermSpec> {
+        None
+    }
 
     fn conditions(&self) -> Vec<Condition> {
         Vec::new()

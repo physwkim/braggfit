@@ -14,4 +14,5 @@ phasesmith-engine.workspace = true
 phasesmith-execution.workspace = true
 phasesmith-io.workspace = true
 phasesmith-crystallography.workspace = true
+serde.workspace = true
 thiserror.workspace = true

@@ -3,13 +3,15 @@
 use std::f64::consts::{FRAC_2_PI, FRAC_PI_2, FRAC_PI_8};
 
 use phasesmith_crystallography::UnitCell;
+use serde::{Deserialize, Serialize};
 
 use crate::model::Phase;
-use crate::terms::{Effect, Factor, Parameter, Ray, Term};
+use crate::terms::{Effect, Factor, Parameter, Ray, Term, TermSpec};
 use crate::{EngineError, upstream};
 
 /// What the poles of the preferred planes are distributed about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TextureAxis {
     /// The scattering vector, as the normal of a flat plate in symmetric reflection is.
     ScatteringVector,
@@ -25,6 +27,7 @@ pub enum TextureAxis {
 pub struct March {
     phase: usize,
     name: String,
+    direction: [i32; 3],
     /// One of each pair of opposite ones.
     equivalents: Vec<[i32; 3]>,
     axis: TextureAxis,
@@ -50,6 +53,7 @@ impl March {
         Ok(Self {
             phase: index,
             name: format!("{}/march", phase.name),
+            direction,
             equivalents: group.reflection_orbit(direction, true).map_err(upstream)?,
             axis,
             r,
@@ -58,6 +62,15 @@ impl March {
 }
 
 impl Term for March {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::March {
+            phase: self.phase,
+            direction: self.direction,
+            axis: self.axis,
+            r: self.r,
+        })
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         vec![Parameter {
             limits: [0.1, 10.0],

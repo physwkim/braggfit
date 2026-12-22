@@ -27,8 +27,8 @@ pub use anomalous::Anomalous;
 pub use experiment::{Experiment, Member, Patterns};
 pub use form_factors::form_factor;
 pub use model::{
-    Cancel, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,
-    Site, State, Status, Value, Weighting,
+    Control, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,
+    Site, State, Status, Step, Value, Weighting,
 };
 pub use plate::{Plate, Roughness};
 pub use refine::{
@@ -36,7 +36,7 @@ pub use refine::{
 };
 pub use shapes::{Analytic, Asymmetry, PeakShape, Split, Symmetric};
 pub use stats::RFactors;
-pub use terms::{Condition, Depth, Effect, Factor, Parameter, Ray, Term, Widths};
+pub use terms::{Condition, Depth, Effect, Factor, Parameter, Ray, Term, TermSpec, Widths};
 pub use texture::{March, TextureAxis};
 pub use tie::{Formula, check_ties};
 

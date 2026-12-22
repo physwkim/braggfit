@@ -1,6 +1,7 @@
 //! One test per boundary of what a parameter can be.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use hrpd_engine::*;
 use hrpd_io::Pattern;
@@ -15,11 +16,11 @@ fn exact() -> (Setup, Params) {
     let two_theta: Vec<f64> = (0..2000).map(|i| 12.0 + 0.02 * f64::from(i)).collect();
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
     let mut setup = Setup {
-        data: Pattern {
+        data: Arc::new(Pattern {
             intensity: vec![10.0; two_theta.len()],
             two_theta,
             sigma: None,
-        },
+        }),
         sampling: Sampling::Point,
         weighting: Some(Weighting::Sqrt),
         lines: vec![Line::sharp(1.0)],
@@ -35,7 +36,7 @@ fn exact() -> (Setup, Params) {
     truth.get_mut("g/scale").unwrap().value = 0.01;
     truth.get_mut("g/Pb1/uiso").unwrap().value = 0.012;
     truth.get_mut("pattern/background/0").unwrap().value = 20.0;
-    setup.data.intensity = calculate(&setup, &truth).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
     (setup, truth)
 }
 
@@ -51,7 +52,7 @@ fn start(truth: &Params, changes: &[(&str, f64, State)]) -> Params {
 }
 
 fn fit(setup: &Setup, params: &Params) -> Outcome {
-    let outcome = rietveld(setup, params, &Cancel::default()).unwrap();
+    let outcome = rietveld(setup, params, &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     outcome
 }
@@ -140,7 +141,7 @@ fn scale_occupancy_and_displacement_stop_at_zero() {
     parameters.get_mut("h/scale").unwrap().value = 0.001;
     let impurity = calculate(&setup, &parameters).unwrap().calculated;
     for (name, begin) in [("g/Pb1/uiso", 0.005), ("g/O1/occ", 0.5), ("h/scale", 0.001)] {
-        setup.data.intensity = match name {
+        Arc::make_mut(&mut setup.data).intensity = match name {
             "h/scale" => clean
                 .iter()
                 .zip(&impurity)
@@ -173,7 +174,7 @@ fn bounds_without_the_start_value_are_rejected() {
     for state in [bounds(0.1, 0.2), bounds(0.05, 0.0), bounds(f64::NAN, 1.0)] {
         let params = start(&truth, &[("g/Pb1/uiso", 0.012, state)]);
         for method in [rietveld, lebail] {
-            let error = method(&setup, &params, &Cancel::default()).unwrap_err();
+            let error = method(&setup, &params, &Control::default()).unwrap_err();
             assert!(error.to_string().contains("g/Pb1/uiso starts at 0.012"));
         }
     }
@@ -197,7 +198,7 @@ fn tied_parameters_follow_through_a_chain() {
     for (name, text) in OCCUPANCIES {
         truth.get_mut(name).unwrap().state = tied(text);
     }
-    setup.data.intensity = calculate(&setup, &truth).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
     let changes = [
         ("g/scale", 0.0101, FREE),
         ("g/Pb1/occ", 0.92, FREE),
@@ -234,7 +235,7 @@ fn a_limit_of_a_tied_parameter_holds_its_source() {
             ("pattern/S_L", 0.03, FREE),
             ("pattern/H_L", 0.0, tied(formula)),
         ];
-        setup.data.intensity = calculate(&setup, &truth).unwrap().calculated;
+        Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
         let outcome = fit(&setup, &start(&truth, &changes));
         let [source, target] = ["pattern/S_L", "pattern/H_L"].map(|name| result(&outcome, name));
         assert!((source.value - 0.01).abs() < 1e-7, "{}", source.value);
@@ -278,7 +279,7 @@ fn symmetry_removes_what_it_fixes() {
         );
     }
     for method in [rietveld, lebail] {
-        assert!(method(&setup, &params, &Cancel::default()).is_err());
+        assert!(method(&setup, &params, &Control::default()).is_err());
     }
 }
 
@@ -338,7 +339,7 @@ fn a_refined_tensor_is_written_back_and_reported_if_not_positive_definite() {
     ] {
         truth.get_mut(name).unwrap().value = value;
     }
-    setup.data.intensity = calculate(&setup, &truth).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
     let params = start(
         &truth,
         &[
