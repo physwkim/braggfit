@@ -7,7 +7,8 @@
 //!
 //! Vectors are in the axes of the given cell; moments are in Bohr magnetons along unit vectors
 //! parallel to a, b and c. The moment of an atom in the cell at R is the sum over the waves of
-//! `real·cos(2πk·R) + imaginary·sin(2πk·R)`.
+//! `real·cos(2πk·R) + imaginary·sin(2πk·R)`. [`SphericalAxes`] turns a size and two angles into
+//! such components, with their derivatives.
 //!
 //! The moments follow from operations with time reversal ([`Model`]), or are sums of basis
 //! vectors ([`ModeModel`]), which a [`Star`] computes from the space group and the wave vector.
@@ -36,6 +37,7 @@ mod polarization;
 mod reflection;
 mod representation;
 mod satellite;
+mod spherical;
 mod star;
 mod structure;
 mod superspace;
@@ -54,6 +56,7 @@ pub use operation::{Fourth, Operation};
 pub use polarization::{helix, sine_wave};
 pub use reflection::{Reflection, Strength};
 pub use representation::Representation;
+pub use spherical::{Slopes, Spherical, SphericalAxes};
 pub use star::{Arm, Orbit, SpaceGroup, Star};
 pub use structure::{Atom, Displacement, Model, Moment, Parameter, Part, Structure};
 pub use table::Table;
