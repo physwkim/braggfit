@@ -22,6 +22,7 @@ pub struct Anomalous {
 }
 
 struct Element {
+    mass: f64,
     edges: Vec<f64>,
     /// Energy, f′, f″; one list between two edges.
     branches: Vec<Vec<[f64; 3]>>,
@@ -46,6 +47,7 @@ fn elements() -> &'static BTreeMap<u8, Element> {
                 let mut fields = line.split(' ');
                 let z = fields.next().and_then(|z| z.parse().ok());
                 let element = Element {
+                    mass: fields.next().map(number).expect("an atomic mass"),
                     edges: fields.map(number).collect(),
                     branches: Vec::new(),
                 };
@@ -91,6 +93,40 @@ fn look_up(species: &str, wavelength: f64) -> Result<([f64; 2], Option<f64>), En
     let values = [real0 + t * (real1 - real0), imag0 * (imag1 / imag0).powf(t)];
     let near = |edge: &f64| (edge - energy).abs() < NEAR[0].max(NEAR[1] * edge);
     Ok((values, edge.filter(near)))
+}
+
+/// Atomic mass (u) by site.
+pub(crate) fn masses(phase: &Phase) -> Result<Vec<f64>, EngineError> {
+    let sites = phase.structure.sites.iter();
+    sites
+        .map(|site| {
+            xray_species_metadata(&site.element_symbol)
+                .and_then(|species| elements().get(&species.atomic_number))
+                .map(|element| element.mass)
+                .ok_or_else(|| {
+                    EngineError::Unsupported(format!(
+                        "{}: no atomic mass of {}",
+                        phase.name, site.element_symbol
+                    ))
+                })
+        })
+        .collect()
+}
+
+/// λf″ (Å) by site, the mean over the emission lines; from the table where the phase has no f″.
+pub(crate) fn absorbed(phase: &Phase, lines: &[Line]) -> Result<Vec<f64>, EngineError> {
+    let mut phase = phase.clone();
+    phase.anomalous.table = true;
+    let by_line = resolve(&phase, lines)?.values;
+    let total: f64 = lines.iter().map(|line| line.weight).sum();
+    let mean = |site: usize| {
+        let parts = lines.iter().zip(&by_line);
+        let sum: f64 = parts
+            .map(|(line, values)| line.weight * line.wavelength * values[site][1])
+            .sum();
+        sum / total
+    };
+    Ok((0..phase.structure.sites.len()).map(mean).collect())
 }
 
 pub(crate) struct Resolved {

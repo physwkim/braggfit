@@ -3,6 +3,7 @@
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
 use crate::model::{Cancel, Outcome, Param, Params, Setup, State, Status, Value};
 use crate::pattern::{Column, Evaluation, Intensities, Model};
+use crate::quantity::Quantities;
 use crate::tie::Resolved;
 use crate::{EngineError, RFactors, Weighting};
 
@@ -206,6 +207,10 @@ fn refine(
     cancel: &Cancel,
 ) -> Result<Outcome, EngineError> {
     let sigma = setup.sigma().ok_or(EngineError::NoWeighting)?;
+    let quantities = match extracted {
+        Some(_) => None,
+        None => Quantities::new(setup)?,
+    };
     let mut unknowns = Vec::new();
     let mut tied_limits = Vec::new();
     for (name, param) in params {
@@ -400,6 +405,35 @@ fn refine(
         warnings.extend(model.structure_warnings());
         warnings.extend(model.displacement_warnings(refined)?);
     }
+    let mut fractions = Vec::new();
+    if let Some(quantities) = quantities {
+        let at = |params: &Params| Ok::<_, EngineError>(quantities.at(&model.contents(params)?));
+        let (found, cautions) = at(refined)?;
+        fractions = found;
+        warnings.extend(cautions);
+        let mut sources = vec![Vec::new(); fractions.len()];
+        for (unknown, name) in free.iter().enumerate() {
+            let Some(row) = position(unknown) else {
+                continue;
+            };
+            let step = 0.01 * variance(row).sqrt();
+            let side = |sign: f64| {
+                let mut moved = params.clone();
+                for (name, value) in free.iter().zip(&fit.values) {
+                    moved.get_mut(name).expect("same keys").value = *value;
+                }
+                moved.get_mut(name).expect("same keys").value += sign * step;
+                Ok::<_, EngineError>(at(&Resolved::new(&moved)?.params)?.0)
+            };
+            let (up, down) = (side(1.0)?, side(-1.0)?);
+            for ((sources, up), down) in sources.iter_mut().zip(&up).zip(&down) {
+                sources.push((unknown, (up.value - down.value) / (2.0 * step)));
+            }
+        }
+        for (fraction, sources) in fractions.iter_mut().zip(&sources) {
+            fraction.esd = esd(sources);
+        }
+    }
     let extracted = &fit.values[named..];
     let zeros = extracted.iter().filter(|&&value| value <= 0.0).count();
     if zeros > 0 {
@@ -429,6 +463,7 @@ fn refine(
         iterations: fit.iterations,
         factors,
         values,
+        fractions,
         unresolved,
         warnings,
         phases: model.phases(refined)?,

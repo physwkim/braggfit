@@ -206,6 +206,8 @@ struct PhaseFile {
     /// Atoms with an anisotropic displacement, `*` for any text; left out, those the CIF gives
     /// a tensor for.
     anisotropic: Option<Vec<String>>,
+    /// Diameter, for the weight fractions; in every phase or in none.
+    particle_um: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -262,6 +264,7 @@ impl PhaseFile {
             },
         };
         phase.own_widths = self.own_widths;
+        phase.particle_um = self.particle_um;
         if let Some(patterns) = &self.anisotropic {
             let sites = phase.sites();
             for pattern in patterns {

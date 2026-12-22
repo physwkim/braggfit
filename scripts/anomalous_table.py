@@ -7,7 +7,8 @@ f'' is the optical theorem applied to the photoelectric cross section (MF 23, MT
 form factors that the same library tabulates (MF 27, MT 505 and 506) differ from
 International Tables C 4.2.6 by up to half and are not used. f' is the dispersion integral of f''
 plus E_tot/mc^2 (Kissel & Pratt, Acta Cryst. A46 (1990) 170), with the total binding energy
-E_tot of Lunney, Pearson & Thibault, Rev. Mod. Phys. 75 (2003) 1021, eq. (A4).
+E_tot of Lunney, Pearson & Thibault, Rev. Mod. Phys. 75 (2003) 1021, eq. (A4). The atomic mass is
+that of the library's section headers, given there in neutron masses.
 """
 
 import hashlib
@@ -25,6 +26,7 @@ HC = 12398.41984  # eV A
 RADIUS = 2.8179403e-5  # A
 REST = 510998.95  # eV
 BARN = 1.0e-8  # A^2
+NEUTRON = 1.00866491595  # u
 
 
 def number(field):
@@ -52,18 +54,19 @@ def read(path):
     for line in raw.decode("ascii").splitlines():
         if line[70:72] == "23" and line[72:75].strip() not in ("", "0"):
             sections.setdefault((int(line[66:70]), int(line[72:75])), []).append(line)
-    total, edges = {}, {}
+    total, masses, edges = {}, {}, {}
     for (_, reaction), lines in sections.items():
         z = round(number(lines[0][:11]) / 1000)
         if reaction == 522:
             total[z] = curve(lines)
+            masses[z] = number(lines[0][11:22]) * NEUTRON
         elif 534 <= reaction <= 572:
             edges.setdefault(z, []).append(curve(lines)[0][0])
-    return [(z, *total[z], sorted(edges[z])) for z in ELEMENTS]
+    return [(z, masses[z], *total[z], sorted(edges[z])) for z in ELEMENTS]
 
 
 def table(element):
-    z, energies, cross_sections, edges = element
+    z, mass, energies, cross_sections, edges = element
     absorbed = [e * s * BARN / (2 * RADIUS * HC) for e, s in zip(energies, cross_sections)]
     count = bisect_right(energies, CUTOFF)
     segments = []
@@ -109,7 +112,7 @@ def table(element):
     inside = [e for e in edges if LOW / (1 + CLOSEST) < e < HIGH * (1 + CLOSEST)]
     starts = [LOW] + [e * (1 + CLOSEST) for e in inside]
     ends = [e * (1 - CLOSEST) for e in inside] + [HIGH]
-    out = [f"{z} {' '.join(f'{e:.0f}' for e in inside)}".rstrip()]
+    out = [f"{z} {mass:.3f} {' '.join(f'{e:.0f}' for e in inside)}".rstrip()]
     for a, b in zip(starts, ends):
         if a < b:
             nodes = refine(a, b) + [b]
@@ -121,7 +124,7 @@ def table(element):
 if __name__ == "__main__":
     elements = read(sys.argv[1])
     print("# f' and f'' derived from EPDL2025 (D. E. Cullen, LLNL) by scripts/anomalous_table.py;")
-    print("# CC BY 4.0, see THIRD-PARTY-NOTICES.md. For each element: Z and its edges in eV,")
+    print("# CC BY 4.0, see THIRD-PARTY-NOTICES.md. For each element: Z, atomic mass (u), edges in eV,")
     print("# then between edges one line of energy (eV), f', f''.")
     with Pool(8) as pool:
         for text in pool.imap(table, elements):

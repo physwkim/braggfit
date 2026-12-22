@@ -21,6 +21,9 @@ pub struct Phase {
     pub anomalous: Anomalous,
     /// Parameters U, V, W, X, Y of this phase alone, which add to those of the pattern.
     pub own_widths: bool,
+    /// Diameter of the particles, taken as uniform spheres. Given for every phase of a mixture it
+    /// corrects the weight fractions for microabsorption.
+    pub particle_um: Option<f64>,
 }
 
 impl Phase {
@@ -45,6 +48,7 @@ impl Phase {
             structure: read.structure,
             anomalous: Anomalous::default(),
             own_widths: false,
+            particle_um: None,
         })
     }
 }
@@ -252,12 +256,24 @@ pub struct Value {
     pub at_bound: bool,
 }
 
+/// Weight fraction of a phase in a mixture whose phases are all crystalline and all in the model.
+#[derive(Clone, Debug)]
+pub struct Fraction {
+    pub phase: String,
+    pub value: f64,
+    pub esd: Option<f64>,
+    /// Brindley's factor, which divides the mass that the scale stands for.
+    pub microabsorption: Option<f64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Outcome {
     pub status: Status,
     pub iterations: usize,
     pub factors: RFactors,
     pub values: Vec<Value>,
+    /// Empty for a single phase and for a Le Bail fit.
+    pub fractions: Vec<Fraction>,
     /// Pairs of parameters the engine could not separate.
     pub unresolved: Vec<(String, String)>,
     /// Reasons the values can be further off than their esds say.

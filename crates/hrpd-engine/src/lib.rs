@@ -10,6 +10,7 @@ mod made;
 mod model;
 mod pattern;
 mod plate;
+mod quantity;
 mod refine;
 mod sampling;
 mod stats;
@@ -20,8 +21,8 @@ mod tie;
 pub use absorption::Capillary;
 pub use anomalous::Anomalous;
 pub use model::{
-    Cancel, Line, Outcome, Param, Params, Phase, Sampling, Setup, Site, State, Status, Value,
-    Weighting,
+    Cancel, Fraction, Line, Outcome, Param, Params, Phase, Sampling, Setup, Site, State, Status,
+    Value, Weighting,
 };
 pub use plate::{Plate, Roughness};
 pub use refine::{Calculation, calculate, explain, initial_parameters, lebail, rietveld};

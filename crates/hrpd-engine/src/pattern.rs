@@ -102,6 +102,14 @@ struct PhaseModel {
     first: usize,
 }
 
+/// What one unit cell of a phase holds.
+pub(crate) struct Contents {
+    pub scale: f64,
+    pub volume: f64,
+    /// Number of atoms by site.
+    pub atoms: Vec<f64>,
+}
+
 pub(crate) enum Intensities<'a> {
     /// From the structure model.
     Structure,
@@ -1056,6 +1064,26 @@ impl<'a> Model<'a> {
                     }
                 }
                 Ok(Displacement::Anisotropic(total))
+            })
+            .collect()
+    }
+
+    pub fn contents(&self, params: &Params) -> Result<Vec<Contents>, EngineError> {
+        let phases = self.setup.phases.iter().enumerate();
+        phases
+            .map(|(p, phase)| {
+                let group = &phase.structure.space_group;
+                let mut atoms = self.site_values(p, params, "occ")?;
+                for (count, xyz) in atoms.iter_mut().zip(self.coordinates(p, params)?) {
+                    let images = group.expand_sites(&[xyz], COORDINATE_TOLERANCE);
+                    *count *= images.map_err(upstream)?.fractional_xyz.len() as f64;
+                }
+                let geometry = self.unit_cell(p, params)?.geometry().map_err(upstream)?;
+                Ok(Contents {
+                    scale: value(params, &format!("{}/scale", phase.name))?,
+                    volume: geometry.volume_angstrom3,
+                    atoms,
+                })
             })
             .collect()
     }

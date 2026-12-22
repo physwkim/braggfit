@@ -184,6 +184,16 @@ fn report(outcome: &Outcome) {
             .map_or_else(|| "-".to_owned(), |e| format!("{e:.3e}"));
         println!("{:<28} {:>16.8}  esd {esd}", value.name, value.value);
     }
+    for fraction in &outcome.fractions {
+        let esd = (fraction.esd).map_or_else(|| "-".to_owned(), |e| format!("{:.3}", 100.0 * e));
+        let factor = (fraction.microabsorption)
+            .map_or_else(String::new, |f| format!("  Brindley factor {f:.3}"));
+        println!(
+            "weight fraction {:<16} {:>7.3}%  esd {esd}{factor}",
+            fraction.phase,
+            100.0 * fraction.value
+        );
+    }
 }
 
 fn note_missing_anomalous(project: &Project) {

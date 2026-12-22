@@ -20,6 +20,7 @@ disclaimer of warranties", "a URI or hyperlink to the Licensed Material", and to
 modified the Licensed Material".
 
 Modified: f″ was computed from the tabulated photoelectric cross sections and f′ from f″ by
-`scripts/anomalous_table.py`; the library's own form factors are not used. The material comes as is,
+`scripts/anomalous_table.py`, and the atomic masses were converted from neutron masses to u; the
+library's own form factors are not used. The material comes as is,
 without warranties of any kind, as Section 5 of the licence sets out. Neither the author nor LLNL
 endorses this program.

@@ -318,6 +318,8 @@ const OWN_WIDTHS: Case = Case {
         let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
         let mut second = Phase::from_cif("h", &cif).unwrap();
         second.own_widths = true;
+        second.particle_um = Some(12.0);
+        setup.phases[0].particle_um = Some(4.0);
         setup.phases.push(second);
     },
     truth: &[
@@ -420,6 +422,12 @@ fn pulls_are_standard_normal(case: &Case, limits: [f64; 3]) {
     } = *case;
     let (setup, params) = at_the_truth(case);
     let truth = pattern(&setup, &params);
+    // The first of a mixture's fractions; for two phases the other one has the same pull.
+    let first = |outcome: &Outcome| outcome.fractions.first().cloned();
+    let (mut exact, params_exact) = setup_and_start(case, &truth, None);
+    exact.data.sigma = Some(truth.iter().map(|value| value.sqrt()).collect());
+    let mixed = method(&exact, &params_exact, &Cancel::default()).unwrap();
+    let true_fraction = first(&mixed).map(|fraction| fraction.value);
     let next = AtomicU64::new(1);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
     let pulls: Vec<Vec<f64>> = std::thread::scope(|scope| {
@@ -438,7 +446,9 @@ fn pulls_are_standard_normal(case: &Case, limits: [f64; 3]) {
                     let value = outcome.values.iter().find(|v| v.name == name).unwrap();
                     (value.value - truth) / value.esd.unwrap()
                 };
-                rows.push(case.refined().map(pull).collect());
+                let fraction =
+                    first(&outcome).map(|f| (f.value - true_fraction.unwrap()) / f.esd.unwrap());
+                rows.push(case.refined().map(pull).chain(fraction).collect());
             }
         };
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
@@ -450,7 +460,8 @@ fn pulls_are_standard_normal(case: &Case, limits: [f64; 3]) {
     let count = pulls.len() as f64;
     let [mean_limit, low, high] = limits;
     let mut failed = Vec::new();
-    for (i, (name, _)) in case.refined().enumerate() {
+    let names = case.refined().map(|(name, _)| name);
+    for (i, name) in names.chain(true_fraction.map(|_| "fraction")).enumerate() {
         let mean = pulls.iter().map(|p| p[i]).sum::<f64>() / count;
         let variance = pulls.iter().map(|p| (p[i] - mean).powi(2)).sum::<f64>() / (count - 1.0);
         let spread = variance.sqrt();
