@@ -514,7 +514,7 @@ pub fn draw_marks(
         let top = strip.top() + 3.0 + pitch * row as f32;
         let color = match shown.scattering {
             Scattering::Nuclear => colors.ink,
-            Scattering::Magnetic => colors.magnetic,
+            Scattering::Magnetic | Scattering::Satellites => colors.magnetic,
         };
         let marks = &shown.marks;
         let first = marks.partition_point(|mark| mark.two_theta < from);

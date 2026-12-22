@@ -14,7 +14,7 @@ use hrpd_engine::{
     Member, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
-use hrpd_mcp::view::{self, Scattering};
+use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, magnetic};
 use hrpd_project::{Author, Command, Method, Origin, Project, Reply};
 use serde::de::DeserializeOwned;
@@ -1177,6 +1177,25 @@ fn structure_of_one() -> Value {
     })
 }
 
+/// All three waves on the atom Pb1 of the phase g.
+fn waves_of_one() -> Value {
+    json!({
+        "operations": ["-x1,1/2+x2,1/2-x3,-x4,1", "1/2+x1,1/2-x2,-x3,-x4,1"],
+        "wave": [0.0, 0.0, 0.31],
+        "period": { "incommensurate": { "order": 2 } },
+        "atoms": [{
+            "site": "Pb1",
+            "occupancy": [[0.1, 0.0]],
+            "position": [{ "cosine": [0.01, 0.0, 0.0], "sine": [0.0, 0.02, 0.0] }],
+            "moment": {
+                "form_factor": { "table": "ions.txt", "ion": "MX2", "c2": 0.5 },
+                "mean": [0.0, 0.0, 0.0],
+                "waves": [{ "cosine": [3.0, 0.0, 0.0], "sine": [0.0, 0.0, 0.0] }],
+            },
+        }],
+    })
+}
+
 fn curve_of_one() -> Value {
     json!({ "gaussians": { "terms": [], "constant": 1.0 } })
 }
@@ -1339,6 +1358,90 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
 }
 
 #[test]
+fn a_phase_gets_waves_and_satellites_with_their_order() {
+    let shared = project(300, 5);
+    let place = Place::new("modulated", Some(shared.clone()));
+    let client = place.client();
+    std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
+    let set = |given: Value| {
+        let mut asked = given;
+        asked["base_revision"] = json!(shared.snapshot().revision);
+        client.call("set_model", asked)
+    };
+    let shown = set(json!({ "radiation": "neutron", "modulated": waves_of_one() })).unwrap();
+    let mut own = shown["model"][0]["phases"][0]["modulated"].clone();
+    assert_eq!(own["atoms"][0]["occupancy"], json!([[0.1, 0.0]]));
+    assert_eq!(own["atoms"][0]["moment"]["form_factor"]["ion"], "MX2");
+
+    let base = shared.snapshot().revision;
+    let changes =
+        json!([{ "name": "g/Pb1/y_s1", "value": 0.03 }, { "name": "g/kz", "value": 0.32 }]);
+    let asked = json!({ "base_revision": base, "changes": changes });
+    client.call("set_parameters", asked).unwrap();
+    own["atoms"][0]["position"][0]["sine"][1] = json!(0.03);
+    own["wave"][2] = json!(0.32);
+    let shown = client.call("list_models", json!({})).unwrap();
+    assert_eq!(shown["in_use"][0]["phases"][0]["modulated"], own);
+    let refused = set(json!({ "modulated": own })).unwrap_err();
+    assert!(refused.contains("nothing to change"), "{refused}");
+
+    let marks = || {
+        let now = shared.snapshot();
+        hrpd_mcp::view::mark_rows(&now, &now.params, "pattern", [15.0, 40.0]).unwrap()
+    };
+    let rows = marks();
+    let kinds: Vec<Scattering> = rows.iter().map(|row| row.scattering).collect();
+    assert_eq!(kinds, [Scattering::Nuclear, Scattering::Satellites]);
+    assert!(rows[0].marks.iter().all(|m| m.added == Added::Order(0)));
+    let mut orders = BTreeSet::new();
+    for mark in &rows[1].marks {
+        let Added::Order(order) = mark.added else {
+            panic!("{mark:?}");
+        };
+        orders.insert(order);
+        let [h, k, l] = mark.hkl.map(f64::from);
+        let l = l + 0.32 * f64::from(order);
+        let q = (h / 6.0).powi(2) + (k / 7.0).powi(2) + (l / 8.0).powi(2);
+        let wanted = 2.0 * (0.5 * q.sqrt()).asin().to_degrees();
+        assert!((mark.two_theta - wanted).abs() < 1.0e-2, "{mark:?}");
+        let [h, k, l] = mark.hkl;
+        let ending = if order == 1 { "+ k" } else { "+ 2k" };
+        assert_eq!(mark.indices(), format!("({h} {k} {l}) {ending}"));
+    }
+    assert_eq!(orders, [1, 2].into());
+
+    let found = client.call("geometry", json!({})).unwrap();
+    assert_eq!(found["average_positions_of"], json!(["g"]));
+    let cif = hrpd_mcp::view::structure(&shared.snapshot(), None, Some("g")).unwrap();
+    assert!(cif.starts_with("# The average structure"), "{cif}");
+
+    // One of the two kinds takes the place of the other in one step.
+    set(json!({ "modulated": "none", "magnetic": structure_of_one() })).unwrap();
+    set(json!({ "magnetic": "none", "modulated": own })).unwrap();
+    let both = json!({ "magnetic": structure_of_one() });
+    assert!(set(both).is_err());
+    let mut wrong = own.clone();
+    wrong["atoms"][0]["site"] = json!("Fe1");
+    let refused = set(json!({ "modulated": wrong })).unwrap_err();
+    assert!(refused.contains("Fe1"), "{refused}");
+    let mut wrong = waves_of_one();
+    wrong["atoms"][0]["moment"]["form_factor"]["table"] = json!("none.txt");
+    let refused = set(json!({ "modulated": wrong })).unwrap_err();
+    assert!(refused.contains("none.txt"), "{refused}");
+
+    // The symmetry of the phase and what follows from it change in one step.
+    let offered = client.call("list_models", json!({})).unwrap()["modulated"].clone();
+    let examples = offered.as_array().unwrap();
+    assert_eq!(examples.len(), 3);
+    for example in examples {
+        let text = example.to_string();
+        let text = text.replace("Mn1", "Pb1").replace("Mn3+", "MX2");
+        let example: Value = serde_json::from_str(&text).unwrap();
+        set(json!({ "symmetry": ["x,y,z"], "modulated": example })).unwrap();
+    }
+}
+
+#[test]
 fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     let shared = project(600, 5);
     let place = Place::new("magnetic", Some(shared.clone()));
@@ -1417,7 +1520,12 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     let rows = hrpd_mcp::view::mark_rows(&now, &now.params, "pattern", [15.0, 40.0]).unwrap();
     let kinds: Vec<Scattering> = rows.iter().map(|row| row.scattering).collect();
     assert_eq!(kinds, [Scattering::Nuclear, Scattering::Magnetic]);
-    assert!(rows[0].marks.iter().all(|mark| mark.wave.is_none()));
+    assert!(
+        rows[0]
+            .marks
+            .iter()
+            .all(|mark| mark.added == Added::Nothing)
+    );
     let (inside, wavelength) = (&rows[1].marks, 1.0);
     assert!(!inside.is_empty());
     for mark in inside {
@@ -1748,6 +1856,12 @@ fn every_command_has_a_tool() {
         "set_model",
         json!({ "pattern": "second", "magnetic": "none", "corrections": [] }),
     );
+    for modulated in [waves_of_one(), json!("none")] {
+        based(
+            "set_model",
+            json!({ "pattern": "second", "modulated": modulated }),
+        );
+    }
     let shape = json!({ "name": "thompson_cox_hastings", "asymmetry": [-0.02, 0.0, 0.0, 0.0] });
     for (shape, axial, kept) in [
         (shape, json!({ "start": [0.01, 0.02] }), json!([0.01, 0.02])),

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::atoms::{Atoms, scattering};
 use super::desk::{Desk, colored, fact, heading, name};
 use super::magnetic::Structures;
+use super::modulated::Waves;
 use super::{Purpose, Request};
 use crate::cells;
 use crate::model::{self, Background};
@@ -21,6 +22,7 @@ pub struct Model {
     pub resolution: Resolution,
     atoms: Atoms,
     pub magnetic: Structures,
+    waves: Waves,
 }
 
 pub struct Resolution {
@@ -42,6 +44,9 @@ const PULSES: [(PulseShape, &str); 3] = [
     (PulseShape::IkedaCarpenter, "Ikeda and Carpenter"),
     (PulseShape::Crossover, "epithermal and thermal"),
 ];
+
+const MOMENTS: &str = "A phase with waves has its moments among them, below; for a magnetic structure \
+                       remove the modulation first";
 
 impl BankForm {
     fn read(&self) -> Result<TimeOfFlight, String> {
@@ -115,6 +120,7 @@ impl Default for Model {
             },
             atoms: Atoms::default(),
             magnetic: Structures::default(),
+            waves: Waves::default(),
         }
     }
 }
@@ -524,15 +530,21 @@ impl Model {
                 if index == 0 {
                     ui.label(colored(crate::curves::LENGTH, desk.colors.muted));
                 }
-                self.magnetic.show(ui, desk, phase, requests);
+                match phase.modulated {
+                    None => self.magnetic.show(ui, desk, phase, requests),
+                    Some(_) => drop(ui.label(colored(MOMENTS, desk.colors.muted))),
+                }
+            } else if index == 0 {
+                ui.label(colored(crate::curves::EXAMPLE, desk.colors.muted));
+                ui.label(colored(crate::curves::ANOMALOUS, desk.colors.muted));
+            }
+            if phase.magnetic.is_none() {
+                let table = self.magnetic.table.as_ref();
+                self.waves.show(ui, desk, member, phase, table, requests);
             }
         }
         let phases = &member.setup.phases;
         let x_rays = member.setup.radiation != Radiation::Neutron;
-        if x_rays && !phases.is_empty() {
-            ui.label(colored(crate::curves::EXAMPLE, desk.colors.muted));
-            ui.label(colored(crate::curves::ANOMALOUS, desk.colors.muted));
-        }
         // Sizes from before a change to neutrons stop a fit until they are removed.
         if x_rays && !phases.is_empty() || phases.iter().any(|phase| phase.particle_um.is_some()) {
             heading(ui, "Microabsorption");

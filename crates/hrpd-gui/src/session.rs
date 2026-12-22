@@ -592,21 +592,12 @@ impl Worker {
 
     fn change(&mut self, commands: Vec<Command>, caller: Caller) -> Result<Done, String> {
         let count = commands.len() as u64;
-        let magnetic = |command: &Command| {
-            matches!(
-                command,
-                Command::SetMagnetic {
-                    magnetic: Some(_),
-                    ..
-                }
-            )
-        };
-        let magnetic = commands.iter().any(magnetic);
+        let anew = commands.iter().any(view::makes_parameters_anew);
         let changed = self.project.change(caller, commands).map_err(words)?;
         let last = changed.revision;
         self.own.extend(last + 1 - count..=last);
         let mut done = Done::default();
-        if magnetic {
+        if anew {
             let before = view::shown(&self.project, Some(last - count))?;
             done.notes = changed.lost_ties(&before);
         }

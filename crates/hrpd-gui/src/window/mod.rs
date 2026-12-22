@@ -6,6 +6,7 @@ pub mod desk;
 pub mod history;
 mod magnetic;
 pub mod model;
+mod modulated;
 pub mod parameters;
 pub mod result;
 pub mod sequence;
@@ -486,7 +487,11 @@ impl App {
                             self.ask(&ctx, Purpose::Export(data));
                         }
                         for phase in &member.setup.phases {
-                            let text = format!("CIF of {} in {pattern}…", phase.name);
+                            let average = match phase.modulated {
+                                Some(_) => ", average structure",
+                                None => "",
+                            };
+                            let text = format!("CIF of {} in {pattern}{average}…", phase.name);
                             if ui.button(text).clicked() {
                                 let structure = Export::Structure {
                                     pattern: pattern.clone(),

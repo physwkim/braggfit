@@ -17,10 +17,11 @@ use crate::cif;
 pub use crate::cif::{operation_text, with_esd};
 use crate::curves::of_outcome;
 pub use crate::curves::{
-    Curves, Mark, MarkRow, Region, Scattering, marks, structures, worst_regions,
+    Added, Curves, Mark, MarkRow, Region, Scattering, marks, structures, worst_regions,
 };
 use crate::magnetic;
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
+use crate::modulated;
 use crate::restraints;
 use crate::result::text;
 pub use crate::result::{
@@ -146,8 +147,22 @@ pub fn pattern_name(snapshot: &Snapshot, asked: Option<&str>) -> Result<String, 
     one(names, asked, "pattern", |name| name)
 }
 
-/// What a snapshot holds, without its parameters. Only a magnetic structure has its numbers in it,
-/// as set_model takes them.
+/// Whether a command starts parameters anew that may have been tied.
+pub fn makes_parameters_anew(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::SetMagnetic {
+            magnetic: Some(_),
+            ..
+        } | Command::SetModulated {
+            modulated: Some(_),
+            ..
+        }
+    )
+}
+
+/// What a snapshot holds, without its parameters. Only a magnetic or modulated structure has its
+/// numbers in it, as set_model takes them.
 pub fn model(snapshot: &Snapshot) -> Value {
     /// What a pattern of times of flight does not have or use.
     const OF_ANGLES: [&str; 4] = ["lines", "shape", "axial", "radius_mm"];
@@ -192,6 +207,10 @@ pub fn model(snapshot: &Snapshot) -> Value {
             if let Some(own) = &phase.magnetic {
                 let now = now.get(&phase.name).and_then(Option::as_ref);
                 shown["magnetic"] = json!(now.unwrap_or(own));
+            }
+            if let Some(own) = &phase.modulated {
+                let now = modulated::current(snapshot, &phase.name).ok().flatten();
+                shown["modulated"] = json!(now.as_ref().unwrap_or(own));
             }
             shown
         });
@@ -502,6 +521,12 @@ pub fn structure(
                 let value = values.iter().find(|value| value.name == used);
                 value.and_then(|value| value.esd)
             })?;
+            let text = match &phase.modulated {
+                Some(_) => {
+                    format!("# The average structure: the waves of the phase are left out\n{text}")
+                }
+                None => text,
+            };
             let made = (phase.name.clone(), text);
             if !found.contains(&made) {
                 found.push(made);
@@ -638,10 +663,15 @@ pub fn mark_rows(
         };
         for phase in &phases {
             let own = phase.magnetic.as_ref();
-            for scattering in [Scattering::Nuclear, Scattering::Magnetic] {
+            for scattering in [
+                Scattering::Nuclear,
+                Scattering::Magnetic,
+                Scattering::Satellites,
+            ] {
                 let there = match scattering {
                     Scattering::Nuclear => own.is_none_or(|magnetic| magnetic.nuclear),
                     Scattering::Magnetic => own.is_some(),
+                    Scattering::Satellites => phase.modulated.is_some(),
                 };
                 if there {
                     rows.push(MarkRow {

@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{CollapsingHeader, ComboBox, Grid, TextEdit, Ui};
-use hrpd_engine::{Magnetic, Moments, Phase};
+use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Phase};
 use hrpd_mcp::magnetic::{self as shared, Choices, Moment, Wanted};
-use hrpd_project::Snapshot;
+use hrpd_project::{Command, Snapshot};
 
 use super::desk::{Desk, caption, colored, fact, heading, name};
 use super::{Purpose, Request};
@@ -129,7 +129,7 @@ impl Structures {
                     let all = now.magnetic.waves.iter().copied().map(shared::wave);
                     let all: Vec<String> = all.collect();
                     if all.len() > 1 {
-                        pick(ui, desk, "for", &phase.name, &all, &mut state.wave);
+                        pick(ui, desk, "for", &of(phase), &all, &mut state.wave);
                     }
                     let k = now.magnetic.waves[state.wave];
                     state.representations(ui, desk, &now.phase, Some(&now.magnetic), k, requests);
@@ -184,7 +184,7 @@ impl State {
             ui.label("this phase has no atoms");
             return;
         }
-        pick(ui, desk, "atom", &phase.name, &labels, &mut self.site);
+        pick(ui, desk, "atom", &of(phase), &labels, &mut self.site);
         self.find(desk.view.snapshot.revision, phase, sites[self.site].xyz, k);
         let Some((_, found)) = &self.found else {
             return;
@@ -212,7 +212,7 @@ impl State {
             ui,
             desk,
             "representation",
-            &phase.name,
+            &of(phase),
             &words,
             &mut self.representation,
         );
@@ -309,7 +309,7 @@ impl State {
 }
 
 /// That of the same atom, which stays when its moments are given in another way.
-fn form_factor_of(magnetic: &Magnetic, label: &str) -> Option<hrpd_engine::MagneticFormFactor> {
+fn form_factor_of(magnetic: &Magnetic, label: &str) -> Option<MagneticFormFactor> {
     match &magnetic.moments {
         Moments::Atoms(atoms) => atoms.iter().find(|own| own.site == label),
         Moments::Modes(_) => None,
@@ -339,7 +339,12 @@ fn waves(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now) {
                 changed.waves[index] = wanted;
                 let named = |i: usize| format!("k{}{}", AXES[i], magnetic::suffix(index));
                 let numbers = numbers(named, *k, wanted);
-                let made = magnetic::values(&desk.view.snapshot.params, phase, &numbers, changed);
+                let made = magnetic::values(
+                    &desk.view.snapshot.params,
+                    phase,
+                    &numbers,
+                    set(phase, Some(changed)),
+                );
                 let whole = made.iter().any(crate::model::composed);
                 if whole && matches!(now.magnetic.moments, Moments::Modes(_)) {
                     return Err(format!(
@@ -372,7 +377,7 @@ fn waves(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now) {
 const AXES: [&str; 3] = ["x", "y", "z"];
 
 /// What is shown has fewer digits: a component that was not touched stays as it is.
-fn kept(was: [f64; 3], wanted: [f64; 3]) -> [f64; 3] {
+pub fn kept(was: [f64; 3], wanted: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| kept_number(was[i], wanted[i]))
 }
 
@@ -381,7 +386,7 @@ fn kept_number(was: f64, wanted: f64) -> f64 {
     if shown == Ok(wanted) { was } else { wanted }
 }
 
-fn numbers(name: impl Fn(usize) -> String, was: [f64; 3], wanted: [f64; 3]) -> Vec<Number> {
+pub fn numbers(name: impl Fn(usize) -> String, was: [f64; 3], wanted: [f64; 3]) -> Vec<Number> {
     let number = |i: usize| Number {
         name: name(i),
         was: was[i],
@@ -431,16 +436,7 @@ fn moments(
                      given atoms alone";
         ui.label(colored(words, desk.colors.muted));
     }
-    ui.horizontal(|ui| {
-        caption(ui, desk.colors, "form factors");
-        let button = ui.button("Choose table…");
-        let words = format!("Choose table… {phase}");
-        name(ui.ctx(), button.id, &words);
-        if button.clicked() {
-            requests.push(Request::Files(Purpose::Ions));
-        }
-        ui.label(table.map_or("no table chosen", |(name, _)| name));
-    });
+    table_choice(ui, desk, phase, table, requests);
     for (index, (own, found)) in now.moments.iter().enumerate() {
         ui.horizontal(|ui| {
             heading(ui, &format!("Moment {own}"));
@@ -458,7 +454,18 @@ fn moments(
             false => coefficients(ui, desk, now, index),
         }
         computed(ui, desk, now, &format!("{phase}/{own}"), found);
-        ion(ui, desk, now, index, table);
+        let form_factor = match &now.magnetic.moments {
+            Moments::Atoms(atoms) => &atoms[index].form_factor,
+            Moments::Modes(sites) => &sites[index].form_factor,
+        };
+        ion(ui, desk, phase, own, form_factor, table, |ion| {
+            let mut changed = now.magnetic.clone();
+            match &mut changed.moments {
+                Moments::Atoms(atoms) => atoms[index].form_factor = ion,
+                Moments::Modes(sites) => sites[index].form_factor = ion,
+            }
+            set(phase, Some(changed))
+        });
     }
     if by_atom {
         let k = now.magnetic.waves[0];
@@ -478,6 +485,25 @@ fn moments(
         }
     }
     ui.label(colored(words, desk.colors.warning));
+}
+
+pub fn table_choice(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    phase: &str,
+    table: Option<&(String, String)>,
+    requests: &mut Vec<Request>,
+) {
+    ui.horizontal(|ui| {
+        caption(ui, desk.colors, "form factors");
+        let button = ui.button("Choose table…");
+        let words = format!("Choose table… {phase}");
+        name(ui.ctx(), button.id, &words);
+        if button.clicked() {
+            requests.push(Request::Files(Purpose::Ions));
+        }
+        ui.label(table.map_or("no table chosen", |(name, _)| name));
+    });
 }
 
 /// The fields of an atom whose moment is given.
@@ -528,7 +554,12 @@ fn components(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, index: usize, found: 
                 let named = |i: usize| format!("{}/{letter}{}{suffix}", own.name, AXES[i]);
                 let numbers = numbers(named, was, wanted);
                 let params = &desk.view.snapshot.params;
-                Ok(magnetic::values(params, phase, &numbers, changed))
+                Ok(magnetic::values(
+                    params,
+                    phase,
+                    &numbers,
+                    set(phase, Some(changed)),
+                ))
             });
         };
         if commensurate(*k) {
@@ -571,28 +602,39 @@ fn size_and_angles(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, atom: &str) {
             }
             let titles: Vec<&str> = own.iter().map(|(title, ..)| *title).collect();
             let label = format!("{part}{}{of}", titles.join(", "));
-            let shown: Vec<String> = own.iter().map(|(.., was)| cells::number(*was)).collect();
             let key = format!("{phase}/{atom}: {label}");
-            desk.line(ui, &key, &label, &shown.join(" "), |text| {
-                let typed = magnetic::numbers(text)?;
-                if typed.len() != own.len() {
-                    return Err(format!("“{text}” is not {}", titles.join(", ")));
-                }
-                let pairs = own.iter().zip(typed);
-                let numbers: Vec<Number> = pairs
-                    .map(|((_, name, was), wanted)| Number {
-                        name: name.clone(),
-                        was: *was,
-                        wanted: kept_number(*was, wanted),
-                    })
-                    .collect();
-                Ok(magnetic::moved(phase, &numbers))
-            });
+            allowed(ui, desk, phase, &key, &label, &own);
         }
     }
     let words = "x is along a, y in the plane of a and b, z across it; θ is from z, φ from x \
                  towards y";
     ui.label(colored(words, desk.colors.muted));
+}
+
+/// A field for numbers that have a parameter each: title, name after the phase and value.
+pub fn allowed(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    phase: &str,
+    key: &str,
+    label: &str,
+    own: &[(&str, String, f64)],
+) {
+    let shown: Vec<String> = own.iter().map(|(.., was)| cells::number(*was)).collect();
+    desk.line(ui, key, label, &shown.join(" "), |text| {
+        let typed = magnetic::numbers(text)?;
+        if typed.len() != own.len() {
+            let titles: Vec<&str> = own.iter().map(|(title, ..)| *title).collect();
+            return Err(format!("“{text}” is not {}", titles.join(", ")));
+        }
+        let pairs = own.iter().zip(typed);
+        let numbers = pairs.map(|((_, name, was), wanted)| Number {
+            name: name.clone(),
+            was: *was,
+            wanted: kept_number(*was, wanted),
+        });
+        Ok(magnetic::moved(phase, &numbers.collect::<Vec<_>>()))
+    });
 }
 
 /// The fields of an atom whose moments come from basis vectors.
@@ -636,7 +678,12 @@ fn coefficients(ui: &mut Ui, desk: &mut Desk<'_>, now: &Now, index: usize) {
             }
             let names = [cosine, sine, String::new()];
             let numbers = numbers(|i| names[i].clone(), was, wanted);
-            Ok(magnetic::values(params, phase, &numbers, changed))
+            Ok(magnetic::values(
+                params,
+                phase,
+                &numbers,
+                set(phase, Some(changed)),
+            ))
         });
     }
     let words = "coefficients of the basis vectors; two numbers are the cosine and the sine part";
@@ -684,33 +731,21 @@ fn short(value: f64) -> String {
     ((1000.0 * value).round() / 1000.0 + 0.0).to_string()
 }
 
-fn ion(
+pub fn ion(
     ui: &mut Ui,
     desk: &mut Desk<'_>,
-    now: &Now,
-    index: usize,
+    phase: &str,
+    own: &str,
+    form_factor: &MagneticFormFactor,
     table: Option<&(String, String)>,
+    with: impl FnOnce(MagneticFormFactor) -> Command,
 ) {
-    let phase = &now.phase.name;
-    let (own, form_factor) = match &now.magnetic.moments {
-        Moments::Atoms(atoms) => (&atoms[index].name, &atoms[index].form_factor),
-        Moments::Modes(sites) => (&sites[index].name, &sites[index].form_factor),
-    };
-    fact(
-        ui,
-        desk.colors,
-        "form factor",
-        &magnetic::form_factor(form_factor),
-    );
+    let shown = magnetic::form_factor(form_factor);
+    fact(ui, desk.colors, "form factor", &shown);
     let key = format!("{phase}/{own}: ion");
     desk.line(ui, &key, "ion", "", |text| {
         let form_factor = magnetic::ion(text, table.map(|(_, text)| &**text))?;
-        let mut changed = now.magnetic.clone();
-        match &mut changed.moments {
-            Moments::Atoms(atoms) => atoms[index].form_factor = form_factor,
-            Moments::Modes(sites) => sites[index].form_factor = form_factor,
-        }
-        Ok(vec![set(phase, Some(changed))])
+        Ok(vec![with(form_factor)])
     });
     if *form_factor == shared::constant() {
         let words = format!("⚠ no form factor given for {own}: its moment comes out wrong");
@@ -782,7 +817,14 @@ fn vectors(
     let all = &chosen.vectors;
     let words = (0..all.len()).map(|i| format!("{} of {}", i + 1, all.len()));
     let words: Vec<String> = words.collect();
-    pick(ui, desk, "basis vector", phase, &words, now);
+    pick(
+        ui,
+        desk,
+        "basis vector",
+        &format!("{phase} magnetic"),
+        &words,
+        now,
+    );
     let vector = &all[*now];
     if chosen.dimension > 1 {
         let words = format!("{} of {}", vector.partner + 1, chosen.dimension);
@@ -807,11 +849,23 @@ fn vectors(
     ui.label(colored(words, desk.colors.muted));
 }
 
-fn pick(ui: &mut Ui, desk: &Desk<'_>, label: &str, phase: &str, words: &[String], now: &mut usize) {
+fn of(phase: &Phase) -> String {
+    format!("{} magnetic", phase.name)
+}
+
+/// A choice that the window keeps; `of` tells it from others with the same label.
+pub fn pick(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    label: &str,
+    of: &str,
+    words: &[String],
+    now: &mut usize,
+) {
     *now = (*now).min(words.len() - 1);
     ui.horizontal(|ui| {
         caption(ui, desk.colors, label);
-        let combo = ComboBox::from_id_salt((label, phase))
+        let combo = ComboBox::from_id_salt((label, of))
             .width(230.0)
             .height(400.0);
         let response = combo.selected_text(&words[*now]).show_ui(ui, |ui| {
@@ -819,10 +873,6 @@ fn pick(ui: &mut Ui, desk: &Desk<'_>, label: &str, phase: &str, words: &[String]
                 ui.selectable_value(now, index, word);
             }
         });
-        name(
-            ui.ctx(),
-            response.response.id,
-            &format!("{label} {phase} magnetic"),
-        );
+        name(ui.ctx(), response.response.id, &format!("{label} {of}"));
     });
 }

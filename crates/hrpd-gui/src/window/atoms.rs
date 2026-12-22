@@ -132,6 +132,12 @@ impl Atoms {
                 }
             }
         });
+        let modulated = hrpd_mcp::modulated::phases(&desk.view.snapshot);
+        if !modulated.is_empty() {
+            let names = modulated.into_iter().collect::<Vec<_>>().join(", ");
+            let words = format!("of {names} in the average structure, without the waves");
+            ui.label(colored(words, desk.colors.muted));
+        }
         let place = desk.session.place();
         let Some(geometry) = &place.geometry else {
             return;

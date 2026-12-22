@@ -307,6 +307,13 @@ pub fn describe(origin: &Origin) -> String {
             let waves = waves.collect::<Vec<_>>().join(" ");
             format!("magnetic structure of {phase} with k = {waves}")
         }
+        Command::SetModulated { phase, modulated } => match modulated {
+            None => format!("no waves in {phase}"),
+            Some(modulated) => {
+                let k = hrpd_mcp::magnetic::wave(modulated.wave);
+                format!("waves of {phase} with k = {k}")
+            }
+        },
         Command::Restore { revision } => format!("back to {revision}"),
         other => match view::brief_command(other) {
             Value::Object(named) => named

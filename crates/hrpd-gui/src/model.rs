@@ -210,6 +210,7 @@ pub fn composed(command: &Command) -> bool {
         command,
         Command::SetTerms { .. }
             | Command::SetMagnetic { .. }
+            | Command::SetModulated { .. }
             | Command::SetBackground { .. }
             | Command::SetShape { .. }
             | Command::SetFormFactors { .. }

@@ -1,0 +1,430 @@
+//! The waves of a modulated phase: those that symmetry allows, and where the satellites are.
+
+use std::collections::BTreeMap;
+
+use egui::{CollapsingHeader, Grid, TextEdit, Ui};
+use hrpd_engine::{Harmonic, Member, Modulated, Period, Phase, Radiation};
+use hrpd_mcp::modulated as shared;
+use hrpd_mcp::view::Axis;
+use hrpd_project::Snapshot;
+
+use super::Request;
+use super::desk::{Desk, caption, colored, fact, heading, name};
+use super::magnetic::{allowed, ion, kept, numbers, pick, table_choice};
+use crate::cells;
+use crate::magnetic as typed;
+use crate::modulated::{self, Of, set};
+
+const AXES: [&str; 3] = ["x", "y", "z"];
+
+#[derive(Default)]
+pub struct Waves {
+    phases: BTreeMap<String, State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// For a phase without waves.
+    k: String,
+    operations: String,
+    period: usize,
+    site: usize,
+    of: usize,
+    /// The structure at a revision.
+    now: Option<(u64, Result<Option<Modulated>, String>)>,
+}
+
+impl Waves {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        desk: &mut Desk<'_>,
+        member: &Member,
+        phase: &Phase,
+        table: Option<&(String, String)>,
+        requests: &mut Vec<Request>,
+    ) {
+        let title = format!("Modulation of {}", phase.name);
+        let section = CollapsingHeader::new(title).default_open(phase.modulated.is_some());
+        let state = self.phases.entry(phase.name.clone()).or_default();
+        section.show(ui, |ui| match state.now(&desk.view.snapshot, phase) {
+            Err(reason) => {
+                ui.label(colored(reason, desk.colors.critical));
+                remove(ui, desk, phase);
+            }
+            Ok(None) => state.start(ui, desk, phase, requests),
+            Ok(Some(now)) => {
+                structure(ui, desk, &phase.name, &now);
+                convention(ui, &now);
+                if now.atoms.iter().any(|atom| atom.moment.is_some()) {
+                    table_choice(ui, desk, &phase.name, table, requests);
+                }
+                for index in 0..now.atoms.len() {
+                    atom(ui, desk, &phase.name, &now, index, table);
+                }
+                if modulated::flat(&now) {
+                    let words = "⚠ every wave is zero, and a refinement cannot leave zero by \
+                                 itself: type a size first";
+                    ui.label(colored(words, desk.colors.warning));
+                }
+                heading(ui, "Another wave");
+                state.add(ui, desk, phase, |_| Ok(now.clone()), requests);
+                reflections(ui, desk, member, phase);
+                remove(ui, desk, phase);
+            }
+        });
+    }
+}
+
+impl State {
+    /// Working the values out builds the model, so it is done once for a revision.
+    fn now(&mut self, snapshot: &Snapshot, phase: &Phase) -> Result<Option<Modulated>, String> {
+        if phase.modulated.is_none() {
+            return Ok(None);
+        }
+        match &self.now {
+            Some((revision, now)) if *revision == snapshot.revision => now.clone(),
+            _ => {
+                let now = shared::current(snapshot, &phase.name);
+                self.now = Some((snapshot.revision, now.clone()));
+                now
+            }
+        }
+    }
+
+    fn start(&mut self, ui: &mut Ui, desk: &Desk<'_>, phase: &Phase, requests: &mut Vec<Request>) {
+        let own = &phase.name;
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "wave vector k");
+            let edit = TextEdit::singleline(&mut self.k).desired_width(150.0);
+            let response = ui.add(edit.hint_text("0 0 0.31"));
+            let words = format!("wave vector k of the waves of {own}");
+            name(ui.ctx(), response.id, &words);
+        });
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "superspace group");
+            let edit = TextEdit::singleline(&mut self.operations).desired_width(220.0);
+            let response = ui.add(edit.hint_text("-x1,x2+1/2,-x3,-x4"));
+            name(ui.ctx(), response.id, &format!("superspace group of {own}"));
+            let button = ui.button("From the space group");
+            name(ui.ctx(), button.id, &format!("From the space group {own}"));
+            if button.clicked() {
+                let made = hrpd_mcp::magnetic::parse_wave(&self.k);
+                match made.and_then(|k| modulated::suggested(phase, k)) {
+                    Ok(text) => self.operations = text,
+                    Err(reason) => requests.push(Request::Refuse(reason)),
+                }
+            }
+        });
+        ui.label(colored(OPERATIONS, desk.colors.muted));
+        let words = PERIODS.map(str::to_owned);
+        let of = format!("{own} modulated");
+        pick(ui, desk, "period", &of, &words, &mut self.period);
+        let start = |state: &Self| {
+            let k = hrpd_mcp::magnetic::parse_wave(&state.k)?;
+            let operations = modulated::operations(&state.operations);
+            Ok(modulated::started(k, operations, state.period == 1))
+        };
+        self.add(ui, desk, phase, start, requests);
+    }
+
+    fn add(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        phase: &Phase,
+        before: impl FnOnce(&Self) -> Result<Modulated, String>,
+        requests: &mut Vec<Request>,
+    ) {
+        let sites = phase.sites();
+        let labels: Vec<String> = sites.iter().map(|site| site.label.clone()).collect();
+        if labels.is_empty() {
+            ui.label("this phase has no atoms");
+            return;
+        }
+        let of = format!("{} modulated", phase.name);
+        pick(ui, desk, "atom", &of, &labels, &mut self.site);
+        let all = match seen_by_neutrons(desk, &phase.name) {
+            true => &Of::ALL[..],
+            false => &Of::ALL[..2],
+        };
+        let words: Vec<String> = all.iter().map(|of| of.name().to_owned()).collect();
+        pick(ui, desk, "wave of", &of, &words, &mut self.of);
+        let button = ui.button("Add wave");
+        name(ui.ctx(), button.id, &format!("Add wave {}", phase.name));
+        if button.clicked() {
+            match before(self) {
+                Ok(before) => {
+                    let made = modulated::with_wave(before, &labels[self.site], all[self.of]);
+                    desk.change(vec![set(&phase.name, Some(made))]);
+                }
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
+    }
+}
+
+const PERIODS: [&str; 2] = ["incommensurate", "commensurate"];
+const OPERATIONS: &str = "generators such as -x1,x2+1/2,-x3,-x4+1/2 with a semicolon between them, \
+                          a fifth item −1 for time reversal; without x4 they are the space group \
+                          of the average structure";
+
+fn seen_by_neutrons(desk: &Desk<'_>, phase: &str) -> bool {
+    let mut patterns = desk.view.snapshot.experiment.patterns.iter();
+    patterns.any(|member| {
+        let setup = &member.setup;
+        setup.radiation == Radiation::Neutron && setup.phases.iter().any(|p| p.name == phase)
+    })
+}
+
+fn remove(ui: &mut Ui, desk: &Desk<'_>, phase: &Phase) {
+    let words = format!("Remove the modulation of {}", phase.name);
+    if ui.button(words).clicked() {
+        desk.change(vec![set(&phase.name, None)]);
+    }
+}
+
+/// What holds for all atoms.
+fn structure(ui: &mut Ui, desk: &mut Desk<'_>, phase: &str, now: &Modulated) {
+    let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+    let key = format!("{phase}: modulation k");
+    desk.line(ui, &key, "wave vector k", &typed::shown(now.wave), |text| {
+        let wanted = kept(now.wave, hrpd_mcp::magnetic::parse_wave(text)?);
+        let changed = Modulated {
+            wave: wanted,
+            ..now.clone()
+        };
+        let numbers = numbers(|i| format!("k{}", AXES[i]), now.wave, wanted);
+        let whole = set(phase, Some(changed));
+        Ok(typed::values(&snapshot.params, phase, &numbers, whole))
+    });
+    let key = format!("{phase}: superspace group");
+    let shown = now.operations.join("; ");
+    desk.line(ui, &key, "superspace group", &shown, |text| {
+        let changed = Modulated {
+            operations: modulated::operations(text),
+            ..now.clone()
+        };
+        Ok(vec![set(phase, Some(changed))])
+    });
+    ui.label(colored(OPERATIONS, desk.colors.muted));
+    let with = |period: Period| {
+        let changed = Modulated {
+            period,
+            ..now.clone()
+        };
+        Ok(vec![set(phase, Some(changed))])
+    };
+    let commensurate = matches!(now.period, Period::Commensurate { .. });
+    let words = PERIODS.map(str::to_owned);
+    let key = format!("{phase}: period");
+    let shown = &words[usize::from(commensurate)];
+    desk.choice(ui, &key, "period", shown, &words, |index| match index {
+        0 => with(Period::Incommensurate { order: 1 }),
+        _ => with(Period::Commensurate { phase: 0.0 }),
+    });
+    match now.period {
+        Period::Incommensurate { order } => {
+            let key = format!("{phase}: satellite order");
+            desk.line(
+                ui,
+                &key,
+                "satellites to order",
+                &order.to_string(),
+                |text| {
+                    let order = text.trim().parse();
+                    let order = order.map_err(|_| format!("“{text}” is not a whole number"))?;
+                    with(Period::Incommensurate { order })
+                },
+            );
+        }
+        Period::Commensurate { phase: start } => {
+            let key = format!("{phase}: phase of x4");
+            desk.line(ui, &key, "phase of x4", &cells::number(start), |text| {
+                let phase = cells::parse_value(text)?;
+                with(Period::Commensurate { phase })
+            });
+        }
+    }
+}
+
+fn convention(ui: &mut Ui, now: &Modulated) {
+    let phase = match now.period {
+        Period::Incommensurate { .. } => "",
+        Period::Commensurate { .. } => " + phase",
+    };
+    let words = format!(
+        "Wave n adds cosine · cos 2πn·x4 + sine · sin 2πn·x4 to the average, with x4 = k·r{phase}. \
+         It is counted from r, the average position of the atom itself, not from its cell R as the \
+         parts of a magnetic structure are: the same wave has other parts there"
+    );
+    ui.label(words);
+}
+
+/// The fields of an atom: of each wave the numbers that symmetry leaves free, which are those that
+/// have a parameter.
+fn atom(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    phase: &str,
+    now: &Modulated,
+    index: usize,
+    table: Option<&(String, String)>,
+) {
+    let own = &now.atoms[index];
+    let site = &own.site;
+    ui.horizontal(|ui| {
+        heading(ui, &format!("Waves of {site}"));
+        let button = ui.button("Remove");
+        name(ui.ctx(), button.id, &format!("Remove waves {phase}/{site}"));
+        if button.clicked() {
+            let left = modulated::without_atom(now.clone(), index);
+            desk.change(vec![set(phase, left)]);
+        }
+    });
+    let title = |ui: &mut Ui, desk: &Desk<'_>, words: &str, of: Of, last: bool| {
+        ui.horizontal(|ui| {
+            ui.label(words);
+            if last {
+                let button = ui.small_button("Remove");
+                let words = format!("Remove {} wave {phase}/{site}", of.name());
+                name(ui.ctx(), button.id, &words);
+                if button.clicked() {
+                    let left = modulated::without_last(now.clone(), index, of);
+                    desk.change(vec![set(phase, left)]);
+                }
+            }
+        });
+    };
+    let prefix = site.replace('/', "_");
+    for (at, pair) in own.occupancy.iter().enumerate() {
+        let n = at + 1;
+        let words = format!("occupancy, wave {n}");
+        title(ui, desk, &words, Of::Occupancy, n == own.occupancy.len());
+        let names = [("cosine", 'c'), ("sine", 's')];
+        let names = names.map(|(title, letter)| (title, format!("{prefix}/occ_{letter}{n}")));
+        let key = format!("{phase}/{site}: occupancy {n}");
+        free(ui, desk, phase, &key, "", &names, pair);
+    }
+    let both = |ui: &mut Ui, desk: &mut Desk<'_>, of: Of, n: usize, wave: &Harmonic| {
+        let start = if of == Of::Moment { "m" } else { "" };
+        for (part, letter, values) in [("cosine", 'c', &wave.cosine), ("sine", 's', &wave.sine)] {
+            let names = AXES.map(|axis| (axis, format!("{prefix}/{start}{axis}_{letter}{n}")));
+            let key = format!("{phase}/{site}: {} {n} {part}", of.name());
+            free(ui, desk, phase, &key, part, &names, values);
+        }
+    };
+    for (at, wave) in own.position.iter().enumerate() {
+        let n = at + 1;
+        let words = format!("position, wave {n} (fractions of a, b, c)");
+        title(ui, desk, &words, Of::Position, n == own.position.len());
+        both(ui, desk, Of::Position, n, wave);
+    }
+    let Some(moment) = &own.moment else {
+        return;
+    };
+    if !seen_by_neutrons(desk, phase) {
+        fact(ui, desk.colors, "moment", "kept, but X-rays do not see it");
+        return;
+    }
+    let words = "mean moment (μB along a, b, c)";
+    title(ui, desk, words, Of::Moment, moment.waves.is_empty());
+    let names = AXES.map(|axis| (axis, format!("{prefix}/m{axis}")));
+    let key = format!("{phase}/{site}: mean moment");
+    free(ui, desk, phase, &key, "mean", &names, &moment.mean);
+    for (at, wave) in moment.waves.iter().enumerate() {
+        let n = at + 1;
+        let words = format!("moment, wave {n} (μB along a, b, c)");
+        title(ui, desk, &words, Of::Moment, n == moment.waves.len());
+        both(ui, desk, Of::Moment, n, wave);
+    }
+    ion(ui, desk, phase, site, &moment.form_factor, table, |ion| {
+        let mut changed = now.clone();
+        if let Some(moment) = &mut changed.atoms[index].moment {
+            moment.form_factor = ion;
+        }
+        set(phase, Some(changed))
+    });
+}
+
+/// A field for those of the numbers that have a parameter, and all of them where some have none.
+fn free(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    phase: &str,
+    key: &str,
+    part: &str,
+    names: &[(&str, String)],
+    values: &[f64],
+) {
+    let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+    let own = names.iter().filter_map(|(title, name)| {
+        let was = snapshot.params.get(&format!("{phase}/{name}"))?.value;
+        Some((*title, name.clone(), was))
+    });
+    let own: Vec<(&str, String, f64)> = own.collect();
+    if own.is_empty() {
+        let label = if part.is_empty() {
+            "cosine, sine"
+        } else {
+            part
+        };
+        fact(ui, desk.colors, label, "none: symmetry forbids it");
+        return;
+    }
+    let titles: Vec<&str> = own.iter().map(|(title, ..)| *title).collect();
+    let label = format!("{part} {}", titles.join(", "));
+    allowed(ui, desk, phase, key, label.trim(), &own);
+    if own.len() < names.len() {
+        let all: Vec<String> = values.iter().copied().map(cells::number).collect();
+        let words = format!("with what symmetry makes of it: {}", all.join(" "));
+        ui.label(colored(words, desk.colors.muted));
+    }
+}
+
+/// Main reflections and satellites, which their names tell apart.
+fn reflections(ui: &mut Ui, desk: &Desk<'_>, member: &Member, phase: &Phase) {
+    let title = format!("Reflections of {} in {}", phase.name, member.name);
+    CollapsingHeader::new(title).show(ui, |ui| {
+        let Some(shown) = desk.session.shown() else {
+            return;
+        };
+        let rows = shown.marks.iter().find(|(own, _)| *own == member.name);
+        let rows = match rows {
+            Some((_, Ok(rows))) => rows,
+            Some((_, Err(reason))) => {
+                ui.label(colored(reason, desk.colors.critical));
+                return;
+            }
+            None => return,
+        };
+        let marks = rows.iter().filter(|row| row.phase == phase.name);
+        let mut marks: Vec<_> = marks.flat_map(|row| &row.marks).collect();
+        marks.sort_by(|a, b| b.d.total_cmp(&a.d));
+        let axis = Axis::of(&member.setup);
+        let words = format!(
+            "{} from the largest spacing on; + k and − k are satellites of the first order, + 2k of \
+             the second",
+            marks.len()
+        );
+        ui.label(colored(words, desk.colors.muted));
+        let high = ui.text_style_height(&egui::TextStyle::Body);
+        egui::ScrollArea::vertical()
+            .id_salt(("reflections", &phase.name))
+            .max_height(16.0 * high)
+            .min_scrolled_height(16.0 * high)
+            .auto_shrink([false, true])
+            .show_rows(ui, high, marks.len(), |ui, range| {
+                let grid = Grid::new(("reflections of", &phase.name));
+                let grid = grid.min_col_width(110.0).min_row_height(high);
+                grid.show(ui, |ui| {
+                    for mark in &marks[range] {
+                        ui.label(mark.indices());
+                        ui.label(axis.place(mark.two_theta));
+                        ui.label(format!("d = {:.4} Å", mark.d));
+                        ui.end_row();
+                    }
+                });
+            });
+    });
+}

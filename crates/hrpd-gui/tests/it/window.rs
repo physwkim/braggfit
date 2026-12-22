@@ -805,6 +805,138 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
     }
 }
 
+fn waves(screen: &Screen) -> hrpd_engine::Modulated {
+    let snapshot = &screen.session().view().snapshot;
+    let found = hrpd_mcp::modulated::current(snapshot, "g").unwrap();
+    found.unwrap()
+}
+
+#[test]
+fn the_waves_of_an_atom_are_typed() {
+    type_waves(SIZES[0]);
+}
+
+#[test]
+fn the_waves_of_an_atom_are_typed_in_the_large_window() {
+    type_waves(SIZES[1]);
+}
+
+fn type_waves(size: [f32; 2]) {
+    let ions = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ions = ions.join("../hrpd-cli/tests/data/made_up_ions.txt");
+    let path = folder("waves").join("p.json");
+    save(&neutrons(800), &path);
+    let mut screen = Screen::opened("", &path, size);
+    screen.click("Model");
+    screen.reach("Modulation of g");
+    screen.click("Modulation of g");
+    let k = "wave vector k of the waves of g";
+    screen.reach(k);
+    screen.typed(k, "0 0 0.31");
+    screen.reach("From the space group g");
+    screen.click("From the space group g");
+    screen.settle();
+    screen.reach("Add wave g");
+    screen.picture("waves-start");
+    for of in ["occupancy", "position", "moment"] {
+        let list = "wave of g modulated";
+        screen.reach(list);
+        if of != "occupancy" {
+            screen.click(list);
+            screen.click(of);
+        }
+        screen.reach("Add wave g");
+        takes(&mut screen, |s| s.click("Add wave g"));
+    }
+    assert!(screen.sees("every wave is zero"));
+    for (field, text) in [
+        ("cosine, sine g/Pb1: occupancy 1", "0.1 0.05"),
+        ("cosine x, y, z g/Pb1: position 1 cosine", "0.01 0 0"),
+        ("sine x, y, z g/Pb1: position 1 sine", "0 0.02 0"),
+        ("cosine x, y, z g/Pb1: moment 1 cosine", "3 0 0"),
+        ("satellites to order g: satellite order", "2"),
+        ("wave vector k g: modulation k", "0 0 0.32"),
+    ] {
+        screen.reach(field);
+        takes(&mut screen, |s| s.enter(field, text));
+    }
+    assert!(!screen.sees("every wave is zero"));
+    screen.reach("Choose table… g");
+    screen.pick(&ions);
+    screen.click("Choose table… g");
+    screen.until("table", |s| s.sees("made_up_ions.txt"));
+    let ion = "ion g/Pb1: ion";
+    screen.reach(ion);
+    takes(&mut screen, |s| s.enter(ion, "MX2, 0.5"));
+    let now = waves(&screen);
+    assert_eq!(now.wave, [0.0, 0.0, 0.32]);
+    let atom = &now.atoms[0];
+    assert_eq!(atom.occupancy, [[0.1, 0.05]]);
+    assert_eq!(atom.position[0].sine, [0.0, 0.02, 0.0]);
+    assert_eq!(atom.moment.as_ref().unwrap().waves[0].cosine[0], 3.0);
+    screen.settle();
+    screen.reach("wave vector k g: modulation k");
+    screen.picture("waves-top");
+    screen.reach("cosine x, y, z g/Pb1: moment 1 cosine");
+    screen.picture("waves-atom");
+    let table = "Reflections of g in pattern";
+    screen.reach(table);
+    screen.click(table);
+    screen.settle();
+    screen.reach("Remove the modulation of g");
+    assert!(screen.sees(") + k") && screen.sees(") + 2k"));
+    screen.picture("waves-reflections");
+    screen.reach("Calculate distances and angles");
+    assert!(screen.sees("of g in the average structure"));
+    screen.picture("waves-average");
+
+    let last = "Remove occupancy wave g/Pb1";
+    screen.reach(last);
+    takes(&mut screen, |s| s.click(last));
+    assert!(waves(&screen).atoms[0].occupancy.is_empty());
+    let all = "Remove waves g/Pb1";
+    screen.reach(all);
+    takes(&mut screen, |s| s.click(all));
+    let setup = &screen.session().view().snapshot.experiment.patterns[0].setup;
+    assert!(setup.phases[0].modulated.is_none());
+}
+
+#[test]
+fn a_wave_has_fields_only_for_what_symmetry_allows() {
+    let mut setup = crate::common::setup(800, 1.0);
+    let cif = setup.phases[0]
+        .cif()
+        .replace("0.150 0.220 0.310", "0 0 0.31");
+    let cif = cif.replace("P 21 21 21", "P 2 2 2");
+    let mut phase = hrpd_engine::Phase::from_cif_text("g", cif.into()).unwrap();
+    let k = [0.0, 0.0, 0.31];
+    let operations = hrpd_gui::modulated::suggested(&phase, k).unwrap();
+    let operations = hrpd_gui::modulated::operations(&operations);
+    let made = hrpd_gui::modulated::started(k, operations, false);
+    let of = hrpd_gui::modulated::Of::Position;
+    phase.modulated = Some(hrpd_gui::modulated::with_wave(made, "Pb1", of));
+    setup.phases = vec![phase];
+    for size in SIZES {
+        let path = folder("waves-allowed").join("p.json");
+        save(&hrpd_project::Project::new(setup.clone()).unwrap(), &path);
+        let mut screen = Screen::opened("", &path, size);
+        screen.click("Model");
+        // The twofold axis along c keeps the atom and x4: no shift across it.
+        let field = "cosine z g/Pb1: position 1 cosine";
+        screen.reach(field);
+        takes(&mut screen, |s| s.enter(field, "0.02"));
+        assert_eq!(waves(&screen).atoms[0].position[0].cosine, [0.0, 0.0, 0.02]);
+        screen.settle();
+        screen.reach(field);
+        screen.picture("waves-allowed");
+        // X-rays do not see a moment, so that none is offered.
+        let list = "wave of g modulated";
+        screen.reach(list);
+        screen.click(list);
+        assert!(!screen.sees("moment"));
+    }
+}
+
 #[test]
 fn a_moment_along_an_axis_of_symmetry_has_a_size_alone() {
     let mut setup = crate::common::setup(800, 1.0);

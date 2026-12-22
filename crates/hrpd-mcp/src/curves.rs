@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::axis::{Axis, Places};
 use crate::magnetic;
+use crate::modulated;
 
 const MAX_CANDIDATES: usize = 20_000_000;
 
@@ -182,25 +183,47 @@ pub struct Mark {
     /// Or the time, for a pattern of times of flight.
     pub two_theta: f64,
     pub hkl: [i32; 3],
-    /// The number, from 0, of the wave vector that is added to `hkl`.
-    pub wave: Option<usize>,
+    pub added: Added,
     /// Å.
     pub d: f64,
 }
 
+/// What is added to the integers of a reflection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Added {
+    Nothing,
+    /// The wave vector with this number, from 0, of a magnetic structure.
+    Wave(usize),
+    /// So many times the wave vector of a modulated structure.
+    Order(i32),
+}
+
 impl Mark {
-    /// Such as `(1 0 2)`, or `(1 0 2) + k1` with the first wave vector.
+    /// Such as `(1 0 2)`, `(1 0 2) + k1` with the first wave vector of a magnetic structure or
+    /// `(1 0 2) + 2k` for a satellite of the second order.
     pub fn indices(&self) -> String {
         let [h, k, l] = self.hkl;
-        let wave = self.wave.map(|wave| format!(" + k{}", wave + 1));
-        format!("({h} {k} {l}){}", wave.unwrap_or_default())
+        let added = match self.added {
+            Added::Nothing | Added::Order(0) => String::new(),
+            Added::Wave(wave) => format!(" + k{}", wave + 1),
+            Added::Order(order) => {
+                let sign = if order < 0 { '−' } else { '+' };
+                match order.unsigned_abs() {
+                    1 => format!(" {sign} k"),
+                    times => format!(" {sign} {times}k"),
+                }
+            }
+        };
+        format!("({h} {k} {l}){added}")
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scattering {
+    /// Of a modulated phase, its main reflections.
     Nuclear,
     Magnetic,
+    Satellites,
 }
 
 impl Scattering {
@@ -209,11 +232,12 @@ impl Scattering {
         match self {
             Self::Nuclear => "",
             Self::Magnetic => " mag",
+            Self::Satellites => " sat",
         }
     }
 }
 
-/// The reflections of a phase of one kind; a magnetic phase has a row of each.
+/// The reflections of a phase of one kind; a magnetic or modulated phase has two rows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarkRow {
     pub phase: String,
@@ -231,10 +255,10 @@ pub fn marks(
     [from, to]: [f64; 2],
 ) -> Result<Vec<Mark>, String> {
     let places = Places::of(setup, params, pattern)?;
-    let place = |hkl, wave, d: f64| Mark {
+    let place = |hkl, added, d: f64| Mark {
         two_theta: places.place(d),
         hkl,
-        wave,
+        added,
         d,
     };
     let within = |mark: &Mark| (from..=to).contains(&mark.two_theta);
@@ -244,8 +268,21 @@ pub fn marks(
             return Ok(Vec::new());
         };
         let found = magnetic::reflections(phase, own, shortest)?;
-        let marks = found.iter().map(|r| place(r.hkl, Some(r.wave), r.spacing));
+        let marks = found
+            .iter()
+            .map(|r| place(r.hkl, Added::Wave(r.wave), r.spacing));
         return Ok(marks.filter(within).collect());
+    }
+    if let Some(own) = &phase.modulated {
+        let found = modulated::reflections(phase, own, setup.radiation, shortest)?;
+        let satellites = scattering == Scattering::Satellites;
+        let marks = (found.iter())
+            .filter(|r| (r.order != 0) == satellites)
+            .map(|r| place(r.hkl, Added::Order(r.order), r.spacing));
+        return Ok(marks.filter(within).collect());
+    }
+    if scattering == Scattering::Satellites {
+        return Ok(Vec::new());
     }
     let group = phase.space_group().clone();
     let [a, b, c, alpha, beta, gamma] = phase.cell();
@@ -268,7 +305,7 @@ pub fn marks(
         .map_err(|error| error.to_string())?;
     Ok(reflections
         .iter()
-        .map(|r| place(r.conventional_hkl, None, r.d_spacing_angstrom))
+        .map(|r| place(r.conventional_hkl, Added::Nothing, r.d_spacing_angstrom))
         .filter(within)
         .collect())
 }

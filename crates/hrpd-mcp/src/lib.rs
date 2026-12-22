@@ -16,6 +16,7 @@ mod folders;
 mod http;
 pub mod magnetic;
 mod models;
+pub mod modulated;
 mod pcr;
 mod plot;
 pub mod restraints;

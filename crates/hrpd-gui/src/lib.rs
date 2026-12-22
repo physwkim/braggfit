@@ -5,6 +5,7 @@ pub mod files;
 pub mod forms;
 pub mod magnetic;
 pub mod model;
+pub mod modulated;
 pub mod picture;
 pub mod plot;
 pub mod runs;

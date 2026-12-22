@@ -232,6 +232,7 @@ pub fn read(data: &Observed, rows: &Rows, d: Option<f64>, two_theta: f64) -> Str
         let kind = match row.scattering {
             Scattering::Nuclear => "",
             Scattering::Magnetic => "magnetic ",
+            Scattering::Satellites => "satellite ",
         };
         let (phase, indices) = (&row.phase, mark.indices());
         text += &format!(
@@ -245,6 +246,7 @@ pub fn read(data: &Observed, rows: &Rows, d: Option<f64>, two_theta: f64) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hrpd_mcp::view::Added;
 
     #[test]
     fn a_region_left_out_is_a_gap_and_a_change_of_step_is_not() {
@@ -321,7 +323,7 @@ mod tests {
         let mark = |two_theta, h| Mark {
             two_theta,
             hkl: [h, 0, 0],
-            wave: None,
+            added: Added::Nothing,
             d: 1.0,
         };
         let row = |phase: &str, scattering, marks| MarkRow {
@@ -330,7 +332,7 @@ mod tests {
             marks,
         };
         let mut satellite = mark(30.0, 0);
-        satellite.wave = Some(1);
+        satellite.added = Added::Wave(1);
         let rows = vec![
             row("a", Scattering::Nuclear, vec![mark(10.0, 1), mark(20.0, 2)]),
             row("b", Scattering::Nuclear, vec![mark(14.0, 3)]),

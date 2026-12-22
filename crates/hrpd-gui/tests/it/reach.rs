@@ -122,6 +122,29 @@ fn magnetic(screen: &mut Screen) {
     );
 }
 
+/// A wave of the occupancy of an atom of the phase g, and away again to make room for a moment.
+fn modulated(screen: &mut Screen) {
+    screen.settle();
+    screen.reach("Modulation of g");
+    screen.click("Modulation of g");
+    let k = "wave vector k of the waves of g";
+    screen.reach(k);
+    screen.typed(k, "0 0 0.31");
+    screen.reach("From the space group g");
+    screen.click("From the space group g");
+    let add = |s: &mut Screen| {
+        s.reach("Add wave g");
+        s.click("Add wave g");
+    };
+    changes(screen, "wave", add);
+    enters(screen, "satellites to order g: satellite order", "2");
+    let remove = "Remove the modulation of g";
+    changes(screen, "removal", |s| {
+        s.reach(remove);
+        s.click(remove);
+    });
+}
+
 #[test]
 fn every_command_has_a_widget() {
     let folder = folder("every");
@@ -256,6 +279,7 @@ fn every_command_has_a_widget() {
     enters(&mut screen, PARTICLES, "");
     chooses(&mut screen, "radiation first: radiation", "neutrons");
     enters(&mut screen, LENGTH, "O1: 5 - 2i");
+    modulated(&mut screen);
     magnetic(&mut screen);
     let sum = "sum: 1 g/Pb1/x + 1 g/S1/x = 0.55 ± 0.01";
     enters(&mut screen, "add restraint", sum);

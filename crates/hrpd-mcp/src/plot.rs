@@ -305,7 +305,7 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
         canvas.text_right(&label, LEFT - 8.0, top + 14.0, SECOND_INK);
         let color = match shown.scattering {
             Scattering::Nuclear => SECOND_INK,
-            Scattering::Magnetic => MAGNETIC,
+            Scattering::Magnetic | Scattering::Satellites => MAGNETIC,
         };
         let mut path = PathBuilder::new();
         for mark in &shown.marks {
@@ -360,7 +360,7 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::curves::Mark;
+    use crate::curves::{Added, Mark};
 
     #[test]
     fn magnetic_marks_have_a_colour_of_their_own() {
@@ -370,7 +370,7 @@ mod tests {
             marks: vec![Mark {
                 two_theta,
                 hkl: [1, 0, 0],
-                wave: None,
+                added: Added::Nothing,
                 d: 1.0,
             }],
         };

@@ -6,7 +6,7 @@ use egui::{Rect, pos2};
 use egui_kittest::Harness;
 use hrpd_gui::plot::{colors, draw_marks};
 use hrpd_gui::window::Tab;
-use hrpd_mcp::view::{Mark, MarkRow, Scattering};
+use hrpd_mcp::view::{Added, Mark, MarkRow, Scattering};
 use hrpd_project::{Command, Method};
 
 use crate::common::{folder, many_phases, project, save, two_patterns};
@@ -111,10 +111,10 @@ fn an_error() {
 
 #[test]
 fn magnetic_marks_stand_apart_from_nuclear_ones() {
-    let mark = |two_theta: f64, wave| Mark {
+    let mark = |two_theta: f64, added| Mark {
         two_theta,
         hkl: [1, 0, 0],
-        wave,
+        added,
         d: 1.0,
     };
     let row = |phase: &str, scattering, marks| MarkRow {
@@ -123,9 +123,21 @@ fn magnetic_marks_stand_apart_from_nuclear_ones() {
         marks,
     };
     let rows = vec![
-        row("oxide", Scattering::Nuclear, vec![mark(20.0, None)]),
-        row("oxide", Scattering::Magnetic, vec![mark(60.0, Some(0))]),
-        row("a long name", Scattering::Magnetic, vec![mark(80.0, None)]),
+        row(
+            "oxide",
+            Scattering::Nuclear,
+            vec![mark(20.0, Added::Nothing)],
+        ),
+        row(
+            "oxide",
+            Scattering::Magnetic,
+            vec![mark(60.0, Added::Wave(0))],
+        ),
+        row(
+            "a long name",
+            Scattering::Satellites,
+            vec![mark(80.0, Added::Order(1))],
+        ),
     ];
     for dark in [false, true] {
         let colors = colors(dark);

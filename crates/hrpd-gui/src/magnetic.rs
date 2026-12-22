@@ -21,13 +21,13 @@ pub struct Number {
 }
 
 /// New values for the parameters where there are some, so that ranges and ties count; else
-/// `changed`, about which the engine says what symmetry allows.
-pub fn values(params: &Params, phase: &str, numbers: &[Number], changed: Magnetic) -> Vec<Command> {
+/// `whole`, about which the engine says what symmetry allows.
+pub fn values(params: &Params, phase: &str, numbers: &[Number], whole: Command) -> Vec<Command> {
     let name = |number: &Number| format!("{phase}/{}", number.name);
     let still_zero = |number: &Number| number.was == 0.0 && number.wanted == 0.0;
     let known = |number: &Number| params.contains_key(&name(number)) || still_zero(number);
     if !numbers.iter().all(known) {
-        return vec![set(phase, Some(changed))];
+        return vec![whole];
     }
     moved(phase, numbers)
 }
