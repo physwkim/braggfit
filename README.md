@@ -169,6 +169,37 @@ atoms, so that only scale, cell and profile are refined: two title lines, then h
 `"reduced_amplitude"` (|F| of the primitive cell without the centre of symmetry). A fit names the reflections the
 file lacks; a mixture with such a phase has no weight fractions.
 
+A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
+cell, positions, occupancies and displacements:
+
+```toml
+[phase.magnetic]                     # under its [[phase]]
+waves = [[0.5, 0, 0.5]]              # propagation vectors k
+operations = ["x,y,z,1", "-x,y+1/2,-z,-1"]  # with time reversal, or in superspace "x1,x2,x3,x4+1/2,1"; may be left out
+# nuclear = false                    # magnetic reflections only
+
+[[phase.magnetic.moments.atoms]]
+name = "Mn"
+site = "Mn1"                         # label in the CIF; image = "-x,-y,-z" for another atom of its orbit
+form_factor = { table = "../data/magnetic-form-factors/magnetic_form_factors.json", ion = "Mn3+", c2 = 0.0 }  # ⟨j0⟩ + c2 ⟨j2⟩
+moments = [{ real = [0, 0, 3.8], imaginary = [0, 0, 0] }]     # one for each k, in μ_B
+```
+
+The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
+with components along unit vectors parallel to a, b and c. Parameters are `<phase>/<name>/mx` to `mz`, `ix` to `iz` (with
+`_2` for the second k) and `<phase>/kx` to `kz`; only those that the operations leave free exist. In place of `atoms`,
+`modes` takes basis vectors: `images`, and `modes = [{ amplitudes = […], real = 1 }]` with [re, im] of three components
+for each image; their coefficients are `<phase>/<name>/c1` and `s1` for the imaginary part. Magnetic form factors are not
+included; run `scripts/fetch-magnetic-form-factors.sh` or supply your own table or coefficients. The project file keeps
+the coefficients. `magnetic_widths = true` under `[[phase]]` adds `<phase>/magnetic_U`, `_W`, `_X`, `_Y` and `_shift` for the
+magnetic lines alone.
+
+- For moments in a phase of their own (`nuclear = false`), tie cell and scale to the nuclear phase; with a cell n times as
+  large, its scale is that of the nuclear phase / n². Such a phase has no weight fraction and is not in X-ray patterns.
+- Of an incommensurate wave the data do not determine the common phase angle: fix one component, such as `my` for a helix
+  along c.
+- `extinction` treats nuclear and magnetic reflections at the same place separately.
+
 X-ray form factors come from the table of Waasmaier and Kirfel, by element and charge. `form_factors` under `[[phase]]`
 sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
 s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.

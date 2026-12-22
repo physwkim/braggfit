@@ -7,10 +7,10 @@ use std::sync::Arc;
 use hrpd_engine::{
     Amount, Anomalous, Background, Body, Capillary, Debye, EngineError, Experiment, Extinction,
     ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image,
-    Internal, Interpolation, Line, LineWidths, Link, Listing, March, Measured, Member, Offset,
-    PeakShape, Phase, Pitschke, Plate, Points, Quantity, Radiation, ResolutionFile, Restraint,
-    Roughness, Sampling, ScatteringLength, Setup, Single, Size, SizeShape, State, Strain, Term,
-    TextureAxis, Tls, Wavelength, Weighting,
+    Internal, Interpolation, Line, LineWidths, Link, Listing, Magnetic, MagneticFormFactor,
+    MagneticLines, March, Measured, Member, Offset, PeakShape, Phase, Pitschke, Plate, Points,
+    Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, ScatteringLength, Setup,
+    Single, Size, SizeShape, State, Strain, Term, TextureAxis, Tls, Wavelength, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project, Reply};
@@ -712,6 +712,21 @@ struct PhaseFile {
     symmetry: Vec<String>,
     /// In place of those of the atoms.
     intensities: Option<IntensitiesEntry>,
+    /// For neutrons: a [`Magnetic`], whose form factors can also be [`IonEntry`].
+    magnetic: Option<toml::Table>,
+    /// Parameters of the widths and the shift of the magnetic lines alone.
+    #[serde(default)]
+    magnetic_widths: bool,
+}
+
+/// ⟨j0⟩ + c2 ⟨j2⟩ of an ion in a table of magnetic form factors.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IonEntry {
+    table: PathBuf,
+    ion: String,
+    #[serde(default)]
+    c2: f64,
 }
 
 /// A file with two title lines, then h, k, l, multiplicity and value.
@@ -846,8 +861,34 @@ impl PhaseFile {
                 reflections: hrpd_engine::read_intensities(&text)?,
             });
         }
+        if let Some(entry) = &self.magnetic {
+            let magnetic = magnetic(entry.clone(), directory);
+            phase.magnetic = Some(magnetic.map_err(|error| {
+                EngineError::Unsupported(format!("{}: magnetic: {error}", self.name))
+            })?);
+        }
         Ok(phase)
     }
+}
+
+fn magnetic(mut entry: toml::Table, directory: &Path) -> Result<Magnetic, Error> {
+    let moments = entry.get_mut("moments").and_then(|v| v.as_table_mut());
+    let atoms = moments.into_iter().flat_map(|kinds| kinds.iter_mut());
+    let atoms = atoms
+        .filter_map(|(_, atoms)| atoms.as_array_mut())
+        .flatten();
+    for own in atoms.filter_map(|atom| atom.get_mut("form_factor")) {
+        if !own.is_table() {
+            continue;
+        }
+        let IonEntry { table, ion, c2 } = own.clone().try_into()?;
+        let path = directory.join(table);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let found = MagneticFormFactor::from_table(&text, &ion, c2)?;
+        *own = toml::Value::try_from(found)?;
+    }
+    Ok(entry.try_into()?)
 }
 
 #[derive(Deserialize)]
@@ -914,8 +955,15 @@ impl Input {
         if let Some(resolution) = &instrument.resolution {
             terms.push(Arc::new(resolution.read(directory)?));
         }
-        let mut phases = phases.to_vec();
-        for (index, (entry, phase)) in self.phases.iter().zip(&mut phases).enumerate() {
+        let xray = instrument.radiation == RadiationEntry::Xray;
+        let seen = |phase: &Phase| {
+            let magnetic = phase.magnetic.as_ref();
+            !xray || magnetic.is_none_or(|magnetic| magnetic.nuclear)
+        };
+        let (entries, mut phases): (Vec<_>, Vec<_>) = (self.phases.iter().zip(phases.to_vec()))
+            .filter(|(_, phase)| seen(phase))
+            .unzip();
+        for (index, (entry, phase)) in entries.into_iter().zip(&mut phases).enumerate() {
             let axis = |field: &str| {
                 let axis = own.specimen.map(Specimen::texture_axis);
                 axis.ok_or_else(|| {
@@ -968,8 +1016,12 @@ impl Input {
                     let given = given.or(entry.anomalous.as_ref());
                     phase.anomalous = given.map(AnomalousEntry::read).unwrap_or_default();
                     phase.form_factors = entry.form_factors.clone().unwrap_or_default();
+                    phase.magnetic = None;
                 }
                 RadiationEntry::Neutron => {
+                    if entry.magnetic_widths {
+                        terms.push(Arc::new(MagneticLines::new(index, phase)?));
+                    }
                     phase.lengths = entry.lengths.clone().unwrap_or_default();
                 }
             }
@@ -1085,6 +1137,10 @@ impl Input {
         for phase in &self.phases {
             let (field, meant) = if phase.lengths.is_some() && !has(RadiationEntry::Neutron) {
                 ("lengths", "neutrons")
+            } else if phase.magnetic.is_some() && !has(RadiationEntry::Neutron) {
+                ("magnetic", "neutrons")
+            } else if phase.magnetic_widths && !has(RadiationEntry::Neutron) {
+                ("magnetic_widths", "neutrons")
             } else if phase.anomalous.is_some() && !has(RadiationEntry::Xray) {
                 ("anomalous", "X-rays")
             } else if phase.form_factors.is_some() && !has(RadiationEntry::Xray) {
@@ -1218,7 +1274,7 @@ impl Input {
 
 #[cfg(test)]
 mod tests {
-    use hrpd_engine::{HklRule, TermSpec};
+    use hrpd_engine::{HklRule, Moments, TermSpec};
 
     use super::*;
 
@@ -1539,6 +1595,76 @@ mod tests {
     }
 
     #[test]
+    fn a_phase_has_a_magnetic_structure() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let polarization = text
+            .lines()
+            .find(|l| l.starts_with("polarization"))
+            .unwrap();
+        let project = |instrument: &str, phase: &str| -> Result<Project, Error> {
+            let text = text.replace(polarization, instrument);
+            toml::from_str::<Input>(&format!("{text}\n{phase}"))?.project(&directory)
+        };
+        let neutron = "radiation = \"neutron\"";
+        let from_table = "{ table = \"made_up_ions.txt\", ion = \"MX2\", c2 = 0.5 }";
+        let atoms = |form_factor: &str| {
+            format!(
+                "magnetic_widths = true\n[phase.magnetic]\nwaves = [[0.5, 0, 0]]\n\
+                 [[phase.magnetic.moments.atoms]]\nname = \"m\"\nsite = \"Pb1\"\n\
+                 form_factor = {form_factor}\nmoments = [{{ real = [0, 0, 3] }}]"
+            )
+        };
+        let given = project(neutron, &atoms(from_table)).unwrap();
+        let snapshot = given.snapshot();
+        let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+        let Moments::Atoms(found) = &phase.magnetic.as_ref().unwrap().moments else {
+            panic!("no atoms");
+        };
+        let terms = &found[0].form_factor.0;
+        assert_eq!(terms.len(), 2);
+        assert_eq!((terms[0].order, terms[0].constant), (0, 0.125));
+        assert_eq!((terms[1].weight, terms[1].gaussians[0]), (0.5, [1.5, 18.0]));
+        assert_eq!(snapshot.params["g/m/mz"].value, 3.0);
+        assert!(snapshot.params.contains_key("g/magnetic_X"));
+
+        let one = "[{ weight = 1, order = 0, gaussians = [[1, 8], [0, 0], [0, 0]], constant = 0 }]";
+        let modes = format!(
+            "[phase.magnetic]\nnuclear = false\nwaves = [[0, 0, 0]]\n\
+             [[phase.magnetic.moments.modes]]\nname = \"m\"\nsite = \"Pb1\"\n\
+             images = [\"x,y,z\"]\nform_factor = {one}\n\
+             modes = [{{ amplitudes = [[[1, 0], [0, 0], [0, 0]]], real = 2 }}]"
+        );
+        let given = project(neutron, &modes).unwrap();
+        assert_eq!(given.snapshot().params["g/m/c1"].value, 2.0);
+
+        let unknown = from_table.replace("MX2", "QQ9");
+        for (instrument, phase, message) in [
+            (polarization, atoms(one), "g: magnetic is for neutrons"),
+            (
+                polarization,
+                "magnetic_widths = true".into(),
+                "g: magnetic_widths is for neutrons",
+            ),
+            (
+                neutron,
+                "magnetic_widths = true".into(),
+                "g: widths of magnetic lines without",
+            ),
+            (neutron, atoms(&unknown), "g: magnetic: "),
+            (
+                neutron,
+                atoms(one).replace("waves", "wave"),
+                "g: magnetic: unknown field `wave`",
+            ),
+        ] {
+            let error = project(instrument, &phase).err().map(|e| e.to_string());
+            let error = error.unwrap_or_else(|| panic!("no refusal: {message}"));
+            assert!(error.starts_with(message), "{error}");
+        }
+    }
+
+    #[test]
     fn a_capillary_has_a_parameter_when_its_absorption_is_given() {
         let value = |specimen: &str| {
             let project = project(specimen).unwrap();
@@ -1831,6 +1957,37 @@ mod tests {
         let (x, n) = (&x.setup.phases[0], &n.setup.phases[0]);
         assert!(x.anomalous.table && x.lengths.is_empty());
         assert!(!n.anomalous.table && n.lengths["Pb1"] == 9.5.into());
+    }
+
+    #[test]
+    fn x_rays_see_nothing_of_a_magnetic_structure() {
+        let magnetic = |rest: &str| {
+            format!(
+                r#"
+                [phase.magnetic]
+                {rest}
+                waves = [[0, 0, 0]]
+                [[phase.magnetic.moments.atoms]]
+                name = "m"
+                site = "Pb1"
+                form_factor = {{ table = "made_up_ions.txt", ion = "MX2" }}
+                moments = [{{ real = [0, 0, 3] }}]
+                "#
+            )
+        };
+        let (with, alone) = (magnetic(""), magnetic("nuclear = false"));
+        let cif =
+            "\n[[phase]]\nname = \"h\"\ncif = \"../../../hrpd-engine/tests/data/general.cif\"\n";
+        let project = two(&format!("{with}{cif}{alone}")).unwrap();
+        let snapshot = project.snapshot();
+        let seen = snapshot.experiment.patterns.iter().map(|member| {
+            let phases = member.setup.phases.iter();
+            let phases = phases.map(|p| (p.name.as_str(), p.magnetic.is_some()));
+            phases.collect::<Vec<_>>()
+        });
+        let expected = [vec![("g", false)], vec![("g", true), ("h", true)]];
+        assert_eq!(seen.collect::<Vec<_>>(), expected);
+        assert!(snapshot.params.contains_key("h/m/mz"));
     }
 
     #[test]
