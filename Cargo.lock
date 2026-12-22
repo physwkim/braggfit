@@ -1877,6 +1877,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpd-magnetic"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hrpd-mcp"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,58 @@
+//! Magnetic neutron diffraction of a powder.
+//!
+//! A [`Structure`] is built from plain values ([`Model`]). It lists its reflections down to a
+//! spacing and gives, for each, the spacing and the intensity of unpolarised neutrons with their
+//! derivatives by every parameter. Nuclear intensity is not included: for unpolarised neutrons
+//! the two add.
+//!
+//! Vectors are in the axes of the given cell; moments are in Bohr magnetons along unit vectors
+//! parallel to a, b and c. The moment of an atom in the cell at R is the sum over the waves of
+//! `real·cos(2πk·R) + imaginary·sin(2πk·R)`.
+
+mod cell;
+mod form_factor;
+mod operation;
+mod reflection;
+mod structure;
+
+pub use form_factor::{FormFactor, RadialIntegral};
+pub use operation::{Fourth, Operation};
+pub use reflection::{Reflection, Strength};
+pub use structure::{Atom, Displacement, Model, Moment, Parameter, Part, Structure};
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum Error {
+    #[error("the cell {0:?} is not possible")]
+    Cell([f64; 6]),
+    #[error("{0:?} is not a symmetry operation")]
+    Syntax(String),
+    #[error("operation {operation} does not take wave vector {k:?} to itself or its opposite")]
+    WaveVector { operation: usize, k: [f64; 3] },
+    #[error("operation {operation} has {found} extra coordinates for {expected} waves")]
+    ExtraCoordinates {
+        operation: usize,
+        found: usize,
+        expected: usize,
+    },
+    #[error("operation {operation}: the extra coordinate does not follow from its rotation")]
+    ExtraCoordinate { operation: usize },
+    #[error(
+        "the operations do not form a finite group; with an incommensurate wave vector they need \
+         the extra coordinate"
+    )]
+    Unclosed,
+    #[error("operation {operation} does not fit the cell")]
+    Metric { operation: usize },
+    #[error("wave vectors {0} and {1} are the same or opposite; give one wave")]
+    RepeatedWave(usize, usize),
+    #[error("atom {atom} has {found} moments for {expected} waves")]
+    Moments {
+        atom: usize,
+        found: usize,
+        expected: usize,
+    },
+    #[error("the symmetry of its site does not allow the moment of atom {atom} in wave {wave}")]
+    Forbidden { atom: usize, wave: usize },
+    #[error("a smallest spacing of {0} Å gives too many reflections")]
+    Range(f64),
+}

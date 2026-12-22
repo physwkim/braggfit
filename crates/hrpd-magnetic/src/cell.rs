@@ -1,0 +1,72 @@
+use crate::Error;
+
+pub(crate) type Matrix = [[f64; 3]; 3];
+
+pub(crate) struct Cell {
+    pub lengths: [f64; 3],
+    pub metric: Matrix,
+    pub reciprocal: Matrix,
+}
+
+impl Cell {
+    pub fn new(parameters: [f64; 6]) -> Result<Self, Error> {
+        let refuse = || Error::Cell(parameters);
+        let lengths = [parameters[0], parameters[1], parameters[2]];
+        let angles = [parameters[3], parameters[4], parameters[5]].map(f64::to_radians);
+        if parameters.iter().any(|p| !p.is_finite() || *p <= 0.0) {
+            return Err(refuse());
+        }
+        // cosines[i][j] is that of the angle between axes i and j.
+        let opposite = |i: usize, j: usize| 3 - i - j;
+        let cosine = |i: usize, j: usize| {
+            if i == j {
+                1.0
+            } else {
+                angles[opposite(i, j)].cos()
+            }
+        };
+        let metric = matrix(|i, j| lengths[i] * lengths[j] * cosine(i, j));
+        let determinant = determinant(&metric);
+        let volume_of_box: f64 = lengths.iter().map(|l| l * l).product();
+        if determinant <= 1.0e-9 * volume_of_box {
+            return Err(refuse());
+        }
+        let reciprocal = matrix(|i, j| cofactor(&metric, j, i) / determinant);
+        Ok(Self {
+            lengths,
+            metric,
+            reciprocal,
+        })
+    }
+
+    /// 1/d².
+    pub fn inverse_square(&self, q: [f64; 3]) -> f64 {
+        form(&self.reciprocal, q)
+    }
+}
+
+pub(crate) fn matrix(entry: impl Fn(usize, usize) -> f64) -> Matrix {
+    std::array::from_fn(|i| std::array::from_fn(|j| entry(i, j)))
+}
+
+/// v·M·v.
+pub(crate) fn form(m: &Matrix, v: [f64; 3]) -> f64 {
+    dot(v, apply(m, v))
+}
+
+pub(crate) fn apply(m: &Matrix, v: [f64; 3]) -> [f64; 3] {
+    m.map(|row| dot(row, v))
+}
+
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cofactor(m: &Matrix, i: usize, j: usize) -> f64 {
+    let at = |a: usize, b: usize| m[(i + a) % 3][(j + b) % 3];
+    at(1, 1) * at(2, 2) - at(1, 2) * at(2, 1)
+}
+
+fn determinant(m: &Matrix) -> f64 {
+    (0..3).map(|j| m[0][j] * cofactor(m, 0, j)).sum()
+}
