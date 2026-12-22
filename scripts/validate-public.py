@@ -15,6 +15,11 @@ pbso4      pbso4-hill-round-robin/PBSO4.XRA. Every value within the range of the
            its column; the oxygen coordinates, which the neutrons fix, within the neutron range; Pb, S
            and the displacements, whose two columns differ by more than their esds, between the
            lowest and the highest limit of both.
+           With the three S-O distances of PBSO4.XRA held to 1.473 ± 0.01 Å, the grand mean of sulfate
+           minerals by Hawthorne, Krivovichev & Burns (2000) Rev. Mineral. Geochem. 40, 1, on X-ray data
+           with f′ and f″: each distance within 0.03 Å of it, the oxygen atoms closer to the mean
+           neutron positions of Table 7 (rms over their coordinates, in Å) than without restraints,
+           every coordinate still within the X-ray range, and Rwp at most 0.1 % higher.
 lab6       11bm-fitpeaks/11bmb_3844.fxye, SRM 660a: a = 4.1569162 Å ± 50 ppm, which is an error of
            0.001° at 20°, that of the line check in its SOURCE.md. x(B) = 0.1993 ± 0.0015.
 nac        nac-11bm/11BM_NAC.fxye with NAC.cif: a ± 50 ppm, coordinates ± 0.002 (the reference has
@@ -316,6 +321,43 @@ def judge_neutrons(run):
         show(low <= found <= high, "both", key, found, low, high, mean, sigma)
 
 
+RESTRAINTS = "".join(f'[[restraint]]\ndistance = ["S", "{oxygen}"]\ntarget = 1.473\nsigma = 0.01\n' for oxygen in ("O1", "O2", "O3"))
+
+
+def judge_restraints(run):
+    free, held = run.fits["pbso4-with"], run.converged("pbso4-restrained")
+    print(f"  without: {free.summary()}")
+
+    def place(fit, atom):
+        x, y, z = (fit.value.get(f"PbSO4/{atom}/{axis}", 0.25 if axis == "y" else math.nan) for axis in "xyz")
+        return [x - round(x), y, z]
+
+    def lengths(fit, difference):
+        return [d * fit.value.get(f"PbSO4/{axis}", math.nan) for d, axis in zip(difference, "abc")]
+
+    def off(fit):
+        parts = []
+        for atom in ("O1", "O2", "O3"):
+            truth = [HILL_NEUTRON.get(f"{atom}/{axis}", (0, 0, 0.25))[2] for axis in "xyz"]
+            difference = [found - true for found, true in zip(place(fit, atom), truth)]
+            difference[0] -= round(difference[0])
+            moved = lengths(fit, difference)
+            parts += moved if atom == "O3" else moved[::2]
+        return math.sqrt(sum(d * d for d in parts) / len(parts))
+
+    for atom in ("O1", "O2", "O3"):
+        found, before = (math.hypot(*lengths(fit, [o - s for o, s in zip(place(fit, atom), place(fit, "S"))])) for fit in (held, free))
+        run.check(abs(found - 1.473) <= 0.03, f"S-{atom} {found:.4f} Å, allowed 1.443 to 1.503;  without {before:.4f}")
+    run.check(off(held) < off(free), f"oxygen {off(held):.4f} Å from the neutron positions, without {off(free):.4f}")
+    outside = []
+    for key, (low, high, *_) in HILL.items():
+        value = held.value.get(f"PbSO4/{key}", math.nan) + (key == "O1/x" and held.value.get("PbSO4/O1/x", 0) < 0)
+        if key[-1] in "xyz" and not low <= value <= high:
+            outside.append(f"{key} {value:.5f}")
+    run.check(not outside, f"coordinates within the X-ray range {' '.join(outside)}")
+    run.check(held.rwp <= free.rwp + 0.1, f"Rwp {held.rwp:.2f} %, allowed {free.rwp + 0.1:.2f}")
+
+
 def pbso4(run):
     source = run.source / "pbso4-hill-round-robin"
     data = run.data("pbso4", counts(source / "PBSO4.XRA"))
@@ -327,9 +369,11 @@ def pbso4(run):
     for name, anomalous in [("pbso4-with", 'anomalous = "table"\n'), ("pbso4-without", "")]:
         run.fit(name, toml(data, [("PbSO4", anomalous)], lines, GRAPHITE, stages, axial=0.02, radius=173.0,
                            background=10, weighting="sqrt"))
+    run.fit("pbso4-restrained", run.jobs["pbso4-with"] + RESTRAINTS)
     pbso4_neutrons(run, data, lines)
     yield
     judge_neutrons(run)
+    judge_restraints(run)
     fits = [run.converged("pbso4-with"), run.fits["pbso4-without"]]
     print(f"  pbso4-without: {fits[1].summary()}")
     for key, (low, high, mean, sigma) in HILL.items():
