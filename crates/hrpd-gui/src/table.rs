@@ -215,6 +215,9 @@ pub fn describe(origin: &Origin) -> String {
             };
             format!("{what} of {pattern} from {}", path.display())
         }
+        Command::LoadEnergies { pattern, path, .. } => {
+            format!("energies of {pattern} from {}", path.display())
+        }
         Command::SetLines { pattern, lines } => {
             let lines = lines.iter().map(crate::model::line_text);
             let lines = lines.collect::<Vec<_>>().join("; ");

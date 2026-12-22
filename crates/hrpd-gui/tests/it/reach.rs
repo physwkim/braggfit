@@ -81,6 +81,14 @@ fn saved(folder: &Path) -> PathBuf {
     path
 }
 
+fn load_energies(screen: &mut Screen, file: &Path) {
+    screen.reach("Load energies…");
+    screen.click("Load energies…");
+    screen.settle();
+    screen.enter("angle of the detector", "14");
+    loads(screen, "Choose the energies…", file);
+}
+
 fn body(screen: &mut Screen) {
     for (field, text) in [
         ("name", "so"),
@@ -289,6 +297,12 @@ fn every_command_has_a_widget() {
     screen.until("distances", |s| s.session().place().geometry.is_some());
     reached.insert("geometry".into());
     loads(&mut screen, "Add from CIF…", &cif);
+    screen.click("pattern");
+    screen.click("second");
+    screen.settle();
+    let lines = (0..600).map(|i| format!("{:.2} 5\n", 20.0 + 0.1 * f64::from(i)));
+    let energies = write("energies.xy", &lines.collect::<String>());
+    load_energies(&mut screen, &energies);
 
     let session = screen.session();
     assert_every_field_was_changed(&session.view().history);
@@ -360,6 +374,10 @@ fn every_correction_shape_and_background_has_a_widget() {
                 times.push(example);
                 continue;
             }
+            // It comes with its data.
+            if kind == "energy_dispersive" {
+                continue;
+            }
             chooses(&mut screen, button, &example_name(&example));
             note(&screen);
             if matches!(kind, "single" | "march" | "line_widths") {
@@ -404,6 +422,13 @@ fn every_correction_shape_and_background_has_a_widget() {
         chooses(&mut screen, "Add correction", &example_name(&example));
         note(&screen);
     }
+    let mut screen = Screen::opened("kinds", &path, SIZES[0]);
+    screen.click("Model");
+    let lines = (0..600).map(|i| format!("{:.2} 5\n", 20.0 + 0.1 * f64::from(i)));
+    let file = folder.join("energies.xy");
+    std::fs::write(&file, lines.collect::<String>()).unwrap();
+    load_energies(&mut screen, &file);
+    note(&screen);
     assert_eq!(
         reached,
         [

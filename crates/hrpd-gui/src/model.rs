@@ -131,18 +131,29 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
     let axis = Axis::of(&member.setup);
     let angles = &member.setup.data.two_theta;
     let range = [angles.first(), angles.last()].map(|angle| angle.copied().unwrap_or(0.0));
-    for places in ["/points/points", "/time_of_flight/spectrum/table"] {
+    for places in [
+        "/points/points",
+        "/time_of_flight/spectrum/table",
+        "/energy_dispersive/spectrum",
+        "/energy_dispersive/absorption/coefficients",
+    ] {
         if let Some(Value::Array(nodes)) = example.pointer_mut(places) {
-            let last = (nodes.len() - 1) as f64;
-            for (index, node) in nodes.iter_mut().enumerate() {
-                let share = index as f64 / last;
-                node[0] = json!(match index {
-                    0 => range[0],
-                    _ if share == 1.0 => range[1],
-                    _ => axis.round(range[0] + (range[1] - range[0]) * share),
+            let of = |node: &Value| node[0].as_f64().unwrap_or(0.0);
+            let [first, last] = [of(&nodes[0]), of(&nodes[nodes.len() - 1])];
+            for node in nodes {
+                let share = (of(node) - first) / (last - first);
+                node[0] = json!(match share {
+                    0.0 => range[0],
+                    1.0 => range[1],
+                    share => axis.round(range[0] + (range[1] - range[0]) * share),
                 });
             }
         }
+    }
+    if axis != Axis::Angle
+        && let Some(Value::Array(shifts)) = example.pointer_mut("/hkl_shifts/shifts")
+    {
+        shifts.retain(|shift| shift.get("cosine").is_none() && shift.get("sine").is_none());
     }
     if let Some(covered) = example.pointer_mut("/time_of_flight/spectrum/coefficients/range") {
         *covered = json!(range);
@@ -189,6 +200,20 @@ pub fn replaced(list: &[Value], index: usize, spec: Value) -> Vec<Value> {
     let mut list = list.to_vec();
     list[index] = spec;
     list
+}
+
+/// Whether an example has a meaning in `member`.
+pub fn offered(example: &Value, member: &Member) -> bool {
+    let axis = Axis::of(&member.setup);
+    match crate::forms::kind(example) {
+        // A pattern of angles becomes one of times with its data.
+        "time_of_flight" => axis != Axis::Energy && !hrpd_project::are_angles(&member.setup.data),
+        "energy_dispersive" => false,
+        "debye" => axis == Axis::Angle,
+        // Of which only some have none.
+        "hkl_shifts" => true,
+        _ => serde_json::from_value(example.clone()).map_or(true, |term| axis.takes(&term)),
+    }
 }
 
 /// Name of an example among others of its kind.

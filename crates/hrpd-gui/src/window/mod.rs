@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use egui::{
     Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, Ui, ViewportCommand,
 };
-use hrpd_engine::{Amount, TimeOfFlight};
+use hrpd_engine::{Amount, EnergyDispersive, TimeOfFlight};
 use hrpd_mcp::Reader;
 use hrpd_project::{Command, Method};
 
@@ -32,6 +32,13 @@ use crate::{cells, summary, table};
 use desk::{Desk, colored, name};
 
 /// What files are asked for.
+/// What gives data that are not angles.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Detector {
+    Times(Box<TimeOfFlight>),
+    Energies(EnergyDispersive),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Purpose {
     Open,
@@ -46,8 +53,8 @@ pub enum Purpose {
         pattern: String,
         min: Option<f64>,
         max: Option<f64>,
-        /// The bank of times of flight.
-        bank: Option<Box<TimeOfFlight>>,
+        /// Of data that are not angles.
+        detector: Option<Detector>,
     },
     Resolution {
         pattern: String,
@@ -299,13 +306,29 @@ impl App {
                 pattern,
                 min,
                 max,
-                bank,
-            } => change(Command::LoadData {
-                pattern,
-                path,
-                min,
-                max,
-                time_of_flight: bank.map(|bank| *bank),
+                detector,
+            } => change(match detector {
+                Some(Detector::Energies(detector)) => Command::LoadEnergies {
+                    pattern,
+                    path,
+                    min,
+                    max,
+                    detector,
+                },
+                Some(Detector::Times(bank)) => Command::LoadData {
+                    pattern,
+                    path,
+                    min,
+                    max,
+                    time_of_flight: Some(*bank),
+                },
+                None => Command::LoadData {
+                    pattern,
+                    path,
+                    min,
+                    max,
+                    time_of_flight: None,
+                },
             }),
             Purpose::Resolution { pattern, res, bank } => change(Command::LoadResolution {
                 pattern,

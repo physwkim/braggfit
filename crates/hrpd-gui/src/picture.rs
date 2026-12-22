@@ -283,6 +283,8 @@ mod tests {
         assert_eq!(angles(20.0, 20.00001), None);
         let times = marked(Axis::Time, 9000.0, 8000.12344);
         assert_eq!(times, Some([8000.12, 9000.0]));
+        let energies = marked(Axis::Energy, 41.5, 40.12344);
+        assert_eq!(energies, Some([40.1234, 41.5]));
     }
 
     #[test]
@@ -359,6 +361,14 @@ mod tests {
         assert_eq!(
             read(&times, &rows, Some(1.5), 19.0),
             "time 19.00 µs   d 1.50000 Å   nearest a (2 0 0) at 20.00 µs"
+        );
+        let energies = Observed {
+            axis: Axis::Energy,
+            ..Observed::default()
+        };
+        assert_eq!(
+            read(&energies, &rows, Some(1.5), 19.0),
+            "energy 19.0000 keV   d 1.50000 Å   nearest a (2 0 0) at 20.0000 keV"
         );
     }
 

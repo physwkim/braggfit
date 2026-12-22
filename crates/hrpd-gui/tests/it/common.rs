@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hrpd_engine::{
-    Experiment, IncidentSpectrum, Line, Member, Phase, PulseShape, Radiation, Sampling, Setup,
-    TermSpec, TimeOfFlight, Weighting,
+    EnergyDispersive, Experiment, IncidentSpectrum, Line, Member, Phase, PulseShape, Radiation,
+    Sampling, Setup, TermSpec, TimeOfFlight, Weighting,
 };
 use hrpd_gui::session::{Serving, Session};
 use hrpd_io::Pattern;
@@ -77,6 +77,23 @@ pub fn times() -> Project {
         ..TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack)
     };
     setup.terms = vec![TermSpec::TimeOfFlight(bank).build(&setup.phases).unwrap()];
+    Project::new(filled(setup)).unwrap()
+}
+
+/// Energies from 15 to 78 keV in a detector at 14°.
+pub fn energies() -> Project {
+    let mut setup = setup(2100, 1.0);
+    setup.data = Arc::new(Pattern {
+        two_theta: (0..2100).map(|i| 15.0 + 0.03 * f64::from(i)).collect(),
+        intensity: vec![1.0; 2100],
+        sigma: None,
+    });
+    let detector = EnergyDispersive {
+        spectrum: Some(vec![[15.0, 300.0], [35.0, 1000.0], [78.0, 100.0]]),
+        ..EnergyDispersive::new(14.0)
+    };
+    let term = TermSpec::EnergyDispersive(detector);
+    setup.terms = vec![term.build(&setup.phases).unwrap()];
     Project::new(filled(setup)).unwrap()
 }
 

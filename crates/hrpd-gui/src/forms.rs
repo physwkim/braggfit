@@ -135,7 +135,29 @@ pub fn kind(spec: &Value) -> &str {
 }
 
 /// Parts that need not be there and are one of several kinds.
-pub const PARTS: [&str; 2] = ["/time_of_flight/absorption", "/time_of_flight/spectrum"];
+pub const PARTS: [&str; 4] = [
+    "/time_of_flight/absorption",
+    "/time_of_flight/spectrum",
+    "/energy_dispersive/absorption",
+    "/energy_dispersive/spectrum",
+];
+
+/// The kind of such a part, which is its shape where it has one.
+pub fn part_kind(part: &Value) -> &str {
+    match part {
+        Value::Null => "none",
+        Value::Array(_) => "table",
+        part => part["shape"].as_str().unwrap_or_else(|| kind(part)),
+    }
+}
+
+/// `next` in the place of `now`, with the numbers of `now` if only the shape is another.
+pub fn part_after(now: &Value, next: &Value) -> Value {
+    match (now.get("shape"), next.get("shape")) {
+        (Some(_), Some(shape)) => with(now, "/shape", shape.clone()),
+        _ => next.clone(),
+    }
+}
 
 /// The words that a field takes, where they are few.
 pub fn choices(label: &str) -> &'static [&'static str] {
@@ -200,6 +222,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn another_shape_keeps_the_numbers() {
+        let now = json!({ "shape": "plate", "size_mm": 0.7 });
+        let next = json!({ "shape": "cylinder", "size_mm": 0.5 });
+        assert_eq!(part_kind(&now), "plate");
+        let wanted = json!({ "shape": "cylinder", "size_mm": 0.7 });
+        assert_eq!(part_after(&now, &next), wanted);
+        assert_eq!(part_after(&json!(null), &next), next);
+        assert_eq!(part_after(&now, &json!(null)), json!(null));
     }
 
     #[test]

@@ -195,7 +195,8 @@ impl Desk<'_> {
             if leaf.value.is_null() && forms::PARTS.contains(&&*leaf.pointer) {
                 continue;
             }
-            if last == "name" || own("/resolution_file/text") || own("/measured/") {
+            let shape = leaf.pointer == "/energy_dispersive/absorption/shape";
+            if last == "name" || shape || own("/resolution_file/text") || own("/measured/") {
                 continue;
             }
             let kind = forms::kind(spec).replace('_', " ");

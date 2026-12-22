@@ -1,6 +1,7 @@
 use egui::{CollapsingHeader, ScrollArea, Ui};
 use hrpd_engine::{
-    Amount, Line, Member, PulseShape, Radiation, Restraint, Sampling, TimeOfFlight, Weighting,
+    Amount, EnergyDispersive, Line, Member, PulseShape, Radiation, Restraint, Sampling,
+    TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::Command;
@@ -10,14 +11,17 @@ use super::atoms::{Atoms, scattering};
 use super::desk::{Desk, colored, fact, heading, name};
 use super::magnetic::Structures;
 use super::modulated::Waves;
-use super::{Purpose, Request};
+use super::{Detector, Purpose, Request};
 use crate::cells;
 use crate::model::{self, Background};
 
 pub struct Model {
     /// Range that new data are cut to.
     pub range: String,
-    pub bank: BankForm,
+    loads: Option<Loads>,
+    bank: BankForm,
+    /// The scattering angle of the detector of the energies to load.
+    energies: String,
     pub phase_name: String,
     pub resolution: Resolution,
     atoms: Atoms,
@@ -30,13 +34,19 @@ pub struct Resolution {
     pub bank: String,
 }
 
+/// The form that is open for data that are not angles.
+#[derive(Clone, Copy, PartialEq)]
+enum Loads {
+    Times,
+    Energies,
+}
+
 /// The detector bank of the times of flight to load.
-pub struct BankForm {
-    pub open: bool,
-    pub two_theta: String,
-    pub dif_c: String,
-    pub bins: String,
-    pub pulse: PulseShape,
+struct BankForm {
+    two_theta: String,
+    dif_c: String,
+    bins: String,
+    pulse: PulseShape,
 }
 
 const PULSES: [(PulseShape, &str); 3] = [
@@ -102,12 +112,40 @@ impl BankForm {
     }
 }
 
+/// The detector of the energies in a file once that is to be chosen.
+fn energies(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    angle: &mut String,
+) -> Option<Result<EnergyDispersive, String>> {
+    ui.horizontal(|ui| {
+        super::desk::caption(ui, desk.colors, "angle");
+        let edit = egui::TextEdit::singleline(angle).hint_text("2θ in degrees");
+        let response = ui.add(edit.desired_width(150.0));
+        name(ui.ctx(), response.id, "angle of the detector");
+    });
+    let words = "X-rays in keV; the spectrum of the beam and the absorption come afterwards, under \
+                 Corrections";
+    ui.label(colored(words, desk.colors.muted));
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        super::desk::caption(ui, desk.colors, "");
+        if ui.button("Choose the energies…").clicked() {
+            let angle = cells::parse_value(angle.trim())
+                .map_err(|_| format!("angle: “{angle}” is not a number"));
+            chosen = Some(angle.map(EnergyDispersive::new));
+        }
+    });
+    chosen
+}
+
 impl Default for Model {
     fn default() -> Self {
         Self {
             range: String::new(),
+            loads: None,
+            energies: String::new(),
             bank: BankForm {
-                open: false,
                 two_theta: String::new(),
                 dif_c: String::new(),
                 bins: String::new(),
@@ -151,6 +189,10 @@ impl Model {
                     let text = "that of the pulse, under Corrections";
                     ui.label(colored(text, desk.colors.muted));
                 }
+                Axis::Energy => {
+                    let text = "that of the detector: sigma0 to gamma1 in the tab Parameters";
+                    ui.label(colored(text, desk.colors.muted));
+                }
             });
             part("Background").show(ui, |ui| self.background(ui, desk, member, requests));
             part("Corrections").show(ui, |ui| self.corrections(ui, desk, member));
@@ -189,6 +231,7 @@ impl Model {
             let hint = match axis {
                 Axis::Angle => "all, or 10 to 120",
                 Axis::Time => "all, or 5000 to 20000",
+                Axis::Energy => "all, or 20 to 80",
             };
             let edit = edit.hint_text(hint).desired_width(150.0);
             let response = ui.add(edit);
@@ -197,22 +240,39 @@ impl Model {
         if axis == Axis::Angle {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, "");
-                ui.toggle_value(&mut self.bank.open, "Load times of flight…");
+                for (form, text) in [
+                    (Loads::Times, "Load times of flight…"),
+                    (Loads::Energies, "Load energies…"),
+                ] {
+                    let mut open = self.loads == Some(form);
+                    if ui.toggle_value(&mut open, text).clicked() {
+                        self.loads = open.then_some(form);
+                    }
+                }
             });
-            if self.bank.open
-                && let Some(bank) = self.bank.show(ui, desk)
-            {
-                load = Some(bank.map(|bank| Some(Box::new(bank))));
+            let chosen = match self.loads {
+                Some(Loads::Times) => {
+                    let bank = self.bank.show(ui, desk);
+                    bank.map(|bank| bank.map(|bank| Detector::Times(Box::new(bank))))
+                }
+                Some(Loads::Energies) => {
+                    let detector = energies(ui, desk, &mut self.energies);
+                    detector.map(|detector| detector.map(Detector::Energies))
+                }
+                None => None,
+            };
+            if let Some(detector) = chosen {
+                load = Some(detector.map(Some));
             }
         }
-        if let Some(bank) = load {
-            let wanted = bank.and_then(|bank| Ok((bank, model::range(&self.range)?)));
+        if let Some(detector) = load {
+            let wanted = detector.and_then(|detector| Ok((detector, model::range(&self.range)?)));
             requests.push(match wanted {
-                Ok((bank, [min, max])) => Request::Files(Purpose::Data {
+                Ok((detector, [min, max])) => Request::Files(Purpose::Data {
                     pattern: pattern(),
                     min,
                     max,
-                    bank,
+                    detector,
                 }),
                 Err(reason) => Request::Refuse(reason),
             });
@@ -234,22 +294,26 @@ impl Model {
                 radiation,
             }])
         };
-        desk.choice(
-            ui,
-            &key("radiation"),
-            "radiation",
-            &kinds[now],
-            &kinds,
-            |i| {
-                radiation(match i {
-                    0 => Radiation::XRay {
-                        polarization: polarization.unwrap_or(0.5),
-                    },
-                    _ => Radiation::Neutron,
-                })
-            },
-        );
-        if let Some(polarization) = polarization {
+        if axis == Axis::Angle {
+            desk.choice(
+                ui,
+                &key("radiation"),
+                "radiation",
+                &kinds[now],
+                &kinds,
+                |i| {
+                    radiation(match i {
+                        0 => Radiation::XRay {
+                            polarization: polarization.unwrap_or(0.5),
+                        },
+                        _ => Radiation::Neutron,
+                    })
+                },
+            );
+        } else {
+            fact(ui, desk.colors, "radiation", &kinds[now]);
+        }
+        if let Some(polarization) = polarization.filter(|_| axis == Axis::Angle) {
             let shown = cells::number(polarization);
             desk.line(ui, &key("polarization"), "polarization", &shown, |text| {
                 radiation(Radiation::XRay {
@@ -441,16 +505,10 @@ impl Model {
             })
         };
         list(ui, desk, &key, [&now.parts, &[]], &[], parts);
+        let mut offered = view::background_parts();
+        offered.retain(|example| model::offered(example, member));
         ui.horizontal(|ui| {
-            add(
-                ui,
-                desk,
-                "Add part",
-                &now.parts,
-                &view::background_parts(),
-                fitted,
-                parts,
-            );
+            add(ui, desk, "Add part", &now.parts, &offered, fitted, parts);
             if ui.button("Load measured background…").clicked() {
                 requests.push(Request::Files(Purpose::Background {
                     pattern: member.name.clone(),
@@ -470,13 +528,13 @@ impl Model {
         }
         let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
         let fitted = |example: &Value| model::fitted(example, &snapshot, member);
-        // A pattern of angles becomes one of times with its data.
-        let of_times = !hrpd_project::are_angles(&member.setup.data);
         let mut offered = view::corrections();
-        offered.retain(|example| of_times || example.get("time_of_flight").is_none());
-        let banks = offered.iter();
-        let banks = banks.filter(|example| example.get("time_of_flight").is_some());
-        let examples: Vec<Value> = banks.map(fitted).collect();
+        let parted = offered.iter().filter(|example| {
+            let parts = crate::forms::PARTS.iter();
+            parts.clone().any(|part| example.pointer(part).is_some())
+        });
+        let examples: Vec<Value> = parted.map(fitted).collect();
+        offered.retain(|example| model::offered(example, member));
         list(ui, desk, &key, [&now, &examples], &phases, set);
         add(ui, desk, "Add correction", &now, &offered, fitted, set);
     }
@@ -536,7 +594,11 @@ impl Model {
                 }
             } else if index == 0 {
                 ui.label(colored(crate::curves::EXAMPLE, desk.colors.muted));
-                ui.label(colored(crate::curves::ANOMALOUS, desk.colors.muted));
+                let anomalous = match Axis::of(&member.setup) {
+                    Axis::Energy => crate::curves::ANOMALOUS_OF_ENERGIES,
+                    _ => crate::curves::ANOMALOUS,
+                };
+                ui.label(colored(anomalous, desk.colors.muted));
             }
             if phase.magnetic.is_none() {
                 let table = self.magnetic.table.as_ref();
@@ -546,7 +608,8 @@ impl Model {
         let phases = &member.setup.phases;
         let x_rays = member.setup.radiation != Radiation::Neutron;
         // Sizes from before a change to neutrons stop a fit until they are removed.
-        if x_rays && !phases.is_empty() || phases.iter().any(|phase| phase.particle_um.is_some()) {
+        let sized = x_rays && Axis::of(&member.setup) == Axis::Angle;
+        if sized && !phases.is_empty() || phases.iter().any(|phase| phase.particle_um.is_some()) {
             heading(ui, "Microabsorption");
             let key = format!("{}: particles", member.name);
             let shown = model::particles(member);
@@ -709,6 +772,7 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
             let example = match axis {
                 Axis::Angle => "20 to 21.5",
                 Axis::Time => "8000 to 8200",
+                Axis::Energy => "40 to 41.5",
             };
             format!("as {example}, or press exclude above the curves and drag")
         }
@@ -758,6 +822,10 @@ fn list(
         let kind = crate::forms::kind(spec).replace('_', " ");
         ui.horizontal(|ui| {
             heading(ui, &kind);
+            // It goes with its data.
+            if kind == "energy dispersive" {
+                return;
+            }
             let remove = ui.button("Remove");
             name(ui.ctx(), remove.id, &format!("Remove {kind}"));
             if remove.clicked() {
@@ -775,15 +843,13 @@ fn list(
             let known = examples.iter().filter_map(|one| one.pointer(pointer));
             let mut known: Vec<Value> = known.filter(|part| !part.is_null()).cloned().collect();
             known.insert(0, Value::Null);
-            let word = |part: &Value| match part {
-                Value::Null => "none".to_owned(),
-                part => crate::forms::kind(part).to_owned(),
-            };
+            let word = |part: &Value| crate::forms::part_kind(part).to_owned();
             let words: Vec<String> = known.iter().map(word).collect();
             let label = pointer.rsplit('/').next().unwrap_or_default();
             let field = format!("{key}{pointer} kind");
             desk.choice(ui, &field, label, &word(now), &words, |chosen| {
-                changed(crate::forms::with(spec, pointer, known[chosen].clone()))
+                let part = crate::forms::part_after(now, &known[chosen]);
+                changed(crate::forms::with(spec, pointer, part))
             });
         }
         desk.form(ui, &key, spec, phases, changed);

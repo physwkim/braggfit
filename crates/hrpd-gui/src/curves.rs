@@ -13,6 +13,8 @@ pub const LENGTH: &str = "O1: 5.803 is a scattering length in fm; Gd1: 6.5 - 13.
 pub const ANOMALOUS: &str = "Pb1: -4 8.5 is f′ and f″ in electrons for every emission line; \
                              Pb1: -4 8.5, -3.9 8.4 has a pair for each line";
 
+pub const ANOMALOUS_OF_ENERGIES: &str = "Pb1: -4 8.5 is f′ and f″ in electrons at every energy";
+
 pub fn anomalous_text(label: &str, by_line: &[[f64; 2]]) -> String {
     format!("{label}: {}", pairs_text(by_line))
 }
