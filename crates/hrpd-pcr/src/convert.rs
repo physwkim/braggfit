@@ -1712,6 +1712,23 @@ fn refine_cell(
             links.set(format!("{phase}/{name}"), params[row].item.value.get());
         }
         if let Some(row) = moved.into_iter().find(|&row| links.refines(params[row])) {
+            // The codewords move 1/d² = Ah² + … + Fhk: with F as A and B, 120° stays.
+            let edges = [0, 1, 2].map(|i| params[i]);
+            let shares = |p: &Param| p.item.parameter() == params[row].item.parameter();
+            if row >= 3 && edges.iter().any(shares) {
+                let beside: Vec<&Param> =
+                    (0..3).filter(|i| i + 3 != row).map(|i| &edges[i]).collect();
+                let is_kept = params[row].item.value.get() == 120.0
+                    && beside[0].item.value == beside[1].item.value
+                    && beside
+                        .iter()
+                        .all(|p| shares(p) && p.item.multiplier() == params[row].item.multiplier());
+                if !is_kept {
+                    let reason = "shares its codeword with an edge of the cell; it stays fixed";
+                    log.drop(params[row].line, name, reason);
+                }
+                continue;
+            }
             links.refine(
                 format!("{phase}/{name}"),
                 params[row],

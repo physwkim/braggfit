@@ -1361,3 +1361,21 @@ fn layer_command_is_said_to_spoil_the_comparison() {
     assert!(convert("LAYER_C 10").contains("cannot be compared"));
     assert!(!convert("SAME_Biso O -0.93").contains("cannot be compared"));
 }
+
+/// The codewords move 1/d² = Ah² + … + Fhk, in which F = A = B keeps a hexagonal cell.
+#[test]
+fn an_angle_with_the_codeword_of_an_edge_does_not_follow_it() {
+    const HEXAGONAL: &str = "  141.00000  141.00000  151.00000    0.00000    0.00000  141.00000";
+    let two = include_str!("data/two-phases.pcr");
+    let two = &with(two, "P 63 m c", "P -1");
+    let kept = project(two);
+    let parameters = kept.toml["parameters"].as_table().unwrap();
+    assert!(parameters.contains_key("Hexagonal/a"));
+    assert!(!parameters.contains_key("Hexagonal/gamma"));
+    let other = with(
+        two,
+        HEXAGONAL,
+        &HEXAGONAL.replace("0.00000  141.00000", "0.00000  140.50000"),
+    );
+    assert!(refusal(&other).contains("shares its codeword with an edge"));
+}
