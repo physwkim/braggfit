@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Anomalous, Capillary, EngineError, Experiment, Formula, Line, March, Member, PeakShape, Phase,
-    Plate, Radiation, Roughness, Sampling, Setup, State, Term, TextureAxis, Weighting,
+    Anomalous, Background, Capillary, Debye, EngineError, Experiment, ExtraSize, Formula,
+    Harmonics, HklShift, HklShifts, Interpolation, Line, March, Measured, Member, PeakShape, Phase,
+    Plate, Points, Radiation, ResolutionFile, Roughness, Sampling, Setup, Size, SizeShape, State,
+    Strain, Term, TextureAxis, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Command, Project};
@@ -21,6 +23,7 @@ pub struct Input {
     data: Option<Data>,
     instrument: Option<Instrument>,
     specimen: Option<Specimen>,
+    background: Option<BackgroundEntry>,
     #[serde(default, rename = "pattern")]
     patterns: Vec<PatternFile>,
     #[serde(default)]
@@ -46,6 +49,7 @@ struct PatternFile {
     specimen: Option<Specimen>,
     /// In place of that of the model.
     background_terms: Option<usize>,
+    background: Option<BackgroundEntry>,
     /// By phase, in place of that of the phase.
     #[serde(default)]
     anomalous: BTreeMap<String, AnomalousEntry>,
@@ -64,6 +68,7 @@ struct Own<'a> {
     instrument: &'a Instrument,
     specimen: Option<&'a Specimen>,
     background_terms: usize,
+    background: Option<&'a BackgroundEntry>,
     anomalous: Option<&'a BTreeMap<String, AnomalousEntry>>,
     shapes: Option<&'a BTreeMap<String, PeakShape>>,
 }
@@ -136,6 +141,73 @@ struct Instrument {
     axial: Option<[f64; 2]>,
     radius_mm: Option<f64>,
     shape: Option<PeakShape>,
+    resolution: Option<ResolutionEntry>,
+}
+
+/// Widths of the instrument, on top of those of the sample.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResolutionEntry {
+    file: PathBuf,
+    /// The number that says how to read the file.
+    res: i32,
+    /// From 0.
+    #[serde(default)]
+    bank: usize,
+    /// Those that the two sets of constants belong to, if the file does not say.
+    wavelengths: Option<[f64; 2]>,
+}
+
+impl ResolutionEntry {
+    fn read(&self, directory: &Path) -> Result<ResolutionFile, Error> {
+        let path = directory.join(&self.file);
+        let named = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+        let text = std::fs::read_to_string(&path).map_err(|error| named(&error))?;
+        let file = ResolutionFile::new(&text, self.res, self.bank, self.wavelengths);
+        file.map_err(|error| named(&error).into())
+    }
+}
+
+/// On top of the polynomial.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackgroundEntry {
+    /// 2θ and height; adds `pattern/background/point1`, …
+    points: Option<Vec<[f64; 2]>>,
+    /// Between the points; linear without it.
+    interpolation: Option<Interpolation>,
+    /// Between the atoms of an amorphous part (Å); adds `pattern/background/debye1` and
+    /// `…/distance1`, …
+    distances: Option<Vec<f64>>,
+    /// A measured one; adds `pattern/background/file_scale`, …
+    file: Option<PathBuf>,
+    /// Shortest wave, in points, that a Fourier filter takes from what the fit leaves.
+    filter: Option<usize>,
+}
+
+impl BackgroundEntry {
+    fn parts(&self, wavelength: f64, directory: &Path) -> Result<Vec<Arc<dyn Background>>, Error> {
+        let mut parts: Vec<Arc<dyn Background>> = Vec::new();
+        match (&self.points, self.interpolation) {
+            (Some(points), given) => {
+                let interpolation = given.unwrap_or(Interpolation::Linear);
+                parts.push(Arc::new(Points::new(points, interpolation)?));
+            }
+            (None, Some(_)) => {
+                return Err("the interpolation of the background needs points".into());
+            }
+            (None, None) => {}
+        }
+        if let Some(distances) = &self.distances {
+            parts.push(Arc::new(Debye::new(wavelength, distances)?));
+        }
+        if let Some(file) = &self.file {
+            parts.push(Arc::new(Measured::new(Pattern::read(
+                &directory.join(file),
+            )?)?));
+        }
+        Ok(parts)
+    }
 }
 
 #[derive(Deserialize)]
@@ -299,6 +371,13 @@ struct PhaseFile {
     /// those of the built-in table.
     lengths: Option<BTreeMap<String, f64>>,
     march: Option<MarchEntry>,
+    /// Even degree up to which harmonics describe the preferred orientation.
+    texture_order: Option<usize>,
+    strain: Option<StrainEntry>,
+    size: Option<SizeEntry>,
+    /// Shifts by reflection indices.
+    #[serde(default)]
+    shifts: Vec<HklShift>,
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
@@ -309,6 +388,33 @@ struct PhaseFile {
     particle_um: Option<f64>,
     /// In place of that of the instrument.
     shape: Option<PeakShape>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrainEntry {
+    /// Root mean square Δd/d in every direction to start from.
+    start: f64,
+    /// Lorentzian share.
+    mixing: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SizeEntry {
+    /// In every direction (Å), to start from.
+    diameter: f64,
+    /// Lorentzian share.
+    mixing: f64,
+    /// `{ harmonics = 4 }` or `"quadratic"`; one size without it.
+    #[serde(default = "sphere")]
+    shape: SizeShape,
+    #[serde(default)]
+    extra: Vec<ExtraSize>,
+}
+
+fn sphere() -> SizeShape {
+    SizeShape::Harmonics(0)
 }
 
 #[derive(Deserialize)]
@@ -442,17 +548,40 @@ impl Input {
         if let Some(specimen) = own.specimen {
             terms.extend(specimen.terms(instrument.radius_mm)?);
         }
+        if let Some(resolution) = &instrument.resolution {
+            terms.push(Arc::new(resolution.read(directory)?));
+        }
         let mut phases = phases.to_vec();
         for (index, (entry, phase)) in self.phases.iter().zip(&mut phases).enumerate() {
+            let axis = |field: &str| {
+                let axis = own.specimen.map(Specimen::texture_axis);
+                axis.ok_or_else(|| {
+                    let name = &entry.name;
+                    format!("{name}: {field} needs [specimen.capillary] or [specimen.plate]")
+                })
+            };
+            if let Some(order) = entry.texture_order {
+                let texture = Harmonics::new(index, phase, order, axis("texture_order")?)?;
+                terms.push(Arc::new(texture));
+            }
+            if let Some(StrainEntry { start, mixing }) = entry.strain {
+                terms.push(Arc::new(Strain::new(index, phase, start, mixing)?));
+            }
+            if let Some(size) = &entry.size {
+                let SizeEntry {
+                    diameter,
+                    mixing,
+                    shape,
+                    extra,
+                } = size;
+                let size = Size::new(index, phase, *diameter, *mixing, *shape, extra)?;
+                terms.push(Arc::new(size));
+            }
+            if !entry.shifts.is_empty() {
+                terms.push(Arc::new(HklShifts::new(index, phase, &entry.shifts)?));
+            }
             if let Some(MarchEntry { direction, r }) = entry.march {
-                let Some(specimen) = own.specimen else {
-                    return Err(format!(
-                        "{}: march needs [specimen.capillary] or [specimen.plate]",
-                        phase.name
-                    )
-                    .into());
-                };
-                let axis = specimen.texture_axis();
+                let axis = axis("march")?;
                 terms.push(Arc::new(March::new(index, phase, direction, axis, r)?));
             }
             let shape = own.shapes.and_then(|given| given.get(&entry.name));
@@ -486,19 +615,23 @@ impl Input {
         if weighting.is_some() && data.sigma.is_some() {
             return Err("the data carry their own uncertainties".into());
         }
+        let lines = instrument.lines()?;
+        let parts = own
+            .background
+            .map(|b| b.parts(lines[0].wavelength, directory));
         Ok(Setup {
             data: Arc::new(data),
             sampling: own.data.sampling(),
             weighting,
-            lines: instrument.lines()?,
+            lines,
             radiation: instrument.radiation()?,
             axial: instrument.axial,
             radius_mm: instrument.radius_mm,
             shape: instrument.shape,
             phases,
             background_terms: own.background_terms,
-            background_parts: Vec::new(),
-            background_filter: None,
+            background_parts: parts.transpose()?.unwrap_or_default(),
+            background_filter: own.background.and_then(|b| b.filter),
             max_iterations: self.model.max_iterations,
             terms,
         })
@@ -519,13 +652,20 @@ impl Input {
                 instrument,
                 specimen: self.specimen.as_ref(),
                 background_terms,
+                background: self.background.as_ref(),
                 anomalous: None,
                 shapes: None,
             };
             return Ok(self.setup(&own, &phases, directory)?.into());
         }
-        if self.data.is_some() || self.instrument.is_some() || self.specimen.is_some() {
-            return Err("with [[pattern]], data, instrument and specimen belong to each".into());
+        if self.data.is_some()
+            || self.instrument.is_some()
+            || self.specimen.is_some()
+            || self.background.is_some()
+        {
+            return Err(
+                "with [[pattern]], data, instrument, specimen and background belong to each".into(),
+            );
         }
         let instruments: Vec<&Instrument> = self.patterns.iter().map(|p| &p.instrument).collect();
         self.used_somewhere(&instruments)?;
@@ -535,6 +675,7 @@ impl Input {
                 instrument: &pattern.instrument,
                 specimen: pattern.specimen.as_ref(),
                 background_terms: pattern.background_terms.unwrap_or(background_terms),
+                background: pattern.background.as_ref(),
                 anomalous: Some(&pattern.anomalous),
                 shapes: Some(&pattern.shapes),
             };
@@ -666,6 +807,8 @@ impl Input {
 
 #[cfg(test)]
 mod tests {
+    use hrpd_engine::{HklRule, TermSpec};
+
     use super::*;
 
     fn project(parameters: &str) -> Result<Project, Error> {
@@ -846,6 +989,120 @@ mod tests {
         );
         assert!(names("mu_per_cm = 50.0").is_err());
         assert!(names("thickness_mm = 0.2").is_err());
+    }
+
+    #[test]
+    fn a_phase_has_strain_size_shifts_and_texture() {
+        let of = |entries: &str| {
+            let project = project(entries)?;
+            let snapshot = project.snapshot();
+            Ok::<_, Error>(
+                snapshot.experiment.patterns[0]
+                    .setup
+                    .terms
+                    .iter()
+                    .map(|t| t.spec().unwrap())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let rule = HklRule::new([1, -1, 0], 3, 1).unwrap();
+        let found = of(r#"
+            texture_order = 4
+            strain = { start = 1e-3, mixing = 0.5 }
+            size = { diameter = 500, mixing = 1, shape = { harmonics = 2 }, extra = [
+                { platelet = [0, 0, 1] },
+                { rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } },
+            ] }
+            shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
+            [specimen.capillary]
+            "#)
+        .unwrap();
+        let expected = [
+            TermSpec::Harmonics {
+                phase: 0,
+                order: 4,
+                axis: TextureAxis::Spindle,
+            },
+            TermSpec::Strain {
+                phase: 0,
+                strain: 1.0e-3,
+                mixing: 0.5,
+            },
+            TermSpec::Size {
+                phase: 0,
+                diameter: 500.0,
+                mixing: 1.0,
+                shape: SizeShape::Harmonics(2),
+                extra: vec![ExtraSize::Platelet([0, 0, 1]), ExtraSize::Rule(rule)],
+            },
+            TermSpec::HklShifts {
+                phase: 0,
+                shifts: vec![HklShift::Cosine([0, 0, 1]), HklShift::Form(2)],
+            },
+        ];
+        assert_eq!(found, expected);
+        let error = of("texture_order = 4").unwrap_err().to_string();
+        assert!(
+            error.starts_with("g: texture_order needs [specimen"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_background_has_parts_and_a_filter() {
+        let names = |entries: &str| {
+            let project = project(&format!("[background]\n{entries}"))?;
+            let snapshot = project.snapshot();
+            let filter = snapshot.experiment.patterns[0].setup.background_filter;
+            let names = snapshot
+                .params
+                .keys()
+                .filter_map(|n| n.strip_prefix("pattern/background/"));
+            let names = names
+                .filter(|n| n.parse::<usize>().is_err())
+                .map(str::to_owned);
+            Ok::<_, Error>((names.collect::<Vec<_>>(), filter))
+        };
+        let (found, filter) = names(
+            "points = [[10, 5], [90, 6]]\ninterpolation = \"spline\"\ndistances = [1.6]\n\
+             file = \"tiny.xye\"\nfilter = 80",
+        )
+        .unwrap();
+        let expected = [
+            "debye1",
+            "distance1",
+            "file_offset",
+            "file_scale",
+            "file_shift",
+            "file_stretch",
+            "point1",
+            "point2",
+        ];
+        assert_eq!(
+            (found.as_slice(), filter),
+            (&expected.map(String::from)[..], Some(80))
+        );
+        assert!(names("interpolation = \"linear\"").is_err());
+        assert!(names("file = \"none.xye\"").is_err());
+    }
+
+    #[test]
+    fn an_instrument_has_a_resolution_file() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let read = |file: &str| {
+            let entry = format!("[instrument]\nresolution = {{ file = \"{file}\", res = 1 }}");
+            let text = text.replacen("[instrument]", &entry, 1);
+            toml::from_str::<Input>(&text).unwrap().project(&directory)
+        };
+        let project = read("tiny.irf").unwrap();
+        let terms = &project.snapshot().experiment.patterns[0].setup.terms;
+        assert!(matches!(
+            terms[0].spec(),
+            Some(TermSpec::ResolutionFile { res: 1, .. })
+        ));
+        let error = read("tiny.xye").err().unwrap().to_string();
+        assert!(error.contains("tiny.xye: "), "{error}");
     }
 
     const TWO: &str = r#"

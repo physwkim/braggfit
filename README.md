@@ -83,6 +83,31 @@ is an error if there are none.
 about the surface normal with `[specimen.plate]`, about the capillary axis with `[specimen.capillary]`. So r < 1
 means platelets lying flat on a plate, while platelets along a capillary wall have r > 1.
 
+These keys of `[[phase]]` broaden, shift and weigh reflections by their direction:
+
+```toml
+strain = { start = 1e-3, mixing = 0.5 }      # Stephens (1999): PbSO4/s400, …, PbSO4/strain_mixing
+size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/size_…, PbSO4/size_mixing
+shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
+texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
+```
+
+`mixing` is the Lorentzian share, `start` the strain Δd/d (rms) in every direction to start from. `size` takes `shape = { harmonics = 4 }`
+or `"quadratic"` for a size that depends on the direction, and `extra`, a list of `{ platelet = [0, 0, 1] }`,
+`{ needle = [0, 0, 1] }` and `{ rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } }`. Shifts in 2θ are
+`cosine` and `sine` (of the angle to a lattice vector), `rule` like the one of `extra`, or `form = 2` or 4, a
+form of that degree in h k l. A fit with `texture_order` prints the texture index and the lowest density of the
+distribution, with a warning if that is negative. Terms that act alike must not be free together: `strain` and Y,
+`size` and X or an isotropic P.
+
+`resolution = { file = "instrument.irf", res = 1 }` under `[instrument]` adds the widths of a resolution file to
+those of the sample; `bank` counts from 0, and `wavelengths = [λ1, λ2]` says which lines two sets of constants are for.
+
+`[background]`, or `[pattern.background]` with several patterns, comes on top of the polynomial of
+`background_terms`: `points = [[2θ, height], …]` with `interpolation = "linear"` or `"spline"`, `distances = [1.6]` (Å) for
+the Debye scattering of an amorphous part, `file` for a measured one, and `filter = 400`, which takes from what the
+fit leaves all waves longer than that many points.
+
 `own_widths = true` under `[[phase]]` adds `<phase>/U` to `<phase>/Y` to the widths of the pattern, for phases that
 differ in size or strain. With widths of every phase free, those of the pattern must be fixed.
 

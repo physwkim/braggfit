@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, Experiment, Fraction, Outcome, Phase, RFactors, Radiation, State, Status,
+    Anomalous, Experiment, Fraction, Outcome, Phase, RFactors, Radiation, State, Status, Texture,
 };
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::{
@@ -285,10 +285,21 @@ fn report(outcome: &Outcome) {
         println!("{:<28} {:>16.8}  esd {esd}", value.name, value.value);
     }
     for pattern in &outcome.patterns {
-        if outcome.patterns.len() > 1 && !pattern.fractions.is_empty() {
+        let empty = pattern.fractions.is_empty() && pattern.textures.is_empty();
+        if outcome.patterns.len() > 1 && !empty {
             println!("pattern {}:", pattern.name);
         }
         fractions(&pattern.fractions);
+        for Texture {
+            phase,
+            distribution,
+        } in &pattern.textures
+        {
+            println!(
+                "texture {phase:<24} index {:>7.3}  lowest density {:.3}",
+                distribution.index, distribution.lowest
+            );
+        }
     }
 }
 
