@@ -2180,14 +2180,14 @@ fn atoms(
         };
         let u = match tensor {
             Some(u) => (u[0] + u[1] + u[2]) / 3.0,
-            None => nonnegative(b_unit.of(b), site.biso.line, "Biso", log),
+            None => b_unit.of(b),
         };
         let u_name = format!("{prefix}/uiso");
         let is_isotropic = beta.is_none() && tensor.is_none();
         if is_isotropic {
             links.set(&u_name, u);
         }
-        if is_isotropic && (u > 0.0 || b_unit.of(b) == 0.0) {
+        if is_isotropic {
             if links.refines(site.biso) && links.refines(bov) {
                 log.drop(bov.line, "Bov", "refined together with the Biso of atoms");
             } else {
@@ -2202,6 +2202,8 @@ fn atoms(
             }
         }
         let [x, y, z] = xyz;
+        // PhaseSmith reads no atom whose Uiso is negative; the parameter holds the value.
+        let u = u.max(0.0);
         writeln!(cif, "{label} {kind} {x:?} {y:?} {z:?} {occupancy:?} {u:?}").ok()?;
 
         if setting.is_neutron() {

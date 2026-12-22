@@ -357,11 +357,11 @@ impl Links {
                     continue;
                 }
                 let mut state = "refine = true".to_owned();
-                if i == place {
-                    if let Some(limit) = limit {
-                        state.push_str(&bounds(link, &limit.item));
-                    }
-                } else {
+                match limit.filter(|_| i == place) {
+                    Some(limit) => state.push_str(&bounds(link, &limit.item)),
+                    None => state.push_str(&unlimited(link)),
+                }
+                if i != place {
                     let reason = format!(
                         "{} is refined without its tie to {}",
                         link.name, links[place].name
@@ -404,4 +404,13 @@ fn bounds(link: &Link, limit: &Limit) -> String {
         return String::new();
     }
     format!(", min = {:?}, max = {:?}", a.min(b), a.max(b))
+}
+
+/// The program lets a B that has no limits go below zero, where the engine stops without a `min`.
+fn unlimited(link: &Link) -> String {
+    if link.name.ends_with("/uiso") {
+        format!(", min = {:?}", link.value.min(0.0) - 0.1)
+    } else {
+        String::new()
+    }
 }

@@ -162,6 +162,34 @@ fn displacement_scales_with_the_radius_given() {
     assert!(!p.notes().contains("radius is taken"));
 }
 
+/// The program stops no B at zero; the engine stops one that has no limit of its own.
+#[test]
+fn a_displacement_may_be_below_zero() {
+    let entry = |p: &Project, name: &str, key: &str| {
+        let value = p.entry(name).get(key).map(number);
+        value.map(|u| u / B_TO_U)
+    };
+    let site = "Zr      ZR      0.00000  0.00000  0.00000 ";
+    let below = with(
+        SINGLE,
+        &format!("{site} 0.40000"),
+        &format!("{site}-0.20000"),
+    );
+    let p = project(&below);
+    near(p.value("Cubic/Zr/uiso"), -0.2 * B_TO_U);
+    assert!(entry(&p, "Cubic/Zr/uiso", "min").unwrap() < -0.2);
+    assert_eq!(entry(&p, "Cubic/Y/uiso", "min"), None);
+    assert!(!p.notes().contains("Biso"), "{}", p.notes());
+
+    let p = project(SINGLE);
+    assert!(entry(&p, "Cubic/Zr/uiso", "min").unwrap() < 0.0);
+    assert_eq!(entry(&p, "Cubic/Zr/occ", "min"), None);
+    let limits = "  13    0.3000     0.4500     0.0000    0  Z_O";
+    let own = "   4    0.1000     0.9000     0.0000    0  B_Zr";
+    let p = project(&with(SINGLE, limits, own));
+    near(entry(&p, "Cubic/Zr/uiso", "min").unwrap(), 0.1);
+}
+
 #[test]
 fn codewords_become_free_and_tied_parameters() {
     let p = project(SINGLE);
