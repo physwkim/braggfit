@@ -1065,3 +1065,14 @@ fn restraints_that_a_project_cannot_hold() {
     let short = reasons("Zn O 25 0.0 0.0 0.0 1.989\n");
     assert!(short.contains("numbers are missing"), "{short}");
 }
+
+#[test]
+fn likelihood_weights() {
+    let text = with(
+        SINGLE,
+        "1   1   1   0   0   0   0   0   0   1",
+        "1   1   1   0   1   0   0   0   0   1",
+    );
+    let p = project(&text);
+    assert_eq!(p.toml["data"]["weighting"].as_str(), Some("likelihood"));
+}

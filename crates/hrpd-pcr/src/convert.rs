@@ -443,8 +443,16 @@ fn pattern_tables(
         "[{}]\nfile = \"{measured}\"\nsampling = \"point\"\n",
         setting.table("data")
     );
-    match (setting.pattern.control.item.iwg, &data.observed.sigma) {
+    let control = &setting.pattern.control;
+    if control.item.iwg == 1 && data.observed.intensity.iter().any(|y| *y < 0.0) {
+        let reason = "negative intensities have no likelihood; the weights are those of the data";
+        log.note(control.line, "Iwg", reason);
+    }
+    match (control.item.iwg, &data.observed.sigma) {
         (2, _) => tables.push_str("weighting = \"unit\"\n"),
+        (1, _) if data.observed.intensity.iter().all(|y| *y >= 0.0) => {
+            tables.push_str("weighting = \"likelihood\"\n");
+        }
         (_, None) => tables.push_str("weighting = \"sqrt\"\n"),
         _ => {}
     }
@@ -601,13 +609,6 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
     }
     if control.cor != 0 {
         log.drop(line, "Cor", "a file with intensity corrections");
-    }
-    if control.iwg == 1 {
-        log.note(
-            line,
-            "Iwg",
-            "maximum likelihood weights become those of the data",
-        );
     }
     if !pattern.active.item {
         log.note(
