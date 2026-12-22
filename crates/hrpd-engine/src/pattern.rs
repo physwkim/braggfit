@@ -17,7 +17,9 @@ use phasesmith_workflows::{
 use crate::background::{Curve, fourier_filter};
 use crate::displacement::{self, COMPONENTS, Displacement, INDICES};
 use crate::form_factors::form_factor;
-use crate::model::{DEFAULT_U_ISO, Line, Params, Phase, Setup, State, cell_array, unit_cell};
+use crate::model::{
+    DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
+};
 use crate::sampling::{self, Nodes};
 use crate::shapes::{Analytic, PeakShape};
 use crate::terms::{
@@ -747,6 +749,15 @@ impl<'a> Model<'a> {
             .filter(|p| params[&p.name].state != State::Fixed)
             .filter_map(|p| p.caution.clone())
             .collect()
+    }
+
+    pub fn textures(&self, params: &Params) -> Result<Vec<Texture>, EngineError> {
+        let found = self.terms.textures(&self.values(params)?.terms);
+        let named = found.into_iter().map(|(phase, distribution)| Texture {
+            phase: self.setup.phases[phase].name.clone(),
+            distribution,
+        });
+        Ok(named.collect())
     }
 
     /// Whether a parameter belongs to the structure rather than to the measurement.

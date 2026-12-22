@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
-use crate::model::{Params, Phase, unit_cell};
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Phase, unit_cell};
 use crate::sampling::gauss_legendre;
 use crate::strain::Rotation;
 use crate::terms::{Effect, Parameter, Ray, Term};
@@ -438,7 +440,7 @@ const NEGATIVE: f64 = -1.0e-9;
 
 /// The orientations of the crystallites of a specimen that is the same after any turn about its
 /// texture axis.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Distribution {
     /// Mean square of the density: 1 without texture. Bunge, Texture Analysis in Materials
     /// Science (1982).
@@ -497,20 +499,6 @@ impl Harmonics {
         })
     }
 
-    pub fn distribution(&self, params: &Params) -> Result<Distribution, EngineError> {
-        let value = |name: &String| {
-            let param = params.get(name);
-            let missing = || EngineError::UnknownParameter(name.clone());
-            param.map(|p| p.value).ok_or_else(missing)
-        };
-        let values = self
-            .names
-            .iter()
-            .map(value)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(self.describe(&values))
-    }
-
     fn describe(&self, values: &[f64]) -> Distribution {
         // Eight points to the shortest wave.
         let steps = 4 * self.basis.functions.last().map_or(2, |f| f.l);
@@ -545,6 +533,10 @@ fn along(axis: TextureAxis, l: usize) -> f64 {
 }
 
 impl Term for Harmonics {
+    fn texture(&self, values: &[f64]) -> Option<(usize, Distribution)> {
+        Some((self.phase, self.describe(values)))
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         let parameter = |name: &String| Parameter {
             intensity_only: true,
@@ -824,8 +816,6 @@ mod tests {
             assert_eq!(found.is_negative(), negative, "{found:?}");
             assert!((found.index - 1.0 - c * c).abs() < 1e-12);
         }
-        let missing = texture.distribution(&Params::new()).unwrap_err();
-        assert!(matches!(missing, EngineError::UnknownParameter(_)));
     }
 
     #[test]

@@ -12,7 +12,9 @@ use phasesmith_workflows::CancellationToken;
 use serde::{Deserialize, Serialize};
 
 use crate::displacement;
-use crate::{Anomalous, Background, EngineError, Formula, PeakShape, RFactors, Term, upstream};
+use crate::{
+    Anomalous, Background, Distribution, EngineError, Formula, PeakShape, RFactors, Term, upstream,
+};
 
 pub(crate) const DEFAULT_U_ISO: f64 = 0.005;
 
@@ -380,6 +382,13 @@ pub struct Fraction {
     pub microabsorption: Option<f64>,
 }
 
+/// How the crystallites of a phase lie.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Texture {
+    pub phase: String,
+    pub distribution: Distribution,
+}
+
 /// The fit of one pattern.
 #[derive(Clone, Debug)]
 pub struct Fitted {
@@ -388,6 +397,8 @@ pub struct Fitted {
     pub factors: RFactors,
     /// Empty for a single phase and for a Le Bail fit.
     pub fractions: Vec<Fraction>,
+    /// Of the phases with a [`crate::Harmonics`]; empty for a Le Bail fit.
+    pub textures: Vec<Texture>,
     pub phases: Vec<Phase>,
     pub calculated: Vec<f64>,
     pub background: Vec<f64>,

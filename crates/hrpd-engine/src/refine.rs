@@ -2,7 +2,7 @@
 
 use crate::experiment::{Patterns, Reflections, Stack};
 use crate::fit::{Constraint, End, Point, Problem, Unknown};
-use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Value};
+use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
 use crate::pattern::{Intensities, Model};
 use crate::quantity::Quantities;
 use crate::tie::Resolved;
@@ -74,6 +74,22 @@ pub struct Calculation {
     pub warnings: Vec<String>,
 }
 
+fn texture_warnings(textures: &[Texture]) -> impl Iterator<Item = String> {
+    let negative = textures.iter().filter(|t| t.distribution.is_negative());
+    negative.map(
+        |Texture {
+             phase,
+             distribution,
+         }| {
+            format!(
+                "{phase}: the orientation distribution goes down to {:.2}, and no specimen has a \
+             negative one: use a lower order, or look for another cause of the intensities",
+                distribution.lowest
+            )
+        },
+    )
+}
+
 /// The calculated pattern at the given parameter values, without refinement.
 pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineError> {
     let params = Resolved::new(params)?.params;
@@ -82,6 +98,7 @@ pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineEr
     let mut warnings = model.structure_warnings();
     warnings.extend(model.displacement_warnings(&params)?);
     warnings.extend(model.range_warnings());
+    warnings.extend(texture_warnings(&model.textures(&params)?));
     Ok(Calculation {
         calculated: result.y,
         background: result.background,
@@ -450,9 +467,12 @@ fn refine(
         found.extend(model.cautions(&local));
         found.extend(model.range_warnings());
         let mut fractions = Vec::new();
+        let mut textures = Vec::new();
         if extracted.is_none() {
             found.extend(model.structure_warnings());
             found.extend(model.displacement_warnings(&local)?);
+            textures = model.textures(&local)?;
+            found.extend(texture_warnings(&textures));
             if let Some(quantities) = Quantities::new(part.setup)? {
                 let at = |params: &Params| {
                     let contents = model.contents(&part.local(params)?)?;
@@ -508,6 +528,7 @@ fn refine(
                 fit.active.iter().filter(concerned).count(),
             ),
             fractions,
+            textures,
             phases: model.phases(&local)?,
             calculated: calculated.to_vec(),
             background: background.to_vec(),

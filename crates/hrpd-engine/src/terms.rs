@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Line, Phase, Setup};
 use crate::pattern::execution;
-use crate::{Capillary, EngineError, March, Plate, Radiation, Roughness, TextureAxis, upstream};
+use crate::{
+    Capillary, Distribution, EngineError, March, Plate, Radiation, Roughness, TextureAxis, upstream,
+};
 
 /// Largest axial span, in FWHM, that PhaseSmith's fixed 48-point quadrature of the
 /// Finger-Cox-Jephcoat profile integrates to 0.1 % of the peak height.
@@ -175,6 +177,11 @@ pub trait Term: Debug + Send + Sync {
 
     /// Multiplies the integrated intensity.
     fn intensity(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
+        None
+    }
+
+    /// The position of a phase in [`Setup::phases`] and how its crystallites lie.
+    fn texture(&self, _values: &[f64]) -> Option<(usize, Distribution)> {
         None
     }
 
@@ -370,6 +377,13 @@ impl Terms {
                 None => total,
             }
         })
+    }
+
+    pub fn textures(&self, values: &[f64]) -> Vec<(usize, Distribution)> {
+        let terms = self.terms.iter();
+        terms
+            .filter_map(|(term, own)| term.texture(&values[own.clone()]))
+            .collect()
     }
 
     pub fn shift(&self, ray: &Ray, values: &[f64]) -> Effect {

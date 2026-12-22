@@ -34,7 +34,7 @@ pub use form_factors::form_factor;
 pub use harmonics::{Distribution, Harmonics};
 pub use model::{
     Control, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,
-    Site, State, Status, Step, Value, Weighting,
+    Site, State, Status, Step, Texture, Value, Weighting,
 };
 pub use plate::{Plate, Roughness};
 pub use refine::{

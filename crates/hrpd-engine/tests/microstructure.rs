@@ -11,7 +11,6 @@ fn microstructure_and_texture_refine() {
     let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
     let phase = Phase::from_cif("g", &cif).unwrap();
     let rule = HklRule::new([0, 0, 1], 2, 1).unwrap();
-    let harmonics = Arc::new(Harmonics::new(0, &phase, 2, TextureAxis::ScatteringVector).unwrap());
     let terms: Vec<Arc<dyn Term>> = vec![
         Arc::new(Strain::new(0, &phase, 1.0e-3, 0.3).unwrap()),
         Arc::new(
@@ -26,7 +25,7 @@ fn microstructure_and_texture_refine() {
             .unwrap(),
         ),
         Arc::new(HklShifts::new(0, &phase, &[HklShift::Rule(rule)]).unwrap()),
-        harmonics.clone(),
+        Arc::new(Harmonics::new(0, &phase, 2, TextureAxis::ScatteringVector).unwrap()),
     ];
     let two_theta: Vec<f64> = (0..2000).map(|i| 15.0 + 0.03 * f64::from(i)).collect();
     let mut setup = Setup {
@@ -81,8 +80,22 @@ fn microstructure_and_texture_refine() {
         println!("{name} {off:.1e}");
         assert!(off.abs() < 1e-3 * by.abs(), "{name} {off:e}");
     }
-    let distribution = harmonics.distribution(&outcome.params).unwrap();
+    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    let [
+        Texture {
+            phase,
+            distribution,
+        },
+    ] = &outcome.patterns[0].textures[..]
+    else {
+        panic!("one phase has a texture");
+    };
+    assert_eq!(phase, "g");
     // Functions of mean square 1 add their squares.
     assert!((distribution.index - 1.04).abs() < 1e-4, "{distribution:?}");
-    assert!(!distribution.is_negative());
+
+    truth.get_mut("g/texture_2_0").unwrap().value = 1.5;
+    let warnings = calculate(&setup, &truth).unwrap().warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("g: the orientation distribution"));
 }
