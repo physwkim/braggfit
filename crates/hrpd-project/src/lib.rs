@@ -2,6 +2,7 @@
 //! which [`Project::execute`] carries out; each change adds an immutable [`Snapshot`] to the
 //! history.
 
+pub mod axis;
 mod cut;
 mod file;
 pub mod forms;

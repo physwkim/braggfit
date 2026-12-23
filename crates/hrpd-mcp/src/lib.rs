@@ -8,7 +8,6 @@ use hrpd_engine::State;
 use hrpd_project::Project;
 use rmcp::ServiceExt as _;
 
-mod axis;
 mod bodies;
 mod cif;
 mod curves;

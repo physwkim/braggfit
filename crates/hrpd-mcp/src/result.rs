@@ -4,8 +4,8 @@ use hrpd_engine::{IntensityList, Params, RFactors, State, Status};
 use hrpd_project::{Method, PatternReport, Report, UNEXPLAINED};
 use serde::Serialize;
 
-use crate::axis::Axis;
 use crate::curves::{Curves, Region, worst_regions};
+use hrpd_project::axis::Axis;
 pub use hrpd_project::numbers::number;
 use hrpd_project::numbers::with_esd;
 

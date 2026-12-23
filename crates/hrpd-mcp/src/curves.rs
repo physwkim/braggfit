@@ -9,9 +9,9 @@ use hrpd_project::{Snapshot, guarded};
 use phasesmith_crystallography::{PreparedReflectionGenerator, ReflectionRange, UnitCell};
 use serde::Serialize;
 
-use crate::axis::{Axis, Places};
 use crate::magnetic;
 use crate::modulated;
+use hrpd_project::axis::{Axis, Places};
 
 const MAX_CANDIDATES: usize = 20_000_000;
 

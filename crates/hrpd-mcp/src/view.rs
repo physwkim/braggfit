@@ -11,7 +11,6 @@ use hrpd_project::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-pub use crate::axis::{Axis, Places};
 pub use crate::bodies::{Centre, Form, Gathered, bodies, body, examples as example_bodies};
 use crate::cif;
 pub use crate::cif::{operation_text, with_esd};
@@ -28,6 +27,7 @@ pub use crate::result::{
     Factors, Judged, PatternResult, Refined, number, parse_value, problems, state,
 };
 use crate::search;
+pub use hrpd_project::axis::{Axis, Places};
 
 pub fn words(error: ProjectError) -> String {
     match error {
