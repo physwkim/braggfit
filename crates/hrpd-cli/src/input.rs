@@ -1633,6 +1633,7 @@ impl Input {
                 separate.push(pattern);
             }
         }
+        let mut commands = Vec::new();
         for name in snapshot.params.keys().chain(separate) {
             let Some(entry) = self.entry(name)? else {
                 continue;
@@ -1642,10 +1643,10 @@ impl Input {
                 continue;
             }
             if let Some(value) = entry.value {
-                project.execute(Command::Set {
+                commands.push(Command::Set {
                     name: name.clone(),
                     value,
-                })?;
+                });
             }
             let state = if let Some(formula) = &entry.tie {
                 if entry.refine || entry.min.is_some() || entry.max.is_some() {
@@ -1663,11 +1664,12 @@ impl Input {
             } else {
                 State::Fixed
             };
-            project.execute(Command::SetState {
+            commands.push(Command::SetState {
                 name: name.clone(),
                 state,
-            })?;
+            });
         }
+        project.change(Caller::default(), commands)?;
         if !self.restraints.is_empty() {
             let restraints = self.restraints.iter();
             let restraints = restraints.map(|own| own.read(&self.phases, &project));
@@ -1754,6 +1756,20 @@ mod tests {
             input.free_stage(&project, stage)?;
         }
         Ok(project)
+    }
+
+    #[test]
+    fn the_entries_of_an_input_are_undone_together() {
+        let project = project(
+            "[parameters]\n\"pattern/zero\" = 0.02\n\"g/scale\" = { value = 3.0, refine = true }",
+        );
+        let project = project.unwrap();
+        let mut undone = 0;
+        while project.execute(Command::Undo).is_ok() {
+            undone += 1;
+        }
+        assert_eq!(undone, 1);
+        assert_eq!(project.snapshot().params["pattern/zero"].value, 0.0);
     }
 
     #[test]
