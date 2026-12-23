@@ -191,6 +191,9 @@ struct PhaseModel {
     set: Vec<usize>,
     warnings: Vec<String>,
     waves: Option<Waves>,
+    /// How far [`Model::apart`] moves each of [`Waves::own`]: not at all what the refinement
+    /// keeps, and tied ones as their ties say. Empty where nothing is refined.
+    steps: Vec<f64>,
     /// Of the space group. `multiplicity` goes on with the satellites, which are magnetic
     /// or all that a modulated structure has.
     hkl: Vec<[i32; 3]>,
@@ -806,6 +809,7 @@ impl PhaseModel {
             fixed: fixed.transpose()?,
             listed: Vec::new(),
             lacking: Vec::new(),
+            steps: Vec::new(),
             beside: Vec::new(),
             lattice,
             lattice_names,
@@ -1685,6 +1689,27 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// `slopes` gives the derivatives of a parameter by the free ones.
+    pub fn with_steps(mut self, slopes: impl Fn(&str) -> Vec<f64>) -> Self {
+        for (phase, given) in self.phases.iter_mut().zip(&self.setup.phases) {
+            let own = phase.waves.iter().flat_map(|waves| waves.own());
+            let slopes: Vec<_> = own
+                .map(|own| slopes(&format!("{}/{}", given.name, own.name)))
+                .collect();
+            let count = slopes.first().map_or(0, Vec::len);
+            let moving = (0..count).filter(|&free| slopes.iter().any(|by| by[free] != 0.0));
+            let moving: Vec<_> = moving.collect();
+            // Incommensurate with each other, so that no two free parameters make up for another.
+            let step = |by: &Vec<f64>| {
+                let parts = moving.iter().enumerate();
+                let parts = parts.map(|(n, &free)| by[free] * 1.0e-3 / (1.0 + n as f64).sqrt());
+                parts.sum()
+            };
+            phase.steps = slopes.iter().map(step).collect();
+        }
+        self
+    }
+
     /// The reflections the structures put into the data, tails from outside included; of an
     /// extracted phase the ones whose reference line lies inside the data and whose intensity the
     /// data can determine. And the nodes for the peak widths at `params`.
@@ -1791,8 +1816,8 @@ impl<'a> Model<'a> {
         let own = self.own(p, params)?;
         // A refined propagation vector must not take them apart either.
         let mut moved = own.clone();
-        for (i, value) in moved.iter_mut().enumerate() {
-            *value += 1.0e-3 / (1.0 + i as f64).sqrt();
+        for (value, step) in moved.iter_mut().zip(&phase.steps) {
+            *value += step;
         }
         let rotations = phase.lattice.space_group().rotations();
         let key = |q: [f64; 3]| {

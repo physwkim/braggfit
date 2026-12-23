@@ -1,6 +1,6 @@
 //! Patterns refined together, and what a parameter name of the whole means in each of them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::energy::GAIN;
 use crate::known::Known;
@@ -229,6 +229,12 @@ impl<'a> Stack<'a> {
         patterns.check()?;
         let alone = patterns.members.len() == 1;
         let mut parts: Vec<Part> = Vec::new();
+        let now = match reflections {
+            Reflections::None => None,
+            Reflections::Calculated(params) | Reflections::Observed(params) => {
+                Some(Resolved::new(params)?)
+            }
+        };
         for &(name, weight, setup) in &patterns.members {
             let mut part = Part {
                 name,
@@ -239,10 +245,7 @@ impl<'a> Stack<'a> {
                 alone,
                 names: Vec::new(),
             };
-            let params = match reflections {
-                Reflections::None => None,
-                Reflections::Calculated(params) | Reflections::Observed(params) => Some(*params),
-            };
+            let params = now.as_ref().map(|now| &now.params);
             part.names = (part.model.defaults())
                 .map(|(local, _)| {
                     let own = part.own_name(local);
@@ -251,6 +254,10 @@ impl<'a> Stack<'a> {
                     (local.clone(), if shared { local.clone() } else { own })
                 })
                 .collect();
+            if let Some(now) = &now {
+                let names: BTreeMap<_, _> = part.names.iter().cloned().collect();
+                part.model = part.model.with_steps(|local| now.slopes(&names[local]));
+            }
             let model = match reflections {
                 Reflections::None => Ok(part.model),
                 Reflections::Calculated(params) => {

@@ -275,3 +275,88 @@ fn an_extracted_phase_has_satellites_without_atoms() {
         assert!(strong.iter().all(|hkl| hkl[2].fract() != 0.0), "{strong:?}");
     }
 }
+
+/// The areas of a Le Bail fit of satellites alone.
+fn satellites(phase: &Phase, change: impl Fn(&mut Params)) -> Vec<Extracted> {
+    let two_theta: Vec<f64> = (0..2500).map(|i| 5.0 + 0.03 * f64::from(i)).collect();
+    let (mut setup, _) = made(None);
+    setup.data = Arc::new(Pattern {
+        intensity: vec![10.0; two_theta.len()],
+        two_theta,
+        sigma: None,
+    });
+    setup.radiation = Radiation::Neutron;
+    setup.lines = vec![Line::sharp(1.8)];
+    setup.max_iterations = 2;
+    setup.phases = vec![phase.clone()];
+    let mut params = initial_parameters(&setup).unwrap();
+    change(&mut params);
+    let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
+    outcome.patterns[0].extracted.clone()
+}
+
+/// Equivalent satellites lie at one place for as long as the refinement keeps the wave on its axis.
+#[test]
+fn equivalent_satellites_share_an_area_unless_a_refined_wave_parts_them() {
+    let bare = |cell: &str, name: &str| {
+        let text = format!("data_o\n{cell}_symmetry_space_group_name_H-M '{name}'\n");
+        let mut phase = Phase::from_cif_text("o", text.into()).unwrap();
+        phase.lebail = true;
+        phase
+    };
+    let cell = |a: f64, c: f64, gamma: f64| {
+        format!(
+            "_cell_length_a {a}\n_cell_length_b {a}\n_cell_length_c {c}\n\
+             _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma {gamma}\n"
+        )
+    };
+    let wave = |phase: &mut Phase, k: [f64; 3]| {
+        phase.magnetic = Some(Magnetic {
+            nuclear: false,
+            waves: vec![k],
+            operations: Vec::new(),
+            moments: Moments::Atoms(Vec::new()),
+        });
+    };
+    let places = |areas: &[Extracted]| {
+        let places = areas
+            .iter()
+            .map(|own| (own.position * 1.0e6).round() as i64);
+        places.collect::<std::collections::BTreeSet<_>>().len()
+    };
+    let free = |params: &mut Params, name: &str| {
+        params.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    };
+
+    let mut hexagonal = bare(&cell(5.0, 8.0, 120.0), "P 6 2 2");
+    wave(&mut hexagonal, [0.0, 0.0, 0.31]);
+    let areas = satellites(&hexagonal, |params| free(params, "o/kz"));
+    assert_eq!((areas.len(), places(&areas)), (50, 50));
+
+    let mut tetragonal = bare(&cell(5.0, 8.0, 90.0), "P 4 2 2");
+    wave(&mut tetragonal, [0.31, 0.31, 0.0]);
+    let still = satellites(&tetragonal, |_| {}).len();
+    let tied = satellites(&tetragonal, |params| {
+        free(params, "o/kx");
+        params.get_mut("o/ky").unwrap().state = State::Tied(Formula::parse("o/kx").unwrap());
+    });
+    assert_eq!(tied.len(), still);
+    let apart = satellites(&tetragonal, |params| free(params, "o/kx"));
+    assert!(apart.len() > still, "{} and {still}", apart.len());
+
+    // Orders 1 and −1 of a wave that is its own opposite.
+    let triclinic = "_cell_length_a 5\n_cell_length_b 5.5\n_cell_length_c 8\n\
+                     _cell_angle_alpha 88\n_cell_angle_beta 93\n_cell_angle_gamma 97\n";
+    let mut own = bare(triclinic, "P -1");
+    own.modulated = Some(Modulated {
+        operations: vec!["-x1,-x2,-x3,-x4".into()],
+        wave: [0.5, 0.0, 0.5],
+        period: Period::Incommensurate { order: 1 },
+        atoms: Vec::new(),
+    });
+    let areas = satellites(&own, |_| {});
+    assert_eq!(areas.len(), places(&areas));
+}
