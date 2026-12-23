@@ -263,8 +263,14 @@ impl<'a> Weigher<'a> {
     }
 }
 
+const PLAIN: &str = "the weights that follow the calculated pattern were not used: the fit ended \
+                     before them, and its values and R factors are those with the σ of the data";
+
 /// Repeats a fit until the σ of the patterns whose weights [follow](Weighting::follows) are those
 /// of their calculated patterns. The σ stay fixed within a fit: see [`Counts::maximize`].
+///
+/// The first fit has the σ of the data, which a model can fail to converge with that converges
+/// with its own weights: it is only the start, and it need not converge.
 fn weighted(
     patterns: &Patterns,
     params: &Params,
@@ -301,6 +307,7 @@ fn weighted(
         .collect();
     let mut params = params.clone();
     let mut iterations = 0;
+    let mut of_data = true;
     let mut unfinished = None;
     let weigh = |calculated: &[f64]| {
         let own = parts().map(|((_, weigher), own)| weigher.sigma(&calculated[own.clone()]));
@@ -310,12 +317,21 @@ fn weighted(
         for ((i, _), own) in parts() {
             Arc::make_mut(&mut setups[*i].data).sigma = Some(sigma[own.clone()].to_vec());
         }
+        unfinished = None;
+        let start = std::mem::take(&mut of_data);
         let control = control.following(iterations);
         let outcome = fit(&patterns.with_setups(&setups), &params, &control)?;
         iterations = outcome.iterations;
         if outcome.status != Status::Converged {
-            unfinished = Some(outcome);
-            return Err(EngineError::Unsupported("the fit has not converged".into()));
+            let last = !start || outcome.status == Status::Cancelled;
+            let mut kept = outcome.clone();
+            if start {
+                kept.warnings.push(PLAIN.into());
+            }
+            unfinished = Some(kept);
+            if last {
+                return Err(EngineError::Unsupported("the fit has not converged".into()));
+            }
         }
         params.clone_from(&outcome.params);
         let calculated = (chosen.iter()).map(|(i, _)| &outcome.patterns[*i].calculated[..]);

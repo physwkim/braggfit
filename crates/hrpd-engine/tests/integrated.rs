@@ -523,6 +523,62 @@ fn shelx_weights_of_the_result(c: f64, d: f64, e: f64) {
     }
 }
 
+/// The σ of the data are only the start: a fit that does not converge with them goes on.
+#[test]
+fn shelx_weights_are_used_after_a_first_fit_that_does_not_converge() {
+    let noisy = |weighting| {
+        let (mut experiment, params, _) = prepared(Experiment::from(twinned()));
+        let mut normal = normals(79);
+        let setup = &mut experiment.patterns[0].setup;
+        setup.weighting = weighting;
+        let data = Arc::make_mut(&mut setup.data);
+        for (y, sigma) in data.intensity.iter_mut().zip(data.sigma.as_ref().unwrap()) {
+            *y += sigma * normal();
+        }
+        (experiment, params)
+    };
+    let (mut plain, params) = noisy(None);
+    let control = Control::default();
+    let needed = rietveld(&plain, &params, &control).unwrap().iterations;
+    let limit = needed - 1;
+    plain.patterns[0].setup.max_iterations = limit;
+    let stopped = Status::NotConverged("max_iterations".into());
+    assert_eq!(rietveld(&plain, &params, &control).unwrap().status, stopped);
+
+    let (mut own, params) = noisy(Some(shelx(0.05, [0.0; 3], 0.4)));
+    let whole = rietveld(&own, &params, &control).unwrap();
+    own.patterns[0].setup.max_iterations = limit;
+    let found = rietveld(&own, &params, &control).unwrap();
+    assert_eq!(found.status, Status::Converged);
+    assert_eq!(found.warnings, whole.warnings);
+    for value in &found.values {
+        let wanted = fitted(&whole, &value.name);
+        let off = (value.value - wanted.value).abs();
+        assert!(off < 1.0e-3 * value.esd.unwrap(), "{value:?} {wanted:?}");
+    }
+
+    let told = |outcome: &Outcome| {
+        let mut warnings = outcome.warnings.iter();
+        warnings.any(|own| own.contains("were not used"))
+    };
+    let cancelled = Control::default();
+    cancelled.cancel();
+    let outcome = rietveld(&own, &params, &cancelled).unwrap();
+    assert_eq!(outcome.status, Status::Cancelled);
+    assert!(told(&outcome) && !told(&found));
+
+    // The second fit ends at the limit too, with the weights of the first one's pattern.
+    own.patterns[0].setup.max_iterations = 1;
+    let outcome = rietveld(&own, &params, &control).unwrap();
+    assert_eq!((outcome.status.clone(), outcome.iterations), (stopped, 2));
+    assert!(!told(&outcome));
+
+    // Weights that the unfinished pattern cannot give leave its fit, and say so.
+    own.patterns[0].setup.weighting = Some(shelx(0.0, [0.0, -1.0e9, 0.0], 0.3));
+    let outcome = rietveld(&own, &params, &control).unwrap();
+    assert!(outcome.status != Status::Converged && told(&outcome));
+}
+
 fn shelx(a: f64, [c, d, e]: [f64; 3], f: f64) -> Weighting {
     Weighting::Shelx {
         a,
