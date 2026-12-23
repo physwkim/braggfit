@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Control, EngineError, Experiment, Formula, Line, Member, Outcome, Param, Params, Phase,
-    Radiation, Sampling, Setup, State, Status, Wavelength, Weighting, calculate_all,
-    initial_parameters, lebail, rietveld,
+    Amount, Control, EngineError, Experiment, Formula, Line, Listed, Listing, Member, Outcome,
+    Param, Params, Phase, Radiation, Sampling, Setup, State, Status, Wavelength, Weighting,
+    calculate_all, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -233,6 +233,66 @@ fn le_bail_shares_the_cell() {
     params.get_mut("two/g/scale").unwrap().state = FREE;
     let error = lebail(&both, &params, &Control::default()).unwrap_err();
     assert!(error.to_string().contains("two"), "{error}");
+}
+
+/// The same relative intensities in every pattern, or from the data of one and given in the other.
+#[test]
+fn a_phase_has_its_intensities_from_elsewhere_in_each_pattern() {
+    let (mut both, truth) = exact(Radiation::Neutron);
+    for member in &mut both.patterns {
+        let data = Arc::make_mut(&mut member.setup.data);
+        *data = data.window(14.0, 50.0);
+    }
+    put(&mut both, &truth);
+    let mut still = truth.clone();
+    still.get_mut("g/a").unwrap().state = FREE;
+    let known = lebail(&both, &still, &Control::default()).unwrap().patterns;
+    let given = |i: usize| {
+        let lines = known[i].extracted.iter().map(|own| Listed {
+            hkl: own.hkl.map(|index| index as i32),
+            multiplicity: own.multiplicity as u32,
+            value: 2.5 * own.area,
+        });
+        Some(Listing {
+            amount: Amount::Area,
+            reflections: lines.collect(),
+        })
+    };
+    both.patterns[1].setup.phases[0].intensities = given(1);
+    let mut all_given = both.clone();
+    all_given.patterns[0].setup.phases[0].intensities = given(0);
+    both.patterns[0].setup.phases[0].lebail = true;
+    for (setup, scales) in [
+        (&both, &["two/g/scale"][..]),
+        (&all_given, &["one/g/scale", "two/g/scale"]),
+    ] {
+        let mut params = initial_parameters(setup).unwrap();
+        for (name, param) in &mut params {
+            if let Some(known) = truth.get(name) {
+                param.value = known.value;
+            }
+        }
+        let cell = ["g/a", "g/b", "g/c", "one/zero", "two/zero"];
+        for name in cell {
+            let param = params.get_mut(name).unwrap();
+            param.value += TRUTH.iter().find(|t| t.0 == name).unwrap().2;
+            param.state = FREE;
+        }
+        for &name in scales {
+            let param = params.get_mut(name).unwrap();
+            (param.value, param.state) = (0.3, FREE);
+        }
+        let outcome = rietveld(setup, &params, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        let expected = cell.iter().map(|name| (*name, truth[*name].value));
+        for (name, value) in expected.chain(scales.iter().map(|name| (*name, 0.4))) {
+            let found = fitted(&outcome, name);
+            let off = (found.value - value).abs() / found.esd.unwrap();
+            assert!(off < 0.5, "{name} {off} {found:?}");
+        }
+        assert_eq!(outcome.patterns[0].extracted.is_empty(), scales.len() == 2);
+        assert!(outcome.patterns[1].extracted.is_empty());
+    }
 }
 
 #[test]
