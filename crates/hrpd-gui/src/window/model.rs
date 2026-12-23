@@ -404,12 +404,14 @@ impl Part {
                     || phase.particle_um.is_some()
                     || !phase.symmetry().is_empty()
             }),
-            Self::Scattering => any(|phase| {
-                phase.anomalous.table
-                    || !phase.anomalous.sites.is_empty()
-                    || !phase.form_factors.is_empty()
-                    || !phase.lengths.is_empty()
-            }),
+            Self::Scattering => {
+                setup.radiation == Radiation::Neutron
+                    || any(|phase| {
+                        phase.anomalous.table
+                            || !phase.anomalous.sites.is_empty()
+                            || !phase.form_factors.is_empty()
+                    })
+            }
             Self::Magnetic => setup.radiation == Radiation::Neutron,
             Self::Modulated => any(|phase| phase.modulated.is_some()),
             Self::Restraints => !experiment.restraints.is_empty(),

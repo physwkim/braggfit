@@ -1201,6 +1201,13 @@ impl App {
                     }
                 }
             }
+            let failed = |job: &hrpd_project::JobStatus| {
+                matches!(job.end, Some(hrpd_project::End::Failed(_)))
+            };
+            let refused = shown.curves.is_err() || view.job.as_ref().is_some_and(failed);
+            if shown.lacks_length && refused && ui.button("Give the scattering length").clicked() {
+                self.look_into(Side::Part(Part::Scattering));
+            }
             if wanted != shown.wanted {
                 ui.spinner();
                 ui.label("calculating");

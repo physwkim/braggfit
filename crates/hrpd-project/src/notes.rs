@@ -1,6 +1,6 @@
 //! Which warnings of the engine speak against a result, and which only tell what it rests on.
 
-use hrpd_engine::{Experiment, TabulatedLength, tabulated_length};
+use hrpd_engine::{Experiment, Radiation, TabulatedLength, tabulated_length};
 
 use crate::moments::read_cif;
 
@@ -24,4 +24,20 @@ pub fn sorted(warnings: &[String], experiment: &Experiment) -> (Vec<String>, Vec
         .collect();
     let all = warnings.iter().cloned();
     all.partition(|warning| !disputed.iter().any(|note| warning.ends_with(note)))
+}
+
+/// Whether an atom of a neutron pattern has no length in the table and none of its own, so that
+/// nothing can be calculated from the structure.
+#[must_use]
+pub fn lacks_length(experiment: &Experiment) -> bool {
+    let members = experiment.patterns.iter().map(|member| &member.setup);
+    let neutrons = members.filter(|setup| setup.radiation == Radiation::Neutron);
+    neutrons.flat_map(|setup| &setup.phases).any(|phase| {
+        let sites = read_cif(phase).map_or_else(|_| Vec::new(), |structure| structure.sites);
+        sites.iter().any(|site| {
+            let tabulated = || tabulated_length(&site.element_symbol, site.isotope);
+            !phase.lengths.contains_key(&site.site_id)
+                && matches!(tabulated(), TabulatedLength::Refused(_))
+        })
+    })
 }

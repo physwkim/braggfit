@@ -17,6 +17,7 @@ use hrpd_project::beside::{self, Seen};
 use hrpd_project::control::{Beside, Options};
 use hrpd_project::create::New;
 use hrpd_project::instrument::Given;
+use hrpd_project::notes::lacks_length;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Author, Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search,
@@ -187,6 +188,8 @@ pub struct Shown {
     pub marks: Vec<(String, Result<Rows, String>)>,
     /// The last refinement; `None` before the first.
     pub judged: Option<Result<Judged, String>>,
+    /// Nothing can be calculated from the structure before the length of an atom is given.
+    pub lacks_length: bool,
 }
 
 /// Where the project is kept and who else may reach it.
@@ -597,6 +600,7 @@ fn calculate(project: &Project, shared: &Shared) {
             curves: Err(reason),
             marks: Vec::new(),
             judged: None,
+            lacks_length: false,
             snapshot: project.snapshot(),
         });
         *locked(&shared.shown) = Some(Arc::new(shown));
@@ -619,6 +623,7 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
             snapshot: found.snapshot,
             curves: Ok(found.curves),
             judged: Some(Ok(found.judged)),
+            lacks_length: false,
         };
     }
     let revision = match wanted.source {
@@ -629,6 +634,7 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
     Shown {
         wanted,
         curves: view::curves(project, &snapshot),
+        lacks_length: lacks_length(&snapshot.experiment),
         marks: marks(&snapshot, &snapshot.params),
         judged: found.map(|found| found.map(|found| found.judged)),
         snapshot,

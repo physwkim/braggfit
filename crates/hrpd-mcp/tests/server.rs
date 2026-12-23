@@ -1510,6 +1510,38 @@ fn of_neutrons(element: &str) -> Project {
 }
 
 #[test]
+fn a_length_that_the_table_lacks_is_asked_for_and_given() {
+    let project = of_neutrons("Sm");
+    let place = Place::new("length-lacks", Some(project.clone()));
+    let client = place.client();
+    client
+        .call("export", json!({ "kind": "project", "path": "sm.json" }))
+        .unwrap();
+    let opened = client
+        .call(
+            "open_project",
+            json!({ "path": "sm.json", "base_revision": 1 }),
+        )
+        .unwrap();
+    let base = opened["revision"].as_u64().unwrap();
+    let asks = |text: &str| {
+        assert!(text.contains("scattering length of Sm changes"), "{text}");
+        assert!(text.contains("over MCP as scattering_lengths"), "{text}");
+    };
+    asks(&client.raw("plot", json!({})).unwrap_err());
+    let (_, status) = client.refine(base);
+    assert_eq!(status["state"], "failed", "{status}");
+    asks(&status.to_string());
+
+    let given = json!({ "Pb1": [0.8, -1.65] });
+    let asked = json!({ "base_revision": base, "scattering_lengths": given });
+    let changed = client.call("set_model", asked).unwrap();
+    let (_, status) = client.refine(changed["revision"].as_u64().unwrap());
+    assert_eq!(status["state"], "converged", "{status}");
+    client.raw("plot", json!({})).unwrap();
+}
+
+#[test]
 fn a_disputed_length_is_a_note_and_no_problem() {
     let project = of_neutrons("Ho");
     let place = Place::new("length-disputed", Some(project.clone()));
@@ -1542,6 +1574,65 @@ fn a_disputed_length_is_a_note_and_no_problem() {
         (1, 0),
         "{status}"
     );
+}
+
+#[test]
+fn a_search_asks_for_the_length_that_the_table_lacks() {
+    for (element, asked) in [("Sm", true), ("Ho", false)] {
+        let place = example(&format!("search-{element}"));
+        let folder = place.root.join("project");
+        std::fs::write(folder.join("few.int"), few()).unwrap();
+        for (file, from, to) in [
+            ("search.cif", "Pb Pb ", format!("Pb {element} ")),
+            (
+                "search.toml",
+                "polarization = 0.5",
+                "radiation = \"neutron\"".into(),
+            ),
+            ("search.toml", "anomalous = \"table\"", String::new()),
+            (
+                "search.toml",
+                "options = { runs = 10 }",
+                "intensities = \"few.int\"\noptions = { runs = 1, cycles = 1, temperatures = 2 }"
+                    .into(),
+            ),
+        ] {
+            let path = folder.join(file);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains(from), "{file}: {from}");
+            std::fs::write(&path, text.replace(from, &to)).unwrap();
+        }
+        let client = place.client();
+        let opened = client
+            .call("open_project", json!({ "path": "search.toml" }))
+            .unwrap();
+        let search = |base: &Value| {
+            let mut search = opened["search"].clone();
+            search["base_revision"] = base.clone();
+            let job = client.call("search", search).unwrap()["job"].clone();
+            client.until(job.as_u64().unwrap(), |status| status["state"] != "running")
+        };
+        let mut ended = search(&opened["revision"]);
+        if asked {
+            assert_eq!(ended["state"], "failed", "{ended}");
+            let text = ended.to_string();
+            assert!(text.contains("scattering length of Sm changes"), "{text}");
+            let model = client
+                .call(
+                    "set_model",
+                    json!({
+                        "base_revision": opened["revision"],
+                        "scattering_lengths": { "Pb": [0.8, -1.65] },
+                    }),
+                )
+                .unwrap();
+            ended = search(&model["revision"]);
+        }
+        assert_eq!(ended["state"], "done", "{ended}");
+        let notes = ended["notes"].to_string();
+        assert_eq!(notes.contains("scattering length of Ho"), !asked, "{ended}");
+        assert!(!ended["problems"].to_string().contains("length"), "{ended}");
+    }
 }
 
 fn ions() -> PathBuf {
