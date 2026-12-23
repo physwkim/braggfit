@@ -1254,6 +1254,17 @@ fn profile_matching_needs_no_atoms_and_has_no_scale() {
 }
 
 #[test]
+fn march_coefficient_of_zero_is_no_texture() {
+    let own = "  0.90000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000  0.03000\n   161.00";
+    let of = |new: &str| project(&with(SINGLE, own, &own.replace("  0.90000", new)));
+    near(of("  0.00000").value("Hexagonal/march"), 1.0);
+    assert!(of("  0.00000").is_free("Hexagonal/march"));
+    let fixed = own.replace("  0.90000", "  0.00000").replace("161", "  0");
+    let p = project(&with(SINGLE, own, &fixed));
+    assert!(p.toml["phase"][1].get("march").is_none());
+}
+
+#[test]
 fn profile_matching_beside_a_structure() {
     let from = SINGLE.find("Zn      ZN").unwrap();
     let to = SINGLE.find(" 0.3000000E-03").unwrap();

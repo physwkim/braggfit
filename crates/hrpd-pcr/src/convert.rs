@@ -1436,9 +1436,10 @@ fn march(contribution: &Contribution, nor: i32) -> Option<([Number; 3], Param)> 
     }
     let first = contribution.shape.pref1;
     let axis = contribution.orientation.item;
-    let none = if nor == 0 { 0.0 } else { 1.0 };
-    (first.item.value.get() != none || first.item.is_refined())
-        .then_some(([axis.pr1, axis.pr2, axis.pr3], first))
+    let own = first.item.value.get();
+    // The program takes 0 for 1 in the March function.
+    let is_none = own == 0.0 || nor != 0 && own == 1.0;
+    (!is_none || first.item.is_refined()).then_some(([axis.pr1, axis.pr2, axis.pr3], first))
 }
 
 fn nonnegative(value: f64, line: usize, item: &str, log: &mut Log) -> f64 {
@@ -1716,18 +1717,22 @@ fn structure(
                 "Pr1 Pr2 Pr3",
                 "a direction of preferred orientation not of whole numbers",
             );
-        } else if !(0.1..=10.0).contains(&value(first)) {
+        } else if value(first) != 0.0 && !(0.1..=10.0).contains(&value(first)) {
             log.drop(first.line, "Pref1", "a coefficient outside 0.1 to 10");
         } else {
             let [h, k, l] = direction;
+            let r = if value(first) == 0.0 {
+                1.0
+            } else {
+                value(first)
+            };
             writeln!(
                 toml,
-                "march = {{ direction = [{h}, {k}, {l}], axis = \"scattering_vector\", r = {:?} }}",
-                value(first)
+                "march = {{ direction = [{h}, {k}, {l}], axis = \"scattering_vector\", r = {r:?} }}"
             )
             .ok()?;
             let name = format!("{name}/march");
-            links.set(&name, value(first));
+            links.set(&name, r);
             links.refine(&name, first, Unit::scale(1.0), log);
             let second = contribution.shape.pref2;
             if is_active(second) {
