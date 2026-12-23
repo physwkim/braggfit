@@ -185,6 +185,9 @@ fn axial(member: &Operation, i: usize, j: usize) -> f64 {
     f64::from(determinant * reversed * r[i][j])
 }
 
+/// Part of the largest component by which a moment may miss the site symmetry, as in the engine.
+const ROUNDING: f64 = 2.0e-3;
+
 /// Components along the axes, and codewords that move one of them alone.
 struct Part {
     components: [Param; 3],
@@ -252,6 +255,18 @@ fn refine<const N: usize>(
     links: &mut Links,
     log: &mut Log,
 ) {
+    let values = given.map(|p| p.item.value.get());
+    let largest = values.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+    for (i, name) in names.iter().enumerate() {
+        let made: f64 = (free.iter())
+            .map(|(pivot, direction)| values[*pivot] * direction[i])
+            .sum();
+        if (made - values[i]).abs() > ROUNDING * largest {
+            let reason = format!("{name} = {} where the site leaves {made:.5}", values[i]);
+            log.fatal(given[i].line, "moments", reason);
+            return;
+        }
+    }
     for (i, param) in alone.iter().enumerate() {
         let Some(param) = param else { continue };
         let is_free = |(pivot, direction): &(usize, [f64; N])| {
