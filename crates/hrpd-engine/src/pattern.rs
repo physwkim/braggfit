@@ -2744,7 +2744,7 @@ impl<'a> Model<'a> {
         if let Some(flipping) = self.terms.list().and_then(|list| list.flipping)
             && self.phases[p].waves.is_some()
         {
-            return self.polarized(p, d, params, &flipping);
+            return self.polarized(p, d, params, flipping.field);
         }
         let nuclear = &d[..self.phases[p].hkl.len()];
         let sets = self.phases[p].anomalous.iter();

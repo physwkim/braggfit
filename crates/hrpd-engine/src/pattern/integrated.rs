@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use super::polarized::shares;
 use super::{Arm, Model, Peaks, Structure, Weakened, listed, spacing, value};
 use crate::list::{Component, ListKind};
 use crate::model::Params;
@@ -411,22 +412,27 @@ impl Model<'_> {
             indices.push(self.indices(p, params)?);
             cells.push(self.cell(p, params)?);
         }
-        let is_ratio = self
-            .terms
-            .list()
-            .is_some_and(|list| list.flipping.is_some());
+        let flipping = self.terms.list().and_then(|list| list.flipping);
+        let beams = match &flipping {
+            None => vec![None],
+            Some(own) => vec![
+                Some(own.polarization),
+                Some(-own.polarization * own.flipper),
+            ],
+        };
         let count = self.observed.len();
-        let states = (0..if is_ratio { 2 } else { 1 })
-            .flat_map(|state| (0..count).map(move |point| (state, point)));
-        for (state, point) in states {
+        let points = (beams.iter().enumerate())
+            .flat_map(|(state, &beam)| (0..count).map(move |point| (state, beam, point)));
+        for (state, beam, point) in points {
             for part in &self.observed[point] {
                 let p = part.component.phase;
-                // A phase without moments has one structure for both states of the spin.
-                let set = match structures[p].len() {
-                    2.. if is_ratio => state,
-                    _ => self.phases[p].set[0],
+                let sets: Vec<(usize, f64)> = match beam {
+                    // A phase without moments has one structure for all spins.
+                    Some(polarization) if structures[p].len() > 1 => {
+                        shares(polarization).into_iter().enumerate().collect()
+                    }
+                    _ => vec![(self.phases[p].set[0], 1.0)],
                 };
-                let intensity = &structures[p][set].intensity;
                 for &r in &part.rows {
                     let (hkl, spacing) = (indices[p][r], d[p][r]);
                     let kind = self.kind(p, r);
@@ -445,35 +451,39 @@ impl Model<'_> {
                     };
                     let factor = self.terms.intensity(&ray, &at.terms);
                     let arms = self.part_arms(part, r, &indices[p]);
-                    let Weakened {
-                        factor,
-                        gain,
-                        others,
-                    } = self.extinguish(factor, &ray, (r, &arms), intensity, &at);
-                    let factor =
-                        (self.terms).shared(factor, &part.component, part.is_half, &at.terms);
-                    let tan = (0.5 * ray.two_theta).to_radians().tan();
-                    peaks.point.push(state * count + point);
-                    peaks
-                        .intensity
-                        .push(peaks.scale[p] * factor.value * intensity[r]);
-                    peaks.strength.push(intensity[r]);
-                    peaks.gain.push(gain);
-                    peaks.others.push(others);
-                    peaks.set.push(set);
-                    peaks.owner.push((p, r));
-                    peaks
-                        .d_bragg_d_spacing
-                        .push((-2.0 * tan / spacing).to_degrees());
-                    peaks.d_wave_d_spacing.push(0.0);
-                    peaks.position.push(ray.two_theta);
-                    peaks.shift.push(nothing());
-                    peaks.widths.push(Widths {
-                        variance: nothing(),
-                        lorentzian: nothing(),
-                    });
-                    peaks.ray.push(ray);
-                    peaks.factor.push(factor);
+                    for &(set, share) in &sets {
+                        let intensity = &structures[p][set].intensity;
+                        let Weakened {
+                            factor,
+                            gain,
+                            others,
+                        } = self.extinguish(factor.clone(), &ray, (r, &arms), intensity, &at);
+                        let factor = (self.terms)
+                            .shared(factor, &part.component, part.is_half, &at.terms)
+                            .scaled(share);
+                        let tan = (0.5 * ray.two_theta).to_radians().tan();
+                        peaks.point.push(state * count + point);
+                        peaks
+                            .intensity
+                            .push(peaks.scale[p] * factor.value * intensity[r]);
+                        peaks.strength.push(intensity[r]);
+                        peaks.gain.push(gain);
+                        peaks.others.push(others);
+                        peaks.set.push(set);
+                        peaks.owner.push((p, r));
+                        peaks
+                            .d_bragg_d_spacing
+                            .push((-2.0 * tan / spacing).to_degrees());
+                        peaks.d_wave_d_spacing.push(0.0);
+                        peaks.position.push(ray.two_theta);
+                        peaks.shift.push(nothing());
+                        peaks.widths.push(Widths {
+                            variance: nothing(),
+                            lorentzian: nothing(),
+                        });
+                        peaks.ray.push(ray.clone());
+                        peaks.factor.push(factor);
+                    }
                 }
             }
         }

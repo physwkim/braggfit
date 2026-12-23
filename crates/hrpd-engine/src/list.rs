@@ -56,7 +56,8 @@ fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
 }
 
 /// The beam of polarized neutrons that gives a flipping ratio: the intensity with the spins along
-/// the field over that with the flipper on, each with the extinction of its own. A phase with
+/// the field over that with the flipper on. Extinction acts on each state of the spin by itself,
+/// before the mean over those of a beam that is not fully polarized. A phase with
 /// moments of k = 0 has the interference of the nuclear amplitude with the magnetic one.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

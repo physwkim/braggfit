@@ -156,16 +156,22 @@ fn edges() -> [Vector; 3] {
     [[a, 0.0, 0.0], [b * cg, b * sg, 0.0], [c * cb, c * y, c * z]]
 }
 
-/// |⟨out|A|in⟩|² summed over the spin of the neutron that leaves, for A = N + σ·M⊥ with the phases
-/// of a plane wave exp(ik·r), so with exp(-2πi h·r) for h = k_f - k_i, and the mean over the
-/// spins of a beam of polarization `p` along the field.
-fn intensity(hkl: [i32; 3], p: f64) -> f64 {
+fn reciprocal() -> [Vector; 3] {
     let direct = edges();
     let volume = dot(direct[0], cross(direct[1], direct[2]));
-    let reciprocal: [Vector; 3] = std::array::from_fn(|a| {
-        cross(direct[(a + 1) % 3], direct[(a + 2) % 3]).map(|c| c / volume)
-    });
-    let q = sum(reciprocal, hkl.map(f64::from));
+    std::array::from_fn(|a| cross(direct[(a + 1) % 3], direct[(a + 2) % 3]).map(|c| c / volume))
+}
+
+fn inverse_spacing(hkl: [i32; 3]) -> f64 {
+    let q = sum(reciprocal(), hkl.map(f64::from));
+    dot(q, q).sqrt()
+}
+
+/// |⟨out|A|in⟩|² for a spin along the field and one against it, each kept and turned, with
+/// A = N + σ·M⊥ and the phases of a plane wave exp(ik·r), so with exp(-2πi h·r) for h = k_f - k_i.
+fn channels(hkl: [i32; 3]) -> [[f64; 2]; 2] {
+    let direct = edges();
+    let q = sum(reciprocal(), hkl.map(f64::from));
     let square = dot(q, q);
     let along = unit(q);
     let f = WIDE[0] * (-WIDE[1] * square / 4.0).exp();
@@ -188,11 +194,20 @@ fn intensity(hkl: [i32; 3], p: f64) -> f64 {
     // Of the spin along the field and against it.
     let up = [Complex64::from(1.0 + z), Complex64::new(x, y)];
     let down = [Complex64::new(-x, y), Complex64::from(1.0 + z)];
-    let [up, down] = [up, down].map(|spin| {
-        let size: f64 = spin.iter().map(Complex64::norm_sqr).sum();
-        let out = matrix.map(|row| (row[0] * spin[0] + row[1] * spin[1]).norm_sqr());
-        (out[0] + out[1]) / size
-    });
+    let size = |spin: [Complex64; 2]| spin.iter().map(Complex64::norm_sqr).sum::<f64>();
+    [[up, down], [down, up]].map(|[spin, other]| {
+        let out = matrix.map(|row| row[0] * spin[0] + row[1] * spin[1]);
+        [spin, other].map(|to| {
+            let found = to[0].conj() * out[0] + to[1].conj() * out[1];
+            found.norm_sqr() / (size(spin) * size(to))
+        })
+    })
+}
+
+/// Of a beam of polarization `p` along the field, each part weakened by `y` of its own |F|².
+fn intensity(hkl: [i32; 3], p: f64, y: impl Fn(f64) -> f64) -> f64 {
+    let [up, down] =
+        channels(hkl).map(|parts| parts.map(|part| part * y(part)).iter().sum::<f64>());
     0.5 * ((1.0 + p) * up + (1.0 - p) * down)
 }
 
@@ -203,7 +218,8 @@ fn ratios_are_those_of_spins_on_the_moments() {
         let found = calculate(&setup, &started(&setup)).unwrap().calculated;
         let mut spread = 0.0_f64;
         for (hkl, found) in hkls().into_iter().zip(found) {
-            let truth = intensity(hkl, polarization) / intensity(hkl, -polarization * flipper);
+            let of = |p: f64| intensity(hkl, p, |_| 1.0);
+            let truth = of(polarization) / of(-polarization * flipper);
             assert!(
                 (found / truth - 1.0).abs() < 1.0e-7,
                 "{hkl:?}: {found} for {truth}"
@@ -380,22 +396,38 @@ fn a_fit_finds_the_density_in_the_atoms() {
     }
 }
 
+/// The mean over a beam comes after the extinction, and is not the extinction of a mean.
 #[test]
-fn extinction_draws_a_ratio_towards_one() {
-    let mut setup = setup(beam(1.0, 1.0));
-    let free = calculate(&setup, &started(&setup)).unwrap().calculated;
-    let term = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, 5.0);
-    setup.terms.push(Arc::new(term));
-    let mut params = started(&setup);
-    params.get_mut("g/scale").unwrap().value = 1.0;
-    let weak = calculate(&setup, &params).unwrap().calculated;
-    let mut moved = false;
-    for (free, weak) in free.iter().zip(weak) {
-        assert!(weak.ln().abs() <= free.ln().abs() + 1.0e-12);
-        assert!(weak.ln() * free.ln() >= 0.0);
-        moved |= (weak / free - 1.0).abs() > 0.05;
+fn every_state_of_the_spin_has_its_own_extinction() {
+    const X: f64 = 5.0;
+    for (polarization, flipper) in [(1.0, 1.0), (0.7, 0.85)] {
+        let mut setup = setup(beam(polarization, flipper));
+        let term = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, X);
+        setup.terms.push(Arc::new(term));
+        let found = calculate(&setup, &started(&setup)).unwrap().calculated;
+        let wavelength = setup.lines[0].wavelength;
+        let (up, down) = (polarization, -polarization * flipper);
+        let mut apart = 0.0_f64;
+        for (hkl, found) in hkls().into_iter().zip(found) {
+            let sin = 0.5 * wavelength * inverse_spacing(hkl);
+            let sin_two = 2.0 * sin * (1.0 - sin * sin).sqrt();
+            let y = |square: f64| {
+                let x = 1.0e-3 * X * square * wavelength.powi(3) / sin_two;
+                (1.0 + x).sqrt().recip()
+            };
+            let truth = intensity(hkl, up, y) / intensity(hkl, down, y);
+            assert!(
+                (found / truth - 1.0).abs() < 1.0e-7,
+                "{hkl:?}: {found} for {truth}"
+            );
+            let mixed = |p: f64| {
+                let square = intensity(hkl, p, |_| 1.0);
+                square * y(square)
+            };
+            apart = apart.max((mixed(up) / mixed(down) / truth - 1.0).abs());
+        }
+        assert!(apart > 0.02, "{apart}");
     }
-    assert!(moved);
 }
 
 fn refusal(change: impl Fn(&mut Setup, &mut IntensityList)) -> String {
