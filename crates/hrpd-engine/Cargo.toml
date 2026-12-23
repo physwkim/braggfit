@@ -15,6 +15,7 @@ phasesmith-engine.workspace = true
 phasesmith-execution.workspace = true
 phasesmith-io.workspace = true
 phasesmith-crystallography.workspace = true
+fearless_simd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

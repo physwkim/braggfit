@@ -4,6 +4,8 @@
 use std::f64::consts::{LN_2, PI};
 use std::sync::OnceLock;
 
+use fearless_simd::{Level, dispatch, f64x4, prelude::*};
+
 use crate::sampling::gauss_legendre;
 
 /// Beyond this many FWHM a Gaussian is below 10⁻⁴³ of its height. It is left out there because
@@ -210,6 +212,11 @@ impl Axial {
     }
 
     pub fn at(&self, x: &[f64]) -> Vec<Row> {
+        dispatch!(Level::new(), simd => self.at_with(simd, x))
+    }
+
+    #[inline(always)]
+    fn at_with<S: Simd>(&self, simd: S, x: &[f64]) -> Vec<Row> {
         let mut rows = Vec::with_capacity(x.len());
         for chunk in x.chunks(LANES) {
             let lanes = std::array::from_fn(|i| chunk[i.min(chunk.len() - 1)]);
@@ -218,7 +225,7 @@ impl Axial {
             let nodes = (self.few.as_ref())
                 .filter(|_| distance > self.clear)
                 .unwrap_or(&self.nodes);
-            let mut sums = self.lorentzian(nodes, &lanes);
+            let mut sums = self.lorentzian(simd, nodes, &lanes);
             if distance < GAUSSIAN_REACH * self.fwhm {
                 for (sums, x) in sums.iter_mut().zip(&lanes) {
                     self.add_gaussian(*x, sums);
@@ -229,31 +236,37 @@ impl Axial {
         rows
     }
 
-    fn lorentzian(&self, nodes: &Nodes, x: &[f64; LANES]) -> [Row; LANES] {
+    /// Without fused operations, so that every instruction set gives the same bits.
+    #[inline(always)]
+    fn lorentzian<S: Simd>(&self, simd: S, nodes: &Nodes, x: &[f64; LANES]) -> [Row; LANES] {
         let inverse = 1.0 / self.fwhm;
         let height = 2.0 * inverse / PI;
         let n = nodes.len();
         let (at, share) = (&nodes.at[..n], &nodes.share[..n]);
         let share_by = nodes.share_by.each_ref().map(|by| &by[..n]);
         let moved = &nodes.moved[..n];
-        let mut value = [0.0; LANES];
-        let mut by_position = [0.0; LANES];
-        let mut by = [[0.0; LANES]; 3];
-        let mut squares = [0.0; LANES];
+        let x = f64x4::from_slice(simd, x);
+        let zero = f64x4::splat(simd, 0.0);
+        let mut value = zero;
+        let mut by_position = zero;
+        let mut by = [zero; 3];
+        let mut squares = zero;
         for k in 0..n {
-            for lane in 0..LANES {
-                let u = 2.0 * (x[lane] - at[k]) * inverse;
-                let fall = 1.0 / (1.0 + u * u);
-                let slope = -4.0 * inverse * u * fall * fall;
-                value[lane] += share[k] * fall;
-                squares[lane] += share[k] * fall * fall;
-                by_position[lane] -= share[k] * slope;
-                for i in 0..3 {
-                    by[i][lane] += share_by[i][k] * fall;
-                }
-                by[0][lane] -= moved[k] * slope;
+            let u = (x - at[k]) * 2.0 * inverse;
+            let fall = f64x4::splat(simd, 1.0) / (u * u + 1.0);
+            let slope = u * (-4.0 * inverse) * fall * fall;
+            let part = fall * share[k];
+            value += part;
+            squares += part * fall;
+            by_position -= slope * share[k];
+            for i in 0..3 {
+                by[i] += fall * share_by[i][k];
             }
+            by[0] -= slope * moved[k];
         }
+        let [value, by_position, squares]: [[f64; LANES]; 3] =
+            [value, by_position, squares].map(f64x4::into);
+        let by: [[f64; LANES]; 3] = by.map(f64x4::into);
         std::array::from_fn(|lane| {
             let part = self.eta * height;
             [
@@ -303,6 +316,27 @@ impl Axial {
 mod tests {
     use phasesmith_core::fcj::{FcjGeometry, FcjProfile};
     use phasesmith_core::{TchShape, TchWidths};
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn every_instruction_set_gives_the_same_bits() {
+        let best = Level::new();
+        let levels = [
+            best.as_sse2().map(Level::Sse2),
+            best.as_sse4_2().map(Level::Sse4_2),
+            best.as_avx2().map(Level::Avx2),
+            best.as_avx512().map(Level::Avx512),
+        ];
+        let x: Vec<f64> = (0..1999).map(|i| 19.0 + 1.0e-3 * f64::from(i)).collect();
+        let heights = [0.02, 0.01];
+        let axial = Axial::new(20.1, [20.0, end(20.0, heights)], heights, 0.03, 0.4);
+        let bits = |level: Level| -> Vec<[u64; 7]> {
+            let rows = dispatch!(level, simd => axial.at_with(simd, &x));
+            rows.iter().map(|row| row.map(f64::to_bits)).collect()
+        };
+        let known = bits(levels[0].unwrap());
+        assert!((levels.into_iter().flatten()).all(|level| bits(level) == known));
+    }
 
     use super::*;
 

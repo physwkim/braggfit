@@ -1831,6 +1831,7 @@ dependencies = [
 name = "hrpd-engine"
 version = "0.1.0"
 dependencies = [
+ "fearless_simd",
  "hrpd-io",
  "hrpd-magnetic",
  "phasesmith-core",
