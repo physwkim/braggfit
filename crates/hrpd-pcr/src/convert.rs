@@ -1488,6 +1488,17 @@ fn exact(value: f64) -> f64 {
     }
 }
 
+/// E_tot/mc² of an atom: Lunney, Pearson & Thibault, Rev. Mod. Phys. 75 (2003) 1021, eq. (A4).
+fn binding(z: u8) -> f64 {
+    let z = f64::from(z);
+    (14.4381 * z.powf(2.39) + 1.55468e-6 * z.powf(5.35)) / 510_998.95
+}
+
+/// Kα1, Kα2 or their mean.
+fn is_cobalt(wavelength: f64) -> bool {
+    (1.785..1.796).contains(&wavelength)
+}
+
 /// `TI+4` is Ti4+ in the tables.
 fn species(kind: &str) -> Option<String> {
     let letters: String = kind.chars().take_while(char::is_ascii_alphabetic).collect();
@@ -2235,6 +2246,7 @@ fn atoms(
         .starts_with('R')
         && cell.gamma_deg != 120.0;
     let mut anomalous = Vec::new();
+    let mut from_table: Option<(u8, String)> = None;
     let mut lengths = Vec::new();
     let mut forms = Vec::new();
     let mut tensor_loop = Vec::new();
@@ -2378,8 +2390,24 @@ fn atoms(
             anomalous.push(format!("{label} = [{real:?}, {imaginary:?}]"));
             forms.extend(form.map(|form| format!("{label} = {form}")));
         } else {
-            let reason = "f′ and f″ come from the table of the engine, not of the program";
-            log.note(setting.pattern.optics.line, "scattering factors", reason);
+            let element = kind.trim_end_matches(|c: char| !c.is_alphabetic());
+            let number = xray_species_metadata(element).map(|s| s.atomic_number);
+            from_table = from_table.max(number.map(|z| (z, element.to_owned())));
+        }
+    }
+    if let Some((z, element)) = from_table {
+        let line = setting.pattern.optics.line;
+        let reason = format!(
+            "f′ and f″ come from the table of the engine, not of the program, whose f′ has the \
+             older relativistic term, 5/3 of E_tot/mc²: that alone makes it lower by {:.3} for \
+             {element}, the heaviest such element of {name}",
+            2.0 / 3.0 * binding(z)
+        );
+        log.note(line, "scattering factors", reason);
+        if setting.wavelength().is_some_and(is_cobalt) {
+            let reason = "the program takes f′ and f″ of Cu Kα for Co Kα, the engine those of \
+                          the wavelength itself";
+            log.note(line, "scattering factors", reason);
         }
     }
     if !tensor_loop.is_empty() {
