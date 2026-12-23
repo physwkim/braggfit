@@ -3120,6 +3120,13 @@ impl<'a> Model<'a> {
                 _ => 0.0,
             }
         };
+        // Most columns change only the intensities, and need one of every LOCAL samples.
+        let mut heights = Vec::new();
+        let mut begins = Vec::with_capacity(peaks.owner.len());
+        for peak in 0..peaks.owner.len() {
+            begins.push(heights.len());
+            heights.extend(samples(peak).1.as_chunks::<LOCAL>().0.iter().map(|s| s[0]));
+        }
         let accumulate = |of: usize, chain: &dyn Fn(usize, usize, usize) -> [f64; LOCAL]| {
             let mut values = vec![0.0; points];
             for (peak, &(p, r)) in peaks.owner.iter().enumerate() {
@@ -3131,10 +3138,15 @@ impl<'a> Model<'a> {
                     continue;
                 }
                 let (start, samples) = samples(peak);
-                for (v, s) in values[start..]
-                    .iter_mut()
-                    .zip(samples.as_chunks::<LOCAL>().0)
-                {
+                let samples = samples.as_chunks::<LOCAL>().0;
+                let values = &mut values[start..start + samples.len()];
+                if [d_position, d_angle] == [0.0; 2] {
+                    for (v, height) in values.iter_mut().zip(&heights[begins[peak]..]) {
+                        *v += d_intensity * height;
+                    }
+                    continue;
+                }
+                for (v, s) in values.iter_mut().zip(samples) {
                     *v += d_intensity * s[0] + d_position * s[1] + d_angle * s[2];
                 }
             }
