@@ -936,6 +936,13 @@ fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, 
             refined[&name].value
         )
     }));
+    warnings.extend(fit.still.iter().map(|&unknown| {
+        format!(
+            "{} stays at {}, without an esd: the calculated pattern has no slope in it there, as \
+             where a symmetry makes a step up and a step down the same",
+            free[unknown], fit.values[unknown]
+        )
+    }));
     let extracted = &fit.values[named..];
     let zeros = extracted.iter().filter(|&&value| value <= 0.0).count();
     if zeros > 0 {

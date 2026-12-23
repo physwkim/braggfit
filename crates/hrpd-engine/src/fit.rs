@@ -32,6 +32,8 @@ const LEAST_NEW: f64 = 0.01;
 /// Relative error of a calculated intensity: a position near 100° is rounded by 10⁻¹⁴°, which is
 /// 10⁻¹² of a peak's width. Twice Σ (r/σ)(δy/σ) is then at most twice this times √(χ² Σ (y/σ)²).
 const ROUNDING: f64 = 1.0e-12;
+/// Of an unknown, or of 1 if that is more: how far beside a point without slope the slope is read.
+const BESIDE: f64 = 1.0e-4;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Unknown {
@@ -98,6 +100,15 @@ pub(crate) struct Fit<T> {
     pub active: Vec<usize>,
     /// Unknowns that a limit or a constraint holds where they are.
     pub held: Vec<(usize, Hold)>,
+    /// Unknowns left where nothing calculated has a slope in them, though it has one beside.
+    pub still: Vec<usize>,
+}
+
+/// What lies beside a point where unknowns have no slope.
+struct Beside<T> {
+    lower: Option<(Vec<f64>, Point<T>)>,
+    /// Unknowns with a slope there, as where a symmetry of the model takes it away at the point.
+    sloped: Vec<usize>,
 }
 
 /// ½ sᵀAs - gᵀs over normalized unknowns: A has a unit diagonal, before `ridge`.
@@ -276,6 +287,79 @@ impl Problem<'_> {
         }
     }
 
+    /// Whether a change of the unknown by its own size, or by 1, moves what is calculated by no
+    /// more than rounding. A slope that symmetry cancels is a sum of rounding errors, not 0.
+    fn is_flat(&self, curvature: f64, value: f64, total: f64) -> bool {
+        curvature.sqrt() * value.abs().max(1.0) <= ROUNDING * total.sqrt()
+    }
+
+    /// Next to a stationary value v of one unknown y(v + s) = y(v) + s² a, and a = y'(v + h) / 2h.
+    /// The least squares solution for s² shows where to go; without a positive one v is the best.
+    fn beside<T>(
+        &self,
+        flat: &[usize],
+        unknowns: &[Unknown],
+        values: &[f64],
+        from: &Point<T>,
+        [chi2, total, least]: [f64; 3],
+        evaluate: &mut impl FnMut(&[f64]) -> Result<Point<T>, EngineError>,
+    ) -> Beside<T> {
+        const SHORTER: i32 = 30;
+        let mut lowest = chi2;
+        let mut found = Beside {
+            lower: None,
+            sloped: Vec::new(),
+        };
+        for &i in flat {
+            let [low, high] = unknowns[i].limits;
+            let mut at = |value: f64| {
+                let mut trial = values.to_vec();
+                trial[i] = value;
+                let within = low <= value && value <= high && value != values[i];
+                let point = within.then(|| evaluate(&trial).ok()).flatten()?;
+                Some((trial, point))
+            };
+            for sign in [1.0, -1.0] {
+                let near = sign * BESIDE * values[i].abs().max(1.0);
+                let mut nearer = (0..3).map(|k| near * 0.1f64.powi(k));
+                let Some((h, near)) = nearer.find_map(|h| Some((h, at(values[i] + h)?.1))) else {
+                    continue;
+                };
+                let column = &near.columns[i];
+                let (mut along, mut curvature) = (0.0, 0.0);
+                for (k, slope) in (column.start..).zip(&column.values) {
+                    let slope = slope / self.sigma[k];
+                    along += slope * (self.observed[k] - from.y[k]) / self.sigma[k];
+                    curvature += slope * slope;
+                }
+                if self.is_flat(curvature, values[i], total) {
+                    continue;
+                }
+                if !found.sloped.contains(&i) {
+                    found.sloped.push(i);
+                }
+                let gain = along * along / curvature;
+                if along / h <= 0.0 || gain <= least {
+                    continue;
+                }
+                let step = sign * (2.0 * h * along / curvature).sqrt();
+                let mut steps = (0..SHORTER).map(|k| step * 0.5f64.powi(k));
+                let lower = steps.find_map(|step| {
+                    let (trial, point) = at(values[i] + step)?;
+                    let there = self.chi2(&point.y);
+                    (there < chi2 - least).then_some((there, trial, point))
+                });
+                if let Some((there, trial, point)) = lower
+                    && there < lowest
+                {
+                    lowest = there;
+                    found.lower = Some((trial, point));
+                }
+            }
+        }
+        found
+    }
+
     fn quadratic(
         &self,
         normal: &Normal,
@@ -364,10 +448,7 @@ impl Problem<'_> {
     ) -> Result<Fit<T>, EngineError> {
         let mut values: Vec<f64> = unknowns.iter().map(|u| u.value).collect();
         let mut point = evaluate(&values)?;
-        let mut damping = Damping {
-            value: FIRST_DAMPING,
-            growth: 2.0,
-        };
+        let mut damping = Damping::first();
         let freedom = self.observed.len().saturating_sub(unknowns.len()).max(1) as f64;
         let total = self.chi2(&vec![0.0; self.observed.len()]);
         let mut iterations = 0;
@@ -387,8 +468,10 @@ impl Problem<'_> {
             let constraints = point.constraints.clone();
             let n = unknowns.len();
             let diagonal = |i: usize| normal.matrix[i * n + i];
-            let (mut order, flat): (Vec<usize>, Vec<usize>) =
-                (0..n).partition(|&i| diagonal(i) > 0.0);
+            let (mut order, flat): (Vec<usize>, Vec<usize>) = (0..n).partition(|&i| {
+                diagonal(i) > 0.0
+                    && (unknowns[i].degenerate || !self.is_flat(diagonal(i), values[i], total))
+            });
             // Degenerate unknowns first, so that the pivots of the others are what the data
             // say about them once every intensity is free.
             order.sort_by_key(|&i| (!unknowns[i].degenerate, i));
@@ -400,7 +483,7 @@ impl Problem<'_> {
             } else {
                 1.0
             };
-            let finish = |end: End, newton: Option<&Minimum>, covariance, values, point| {
+            let finish = |end: End, newton: Option<&Minimum>, covariance, values, point, still| {
                 // A fit that stops on the way has not come to all that holds at its minimum.
                 let there =
                     |far: f64| end == End::Converged || far.abs() <= 10.0 * DISTANCE * unit.sqrt();
@@ -447,13 +530,13 @@ impl Problem<'_> {
                         },
                     ),
                     held,
+                    still,
                 }
             };
-            let mut undetermined: Vec<Vec<usize>> = flat
-                .into_iter()
+            let flat: Vec<usize> = (flat.into_iter())
                 .filter(|i| !unknowns[*i].degenerate && !point.idle.contains(i))
-                .map(|i| vec![i])
                 .collect();
+            let mut together: Option<Vec<usize>> = None;
             let start: Vec<Place> = (quadratic.gradient.iter().zip(&quadratic.room))
                 .map(|(gradient, room)| match room {
                     [low, _] if *low >= 0.0 && *gradient <= 0.0 => Place::Low,
@@ -463,8 +546,8 @@ impl Problem<'_> {
                 .collect();
             let newton = match quadratic.minimum(0.0, start.clone()) {
                 Ok(newton) => newton.settled.then_some(newton),
-                Err(together) => {
-                    undetermined.push(together.into_iter().map(|row| order[row]).collect());
+                Err(rows) => {
+                    together = Some(rows.into_iter().map(|row| order[row]).collect());
                     None
                 }
             };
@@ -493,49 +576,80 @@ impl Problem<'_> {
                 })
                 .into_iter()
                 .fold(0.0, f64::max);
-            // Twice the decrease of the quadratic form to its minimum is, without limits,
-            // gᵀA⁻¹g: the squared distance to the minimum in units of σ, a bound on the shift/σ
-            // of every single unknown. The second term is the rounding error of χ² itself.
-            if let Some(minimum) = newton
-                && (distance <= 1.0e-14 * total
-                    || distance <= DISTANCE * DISTANCE * unit && !measured.is_empty())
-            {
-                let covariance = quadratic.covariance(minimum, &scale);
-                let end = match undetermined.is_empty() {
-                    true => End::Converged,
-                    false => End::Undetermined(undetermined),
-                };
-                return Ok(finish(end, newton, covariance, values, point));
-            }
-            if self.control.is_cancelled() {
-                return Ok(finish(End::Cancelled, newton, Vec::new(), values, point));
-            }
-            if iterations == self.max_iterations {
-                let end = match undetermined.is_empty() {
-                    true => End::Iterations,
-                    false => End::Undetermined(undetermined),
-                };
-                return Ok(finish(end, newton, Vec::new(), values, point));
-            }
-            let places = newton.map_or_else(|| start.clone(), |m| m.places.clone());
             let rounding = ROUNDING * (normal.chi2 * total).sqrt();
-            let next = loop {
-                if damping.value > LARGEST_DAMPING {
-                    break None;
+            let next = 'next: {
+                // Twice the decrease of the quadratic form to its minimum is, without limits,
+                // gᵀA⁻¹g: the squared distance to the minimum in units of σ, a bound on the shift/σ
+                // of every single unknown. The second term is the rounding error of χ² itself.
+                if newton.is_some()
+                    && (distance <= 1.0e-14 * total
+                        || distance <= DISTANCE * DISTANCE * unit && !measured.is_empty())
+                {
+                    break 'next Err(End::Converged);
                 }
-                if let Ok(minimum) = bent.minimum(damping.value, places.clone()) {
-                    let step = bent.inside(&minimum.step);
-                    let predicted = bent.gain(&step);
-                    break (!shorter || predicted > rounding).then_some((minimum, step, predicted));
+                if self.control.is_cancelled() {
+                    let still = Vec::new();
+                    return Ok(finish(
+                        End::Cancelled,
+                        newton,
+                        Vec::new(),
+                        values,
+                        point,
+                        still,
+                    ));
                 }
-                damping.raise();
+                if iterations == self.max_iterations {
+                    break 'next Err(End::Iterations);
+                }
+                let places = newton.map_or_else(|| start.clone(), |m| m.places.clone());
+                while damping.value <= LARGEST_DAMPING {
+                    if let Ok(minimum) = bent.minimum(damping.value, places.clone()) {
+                        let step = bent.inside(&minimum.step);
+                        let predicted = bent.gain(&step);
+                        if shorter && predicted <= rounding {
+                            break;
+                        }
+                        break 'next Ok((minimum, step, predicted));
+                    }
+                    damping.raise();
+                }
+                Err(End::Stalled((distance / unit).sqrt()))
             };
-            let Some((minimum, step, predicted)) = next else {
-                let end = match undetermined.is_empty() {
-                    true => End::Stalled((distance / unit).sqrt()),
-                    false => End::Undetermined(undetermined),
-                };
-                return Ok(finish(end, newton, Vec::new(), values, point));
+            let (minimum, step, predicted) = match next {
+                Ok(next) => next,
+                Err(end) => {
+                    let least = (DISTANCE * DISTANCE * unit).max(rounding);
+                    let known = [normal.chi2, total, least];
+                    let beside =
+                        self.beside(&flat, unknowns, &values, &point, known, &mut evaluate);
+                    if let Some(lower) = beside.lower
+                        && iterations < self.max_iterations
+                    {
+                        (values, point) = lower;
+                        (bends, refused) = Default::default();
+                        damping = Damping::first();
+                        shorter = false;
+                        iterations += 1;
+                        normal = self.normal(&point);
+                        report(iterations, normal.chi2);
+                        continue;
+                    }
+                    let covariance = match (&end, newton) {
+                        (End::Converged, Some(minimum)) => quadratic.covariance(minimum, &scale),
+                        _ => Vec::new(),
+                    };
+                    let still = beside.sloped;
+                    let mut undetermined: Vec<Vec<usize>> = (flat.iter())
+                        .filter(|i| !still.contains(i))
+                        .map(|&i| vec![i])
+                        .collect();
+                    undetermined.extend(together);
+                    let end = match undetermined.is_empty() {
+                        true => end,
+                        false => End::Undetermined(undetermined),
+                    };
+                    return Ok(finish(end, newton, covariance, values, point, still));
+                }
             };
             let mut trial = values.clone();
             for (a, &i) in order.iter().enumerate() {
@@ -595,6 +709,13 @@ struct Damping {
 }
 
 impl Damping {
+    fn first() -> Self {
+        Self {
+            value: FIRST_DAMPING,
+            growth: 2.0,
+        }
+    }
+
     /// After a step that was taken: a ratio below ½ raises the damping, so that a step the
     /// quadratic form judged too long is not repeated.
     fn follow(&mut self, ratio: f64) {
