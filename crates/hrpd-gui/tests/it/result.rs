@@ -5,6 +5,7 @@ use std::sync::Arc;
 use egui_kittest::kittest::Queryable as _;
 use hrpd_engine::{Phase, State, TermSpec};
 use hrpd_gui::window::Side;
+use hrpd_mcp::correlation::{Correlations, STRONG};
 use hrpd_project::beside::Target;
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Method, Project};
@@ -78,6 +79,17 @@ fn a_problem_leads_to_what_it_names() {
     assert!((10.0..20.0).contains(&of_g) && of_h < of_g, "{of_g} {of_h}");
     assert!(screen.sees("Bragg R %"));
     assert!(screen.sees(&format!("{of_g:.2}")) && screen.sees(&format!("{of_h:.2}")));
+
+    let snapshot = &screen.session().shown().unwrap().snapshot;
+    let strongest = Correlations::of(snapshot).unwrap().strong(STRONG).remove(0);
+    let [a, b] = &strongest.parameters;
+    let line = format!("{:+.3}  {a}  {b}", strongest.correlation);
+    screen.click("Correlations");
+    screen.settle();
+    assert!(screen.sees(&line), "{line}");
+    screen.picture("result-correlations");
+    screen.click("Correlations");
+    screen.settle();
 
     screen.click("Show pattern ▸ zero");
     assert_eq!(screen.harness.state().side, Side::Step(Group::Zero));

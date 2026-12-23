@@ -861,6 +861,9 @@ impl App {
                     if ui.button("Report…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Report));
                     }
+                    if ui.button("Correlation matrix…").clicked() {
+                        self.ask(&ctx, Purpose::Export(Export::Correlations));
+                    }
                     let shown = self.session.shown();
                     let seen = shown.as_ref().and_then(|shown| self.plot.seen(shown));
                     let button = ui.add_enabled(seen.is_some(), egui::Button::new("Plot image…"));
@@ -1790,6 +1793,9 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Save the project", new(".h5"))
         },
         Purpose::Export(Export::Report) => ask("Export the report", new("-report.txt")),
+        Purpose::Export(Export::Correlations) => {
+            ask("Export the correlation matrix", new("-correlations.txt"))
+        }
         Purpose::Export(Export::Curves { pattern }) => {
             ask("Export the curves", new(&format!("-{pattern}-curves.txt")))
         }

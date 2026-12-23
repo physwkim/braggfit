@@ -1,4 +1,5 @@
-use egui::{CollapsingHeader, Grid, Label, RichText, ScrollArea, Ui};
+use egui::{CollapsingHeader, Color32, Grid, Label, Rect, RichText, ScrollArea, Sense, Ui, Vec2};
+use hrpd_mcp::correlation::{Correlations, STRONG};
 use hrpd_mcp::view::{BraggR, Judged, PatternResult, Problem};
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
@@ -26,7 +27,10 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<Targe
     ui.columns(3, |columns| {
         let parts: [&mut dyn FnMut(&mut Ui); 3] = [
             &mut |ui| agreement(ui, desk, judged, &mut named),
-            &mut |ui| values(ui, desk, judged),
+            &mut |ui| {
+                values(ui, desk, judged);
+                correlations(ui, desk, shown);
+            },
             &mut |ui| {
                 for pattern in &judged.patterns {
                     phases(ui, desk, pattern, judged.patterns.len() > 1);
@@ -238,6 +242,58 @@ fn values(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
                 ui.end_row();
             }
         });
+}
+
+/// The matrix as a picture, blue below and red above 0, and its strong pairs.
+fn correlations(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) {
+    let Some(Ok(found)) = shown.map(|shown| Correlations::of(&shown.snapshot)) else {
+        return;
+    };
+    let size = found.names.len();
+    if size < 2 {
+        return;
+    }
+    let closed = CollapsingHeader::new("Correlations").id_salt("correlations");
+    closed.show(ui, |ui| {
+        let side = (240.0 / size as f32).clamp(3.0, 18.0);
+        let (response, painter) =
+            ui.allocate_painter(Vec2::splat(side * size as f32), Sense::hover());
+        let corner = response.rect.min;
+        for (i, line) in found.matrix.iter().enumerate() {
+            for (j, value) in line.iter().enumerate() {
+                let end = match *value < 0.0 {
+                    true => Color32::from_rgb(0x2a, 0x6f, 0xdb),
+                    false => Color32::from_rgb(0xd6, 0x45, 0x45),
+                };
+                let ground = ui.visuals().extreme_bg_color;
+                let at = corner + Vec2::new(j as f32, i as f32) * side;
+                let color = ground.lerp_to_gamma(end, value.abs() as f32);
+                painter.rect_filled(Rect::from_min_size(at, Vec2::splat(side)), 0.0, color);
+            }
+        }
+        if let Some(at) = response.hover_pos() {
+            let place = ((at - corner) / side).max(Vec2::ZERO);
+            let [i, j] = [place.y, place.x].map(|x| (x as usize).min(size - 1));
+            let (a, b) = (&found.names[i], &found.names[j]);
+            response.on_hover_text(format!("{:+.3}  {a}  {b}", found.matrix[i][j]));
+        }
+        let strong = found.strong(STRONG);
+        if strong.is_empty() {
+            ui.label(format!("No pair reaches {STRONG}."));
+        }
+        const SHOWN: usize = 20;
+        for pair in strong.iter().take(SHOWN) {
+            let [a, b] = &pair.parameters;
+            ui.label(format!("{:+.3}  {a}  {b}", pair.correlation));
+        }
+        if strong.len() > SHOWN {
+            let text = format!(
+                "and {} more: Export ▸ Correlation matrix",
+                strong.len() - SHOWN
+            );
+            ui.label(colored(text, desk.colors.muted));
+        }
+    });
 }
 
 fn misfit(ui: &mut Ui, shown: Option<&Shown>, judged: &Judged, wanted: &mut Option<Target>) {

@@ -28,6 +28,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::correlation::{self, Correlations};
 use crate::magnetic;
 use crate::modulated;
 use crate::plot::{Format, Plot, picture};
@@ -606,6 +607,18 @@ impl From<AmountName> for Amount {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct AskedCorrelations {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Only pairs whose correlation is at least this, whatever its sign; 0.5 if left out.
+    above: Option<f64>,
+    /// Also the whole matrix, in the order of `names`.
+    #[serde(default)]
+    matrix: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Geometry {
     /// The current snapshot if left out.
     revision: Option<u64>,
@@ -908,6 +921,8 @@ enum Kind {
     Plot,
     /// The result, all parameters and the history as text.
     Report,
+    /// The whole correlation matrix of the refined parameters.
+    Correlations,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
     /// tree, or .json).
     Project,
@@ -1319,6 +1334,7 @@ impl Server {
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
             Kind::Report => report_text(&project, asked.revision)?,
+            Kind::Correlations => Correlations::of(&snapshot)?.text(),
         };
         let path = self.folders.write_text(&asked.path, &text)?;
         answer(&json!({ "path": path, "revision": snapshot.revision }))
@@ -2152,6 +2168,32 @@ impl Server {
                 shown(&project, Some(asked.to))?,
             );
             with_units(&compare(&from, &to))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Correlations between the refined parameters of the refinement that made a snapshot: the strong pairs, the strongest first, and on request the whole matrix. A parameter at a bound is not among them. Two parameters near ±1 are not told apart by the data: fix one, tie them, or add data or a restraint.",
+        annotations(read_only_hint = true)
+    )]
+    async fn correlations(
+        &self,
+        Parameters(asked): Parameters<AskedCorrelations>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            let found = Correlations::of(&snapshot)?;
+            let above = asked.above.unwrap_or(correlation::STRONG);
+            let mut told = json!({
+                "revision": snapshot.revision,
+                "above": above,
+                "pairs": found.strong(above),
+            });
+            if asked.matrix {
+                told["names"] = json!(found.names);
+                told["matrix"] = json!(found.matrix);
+            }
+            answer(&told)
         })
         .await
     }

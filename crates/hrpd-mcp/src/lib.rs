@@ -11,6 +11,7 @@ use serde_json::Value;
 
 mod bodies;
 mod cif;
+pub mod correlation;
 mod create;
 mod curves;
 mod folders;

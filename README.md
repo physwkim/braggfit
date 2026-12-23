@@ -480,6 +480,8 @@ sigma = 0.001
 With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
 each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
+`hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;
+over MCP it is `correlations`, in the window "Correlations" of the Result and Export.
 
 Mixtures print weight fractions. Their esds take the whole covariance of the fit, so those of two phases are equal.
 `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption

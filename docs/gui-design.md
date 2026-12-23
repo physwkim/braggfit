@@ -307,7 +307,7 @@ F = FullProf 사용자, G = GSAS-II 사용자. "걸림"은 제안대로 만들�
 | 폭 | 단계 6 → U V W, X Y | 같음 | 표기를 바꾸지 않고 옛 값을 치면 틀린다(X·Y 반대, U V W 크기 다름) |
 | 원자 | 표기 FullProf → 단계 7 → 체크 | 단계 7 → Uiso | F: Occ 값의 뜻이 다르다 |
 | 구간 제외 | 그림 Exclude → 끌기, 또는 단계 1에 숫자 | 같음 | 없음 |
-| 판정 | 상태 띠 → Result | 같음 | 전체 상관행렬은 없고 큰 쌍만 보인다. Bragg R은 엔진 작업 뒤 |
+| 판정 | 상태 띠 → Result | 같음 | 상관행렬은 Result의 Correlations에 그림과 큰 쌍으로, 전체는 Export |
 | 되돌리기 | Ctrl+Z | 같음 | 없음 |
 | 비교 | History → 둘 고르기 → Overlay | 같음 | 없음 |
 | 불순물 상 | + Phase → CIF → Result의 wt % | 같음 | 없음 |

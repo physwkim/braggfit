@@ -307,6 +307,7 @@ fn the_tools_are_those_of_the_design() {
         [
             "cancel",
             "compare",
+            "correlations",
             "export",
             "geometry",
             "get_result",
@@ -917,6 +918,68 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
     let _ = shared.job().unwrap().wait();
     let result = client.call("get_result", json!({})).unwrap();
     assert!(result["patterns"][0].get("bragg_r").is_none(), "{result}");
+}
+
+/// Scale and background are linear, so that their covariance is the inverse of a normal matrix
+/// made here from the pattern of each.
+#[test]
+fn correlations_are_those_of_the_normal_matrix() {
+    let shared = project(1500, 20);
+    let place = Place::new("correlations", Some(shared.clone()));
+    let client = place.client();
+    let names = ["g/scale", "pattern/background/0", "pattern/background/1"];
+    let refused = client.call("correlations", json!({}));
+    assert!(refused.unwrap_err().contains("not of a refinement"));
+    let mut settings = vec![json!({ "name": "g/a", "refine": false })];
+    settings.extend(names.map(|name| json!({ "name": name, "refine": true })));
+    let base = client.set(shared.snapshot().revision, json!(settings));
+    client.refine(base.unwrap());
+
+    let snapshot = shared.snapshot();
+    let setup = &snapshot.experiment.patterns[0].setup;
+    let mut none = snapshot.params.clone();
+    for name in names {
+        none.get_mut(name).unwrap().value = 0.0;
+    }
+    let columns = names.map(|name| {
+        let mut one = none.clone();
+        one.get_mut(name).unwrap().value = 1.0;
+        hrpd_engine::calculate(setup, &one).unwrap().calculated
+    });
+    let sigma = setup.sigma().unwrap();
+    let normal = |i: usize, j: usize| -> f64 {
+        let products = columns[i].iter().zip(&columns[j]).zip(&sigma);
+        products
+            .map(|((a, b), sigma)| a * b / (sigma * sigma))
+            .sum()
+    };
+    let inverse = |i: usize, j: usize| {
+        let [a, b] = [(j + 1) % 3, (j + 2) % 3];
+        let [c, d] = [(i + 1) % 3, (i + 2) % 3];
+        normal(a, c) * normal(b, d) - normal(a, d) * normal(b, c)
+    };
+    let expected = |i: usize, j: usize| inverse(i, j) / (inverse(i, i) * inverse(j, j)).sqrt();
+
+    let asked = json!({ "matrix": true, "above": 0.0 });
+    let found = client.call("correlations", asked).unwrap();
+    assert_eq!(found["names"], json!(names), "{found}");
+    let mut largest = 0.0_f64;
+    for i in 0..3 {
+        for j in 0..3 {
+            let own = found["matrix"][i][j].as_f64().unwrap();
+            assert!((own - expected(i, j)).abs() < 1.0e-6, "{i} {j} {found}");
+            if i != j {
+                largest = largest.max(own.abs());
+            }
+        }
+    }
+    let first = found["pairs"][0]["correlation"].as_f64().unwrap();
+    assert_eq!(first.abs(), largest);
+    let asked = json!({ "above": 1.01 });
+    let found = client.call("correlations", asked).unwrap();
+    assert_eq!(found["pairs"], json!([]));
+    let asked = json!({ "kind": "correlations", "path": "c.txt" });
+    client.call("export", asked).unwrap();
 }
 
 #[test]

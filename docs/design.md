@@ -261,6 +261,7 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 | `representations` | 전파벡터와 자리의 기약표현과 기저 벡터. 모델은 바꾸지 않음 |
 | `refine`, `job_status`, `cancel` | 정련 시작(작업 번호를 바로 돌려줌), 진행 확인, 중단 |
 | `get_result` | R 값, 변수와 오차, 큰 상관, 수렴 여부, 잔차가 큰 구간 |
+| `correlations` | 정련 변수 사이의 상관: 큰 쌍, 원하면 행렬 전체 |
 | `geometry` | 거리와 각도, 오차. 그대로 구속 조건으로 쓸 수 있음 |
 | `plot` | 지정한 각도 범위의 그림(PNG) |
 | `list_snapshots`, `compare`, `revert` | 기록 조회, 비교, 고른 상태로 되돌리기 |

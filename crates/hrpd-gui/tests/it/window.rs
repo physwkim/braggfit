@@ -999,6 +999,7 @@ fn files_come_in_and_go_out() {
     steps(&mut screen);
     for (item, file) in [
         ("Report…", "out.txt"),
+        ("Correlation matrix…", "correlations.txt"),
         ("Curves of pattern…", "curves.txt"),
         ("Data of pattern…", "out.xye"),
         ("CIF of g in pattern…", "out.cif"),

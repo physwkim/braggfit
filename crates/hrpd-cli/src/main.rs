@@ -9,6 +9,7 @@ use hrpd_engine::{
     Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, Outcome, Phase,
     RFactors, Radiation, Setup, State, Status, Texture, TimeOfFlight,
 };
+use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::view::{carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
@@ -51,6 +52,15 @@ enum Action {
         /// Å, up to 5
         #[arg(long, default_value_t = 2.5)]
         reach: f64,
+    },
+    /// List the strong correlations of the fit that a saved project ends in.
+    Correlations {
+        input: PathBuf,
+        #[arg(long, default_value_t = correlation::STRONG)]
+        above: f64,
+        /// The whole matrix instead
+        #[arg(long)]
+        matrix: bool,
     },
     /// Rietveld refinement.
     Rietveld(Refine),
@@ -653,6 +663,17 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             write_calculated(out, &snapshot.experiment, curves)?;
             if let Some(path) = data {
                 write_data(path, &snapshot.experiment)?;
+            }
+        }
+        Action::Correlations {
+            input,
+            above,
+            matrix,
+        } => {
+            let found = Correlations::of(&open(input)?.1.snapshot())?;
+            match matrix {
+                true => print!("{}", found.text()),
+                false => print!("{}", found.pairs_text(*above)),
             }
         }
         Action::Geometry { input, reach } => {

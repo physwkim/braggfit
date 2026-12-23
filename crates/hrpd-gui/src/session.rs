@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use hrpd_engine::{Experiment, Found, Member, Params, State};
+use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
@@ -87,6 +88,7 @@ pub struct Pcr {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Export {
     Report,
+    Correlations,
     Curves {
         pattern: String,
     },
@@ -1061,6 +1063,7 @@ impl Worker {
                 return Ok(picture.file);
             }
             Export::Report => view::report_text(&self.project, None),
+            Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),
             Export::Curves { pattern } => {
                 view::curves_text(&self.project, &snapshot, Some(pattern))
             }

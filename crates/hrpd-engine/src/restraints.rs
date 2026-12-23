@@ -536,6 +536,31 @@ impl Covariance {
         Ok(Self { names, matrix })
     }
 
+    #[must_use]
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// Row-major.
+    #[must_use]
+    pub fn matrix(&self) -> &[f64] {
+        &self.matrix
+    }
+
+    /// Row-major; 0 beside a parameter without a variance.
+    #[must_use]
+    pub fn correlations(&self) -> Vec<f64> {
+        let size = self.names.len();
+        let spread = |i: usize| self.matrix[i * size + i].max(0.0).sqrt();
+        let value = |i: usize, j: usize| match spread(i) * spread(j) {
+            _ if i == j => 1.0,
+            product if product > 0.0 => (self.matrix[i * size + j] / product).clamp(-1.0, 1.0),
+            _ => 0.0,
+        };
+        let all = (0..size).flat_map(|i| (0..size).map(move |j| (i, j)));
+        all.map(|(i, j)| value(i, j)).collect()
+    }
+
     /// Standard uncertainty of a quantity with the derivatives `slopes` by the parameters `free`.
     /// One that is not among the names counts as known exactly. An angle of 180° gets 0: to first
     /// order nothing changes it.
@@ -581,6 +606,14 @@ impl Restrained {
 mod tests {
     use super::*;
     use crate::{Formula, Param, State};
+
+    #[test]
+    fn correlations_are_covariances_over_both_spreads() {
+        let names = ["a", "b", "c"].map(str::to_owned).to_vec();
+        let matrix = vec![4.0, -3.0, 0.0, -3.0, 9.0, 0.0, 0.0, 0.0, 0.0];
+        let own = Covariance::new(names, matrix).unwrap().correlations();
+        assert_eq!(own, [1.0, -0.5, 0.0, -0.5, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    }
 
     #[test]
     fn an_image_is_written_as_it_is_read() {

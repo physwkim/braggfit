@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hrpd_engine::{
-    Covariance, EnergyDispersive, Experiment, Extracted, Fraction, Member, Observed, Params,
-    RFactors, Radiation, Sampling, Setup, State, Status, TimeOfFlight, Value,
+    EnergyDispersive, Experiment, Extracted, Fraction, Member, Observed, Params, RFactors,
+    Radiation, Sampling, Setup, State, Status, TimeOfFlight, Value,
 };
 use hrpd_io::Pattern;
 
@@ -486,27 +486,17 @@ fn refinement(snapshot: &Snapshot, report: Option<&Report>, notes: Vec<String>) 
         .fit
         .as_ref()
         .and_then(|fit| fit.covariance.as_ref());
-    if let Some((names, matrix)) = covariance.and_then(parts) {
+    if let Some(covariance) = covariance {
         let mut group = Group::new("covariance", "NXcollection");
         let about = "covariances of the refined parameters, scaled as their esds are; rows and \
                      columns in the order of 'names'";
         group.attribute("description", about);
-        let count = names.len();
-        group.field("names", Data::Texts(names));
-        group.field("matrix", Data::Table(matrix, count));
+        let (names, matrix) = (covariance.names(), covariance.matrix());
+        group.field("names", Data::Texts(names.to_vec()));
+        group.field("matrix", Data::Table(matrix.to_vec(), names.len()));
         entry.add(group);
     }
     entry
-}
-
-/// The names and the matrix, which the engine keeps to itself but for its serialized form.
-fn parts(covariance: &Covariance) -> Option<(Vec<String>, Vec<f64>)> {
-    let value = serde_json::to_value(covariance).ok()?;
-    let names = value.get("names")?.as_array()?.iter();
-    let names = names.map(|name| name.as_str().map(str::to_owned));
-    let matrix = value.get("matrix")?.as_array()?.iter();
-    let matrix = matrix.map(|value| value.as_f64().unwrap_or(f64::NAN));
-    Some((names.collect::<Option<_>>()?, matrix.collect()))
 }
 
 fn parameters(snapshot: &Snapshot, report: Option<&Report>) -> Group {
