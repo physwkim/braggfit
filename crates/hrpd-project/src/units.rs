@@ -9,9 +9,14 @@ const DEGREE2: &str = "degree^2";
 const ANGSTROM2: &str = "angstrom^2";
 const MOMENT: &str = "bohr_magneton";
 
-/// Empty for a plain number, and `None` for a name that is not known here.
-#[must_use]
-pub fn unit(experiment: &Experiment, name: &str) -> Option<&'static str> {
+/// What a parameter belongs to, and the rest of its name.
+pub(crate) enum Owner<'a> {
+    Pattern(&'a Member, &'a str),
+    /// The phase of one pattern, or of the first that has it.
+    Phase(&'a Member, &'a str, &'a str),
+}
+
+pub(crate) fn owner<'a>(experiment: &'a Experiment, name: &'a str) -> Option<Owner<'a>> {
     let patterns = &experiment.patterns;
     let (owner, rest) = name.split_once('/')?;
     let alone = |member: &&Member| match &patterns[..] {
@@ -19,22 +24,27 @@ pub fn unit(experiment: &Experiment, name: &str) -> Option<&'static str> {
         _ => member.name == owner,
     };
     if let Some(member) = patterns.iter().find(alone) {
-        let axis = Axis::of(&member.setup);
         let mut phases = member.setup.phases.iter();
-        let own = phases.find_map(|phase| rest.strip_prefix(&phase.name)?.strip_prefix('/'));
-        return match own {
-            Some("extinction") => of_extinction(member, name),
-            Some(own) => of_phase(own, axis),
-            None => of_pattern(rest, axis),
-        };
+        let own = phases.find_map(|phase| {
+            let own = rest.strip_prefix(&phase.name)?.strip_prefix('/')?;
+            Some(Owner::Phase(member, &phase.name, own))
+        });
+        return Some(own.unwrap_or(Owner::Pattern(member, rest)));
     }
     let member = patterns.iter().find(|member| {
         let mut phases = member.setup.phases.iter();
         phases.any(|phase| phase.name == owner)
-    });
-    match rest {
-        "extinction" => of_extinction(member?, name),
-        _ => of_phase(rest, Axis::of(&member?.setup)),
+    })?;
+    Some(Owner::Phase(member, owner, rest))
+}
+
+/// Empty for a plain number, and `None` for a name that is not known here.
+#[must_use]
+pub fn unit(experiment: &Experiment, name: &str) -> Option<&'static str> {
+    match owner(experiment, name)? {
+        Owner::Pattern(member, rest) => of_pattern(rest, Axis::of(&member.setup)),
+        Owner::Phase(member, _, "extinction") => of_extinction(member, name),
+        Owner::Phase(member, _, rest) => of_phase(rest, Axis::of(&member.setup)),
     }
 }
 
@@ -52,7 +62,7 @@ fn of_extinction(member: &Member, name: &str) -> Option<&'static str> {
 }
 
 /// Whether `name` is `start` and then only digits, one at least.
-fn numbered(name: &str, start: &str) -> bool {
+pub(crate) fn numbered(name: &str, start: &str) -> bool {
     name.strip_prefix(start)
         .is_some_and(|end| !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit()))
 }

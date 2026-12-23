@@ -8,6 +8,7 @@ pub mod control;
 mod cut;
 mod file;
 pub mod forms;
+pub mod groups;
 mod guard;
 mod job;
 pub mod magnetic;

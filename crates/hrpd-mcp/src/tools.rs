@@ -8,6 +8,7 @@ use hrpd_engine::{
     Sampling, ScatteringLength, State, TermSpec, Weighting,
 };
 use hrpd_project::control::{Beside, Options};
+use hrpd_project::groups::{self, Group, group};
 use hrpd_project::{
     Author, Caller, Command, Method, Project, ProjectError, Reply, Sequence, Snapshot, Start,
     forms, guarded,
@@ -156,11 +157,48 @@ struct ImportModel {
     drop_unsupported: bool,
 }
 
+/// The steps in which a refinement is usually built up. Every parameter is in one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum GroupName {
+    /// The wavelength.
+    Data,
+    /// Nothing to refine: the phases themselves.
+    Phases,
+    /// Scales and background.
+    Scale,
+    /// Zero, place of the sample, calibration of a time-of-flight bank or detector.
+    Zero,
+    Cell,
+    /// Widths and shape of the peaks, with size and strain.
+    Widths,
+    /// Coordinates, occupancies and displacements.
+    Atoms,
+    /// Absorption, texture, extinction, moments, waves, rigid bodies.
+    More,
+}
+
+impl From<GroupName> for Group {
+    fn from(name: GroupName) -> Self {
+        match name {
+            GroupName::Data => Self::Data,
+            GroupName::Phases => Self::Phases,
+            GroupName::Scale => Self::Scale,
+            GroupName::Zero => Self::Zero,
+            GroupName::Cell => Self::Cell,
+            GroupName::Widths => Self::Widths,
+            GroupName::Atoms => Self::Atoms,
+            GroupName::More => Self::More,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListParameters {
     /// Only names that match; * stands for any text.
     name: Option<String>,
+    group: Option<GroupName>,
     /// Only those that are refined.
     #[serde(default)]
     refined: bool,
@@ -182,8 +220,16 @@ struct SetParameters {
 struct Change {
     /// As in list_parameters. * stands for any text; a pattern with `refine` passes over tied
     /// parameters. `<pattern>/<phase>/a` gives one of several patterns its own copy of the shared
-    /// `<phase>/a`.
+    /// `<phase>/a`. Not needed with `group`, which then stands for all of it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
+    /// Those of a group that match `name`, without the tied ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<GroupName>,
+    /// With `group` and `refine`: true, only those that a refinement usually frees: of the widths
+    /// W, of the atoms the coordinates and displacements but not the occupancies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    usual: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     value: Option<f64>,
     /// true refines the parameter, within `min` and `max` if given; false fixes it. A uiso stops at
@@ -710,35 +756,43 @@ impl Change {
         }
     }
 
-    fn commands(&self, params: &Params, commands: &mut Vec<Command>) -> Result<(), String> {
+    fn commands(&self, snapshot: &Snapshot, commands: &mut Vec<Command>) -> Result<(), String> {
         let state = self.state()?;
+        let what = match self.group {
+            Some(group) if self.name.is_empty() => format!("the group {group:?}"),
+            Some(group) => format!("{} of the group {group:?}", self.name),
+            None if self.name.is_empty() => {
+                return Err("a change needs a `name` or a `group`".into());
+            }
+            None => self.name.clone(),
+        };
+        if self.usual && (self.group.is_none() || self.refine != Some(true)) {
+            return Err(format!(
+                "{what}: `usual` goes with `group` and `refine`: true"
+            ));
+        }
         if self.share {
-            if state.is_some() || self.value.is_some() {
-                return Err(format!("{}: `share` goes with nothing else", self.name));
+            if state.is_some() || self.value.is_some() || self.group.is_some() {
+                return Err(format!("{what}: `share` goes with nothing else"));
             }
             let name = self.name.clone();
             commands.push(Command::Share { name });
             return Ok(());
         }
         if state.is_none() && self.value.is_none() {
-            return Err(format!("{}: nothing to change", self.name));
+            return Err(format!("{what}: nothing to change"));
+        }
+        let names = self.names(snapshot);
+        if names.is_empty() {
+            return Err(format!("no parameter matches {what}"));
         }
         let glob = self.name.contains('*');
-        let names: Vec<&String> = match glob {
-            true => (params.keys())
-                .filter(|name| matches(&self.name, name))
-                .collect(),
-            false => vec![&self.name],
-        };
-        if names.is_empty() {
-            return Err(format!("no parameter matches {}", self.name));
-        }
         for name in names {
             if let Some(value) = self.value {
                 let name = name.clone();
                 commands.push(Command::Set { name, value });
             }
-            let tied = (params.get(name)).is_some_and(|p| matches!(p.state, State::Tied(_)));
+            let tied = is_tied(&snapshot.params, &name);
             if let Some(state) = &state
                 && !(glob && tied && self.refine == Some(true))
             {
@@ -748,6 +802,38 @@ impl Change {
         }
         Ok(())
     }
+
+    fn names(&self, snapshot: &Snapshot) -> Vec<String> {
+        let matching = |name: &String| match self.name.contains('*') {
+            true => matches(&self.name, name),
+            false => self.name.is_empty() || self.name == *name,
+        };
+        let Some(wanted) = self.group.map(Group::from) else {
+            return match self.name.contains('*') {
+                true => snapshot
+                    .params
+                    .keys()
+                    .filter(|n| matching(n))
+                    .cloned()
+                    .collect(),
+                false => vec![self.name.clone()],
+            };
+        };
+        let (experiment, params) = (&snapshot.experiment, &snapshot.params);
+        let mut names = match self.usual {
+            true => groups::usual(experiment, params, wanted),
+            false => (params.keys())
+                .filter(|name| group(experiment, name) == wanted && !is_tied(params, name))
+                .cloned()
+                .collect(),
+        };
+        names.retain(matching);
+        names
+    }
+}
+
+fn is_tied(params: &Params, name: &str) -> bool {
+    (params.get(name)).is_some_and(|param| matches!(param.state, State::Tied(_)))
 }
 
 fn open_stages(opened: &Opened) -> Vec<Vec<Change>> {
@@ -1128,7 +1214,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The parameters with their values and states: fixed, refined within bounds, or tied by a formula."
+        description = "The parameters with their values and states: fixed, refined within bounds, or tied by a formula. `groups` counts those of each step of a refinement: data, scale, zero, cell, widths, atoms, more."
     )]
     async fn list_parameters(
         &self,
@@ -1137,15 +1223,22 @@ impl Server {
         self.run(move |server| {
             let snapshot = shown(&server.project()?, asked.revision)?;
             let wanted = |name: &str| (asked.name.iter()).all(|pattern| matches(pattern, name));
+            let experiment = &snapshot.experiment;
+            let in_group =
+                |name: &str| (asked.group).is_none_or(|g| group(experiment, name) == g.into());
             let list: Vec<Change> = (snapshot.params.iter())
-                .filter(|(name, _)| wanted(name))
+                .filter(|(name, _)| wanted(name) && in_group(name))
                 .filter(|(_, p)| !asked.refined || matches!(p.state, State::Free { .. }))
                 .map(|(name, param)| Change {
                     value: Some(param.value),
                     ..Change::of(name, &param.state)
                 })
                 .collect();
-            answer(&json!({ "revision": snapshot.revision, "parameters": list }))
+            let counts = groups::counts(experiment, &snapshot.params);
+            let groups: Vec<_> = counts.iter().filter(|c| c.parameters > 0).collect();
+            answer(&json!({
+                "revision": snapshot.revision, "groups": groups, "parameters": list,
+            }))
         })
         .await
     }
@@ -1166,7 +1259,7 @@ impl Server {
             }
             let mut commands = Vec::new();
             for change in &asked.changes {
-                change.commands(&current.params, &mut commands)?;
+                change.commands(&current, &mut commands)?;
             }
             if commands.is_empty() {
                 return Err("no changes were given".into());
@@ -1804,7 +1897,7 @@ impl Server {
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project, set_parameters, refine, job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
 )]
 impl ServerHandler for Server {}
 
@@ -1821,41 +1914,6 @@ mod tests {
         };
         for state in [State::Fixed, free, tied] {
             assert_eq!(Change::of("x", &state).state().unwrap(), Some(state));
-        }
-    }
-
-    #[test]
-    fn a_contradictory_change_is_refused() {
-        let base = Change {
-            name: "x".into(),
-            ..Change::default()
-        };
-        let (tie, min) = (Some("y".to_owned()), Some(0.0));
-        for change in [
-            base.clone(),
-            Change {
-                refine: Some(true),
-                tie: tie.clone(),
-                ..base.clone()
-            },
-            Change {
-                min,
-                ..base.clone()
-            },
-            Change {
-                refine: Some(false),
-                min,
-                ..base.clone()
-            },
-            Change {
-                share: true,
-                value: Some(1.0),
-                ..base
-            },
-        ] {
-            let mut commands = Vec::new();
-            let refused = change.commands(&Params::new(), &mut commands);
-            assert!(refused.is_err(), "{change:?}");
         }
     }
 }

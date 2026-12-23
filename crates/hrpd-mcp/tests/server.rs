@@ -2928,3 +2928,102 @@ fn every_command_has_a_tool() {
     asked("load_intensity_list", "load_data", load);
     assert_eq!(reached, commands());
 }
+
+#[test]
+fn a_contradictory_change_is_refused() {
+    let shared = project(60, 5);
+    let place = Place::new("contradictory", Some(shared.clone()));
+    let client = place.client();
+    let base = shared.snapshot().revision;
+    for (change, reason) in [
+        (json!({ "name": "g/a" }), "nothing to change"),
+        (json!({ "refine": true }), "needs a `name` or a `group`"),
+        (
+            json!({ "name": "g/a", "refine": true, "tie": "g/b" }),
+            "exclude each other",
+        ),
+        (json!({ "name": "g/a", "min": 0.0 }), "need `refine`: true"),
+        (
+            json!({ "name": "g/a", "refine": false, "min": 0.0 }),
+            "need `refine`: true",
+        ),
+        (
+            json!({ "name": "g/a", "share": true, "value": 1.0 }),
+            "goes with nothing else",
+        ),
+        (
+            json!({ "name": "g/a", "refine": true, "usual": true }),
+            "`usual` goes with `group`",
+        ),
+        (
+            json!({ "group": "cell", "refine": false, "usual": true }),
+            "`usual` goes with `group`",
+        ),
+        (
+            json!({ "group": "phases", "refine": true }),
+            "no parameter matches the group",
+        ),
+        (
+            json!({ "group": "cell", "name": "g/scale", "refine": true }),
+            "no parameter matches",
+        ),
+    ] {
+        let refused = client.set(base, json!([change])).unwrap_err();
+        assert!(refused.contains(reason), "{change}: {refused}");
+    }
+    assert_eq!(shared.snapshot().revision, base);
+}
+
+#[test]
+fn parameters_are_listed_and_freed_by_the_steps_of_a_refinement() {
+    let shared = project(60, 5);
+    let place = Place::new("groups", Some(shared.clone()));
+    let client = place.client();
+    let names = |listed: &Value| -> Vec<String> {
+        let list = listed["parameters"].as_array().unwrap().iter();
+        list.map(|p| p["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = client.call("list_parameters", json!({})).unwrap();
+    let mut together = Vec::new();
+    for count in all["groups"].as_array().unwrap() {
+        let asked = json!({ "group": count["group"] });
+        let listed = names(&client.call("list_parameters", asked).unwrap());
+        assert_eq!(listed.len() as u64, count["parameters"]);
+        together.extend(listed);
+    }
+    together.sort();
+    let mut expected = names(&all);
+    expected.sort();
+    assert_eq!(together, expected);
+
+    let refined = |group: &str| {
+        let asked = json!({ "group": group, "refined": true });
+        names(&client.call("list_parameters", asked).unwrap())
+    };
+    let base = shared.snapshot().revision;
+    let base = client
+        .set(
+            base,
+            json!([{ "group": "cell", "refine": false }, { "name": "g/b", "tie": "g/a" }]),
+        )
+        .unwrap();
+    let free = json!([
+        { "group": "cell", "refine": true },
+        { "group": "widths", "refine": true, "usual": true },
+        { "group": "atoms", "name": "g/Pb1/*", "refine": true, "usual": true },
+    ]);
+    let base = client.set(base, free).unwrap();
+    assert_eq!(refined("cell"), ["g/a", "g/c"]);
+    assert_eq!(refined("widths"), ["pattern/W"]);
+    let atoms = ["g/Pb1/uiso", "g/Pb1/x", "g/Pb1/y", "g/Pb1/z"];
+    assert_eq!(refined("atoms"), atoms);
+    client
+        .set(base, json!([{ "group": "cell", "refine": false }]))
+        .unwrap();
+    assert!(refined("cell").is_empty());
+    let tied = client
+        .call("list_parameters", json!({ "name": "g/b" }))
+        .unwrap();
+    assert_eq!(tied["parameters"][0]["tie"], "g/a");
+}
