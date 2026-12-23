@@ -6,7 +6,7 @@ use std::sync::Arc;
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_gui::window::Side;
 use hrpd_io::Pattern;
-use hrpd_project::Project;
+use hrpd_project::{End, Project};
 use serde_json::{Value, json};
 
 use crate::cell::counts;
@@ -29,8 +29,8 @@ fn measured() -> Project {
     Project::new(setup).unwrap()
 }
 
-/// What a client gets from the same file.
-fn by_client(input: &Path) -> Value {
+/// What a client gets from the same file: the cells, their comparison and the cell of the fit.
+fn by_client(input: &Path) -> [Value; 3] {
     let folder = input.parent().unwrap().to_owned();
     let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
     session.send(Action::Serve(0), 0, Subject::Window);
@@ -41,10 +41,28 @@ fn by_client(input: &Path) -> Value {
     let base = found.unwrap()["revision"].clone();
     let started = client.call("index", json!({ "base_revision": base }));
     let job = started.unwrap()["job"].clone();
-    until("cells", || {
+    let ended = |job: &Value, key: &str| {
+        until(key, || {
+            let status = client.call("job_status", json!({ "job": job })).unwrap();
+            assert_ne!(status["state"], "failed", "{status}");
+            (!status[key].is_null()).then_some(status)
+        })
+    };
+    let found = ended(&job, "cells");
+    let started = client.call("compare_cells", json!({ "base_revision": base }));
+    let compared = ended(&started.unwrap()["job"], "candidates");
+    let added = client.call("add_cell", json!({ "base_revision": base, "name": "new" }));
+    let base = added.unwrap()["revision"].clone();
+    let fit = json!({ "base_revision": base, "method": "le_bail" });
+    let started = client.call("refine", fit);
+    let job = started.unwrap()["job"].clone();
+    let done = until("fit", || {
         let status = client.call("job_status", json!({ "job": job })).unwrap();
-        status["cells"].is_array().then_some(status)
-    })
+        (status["state"] != "running").then_some(status)
+    });
+    assert_eq!(done["state"], "converged", "{done}");
+    let fitted = client.call("get_result", json!({})).unwrap();
+    [found, compared, fitted]
 }
 
 #[test]
@@ -82,7 +100,7 @@ fn a_cell_is_found_and_marks_the_peaks() {
         assert!((own - known).abs() < 0.01, "{:?}", best.cell);
     }
     assert_eq!(view.snapshot.revision, before);
-    let theirs = by_client(&path);
+    let [theirs, compared, fitted] = by_client(&path);
     assert_eq!(theirs["cells"].as_array().unwrap().len(), found.cells.len());
     assert_eq!(theirs["cells"][0]["constants"], json!(best.cell));
     let marks = &screen.harness.state().plot.peaks;
@@ -90,4 +108,45 @@ fn a_cell_is_found_and_marks_the_peaks() {
     assert_eq!(left.len(), 1, "{left:?}");
     assert!((left[0] - FOREIGN).abs() < 0.01, "{left:?}");
     assert!(screen.sees("Cell 1"));
+
+    screen.click("Compare the cells");
+    screen.until("comparison", |s| {
+        let view = s.session().view();
+        view.compared().is_some_and(|job| job.end.is_some())
+    });
+    screen.settle();
+    screen.picture("compare");
+    let view = screen.session().view().clone();
+    assert_eq!(view.snapshot.revision, before);
+    let Some(End::Compare { compared: own, .. }) = &view.compared().unwrap().end else {
+        panic!("the end of a comparison");
+    };
+    let first = &own.candidates[0];
+    let theirs = &compared["candidates"][0];
+    assert_eq!(theirs["behind"], json!(first.behind));
+    assert_eq!(theirs["groups"][0]["hall"], json!(first.groups[0].hall));
+    assert!(first.groups.iter().any(|own| own.symbol == "I 4/m m m"));
+
+    screen.typed("phase of the cell", "new");
+    screen.click("Le Bail fit");
+    let ended = |s: &Screen| s.session().view().refinement.as_ref()?.end.clone();
+    screen.until("fit", |s| ended(s).is_some());
+    screen.settle();
+    screen.picture("le-bail");
+    let Some(End::Refined { outcome, committed }) = ended(&screen) else {
+        panic!("the end of a refinement");
+    };
+    assert!(committed.is_some());
+    let theirs = fitted["patterns"][0]["factors"]["rwp_percent"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (theirs - 100.0 * outcome.factors.rwp).abs() < 1.0e-6,
+        "{fitted}"
+    );
+    let view = screen.session().view().clone();
+    for (name, known) in [("new/a", CELL[0]), ("new/c", CELL[2])] {
+        let own = view.snapshot.params[name].value;
+        assert!((own - known).abs() < 0.001, "{name} {own}");
+    }
 }

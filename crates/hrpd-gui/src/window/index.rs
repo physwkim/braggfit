@@ -1,11 +1,12 @@
 //! The search for the cell of an unknown phase.
 
-use egui::{Align, Button, Layout, ScrollArea, Sense, TextEdit, Ui};
+use egui::{Align, Button, ComboBox, Layout, ScrollArea, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
-use hrpd_mcp::cells::{constants, method, stage, system};
-use hrpd_project::End;
+use hrpd_mcp::cells::{FIRST, constants, method, stage, system};
+use hrpd_project::compare::{Candidate, Compared, Trial};
 use hrpd_project::index::{Cell, Found, Index, Method, Options, System};
 use hrpd_project::peaks::Listed;
+use hrpd_project::{AddCell, Command, Compare, End, JobStatus, Method as Fit};
 
 use super::desk::{Desk, caption, colored, name};
 use crate::cells::{number, parse_optional, parse_whole};
@@ -24,6 +25,13 @@ pub struct Cells {
     /// Of the job whose cells are shown.
     job: Option<u64>,
     chosen: usize,
+    count: String,
+    /// Of the comparison that is shown, with the row of it and the group in the row.
+    compared: Option<u64>,
+    row: usize,
+    group: usize,
+    /// Of the new phase.
+    phase: String,
 }
 
 impl Default for Cells {
@@ -40,6 +48,11 @@ impl Default for Cells {
             refused: None,
             job: None,
             chosen: 0,
+            count: number(FIRST as f64),
+            compared: None,
+            row: 0,
+            group: 0,
+            phase: "phase".into(),
         }
     }
 }
@@ -198,6 +211,9 @@ impl Cells {
         let colors = desk.colors;
         let Some(job) = &desk.view.index else {
             ui.label(colored("No cell was looked for yet.", colors.muted));
+            if let Some(job) = desk.view.compared() {
+                self.comparison(ui, desk, job);
+            }
             return;
         };
         if self.job != Some(job.id) {
@@ -302,11 +318,219 @@ impl Cells {
                     }
                 });
             });
+        ui.add_space(6.0);
+        self.compare(ui, desk, found);
+        if let Some(job) = desk.view.compared() {
+            self.comparison(ui, desk, job);
+        } else if let Some((found, cell)) = self.cell(desk) {
+            let add = AddCell {
+                name: self.phase.clone(),
+                cell: Trial::from(cell),
+                group: None,
+                pattern: Some(found.pattern.clone()),
+            };
+            self.fit(ui, desk, self.chosen, add);
+        }
         if let Some((_, cell)) = self.cell(desk) {
-            ui.add_space(6.0);
+            ui.separator();
             details(ui, desk, self.chosen, cell);
         }
     }
+}
+
+impl Cells {
+    fn compare(&mut self, ui: &mut Ui, desk: &Desk<'_>, found: &Found) {
+        ui.horizontal(|ui| {
+            let ready = desk.view.running().is_none();
+            let start = ui.add_enabled(ready, Button::new("Compare the cells"));
+            let start = start.on_hover_text(
+                "Fits the pattern with each of the first cells and with each space group of it, \
+                 without a structure; the model stays as it is",
+            );
+            ui.label("first");
+            let field = ui.add(TextEdit::singleline(&mut self.count).desired_width(30.0));
+            name(ui.ctx(), field.id, "cells to compare");
+            if start.clicked() {
+                match parse_whole(&self.count) {
+                    Ok(count) => {
+                        self.refused = None;
+                        let compare = Compare {
+                            pattern: Some(found.pattern.clone()),
+                            cells: found.cells.iter().take(count).map(Trial::from).collect(),
+                            threads: 0,
+                        };
+                        let base = desk.view.snapshot.revision;
+                        let action = Action::Compare(Box::new(compare));
+                        desk.session.send(action, base, Subject::Window);
+                    }
+                    Err(reason) => self.refused = Some(reason),
+                }
+            }
+        });
+    }
+
+    fn comparison(&mut self, ui: &mut Ui, desk: &Desk<'_>, job: &JobStatus) {
+        let colors = desk.colors;
+        if self.compared != Some(job.id) {
+            self.compared = Some(job.id);
+            (self.row, self.group) = (0, 0);
+        }
+        match &job.end {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("{} of {} cells done", job.compared, job.cell_count));
+                });
+                if ui.button("Stop comparing").clicked() {
+                    desk.session.cancel();
+                }
+            }
+            Some(End::Failed(reason)) => {
+                ui.label(colored(format!("⚠ {reason}"), colors.critical));
+            }
+            Some(End::Compare {
+                compared,
+                cancelled,
+            }) => {
+                if *cancelled {
+                    let text = "⚠ stopped before all cells were compared";
+                    ui.label(colored(text, colors.critical));
+                }
+                for doubt in compared.doubts() {
+                    ui.label(colored(format!("⚠ {doubt}"), colors.warning));
+                }
+                if !compared.candidates.is_empty() {
+                    self.candidates(ui, desk, compared);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn candidates(&mut self, ui: &mut Ui, desk: &Desk<'_>, compared: &Compared) {
+        let colors = desk.colors;
+        let heads = [
+            ("cell", "Its number among the cells that were compared"),
+            (
+                "behind",
+                "ln of the odds of the first row against this one: below 5 the pattern does not \
+                 decide",
+            ),
+            ("Rwp %", "Of the fit without a structure"),
+            (
+                "space groups",
+                "Those in one row forbid the same reflections",
+            ),
+        ];
+        TableBuilder::new(ui)
+            .id_salt("space groups")
+            .striped(true)
+            .sense(Sense::click())
+            .min_scrolled_height(0.0)
+            .max_scroll_height(96.0)
+            .auto_shrink([false, true])
+            .column(Column::exact(34.0))
+            .columns(Column::exact(52.0), 2)
+            .column(Column::remainder())
+            .header(20.0, |mut header| {
+                for (text, about) in heads {
+                    header.col(|ui| {
+                        ui.label(colored(text, colors.muted)).on_hover_text(about);
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(20.0, compared.candidates.len(), |mut row| {
+                    let index = row.index();
+                    let own = &compared.candidates[index];
+                    row.set_selected(index == self.row);
+                    let mut clicked = false;
+                    for text in [
+                        (own.cell + 1).to_string(),
+                        format!("{:.1}", own.behind),
+                        format!("{:.2}", 100.0 * own.rwp),
+                    ] {
+                        row.col(|ui| {
+                            ui.add(egui::Label::new(text).truncate().selectable(false));
+                        });
+                    }
+                    row.col(|ui| {
+                        let label = egui::Label::new(symbols(own)).truncate().selectable(false);
+                        let label = ui.add(label.sense(Sense::click()));
+                        name(ui.ctx(), label.id, &format!("Space groups {}", index + 1));
+                        clicked = label.clicked();
+                    });
+                    if clicked || row.response().clicked() {
+                        (self.row, self.group) = (index, 0);
+                    }
+                });
+            });
+        let Some(own) = compared.candidates.get(self.row) else {
+            return;
+        };
+        if !own.seen.is_empty() {
+            let seen = own.seen.iter().map(|own| {
+                let [h, k, l] = own.hkl;
+                format!("{h} {k} {l} ({:.0} esd)", own.signal)
+            });
+            let seen = seen.collect::<Vec<_>>().join(", ");
+            let text = format!("⚠ forbidden, but seen: {seen}");
+            ui.label(colored(text, colors.warning));
+        }
+        ui.horizontal(|ui| {
+            caption(ui, colors, "space group");
+            let chosen = own.groups.get(self.group);
+            let list = ComboBox::from_id_salt("space group")
+                .selected_text(chosen.map_or("", |group| &group.symbol))
+                .show_ui(ui, |ui| {
+                    for (index, group) in own.groups.iter().enumerate() {
+                        let about = format!("number {}, Hall symbol {}", group.number, group.hall);
+                        ui.selectable_value(&mut self.group, index, &group.symbol)
+                            .on_hover_text(about);
+                    }
+                });
+            name(ui.ctx(), list.response.id, "space group of the cell");
+        });
+        let (Some(group), Some(Ok(tried))) =
+            (own.groups.get(self.group), compared.cells.get(own.cell))
+        else {
+            return;
+        };
+        let add = AddCell {
+            name: self.phase.clone(),
+            cell: tried.trial,
+            group: Some(group.hall.clone()),
+            pattern: Some(compared.pattern.clone()),
+        };
+        self.fit(ui, desk, own.cell, add);
+    }
+
+    fn fit(&mut self, ui: &mut Ui, desk: &Desk<'_>, cell: usize, add: AddCell) {
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "name of the phase");
+            let field = ui.add(TextEdit::singleline(&mut self.phase).desired_width(110.0));
+            name(ui.ctx(), field.id, "phase of the cell");
+            let ready = desk.view.running().is_none();
+            let start = ui.add_enabled(ready, Button::new("Le Bail fit"));
+            let start = start.on_hover_text(
+                "Adds a phase without atoms that has this cell and refines cell, zero shift, \
+                 widths and background; one undo takes the phase away again",
+            );
+            if start.clicked() {
+                let commands = vec![Command::AddCell(Box::new(add))];
+                let base = desk.view.snapshot.revision;
+                let action = Action::Stage(commands, Fit::LeBail);
+                desk.session.send(action, base, Subject::Window);
+            }
+            let text = format!("of cell {}", cell + 1);
+            ui.label(colored(text, desk.colors.muted));
+        });
+    }
+}
+
+fn symbols(own: &Candidate) -> String {
+    let symbols = own.groups.iter().map(|group| &*group.symbol);
+    symbols.collect::<Vec<_>>().join(", ")
 }
 
 fn details(ui: &mut Ui, desk: &Desk<'_>, index: usize, cell: &Cell) {

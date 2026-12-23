@@ -495,6 +495,9 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         Some(End::Search { .. } | End::Index { .. }) => {
             Err(format!("job {id} is a search: see job_status"))
         }
+        Some(End::Compare { .. }) => {
+            Err(format!("job {id} is a comparison of cells: see job_status"))
+        }
         Some(End::Refined { outcome, committed }) => {
             let (mut judged, curves) = of_fit(&status.snapshot.experiment, status.method, outcome);
             judged.job = Some(id);
@@ -808,9 +811,11 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
                 json!("no snapshot was made: see get_result"),
             ),
         },
-        Some(End::Search { cancelled, .. } | End::Index { cancelled, .. }) => {
-            (if *cancelled { "cancelled" } else { "done" }, Value::Null)
-        }
+        Some(
+            End::Search { cancelled, .. }
+            | End::Index { cancelled, .. }
+            | End::Compare { cancelled, .. },
+        ) => (if *cancelled { "cancelled" } else { "done" }, Value::Null),
         Some(End::Sequence { cancelled, table }) => (
             if *cancelled { "cancelled" } else { "done" },
             json!(
@@ -842,6 +847,7 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
     match status.kind {
         Kind::Search => search::progress(status, &mut value),
         Kind::Index => cells::progress(status, &mut value),
+        Kind::Compare => cells::comparison(status, &mut value),
         Kind::Refinement | Kind::Sequence => {}
     }
     value

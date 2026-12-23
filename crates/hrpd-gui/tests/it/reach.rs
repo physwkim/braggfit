@@ -316,9 +316,13 @@ fn every_command_has_a_widget() {
     loads(&mut screen, "Load data…", &data);
     let sharp = data.with_file_name("sharp.xy");
     let two_theta: Vec<f64> = (0..9000).map(|i| 15.0 + 0.005 * f64::from(i)).collect();
-    let cell = [4.2, 4.2, 4.2, 90.0, 90.0, 90.0];
-    let counts = crate::cell::counts(&two_theta, cell, |_| true, 0.0, &[]);
-    let points = two_theta.iter().zip(counts);
+    // The project has a second line by now, 1.0025 times as long and half as strong.
+    let line = |edge: f64| {
+        let cell = [edge, edge, edge, 90.0, 90.0, 90.0];
+        crate::cell::counts(&two_theta, cell, |_| true, 0.0, &[])
+    };
+    let both = line(6.1).into_iter().zip(line(6.1 / 1.0025));
+    let points = two_theta.iter().zip(both.map(|(one, two)| one + 0.5 * two));
     let points: String = points.map(|(at, y)| format!("{at:.3} {y}\n")).collect();
     std::fs::write(&sharp, points).unwrap();
     loads(&mut screen, "Load data…", &sharp);
@@ -333,6 +337,23 @@ fn every_command_has_a_widget() {
     screen.click("Look for the cell");
     screen.until("cells", |s| s.session().view().indexed().is_some());
     reached.insert("index".into());
+    screen.click("Compare the cells");
+    screen.until("comparison", |s| {
+        let view = s.session().view();
+        view.compared().is_some_and(|job| job.end.is_some())
+    });
+    reached.insert("compare".into());
+    changes(&mut screen, "cell", |s| {
+        s.typed("phase of the cell", "found");
+        s.click("Le Bail fit");
+    });
+    screen.until("fit", |s| s.session().view().running().is_none());
+    let there = |s: &Screen| s.session().view().snapshot.params.contains_key("found/a");
+    assert!(there(&screen));
+    reached.insert("add_cell".into());
+    while there(&screen) {
+        changes(&mut screen, "undo", |s| s.click("Undo"));
+    }
     screen.click("1 Data");
 
     changes(&mut screen, "intensities", |s| {

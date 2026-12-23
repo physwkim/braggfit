@@ -6,6 +6,7 @@ use hrpd_engine::{Control, EngineError, Outcome, Params, Status, Step};
 use hrpd_search::Run;
 
 use crate::azint::{self, Item};
+use crate::compare::{Compare, Compared, Trial};
 use crate::guard::guarded;
 use crate::index::{self, Index, Stage};
 use crate::search::{Found, Search};
@@ -18,6 +19,7 @@ pub(crate) enum Task {
     Sequence(Box<Sequence>, Vec<Item>),
     Search(Box<Search>),
     Index(Box<Index>),
+    Compare(Box<Compare>),
 }
 
 impl Task {
@@ -34,6 +36,7 @@ pub enum Kind {
     Sequence,
     Search,
     Index,
+    Compare,
 }
 
 /// The last job of each kind and the last refinement that made a snapshot, in the order of their
@@ -86,6 +89,7 @@ struct Done {
     files: Vec<Arc<FileResult>>,
     runs: Vec<Run>,
     stages: Vec<Stage>,
+    compared: usize,
     end: Option<End>,
 }
 
@@ -116,6 +120,12 @@ pub enum End {
         cancelled: bool,
         found: Arc<index::Found>,
     },
+    /// Of a comparison of cells and their space groups.
+    Compare {
+        /// Then the cells that were not done by then say so.
+        cancelled: bool,
+        compared: Arc<Compared>,
+    },
     Failed(String),
 }
 
@@ -140,6 +150,10 @@ pub struct JobStatus {
     pub run_count: usize,
     /// Of a search for the cell, those begun so far.
     pub stages: Vec<Stage>,
+    /// Of a comparison, how many cells are done.
+    pub compared: usize,
+    /// How many cells the comparison has; 0 for any other job.
+    pub cell_count: usize,
     /// `None` while it runs.
     pub end: Option<End>,
 }
@@ -239,6 +253,20 @@ impl Job {
                     Err(reason) => End::Failed(reason),
                 }
             }
+            Task::Compare(compare) => {
+                let mut told = |count| {
+                    self.done().compared = count;
+                    self.changed.notify_all();
+                    project.owned().tell();
+                };
+                match compare.run(&self.snapshot, &self.control, &mut told) {
+                    Ok((cancelled, compared)) => End::Compare {
+                        cancelled,
+                        compared,
+                    },
+                    Err(reason) => End::Failed(reason),
+                }
+            }
         };
         (end, None)
     }
@@ -272,6 +300,7 @@ impl Job {
             Task::Sequence(..) => Kind::Sequence,
             Task::Search(_) => Kind::Search,
             Task::Index(_) => Kind::Index,
+            Task::Compare(_) => Kind::Compare,
         }
     }
 
@@ -304,7 +333,7 @@ impl Job {
         match &self.task {
             Task::Refine(method) => *method,
             Task::Sequence(sequence, _) => sequence.method,
-            Task::Search(_) | Task::Index(_) => Method::LeBail,
+            Task::Search(_) | Task::Index(_) | Task::Compare(_) => Method::LeBail,
         }
     }
 
@@ -315,20 +344,21 @@ impl Job {
                 let done = self.done().files.clone();
                 sequence.open(number, &done, &self.snapshot)
             }
-            Task::Refine(_) | Task::Search(_) | Task::Index(_) => {
+            Task::Refine(_) | Task::Search(_) | Task::Index(_) | Task::Compare(_) => {
                 Err("it is not a sequence".into())
             }
         };
         opened.map_err(|reason| ProjectError::Refused(format!("job {}: {reason}", self.id)))
     }
 
-    /// Returns when more than `seen` files, runs or stages are there or the job has ended.
+    /// Returns when more than `seen` files, runs, stages or cells are there or the job has ended.
     #[must_use]
     pub fn wait_beyond(&self, seen: usize) -> JobStatus {
         let news = |done: &mut Done| {
             let count = (done.files.len())
                 .max(done.runs.len())
-                .max(done.stages.len());
+                .max(done.stages.len())
+                .max(done.compared);
             done.end.is_none() && count <= seen
         };
         let done = self.changed.wait_while(self.done(), news);
@@ -352,20 +382,45 @@ impl Job {
             files: done.files.clone(),
             file_count: match &self.task {
                 Task::Sequence(_, items) => items.len(),
-                Task::Refine(_) | Task::Search(_) | Task::Index(_) => 0,
+                Task::Refine(_) | Task::Search(_) | Task::Index(_) | Task::Compare(_) => 0,
             },
             runs: done.runs.clone(),
             run_count: match &self.task {
                 Task::Search(search) => search.options.runs,
-                Task::Refine(_) | Task::Sequence(..) | Task::Index(_) => 0,
+                Task::Refine(_) | Task::Sequence(..) | Task::Index(_) | Task::Compare(_) => 0,
             },
             stages: done.stages.clone(),
+            compared: done.compared,
+            cell_count: match &self.task {
+                Task::Compare(compare) => compare.cells.len(),
+                _ => 0,
+            },
             end: done.end.clone(),
         }
     }
 }
 
 impl JobStatus {
+    /// The cells that it found or compared, for [`crate::Compare`] and [`crate::AddCell`], with
+    /// the best group of each where it knows one. `None` for a cell that could not be compared.
+    #[must_use]
+    pub fn cells(&self) -> Vec<Option<(Trial, Option<String>)>> {
+        match &self.end {
+            Some(End::Index { found, .. }) => {
+                let cells = found.cells.iter();
+                cells.map(|own| Some((own.into(), None))).collect()
+            }
+            Some(End::Compare { compared, .. }) => {
+                let group = |cell| Some(compared.best_of(cell)?.groups.first()?.hall.clone());
+                let cells = compared.cells.iter().enumerate();
+                cells
+                    .map(|(i, own)| Some((own.as_ref().ok()?.trial, group(i))))
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Of a sequence.
     #[must_use]
     pub fn tally(&self) -> Tally {

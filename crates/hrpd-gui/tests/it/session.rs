@@ -237,7 +237,10 @@ fn a_fit_is_followed_and_its_curves_are_shown() {
             min: None,
             max: None,
         };
-        (name.to_owned(), state)
+        Command::SetState {
+            name: name.to_owned(),
+            state,
+        }
     };
     let stage = vec![free("g/scale"), free("pattern/background/0"), free("g/a")];
     act(&session, Action::Stage(stage, Method::Rietveld), base)
