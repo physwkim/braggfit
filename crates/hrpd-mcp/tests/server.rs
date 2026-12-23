@@ -22,7 +22,7 @@ use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
 use hrpd_project::beside::{Seen, Target};
 use hrpd_project::peaks::PeakEdit;
-use hrpd_project::{Author, Command, Method, Origin, Project, Reply};
+use hrpd_project::{Author, Command, Method, Origin, Project, Reply, Simulation};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -309,6 +309,7 @@ fn the_tools_are_those_of_the_design() {
         names,
         [
             "add_cell",
+            "bond_valences",
             "cancel",
             "compare",
             "compare_cells",
@@ -994,6 +995,41 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
     }
 }
 
+#[test]
+fn simulated_data_are_written_and_loaded() {
+    let shared = project(200, 5);
+    let place = Place::new("simulated", Some(shared.clone()));
+    let client = place.client();
+    let truth = json!([
+        { "name": "g/scale", "value": 2.0 },
+        { "name": "pattern/background/0", "value": 50.0 },
+    ]);
+    client.set(shared.snapshot().revision, truth).unwrap();
+    let write = |file: &str, simulation: Value| {
+        let asked = json!({ "kind": "simulated", "path": file, "simulation": simulation });
+        let told = client.call("export", asked).unwrap();
+        let path = told["path"].as_str().unwrap().to_owned();
+        (std::fs::read_to_string(&path).unwrap(), path)
+    };
+    let (text, path) = write("a.xye", json!({ "seed": 3, "counts": 1000.0 }));
+    let asked = Simulation {
+        seed: 3,
+        counts: Some(1000.0),
+        steps: None,
+    };
+    let same = hrpd_mcp::simulate::simulated(&shared, None, None, asked).unwrap();
+    assert_eq!(text, same.text());
+    let base = shared.snapshot().revision;
+    let load = json!({ "base_revision": base, "pattern": "pattern", "path": path });
+    client.call("load_data", load).unwrap();
+    let snapshot = shared.snapshot();
+    assert_eq!(*snapshot.experiment.patterns[0].setup.data, same.data);
+
+    let mixed = json!({ "kind": "report", "path": "r.txt", "simulation": { "seed": 1 } });
+    let refused = client.call("export", mixed).unwrap_err();
+    assert!(refused.contains("`simulation` is for"), "{refused}");
+}
+
 /// The data are the calculated pattern of the parameters set here, so that every reflection is
 /// observed as it is calculated, and the area is scale × multiplicity × |F|² × its corrections
 /// also in a Le Bail fit.
@@ -1025,6 +1061,10 @@ fn reflections_are_listed_and_written_as_a_table_and_as_a_cif() {
         if own.get("f2_observed").is_some() && number(own, "measured") > 0.9 {
             let (seen, model) = (number(own, "f2_observed"), number(own, "f2_calculated"));
             assert!((seen - model).abs() < 1.0e-4 * model.max(1.0), "{own}");
+            let of_area = number(own, "area_esd") / number(own, "area_calculated");
+            assert!(of_area > 0.0, "{own}");
+            let of_square = number(own, "f2_esd") / model;
+            assert!((of_square / of_area - 1.0).abs() < 1.0e-4, "{own}");
         }
     }
     let some = json!({ "min": 20.0, "max": 30.0, "most": 3 });
@@ -1774,6 +1814,13 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
         .iter()
         .find(|one| one["of"].as_str().unwrap().matches('–').count() == 1);
     let distance = format!("{} = 3 ± 0.1", near.unwrap()["of"].as_str().unwrap());
+    let asked = json!({ "reach": 4.5, "sigma_distances": 0.02 });
+    let made = client.call("geometry", asked).unwrap()["restraints"].clone();
+    assert!(!made.as_array().unwrap().is_empty());
+    assert_eq!(
+        ask(json!({ "restraints": made })).unwrap()["restraints"],
+        made
+    );
     let sum = "sum: 1 g/Pb1/x + 1 g/S1/x = 0.55 ± 0.01";
     let curve = json!({ "gaussians": { "terms": [[7.0, 10.0]], "constant": 1.0 } });
     let p1 = json!(["x,y,z", "-x,y+1/2,-z"]);
@@ -1822,6 +1869,8 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
     so.internal = so.internal.spherical().unwrap();
     let restraint = |text: &str| hrpd_mcp::restraints::parse(text).unwrap();
     let restraints: Vec<Restraint> = vec![restraint(&distance), restraint(sum)];
+    let made = made.as_array().unwrap().iter();
+    let made = made.map(|text| restraint(text.as_str().unwrap())).collect();
     assert!(matches!(restraints[0].quantity, Quantity::Distance { .. }));
     let curve = FormFactor::Gaussians {
         terms: vec![[7.0, 10.0]],
@@ -1841,6 +1890,7 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
         value: 10.0,
     };
     for command in [
+        Command::SetRestraints(made),
         Command::SetSymmetry {
             phase: phase(),
             operations: vec!["x,y,z".into(), "-x,y+1/2,-z".into()],
@@ -3435,6 +3485,46 @@ fn a_file_of_a_sequence_is_opened_with_the_value_it_was_given() {
     let status = client.until(job, |status| status["state"] != "running");
     assert_eq!(status["files"][2]["x_axis"], json!({ "field (T)": 2.5 }));
 
+    let ask = |against: Value| {
+        let asked = json!({ "job": job, "against": against });
+        client.call("job_status", asked)
+    };
+    let slope = |against: Value| {
+        let summary = ask(against).unwrap()["summary"].clone();
+        let all = summary["quantities"].as_array().unwrap().clone();
+        let own = all.into_iter().find(|own| own["name"] == "g/scale");
+        let own = own.unwrap();
+        assert_eq!(own["count"], 2);
+        let slope = own["trend"]["slope"].as_f64().unwrap();
+        (summary["against"].clone(), slope)
+    };
+    let (name, by_field) = slope(json!(null));
+    assert_eq!(name, "field (T)");
+    let (name, by_number) = slope(json!("file number"));
+    assert_eq!(name, "file number");
+    assert!((by_field * 2.5 / (by_number * 2.0) - 1.0).abs() < 1e-12);
+    assert!(ask(json!("time")).unwrap_err().contains("no time"));
+
+    let export = |more: Value| {
+        let mut asked = json!({ "kind": "series", "path": "after.csv" });
+        let more = more.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(more);
+        client.call("export", asked)
+    };
+    assert!(export(json!({})).unwrap_err().contains("`job`"));
+    let whole = export(json!({ "job": job, "pattern": "pattern" }));
+    assert!(whole.unwrap_err().contains("whole"));
+    let written = export(json!({ "job": job })).unwrap();
+    let text = std::fs::read_to_string(written["path"].as_str().unwrap()).unwrap();
+    assert_eq!(text.lines().count(), 4, "{text}");
+    assert!(
+        Path::new(written["hdf5"].as_str().unwrap())
+            .metadata()
+            .unwrap()
+            .len()
+            > 0
+    );
+
     let result = |asked: Value| client.call("get_result", asked);
     let scale = |file: usize| {
         let found = result(json!({ "job": job, "file": file })).unwrap();
@@ -4107,6 +4197,10 @@ fn every_command_has_a_tool() {
     let _ = shared.job().unwrap().wait();
     let first = json!({ "job": shared.job().unwrap().id(), "file": 1, "pattern": "second" });
     asked("open_file", "plot", first);
+    let table = json!({
+        "kind": "series", "path": "table.csv", "job": shared.job().unwrap().id(),
+    });
+    asked("write_table", "export", table);
     asked("refine", "refine", json!({ "base_revision": base }));
     let _ = shared.job().unwrap().wait();
     write("few.int", &few());
@@ -4146,8 +4240,19 @@ fn every_command_has_a_tool() {
         ("show", "list_parameters", json!({ "revision": 0 })),
         ("history", "list_snapshots", json!({})),
         ("geometry", "geometry", json!({})),
+        ("restraints", "geometry", json!({ "sigma_distances": 0.02 })),
+        (
+            "valences",
+            "bond_valences",
+            json!({ "charges": { "Pb": 2, "S": 6, "O": -2 }, "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] }),
+        ),
         ("reflections", "reflections", json!({ "pattern": "first" })),
         ("density", "density", json!({ "pattern": "first" })),
+        (
+            "simulate",
+            "export",
+            json!({ "kind": "simulated", "path": "made.xye", "pattern": "first" }),
+        ),
         ("calculate", "plot", json!({ "pattern": "second" })),
         ("save", "export", saved),
     ] {
@@ -4338,6 +4443,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         assert!(refused.contains("Read only"), "{name}: {refused}");
     }
     let reading = [
+        "bond_valences",
         "compare",
         "correlations",
         "density",

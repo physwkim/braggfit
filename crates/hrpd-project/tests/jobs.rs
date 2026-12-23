@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use hrpd_engine::{State, Status, Weighting};
 use hrpd_project::{
-    Command, End, FileEnd, FileFit, JobStatus, Method, Opened, Origin, Project, ProjectError,
-    RWP_FACTOR, Reply, Sequence, Start, XAxis,
+    Command, End, FileEnd, FileFit, JobStatus, Method, NUMBER, Opened, Origin, Project,
+    ProjectError, RWP, RWP_FACTOR, Reply, Sequence, Start, XAxis,
 };
 
 use rust_hdf5::H5File;
@@ -244,6 +244,150 @@ fn values_given_for_the_files_are_in_the_results_and_in_the_table() {
     assert_eq!(field.read_raw::<f64>().unwrap(), [300.0, 290.0, 280.0]);
     let about = field.attr("description").unwrap().read_string().unwrap();
     assert!(about.contains("by hand"), "{about}");
+}
+
+#[test]
+fn a_summary_finds_what_stays_and_what_moves() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    for name in ["g/a", "g/b"] {
+        let state = State::Free {
+            min: None,
+            max: None,
+        };
+        let name = name.into();
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    let directory = directory("summary");
+    let temperatures: Vec<f64> = (0..12).map(|i| 300.0 - 10.0 * f64::from(i)).collect();
+    let mut files = Vec::new();
+    for (temperature, seed) in temperatures.iter().zip(21..) {
+        files.push(directory.join(format!("{temperature}.xye")));
+        data(&project, files.last().unwrap(), temperature / 300.0, seed);
+    }
+    std::fs::write(&files[3], "no numbers").unwrap();
+    let table = directory.join("run.csv");
+    let axis = XAxis {
+        name: "temperature".into(),
+        unit: Some("K".into()),
+        values: temperatures,
+    };
+    let asked = Sequence {
+        x_axis: Some(axis),
+        table: Some(table.clone()),
+        ..sequence(&files, Start::Last)
+    };
+    let status = run(&project, asked);
+    let summary = status.summary(None).unwrap();
+    assert_eq!(summary.against, "temperature (K)");
+    let own = |name: &str| {
+        let mut all = summary.quantities.iter();
+        all.find(|own| own.name == name).unwrap()
+    };
+    let within = |found: f64, esd: Option<f64>, truth: f64| {
+        let pull = (found - truth) / esd.unwrap();
+        assert!(pull.abs() < 4.0, "{found} {esd:?} {truth}");
+    };
+    let snapshot = project.snapshot();
+    let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+    let cell = phase.cell();
+    let [x, y, z] = [cell[3], cell[4], cell[5]].map(|angle| angle.to_radians().cos());
+    let skew = 1.0 - x * x - y * y - z * z + 2.0 * x * y * z;
+    let volume = cell[0] * cell[1] * cell[2] * skew.sqrt();
+    for (name, truth) in [("g/a", cell[0]), ("g/b", cell[1]), ("g/volume", volume)] {
+        let own = own(name);
+        assert_eq!(own.count, 11);
+        within(own.mean, own.esd, truth);
+        let trend = own.trend.unwrap();
+        within(trend.slope, trend.esd, 0.0);
+        for chi2 in [own.chi2, trend.chi2] {
+            // Beyond 1 in 1000 of χ² with 10 or 9 degrees of freedom.
+            assert!((0.1..3.1).contains(&chi2.unwrap()), "{name} {chi2:?}");
+        }
+    }
+    let first = accepted(&status, 0).quantities();
+    let relative = |name: &str, value: f64| {
+        let own = first.iter().find(|own| own.0 == name).unwrap();
+        own.2.unwrap() / value
+    };
+    let (a, b) = (relative("g/a", cell[0]), relative("g/b", cell[1]));
+    let v = relative("g/volume", volume);
+    assert!(v > (a - b).abs() && v < a + b, "{v} {a} {b}");
+
+    let scale = own("g/scale");
+    let trend = scale.trend.unwrap();
+    within(trend.slope, trend.esd, 2.0 / 300.0);
+    assert!(scale.chi2.unwrap() > 100.0 && trend.chi2.unwrap() < 3.1);
+    assert_eq!((scale.lowest.file, scale.highest.file), (12, 1));
+    let rwp = own(RWP);
+    assert!(rwp.esd.is_some() && rwp.chi2.is_none());
+
+    let by_number = status.summary(Some(NUMBER)).unwrap();
+    let mut all = by_number.quantities.iter();
+    let own = all.find(|own| own.name == "g/scale").unwrap();
+    let ratio = own.trend.unwrap().slope / trend.slope;
+    assert!((ratio + 10.0).abs() < 1.0e-9, "{ratio}");
+    let refused = status.summary(Some("pressure")).unwrap_err().to_string();
+    assert!(refused.contains("no pressure"), "{refused}");
+
+    let made = H5File::open(Sequence::beside(&table)).unwrap();
+    let numbers = |name: &str| {
+        let field = made.dataset(&format!("sequence/summary/{name}")).unwrap();
+        field.read_raw::<f64>().unwrap()
+    };
+    let slopes = summary.quantities.iter();
+    let slopes = slopes.map(|own| own.trend.unwrap().slope);
+    assert_eq!(numbers("slope"), slopes.collect::<Vec<_>>());
+    let text = std::fs::read_to_string(&table).unwrap();
+    let heading = text.lines().next().unwrap();
+    assert!(heading.contains("g/volume"), "{heading}");
+
+    let after = directory.join("after.csv");
+    let write = |id: u64, path: &Path| {
+        let path = path.to_owned();
+        project.execute(Command::WriteTable { id, path })
+    };
+    write(status.id, &after).unwrap();
+    assert_eq!(std::fs::read_to_string(&after).unwrap(), text);
+    let again = H5File::open(Sequence::beside(&after)).unwrap();
+    let again = again.dataset("sequence/summary/slope").unwrap();
+    assert_eq!(again.read_raw::<f64>().unwrap(), numbers("slope"));
+    let refused = write(status.id, &files[0]).unwrap_err().to_string();
+    assert!(refused.contains("one of the files to refine"), "{refused}");
+
+    refine(&project, Method::Rietveld);
+    let single = project.job().unwrap();
+    for refused in [
+        write(single.id(), &after).unwrap_err(),
+        single.status().summary(None).unwrap_err(),
+    ] {
+        assert!(refused.to_string().contains("not a sequence"), "{refused}");
+    }
+}
+
+#[test]
+fn a_table_is_not_written_while_its_sequence_runs() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let directory = directory("early-table");
+    let files = vec![directory.join("a.xye"); 200];
+    data(&project, &files[0], 1.0, 7);
+    let started = project.execute(Command::Sequence(sequence(&files, Start::Last)));
+    let started = started.unwrap();
+    let job = started.job().unwrap();
+    let path = directory.join("table.csv");
+    let write = || {
+        let (id, path) = (job.id(), path.clone());
+        project.execute(Command::WriteTable { id, path })
+    };
+    let refused = write().unwrap_err().to_string();
+    assert!(refused.contains("when it has ended"), "{refused}");
+    assert!(!path.exists());
+    job.cancel();
+    let done = job.wait().files.len();
+    write().unwrap();
+    let lines = std::fs::read_to_string(&path).unwrap().lines().count();
+    assert_eq!(lines, done + 1);
 }
 
 #[test]

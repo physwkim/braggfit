@@ -1956,6 +1956,7 @@ dependencies = [
  "hrpd-magnetic",
  "hrpd-pcr",
  "hrpd-search",
+ "libm",
  "phasesmith-crystallography",
  "phasesmith-io",
  "rust-hdf5",

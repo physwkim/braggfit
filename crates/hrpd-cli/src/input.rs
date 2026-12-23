@@ -240,6 +240,36 @@ struct RestraintEntry {
     sigma: f64,
 }
 
+/// As [`RestraintEntry`] reads it.
+pub fn restraint(restraint: &Restraint) -> String {
+    let Restraint {
+        quantity,
+        target,
+        sigma,
+    } = restraint;
+    let named = |image: &Image| match image.to_string() {
+        text if text == image.label => format!("{text} x,y,z"),
+        text => text,
+    };
+    let of = match quantity {
+        Quantity::Distance { phase, atoms } => {
+            let atoms = [atoms[0].to_string(), named(&atoms[1])];
+            format!("phase = {phase:?}\ndistance = {atoms:?}")
+        }
+        Quantity::Angle { phase, atoms } => {
+            let atoms = [named(&atoms[0]), atoms[1].to_string(), named(&atoms[2])];
+            format!("phase = {phase:?}\nangle = {atoms:?}")
+        }
+        Quantity::Sum(terms) => {
+            let terms = terms
+                .iter()
+                .map(|(factor, name)| format!("[{factor:?}, {name:?}]"));
+            format!("sum = [{}]", terms.collect::<Vec<_>>().join(", "))
+        }
+    };
+    format!("[[restraint]]\n{of}\ntarget = {target:?}\nsigma = {sigma:?}\n\n")
+}
+
 /// Where the nearest image of an atom is looked for (Å).
 const NEAREST: f64 = 5.0;
 

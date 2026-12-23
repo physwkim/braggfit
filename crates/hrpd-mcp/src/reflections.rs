@@ -52,9 +52,10 @@ pub fn file_text(found: &Reflections, path: &Path) -> String {
 
 type Column = (&'static str, fn(&Listed) -> Option<f64>);
 
-const COLUMNS: [Column; 12] = [
+const COLUMNS: [Column; 13] = [
     ("fwhm", |r| r.width),
     ("f2_observed", |r| r.squared_observed),
+    ("f2_esd", |r| r.squared_esd),
     ("f2_calculated", |r| r.squared_calculated),
     ("a", |r| r.factor.map(|[a, _]| a)),
     ("b", |r| r.factor.map(|[_, b]| b)),
@@ -70,6 +71,7 @@ const COLUMNS: [Column; 12] = [
 /// Of the columns, in every answer and file.
 pub const ABOUT: &str = "d in Å; fwhm as the position; f2 = |F|² of one cell in e² or fm², \
      a and b the real and imaginary part of F without absorption, areas of the reference line; \
+     esd from the σ of the data, the model taken as exact, or those of a Le Bail fit; \
      size = λ/(β cos θ) in Å and strain = β/(4 tan θ) from the integral breadths of the model; \
      measured = share of the profile on measured points";
 
@@ -121,6 +123,7 @@ pub fn cif(found: &Reflections) -> String {
         "_refln_symmetry_multiplicity",
         "_refln_d_spacing",
         "_refln_F_squared_meas",
+        "_refln_F_squared_sigma",
         "_refln_F_squared_calc",
         "_refln_A_calc",
         "_refln_B_calc",
@@ -136,11 +139,12 @@ pub fn cif(found: &Reflections) -> String {
         let [h, k, l] = own.hkl.map(number);
         let _ = write!(
             text,
-            "{h} {k} {l} {} {} {} {} {} ",
+            "{h} {k} {l} {} {} {} {} {} {} ",
             quoted(&own.phase),
             own.multiplicity,
             number(own.d),
             value(own.squared_observed),
+            value(own.squared_esd),
             value(own.squared_calculated),
         );
         if has_factors {

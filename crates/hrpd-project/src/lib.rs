@@ -31,7 +31,9 @@ pub mod reflections;
 mod results;
 pub mod search;
 mod sequence;
+mod simulate;
 pub mod steps;
+mod summary;
 mod tally;
 pub mod units;
 
@@ -41,12 +43,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Cloud, Covariance, Debye,
-    Density, EnergyDispersive, EngineError, Experiment, Extracted, Extraction, FormFactor, Found,
-    Fraction, IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated,
-    Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
-    ScatteringLength, Setup, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Value,
-    Weighting,
+    Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Cloud,
+    Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment, Extracted, Extraction,
+    FormFactor, Found, Fraction, IntensityList, Line, ListFile, Listing, Magnetic, Measured,
+    Member, Modulated, Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained,
+    Restraint, Sampling, ScatteringLength, Setup, Soft, State, Status, Synthesis, TermSpec,
+    Texture, TimeOfFlight, Valences, Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -69,6 +71,8 @@ pub use search::{Search, Solved};
 pub use sequence::{
     FileEnd, FileFit, FileResult, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
 };
+pub use simulate::{Simulation, Steps};
+pub use summary::{Extreme, NUMBER, RWP, Summary, Summed, Trend};
 pub use tally::Tally;
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
@@ -122,6 +126,10 @@ impl Snapshot {
     #[must_use]
     pub fn peaks(&self, pattern: &str) -> &[Listed] {
         self.peaks.get(pattern).map_or(&[], Vec::as_slice)
+    }
+
+    fn covariance(&self) -> Option<&Covariance> {
+        self.fit.as_ref()?.covariance.as_ref()
     }
 
     /// Refuses `what` where there are no data.
@@ -577,6 +585,12 @@ pub enum Command {
     Calculate {
         revision: Option<u64>,
     },
+    /// Data as a counter would give them for a pattern of the current snapshot, or of an earlier one.
+    Simulate {
+        revision: Option<u64>,
+        pattern: String,
+        simulation: Simulation,
+    },
     /// The reflections of the current snapshot, or of an earlier one, with what the data say of
     /// each.
     Reflections {
@@ -595,11 +609,27 @@ pub enum Command {
         id: u64,
         file: usize,
     },
+    /// What [`Sequence::table`] gives, of the sequence `id` after its end.
+    WriteTable {
+        id: u64,
+        path: PathBuf,
+    },
     /// The distances up to `reach` (Å) from every atom of the current snapshot, or of an earlier
     /// one, and the angles between them; with esds where a fit ended.
     Geometry {
         revision: Option<u64>,
         reach: f64,
+    },
+    /// Restraints to the present distances and angles, which the project does not take.
+    Restraints {
+        revision: Option<u64>,
+        soft: Soft,
+    },
+    /// The bond valence sums of a phase; with esds where a fit ended.
+    Valences {
+        revision: Option<u64>,
+        phase: String,
+        asked: Box<Valences>,
     },
     /// Starts a job. Until it ends the project refuses changes; it is changed by the result if
     /// this converges.
@@ -649,6 +679,10 @@ pub enum Reply {
         snapshot: Arc<Snapshot>,
         patterns: Vec<Calculation>,
     },
+    Simulated {
+        snapshot: Arc<Snapshot>,
+        data: Pattern,
+    },
     Reflections {
         snapshot: Arc<Snapshot>,
         /// By pattern.
@@ -666,11 +700,19 @@ pub enum Reply {
         snapshot: Arc<Snapshot>,
         found: Vec<Found>,
     },
+    Restraints {
+        snapshot: Arc<Snapshot>,
+        found: Vec<Restraint>,
+    },
+    Valences {
+        snapshot: Arc<Snapshot>,
+        found: BondValences,
+    },
     Started(Arc<Job>),
     Job(JobStatus),
     /// Holds the history up to this snapshot.
     Saved(Arc<Snapshot>),
-    /// To [`Command::Focus`] and [`Command::Point`].
+    /// To [`Command::WriteTable`], [`Command::Focus`] and [`Command::Point`].
     Told,
 }
 
@@ -1127,6 +1169,15 @@ impl Project {
                 )?;
                 Ok(Reply::Calculated { snapshot, patterns })
             }
+            Command::Simulate {
+                revision,
+                pattern,
+                simulation,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let data = simulate::simulated(&snapshot, &pattern, &simulation)?;
+                Ok(Reply::Simulated { snapshot, data })
+            }
             Command::Reflections { revision } => {
                 let snapshot = self.owned().at(revision)?;
                 let patterns = reflections::listed(&snapshot)?;
@@ -1149,19 +1200,41 @@ impl Project {
                     method: job.method(),
                 })
             }
+            Command::WriteTable { id, path } => {
+                let job = Arc::clone(self.owned_by(caller)?.job(id)?);
+                job.write_table(&path)?;
+                Ok(Reply::Told)
+            }
             Command::Geometry { revision, reach } => {
                 let snapshot = self.owned().at(revision)?;
-                let covariance = snapshot
-                    .fit
-                    .as_ref()
-                    .and_then(|fit| fit.covariance.as_ref());
                 let found = hrpd_engine::geometry(
                     &*snapshot.experiment,
                     &snapshot.params,
-                    covariance,
+                    snapshot.covariance(),
                     reach,
                 )?;
                 Ok(Reply::Geometry { snapshot, found })
+            }
+            Command::Restraints { revision, soft } => {
+                let snapshot = self.owned().at(revision)?;
+                let experiment = &*snapshot.experiment;
+                let found = hrpd_engine::restraints(experiment, &snapshot.params, &soft)?;
+                Ok(Reply::Restraints { snapshot, found })
+            }
+            Command::Valences {
+                revision,
+                phase,
+                asked,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let found = hrpd_engine::valences(
+                    &*snapshot.experiment,
+                    &snapshot.params,
+                    snapshot.covariance(),
+                    &phase,
+                    &asked,
+                )?;
+                Ok(Reply::Valences { snapshot, found })
             }
             Command::Refine { method } => self.start(caller, job::Task::Refine(method)),
             Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),

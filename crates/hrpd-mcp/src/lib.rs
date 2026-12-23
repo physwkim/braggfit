@@ -28,7 +28,9 @@ pub mod reflections;
 pub mod restraints;
 mod result;
 pub mod search;
+pub mod simulate;
 mod tools;
+pub mod valence;
 pub mod view;
 
 pub use create::{Created, create};

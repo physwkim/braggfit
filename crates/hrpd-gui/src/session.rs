@@ -9,13 +9,15 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hrpd_engine::{Experiment, Found, MapKind, Member, Params, State, Synthesis};
+use hrpd_engine::{Experiment, Found, MapKind, Member, Params, Soft, State, Synthesis, Valences};
 use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{Drawn, density};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
+use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
+use hrpd_mcp::{restraints, valence};
 use hrpd_project::beside::{self, Seen};
 use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
@@ -24,7 +26,7 @@ use hrpd_project::notes::lacks_length;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Author, Caller, Command, Compare, End, Index, Job, JobStatus, Kind, Method, Project,
-    ProjectError, Reply, Search, Sequence, Snapshot, azint, guarded, index,
+    ProjectError, Reply, Search, Sequence, Simulation, Snapshot, azint, guarded, index,
 };
 use serde_json::Value;
 
@@ -51,6 +53,15 @@ pub enum Action {
     },
     Geometry {
         reach: f64,
+    },
+    /// Adds restraints to the present distances and angles.
+    Restrain(Soft),
+    /// Of a phase, the charges and the pairs as [`hrpd_mcp::valence`] reads them.
+    Valences {
+        phase: Option<String>,
+        charges: String,
+        pairs: String,
+        table: Option<PathBuf>,
     },
     /// The map of a phase in a pattern.
     Density {
@@ -82,6 +93,11 @@ pub enum Action {
         pattern: String,
     },
     Export(Export, PathBuf),
+    /// Writes that of a sequence that has ended.
+    Table {
+        job: u64,
+        path: PathBuf,
+    },
     Serve(u16),
     StopServing,
 }
@@ -109,6 +125,11 @@ pub enum Export {
     },
     Data {
         pattern: String,
+    },
+    /// Data with the noise of counting.
+    Simulated {
+        pattern: String,
+        simulation: Simulation,
     },
     /// The list of its peaks.
     Peaks {
@@ -262,6 +283,7 @@ pub struct Place {
     pub opened: u64,
     pub server: Option<Serving>,
     pub geometry: Option<Arc<Geometry>>,
+    pub valences: Option<Arc<valence::Summed>>,
     pub density: Option<Arc<Drawn>>,
 }
 
@@ -926,6 +948,35 @@ impl Worker {
                 let geometry = Some(Arc::new(Geometry { revision, found }));
                 self.place(|place| place.geometry = geometry);
             }
+            Action::Restrain(soft) => {
+                let snapshot = self.project.snapshot();
+                let made = restraints::made(&self.project, Some(snapshot.revision), soft)?;
+                let own = &snapshot.experiment.restraints;
+                let all = restraints::joined(own, made);
+                if all.len() == own.len() {
+                    return Err("there is no distance or angle to restrain anew".into());
+                }
+                let commands = vec![Command::SetRestraints(all)];
+                self.change(commands, self.caller_until(base, snapshot.revision))?;
+            }
+            Action::Valences {
+                phase,
+                charges,
+                pairs,
+                table,
+            } => {
+                let mut pairs = valence::pairs(&pairs)?;
+                if let Some(table) = table {
+                    pairs.extend(valence::read(&table)?);
+                }
+                let asked = Valences {
+                    charges: valence::charges(&charges)?,
+                    pairs,
+                    ..Valences::default()
+                };
+                let found = valence::valences(&self.project, None, phase.as_deref(), asked)?;
+                self.place(|place| place.valences = Some(Arc::new(found)));
+            }
             Action::Density {
                 pattern,
                 phase,
@@ -986,6 +1037,11 @@ impl Worker {
                     notes: given.notes,
                     ..said(format!("took the instrument of {}", path.display()))
                 });
+            }
+            Action::Table { job: id, path } => {
+                let text = format!("wrote {}", path.display());
+                let written = self.project.execute(Command::WriteTable { id, path });
+                return written.map(|_| said(text)).map_err(words);
             }
             Action::Export(export, path) => {
                 let file = self.exported(&export, &path)?;
@@ -1059,6 +1115,7 @@ impl Worker {
             place.stages = opened.stages;
             place.opened = revision;
             place.geometry = None;
+            place.valences = None;
             place.density = None;
         });
         // The folders of a server are those it was started with.
@@ -1129,6 +1186,12 @@ impl Worker {
                 view::curves_text(&self.project, &snapshot, Some(pattern))
             }
             Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
+            Export::Simulated {
+                pattern,
+                simulation,
+            } => {
+                simulated(&self.project, None, Some(pattern), *simulation).map(|found| found.text())
+            }
             Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
             Export::Structure { pattern, phase } => {
                 view::structure(&snapshot, Some(pattern), Some(phase))

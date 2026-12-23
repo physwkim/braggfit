@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Control, EngineError, Experiment, Outcome, Params, RFactors, State, Status, Value,
+    Control, EngineError, Experiment, Outcome, Params, RFactors, State, Status, Value, Volume,
 };
 use hrpd_io::{Loaded, Quantity, quantities};
 use serde::{Deserialize, Serialize};
@@ -19,9 +19,10 @@ use crate::guard::guarded;
 use crate::job::End;
 use crate::nexus::{self, Data, Group};
 use crate::notes::sorted;
+use crate::summary::{self, Summary};
 use crate::{
     Method, ProjectError, Report, Snapshot, Tally, UNEXPLAINED, container, is_of_bank, refined,
-    results, units,
+    results,
 };
 
 /// What [`Sequence::rwp_factor`] is unless someone chooses another.
@@ -162,6 +163,14 @@ impl FileResult {
         self.x.iter().chain(&self.values)
     }
 
+    /// One of [`Self::quantities`] by its name with the unit.
+    #[must_use]
+    pub fn given(&self, name: &str) -> Option<f64> {
+        let mut own = self.quantities();
+        own.find(|(quantity, _)| quantity.to_string() == name)
+            .map(|(_, value)| *value)
+    }
+
     /// Those of an accepted pattern that a limit holds.
     pub fn at_bounds(&self) -> impl Iterator<Item = &Value> {
         let fit = match &self.end {
@@ -207,6 +216,8 @@ pub enum FileEnd {
 #[derive(Clone, Debug)]
 pub struct FileFit {
     pub report: Report,
+    /// Of the cells that were refined.
+    pub volumes: Vec<Volume>,
     /// Without the calculated curves, which take far more room than the rest: [`Self::open`]
     /// makes them again.
     outcome: Arc<Outcome>,
@@ -223,13 +234,14 @@ pub struct Opened {
 }
 
 impl FileFit {
-    fn new(mut outcome: Outcome, data: u64) -> Self {
+    fn new(mut outcome: Outcome, volumes: Vec<Volume>, data: u64) -> Self {
         for fitted in &mut outcome.patterns {
             fitted.calculated = Vec::new();
             fitted.background = Vec::new();
         }
         Self {
             report: (&outcome).into(),
+            volumes,
             outcome: Arc::new(outcome),
             data,
         }
@@ -318,26 +330,47 @@ impl Sequence {
             let checked = x_axis.check(items, &self.files);
             checked.map_err(ProjectError::Refused)?;
         }
-        if let Some(table) = &self.table {
-            let refuse = |path: &Path, reason: &str| {
-                let text = format!("{} {reason}", path.display());
-                Err(ProjectError::Refused(text))
-            };
-            let real = |path: &Path| path.canonicalize().ok();
-            let beside = Self::beside(table);
-            for made in [table, &beside] {
-                let own = real(made);
-                if own.is_some() && self.files.iter().any(|file| real(file) == own) {
-                    return refuse(made, "is one of the files to refine");
-                }
-            }
-            let filled = beside.metadata().is_ok_and(|file| file.len() > 0);
-            if filled && !container::has_group(&beside, ENTRY) {
-                let reason = "goes with the table, but there is a file of another kind already";
-                return refuse(&beside, reason);
+        self.table
+            .as_deref()
+            .map_or(Ok(()), |table| self.check_table(table))
+    }
+
+    fn check_table(&self, table: &Path) -> Result<(), ProjectError> {
+        let refuse = |path: &Path, reason: &str| {
+            let text = format!("{} {reason}", path.display());
+            Err(ProjectError::Refused(text))
+        };
+        let real = |path: &Path| path.canonicalize().ok();
+        let beside = Self::beside(table);
+        for made in [table, &beside] {
+            let own = real(made);
+            if own.is_some() && self.files.iter().any(|file| real(file) == own) {
+                return refuse(made, "is one of the files to refine");
             }
         }
+        let filled = beside.metadata().is_ok_and(|file| file.len() > 0);
+        if filled && !container::has_group(&beside, ENTRY) {
+            let reason = "goes with the table, but there is a file of another kind already";
+            return refuse(&beside, reason);
+        }
         Ok(())
+    }
+
+    /// [`Self::table`] at `path`, of a run that is over.
+    pub(crate) fn write_table(
+        &self,
+        path: &Path,
+        items: &[Item],
+        done: &[Arc<FileResult>],
+        about: &Snapshot,
+    ) -> Result<(), ProjectError> {
+        self.check_table(path)?;
+        let mut table = Table::new(path, self, items.len(), about)?;
+        for result in done {
+            table.add(result, items);
+        }
+        let failed = table.finish(about);
+        failed.map_or(Ok(()), |reason| Err(ProjectError::Refused(reason)))
     }
 
     /// The pattern `number`, from 1, of those done.
@@ -366,7 +399,7 @@ impl Sequence {
         snapshot: &Snapshot,
         control: &Control,
         fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
-        report: impl Fn(FileResult),
+        report: impl Fn(Arc<FileResult>),
     ) -> End {
         let member = match self.member(&snapshot.experiment) {
             Ok(member) => member,
@@ -399,7 +432,7 @@ impl Sequence {
         member: usize,
         control: &Control,
         fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
-        mut report: impl FnMut(FileResult),
+        mut report: impl FnMut(Arc<FileResult>),
     ) -> bool {
         let mut last: Option<(usize, Snapshot)> = None;
         let mut said = BTreeSet::new();
@@ -422,20 +455,22 @@ impl Sequence {
                 notes = own;
                 let outcome = fit(&from).map_err(|error| error.to_string())?;
                 notes.extend(sorted(&outcome.warnings, &from.experiment).1);
-                Ok((from, outcome))
+                let (model, covariance) = (&*from.experiment, outcome.covariance.as_ref());
+                let volumes = hrpd_engine::volumes(model, &outcome.params, covariance);
+                Ok((from, outcome, volumes.map_err(|error| error.to_string())?))
             });
             let end = match result {
                 Err(reason) => FileEnd::Failed(reason),
-                Ok((_, outcome)) if outcome.status == Status::Cancelled => {
+                Ok((_, outcome, _)) if outcome.status == Status::Cancelled => {
                     return true;
                 }
-                Ok((from, outcome)) => {
+                Ok((from, outcome, volumes)) => {
                     let explained = outcome.factors.unexplained <= UNEXPLAINED;
                     let accepted = outcome.status == Status::Converged && explained;
                     if accepted {
                         last = Some((index, refined(&from, self.method, &outcome)));
                     }
-                    let fitted = FileFit::new(outcome, of_data(&from, member));
+                    let fitted = FileFit::new(outcome, volumes, of_data(&from, member));
                     match accepted {
                         true => FileEnd::Accepted(fitted),
                         false => FileEnd::Rejected(fitted),
@@ -470,7 +505,7 @@ impl Sequence {
                 rise,
                 notes,
             };
-            report(result);
+            report(Arc::new(result));
         }
         false
     }
@@ -538,7 +573,10 @@ struct Table {
     values: Vec<String>,
     /// Pattern and phase.
     fractions: Vec<(String, String)>,
+    /// What [`Volume::phase`] is of the refined cells.
+    cells: Vec<String>,
     done: Vec<Row>,
+    results: Vec<Arc<FileResult>>,
     tally: Tally,
     count: usize,
     rwp_factor: f64,
@@ -554,7 +592,7 @@ struct Row {
     started_from: String,
     /// The number of iterations and the R values.
     fit: Option<(usize, RFactors)>,
-    /// Those of the parameters and then of the fractions, none without a fit.
+    /// In the order of [`Table::columns`], none without a fit.
     values: Vec<Measured>,
     /// In the order of [`Table::given`].
     given: Vec<Option<f64>>,
@@ -583,6 +621,7 @@ impl Table {
                 }
             }
         }
+        let cells = hrpd_engine::volumes(&*snapshot.experiment, &snapshot.params, None)?;
         let mut given: Vec<Quantity> = Vec::new();
         given.extend(sequence.x_axis.iter().map(XAxis::quantity));
         for file in &sequence.files {
@@ -603,7 +642,9 @@ impl Table {
             has_x_axis: sequence.x_axis.is_some(),
             values,
             fractions,
+            cells: cells.into_iter().map(|cell| cell.phase).collect(),
             done: Vec::new(),
+            results: Vec::new(),
             tally: Tally::default(),
             count,
             rwp_factor: sequence.rwp_factor,
@@ -621,7 +662,9 @@ impl Table {
     fn columns(&self) -> Vec<String> {
         let fractions = self.fractions.iter();
         let fractions = fractions.map(|(pattern, phase)| format!("{pattern}/{phase}/fraction"));
-        self.values.iter().cloned().chain(fractions).collect()
+        let volumes = self.cells.iter().map(|phase| summary::volume(phase));
+        let values = self.values.iter().cloned();
+        values.chain(fractions).chain(volumes).collect()
     }
 
     fn line(&mut self, fields: &[String]) -> Result<(), ProjectError> {
@@ -639,7 +682,7 @@ impl Table {
         written.map_err(ProjectError::io(&self.path))
     }
 
-    fn add(&mut self, result: &FileResult, items: &[Item]) {
+    fn add(&mut self, result: &Arc<FileResult>, items: &[Item]) {
         let row = self.row(result, items);
         if self.broken.is_none() {
             let written = self.line(&row.fields());
@@ -647,6 +690,7 @@ impl Table {
         }
         self.tally.add(result);
         self.done.push(row);
+        self.results.push(Arc::clone(result));
     }
 
     fn row(&self, result: &FileResult, items: &[Item]) -> Row {
@@ -674,6 +718,10 @@ impl Table {
             let found = patterns.find_map(|p| p.fractions.iter().find(|f| f.phase == *phase))?;
             Some((found.value, found.esd))
         });
+        let volumes = self.cells.iter().map(|phase| {
+            let found = fit?.volumes.iter().find(|own| own.phase == *phase)?;
+            Some((found.value, found.esd))
+        });
         Row {
             file: result.item.path.display().to_string(),
             frame: result.item.frame,
@@ -682,7 +730,7 @@ impl Table {
                 .start
                 .map_or_else(|| "snapshot".into(), |i| items[i].to_string()),
             fit: report.map(|report| (report.iterations, report.factors)),
-            values: values.chain(fractions).collect(),
+            values: values.chain(fractions).chain(volumes).collect(),
             given: (self.given.iter())
                 .map(|wanted| {
                     let mut own = result.quantities();
@@ -701,7 +749,8 @@ impl Table {
         let made = crate::file::replace(&beside, |new| {
             let made = guarded(|| {
                 let file = container::create(new)?;
-                nexus::write_root(&file, &[self.entry(snapshot)])
+                let entry = self.entry(snapshot).map_err(|error| error.to_string())?;
+                nexus::write_root(&file, &[entry])
                     .and_then(|()| file.close())
                     .map_err(|error| error.to_string())
             });
@@ -715,7 +764,7 @@ impl Table {
         (!reasons.is_empty()).then(|| reasons.join("; "))
     }
 
-    fn entry(&self, snapshot: &Snapshot) -> Group {
+    fn entry(&self, snapshot: &Snapshot) -> Result<Group, ProjectError> {
         let texts = |of: fn(&Row) -> &str| {
             let texts = self.done.iter().map(|row| of(row).to_owned());
             Data::Texts(texts.collect())
@@ -746,11 +795,7 @@ impl Table {
         for (index, column) in self.columns().iter().enumerate() {
             let name = data.free_name(column);
             let mut about = vec![("long_name", column.clone())];
-            let unit = match index < self.values.len() {
-                true => units::unit(&snapshot.experiment, column).unwrap_or_default(),
-                false => "",
-            };
-            if !unit.is_empty() {
+            if let Some(unit) = summary::unit(&snapshot.experiment, column) {
                 about.push(("units", unit.into()));
             }
             let own = |row: &Row| row.values[index];
@@ -827,7 +872,9 @@ impl Table {
         files.described("Rexp", of(|factors| factors.rexp), about());
         files.field("chi2", of(|factors| factors.chi2));
         entry.add(files);
-        entry
+        let files = self.results.iter().map(|file| &**file);
+        entry.add(Summary::new(files, &snapshot.experiment, None)?.group());
+        Ok(entry)
     }
 }
 
@@ -894,8 +941,8 @@ mod tests {
                 0 => panic!("index {} is out of range", 7),
                 _ => Err(EngineError::NoWeighting),
             },
-            |result| match result.end {
-                FileEnd::Failed(message) => messages.borrow_mut().push(message),
+            |result| match &result.end {
+                FileEnd::Failed(message) => messages.borrow_mut().push(message.clone()),
                 other => panic!("{other:?}"),
             },
         );

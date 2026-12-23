@@ -175,6 +175,18 @@ fn modulated(screen: &mut Screen) {
     });
 }
 
+const VALENCES: &str = "data_made
+loop_
+_valence_param_atom_1
+_valence_param_atom_1_valence
+_valence_param_atom_2
+_valence_param_atom_2_valence
+_valence_param_Ro
+_valence_param_B
+_valence_param_ref_id
+Pb 2 O -2 2.112 0.37 made
+";
+
 #[test]
 fn every_command_has_a_widget() {
     let folder = folder("every");
@@ -263,6 +275,11 @@ fn every_command_has_a_widget() {
     first.unwrap().click();
     screen.until("file", |s| s.sees("File 1 of the series"));
     reached.insert("open_file".into());
+    let table = folder.join("series.csv");
+    screen.pick(&table);
+    screen.click("Save table…");
+    screen.until("table", |_| table.exists());
+    reached.insert("write_table".into());
 
     let few = write("few.int", &few());
     quick(&mut screen, &few);
@@ -413,6 +430,37 @@ fn every_command_has_a_widget() {
     screen.click("Calculate distances and angles");
     screen.until("distances", |s| s.session().place().geometry.is_some());
     reached.insert("geometry".into());
+    screen.reach("longest distance");
+    screen.typed("longest distance", "4.5");
+    let before = screen.session().view().snapshot.experiment.restraints.len();
+    screen.reach("Restrain to the present values");
+    screen.click("Restrain to the present values");
+    screen.until("restraints", |s| {
+        s.session().view().snapshot.experiment.restraints.len() > before
+    });
+    reached.insert("restraints".into());
+    screen.click("Undo");
+    screen.until("undone", |s| {
+        s.session().view().snapshot.experiment.restraints.len() == before
+    });
+    let table = write("valences.cif", VALENCES);
+    screen.pick(&table);
+    screen.reach("Table of bond valences…");
+    screen.click("Table of bond valences…");
+    screen.settle();
+    for (field, text) in [
+        ("charges of the bonds", "Pb=2, S=6, O=-2"),
+        ("pairs of the bonds", "S6+ O2- 1.624"),
+    ] {
+        screen.reach(field);
+        screen.typed(field, text);
+    }
+    screen.reach("Calculate bond valence sums");
+    screen.click("Calculate bond valence sums");
+    screen.until("sums", |s| s.session().place().valences.is_some());
+    screen.settle();
+    screen.picture("valences");
+    reached.insert("valences".into());
     screen.drawer("Result");
     screen.reach("Density");
     screen.click("Density");
@@ -428,6 +476,19 @@ fn every_command_has_a_widget() {
     screen.until("reflections", |s| s.sees("reflections.txt"));
     assert!(table.exists());
     reached.insert("reflections".into());
+    let made = folder.join("simulated.xye");
+    screen.pick(&made);
+    screen.tool("Simulated data");
+    screen.typed("seed of the simulation", "5");
+    screen.typed("highest counts of the simulation", "2000");
+    screen.settle();
+    screen.picture("simulated");
+    screen.click("Write data for first…");
+    screen.until("simulated data", |s| s.sees("simulated.xye"));
+    let title = "# simulated data of first, seed 5, 2000 counts at the highest point\n";
+    let text = std::fs::read_to_string(&made).unwrap();
+    assert!(text.starts_with(title), "{}", text.lines().next().unwrap());
+    reached.insert("simulate".into());
     screen.click("Result");
     loads(&mut screen, "Add from CIF…", &cif);
     screen.click("pattern");
@@ -653,7 +714,7 @@ fn a_body_a_curve_and_distances_are_shown() {
                 .bodies
                 .is_empty()
         );
-        screen.tool("Distances and angles");
+        screen.tool("Distances, angles and bond valences");
         assert!(screen.sees("the project has changed since"));
         changes(&mut screen, "removal", |s| {
             s.reach("Remove curve of O1 in g");

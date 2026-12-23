@@ -15,6 +15,7 @@ pub use anneal::{Options, Report, Run, Solution, search};
 pub use contacts::Contact;
 pub use data::{Observed, Overlap, Reflection, group, read_intensities};
 pub use problem::{Problem, positions};
+pub use random::Random;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {

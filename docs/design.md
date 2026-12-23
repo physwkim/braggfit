@@ -293,6 +293,7 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 | `density` | Fourier·차이 지도의 봉우리 목록; 지도 파일은 `export` |
 | `reflections` | 반사 목록: 위치, 폭, 관측·계산 F², 겉보기 크기와 변형 |
 | `geometry` | 거리와 각도, 오차. 그대로 구속 조건으로 쓸 수 있음 |
+| `bond_valences` | 원자별 결합 원자가 합과 전체 불안정 지수. 매개변수 표는 사용자가 줌 |
 | `plot` | 지정한 각도 범위의 그림(PNG) |
 | `list_snapshots`, `compare`, `revert` | 기록 조회, 비교, 고른 상태로 되돌리기 |
 | `undo`, `redo` | 한 번의 호출이 한 변경 전체를 되돌리기와 다시 하기 |
@@ -301,7 +302,7 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 | `index` | 피크에서 격자 찾기(진행과 결과는 `job_status`) |
 | `compare_cells`, `add_cell` | 격자와 공간군을 전체 패턴으로 비교, 고른 격자를 원자 없는 상으로 더하기 |
 | `search`, `take_solution` | 구조 탐색 시작(진행과 해는 `job_status`), 찾은 해를 모델로 |
-| `export` | CIF, xye, 보고서 |
+| `export` | CIF, xye, 보고서, 계수 잡음을 넣은 모의 데이터 |
 
 규칙:
 

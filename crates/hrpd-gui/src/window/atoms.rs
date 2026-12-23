@@ -1,17 +1,19 @@
 //! What is known of the atoms beside the data: rigid bodies, curves, distances and angles.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use egui::{TextEdit, Ui};
-use hrpd_engine::{Anomalous, Body, Member, Phase, Radiation};
+use hrpd_engine::{Anomalous, Body, Member, Phase, Radiation, Soft};
 use hrpd_mcp::view::{self, Form};
+use hrpd_mcp::{restraints, valence};
 use hrpd_project::Command;
 use serde_json::{Value, json};
 
-use super::Request;
 use super::desk::{Desk, caption, colored, fact, heading, name};
+use super::{Purpose, Request};
 use crate::model::{self, NewBody};
-use crate::session::{Action, Subject};
+use crate::session::{Action, Geometry, Subject};
 use crate::{cells, curves};
 
 const FORMS: [(Form, &str); 3] = [
@@ -23,6 +25,13 @@ const FORMS: [(Form, &str); 3] = [
 pub struct Atoms {
     new_body: NewBody,
     reach: String,
+    /// σ of the restraints to be made: of distances (Å) and of angles (degrees).
+    sigmas: [String; 2],
+    /// Bond valence parameters.
+    pub table: Option<PathBuf>,
+    phase: String,
+    charges: String,
+    pairs: String,
 }
 
 impl Default for Atoms {
@@ -30,6 +39,11 @@ impl Default for Atoms {
         Self {
             new_body: NewBody::default(),
             reach: cells::number(view::REACH),
+            sigmas: [restraints::DISTANCES, restraints::ANGLES].map(cells::number),
+            table: None,
+            phase: String::new(),
+            charges: String::new(),
+            pairs: String::new(),
         }
     }
 }
@@ -139,28 +153,151 @@ impl Atoms {
             ui.label(colored(words, desk.colors.muted));
         }
         let place = desk.session.place();
-        let Some(geometry) = &place.geometry else {
-            return;
-        };
-        let (of, count) = (geometry.revision, geometry.found.len());
-        let text = format!("{count} in snapshot {of}, as restraints name them");
-        ui.label(colored(text, desk.colors.muted));
-        if of != now {
-            let text = format!("⚠ the project has changed since: it is at {now}");
-            ui.label(colored(text, desk.colors.warning));
+        if let Some(geometry) = &place.geometry {
+            distances(ui, desk, geometry);
         }
-        let high = ui.text_style_height(&egui::TextStyle::Body);
-        egui::ScrollArea::vertical()
-            .id_salt("geometry")
-            .max_height(12.0 * high)
-            .min_scrolled_height(12.0 * high)
-            .auto_shrink([false, true])
-            .show_rows(ui, high, count, |ui, range| {
-                for one in &geometry.found[range] {
-                    ui.label(model::measured(one));
+        self.restrain(ui, desk, requests);
+        self.valences(ui, desk, requests);
+    }
+
+    /// Restraints to what is there now.
+    fn restrain(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let labels = ["σ of distances (Å)", "σ of angles (degrees)"];
+        for (label, text) in labels.into_iter().zip(&mut self.sigmas) {
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, label);
+                let field = TextEdit::singleline(text).hint_text("none");
+                let response = ui.add(field.desired_width(60.0));
+                name(ui.ctx(), response.id, label);
+            });
+        }
+        if ui.button("Restrain to the present values").clicked() {
+            let sigma = |text: &String| match text.trim() {
+                "" => Ok(None),
+                text => cells::parse_value(text).map(Some),
+            };
+            let soft = (|| {
+                Ok::<_, String>(Soft {
+                    reach: cells::parse_value(&self.reach)?,
+                    distances: sigma(&self.sigmas[0])?,
+                    angles: sigma(&self.sigmas[1])?,
+                })
+            })();
+            match soft {
+                Ok(soft) => {
+                    let of = desk.view.snapshot.revision;
+                    let action = Action::Restrain(soft);
+                    desk.session.send(action, of, Subject::Window);
+                }
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
+        let count = desk.view.snapshot.experiment.restraints.len();
+        let text = format!("{count} restraints in the model; edit them in Restraints");
+        ui.label(colored(text, desk.colors.muted));
+    }
+
+    fn valences(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let now = desk.view.snapshot.revision;
+        heading(ui, "Bond valence sums");
+        for (label, hint, text) in [
+            ("phase", "the only one", &mut self.phase),
+            ("charges", valence::CHARGES, &mut self.charges),
+            ("pairs", valence::PAIRS, &mut self.pairs),
+        ] {
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, label);
+                let field = TextEdit::singleline(text).hint_text(hint);
+                let response = ui.add(field.desired_width(320.0));
+                name(ui.ctx(), response.id, &format!("{label} of the bonds"));
+            });
+        }
+        let words = "charges that the CIF lacks; pairs as cation, anion, r0 and b in Å";
+        ui.label(colored(words, desk.colors.muted));
+        ui.horizontal(|ui| {
+            caption(ui, desk.colors, "table");
+            if ui.button("Table of bond valences…").clicked() {
+                requests.push(Request::Files(Purpose::ValenceTable));
+            }
+            let chosen = self.table.as_ref().and_then(|path| path.file_name());
+            let shown = chosen.map_or("none".into(), |name| name.to_string_lossy());
+            ui.label(colored(shown, desk.colors.muted));
+        });
+        if ui.button("Calculate bond valence sums").clicked() {
+            let action = Action::Valences {
+                phase: Some(self.phase.trim().to_owned()).filter(|phase| !phase.is_empty()),
+                charges: self.charges.clone(),
+                pairs: self.pairs.clone(),
+                table: self.table.clone(),
+            };
+            desk.session.send(action, now, Subject::Window);
+        }
+        let place = desk.session.place();
+        if let Some(summed) = &place.valences {
+            sums(ui, desk, summed);
+        }
+    }
+}
+
+fn is_of(ui: &mut Ui, desk: &Desk<'_>, of: u64) {
+    let now = desk.view.snapshot.revision;
+    if of != now {
+        let text = format!("⚠ the project has changed since: it is at {now}");
+        ui.label(colored(text, desk.colors.warning));
+    }
+}
+
+fn sums(ui: &mut Ui, desk: &Desk<'_>, summed: &valence::Summed) {
+    let words = format!("of {} in snapshot {}", summed.found.phase, summed.revision);
+    ui.label(colored(words, desk.colors.muted));
+    is_of(ui, desk, summed.revision);
+    let index = cells::number((summed.found.instability * 1.0e4).round() / 1.0e4);
+    fact(ui, desk.colors, "instability index", &index);
+    for atom in &summed.found.atoms {
+        let esd = atom.esd.map_or_else(String::new, |esd| {
+            format!(" ± {}", cells::uncertainty(Some(esd)))
+        });
+        let sum = match atom.esd {
+            Some(_) => cells::value(atom.sum, atom.esd),
+            None => format!("{:.3}", atom.sum),
+        };
+        let title = format!("{} {:+}: {sum}{esd}", atom.atom, atom.charge);
+        egui::CollapsingHeader::new(title)
+            .id_salt(("valence of", &atom.atom))
+            .show(ui, |ui| {
+                let listed = (atom.bonds.iter()).filter(|bond| bond.valence >= valence::LISTED);
+                for bond in listed {
+                    let valence::Bond {
+                        to,
+                        length,
+                        valence,
+                    } = bond;
+                    ui.label(format!("{valence:.3} at {length:.4} Å, {to}"));
                 }
             });
     }
+    for pair in &summed.found.pairs {
+        let words = format!("{pair} ({})", valence::source(pair));
+        ui.label(colored(words, desk.colors.muted));
+    }
+}
+
+fn distances(ui: &mut Ui, desk: &Desk<'_>, geometry: &Geometry) {
+    let (of, count) = (geometry.revision, geometry.found.len());
+    let text = format!("{count} in snapshot {of}, as restraints name them");
+    ui.label(colored(text, desk.colors.muted));
+    is_of(ui, desk, of);
+    let high = ui.text_style_height(&egui::TextStyle::Body);
+    egui::ScrollArea::vertical()
+        .id_salt("geometry")
+        .max_height(12.0 * high)
+        .min_scrolled_height(12.0 * high)
+        .auto_shrink([false, true])
+        .show_rows(ui, high, count, |ui, range| {
+            for one in &geometry.found[range] {
+                ui.label(model::measured(one));
+            }
+        });
 }
 
 /// What is given for single atoms in place of the table: curves for X-rays, lengths for neutrons.

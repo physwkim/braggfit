@@ -9,21 +9,24 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
     Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind, Outcome,
-    Phase, RFactors, Radiation, Setup, State, Status, Synthesis, Texture, TimeOfFlight,
+    Pair, Phase, RFactors, Radiation, Setup, Soft, State, Status, Synthesis, Texture, TimeOfFlight,
+    Valences,
 };
 use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::density;
 use hrpd_mcp::reflections::{file_text, reflections, text};
-use hrpd_mcp::view::{carriers, of_fit, parse_list};
+use hrpd_mcp::simulate::simulated;
+use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
+use hrpd_mcp::{restraints, valence};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
 use hrpd_project::{
     Command as Request, End, FileEnd, Frames, JobStatus, Method, Project, RWP_FACTOR, Reply,
-    Sequence, Start, UNEXPLAINED, XAxis,
+    Sequence, Simulation, Start, Steps, UNEXPLAINED, XAxis, is_project,
 };
 
-use hrpd_cli::input::{Error, Input};
+use hrpd_cli::input::{self, Error, Input};
 use hrpd_cli::{eprintln, folder, open, print, println};
 
 #[derive(Parser)]
@@ -55,11 +58,71 @@ enum Action {
         #[arg(long)]
         data: Option<PathBuf>,
     },
+    /// Write data as a counter would give them for the model: the calculated pattern with the noise
+    /// of counting (Poisson).
+    Simulate {
+        /// Its [data] may be left out with --from, --to and --step
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// The same seed gives the same data
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Expected at the highest point [default: the calculated intensities are the counts]
+        #[arg(long)]
+        counts: Option<f64>,
+        /// In the unit of the axis, as are --to and --step [default: the points of the data]
+        #[arg(long, requires_all = ["to", "step"])]
+        from: Option<f64>,
+        #[arg(long, requires = "from")]
+        to: Option<f64>,
+        #[arg(long, requires = "from")]
+        step: Option<f64>,
+    },
     /// List distances and angles, with esds when a saved project ends in a fit.
     Geometry {
         input: PathBuf,
         /// Å, up to 5
         #[arg(long, default_value_t = 2.5)]
+        reach: f64,
+    },
+    /// Write the distances and angles as restraints to their present values, for the input file.
+    Restraints {
+        input: PathBuf,
+        /// Å, up to 5
+        #[arg(long, default_value_t = REACH)]
+        reach: f64,
+        /// σ of the distances (Å), 0 for none of them
+        #[arg(long, default_value_t = restraints::DISTANCES)]
+        distances: f64,
+        /// σ of the angles (degrees), 0 for none of them
+        #[arg(long, default_value_t = restraints::ANGLES)]
+        angles: f64,
+    },
+    /// List bond valence sums, with esds when a saved project ends in a fit.
+    Valences {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Of elements or atoms that the CIF has none for, or other ones: "La=3, B1=-1"; 0 leaves
+        /// an atom out
+        #[arg(
+            long,
+            default_value = "",
+            hide_default_value = true,
+            allow_hyphen_values = true
+        )]
+        charges: String,
+        /// "La3+ O2- 2.172 0.37": cation, anion, r0 and b (Å); b is 0.37 if left out. Goes before
+        /// the table and may be given again
+        #[arg(long)]
+        pair: Vec<Pair>,
+        /// CIF with the bond valence parameters of the IUCr
+        #[arg(long)]
+        table: Option<PathBuf>,
+        /// Longest bond (Å), up to 6
+        #[arg(long, default_value_t = Valences::default().reach)]
         reach: f64,
     },
     /// List the strong correlations of the fit that a saved project ends in.
@@ -193,6 +256,10 @@ struct Files {
         allow_hyphen_values = true
     )]
     x_values: Option<String>,
+    /// What the slopes in the summary are by: "file number", or one of the values that the files
+    /// have, with its unit, such as "temperature (K)"; those of --x-values if left out.
+    #[arg(long, value_name = "QUANTITY")]
+    against: Option<String>,
     /// Name of these values, such as temperature.
     #[arg(long, value_name = "NAME", requires = "x_values")]
     x_name: Option<String>,
@@ -675,6 +742,12 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         _ => {}
     }
     let tally = status.tally();
+    let summary = status.summary(args.against.as_deref())?;
+    if tally.accepted > 1 {
+        for own in &summary.quantities {
+            println!("{}: {}", own.name, own.text(&summary.against));
+        }
+    }
     println!("{}", tally.verdict(status.file_count));
     Ok(if tally.accepted == status.file_count {
         ExitCode::SUCCESS
@@ -730,6 +803,38 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             write_calculated(out, &snapshot.experiment, curves)?;
             if let Some(path) = data {
                 write_data(path, &snapshot.experiment)?;
+            }
+        }
+        Action::Simulate {
+            input,
+            out,
+            seed,
+            counts,
+            from,
+            to,
+            step,
+        } => {
+            let steps = match (*from, *to, *step) {
+                (Some(from), Some(to), Some(step)) => Some(Steps { from, to, step }),
+                _ => None,
+            };
+            let project = match steps {
+                Some(_) if !is_project(input) => {
+                    let read = Input::read(input)?.without_data();
+                    read.project(folder(input))?
+                }
+                _ => open(input)?.1,
+            };
+            note_missing_anomalous(&project);
+            let simulation = Simulation {
+                seed: *seed,
+                counts: *counts,
+                steps,
+            };
+            let experiment = Arc::clone(&project.snapshot().experiment);
+            for member in &experiment.patterns {
+                let found = simulated(&project, None, Some(&member.name), simulation)?;
+                std::fs::write(place(out, &experiment, &member.name), found.text())?;
             }
         }
         Action::Correlations {
@@ -799,6 +904,42 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 let esd = esd.map_or_else(|| "-".to_owned(), |e| format!("{e:.4}"));
                 println!("{value:>10.4}  esd {esd:<8} {quantity}");
             }
+        }
+        Action::Restraints {
+            input,
+            reach,
+            distances,
+            angles,
+        } => {
+            let soft = Soft {
+                reach: *reach,
+                distances: Some(*distances).filter(|sigma| *sigma != 0.0),
+                angles: Some(*angles).filter(|sigma| *sigma != 0.0),
+            };
+            for restraint in restraints::made(&open(input)?.1, None, soft)? {
+                print!("{}", input::restraint(&restraint));
+            }
+        }
+        Action::Valences {
+            input,
+            phase,
+            charges,
+            pair,
+            table,
+            reach,
+        } => {
+            let mut pairs = pair.clone();
+            if let Some(table) = table {
+                pairs.extend(valence::read(table)?);
+            }
+            let asked = Valences {
+                charges: valence::charges(charges)?,
+                pairs,
+                reach: *reach,
+            };
+            let project = open(input)?.1;
+            let found = valence::valences(&project, None, phase.as_deref(), asked)?;
+            print!("{}", found.text());
         }
         Action::Rietveld(args) => return refine(Method::Rietveld, args),
         Action::Lebail(args) => return refine(Method::LeBail, args),

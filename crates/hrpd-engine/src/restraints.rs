@@ -233,33 +233,62 @@ fn minus(a: Vector, b: Vector) -> Vector {
     std::array::from_fn(|i| a[i] - b[i])
 }
 
+/// The metric of a phase and its derivatives by each lattice parameter.
+fn lattice(phase: &Phase, params: &Params) -> Result<(Matrix, Vec<(String, Matrix)>), EngineError> {
+    let structure = &phase.structure;
+    let lattice = Lattice::new(structure.space_group.clone(), structure.cell)?;
+    let names: Vec<String> = (lattice.parameter_names().iter())
+        .map(|name| name.trim_end_matches("_angstrom").trim_end_matches("_deg"))
+        .map(|name| format!("{}/{name}", phase.name))
+        .collect();
+    let values = (names.iter())
+        .map(|name| value(params, name))
+        .collect::<Result<Vec<_>, _>>()?;
+    let cell = lattice.to_cell(&values)?;
+    cell.geometry().map_err(upstream)?;
+    let jacobian = lattice.cell_jacobian(&values)?;
+    let (metric, by_cell) = metric(crate::model::cell_array(&cell));
+    let count = names.len();
+    let strains = (names.into_iter().enumerate())
+        .map(|(k, name)| {
+            let mut sum = [[0.0; 3]; 3];
+            for (p, by) in by_cell.iter().enumerate() {
+                for (sum, by) in sum.as_flattened_mut().iter_mut().zip(by.as_flattened()) {
+                    *sum += jacobian[p * count + k] * by;
+                }
+            }
+            (name, sum)
+        })
+        .collect();
+    Ok((metric, strains))
+}
+
+/// Volume of the cell in Å³: the root of the determinant of the metric.
+pub(crate) fn volume(phase: &Phase, params: &Params) -> Result<Estimate, EngineError> {
+    let (g, strains) = lattice(phase, params)?;
+    let cofactors: Matrix = std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let (a, b, c, d) = ((i + 1) % 3, (i + 2) % 3, (j + 1) % 3, (j + 2) % 3);
+            g[a][c] * g[b][d] - g[a][d] * g[b][c]
+        })
+    });
+    let volume = dot(g[0], cofactors[0]).sqrt();
+    let slope = |by: &Matrix| {
+        let terms = by.as_flattened().iter().zip(cofactors.as_flattened());
+        terms.map(|(by, c)| by * c).sum::<f64>() / (2.0 * volume)
+    };
+    Ok(Estimate {
+        value: volume,
+        by: (strains.iter())
+            .map(|(name, by)| (name.clone(), slope(by)))
+            .collect(),
+    })
+}
+
 impl<'a> Frame<'a> {
     fn new(phase: &'a Phase, params: &Params) -> Result<Self, EngineError> {
         let structure = &phase.structure;
-        let lattice = Lattice::new(structure.space_group.clone(), structure.cell)?;
-        let names: Vec<String> = (lattice.parameter_names().iter())
-            .map(|name| name.trim_end_matches("_angstrom").trim_end_matches("_deg"))
-            .map(|name| format!("{}/{name}", phase.name))
-            .collect();
-        let values = (names.iter())
-            .map(|name| value(params, name))
-            .collect::<Result<Vec<_>, _>>()?;
-        let cell = lattice.to_cell(&values)?;
-        cell.geometry().map_err(upstream)?;
-        let jacobian = lattice.cell_jacobian(&values)?;
-        let (metric, by_cell) = metric(crate::model::cell_array(&cell));
-        let count = names.len();
-        let strains = (names.into_iter().enumerate())
-            .map(|(k, name)| {
-                let mut sum = [[0.0; 3]; 3];
-                for (p, by) in by_cell.iter().enumerate() {
-                    for (sum, by) in sum.as_flattened_mut().iter_mut().zip(by.as_flattened()) {
-                        *sum += jacobian[p * count + k] * by;
-                    }
-                }
-                (name, sum)
-            })
-            .collect();
+        let (metric, strains) = lattice(phase, params)?;
         let atoms = (structure.sites.iter())
             .map(|site| {
                 let model = SiteCoordinateModel::new(
@@ -474,6 +503,29 @@ impl Quantity {
     }
 }
 
+/// The neighbours of every atom of the list up to `reach` (Å), nearest first. `params` with the tied
+/// ones calculated.
+pub(crate) fn bonds(
+    phase: &Phase,
+    params: &Params,
+    reach: f64,
+) -> Result<Vec<Vec<(Image, Estimate)>>, EngineError> {
+    let frame = Frame::new(phase, params)?;
+    (phase.structure.sites.iter().enumerate())
+        .map(|(i, site)| {
+            let centre = Image::new(&site.site_id);
+            (frame.neighbours(i, reach)?.into_iter())
+                .map(|(_, image)| {
+                    let atoms = [centre.clone(), image];
+                    let length = frame.distance(&atoms)?;
+                    let [_, image] = atoms;
+                    Ok((image, length))
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// The distances up to `reach` (Å) from every atom of the list and the angles at it between two
 /// atoms so near. A pair of listed atoms comes twice, once from each. `params` with the tied ones
 /// calculated.
@@ -514,6 +566,81 @@ pub(crate) fn around(
         }
     }
     Ok([distances, angles])
+}
+
+/// What [`restraints`](crate::restraints) makes of the distances and angles up to `reach` (Å).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Soft {
+    pub reach: f64,
+    /// Å; without one the distances are left out.
+    pub distances: Option<f64>,
+    /// Degrees; without one the angles are left out.
+    pub angles: Option<f64>,
+}
+
+impl Soft {
+    /// Restraints of `phase` to its present distances and angles, `params` with the tied ones
+    /// calculated. Those that no position of an atom changes are left out, and of those that
+    /// symmetry makes the same, atoms, value and slopes alike, one stays.
+    pub(crate) fn of(&self, phase: &Phase, params: &Params) -> Result<Vec<Restraint>, EngineError> {
+        let own = format!("{}/", phase.name);
+        let moved = |name: &String| name.strip_prefix(&own).is_some_and(|own| own.contains('/'));
+        let mut all = Vec::new();
+        let sigmas = [(self.distances, 1.0e4), (self.angles, 1.0e2)];
+        for (list, (sigma, places)) in around(phase, params, self.reach)?.into_iter().zip(sigmas) {
+            let Some(sigma) = sigma else {
+                continue;
+            };
+            let mut kept: BTreeMap<Vec<String>, Vec<Estimate>> = BTreeMap::new();
+            for (quantity, estimate) in list {
+                let slopes = || estimate.by.iter().filter(|(name, _)| moved(name));
+                if slopes().all(|(_, slope)| slope.abs() < SAME) {
+                    continue;
+                }
+                let kept = kept.entry(quantity.labels()).or_default();
+                if kept.iter().any(|other| other.is_near(&estimate)) {
+                    continue;
+                }
+                let value = estimate.value;
+                kept.push(estimate);
+                let restraint = Restraint {
+                    quantity,
+                    target: (value * places).round() / places,
+                    sigma,
+                };
+                restraint.check()?;
+                all.push(restraint);
+            }
+        }
+        Ok(all)
+    }
+}
+
+/// Values and slopes no further apart are taken as equal.
+const SAME: f64 = 1.0e-6;
+
+impl Estimate {
+    fn is_near(&self, other: &Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < SAME * a.abs().max(1.0);
+        near(self.value, other.value)
+            && self.by.len() == other.by.len()
+            && (self.by.iter().zip(&other.by)).all(|((a, x), (b, y))| a == b && near(*x, *y))
+    }
+}
+
+impl Quantity {
+    /// Of its atoms, the same for one read backwards.
+    fn labels(&self) -> Vec<String> {
+        let of = |atoms: &[Image]| atoms.iter().map(|image| image.label.clone()).collect();
+        let labels: Vec<String> = match self {
+            Self::Distance { atoms, .. } => of(atoms),
+            Self::Angle { atoms, .. } => of(atoms),
+            Self::Sum(_) => Vec::new(),
+        };
+        let backwards = labels.iter().rev().cloned().collect();
+        labels.min(backwards)
+    }
 }
 
 /// Variances and covariances of the free parameters, scaled as their esds are.
@@ -603,9 +730,60 @@ impl Restrained {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Formula, Param, State};
+
+    #[test]
+    fn restraints_are_of_what_symmetry_leaves_different_and_free() {
+        let soft = Soft {
+            reach: 2.1,
+            distances: Some(0.02),
+            angles: Some(2.0),
+        };
+        let phase = phase("corundum");
+        let params = params(&phase);
+        let made = soft.of(&phase, &params).unwrap();
+        // Al has 3 + 3 O around its axis, O has 2 + 2 Al around its own.
+        let angles = |one: &&Restraint| matches!(one.quantity, Quantity::Angle { .. });
+        assert_eq!(made.iter().filter(angles).count(), 5 + 4);
+        assert_eq!(made.len(), 2 + 9);
+        for (one, target) in made.iter().zip([1.855, 1.972]) {
+            assert!((one.target - target).abs() < 0.005, "{}", one.target);
+            assert_eq!(one.sigma, 0.02);
+        }
+        let [distances, angles] = around(&phase, &params, 2.1).unwrap();
+        for (one, sigma) in distances
+            .iter()
+            .zip([0.02; 99])
+            .chain(angles.iter().zip([2.0; 99]))
+        {
+            let near =
+                |own: &&Restraint| own.sigma == sigma && (own.target - one.1.value).abs() < 0.0051;
+            assert!(made.iter().any(|own| near(&own)), "{}", one.0);
+        }
+        let only = Soft {
+            distances: None,
+            ..soft
+        };
+        assert_eq!(only.of(&phase, &params).unwrap(), made[2..]);
+        let none = Soft {
+            angles: Some(0.0),
+            ..soft
+        };
+        assert!(none.of(&phase, &params).is_err());
+    }
+
+    #[test]
+    fn a_structure_without_a_free_position_has_nothing_to_restrain() {
+        let soft = Soft {
+            reach: 3.0,
+            distances: Some(0.02),
+            angles: Some(2.0),
+        };
+        let phase = phase("fluorite");
+        assert_eq!(soft.of(&phase, &params(&phase)).unwrap(), []);
+    }
 
     #[test]
     fn correlations_are_covariances_over_both_spreads() {
@@ -638,13 +816,13 @@ mod tests {
         max: None,
     };
 
-    fn phase(file: &str) -> Phase {
+    pub(crate) fn phase(file: &str) -> Phase {
         let path = format!("{}/tests/data/{file}.cif", env!("CARGO_MANIFEST_DIR"));
         Phase::from_cif("p", path.as_ref()).unwrap()
     }
 
     /// Lattice parameters and coordinates as the model of the pattern has them, all free.
-    fn params(phase: &Phase) -> Params {
+    pub(crate) fn params(phase: &Phase) -> Params {
         let structure = &phase.structure;
         let lattice = Lattice::new(structure.space_group.clone(), structure.cell).unwrap();
         let values = lattice.values_from_cell(structure.cell).unwrap();
@@ -776,6 +954,29 @@ mod tests {
                         "{file} {quantity:?} by {name}: {slope} {numeric}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn volumes_and_their_derivatives_are_those_of_the_cell() {
+        for file in ["oblique", "corundum", "wurtzite", "general", "fluorite"] {
+            let phase = phase(file);
+            let params = params(&phase);
+            let own = volume(&phase, &params).unwrap();
+            let expected = phase.structure.cell.geometry().unwrap().volume_angstrom3;
+            assert!((own.value / expected - 1.0).abs() < 1.0e-12, "{file}");
+            for (name, slope) in &own.by {
+                let at = |step: f64| {
+                    let mut moved = params.clone();
+                    moved.get_mut(name).unwrap().value += step;
+                    volume(&phase, &moved).unwrap().value
+                };
+                let numeric = (at(1.0e-4) - at(-1.0e-4)) / 2.0e-4;
+                assert!(
+                    (slope - numeric).abs() < 1.0e-5 * numeric.abs().max(1.0),
+                    "{name}"
+                );
             }
         }
     }

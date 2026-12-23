@@ -7,10 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::experiment::Patterns;
 use crate::model::{Params, Phase, State};
-use crate::restraints::{Covariance, Estimate, Quantity, Restrained, Restraint, around};
+use crate::restraints::{
+    Covariance, Estimate, Quantity, Restrained, Restraint, Soft, around, volume,
+};
 use crate::rigid::Body;
 use crate::terms::Parameter;
 use crate::tie::Resolved;
+use crate::valence::{BondValences, Valences};
 use crate::{EngineError, unsupported};
 
 /// The bodies and restraints of an experiment, with the phases of all its patterns.
@@ -244,6 +247,15 @@ pub struct Found {
     pub esd: Option<f64>,
 }
 
+fn check_reach(reach: f64) -> Result<(), EngineError> {
+    if reach > 0.0 && reach <= 5.0 {
+        return Ok(());
+    }
+    Err(unsupported(format!(
+        "distances up to {reach} Å: above 0 and up to 5 can be listed"
+    )))
+}
+
 /// The distances up to `reach` (Å) from every atom of every phase, and the angles between them.
 /// With the covariance of the fit that ended at `params` they have esds.
 pub fn geometry<'a>(
@@ -252,11 +264,7 @@ pub fn geometry<'a>(
     covariance: Option<&Covariance>,
     reach: f64,
 ) -> Result<Vec<Found>, EngineError> {
-    if !(reach > 0.0 && reach <= 5.0) {
-        return Err(unsupported(format!(
-            "distances up to {reach} Å: above 0 and up to 5 can be listed"
-        )));
-    }
+    check_reach(reach)?;
     let patterns = patterns.into();
     let mut known = Known::new(&patterns)?;
     let now = known.resolve(params)?;
@@ -274,6 +282,105 @@ pub fn geometry<'a>(
                 esd,
             });
         }
+    }
+    Ok(found)
+}
+
+/// The volume of the cell of a phase.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Volume {
+    /// `<pattern>/<phase>` where the cell is that of one pattern among several.
+    pub phase: String,
+    /// In Å³.
+    pub value: f64,
+    pub esd: Option<f64>,
+}
+
+/// The volumes of the cells that a free parameter changes, with esds as [`geometry`] has them.
+pub fn volumes<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    covariance: Option<&Covariance>,
+) -> Result<Vec<Volume>, EngineError> {
+    let patterns = patterns.into();
+    let now = Known::new(&patterns)?.resolve(params)?;
+    let mut all: Vec<Volume> = Vec::new();
+    for (member, setup) in patterns.names().zip(patterns.setups()) {
+        for phase in &setup.phases {
+            let prefix = format!("{member}/");
+            let own = format!("{prefix}{}/", phase.name);
+            let mut local = now.params.clone();
+            for (name, param) in now.params.range(own.clone()..) {
+                if !name.starts_with(&own) {
+                    break;
+                }
+                local.insert(name[prefix.len()..].to_owned(), param.clone());
+            }
+            let Estimate { value, by } = volume(phase, &local)?;
+            let mut label = phase.name.clone();
+            let mut named = BTreeMap::new();
+            for (name, slope) in by {
+                let of_member = format!("{prefix}{name}");
+                if now.params.contains_key(&of_member) {
+                    label = own.trim_end_matches('/').to_owned();
+                    named.insert(of_member, slope);
+                } else {
+                    named.insert(name, slope);
+                }
+            }
+            let slopes = now.gradient(&named)?;
+            let moves = slopes.iter().any(|slope| *slope != 0.0);
+            if moves && all.iter().all(|other| other.phase != label) {
+                all.push(Volume {
+                    phase: label,
+                    value,
+                    esd: covariance.map(|own| own.esd(&now.free, &slopes)),
+                });
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// Restraints made of the distances and angles that [`geometry`] lists, each to its present value.
+pub fn restraints<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    soft: &Soft,
+) -> Result<Vec<Restraint>, EngineError> {
+    check_reach(soft.reach)?;
+    let patterns = patterns.into();
+    let mut known = Known::new(&patterns)?;
+    let now = known.resolve(params)?;
+    known.include_phases(&patterns);
+    let shared = known.shared(&now.params);
+    let mut all = Vec::new();
+    for phase in (known.phases.iter()).filter(|phase| !phase.atoms().is_empty()) {
+        all.extend(soft.of(phase, &shared.params)?);
+    }
+    Ok(all)
+}
+
+/// The bond valence sums of the atoms of a phase, with esds as [`geometry`] has them.
+pub fn valences<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    covariance: Option<&Covariance>,
+    phase: &str,
+    asked: &Valences,
+) -> Result<BondValences, EngineError> {
+    let patterns = patterns.into();
+    let mut known = Known::new(&patterns)?;
+    let now = known.resolve(params)?;
+    known.include_phases(&patterns);
+    let shared = known.shared(&now.params);
+    let own = (known.phases.iter())
+        .find(|own| own.name == phase && !own.atoms().is_empty())
+        .ok_or_else(|| unsupported(format!("no phase {phase} with atoms")))?;
+    let (mut found, sums) = asked.sums(own, &shared.params)?;
+    for (atom, sum) in found.atoms.iter_mut().zip(sums) {
+        let slopes = now.gradient(&shared.original(sum.by))?;
+        atom.esd = covariance.map(|own| own.esd(&now.free, &slopes));
     }
     Ok(found)
 }

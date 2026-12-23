@@ -5,7 +5,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, MapKind, Params, PeakShape,
-    Radiation, Sampling, ScatteringLength, State, Synthesis, TermSpec, Weighting,
+    Radiation, Sampling, ScatteringLength, Soft, State, Synthesis, TermSpec, Valences, Weighting,
 };
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
@@ -15,7 +15,7 @@ use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::units::NOTE;
 use hrpd_project::{
     Author, Caller, Command, Frames, Method, Project, ProjectError, RWP_FACTOR, Reply, Sequence,
-    Snapshot, Start, XAxis, azint, forms, guarded,
+    Simulation, Snapshot, Start, Steps, XAxis, azint, forms, guarded,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -38,6 +38,8 @@ use crate::plot::{Format, Plot, picture};
 use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
+use crate::simulate::simulated;
+use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
     example_bodies, example_form_factors, example_restraints, example_scattering_lengths,
@@ -746,6 +748,32 @@ struct Geometry {
     revision: Option<u64>,
     /// The longest distance in Å, at most 5; 2.5 if left out.
     reach: Option<f64>,
+    /// Å. With one, `restraints` in the answer has the distances as set_model takes them, each
+    /// held to its present value.
+    sigma_distances: Option<f64>,
+    /// Degrees, the same for the angles.
+    sigma_angles: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedValences {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    /// By element or by the label of an atom, such as { "La": 3, "B1": -1 }; those left out have the
+    /// charge that the CIF gives. An atom with 0 takes no part.
+    #[serde(default)]
+    charges: BTreeMap<String, i32>,
+    /// "La3+ O2- 2.172 0.37": cation, anion, r0 and b in Å; b is 0.37 if left out. These go before
+    /// those of the table.
+    #[serde(default)]
+    pairs: Vec<String>,
+    /// CIF with bond valence parameters as the IUCr publishes them. This program has none itself.
+    table: Option<PathBuf>,
+    /// The longest bond in Å, at most 6; 4.5 if left out.
+    reach: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -908,6 +936,9 @@ struct Progress {
     /// Number of a cell that index found, from 1: then the peaks come with the indices that this
     /// one gives them, instead of those of the best.
     cell: Option<usize>,
+    /// Of a sequence, what the slopes in `summary` are by: "file number", or a name in `x_axis` or
+    /// `from_file`, such as "temperature (K)"; what is in `x_axis` if left out.
+    against: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -1025,12 +1056,51 @@ struct Export {
     revision: Option<u64>,
     /// For cif and density, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
-    /// For cif, xye, curves, peaks, reflections and density; not needed when there is only one.
+    /// For cif, xye, curves, simulated, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
     plot: Option<Plot>,
     /// For density; a difference map if left out.
     map: Option<AskedMap>,
+    /// For series: the number of the job that run_sequence gave.
+    job: Option<u64>,
+    /// For simulated; with the seed 1 and the points of the data if left out.
+    simulation: Option<AskedSimulation>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedSimulation {
+    /// The same seed gives the same data.
+    seed: u64,
+    /// Expected at the highest point; the calculated intensities are the counts if left out. The
+    /// scale of the data stays that of the model.
+    counts: Option<f64>,
+    /// Other points than those of the data.
+    steps: Option<AskedSteps>,
+}
+
+/// In the unit of the axis of the pattern.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedSteps {
+    from: f64,
+    to: f64,
+    step: f64,
+}
+
+impl AskedSimulation {
+    fn read(self) -> Simulation {
+        Simulation {
+            seed: self.seed,
+            counts: self.counts,
+            steps: self.steps.map(|own| Steps {
+                from: own.from,
+                to: own.to,
+                step: own.step,
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -1043,6 +1113,9 @@ enum Kind {
     Xye,
     /// 2θ, time, energy or number, observed, calculated, background, difference.
     Curves,
+    /// The calculated pattern with the noise of counting (Poisson), as data for load_data: a
+    /// refinement of them shows what such a measurement could tell.
+    Simulated,
     /// The list of peaks: place, standard uncertainty, spacing d, width, height, area, and 1 where
     /// the cell has to explain the peak.
     Peaks,
@@ -1059,6 +1132,9 @@ enum Kind {
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
     /// or in .txt for its peaks.
     Density,
+    /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
+    /// with the summary in NAME-sequence.h5 beside it.
+    Series,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
     /// tree, or .json).
     Project,
@@ -1467,6 +1543,24 @@ impl Server {
         if asked.map.is_some() && asked.kind != Kind::Density {
             return Err("`map` is for the kind density".into());
         }
+        if asked.simulation.is_some() && asked.kind != Kind::Simulated {
+            return Err("`simulation` is for the kind simulated".into());
+        }
+        if asked.job.is_some() != (asked.kind == Kind::Series) {
+            return Err("the kind series needs `job`, and no other kind takes it".into());
+        }
+        if let Some(id) = asked.job {
+            if asked.revision.is_some() || asked.pattern.is_some() || asked.phase.is_some() {
+                return Err("a series is written whole: give only `job`".into());
+            }
+            let beside = Sequence::beside(&asked.path);
+            let (paths, ()) = self.folders.write_all(&[&asked.path, &beside], |paths| {
+                let path = paths[0].clone();
+                let written = project.execute_as(ANY, Command::WriteTable { id, path });
+                written.map(drop).map_err(words)
+            })?;
+            return answer(&json!({ "path": paths[0], "hdf5": paths[1] }));
+        }
         if asked.kind == Kind::Density {
             let map = asked.map.unwrap_or_default().synthesis();
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
@@ -1494,10 +1588,21 @@ impl Server {
         let snapshot = shown(&project, asked.revision)?;
         let pattern = asked.pattern.as_deref();
         let text = match asked.kind {
-            Kind::Plot | Kind::Project | Kind::Density => unreachable!("handled above"),
+            Kind::Plot | Kind::Project | Kind::Density | Kind::Series => {
+                unreachable!("handled above")
+            }
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
+            Kind::Simulated => {
+                let usual = Simulation {
+                    seed: 1,
+                    counts: None,
+                    steps: None,
+                };
+                let simulation = asked.simulation.map_or(usual, AskedSimulation::read);
+                simulated(&project, asked.revision, pattern, simulation)?.text()
+            }
             Kind::Peaks => peaks::text(&snapshot, pattern)?,
             Kind::Report => report_text(&project, asked.revision)?,
             Kind::Correlations => Correlations::of(&snapshot)?.text(),
@@ -2267,7 +2372,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too.",
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
         annotations(read_only_hint = true)
     )]
     async fn job_status(
@@ -2277,6 +2382,11 @@ impl Server {
         self.run(move |server| {
             let status = job_status(&server.project()?, asked.job)?;
             let mut value = progress(&status, asked.first_file);
+            let sequence = status.kind == hrpd_project::Kind::Sequence;
+            if asked.against.is_some() || sequence && status.tally().accepted > 1 {
+                let summary = status.summary(asked.against.as_deref()).map_err(words)?;
+                value["summary"] = json!(summary);
+            }
             if let Some(number) = asked.cell {
                 value["indexed"] = cells::assigned(&status, number)?;
             }
@@ -2486,7 +2596,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Distances and angles between the atoms of a snapshot, with uncertainties where a refinement ended. Each is written as set_model takes it for a restraint. Those of a modulated phase are between the average positions.",
+        description = "Distances and angles between the atoms of a snapshot, with uncertainties where a refinement ended. Each is written as set_model takes it for a restraint; with a σ the answer has whole restraints to the present values, one for those that symmetry makes the same and none for what no position changes. A restraint should say what is known from elsewhere: put the known value in place of the present one where there is one, and leave out what is not known. Those of a modulated phase are between the average positions.",
         annotations(read_only_hint = true)
     )]
     async fn geometry(
@@ -2495,15 +2605,49 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let reach = asked.reach.unwrap_or(REACH);
-            let (snapshot, found) = geometry(&server.project()?, asked.revision, reach)?;
+            let project = server.project()?;
+            let (snapshot, found) = geometry(&project, asked.revision, reach)?;
+            let soft = Soft {
+                reach,
+                distances: asked.sigma_distances,
+                angles: asked.sigma_angles,
+            };
+            let made = restraints::made(&project, Some(snapshot.revision), soft)?;
             let found = found.iter().map(
                 |one| json!({ "of": one.quantity.to_string(), "value": one.value, "esd": one.esd }),
             );
             answer(&json!({
                 "revision": snapshot.revision,
                 "found": found.collect::<Vec<_>>(),
+                "restraints": made.iter().map(restraints::text).collect::<Vec<_>>(),
                 "average_positions_of": modulated::phases(&snapshot),
             }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Bond valence sums of the atoms of a phase, sum of exp((r0 − d)/b) over the neighbours of the opposite charge, beside the charge that each should come near, and the global instability index. A sum far from the charge points to a wrong position, species or occupancy, or to parameters that do not fit. Never take r0 from memory: ask the person for a table, or for the numbers and where they are from.",
+        annotations(read_only_hint = true)
+    )]
+    async fn bond_valences(
+        &self,
+        Parameters(asked): Parameters<AskedValences>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let mut pairs = valence::pairs(&asked.pairs.join(";"))?;
+            if let Some(table) = &asked.table {
+                pairs.extend(valence::read(&server.folders.input(table))?);
+            }
+            let wanted = Valences {
+                charges: asked.charges,
+                pairs,
+                reach: asked.reach.unwrap_or(Valences::default().reach),
+            };
+            let project = server.project()?;
+            let found =
+                valence::valences(&project, asked.revision, asked.phase.as_deref(), wanted)?;
+            answer(&found.shown())
         })
         .await
     }
@@ -2679,7 +2823,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

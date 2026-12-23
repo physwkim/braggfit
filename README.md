@@ -9,6 +9,7 @@ scripts/fetch-nist-660c.sh
 hrpd=target/release/hrpd
 $hrpd params   examples/lab6.toml
 $hrpd calc     examples/lab6.toml --out calc.xy --data data.xy
+$hrpd simulate examples/lab6.toml --out made.xye   # data with the noise of counting for the model
 $hrpd rietveld examples/lab6.toml --calc fit.xy --data used.xy
 $hrpd lebail   examples/lab6-lebail.toml
 $hrpd rietveld examples/lab6.toml --save lab6.h5   # a saved project is an input like a .toml
@@ -585,14 +586,31 @@ sigma = 0.001
 With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
 each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
+`hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
+value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
+from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distances` and `sigma_angles`; in the window "Restrain
+to the present values" adds them to the model.
+`hrpd valences lab6.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
+the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index. `--charges` is for atoms
+whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table
+comes with the program: the one of the IUCr (`bvparm*.cif`) may be passed on for non-profit purposes only, so name your own copy of
+it. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
 `hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;
 over MCP it is `correlations`, in the window "Correlations" of the Result and Export.
 `hrpd reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data with d, position, width, |F|² observed and
 calculated and the real and imaginary part of F; as a table, or as a CIF by the name of the file. The observed values
-are Rietveld's partition of the data by the model. The size λ/(β cos θ) and the strain β/(4 tan θ) come from the integral
+are Rietveld's partition of the data by the model. Their esd comes from the σ of the data alone, with the model, its
+background and the shares taken as exact, so it is too small where reflections overlap; there is none for data without σ
+that are weighted equally. The size λ/(β cos θ) and the strain β/(4 tan θ) come from the integral
 breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
 of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
 MCP it is `reflections`, in the window Export ▸ Reflections.
+`hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
+calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated
+intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement
+of the same model gives χ² near 1; where under one count is expected σ is that of one count, and χ² is lower. The same seed
+gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` may then be left out. Over MCP it is
+`export` of `simulated`, in the window Tools ▸ Simulated data.
 `hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over the
 rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc) or `double` (2Fo − Fc), `--d-min` and
 `--step` (Å) set the reflections and the grid, `--phase` and `--pattern` choose among several. The unit is e/Å³ with X-rays and
@@ -694,6 +712,13 @@ read, is recorded and the next one starts from the one before. Every frame of an
 `--frames 3`, `--frames "2 to 9"` or `--frames "1 to 500 by 10"` picks some. The files are cut to the range of the input's
 data. The table is CSV and is written file by file. What an NXazint1d file says of each frame, such as `sample/temperature (K)`,
 is a column of it, and Series in the window can plot against it.
+
+At the end comes a summary of every refined quantity over the accepted files, with the shares of the phases and the volumes
+of the refined cells: lowest, highest, the mean weighted by the esds, and the slope of the straight line against the file
+number, the values given for the files, or `--against "sample/temperature (K)"`. Chi2 near 1 means that the values scatter as
+their esds say, as a constant or as a line. Without esds, as for Rwp, every file counts the same and the esd comes from the
+scatter. Series shows it above the plot, `job_status` has it in `summary` (`against`), and it is the group `summary` of the HDF5
+file. "Save table…" and `export` with the kind `series` write the table of a sequence that was run without one.
 
 A click on a file in Series shows its curves and its result, with its own refined values; the present model stays as it is.
 `plot` and `get_result` do the same with `job` and `file`. The data file is read again, and refused if it has changed.
