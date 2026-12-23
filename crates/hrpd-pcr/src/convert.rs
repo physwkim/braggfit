@@ -772,6 +772,7 @@ struct Observed {
 fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Observed> {
     let range = setting.pattern.range;
     let [min, step, max] = [range.item.min, range.item.step, range.item.max].map(Number::get);
+    let is_given = data.is_some();
     let data = match data {
         Some(data) => data.clone(),
         None => {
@@ -800,6 +801,10 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
         };
         log.fatal(setting.pattern.output.line, "Ins", reason);
         return None;
+    }
+    if setting.pattern.output.item.ins == 6 && is_given {
+        let reason = "the last line of points is left out, as the program does with this format";
+        log.note(setting.pattern.output.line, "Ins", reason);
     }
     let every = setting.pattern.control.item.ste.max(1) as usize;
     let scan = data.only(|i, _| i % every == 0);

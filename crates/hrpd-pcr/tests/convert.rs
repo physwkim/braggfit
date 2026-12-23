@@ -1401,9 +1401,11 @@ fn scans_with_a_number_of_detectors() {
     assert_eq!(temperature(&format!("{header}{wide}")), None);
     let end = " 0 -1000\n";
     let header = "title\n       1       0   0.100       1\n   5.000\n   2000.   1000.\n";
-    let [x, y, variance] = scan(&format!("{header}{points}{end}"), 6);
-    assert_eq!([x, y], expected[..2]);
-    assert_eq!(variance, [100.0, 100.0, 2.0, 100.0, 2000.0]);
+    for unused in [" 1     7\n".to_owned(), " 1     7".repeat(10) + "\n"] {
+        let [x, y, variance] = scan(&format!("{header}{points}{unused}{end}"), 6);
+        assert_eq!([x, y], expected[..2]);
+        assert_eq!(variance, [100.0, 100.0, 2.0, 100.0, 2000.0]);
+    }
 }
 
 #[test]
