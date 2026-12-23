@@ -318,6 +318,29 @@ fn an_experiment_that_makes_no_sense_is_refused() {
     assert!(matches!(error, EngineError::Symmetry(_)), "{error}");
 }
 
+/// Whichever step meets the width first, the placing of the peaks or the look at its sum.
+#[test]
+fn a_width_that_cannot_be_names_its_pattern() {
+    let (mut both, mut params) = exact(XRAY);
+    params.get_mut("two/W").unwrap().value = -0.02;
+    let refuses = |error: EngineError, from: &str| {
+        let text = error.to_string();
+        assert!(matches!(error, EngineError::Unsupported(_)), "{text}");
+        assert_eq!(text.matches("two").count(), 1, "{from}: {text}");
+        assert!(text.contains("two: ") && text.contains("width"), "{text}");
+    };
+    refuses(calculate_all(&both, &params).unwrap_err(), "calculate");
+    let control = Control::default();
+    refuses(rietveld(&both, &params, &control).unwrap_err(), "rietveld");
+    refuses(lebail(&both, &params, &control).unwrap_err(), "le bail");
+
+    // What is wrong with a setup by itself.
+    both.patterns[1].setup.max_iterations = 0;
+    both.patterns[1].setup.lines.clear();
+    let text = initial_parameters(&both).unwrap_err().to_string();
+    assert!(text.contains("two: "), "{text}");
+}
+
 /// Deterministic standard normal deviates (xorshift64* and Box–Muller).
 fn normals(seed: u64) -> impl FnMut() -> f64 {
     let mut state = seed;

@@ -59,12 +59,9 @@ pub fn observed_intensities<'a>(
                     names.join(", ")
                 ))));
             }
-            let areas = part.model.areas(own, &local)?;
-            let observed = part.model.observed(&local, &areas);
-            observed.map_err(|error| match error {
-                EngineError::Unsupported(text) => unsupported(part.say(text)),
-                error => error,
-            })
+            let areas = part.model.areas(own, &local);
+            let observed = areas.and_then(|areas| part.model.observed(&local, &areas));
+            observed.map_err(|error| part.explain(error))
         })
         .collect()
 }

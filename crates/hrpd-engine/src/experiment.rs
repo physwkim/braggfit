@@ -203,18 +203,29 @@ impl Part<'_> {
 
     /// Text of the model, which knows this pattern only.
     pub fn say(&self, text: String) -> String {
-        if self.alone {
-            return text;
+        match self.alone {
+            true => text,
+            false => said_of(self.name, &text),
         }
-        let own = text.replace("pattern/", &format!("{}/", self.name));
-        format!("{}: {own}", self.name)
     }
 
-    fn explain(&self, error: EngineError) -> EngineError {
-        match error {
-            EngineError::Unsupported(text) => EngineError::Unsupported(self.say(text)),
-            error => error,
+    pub fn explain(&self, error: EngineError) -> EngineError {
+        match self.alone {
+            true => error,
+            false => explained(self.name, error),
         }
+    }
+}
+
+fn said_of(pattern: &str, text: &str) -> String {
+    let own = text.replace("pattern/", &format!("{pattern}/"));
+    format!("{pattern}: {own}")
+}
+
+fn explained(pattern: &str, error: EngineError) -> EngineError {
+    match error {
+        EngineError::Unsupported(text) => EngineError::Unsupported(said_of(pattern, &text)),
+        error => error,
     }
 }
 
@@ -236,11 +247,15 @@ impl<'a> Stack<'a> {
             }
         };
         for &(name, weight, setup) in &patterns.members {
+            let explain = |error| match alone {
+                true => error,
+                false => explained(name, error),
+            };
             let mut part = Part {
                 name,
                 weight: if alone { 1.0 } else { weight },
                 setup,
-                model: Model::new(setup)?,
+                model: Model::new(setup).map_err(explain)?,
                 offset: parts.last().map_or(0, |part| part.range().end),
                 alone,
                 names: Vec::new(),
@@ -269,7 +284,7 @@ impl<'a> Stack<'a> {
                     part.model.with_observed_reflections(&local)
                 }
             };
-            part.model = model?;
+            part.model = model.map_err(explain)?;
             parts.push(part);
         }
         let known = Known::new(patterns)?;
@@ -416,7 +431,8 @@ impl<'a> Stack<'a> {
         let mut limits = bodies.find(|own| own.name == name).map(|own| own.limits);
         for part in &self.parts {
             if let Some(local) = part.local_name(name) {
-                let [low, high] = part.model.limits(local, &part.local(params)?)?;
+                let found = part.model.limits(local, &part.local(params)?);
+                let [low, high] = found.map_err(|error| part.explain(error))?;
                 let [a, b] = limits.unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
                 limits = Some([low.max(a), high.min(b)]);
             }
@@ -436,7 +452,8 @@ impl<'a> Stack<'a> {
     pub fn idle(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         let mut found = Vec::new();
         for part in &self.parts {
-            for local in part.model.idle(&part.local(params)?)? {
+            let idle = part.model.idle(&part.local(params)?);
+            for local in idle.map_err(|error| part.explain(error))? {
                 let mut names = part.names.iter();
                 let name = names.find(|(l, _)| *l == local);
                 found.push(name.map_or(local, |(_, name)| name.clone()));
@@ -456,7 +473,8 @@ impl<'a> Stack<'a> {
     pub fn conditions(&self, params: &Params) -> Result<Vec<Condition>, EngineError> {
         let mut found = Vec::new();
         for part in &self.parts {
-            for condition in part.model.conditions(&part.local(params)?)? {
+            let conditions = part.model.conditions(&part.local(params)?);
+            for condition in conditions.map_err(|error| part.explain(error))? {
                 let terms = condition.terms.into_iter().map(|(local, c)| {
                     let mut names = part.names.iter();
                     let name = names
@@ -481,7 +499,8 @@ impl<'a> Stack<'a> {
 
     pub fn nodes_serve(&self, params: &Params) -> Result<bool, EngineError> {
         for part in &self.parts {
-            if !part.model.nodes_serve(&part.local(params)?)? {
+            let serve = part.model.nodes_serve(&part.local(params)?);
+            if !serve.map_err(|error| part.explain(error))? {
                 return Ok(false);
             }
         }

@@ -44,9 +44,10 @@ pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Param
         let mut local = part.local(&params)?;
         let start = local.clone();
         if let Some(background) = local.get_mut("pattern/background/0") {
-            background.value = percentile(&part.model.above_parts(&start)?, 0.1);
+            let above = part.model.above_parts(&start);
+            background.value = percentile(&above.map_err(|error| part.explain(error))?, 0.1);
         }
-        estimate_scales(part.setup, &mut local)?;
+        estimate_scales(part.setup, &mut local).map_err(|error| part.explain(error))?;
         for (name, param) in part.global(local) {
             params.insert(name, param);
         }
@@ -296,7 +297,8 @@ fn weighted(
         let start = resolve(patterns.clone(), params)?;
         let stack = Stack::new(patterns, &Reflections::Calculated(&start))?;
         let part = &stack.parts[i];
-        part.model.sines_over_lambda(&part.local(&start)?)
+        let sines = part.model.sines_over_lambda(&part.local(&start)?);
+        sines.map_err(|error| part.explain(error))
     };
     let mut chosen: Vec<(usize, Weigher)> = Vec::new();
     for (i, setup) in given.iter().enumerate() {
