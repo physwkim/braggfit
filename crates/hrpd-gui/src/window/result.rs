@@ -20,28 +20,44 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
         Some(Ok(judged)) => judged,
     };
     let mut wanted = None;
-    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        problems(ui, desk, judged);
-        if let Some(note) = &judged.note {
-            ui.label(colored(note, desk.colors.muted));
+    ui.columns(3, |columns| {
+        let parts: [&mut dyn FnMut(&mut Ui); 3] = [
+            &mut |ui| agreement(ui, desk, judged),
+            &mut |ui| values(ui, desk, judged),
+            &mut |ui| misfit(ui, shown, judged, &mut wanted),
+        ];
+        for (index, (ui, part)) in columns.iter_mut().zip(parts).enumerate() {
+            let scroll = ScrollArea::vertical().id_salt(("result", index));
+            scroll.auto_shrink(false).show(ui, |ui| part(ui));
         }
-        heading(ui, "Agreement");
-        if let Some(method) = judged.method {
-            fact(ui, desk.colors, "method", table::method(method));
-        }
-        fact(
-            ui,
-            desk.colors,
-            "iterations",
-            &judged.iterations.to_string(),
-        );
-        let snapshot = judged.revision.map_or("none".into(), |r| r.to_string());
-        fact(ui, desk.colors, "snapshot", &snapshot);
-        let lists = judged
-            .patterns
-            .iter()
-            .filter(|p| p.r_of_f_percent.is_some());
-        let lists = lists.count();
+    });
+    wanted
+}
+
+fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
+    problems(ui, desk, judged);
+    if let Some(note) = &judged.note {
+        ui.label(colored(note, desk.colors.muted));
+    }
+    heading(ui, "Agreement");
+    if let Some(method) = judged.method {
+        fact(ui, desk.colors, "method", table::method(method));
+    }
+    fact(
+        ui,
+        desk.colors,
+        "iterations",
+        &judged.iterations.to_string(),
+    );
+    let snapshot = judged.revision.map_or("none".into(), |r| r.to_string());
+    fact(ui, desk.colors, "snapshot", &snapshot);
+    let lists = judged
+        .patterns
+        .iter()
+        .filter(|p| p.r_of_f_percent.is_some());
+    let lists = lists.count();
+    let wide = ScrollArea::horizontal().id_salt("factors");
+    wide.show(ui, |ui| {
         Grid::new("factors")
             .striped(true)
             .spacing([14.0, 4.0])
@@ -97,57 +113,67 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
                 fact(ui, desk.colors, &part.phase, &text);
             }
         }
-        heading(ui, "Refined values");
-        Grid::new("values")
-            .striped(true)
-            .spacing([18.0, 4.0])
-            .show(ui, |ui| {
-                for value in &judged.values {
-                    ui.label(&value.name);
-                    ui.label(cells::value(value.value, value.esd));
-                    ui.label(match value.esd {
-                        Some(_) => format!("± {}", cells::uncertainty(value.esd)),
-                        None => String::new(),
-                    });
-                    if !value.held_by.is_empty() {
-                        let held = format!("held by {}", value.held_by.join("; "));
-                        ui.label(super::desk::colored(held, desk.colors.warning));
-                    }
-                    ui.end_row();
-                }
-            });
-        let restrained = shown.and_then(|shown| shown.snapshot.fit.as_ref());
-        let restrained = restrained.map_or(&[][..], |fit| &fit.restraints);
-        if !restrained.is_empty() {
-            heading(ui, "Restraints");
-        }
-        for one in restrained {
-            let off = (one.value - one.restraint.target) / one.restraint.sigma;
-            let text = format!(
-                "{}: now {}, {off:+.1} σ off",
-                hrpd_mcp::restraints::text(&one.restraint),
-                cells::number(one.value)
-            );
-            ui.label(text);
-        }
-        heading(ui, "Worst regions");
-        for region in &judged.worst_regions {
-            ui.horizontal(|ui| {
-                let ends = [region.from, region.to].map(|end| (end * 100.0).round() / 100.0);
-                let text = match &region.reflection {
-                    Some(name) => format!("{} {name}", region.axis.named(region.from)),
-                    None => region.axis.range(ends),
-                };
-                if ui.link(text).on_hover_text("Show it").clicked() {
-                    wanted = Some((region.pattern.clone(), region.from, region.to));
-                }
-                let share = 100.0 * region.share_of_misfit;
-                let worst = region.worst;
-                ui.label(format!("{share:.0} % of it, at most {worst:.0} σ off"));
-            });
-        }
     });
-    wanted
+}
+
+fn values(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
+    heading(ui, "Refined values");
+    Grid::new("values")
+        .striped(true)
+        .spacing([18.0, 4.0])
+        .show(ui, |ui| {
+            for value in &judged.values {
+                ui.label(&value.name);
+                ui.label(cells::value(value.value, value.esd));
+                ui.label(match value.esd {
+                    Some(_) => format!("± {}", cells::uncertainty(value.esd)),
+                    None => String::new(),
+                });
+                if !value.held_by.is_empty() {
+                    let held = format!("held by {}", value.held_by.join("; "));
+                    ui.label(colored(held, desk.colors.warning));
+                }
+                ui.end_row();
+            }
+        });
+}
+
+fn misfit(
+    ui: &mut Ui,
+    shown: Option<&Shown>,
+    judged: &Judged,
+    wanted: &mut Option<(String, f64, f64)>,
+) {
+    let restrained = shown.and_then(|shown| shown.snapshot.fit.as_ref());
+    let restrained = restrained.map_or(&[][..], |fit| &fit.restraints);
+    if !restrained.is_empty() {
+        heading(ui, "Restraints");
+    }
+    for one in restrained {
+        let off = (one.value - one.restraint.target) / one.restraint.sigma;
+        let text = format!(
+            "{}: now {}, {off:+.1} σ off",
+            hrpd_mcp::restraints::text(&one.restraint),
+            cells::number(one.value)
+        );
+        ui.label(text);
+    }
+    heading(ui, "Worst regions");
+    for region in &judged.worst_regions {
+        ui.horizontal(|ui| {
+            let ends = [region.from, region.to].map(|end| (end * 100.0).round() / 100.0);
+            let text = match &region.reflection {
+                Some(name) => format!("{} {name}", region.axis.named(region.from)),
+                None => region.axis.range(ends),
+            };
+            if ui.link(text).on_hover_text("Show it").clicked() {
+                *wanted = Some((region.pattern.clone(), region.from, region.to));
+            }
+            let share = 100.0 * region.share_of_misfit;
+            let worst = region.worst;
+            ui.label(format!("{share:.0} % of it, at most {worst:.0} σ off"));
+        });
+    }
 }
 
 fn problems(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {

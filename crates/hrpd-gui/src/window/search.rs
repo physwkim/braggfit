@@ -236,7 +236,7 @@ impl Search {
             }
         }
         let note = "Without limits a position is searched everywhere in the cell. A group of known \
-                    shape is best made a rigid body first, in the tab Model.";
+                    shape is best made a rigid body first, in the step Phases.";
         ui.label(colored(note, colors.muted));
         match form.positions(snapshot) {
             Err(reason) => {
@@ -510,7 +510,7 @@ impl Search {
             if ui.add_enabled(ready, Button::new(label)).clicked() {
                 desk.change(vec![Command::TakeSolution(one.solved.clone())]);
             }
-            let text = "The tab History takes all of it back in one step.";
+            let text = "History takes all of it back in one step.";
             ui.label(colored(text, colors.muted));
         });
         let wanted = (job.id, self.chosen);

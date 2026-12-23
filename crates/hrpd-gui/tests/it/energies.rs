@@ -1,7 +1,6 @@
 //! A pattern of energies.
 
 use hrpd_engine::{EnergyDispersive, SpecimenShape};
-use hrpd_gui::window::Tab;
 
 use crate::common::{energies, folder, project, save};
 use crate::screen::{SIZES, Screen};
@@ -35,7 +34,7 @@ fn a_pattern_of_energies_is_one_everywhere() {
         assert!(nearest.ends_with(" keV"), "{readout}");
         screen.picture("energies");
 
-        screen.click("Model");
+        screen.click("1 Data");
         assert!(screen.sees("2100 points, energy 15"));
         for gone in [
             "wavelengths",
@@ -74,6 +73,7 @@ fn a_pattern_of_energies_is_one_everywhere() {
         let data = &setup.data.two_theta;
         assert_eq!(nodes, [data[0], data[data.len() - 1]]);
         screen.settle();
+        screen.click("1 Data");
         assert!(screen.sees("excluded (keV)"));
         of_energies(&screen);
         screen.picture("energies-background");
@@ -101,18 +101,18 @@ fn a_pattern_of_energies_is_one_everywhere() {
         screen.reach("Parameters of g");
         of_energies(&screen);
 
-        screen.click("Parameters");
+        screen.click("All parameters");
         screen.reach("refine g/scale");
         screen.click("refine g/scale");
         screen.click("Refine");
         screen.settle();
-        screen.harness.state_mut().tab = Tab::Result;
+        screen.drawer("Result");
         screen.until("result", |s| s.sees("Worst regions"));
         screen.settle();
         assert!(screen.sees(" keV"));
         of_energies(&screen);
         screen.picture("energies-result");
-        screen.click("History");
+        screen.drawer("History");
         assert!(screen.sees("pattern is in bins of width 0.03"));
         of_energies(&screen);
     }
@@ -128,7 +128,7 @@ fn energies_are_loaded_with_their_detector_in_one_step() {
     std::fs::write(folder.join("energies.xy"), lines).unwrap();
     for size in SIZES {
         let mut screen = Screen::opened("energies-loaded", &path, size);
-        screen.click("Model");
+        screen.click("1 Data");
         screen.reach("Load energies…");
         screen.click("Load energies…");
         screen.settle();
@@ -207,7 +207,7 @@ fn energies_are_loaded_with_their_detector_in_one_step() {
         screen.picture("energies-absorption");
         screen.reach("Load data…");
         screen.picture("energies-loaded");
-        screen.click("History");
+        screen.drawer("History");
         assert!(screen.sees("energies of pattern from "));
     }
 }

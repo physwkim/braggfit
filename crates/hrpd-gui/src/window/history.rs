@@ -17,12 +17,19 @@ pub struct History {
 
 impl History {
     pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        ui.columns(2, |columns| {
+            self.list(&mut columns[0], desk);
+            self.compare(&mut columns[1], desk);
+        });
+    }
+
+    fn list(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
         let current = desk.view.snapshot.revision;
         let known = |revision: &u64| desk.view.at(*revision).is_some();
         self.chosen = self.chosen.filter(known);
         self.against = self.against.filter(known);
         let chosen = self.chosen.unwrap_or(current);
-        let height = (ui.available_height() * 0.5).max(120.0);
+        let height = ui.available_height() - 28.0;
         TableBuilder::new(ui)
             .id_salt("history")
             .striped(true)
@@ -76,7 +83,11 @@ impl History {
                     }
                 });
             });
-        ui.add_space(6.0);
+    }
+
+    fn compare(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        let current = desk.view.snapshot.revision;
+        let chosen = self.chosen.unwrap_or(current);
         ui.horizontal(|ui| {
             ui.strong(format!("Snapshot {chosen}"));
             if ui.button("Show its curves").clicked() {

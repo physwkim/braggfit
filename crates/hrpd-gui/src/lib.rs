@@ -11,6 +11,7 @@ pub mod plot;
 pub mod runs;
 pub mod search;
 pub mod session;
+pub mod steps;
 pub mod summary;
 pub mod table;
 pub mod window;

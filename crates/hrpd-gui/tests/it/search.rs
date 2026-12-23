@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use hrpd_gui::window::Tab;
 use hrpd_project::{End, JobStatus, Origin};
 
 use crate::common::{folder, project, save};
@@ -17,7 +16,7 @@ pub fn few() -> String {
 
 /// Runs a search of so few steps that it finds nothing true.
 pub fn quick(screen: &mut Screen, list: &Path) {
-    screen.harness.state_mut().tab = Tab::Search;
+    screen.harness.state_mut().side = hrpd_gui::window::Side::Search;
     screen.harness.run_steps(3);
     if !screen.sees("Choose a list…") {
         screen.click("More about the search");
@@ -150,7 +149,7 @@ fn the_example_is_solved_and_refined_in_the_window() {
     screen.click("Le Bail");
     for step in 1..=3 {
         refines(&mut screen, |s| {
-            s.click("Steps");
+            s.click("Stages");
             s.click_part(&format!("{step}: "));
         });
     }
@@ -200,7 +199,7 @@ fn the_example_is_solved_and_refined_in_the_window() {
     assert_ne!(taken.params, before.params);
     assert!(screen.sees("Free the 9 positions"));
     pictures(&mut screen, "search-taken");
-    screen.click("History");
+    screen.drawer("History");
     screen.harness.run_steps(3);
     screen.click(&before.revision.to_string());
     screen.harness.run_steps(3);
@@ -215,7 +214,7 @@ fn the_example_is_solved_and_refined_in_the_window() {
     screen.click("method");
     screen.click("Rietveld");
     let free = |screen: &mut Screen, name: &str| {
-        screen.click("Parameters");
+        screen.click("All parameters");
         screen.harness.run_steps(3);
         screen.enter("filter", name);
         let label = format!("refine {name}");
@@ -299,7 +298,7 @@ fn an_input_without_data_is_searched_in_the_window() {
     for size in SIZES {
         let mut screen = Screen::opened("", &input, size);
         screen.until("no curves", |s| s.sees(none));
-        screen.click("Model");
+        screen.click("1 Data");
         screen.settle();
         screen.reach("data in use");
         assert!(!screen.sees("points, 2θ") && !screen.sees("excluded (°)"));

@@ -9,7 +9,7 @@ use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
 use egui_wgpu::{WgpuSetup, WgpuSetupCreateNew, wgpu};
 use hrpd_gui::session::Session;
-use hrpd_gui::window::App;
+use hrpd_gui::window::{App, Side};
 
 use crate::common::folder;
 
@@ -192,6 +192,16 @@ impl Screen {
         self.harness.run_steps(2);
     }
 
+    /// Opens a part of the drawer, whatever is open now.
+    #[track_caller]
+    pub fn drawer(&mut self, label: &str) {
+        let app = self.harness.state();
+        if !app.drawer_open || format!("{:?}", app.drawer) != label {
+            self.click(label);
+        }
+        self.harness.run_steps(3);
+    }
+
     #[track_caller]
     pub fn tool(&mut self, label: &str) {
         self.click("Tools");
@@ -206,8 +216,19 @@ impl Screen {
         self.harness.run_steps(2);
     }
 
+    /// Scrolls to something on the right, and goes through the steps if it is in another one.
     #[track_caller]
     pub fn reach(&mut self, label: &str) {
+        let start = Instant::now();
+        let here = self.harness.state().side;
+        let steps = hrpd_gui::steps::NUMBERED.map(Side::Step);
+        let mut sides = [here].into_iter().chain(steps).chain([Side::All]).cycle();
+        while self.harness.query_all_by_label(label).next().is_none()
+            && start.elapsed() < Duration::from_secs(10)
+        {
+            self.harness.state_mut().side = sides.next().unwrap();
+            self.harness.run_steps(2);
+        }
         self.wait_for(label, false);
         self.harness.get_by_label(label).scroll_to_me();
         self.harness.run_steps(20);

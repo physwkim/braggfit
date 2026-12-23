@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{Body, Sampling, State};
 use hrpd_mcp::view::{self, Entry, Together};
+use hrpd_project::groups::{self, Group};
 use hrpd_project::steps::grouped;
 use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot, guarded};
 use serde_json::Value;
@@ -13,6 +14,9 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub name: String,
+    pub group: Group,
+    /// Whether a refinement usually frees it.
+    pub usual: bool,
     pub value: f64,
     pub state: State,
     /// Of the last refinement, if the value is still the one it gave.
@@ -81,6 +85,8 @@ pub fn rows(history: &[Arc<Snapshot>]) -> Vec<Row> {
             };
             Row {
                 name: name.clone(),
+                group: groups::group(&current.experiment, name),
+                usual: groups::is_usual(&current.experiment, name),
                 value: param.value,
                 state: param.state.clone(),
                 esd: given.and_then(|value| value.esd),
@@ -514,6 +520,8 @@ mod tests {
     fn row(name: &str, state: State, at_bound: bool) -> Row {
         Row {
             name: name.into(),
+            group: Group::Cell,
+            usual: true,
             value: 1.0,
             state,
             esd: None,

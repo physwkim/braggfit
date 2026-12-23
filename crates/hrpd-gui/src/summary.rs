@@ -9,7 +9,7 @@ use crate::plot::Colors;
 /// What stands behind the verdict, for whoever points at Chi2.
 pub const ABOUT_CHI2: &str = "Chi2 is (Rwp / Rexp)². With many counts Rexp is very small, so that a \
     small defect of the model makes Chi2 large: a large Chi2 alone does not say that the model is \
-    wrong. Look at the difference curve and at Worst regions in the tab Result.";
+    wrong. Look at the difference curve and at Worst regions in Result.";
 
 /// Red is for a result that is not one; that a calculation came to an end is no praise.
 pub fn color(kind: Grade, colors: &Colors) -> Color32 {

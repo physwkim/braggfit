@@ -130,7 +130,8 @@ fn from_body(experiment: &Experiment, name: &str) -> bool {
 
 /// Whether the parameter is among those that a refinement usually frees in its group. The others
 /// are for whoever knows why.
-fn is_usual(experiment: &Experiment, name: &str) -> bool {
+#[must_use]
+pub fn is_usual(experiment: &Experiment, name: &str) -> bool {
     let last = name.rsplit('/').next().unwrap_or(name);
     match (group(experiment, name), owner(experiment, name)) {
         (Group::Scale, Some(Owner::Phase(..))) | (Group::Cell, _) => true,

@@ -1,10 +1,11 @@
-use egui::{CollapsingHeader, ScrollArea, Ui};
+use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
     Amount, EnergyDispersive, IntensityFormat, Line, ListFile, ListKind, Member, PulseShape,
     Radiation, Restraint, Sampling, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::Command;
+use hrpd_project::groups::Group;
 use serde_json::{Value, json};
 
 use super::atoms::{Atoms, scattering};
@@ -273,6 +274,44 @@ impl ListForm {
     }
 }
 
+/// What is chosen about the model, apart from the values of parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Data,
+    Corrections,
+    Phases,
+    Restraints,
+    Bodies,
+    Geometry,
+    Background,
+    Shape,
+}
+
+impl Part {
+    pub const fn of(step: Group) -> &'static [Self] {
+        match step {
+            Group::Data => &[Self::Data, Self::Corrections],
+            Group::Phases => &[Self::Phases, Self::Restraints, Self::Bodies, Self::Geometry],
+            Group::Scale => &[Self::Background],
+            Group::Widths => &[Self::Shape],
+            Group::Zero | Group::Cell | Group::Atoms | Group::More => &[],
+        }
+    }
+
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Data => "Data and radiation",
+            Self::Corrections => "Corrections",
+            Self::Phases => "Phases",
+            Self::Restraints => "Restraints",
+            Self::Bodies => "Rigid bodies",
+            Self::Geometry => "Distances and angles",
+            Self::Background => "Background",
+            Self::Shape => "Peak shape",
+        }
+    }
+}
+
 impl Default for Model {
     fn default() -> Self {
         Self {
@@ -304,47 +343,54 @@ impl Model {
         &mut self,
         ui: &mut Ui,
         desk: &mut Desk<'_>,
-        pattern: usize,
+        member: &Member,
+        parts: &[Part],
         requests: &mut Vec<Request>,
     ) {
-        let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
-        let Some(member) = snapshot.experiment.patterns.get(pattern) else {
-            ui.label("There is no model yet: open a project or import a PCR file.");
-            return;
+        for part in parts {
+            let header = CollapsingHeader::new(part.title()).default_open(true);
+            header.show(ui, |ui| self.part(ui, desk, member, *part, requests));
+        }
+    }
+
+    fn part(
+        &mut self,
+        ui: &mut Ui,
+        desk: &mut Desk<'_>,
+        member: &Member,
+        part: Part,
+        requests: &mut Vec<Request>,
+    ) {
+        let axis = Axis::of(&member.setup);
+        let none = match (part, axis) {
+            (Part::Shape, Axis::Time) => "that of the pulse, under Corrections of the step Data",
+            (Part::Shape, Axis::Energy) => "that of the detector: sigma0 to gamma1 above",
+            (Part::Shape, Axis::Number) => {
+                "none: the reflections of a list have an intensity and no width"
+            }
+            (Part::Background, Axis::Number) => "none",
+            _ => "",
         };
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let part = |title: &str| CollapsingHeader::new(title).default_open(true);
-            part("Data and radiation").show(ui, |ui| self.data(ui, desk, member, requests));
-            part("Peak shape").show(ui, |ui| match Axis::of(&member.setup) {
-                Axis::Angle => {
-                    self.shape(ui, desk, member, None);
-                    self.resolution(ui, member, requests);
-                }
-                Axis::Time => {
-                    let text = "that of the pulse, under Corrections";
-                    ui.label(colored(text, desk.colors.muted));
-                }
-                Axis::Energy => {
-                    let text = "that of the detector: sigma0 to gamma1 in the tab Parameters";
-                    ui.label(colored(text, desk.colors.muted));
-                }
-                Axis::Number => {
-                    let text = "none: the reflections of a list have an intensity and no width";
-                    ui.label(colored(text, desk.colors.muted));
-                }
-            });
-            part("Background").show(ui, |ui| match Axis::of(&member.setup) {
-                Axis::Number => drop(ui.label(colored("none", desk.colors.muted))),
-                _ => self.background(ui, desk, member, requests),
-            });
-            part("Corrections").show(ui, |ui| self.corrections(ui, desk, member));
-            part("Phases").show(ui, |ui| self.phases(ui, desk, member, requests));
-            part("Restraints").show(ui, |ui| {
-                restraints(ui, desk, &snapshot.experiment.restraints)
-            });
-            part("Rigid bodies").show(ui, |ui| self.atoms.bodies(ui, desk, requests));
-            part("Distances and angles").show(ui, |ui| self.atoms.geometry(ui, desk, requests));
-        });
+        if !none.is_empty() {
+            ui.label(colored(none, desk.colors.muted));
+            return;
+        }
+        match part {
+            Part::Data => self.data(ui, desk, member, requests),
+            Part::Shape => {
+                self.shape(ui, desk, member, None);
+                self.resolution(ui, member, requests);
+            }
+            Part::Background => self.background(ui, desk, member, requests),
+            Part::Corrections => self.corrections(ui, desk, member),
+            Part::Phases => self.phases(ui, desk, member, requests),
+            Part::Restraints => {
+                let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+                restraints(ui, desk, &snapshot.experiment.restraints);
+            }
+            Part::Bodies => self.atoms.bodies(ui, desk, requests),
+            Part::Geometry => self.atoms.geometry(ui, desk, requests),
+        }
     }
 
     fn loading(

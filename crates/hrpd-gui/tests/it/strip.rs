@@ -94,6 +94,7 @@ fn problems_are_counted_and_listed_in_full() {
 #[test]
 fn a_step_is_undone_and_done_again_by_button_and_key() {
     let mut screen = opened("undone", &project(300));
+    screen.click("All parameters");
     let before = value(&screen, "g/scale");
     screen.enter("g/scale value", "3.5");
     screen.settle();
@@ -122,6 +123,7 @@ fn what_is_typed_counts_when_the_refinement_starts() {
     let project = project(300);
     project.execute(free("g/scale")).unwrap();
     let mut screen = opened("typed", &project);
+    screen.click("All parameters");
     screen.typed("g/scale value", "3.5");
     press(&mut screen, Modifiers::COMMAND, Key::R);
     screen.until("verdict", |s| s.sees("onverged"));
