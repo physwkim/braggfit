@@ -7,8 +7,8 @@ mod polarized;
 mod shelled;
 
 pub use density::{Density, MapKind, Peak, Synthesis};
-pub(crate) use extracted::Areas;
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
+pub(crate) use extracted::{Areas, Pair};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -768,6 +768,7 @@ impl PhaseModel {
             values: vec![values; setup.lines.len()],
             warnings: Vec::new(),
         };
+        phase.extraction.check(&phase.name)?;
         if phase.lebail {
             check_given_sites(phase)?;
         }

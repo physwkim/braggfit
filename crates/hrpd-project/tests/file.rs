@@ -374,6 +374,22 @@ fn everything() -> Project {
             phase: "g".into(),
             lebail: true,
         },
+        Command::SetExtraction {
+            pattern: "one".into(),
+            phase: "g".into(),
+            extraction: hrpd_engine::Extraction {
+                region: Some([20.0, 60.0]),
+                only: Some(hrpd_engine::Part::Main),
+                held: vec![hrpd_engine::Held {
+                    hkl: [1.0, 0.0, 0.0],
+                    area: 25.5,
+                }],
+                overlap: Some(hrpd_engine::Overlap {
+                    within: 0.3,
+                    spread: 1.4,
+                }),
+            },
+        },
         Command::SetParticles {
             pattern: "one".into(),
             particle_um: [("g".to_owned(), 28.5)].into(),

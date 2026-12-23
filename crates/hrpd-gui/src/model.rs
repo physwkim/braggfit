@@ -1,7 +1,7 @@
 //! Parts of the model as JSON, and the commands that put changed ones in their place.
 
 use hrpd_engine::{
-    Body, Found, Line, ListKind, Member, PeakShape, Quantity, TermSpec, Tls, Weighting,
+    Body, Found, Held, Line, ListKind, Member, PeakShape, Quantity, TermSpec, Tls, Weighting,
 };
 use hrpd_mcp::view::{self, Axis, Centre, Form, Gathered};
 use hrpd_project::{Command, Snapshot};
@@ -109,6 +109,41 @@ pub fn set_particles(member: &Member, text: &str) -> Commands {
         pattern: member.name.clone(),
         particle_um: parts.map(one).collect::<Result<_, String>>()?,
     }])
+}
+
+/// Two numbers with a word between them, or none.
+pub fn pair_of(text: &str, example: &str) -> Result<Option<[f64; 2]>, String> {
+    let form = || format!("“{text}” is not of the form {example}");
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next() else {
+        return Ok(None);
+    };
+    match (words.next(), words.next(), words.next()) {
+        (Some("to" | "and"), Some(second), None) => {
+            let number = |word: &str| cells::parse_value(word).map_err(|_| form());
+            Ok(Some([number(first)?, number(second)?]))
+        }
+        _ => Err(form()),
+    }
+}
+
+/// Such as 1 0 0: 25.5; 1 1 0: 3.
+pub fn held(all: &[Held]) -> String {
+    let one = |Held {
+                   hkl: [h, k, l],
+                   area,
+               }: &Held| format!("{h} {k} {l}: {area}");
+    all.iter().map(one).collect::<Vec<_>>().join("; ")
+}
+
+pub fn held_of(text: &str) -> Result<Vec<Held>, String> {
+    let parts = text.split(';').filter(|part| !part.trim().is_empty());
+    let read = parts.map(|part| {
+        let mut one = hrpd_engine::read_held(&part.replace(':', " ")).unwrap_or_default();
+        let held = one.pop().filter(|_| one.is_empty());
+        held.ok_or_else(|| format!("“{part}” is not of the form 1 0 0: 25.5"))
+    });
+    read.collect()
 }
 
 /// The coefficients of h², k², l², kl, hl and hk in 1/d².

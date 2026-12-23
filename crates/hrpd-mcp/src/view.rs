@@ -244,6 +244,9 @@ pub fn model(snapshot: &Snapshot) -> Value {
             if phase.lebail {
                 shown["lebail"] = json!(true);
             }
+            if !phase.extraction.is_whole() {
+                shown["extraction"] = json!(phase.extraction);
+            }
             if let Some(size) = phase.particle_um {
                 shown["particle_um"] = json!(size);
             }

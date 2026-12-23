@@ -389,6 +389,14 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
             true => format!("intensities of {phase} in {pattern} from the data"),
             false => format!("intensities of {phase} in {pattern} from its structure"),
         },
+        Command::SetExtraction {
+            pattern,
+            phase,
+            extraction,
+        } => match extraction.is_whole() {
+            true => format!("every intensity of {phase} in {pattern} open"),
+            false => format!("which intensities of {phase} in {pattern} the data give"),
+        },
         Command::SetParticles {
             pattern,
             particle_um,

@@ -358,6 +358,26 @@ fn every_command_has_a_widget() {
     enters(&mut screen, PAIR, "Pb1: -4 8.5");
     chooses(&mut screen, WIDTHS, "own ones, added to those");
     chooses(&mut screen, LE_BAIL, "the data, by Le Bail");
+    let own = |label: &str, what: &str| format!("{label} first/g: {what}");
+    enters(&mut screen, &own("only from", "extracted from"), "20 to 60");
+    let kind = own("reflections", "reflections");
+    chooses(&mut screen, &kind, "main ones");
+    enters(
+        &mut screen,
+        &own("held areas", "held areas"),
+        "1 0 0: 25.5; 1 1 0: 3",
+    );
+    enters(
+        &mut screen,
+        &own("overlaps alike", "overlaps alike"),
+        "0.3 and 1.4",
+    );
+    let now = std::sync::Arc::clone(&screen.session().view().snapshot);
+    let extraction = &now.experiment.patterns[0].setup.phases[0].extraction;
+    assert_eq!(extraction.region, Some([20.0, 60.0]));
+    assert_eq!(extraction.only, Some(hrpd_engine::Part::Main));
+    assert_eq!(extraction.held.len(), 2);
+    assert_eq!(extraction.overlap.map(|own| own.spread), Some(1.4));
     chooses(&mut screen, LE_BAIL, "its structure");
     enters(&mut screen, PARTICLES, "g: 28");
     enters(&mut screen, PARTICLES, "");

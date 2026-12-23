@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, BackgroundSpec, Body, Cloud, Experiment, FormFactor, Line, Listing, Magnetic,
-    Member, Modulated, Params, PeakShape, Phase, Radiation, Restraint, Sampling, ScatteringLength,
-    Setup, Site, TermSpec, Weighting,
+    Anomalous, BackgroundSpec, Body, Cloud, Experiment, Extraction, FormFactor, Line, Listing,
+    Magnetic, Member, Modulated, Params, PeakShape, Phase, Radiation, Restraint, Sampling,
+    ScatteringLength, Setup, Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -152,6 +152,9 @@ struct SavedPhase {
     /// Since version 32.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     shells: BTreeMap<String, Cloud>,
+    /// Since version 40.
+    #[serde(default, skip_serializing_if = "Extraction::is_whole")]
+    extraction: Extraction,
 }
 
 fn by_human(author: &Author) -> bool {
@@ -242,6 +245,7 @@ fn save_member(
         magnetic: phase.magnetic.clone(),
         modulated: phase.modulated.clone(),
         shells: phase.shells.clone(),
+        extraction: phase.extraction.clone(),
     });
     Ok(SavedMember {
         name: name.clone(),
@@ -363,6 +367,7 @@ fn load_member(
         phase.magnetic = own.magnetic;
         phase.modulated = own.modulated;
         phase.shells = own.shells;
+        phase.extraction = own.extraction;
         phases.push(phase);
     }
     let terms = saved.terms.iter().map(|spec| spec.build(&phases));

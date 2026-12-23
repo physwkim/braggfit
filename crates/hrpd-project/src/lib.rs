@@ -40,9 +40,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Cloud, Covariance, Debye,
-    Density, EnergyDispersive, EngineError, Experiment, Extracted, FormFactor, Found, Fraction,
-    IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated, Outcome, Param,
-    Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
+    Density, EnergyDispersive, EngineError, Experiment, Extracted, Extraction, FormFactor, Found,
+    Fraction, IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated,
+    Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
     ScatteringLength, Setup, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Value,
     Weighting,
 };
@@ -517,6 +517,13 @@ pub enum Command {
         pattern: String,
         phase: String,
         lebail: bool,
+    },
+    /// Which intensities such a fit leaves as they are, and how it divides those that overlap; the
+    /// default takes every one from the data.
+    SetExtraction {
+        pattern: String,
+        phase: String,
+        extraction: Extraction,
     },
     /// Diameters of the particles by phase of a pattern (µm), which correct the weight fractions
     /// for microabsorption: of all phases, or none.
@@ -1087,6 +1094,7 @@ impl Project {
             | Command::SetAnomalous { .. }
             | Command::SetOwnWidths { .. }
             | Command::SetLeBail { .. }
+            | Command::SetExtraction { .. }
             | Command::SetParticles { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
@@ -1768,6 +1776,15 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             phase_mut(setup, phase)?.lebail = *lebail;
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
+        Command::SetExtraction {
+            pattern,
+            phase,
+            extraction,
+        } => {
+            let setup = &mut member(&mut next, pattern)?.setup;
+            phase_mut(setup, phase)?.extraction.clone_from(extraction);
+            hrpd_engine::initial_parameters(&*next.experiment)?;
+        }
         Command::SetParticles {
             pattern,
             particle_um,
@@ -2057,6 +2074,10 @@ fn set_bank(
         phase.shape = None;
         phase.own_widths &= stays_in_times;
         phase.lebail = phase.lebail && !is_list;
+        phase.extraction.region = phase.extraction.region.filter(|_| stays_in_times);
+        if is_list {
+            phase.extraction = Extraction::default();
+        }
         phase.particle_um = phase.particle_um.filter(|_| !is_list);
     }
     setup.terms.push(bank.build(&setup.phases)?);

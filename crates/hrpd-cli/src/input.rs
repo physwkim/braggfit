@@ -7,17 +7,17 @@ use std::sync::Arc;
 use hrpd_engine::{
     Amount, AngleCurve, Anomalous, Background, BeamAbsorption, Body, Capillary, CellAxis, Cloud,
     CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive,
-    EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Film, FilmLayer,
-    FixedIncidence, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
-    IntensityCurve, IntensityList, Internal, Interpolation, Line, LineAbsorption, LineRatio,
-    LineWavelength, LineWidths, Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic,
-    MagneticLines, March, Measured, Member, Modulated, Offset, Oriented, OverallDisplacement,
-    Overflow, PeakShape, Phase, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
-    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
-    ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
-    SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term,
-    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic,
-    VariableSlit, Wavelength, Weighting,
+    EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction, Film, FilmLayer,
+    FixedIncidence, FormFactor, Formula, Harmonics, Held, HklShift, HklShifts, Image,
+    IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation, Line, LineAbsorption,
+    LineRatio, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw,
+    Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset, Oriented,
+    OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase, PhaseShift, Pitschke, Plate,
+    Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile,
+    Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size,
+    SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Spherical,
+    SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TextureMixture,
+    TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_project::magnetic::{form_factor, multipoles};
@@ -1040,6 +1040,8 @@ struct PhaseFile {
     /// structure.
     #[serde(default)]
     lebail: bool,
+    /// Which intensities that leaves as they are, and how it divides those that overlap.
+    extraction: Option<ExtractionEntry>,
     /// Atoms with an anisotropic displacement, `*` for any text; left out, those the CIF gives
     /// a tensor for.
     anisotropic: Option<Vec<String>>,
@@ -1062,6 +1064,23 @@ struct PhaseFile {
     /// A Lorentzian width of the satellites alone, by harmonic.
     #[serde(default)]
     satellite_widths: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtractionEntry {
+    region: Option<[f64; 2]>,
+    only: Option<Part>,
+    held: Option<HeldEntry>,
+    overlap: Option<Overlap>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum HeldEntry {
+    /// A file with h, k, l and the area on each line.
+    Path(PathBuf),
+    List(Vec<[f64; 4]>),
 }
 
 /// A file with two title lines, then h, k, l, multiplicity and value.
@@ -1207,6 +1226,33 @@ impl PhaseFile {
         let mut phase = Phase::from_cif(&self.name, &directory.join(&self.cif))?;
         phase.own_widths = self.own_widths;
         phase.lebail = self.lebail;
+        if let Some(entry) = &self.extraction {
+            let held = match &entry.held {
+                None => Vec::new(),
+                Some(HeldEntry::List(list)) => (list.iter())
+                    .map(|&[h, k, l, area]| Held {
+                        hkl: [h, k, l],
+                        area,
+                    })
+                    .collect(),
+                Some(HeldEntry::Path(path)) => {
+                    let path = directory.join(path);
+                    let explain = |error: String| {
+                        EngineError::Unsupported(format!("{}: {error}", path.display()))
+                    };
+                    let text = std::fs::read_to_string(&path);
+                    let text = text.map_err(|error| explain(error.to_string()))?;
+                    let held = hrpd_engine::read_held(&text);
+                    held.map_err(|error| explain(error.to_string()))?
+                }
+            };
+            phase.extraction = Extraction {
+                region: entry.region,
+                only: entry.only,
+                held,
+                overlap: entry.overlap,
+            };
+        }
         phase.particle_um = self.particle_um;
         phase.shape = self.shape.clone();
         if let Some(patterns) = &self.anisotropic {

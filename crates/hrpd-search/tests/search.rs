@@ -117,6 +117,7 @@ fn simulated(phase: &Phase, atoms: &BTreeMap<String, [f64; 3]>, d_min: f64) -> V
                     area,
                     esd: Some(0.02 * area),
                     covariances: Vec::new(),
+                    held: false,
                 });
             }
         }
@@ -674,6 +675,7 @@ fn line(phase: &str, h: f64, position: f64) -> Extracted {
         esd: Some(5.0),
         factor: h,
         covariances: Vec::new(),
+        held: false,
     }
 }
 

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::displacement;
+use crate::extraction::Extraction;
 use crate::form_factors::FormFactor;
 use crate::magnetic::Magnetic;
 use crate::modulated::Modulated;
@@ -55,6 +56,8 @@ pub struct Phase {
     /// The intensities of its reflections are unknowns that a fit takes from the data, as in a
     /// Le Bail fit, beside phases that have those of their structure. The atoms take no part.
     pub lebail: bool,
+    /// What an extraction of its intensities leaves as it is, and how it divides overlaps.
+    pub extraction: Extraction,
     /// For neutrons. Positions, occupancies, displacements, cell and scale are those of the phase.
     pub magnetic: Option<Magnetic>,
     /// Waves along the structure, in place of `magnetic`. The atoms of the phase are the average.
@@ -80,6 +83,7 @@ impl Phase {
             shape,
             intensities,
             lebail,
+            extraction,
             magnetic,
             modulated,
         } = self;
@@ -102,6 +106,7 @@ impl Phase {
             shape,
             intensities,
             lebail,
+            extraction,
             magnetic,
             modulated
         )
@@ -142,6 +147,7 @@ impl Phase {
             shape: None,
             intensities: None,
             lebail: false,
+            extraction: Extraction::default(),
             magnetic: None,
             modulated: None,
         })

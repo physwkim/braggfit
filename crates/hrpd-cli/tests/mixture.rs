@@ -80,6 +80,11 @@ fn a_phase_without_known_atoms_is_fitted_beside_one_with_a_structure() {
     assert!((a - 5.4649).abs() < 1e-5, "{a}");
     assert!(!said.contains("weight fraction"), "{said}");
 
+    let known = "extraction = { region = [10, 11], held = [[1, 1, 1, 5.0]] }\nlebail = true\n";
+    let held = input("held.toml", &data, &format!("{known}{start}"));
+    let (said, error) = hrpd(&["rietveld", held.to_str().unwrap()]);
+    assert!(said.contains("held at no intensity"), "{said}{error}");
+
     let free = "lebail = true\n[parameters]\n\"k/Ca/uiso\" = { refine = true }";
     let refused = input("refused.toml", &data, free);
     let (_, error) = hrpd(&["rietveld", refused.to_str().unwrap()]);

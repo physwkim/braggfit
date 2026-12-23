@@ -335,6 +335,13 @@ moments cannot be refined then, and the mixture has no weight fractions. The pha
 group; `moments = { atoms = [] }` gives a wave vector without moments, in this case for X-rays as well. Such a wave
 vector is one of the centred lattice of the phase, unless `operations` give a centring translation another sign.
 
+`extraction` beside it, or in the file of `hrpd lebail`, says which of these intensities the data give, as the options of a
+Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "known.hkl", overlap = { within = 0.3, spread
+= 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"` or `"satellites"`, which magnetic ones are) keep
+the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
+`held` stays as it is everywhere. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
+their mean, the spread that chance gives without a centre of symmetry; the data still overrule it.
+
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
 cell, positions, occupancies and displacements:
 

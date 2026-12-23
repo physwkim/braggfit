@@ -9,12 +9,15 @@ use serde::{Deserialize, Serialize};
 use super::shelled::Sums;
 use super::{Atoms, Column, Intensities, Model, PhaseModel, spacing, value};
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
+use crate::extraction::{Held, Overlap, Part};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
 use crate::{EngineError, unsupported};
 
 /// Correlations below this are left out of [`Extracted::covariances`].
 const CORRELATION: f64 = 1.0e-3;
+/// Difference of the indices of one reflection, written with few digits.
+const SAME_INDEX: f64 = 2.0e-3;
 
 /// A reflection of a Le Bail fit, as its reference line shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -31,6 +34,9 @@ pub struct Extracted {
     /// covariance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esd: Option<f64>,
+    /// Held as [`crate::Extraction`] says, so that it has no esd.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
     /// The area is, up to the scale of the phase, this times |F|²: the multiplicity and the
     /// corrections that depend on the angle and the direction.
     pub factor: f64,
@@ -40,9 +46,16 @@ pub struct Extracted {
     pub covariances: Vec<(usize, f64)>,
 }
 
-/// The esd of the sum of the areas of `members` in a list of one pattern.
+/// The esd of the sum of the areas of `members` in a list of one pattern. `None` too if all of them
+/// were held.
 #[must_use]
 pub fn esd_of_sum(list: &[Extracted], members: &[usize]) -> Option<f64> {
+    let members: Vec<usize> = (members.iter().copied())
+        .filter(|&i| !list[i].held)
+        .collect();
+    if members.is_empty() {
+        return None;
+    }
     let square = |&i: &usize| list[i].esd.map(|esd| esd * esd);
     if members.iter().all(|&i| list[i].area <= 0.0) {
         let largest = members.iter().map(square).collect::<Option<Vec<_>>>()?;
@@ -113,12 +126,28 @@ impl PhaseModel {
     }
 }
 
+/// Of the extracted phases of one pattern, by number of the reflection.
+pub(crate) struct Division {
+    /// The area of one that is no unknown.
+    pub held: Vec<Option<f64>>,
+    pub pairs: Vec<Pair>,
+    pub warnings: Vec<String>,
+}
+
+/// Neighbours whose |F|² should be alike, as [`Overlap`] says.
+pub(crate) struct Pair {
+    /// With [`Extracted::factor`].
+    pub members: [(usize, f64); 2],
+    pub spread: f64,
+}
+
 /// The intensities of one pattern among the unknowns of a fit.
 pub(crate) struct Areas<'a> {
     values: &'a [f64],
+    /// Its unknown and the row of that in the covariance, which is `None` for one at its limit of
+    /// zero. `None` for a reflection that is no unknown.
+    unknowns: Vec<Option<(usize, Option<usize>)>>,
     columns: &'a [Column],
-    /// Row and column of the covariance; `None` for one held at zero.
-    rows: Vec<Option<usize>>,
     covariance: &'a [f64],
     size: usize,
     sigma: &'a [f64],
@@ -127,15 +156,21 @@ pub(crate) struct Areas<'a> {
 
 impl<'a> Areas<'a> {
     /// `unit` is what the covariance is multiplied with.
-    pub fn new<T>(fit: &'a Fit<T>, first: usize, sigma: &'a [f64], unit: f64) -> Self {
+    pub fn new<T>(
+        fit: &'a Fit<T>,
+        (values, unknowns): (&'a [f64], &[Option<usize>]),
+        sigma: &'a [f64],
+        unit: f64,
+    ) -> Self {
         let mut rows = vec![None; fit.values.len()];
         for (row, &unknown) in fit.active.iter().enumerate() {
             rows[unknown] = Some(row);
         }
+        let unknowns = unknowns.iter();
         Self {
-            values: &fit.values[first..],
-            columns: &fit.point.columns[first..],
-            rows: rows.split_off(first),
+            values,
+            unknowns: (unknowns.map(|own| own.map(|i| (i, rows[i])))).collect(),
+            columns: &fit.point.columns,
             covariance: &fit.covariance,
             size: fit.active.len(),
             sigma,
@@ -147,10 +182,11 @@ impl<'a> Areas<'a> {
         if self.covariance.is_empty() {
             return None;
         }
-        match (self.rows[i], self.rows[j]) {
+        let (one, other) = (self.unknowns[i]?, self.unknowns[j]?);
+        match (one.1, other.1) {
             (Some(a), Some(b)) => Some(self.unit * self.covariance[a * self.size + b]),
             (None, None) if i == j => {
-                let column = &self.columns[i];
+                let column = &self.columns[one.0];
                 let slopes = column.values.iter().zip(&self.sigma[column.start..]);
                 let weight: f64 = slopes.map(|(slope, sigma)| (slope / sigma).powi(2)).sum();
                 (weight > 0.0).then(|| self.unit / weight)
@@ -348,15 +384,12 @@ impl Model<'_> {
         Ok(areas)
     }
 
-    pub(crate) fn extracted(
-        &self,
-        params: &Params,
-        areas: &Areas,
-    ) -> Result<Vec<Extracted>, EngineError> {
+    /// The reflections of the extracted phases that have a place, without their areas: number in
+    /// [`Model::extracted_count`], phase, number in the phase.
+    fn outlines(&self, params: &Params) -> Result<Vec<([usize; 3], Extracted)>, EngineError> {
         let at = self.values(params)?;
         let reference = self.lines(params)?[0];
         let mut found = Vec::new();
-        let mut numbers = Vec::new();
         let mut first = 0;
         for (p, phase) in self.phases.iter().enumerate() {
             if !phase.extracted {
@@ -376,20 +409,154 @@ impl Model<'_> {
                 let Some(arc) = self.arc(placed, &at)? else {
                     continue;
                 };
-                numbers.push(number);
-                found.push(Extracted {
+                let one = Extracted {
                     phase: self.setup.phases[p].name.clone(),
                     hkl,
                     multiplicity: phase.multiplicity[r],
                     position: arc.position,
                     width: arc.mean(),
-                    area: areas.values[number],
-                    esd: areas.covariance(number, number).map(f64::sqrt),
+                    area: 0.0,
+                    esd: None,
+                    held: false,
                     factor: phase.multiplicity[r] as f64 * intensity,
                     covariances: Vec::new(),
-                });
+                };
+                found.push(([number, p, r], one));
             }
         }
+        Ok(found)
+    }
+
+    /// What a fit from `params` does with the intensities of the extracted phases.
+    pub(crate) fn division(&self, params: &Params) -> Result<Division, EngineError> {
+        let mut division = Division {
+            held: vec![None; self.extracted_count()],
+            pairs: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let phases = self.phases.iter().zip(&self.setup.phases);
+        if !phases
+            .clone()
+            .any(|(own, phase)| own.extracted && !phase.extraction.is_whole())
+        {
+            return Ok(division);
+        }
+        let mut placed: Vec<Vec<(usize, usize, Extracted)>> = vec![Vec::new(); self.phases.len()];
+        for ([number, p, r], one) in self.outlines(params)? {
+            placed[p].push((number, r, one));
+        }
+        let mut first = 0;
+        for (p, (own, phase)) in phases.enumerate().filter(|(_, (own, _))| own.extracted) {
+            let numbers = first..first + own.count();
+            first = numbers.end;
+            let asked = &phase.extraction;
+            let placed = &placed[p];
+            let mut inside = vec![asked.region.is_none(); own.count()];
+            if let Some([low, high]) = asked.region {
+                for (_, r, one) in placed {
+                    inside[*r] = (low..=high).contains(&one.position);
+                }
+            }
+            for (r, inside) in inside.into_iter().enumerate() {
+                let kind = self.kind(p, r);
+                let main = !kind.magnetic && kind.satellite.is_none();
+                if !inside || asked.only.is_some_and(|only| (only == Part::Main) != main) {
+                    division.held[numbers.start + r] = Some(0.0);
+                }
+            }
+            let absent = self.hold(p, params, &asked.held, &mut division.held[numbers.clone()])?;
+            if absent > 0 {
+                division.warnings.push(format!(
+                    "{absent} of {} held intensities of {} belong to no reflection inside the data",
+                    asked.held.len(),
+                    phase.name
+                ));
+            }
+            let empty = division.held[numbers].iter();
+            let empty = empty.filter(|held| **held == Some(0.0)).count();
+            if empty > 0 {
+                division.warnings.push(format!(
+                    "{empty} reflections of {} are held at no intensity",
+                    phase.name
+                ));
+            }
+            let Some(Overlap { within, spread }) = asked.overlap else {
+                continue;
+            };
+            let mut open: Vec<_> = (placed.iter())
+                .filter(|(number, _, one)| division.held[*number].is_none() && one.factor > 0.0)
+                .collect();
+            open.sort_by(|a, b| a.2.position.total_cmp(&b.2.position));
+            for two in open.windows(2) {
+                let [(i, _, a), (j, _, b)] = [two[0], two[1]];
+                if b.position - a.position < within * 0.5 * (a.width + b.width) {
+                    division.pairs.push(Pair {
+                        members: [(*i, a.factor), (*j, b.factor)],
+                        spread,
+                    });
+                }
+            }
+        }
+        Ok(division)
+    }
+
+    /// Writes the areas of `given` to their reflections of a phase; how many have none.
+    fn hold(
+        &self,
+        p: usize,
+        params: &Params,
+        given: &[Held],
+        held: &mut [Option<f64>],
+    ) -> Result<usize, EngineError> {
+        let rotations = self.phases[p].lattice.space_group().rotations();
+        let indices = self.indices(p, params)?;
+        let mut taken = vec![false; indices.len()];
+        let mut absent = 0;
+        for Held { hkl, area } in given {
+            let images: Vec<[f64; 3]> = rotations
+                .iter()
+                .map(|r| std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(r[i][j])).sum()))
+                .collect();
+            let is = |own: &[f64; 3]| {
+                images.iter().any(|image| {
+                    let both = || own.iter().zip(image);
+                    both().all(|(a, b)| (a - b).abs() < SAME_INDEX)
+                        || both().all(|(a, b)| (a + b).abs() < SAME_INDEX)
+                })
+            };
+            let Some(r) = indices.iter().position(is) else {
+                absent += 1;
+                continue;
+            };
+            if std::mem::replace(&mut taken[r], true) {
+                let [h, k, l] = hkl;
+                let name = &self.setup.phases[p].name;
+                return Err(unsupported(format!(
+                    "{name}: extraction: {h} {k} {l} or an equivalent is held twice"
+                )));
+            }
+            held[r] = Some(*area);
+        }
+        Ok(absent)
+    }
+
+    pub(crate) fn extracted(
+        &self,
+        params: &Params,
+        areas: &Areas,
+    ) -> Result<Vec<Extracted>, EngineError> {
+        let outlines = self.outlines(params)?.into_iter();
+        let (numbers, mut found): (Vec<usize>, Vec<Extracted>) = outlines
+            .map(|([number, ..], one)| {
+                let whole = Extracted {
+                    area: areas.values[number],
+                    esd: areas.covariance(number, number).map(f64::sqrt),
+                    held: areas.unknowns[number].is_none(),
+                    ..one
+                };
+                (number, whole)
+            })
+            .unzip();
         for i in 0..found.len() {
             let Some(esd) = found[i].esd else { continue };
             let others = (found.iter().enumerate()).filter(|(j, _)| *j != i);

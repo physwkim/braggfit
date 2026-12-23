@@ -3,8 +3,9 @@ use std::sync::mpsc::{Receiver, channel};
 
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
-    Amount, EnergyDispersive, Experiment, Flipping, IntensityFormat, Line, ListFile, ListKind,
-    Member, Phase, PulseShape, Radiation, Restraint, Sampling, TimeOfFlight, Weighting,
+    Amount, EnergyDispersive, Experiment, Extraction, Flipping, IntensityFormat, Line, ListFile,
+    ListKind, Member, Overlap, Phase, PulseShape, Radiation, Restraint, Sampling, TimeOfFlight,
+    Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::groups::Group;
@@ -1144,6 +1145,9 @@ impl Model {
                         lebail: index == 1,
                     }])
                 });
+                if phase.lebail || !phase.extraction.is_whole() {
+                    extraction(ui, desk, &member.name, phase);
+                }
             }
             self.intensities(ui, desk, member, index, requests);
         }
@@ -1483,6 +1487,67 @@ fn add(
                 }
             });
     });
+}
+
+/// What an extraction leaves as it is, and how it divides overlaps.
+fn extraction(ui: &mut Ui, desk: &mut Desk<'_>, pattern: &str, phase: &Phase) {
+    let now = &phase.extraction;
+    let key = |what: &str| format!("{pattern}/{}: {what}", phase.name);
+    let set = |extraction: Extraction| {
+        Ok(vec![Command::SetExtraction {
+            pattern: pattern.to_owned(),
+            phase: phase.name.clone(),
+            extraction,
+        }])
+    };
+    let region = now.region.map(|[low, high]| format!("{low} to {high}"));
+    let region = region.unwrap_or_default();
+    desk.line(ui, &key("extracted from"), "only from", &region, |text| {
+        let region = model::pair_of(text, "20 to 60")?;
+        set(Extraction {
+            region,
+            ..now.clone()
+        })
+    });
+    let words = ["all", "main ones", "satellites and magnetic ones"].map(str::to_owned);
+    let shown = match now.only {
+        None => 0,
+        Some(hrpd_engine::Part::Main) => 1,
+        Some(hrpd_engine::Part::Satellites) => 2,
+    };
+    let own = key("reflections");
+    desk.choice(ui, &own, "reflections", &words[shown], &words, |index| {
+        set(Extraction {
+            only: [
+                None,
+                Some(hrpd_engine::Part::Main),
+                Some(hrpd_engine::Part::Satellites),
+            ][index],
+            ..now.clone()
+        })
+    });
+    let held = model::held(&now.held);
+    desk.line(ui, &key("held areas"), "held areas", &held, |text| {
+        set(Extraction {
+            held: model::held_of(text)?,
+            ..now.clone()
+        })
+    });
+    let alike = now
+        .overlap
+        .map(|own| format!("{} and {}", own.within, own.spread));
+    let (own, alike) = (key("overlaps alike"), alike.unwrap_or_default());
+    desk.line(ui, &own, "overlaps alike", &alike, |text| {
+        let overlap = model::pair_of(text, "0.3 and 1.4")?;
+        set(Extraction {
+            overlap: overlap.map(|[within, spread]| Overlap { within, spread }),
+            ..now.clone()
+        })
+    });
+    let words = "Reflections elsewhere or of the other kind keep the area held for them, or none, \
+                 such as 1 0 0: 25.5; 1 1 0: 3. Overlaps alike 0.3 and 1.4: neighbours within 0.3 \
+                 FWHM have |F|² that differ by about 1.4 times their mean";
+    ui.label(colored(words, desk.colors.muted));
 }
 
 #[cfg(test)]
