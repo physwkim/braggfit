@@ -269,8 +269,18 @@ fn head(lines: &mut Lines, row: &Row, alone: bool) -> Result<Head> {
             );
             return Err(row.issue("Npr", reason));
         }
+    } else if control.uni == 2 {
+        if control.job != 0 {
+            let reason = format!("{} with energies, which are of X-rays", control.job);
+            return Err(row.issue("Job", reason));
+        }
+        if ![5, 7].contains(&control.npr) {
+            let reason = format!("{}: with energies 5 and 7 are supported", control.npr);
+            return Err(row.issue("Npr", reason));
+        }
     } else if control.uni != 0 {
-        return Err(row.issue("Uni", "energy patterns are not supported"));
+        let reason = format!("{}: angles, times and energies are 0 to 2", control.uni);
+        return Err(row.issue("Uni", reason));
     } else if !(0..=3).contains(&control.job) {
         return Err(row.issue(
             "Job",
@@ -390,7 +400,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             optics.push((head.control.at(Optics::default()), None));
             continue;
         }
-        let (what, names, optional) = if head.control.item.uni == 1 {
+        let (what, names, optional) = if head.control.item.uni != 0 {
             ("line of Bkpos", FLIGHT_OPTICS, 0)
         } else {
             ("line of Lambda1", Optics::LABELS, 1)
@@ -489,14 +499,15 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
     for (item, scattering) in all.zip(factors) {
         let ((((((((flag, head), data), resolution), output), file), optics), range), table) = item;
         let (optics, absorption) = optics;
-        let (shifts, flight, more) = match absorption {
-            Some(iabscor) => (Shifts::default(), Some(flight(lines, iabscor)?), false),
-            None if head.list.is_some() => (Shifts::default(), None, false),
-            None => {
-                let (shifts, more) = shifts(lines)?;
-                (shifts, None, more)
-            }
-        };
+        let mut more = false;
+        let mut own = (Shifts::default(), None, None);
+        match absorption {
+            Some(iabscor) if head.control.item.uni == 2 => own.2 = Some(energy(lines, iabscor)?),
+            Some(iabscor) => own.1 = Some(flight(lines, iabscor)?),
+            None if head.list.is_some() => {}
+            None => (own.0, more) = shifts(lines)?,
+        }
+        let (shifts, flight, energy) = own;
         let microabsorption = if more {
             let values = pairs(lines, "line of P0", Microabsorption::LABELS)?;
             Some(Microabsorption::find(lookup(
@@ -522,6 +533,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             points: file,
             optics,
             flight,
+            energy,
             range,
             background,
             excluded,
@@ -736,6 +748,21 @@ fn flight(lines: &mut Lines, iabscor: At<i32>) -> Result<Flight> {
     Ok(Flight {
         iabscor,
         law: FlightLaw::find(lookup(FlightLaw::LABELS, pair_up(&read, lines))),
+        two_theta,
+    })
+}
+
+/// Line 14 of a pattern by energy.
+fn energy(lines: &mut Lines, iabscor: At<i32>) -> Result<Energy> {
+    let names = ["Zero", "code", "StE1", "code", "StE2", "code", "2ThetaBank"];
+    let mut read = lines.numbers("line of Zero", &names, 0)?;
+    let two_theta = At {
+        line: read.line,
+        item: read.item.pop().unwrap_or_default(),
+    };
+    Ok(Energy {
+        iabscor,
+        law: EnergyLaw::find(lookup(EnergyLaw::LABELS, pair_up(&read, lines))),
         two_theta,
     })
 }

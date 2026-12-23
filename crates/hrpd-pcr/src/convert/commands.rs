@@ -5,7 +5,7 @@
 //! `FIX`, and after all phases the commands that share and list by name.
 
 use super::links::LAST;
-use super::{Log, Setting};
+use super::{Log, Setting, energy};
 use crate::model::{Amplitudes, Atom, Background, Coded, Contribution, Param, Pcr, Phase};
 use crate::text::{At, Number};
 
@@ -149,6 +149,9 @@ pub fn spacing_of_cell(setting: &Setting, limit: f64) -> Option<f64> {
         let law = flight.law;
         let [zero, c, a, b] = [law.zero, law.dtt1, law.dtt2, law.dtt_1overd].map(value);
         Box::new(move |d| limit - (zero + a * d * d + b / d) / c)
+    } else if setting.pattern.energy.is_some() {
+        let law = energy::law(setting, &mut Log::default())?;
+        Box::new(move |d| law.spacing(limit, d))
     } else {
         let shifts = setting.pattern.shifts;
         let [zero, cosine, sine] = [shifts.zero, shifts.sycos, shifts.sysin].map(value);
@@ -525,6 +528,14 @@ impl Table<'_> {
                     }
                     () if has("dtt1") => set(&mut law.dtt1, is_vary),
                     () if has("dtt2") => set(&mut law.dtt2, is_vary),
+                    () => self.unknown_or_idle(line, word),
+                }
+            } else if let Some(energy) = &mut pattern.energy {
+                let law = &mut energy.law;
+                match () {
+                    () if has("zero") => set(&mut law.zero, is_vary),
+                    () if has("dtt1") || has("sycos") => set(&mut law.ste1, is_vary),
+                    () if has("dtt2") || has("sysin") => set(&mut law.ste2, is_vary),
                     () => self.unknown_or_idle(line, word),
                 }
             } else {
@@ -976,6 +987,14 @@ fn named<'a>(pcr: &'a mut Pcr, name: &str) -> Result<&'a mut Param, Miss> {
                 Background::File(_) | Background::Filter(_) => None,
             };
             return value.ok_or_else(unknown);
+        }
+        if let Some(energy) = &mut own.energy {
+            return match rest {
+                "Zero" => Ok(&mut energy.law.zero),
+                "Dtt1" => Ok(&mut energy.law.ste1),
+                "Dtt2" => Ok(&mut energy.law.ste2),
+                _ => Err(unknown()),
+            };
         }
         let law = own.flight.as_mut().map(|flight| &mut flight.law);
         return match (rest, law) {

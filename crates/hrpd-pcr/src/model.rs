@@ -126,6 +126,12 @@ record! {
     }
 }
 record! {
+    /// Line 14 of a pattern by energy: E = Zero + StE1/d + StE2/d² (keV).
+    EnergyLaw: Param {
+        zero "Zero", ste1 "StE1", ste2 "StE2",
+    }
+}
+record! {
     /// Line 14 of a pattern by time of flight: t = Zero + Dtt1 d + Dtt2 d² + Dtt_1overd/d (µs).
     FlightLaw: Param {
         zero "Zero", dtt1 "Dtt1", dtt2 "Dtt2", dtt_1overd "Dtt_1overd",
@@ -294,10 +300,12 @@ pub struct Pattern {
     pub output: At<PatternOutput>,
     /// Name of a file with points of the profile, there when `Ipr` is −2.
     pub points: Option<At<String>>,
-    /// With time of flight there are only `Bkpos` and `Wdt`.
+    /// With time of flight and with energies there are only `Bkpos` and `Wdt`.
     pub optics: At<Optics>,
     /// There when `Uni` is 1; `shifts` are then zero.
     pub flight: Option<Flight>,
+    /// There when `Uni` is 2; `shifts` are then zero.
+    pub energy: Option<Energy>,
     /// All zero when the file leaves it to the data.
     pub range: At<Range>,
     /// Empty in a list.
@@ -318,6 +326,15 @@ pub struct Pattern {
 pub struct List {
     /// The `WGHT` line after `Iwg` = 3.
     pub weights: Option<At<String>>,
+}
+
+/// A detector at a fixed angle in a white beam of X-rays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Energy {
+    pub iabscor: At<i32>,
+    pub law: EnergyLaw,
+    /// Scattering angle (degrees), or twice its half's sine if it is not above 2.
+    pub two_theta: At<Number>,
 }
 
 /// A detector bank at a pulsed neutron source.

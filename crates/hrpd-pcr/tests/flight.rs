@@ -378,7 +378,8 @@ fn other_kinds_of_pattern_are_refused() {
         ("  -1  13   0   0   0   1   0   0   0   0   1", "Npr"),
         ("   1   9   0   0   0   1   0   0   0   0   1", "Job"),
         ("  -1   9   0   0   0   1   0   0   0   0   0", "Job"),
-        ("  -1   9   0   0   0   1   0   0   0   0   2", "Uni"),
+        ("  -1   9   0   0   0   1   0   0   0   0   3", "Uni"),
+        ("  -1   9   0   0   0   1   0   0   0   0   2", "Job"),
         ("   1   9   0   0   0   1   0   0   0   0   0", "Npr"),
     ] {
         let reason = unread(&with(BANKS, first, new));

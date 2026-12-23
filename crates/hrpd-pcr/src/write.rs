@@ -108,10 +108,12 @@ impl Display for Pcr {
         }
         for p in patterns.iter().filter(|p| p.list.is_none()) {
             let own = |name: &str| string(p.optics.item.get(name));
-            match &p.flight {
+            let iabscor = (p.flight.map(|flight| flight.iabscor))
+                .or_else(|| p.energy.map(|energy| energy.iabscor));
+            match iabscor {
                 None => row(f, Optics::LABELS, own)?,
-                Some(flight) => row(f, FLIGHT_OPTICS, |name| match name {
-                    IABSCOR => string(Some(flight.iabscor.item)),
+                Some(kind) => row(f, FLIGHT_OPTICS, |name| match name {
+                    IABSCOR => string(Some(kind.item)),
                     _ => own(name),
                 })?,
             }
@@ -147,16 +149,17 @@ impl Display for Pcr {
         }
         writeln!(f, "{}", self.refined.item)?;
         for p in patterns.iter().filter(|p| p.list.is_none()) {
-            let shifts = match &p.flight {
-                None => p.shifts.values(),
-                Some(flight) => flight.law.values(),
+            let (shifts, two_theta) = match (&p.flight, &p.energy) {
+                (Some(flight), _) => (flight.law.values().to_vec(), Some(flight.two_theta)),
+                (_, Some(energy)) => (energy.law.values().to_vec(), Some(energy.two_theta)),
+                _ => (p.shifts.values().to_vec(), None),
             };
             for value in pairs(&shifts) {
                 write!(f, " {value}")?;
             }
-            match &p.flight {
+            match two_theta {
                 None => writeln!(f, " {}", i32::from(p.microabsorption.is_some()))?,
-                Some(flight) => writeln!(f, " {}", flight.two_theta.item)?,
+                Some(two_theta) => writeln!(f, " {}", two_theta.item)?,
             }
             if let Some(values) = p.microabsorption {
                 line(f, pairs(&values.values()))?;
