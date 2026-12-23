@@ -130,18 +130,28 @@ impl Screen {
     #[track_caller]
     fn wait_for(&mut self, name: &str, part: bool) {
         let start = Instant::now();
+        let mut before = None;
         loop {
-            let count = match part {
-                true => self.harness.query_all_by_label_contains(name).count(),
-                false => self.harness.query_all_by_label(name).count(),
+            let places: Vec<_> = match part {
+                true => (self.harness.query_all_by_label_contains(name))
+                    .map(|node| node.rect())
+                    .collect(),
+                false => (self.harness.query_all_by_label(name))
+                    .map(|node| node.rect())
+                    .collect(),
             };
-            if count == 1 {
+            let count = places.len();
+            // A form that has just got another line is not where it was, and a click would miss.
+            if count == 1 && before.as_ref() == Some(&places) {
                 return;
             }
+            before = Some(places);
             if start.elapsed() > Duration::from_secs(10) {
                 self.fail(&format!("{count} of \"{name}\""));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            if count != 1 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             self.harness.step();
         }
     }

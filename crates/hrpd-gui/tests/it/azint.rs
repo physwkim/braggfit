@@ -31,7 +31,6 @@ fn a_new_refinement_one_frame_after_another_and_a_series_of_all() {
     screen.picture("azint-not-read");
     no_clash(&screen);
     screen.click("Remove text.h5");
-    screen.settle();
     screen.pick(&path);
     screen.click("Choose data files…");
     screen.until("data", |s| s.sees("without σ"));
@@ -46,7 +45,6 @@ fn a_new_refinement_one_frame_after_another_and_a_series_of_all() {
     screen.until("nothing from the file", |s| {
         s.sees("Missing: data, structure, wavelength, radiation, polarization, sampling")
     });
-    screen.settle();
 
     screen.pick(&path);
     screen.click("Choose data files…");
@@ -70,12 +68,14 @@ fn a_new_refinement_one_frame_after_another_and_a_series_of_all() {
     screen.pick(&path);
     screen.click("Load data…");
     screen.until("a choice", |s| s.sees("the file has 3 frames"));
+    screen.settle();
     screen.enter("frame of new data", "3");
     screen.pick(&path);
     screen.click("Load data…");
     screen.until("other data", |s| {
         (first(s) / file.frames[2][0] - 1.0).abs() < 1e-6
     });
+    screen.settle();
 
     screen.drawer("Series");
     screen.pick(&path);
