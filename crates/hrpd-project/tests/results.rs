@@ -201,7 +201,7 @@ fn a_fit_is_there_for_any_reader() {
 }
 
 #[test]
-fn a_le_bail_fit_has_its_intensities_until_it_is_closed() {
+fn a_le_bail_fit_is_reopened_with_its_intensities() {
     let project = two_phases();
     for name in ["g/scale", "large/scale"] {
         let (name, state) = (name.into(), hrpd_engine::State::Fixed);
@@ -228,18 +228,89 @@ fn a_le_bail_fit_has_its_intensities_until_it_is_closed() {
     let expected = fitted.extracted.iter().filter(|r| r.phase == "g");
     assert!(expected.map(|r| r.area).eq(areas));
 
+    reopened_with(&project, &path, fitted);
+
+    // A changed model has lost them, and they come back with it.
     let opened = Project::open(&path).unwrap();
-    let (_, file) = saved(&opened, "le-bail-again.h5");
-    assert!(
-        !members(&file, "pattern")
-            .iter()
-            .any(|name| name.starts_with("reflections"))
-    );
+    let (name, value) = ("pattern/background/0".into(), 40.0);
+    opened.execute(Command::Set { name, value }).unwrap();
+    assert!(opened.snapshot().extracted().is_empty());
+    opened.execute(Command::Undo).unwrap();
+    assert_eq!(calculated(&opened).calculated, fitted.calculated);
+}
+
+/// `path` is where `project` was saved after the fit that found `fitted`.
+fn reopened_with(project: &Project, path: &Path, fitted: &hrpd_engine::Fitted) {
+    let json = path.with_extension("json");
+    let save = Command::Save { path: json.clone() };
+    project.execute(save).unwrap();
+    let once = H5File::open(path).unwrap();
+    let mut extracted = fitted.extracted.clone();
+    extracted.iter_mut().for_each(|own| own.covariances.clear());
+    for path in [path, &json] {
+        let opened = Project::open(path).unwrap();
+        assert_eq!(opened.snapshot().extracted(), [extracted.clone()]);
+        let own = calculated(&opened);
+        assert_eq!(own.calculated, fitted.calculated);
+        assert!(own.warnings.iter().all(|own| !own.contains("extracted")));
+        let again = path.with_extension("again.h5");
+        opened
+            .execute(Command::Save {
+                path: again.clone(),
+            })
+            .unwrap();
+        let again = H5File::open(&again).unwrap();
+        assert_eq!(members(&again, "pattern"), members(&once, "pattern"));
+        assert_eq!(
+            members(&again, "pattern/data"),
+            members(&once, "pattern/data")
+        );
+        for name in ["g", "large"] {
+            let name = format!("pattern/reflections_{name}/intensity_observed");
+            assert_eq!(numbers(&again, &name), numbers(&once, &name));
+        }
+    }
+}
+
+/// As a project from before version 29 has it.
+#[test]
+fn a_le_bail_fit_without_its_intensities_says_so() {
+    let project = two_phases();
+    for name in ["g/scale", "large/scale"] {
+        let (name, state) = (name.into(), hrpd_engine::State::Fixed);
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    refine(&project, Method::LeBail);
+    let (path, _) = saved(&project, "old-le-bail.h5");
+    let json = path.with_extension("json");
+    let save = Command::Save { path: json.clone() };
+    project.execute(save).unwrap();
+    let mut old: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+    assert!(without_intensities(&mut old));
+    std::fs::write(&json, old.to_string()).unwrap();
+    let (_, file) = saved(&Project::open(&json).unwrap(), "old-le-bail-again.h5");
+    let names = members(&file, "pattern");
+    assert!(!names.iter().any(|name| name.starts_with("reflections")));
     let notes = texts(&file, "refinement/process/notes");
     assert!(
-        notes.iter().any(|note| note.contains("Le Bail")),
+        notes.iter().any(|note| note.contains("older hrpd")),
         "{notes:?}"
     );
+}
+
+fn without_intensities(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(fields) => {
+            let own = fields.remove("extracted").is_some();
+            let inner = fields.values_mut().map(without_intensities);
+            inner.fold(own, |a, b| a | b)
+        }
+        serde_json::Value::Array(items) => {
+            (items.iter_mut().map(without_intensities)).fold(false, |a, b| a | b)
+        }
+        _ => false,
+    }
 }
 
 /// Of a phase with extracted intensities beside one with a structure.
@@ -276,15 +347,7 @@ fn a_mixture_has_the_reflections_of_both_kinds() {
     let main = numbers(&file, "pattern/reflections_g/intensity_calculated");
     assert!(main.iter().any(|area| *area > 0.0));
 
-    let opened = Project::open(&path).unwrap();
-    let (_, file) = saved(&opened, "mixture-again.h5");
-    let names = members(&file, "pattern");
-    assert!(!names.iter().any(|name| name.starts_with("reflections")));
-    let notes = texts(&file, "refinement/process/notes");
-    assert!(
-        notes.iter().any(|note| note.contains("Le Bail")),
-        "{notes:?}"
-    );
+    reopened_with(&project, &path, fitted);
 }
 
 #[test]

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
-use hrpd_project::bragg::partition;
+use hrpd_project::bragg::{extracted, partition};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
     Report, Snapshot, mirror, moments,
@@ -418,7 +418,7 @@ fn of_fit(
         experiment,
         &outcome.params,
         method,
-        Some(outcome),
+        &extracted(outcome),
     ));
     (judged, curves)
 }
@@ -499,10 +499,11 @@ pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, Str
         method: Method::LeBail,
         ..
     } = snapshot.origin
+        && snapshot.extracted().is_empty()
     {
         return Err(format!(
-            "snapshot {} is a Le Bail fit, whose intensities are only kept until \
-             a later refinement makes a snapshot: refine again to see it",
+            "snapshot {} is a Le Bail fit that an older hrpd saved, without the intensities: \
+             refine again to see it",
             snapshot.revision
         ));
     }
@@ -630,17 +631,11 @@ pub fn found(
         }
         let curves = curves.unwrap_or_default();
         judged.look_at(&curves);
-        let made = project.refinement_of(snapshot.revision);
-        let made = made.map(|job| job.status().end);
-        let outcome = match &made {
-            Some(Some(End::Refined { outcome, .. })) => Some(&**outcome),
-            _ => None,
-        };
         judged.partitioned(partition(
             &snapshot.experiment,
             &snapshot.params,
             *method,
-            outcome,
+            snapshot.extracted(),
         ));
         return Ok(Found {
             judged,

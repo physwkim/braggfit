@@ -2,16 +2,15 @@
 //! They are made from the project whenever it is saved, and never read back.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use hrpd_engine::{
-    Covariance, EnergyDispersive, Experiment, Fitted, Fraction, Member, Observed, Outcome, Params,
+    Covariance, EnergyDispersive, Experiment, Extracted, Fraction, Member, Observed, Params,
     RFactors, Radiation, Sampling, Setup, State, Status, TimeOfFlight, Value,
 };
 use hrpd_io::Pattern;
 
 use crate::axis::Axis;
-use crate::bragg::{areas, as_fitted, partition};
+use crate::bragg::partition;
 use crate::guard::guarded;
 use crate::nexus::{Data, Group};
 use crate::{Method, Origin, PatternReport, Report, Snapshot, mirror, units};
@@ -28,40 +27,28 @@ struct Curves {
 }
 
 /// The entry of each pattern, in their order, and then the one of the refinement.
-pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Group> {
+pub(crate) fn groups(snapshot: &Snapshot) -> Vec<Group> {
     let mut notes = Vec::new();
-    let experiment = match snapshot.origin {
-        Origin::Refined { method, .. } => as_fitted(&snapshot.experiment, method),
-        _ => Arc::clone(&snapshot.experiment),
-    };
-    let experiment = &*experiment;
-    let every = || (experiment.patterns.iter()).flat_map(|own| &own.setup.phases);
-    let extracts = every().any(|phase| phase.lebail);
-    let outcome = outcome.filter(|_| extracts);
-    let curves = match (outcome, extracts) {
-        (Some(outcome), true) => Some(extracted_curves(experiment, outcome, &mut notes)),
-        (None, true) => {
-            notes.push(
-                "No calculated curves and no reflections: the project keeps the intensities of a \
-                 Le Bail fit only until it is closed. Refine again and save."
-                    .to_owned(),
-            );
-            None
-        }
-        (_, false) => match calculated(experiment, &snapshot.params, None) {
-            Ok(curves) => Some(curves),
-            Err(reason) => {
-                notes.push(format!("No calculated curves: {reason}"));
-                None
-            }
-        },
-    };
-    let observed = match extracts && outcome.is_none() {
-        true => None,
-        false => partition(experiment, &snapshot.params, Method::Rietveld, outcome)
+    let experiment = &*snapshot.as_fitted();
+    let mut every = (experiment.patterns.iter()).flat_map(|own| &own.setup.phases);
+    let lost = snapshot.extracted().is_empty() && every.any(|phase| phase.lebail);
+    let (mut curves, mut observed) = (None, None);
+    if lost {
+        notes.push(
+            "No calculated curves and no reflections: the project does not have the intensities \
+             of a Le Bail fit, because the model was changed since or an older hrpd saved it. \
+             Refine again and save."
+                .to_owned(),
+        );
+    } else {
+        curves = calculated(experiment, snapshot)
+            .map_err(|reason| notes.push(format!("No calculated curves: {reason}")))
+            .ok();
+        let extracted = snapshot.extracted();
+        observed = partition(experiment, &snapshot.params, Method::Rietveld, extracted)
             .map_err(|reason| notes.push(format!("No reflections: {reason}")))
-            .ok(),
-    };
+            .ok();
+    }
     let report = match &snapshot.origin {
         Origin::Refined { report, .. } => Some(report),
         _ => {
@@ -95,8 +82,8 @@ pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Grou
         }
         let observed = observed.as_ref().and_then(|all| all.get(index));
         entry.add(phases(&member.setup, own, observed));
-        if let Some(outcome) = outcome {
-            extracted(&mut entry, member, &outcome.patterns[index]);
+        if let Some(own) = snapshot.extracted().get(index) {
+            extracted(&mut entry, member, own);
         }
         if let Some(observed) = observed {
             partitioned(&mut entry, member, observed);
@@ -109,13 +96,14 @@ pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Grou
 
 const REFINEMENT: &str = "refinement";
 
-fn calculated(
-    experiment: &Experiment,
-    params: &Params,
-    fit: Option<&Outcome>,
-) -> Result<Vec<Curves>, String> {
+fn calculated(experiment: &Experiment, snapshot: &Snapshot) -> Result<Vec<Curves>, String> {
+    let params = &snapshot.params;
     let all = |params: &Params, only: Option<&str>| {
-        let areas = areas(fit, |phase| only.is_none_or(|only| phase == only));
+        let of_phase = |r: &&Extracted| only.is_none_or(|only| r.phase == only);
+        let patterns = snapshot.extracted().iter();
+        let areas: Vec<Vec<Extracted>> = patterns
+            .map(|own| own.iter().filter(of_phase).cloned().collect())
+            .collect();
         guarded(|| {
             hrpd_engine::calculate_extracted(experiment, params, &areas)
                 .map_err(|error| error.to_string())
@@ -180,29 +168,6 @@ fn above(calculated: &[f64], background: &[f64]) -> Vec<f64> {
     let both = calculated.iter().zip(background);
     both.map(|(calculated, background)| calculated - background)
         .collect()
-}
-
-/// Of a fit that took intensities from the data.
-fn extracted_curves(
-    experiment: &Experiment,
-    outcome: &Outcome,
-    notes: &mut Vec<String>,
-) -> Vec<Curves> {
-    let whole = outcome.patterns.iter().map(|fitted| Curves {
-        calculated: fitted.calculated.clone(),
-        background: fitted.background.clone(),
-        phases: Vec::new(),
-    });
-    let mut curves: Vec<Curves> = whole.collect();
-    match calculated(experiment, &outcome.params, Some(outcome)) {
-        Ok(apart) => {
-            for (curves, apart) in curves.iter_mut().zip(apart) {
-                curves.phases = apart.phases;
-            }
-        }
-        Err(reason) => notes.push(format!("No curves of the single phases: {reason}")),
-    }
-    curves
 }
 
 fn instrument(snapshot: &Snapshot, member: &Member) -> Group {
@@ -431,9 +396,9 @@ fn partitioned(entry: &mut Group, member: &Member, observed: &Observed) {
 }
 
 /// The reflections of the phases that have their intensities from the data.
-fn extracted(entry: &mut Group, member: &Member, fitted: &Fitted) {
-    for phase in &fitted.phases {
-        let own = fitted.extracted.iter().filter(|r| r.phase == phase.name);
+fn extracted(entry: &mut Group, member: &Member, all: &[Extracted]) {
+    for phase in &member.setup.phases {
+        let own = all.iter().filter(|r| r.phase == phase.name);
         let own: Vec<_> = own.collect();
         if own.is_empty() {
             continue;

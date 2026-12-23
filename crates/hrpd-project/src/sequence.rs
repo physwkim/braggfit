@@ -15,7 +15,6 @@ use hrpd_io::{Loaded, Quantity, quantities};
 use serde::{Deserialize, Serialize};
 
 use crate::azint::{self, Frames, Item};
-use crate::bragg::{areas, as_fitted};
 use crate::guard::guarded;
 use crate::job::End;
 use crate::nexus::{self, Data, Group};
@@ -251,9 +250,9 @@ impl FileFit {
         }
         let mut outcome = Outcome::clone(&self.outcome);
         let snapshot = refined(&from, sequence.method, &outcome);
-        let areas = areas(Some(&outcome), |_| true);
-        let experiment = as_fitted(&snapshot.experiment, sequence.method);
-        let curves = hrpd_engine::calculate_extracted(&*experiment, &snapshot.params, &areas)
+        let experiment = snapshot.as_fitted();
+        let areas = snapshot.extracted();
+        let curves = hrpd_engine::calculate_extracted(&*experiment, &snapshot.params, areas)
             .map_err(|error| error.to_string())?;
         for (fitted, own) in outcome.patterns.iter_mut().zip(curves) {
             fitted.calculated = own.calculated;

@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Anomalous, BackgroundSpec, Body, Experiment, FormFactor, Line, Listing, Magnetic, Member,
-    Modulated, Outcome, Params, PeakShape, Phase, Radiation, Restraint, Sampling, ScatteringLength,
-    Setup, Site, TermSpec, Weighting,
+    Modulated, Params, PeakShape, Phase, Radiation, Restraint, Sampling, ScatteringLength, Setup,
+    Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ use crate::nexus::{self, Data, Group};
 use crate::{Author, Fit, Origin, ProjectError, Snapshot, container, results};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 28;
+pub const VERSION: u32 = 29;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -508,12 +508,7 @@ fn is_json(path: &Path) -> bool {
     (path.extension()).is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
 }
 
-/// `outcome` is that of the refinement that made the last snapshot, as long as it is known.
-pub(crate) fn write(
-    path: &Path,
-    history: &[Arc<Snapshot>],
-    outcome: Option<&Outcome>,
-) -> Result<(), ProjectError> {
+pub(crate) fn write(path: &Path, history: &[Arc<Snapshot>]) -> Result<(), ProjectError> {
     let refuse = |reason: String| ProjectError::File {
         path: path.display().to_string(),
         reason: format!("not saved: {reason}"),
@@ -529,7 +524,7 @@ pub(crate) fn write(
         });
     }
     let saved = serde_json::to_value(&saved).map_err(|error| refuse(error.to_string()))?;
-    let results = numbered.last().map(|last| results(last, outcome));
+    let results = numbered.last().map(|last| results(last));
     replace(path, |new| {
         guarded(|| {
             write_hdf5(new, results.as_deref().unwrap_or_default(), saved)?;
@@ -540,8 +535,8 @@ pub(crate) fn write(
 }
 
 /// What cannot be calculated must not keep anyone from saving.
-fn results(last: &Snapshot, outcome: Option<&Outcome>) -> Vec<Group> {
-    let made = guarded::<_, String>(|| Ok(results::groups(last, outcome)));
+fn results(last: &Snapshot) -> Vec<Group> {
+    let made = guarded::<_, String>(|| Ok(results::groups(last)));
     made.unwrap_or_else(|reason| {
         let mut entry = Group::new("refinement", "NXentry");
         let mut process = results::program();

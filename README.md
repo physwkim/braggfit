@@ -62,8 +62,8 @@ A project saved as `.h5` is also its result, a NeXus-style HDF5 file that silx, 
 each pattern with the axis, observed, σ, calculated, background, difference and one curve per phase (`data`), the reflections
 of each phase, and an entry `refinement` with the values, esds, units, covariance, R values and whether the fit converged.
 All this belongs to the current snapshot and is written for others: hrpd opens only the group `/project`, which has the whole
-history. A name ending in `.json` gives the project alone as text; files of both kinds stay readable. The calculated curves
-and reflections of a Le Bail fit are there only if the file is saved before the program is closed.
+history. A name ending in `.json` gives the project alone as text; files of both kinds stay readable. The intensities of
+a Le Bail fit are saved with it, so that a reopened project shows its curves; a file from before version 29 does not have them.
 `hrpd sequence … --table run.csv` makes `run-sequence.h5` beside the table.
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
@@ -599,8 +599,8 @@ project does not have them: take over what you want to keep, `list_snapshots` an
 Undo and Redo (Ctrl+Z, Ctrl+Shift+Z; over MCP `undo` and `redo`) take back and bring back all that one call or one click
 changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project.
 
-The curves of a Le Bail fit are kept until a later refinement makes a snapshot. One that is cancelled or does not
-converge leaves them.
+The intensities of a Le Bail fit belong to the snapshot it made: they are saved, and undo comes back to them. A change of the
+model starts without them.
 
 In the window "Search for a structure" in the menu Tools does the same: choose phase and pattern and start it. It draws each
 solution and warns when one run alone found the best. The solution is one step in History, and a button then frees its positions.

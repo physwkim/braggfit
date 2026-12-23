@@ -37,10 +37,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Covariance, Debye,
-    EnergyDispersive, EngineError, Experiment, FormFactor, Found, Fraction, IntensityList, Line,
-    ListFile, Listing, Magnetic, Measured, Member, Modulated, Outcome, Param, Params, PeakShape,
-    Phase, RFactors, Radiation, Restrained, Restraint, Sampling, ScatteringLength, Setup, State,
-    Status, TermSpec, Texture, TimeOfFlight, Value, Weighting,
+    EnergyDispersive, EngineError, Experiment, Extracted, FormFactor, Found, Fraction,
+    IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated, Outcome, Param,
+    Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
+    ScatteringLength, Setup, State, Status, TermSpec, Texture, TimeOfFlight, Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -170,6 +170,10 @@ pub struct Fit {
     pub restraints: Vec<Restrained>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covariance: Option<Covariance>,
+    /// The intensities that it took from the data, by pattern; empty when it took none, and
+    /// without their covariances. Since version 29.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracted: Vec<Vec<Extracted>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1027,7 +1031,11 @@ impl Project {
             Command::Calculate { revision } => {
                 let snapshot = self.owned().at(revision)?;
                 snapshot.need_data("a calculated pattern")?;
-                let patterns = hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params)?;
+                let patterns = hrpd_engine::calculate_extracted(
+                    &*snapshot.as_fitted(),
+                    &snapshot.params,
+                    snapshot.extracted(),
+                )?;
                 Ok(Reply::Calculated { snapshot, patterns })
             }
             Command::OpenFile { id, file } => {
@@ -1077,14 +1085,7 @@ impl Project {
                 let history = self.owned_by(caller)?.history.clone();
                 let current = &history[history.len() - 1];
                 current.need_data("a project file")?;
-                let fit = self
-                    .refinement_of(current.revision)
-                    .map(|job| job.status().end);
-                let outcome = match &fit {
-                    Some(Some(End::Refined { outcome, .. })) => Some(&**outcome),
-                    _ => None,
-                };
-                file::write(&path, &history, outcome)?;
+                file::write(&path, &history)?;
                 let mut owned = self.owned();
                 // Another project may have come in its place meanwhile.
                 if owned.history.iter().any(|s| Arc::ptr_eq(s, current)) {
@@ -1797,6 +1798,7 @@ fn refined(from: &Snapshot, method: Method, outcome: &Outcome) -> Snapshot {
         deviance: outcome.deviance,
         restraints: outcome.restraints.clone(),
         covariance: outcome.covariance.clone(),
+        extracted: bragg::extracted(outcome),
     }));
     let members = &mut Arc::make_mut(&mut next.experiment).patterns;
     for (member, fitted) in members.iter_mut().zip(&outcome.patterns) {

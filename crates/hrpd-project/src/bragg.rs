@@ -2,24 +2,23 @@ use std::sync::Arc;
 
 use hrpd_engine::{Experiment, Extracted, Observed, Outcome, Params};
 
-use crate::{Method, guarded};
+use crate::{Method, Origin, Snapshot, guarded};
 
 /// Rietveld's partition of the data among the reflections, with the Bragg R of each phase, by
 /// pattern. Empty where every phase took its intensities from the data, which makes them agree by
-/// itself. `outcome` is that of the refinement; a phase beside others that took its own needs it.
+/// itself. `extracted` are the intensities that a fit took from the data, by pattern.
 pub fn partition(
     experiment: &Experiment,
     params: &Params,
     method: Method,
-    outcome: Option<&Outcome>,
+    extracted: &[Vec<Extracted>],
 ) -> Result<Vec<Observed>, String> {
     let mut phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
     if method == Method::LeBail || phases.all(|phase| phase.lebail) {
         return Ok(Vec::new());
     }
-    let areas = areas(outcome, |_| true);
     guarded(|| {
-        hrpd_engine::observed_intensities(experiment, params, &areas)
+        hrpd_engine::observed_intensities(experiment, params, extracted)
             .map_err(|error| error.to_string())
     })
 }
@@ -36,12 +35,50 @@ pub(crate) fn as_fitted(experiment: &Arc<Experiment>, method: Method) -> Arc<Exp
     experiment
 }
 
-/// The intensities that a fit took from the data, by pattern.
-pub(crate) fn areas(fit: Option<&Outcome>, of: impl Fn(&str) -> bool) -> Vec<Vec<Extracted>> {
-    let patterns = fit.into_iter().flat_map(|fit| &fit.patterns);
-    let own = patterns.map(|fitted| {
-        let own = fitted.extracted.iter().filter(|r| of(&r.phase));
-        own.cloned().collect()
-    });
-    own.collect()
+/// The intensities that a fit took from the data, by pattern. Empty when it took none. Without
+/// their covariances, which would be most of a project file.
+#[must_use]
+pub fn extracted(fit: &Outcome) -> Vec<Vec<Extracted>> {
+    match fit.patterns.iter().all(|own| own.extracted.is_empty()) {
+        true => Vec::new(),
+        false => (fit.patterns.iter())
+            .map(|own| own.extracted.iter().map(alone).collect())
+            .collect(),
+    }
+}
+
+fn alone(own: &Extracted) -> Extracted {
+    Extracted {
+        phase: own.phase.clone(),
+        covariances: Vec::new(),
+        ..*own
+    }
+}
+
+impl Snapshot {
+    /// The intensities that the fit of this snapshot took from the data, by pattern. Empty when it
+    /// took none, and for one from a file before version 29. An esd is that of one alone: how those
+    /// that overlap go together is not kept.
+    #[must_use]
+    pub fn extracted(&self) -> &[Vec<Extracted>] {
+        self.fit.as_ref().map_or(&[], |fit| &fit.extracted)
+    }
+
+    /// The experiment as the fit of this snapshot saw it, also after an undo has come back to it.
+    pub(crate) fn as_fitted(&self) -> Arc<Experiment> {
+        let method = match self.origin {
+            Origin::Refined { method, .. } => method,
+            _ => Method::Rietveld,
+        };
+        let mut experiment = as_fitted(&self.experiment, method);
+        if !self.extracted().is_empty() {
+            let members = &mut Arc::make_mut(&mut experiment).patterns;
+            for (member, own) in members.iter_mut().zip(self.extracted()) {
+                for phase in &mut member.setup.phases {
+                    phase.lebail |= own.iter().any(|r| r.phase == phase.name);
+                }
+            }
+        }
+        experiment
+    }
 }

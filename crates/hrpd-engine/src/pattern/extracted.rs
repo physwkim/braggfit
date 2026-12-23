@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use phasesmith_crystallography::ScatteringBatch;
+use serde::{Deserialize, Serialize};
 
 use super::{Column, Intensities, Model, PhaseModel, spacing, value};
 use crate::bragg::{Observed, Reflection};
@@ -15,7 +16,7 @@ use crate::{EngineError, unsupported};
 const CORRELATION: f64 = 1.0e-3;
 
 /// A reflection of a Le Bail fit, as its reference line shows it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Extracted {
     pub phase: String,
     /// Whole numbers but for a satellite.
@@ -27,12 +28,14 @@ pub struct Extracted {
     pub area: f64,
     /// Of one held at zero it is that with everything else fixed; `None` when the fit has no
     /// covariance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esd: Option<f64>,
     /// The area is, up to the scale of the phase, this times |F|²: the multiplicity and the
     /// corrections that depend on the angle and the direction.
     pub factor: f64,
     /// With the others in the list, by their indices. Reflections that overlap share an area in
     /// proportions the pattern does not say, so that the esd of their sum is far below theirs.
+    #[serde(skip)]
     pub covariances: Vec<(usize, f64)>,
 }
 
