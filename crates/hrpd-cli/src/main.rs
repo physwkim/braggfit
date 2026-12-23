@@ -12,6 +12,7 @@ use hrpd_engine::{
 use hrpd_mcp::view::parse_list;
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
+use hrpd_project::notes::sorted;
 use hrpd_project::{
     Command as Request, End, FileEnd, Frames, JobStatus, Method, Project, RWP_FACTOR, Reply,
     Sequence, Start, UNEXPLAINED, XAxis,
@@ -307,6 +308,16 @@ fn structures(outcome: &Outcome) {
     }
 }
 
+fn of_engine(warnings: &[String], experiment: &Experiment) {
+    let (warnings, notes) = sorted(warnings, experiment);
+    for note in notes {
+        println!("note: {note}");
+    }
+    for warning in warnings {
+        println!("warning: {warning}");
+    }
+}
+
 fn report(method: Method, project: &Project, outcome: &Outcome) {
     match &outcome.status {
         Status::Converged => println!("status: converged"),
@@ -321,9 +332,7 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
     for (a, b) in &outcome.unresolved {
         println!("unresolved correlation: {a} / {b}");
     }
-    for warning in &outcome.warnings {
-        println!("warning: {warning}");
-    }
+    of_engine(&outcome.warnings, &project.snapshot().experiment);
     if method == Method::Rietveld {
         for problem in problems_of(outcome) {
             println!("warning: {problem}");
@@ -627,9 +636,9 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             else {
                 unreachable!("the reply to this request");
             };
-            for warning in calculated.iter().flat_map(|c| &c.warnings) {
-                println!("warning: {warning}");
-            }
+            let warnings = calculated.iter().flat_map(|c| &c.warnings);
+            let warnings: Vec<String> = warnings.cloned().collect();
+            of_engine(&warnings, &snapshot.experiment);
             let curves = calculated.iter().map(|c| (&*c.calculated, &*c.background));
             write_calculated(out, &snapshot.experiment, curves)?;
             if let Some(path) = data {
