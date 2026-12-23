@@ -1,5 +1,6 @@
 //! Peak shapes and widths.
 
+use std::f64::consts::{FRAC_PI_2, LN_2, PI};
 use std::fmt::Write;
 
 use super::links::{Links, Unit};
@@ -355,6 +356,109 @@ fn split(contribution: &Contribution, name: &str, links: &mut Links, log: &mut L
         links.set(&name, VARIANCE * (value(right) - value(left)));
         difference(name, [left, right], links, log);
     }
+}
+
+/// Names the tails that the program leaves out.
+pub fn cut(setting: &Setting, angles: &[f64], log: &mut Log) {
+    let optics = setting.pattern.optics;
+    let limit = optics.item.wdt.get();
+    let phases = setting.phases.iter();
+    let shares: Option<Vec<f64>> = phases
+        .map(|m| beyond(setting, m.contribution, angles, limit))
+        .collect();
+    let share = shares.map(|all| all.into_iter().fold(0.0, f64::max));
+    let size = match share {
+        Some(share) if share < 1.0e-4 => return,
+        Some(share) => format!("{} % of the area", digits(100.0 * share)),
+        None => "a part, not computed for this shape,".into(),
+    };
+    let reason = format!(
+        "the peaks get longer tails than in the program, so refine the scale and the background \
+         again: it ends a peak at {limit} times its width, and up to {size} of a peak lies beyond"
+    );
+    log.note(optics.line, "Wdt", reason);
+}
+
+/// Two significant digits.
+fn digits(number: f64) -> String {
+    let places = (1.0 - number.log10().floor()).max(0.0) as usize;
+    format!("{number:.places$}")
+}
+
+/// The largest share of the area of a peak that lies further out than `limit` times its width,
+/// where the file has all that the width comes from.
+fn beyond(
+    setting: &Setting,
+    contribution: &Contribution,
+    angles: &[f64],
+    limit: f64,
+) -> Option<f64> {
+    let (widths, eta) = (contribution.widths, value(contribution.sample.shape1));
+    let gaussian = 1.0
+        - inside(limit, |x| {
+            (-4.0 * LN_2 * x * x).exp() * 2.0 * (LN_2 / PI).sqrt()
+        });
+    let mixed = |eta: f64| {
+        let eta = eta.clamp(0.0, 1.0);
+        eta * bell(1.0, limit) + (1.0 - eta) * gaussian
+    };
+    let largest = |of: &dyn Fn(f64) -> f64| angles.iter().map(|x| of(*x)).fold(0.0, f64::max);
+    match function(setting, contribution) {
+        0 => Some(gaussian),
+        1 => Some(bell(1.0, limit)),
+        2 => Some(bell(2.0, limit)),
+        3 => Some(bell(1.5, limit)),
+        PSEUDO_VOIGT => Some(largest(&|x| mixed(eta + value(widths.x) * x))),
+        TCH if setting.pattern.control.item.res == 0 && contribution.anisotropic.is_empty() => {
+            Some(largest(&|x| {
+                let (sin, cos) = (x / 2.0).to_radians().sin_cos();
+                let tan = sin / cos;
+                let [u, v, w, size] = [widths.u, widths.v, widths.w, widths.gau_siz].map(value);
+                let variance = (u * tan + v) * tan + w + size / (cos * cos);
+                let lorentz = (value(widths.x) * tan + value(widths.y) / cos).max(0.0);
+                mixed(lorentzian_share(variance.max(0.0).sqrt(), lorentz))
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// η of Thompson, Cox & Hastings, J. Appl. Cryst. 20 (1987) 79, Table 3, from the two widths.
+fn lorentzian_share(gauss: f64, lorentz: f64) -> f64 {
+    let coefficients = [1.0, 2.69269, 2.42843, 4.47163, 0.07842, 1.0];
+    let powers =
+        (0..6).map(|i| coefficients[i] * gauss.powi(5 - i as i32) * lorentz.powi(i as i32));
+    let width = powers.sum::<f64>().powf(0.2);
+    if width == 0.0 {
+        return 0.0;
+    }
+    let q = lorentz / width;
+    q * (1.36603 + q * (-0.47719 + q * 0.11116))
+}
+
+/// The share outside ±`limit` widths of (1 + c·x²)^-m, half as high at x = ½.
+fn bell(m: f64, limit: f64) -> f64 {
+    let start = (2.0 * limit * (2.0_f64.powf(1.0 / m) - 1.0).sqrt()).atan();
+    let part = |from: f64| simpson(from, FRAC_PI_2, |t| t.cos().max(0.0).powf(2.0 * m - 2.0));
+    part(start) / part(0.0)
+}
+
+fn inside(limit: f64, of: impl Fn(f64) -> f64) -> f64 {
+    2.0 * simpson(0.0, limit.min(10.0), of)
+}
+
+fn simpson(from: f64, to: f64, of: impl Fn(f64) -> f64) -> f64 {
+    const STEPS: usize = 400;
+    let step = (to - from) / STEPS as f64;
+    let weight = |i: usize| match i {
+        0 | STEPS => 1.0,
+        _ if i % 2 == 1 => 4.0,
+        _ => 2.0,
+    };
+    let sum: f64 = (0..=STEPS)
+        .map(|i| weight(i) * of(from + step * i as f64))
+        .sum();
+    sum * step / 3.0
 }
 
 /// U, V, W, X and Y of a project, with the factors to them; `None` is a zero.

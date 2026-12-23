@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use hrpd_pcr::{Conversion, Data, Input, Options, Pcr, convert_with};
+use hrpd_pcr::{Conversion, Data, Geometry, Input, Options, Pcr, convert_with};
 
 const SINGLE: &str = include_str!("data/two-phases.pcr");
 const MULTI: &str = include_str!("data/two-patterns.pcr");
@@ -901,14 +901,14 @@ fn excluded_regions_leave_the_data_whole() {
 #[test]
 fn dispersion_of_the_program_is_told_apart() {
     let notes = project(SINGLE).notes();
-    let size = "5/3 of E_tot/mc²: that alone makes it lower by 0.064 for Zn, the heaviest";
+    let size = "makes its f′ lower by 0.064 for Zn, the heaviest";
     assert!(notes.contains(size), "{notes}");
     assert!(!notes.contains("Co Kα"));
 
     let cobalt = with(SINGLE, " 1.540600 1.544400 ", " 1.789000 1.792900 ");
     let notes = project(&cobalt).notes();
     assert!(
-        notes.contains("takes f′ and f″ of Cu Kα for Co Kα"),
+        notes.contains("with Co Kα, for which it takes f′ and f″ of Cu Kα"),
         "{notes}"
     );
 
@@ -922,7 +922,7 @@ fn dispersion_of_the_program_is_told_apart() {
     );
     let notes = project(&cobalt).notes();
     assert!(
-        !notes.contains("E_tot") && !notes.contains("Co Kα"),
+        !notes.contains("newer table") && !notes.contains("Co Kα"),
         "{notes}"
     );
 }
@@ -1028,6 +1028,102 @@ fn the_sign_of_mu_r_does_not_change_the_absorption() {
     assert_eq!(above.toml, below.toml);
     assert_ne!(above.toml, project(SINGLE).toml);
     assert!(below.notes().contains("another formula"));
+}
+
+fn seen(sycos: &str, ilo: &str, mu_r: &str, rough: bool) -> String {
+    let text = with(
+        SINGLE,
+        "1   0   0   0   0   0   0   1",
+        &format!("1   0   0   {ilo}   0   0   0   1"),
+    );
+    let text = with(
+        &text,
+        "0.8000  0.0000   60.00",
+        &format!("0.8000  {mu_r}   60.00"),
+    );
+    let text = with(
+        &text,
+        " -0.03000   31.0  0.00000",
+        &format!(" {sycos}  0.0  0.00000"),
+    );
+    let text = with(&text, "     16    !", "     15    !");
+    let text = text
+        .replace(" 171.00\n", " 31.00\n")
+        .replace(" 181.00\n", " 0.00\n");
+    if !rough {
+        return text;
+    }
+    let more = "0.0 0.000000    0.00   0\n";
+    let line = "0.0 0.000000    0.00   1\n 0.0 0.0 0.2 0.0 0.05 0.0\n";
+    with(&text, more, line)
+}
+
+fn held(text: &str, geometry: Geometry) -> Result<Project, String> {
+    let input = Input {
+        geometry: Some(geometry),
+        ..Input::default()
+    };
+    supplied(text, &input, &Options::default())
+}
+
+fn is_plate(p: &Project) -> bool {
+    p.toml["parameters"].get("pattern/offset_across").is_none()
+}
+
+#[test]
+fn the_specimen_is_what_the_file_shows_whatever_the_polarization() {
+    for ilo in ["0", "3"] {
+        let p = project(&seen("-0.03", ilo, "0.0", true));
+        assert!(p.toml["specimen"]["plate"].get("roughness").is_some());
+        assert!(is_plate(&p));
+        assert!(!p.notes().contains("does not say how"), "{}", p.notes());
+        assert_eq!(p.notes().contains("refined again"), ilo == "3");
+
+        let p = project(&seen("-0.03", ilo, "0.5", false));
+        assert!(p.toml["specimen"]["capillary"].get("mu_r").is_some());
+        assert!(!is_plate(&p));
+        assert!(!p.notes().contains("does not say how"), "{}", p.notes());
+        assert_eq!(p.notes().contains("refined again"), ilo == "0");
+
+        let reason = refusal(&seen("0.0", ilo, "0.5", true));
+        assert!(reason.contains("this is the roughness of a flat plate"));
+    }
+}
+
+#[test]
+fn a_specimen_that_the_file_leaves_open_is_named_where_it_matters() {
+    for (ilo, plate) in [("0", true), ("3", false)] {
+        let p = project(&seen("-0.03", ilo, "0.0", false));
+        assert_eq!(is_plate(&p), plate);
+        assert!(p.notes().contains("does not say how the specimen was held"));
+        let p = project(&seen("0.0", ilo, "0.0", false));
+        assert!(!p.notes().contains("does not say how"), "{}", p.notes());
+        for (geometry, plate) in [(Geometry::Plate, true), (Geometry::Capillary, false)] {
+            let p = held(&seen("-0.03", ilo, "0.0", false), geometry)
+                .ok()
+                .unwrap();
+            assert_eq!(is_plate(&p), plate);
+            assert!(!p.notes().contains("does not say how"), "{}", p.notes());
+        }
+    }
+    let reason = held(&seen("0.0", "3", "0.5", false), Geometry::Plate)
+        .err()
+        .unwrap();
+    assert!(
+        reason.contains("muR: this is the absorption of a capillary"),
+        "{reason}"
+    );
+    let reason = held(&seen("0.0", "3", "0.0", true), Geometry::Capillary)
+        .err()
+        .unwrap();
+    assert!(reason.contains("P0 Cp Tau"), "{reason}");
+}
+
+#[test]
+fn the_distance_of_the_peaks_under_the_other_rule_is_told() {
+    let p = project(&seen("-0.03", "3", "0.0", true));
+    // 0.03 (cos 50° - cos 100°).
+    assert!(p.notes().contains("up to 0.0245°"), "{}", p.notes());
 }
 
 #[test]
@@ -1421,7 +1517,7 @@ fn profile_matching_needs_no_atoms_and_has_no_scale() {
     assert!(!p.has("Cubic/scale") && !p.has("Hexagonal/scale"));
     assert!(!p.has("Cubic/Zr/uiso") && !p.has("Hexagonal/march"));
     assert!(p.is_free("Cubic/a"));
-    assert!(p.notes().contains("run it as hrpd lebail"));
+    assert!(p.notes().contains("run this project as hrpd lebail"));
     assert!(p.notes().contains("atoms: are not used"));
 }
 
@@ -1463,7 +1559,7 @@ fn profile_matching_beside_a_structure() {
     assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
     assert!(p.is_free("Cubic/scale") && p.has("Cubic/Zr/uiso"));
     assert!(!p.has("Hexagonal/scale") && p.is_free("Hexagonal/a"));
-    assert!(!p.notes().contains("run it as hrpd lebail"));
+    assert!(!p.notes().contains("hrpd lebail"));
 }
 
 #[test]
@@ -1646,7 +1742,7 @@ fn linear_restraints_in_the_units_of_a_project() {
     let biso = &restraint(&p, 1)["sum"][1];
     assert_eq!(biso[1].as_str(), Some("Hexagonal/Zn/uiso"));
     near(biso[0].as_float().unwrap(), 2.0 / B_TO_U);
-    assert!(p.notes().contains("by its χ²"), "{}", p.notes());
+    assert!(p.notes().contains("divide sigma by √χ²"), "{}", p.notes());
 
     let halved = project(&with(&text, "131.00", "130.50"));
     assert!(halved.notes().contains("the multiplier 0.5"));
@@ -2067,4 +2163,44 @@ fn an_angle_with_the_codeword_of_an_edge_does_not_follow_it() {
         &HEXAGONAL.replace("0.00000  141.00000", "0.00000  140.50000"),
     );
     assert!(refusal(&other).contains("shares its codeword with an edge"));
+}
+
+/// Outside ±20 widths a Lorentzian curve holds 1 − 2/π·atan 40 of its area, and that to the power
+/// 3/2 the share 1 − t/√(1 + t²) with t = 40·√(2^⅔ − 1).
+#[test]
+fn the_tails_that_the_program_leaves_out_are_told_with_their_size() {
+    let of = |npr: &str| {
+        let text = with(SINGLE, "   0   7   2", &format!("   0   {npr}   2"));
+        let text = text.replace("0.000   0   7   0", "0.000   0   0   0");
+        dropping(&text).notes()
+    };
+    let line = |notes: String| {
+        let line = notes.lines().find(|l| l.contains("Wdt"));
+        line.map(str::to_owned)
+    };
+    let lorentzian = line(of("1")).unwrap();
+    assert!(lorentzian.contains("at 20 times its width"), "{lorentzian}");
+    assert!(lorentzian.contains("1.6 % of the area"), "{lorentzian}");
+    let modified = line(of("3")).unwrap();
+    assert!(modified.contains(" 0.053 % of the area"), "{modified}");
+    let mixed = line(of("7")).unwrap();
+    assert!(mixed.contains("% of the area"), "{mixed}");
+    assert_eq!(line(of("0")), None);
+}
+
+#[test]
+fn an_atom_with_another_form_factor_than_in_the_program_is_named() {
+    let of = |kind: &str| {
+        let text = SINGLE.replace("O       O    ", &format!("O       {kind:5}"));
+        project(&text).notes()
+    };
+    for (kind, name) in [("O-2", "O2-"), ("H", "H"), ("D", "H")] {
+        let notes = of(kind);
+        let said = format!("the occupancy and B of {name} in Cubic will refine to other values");
+        assert!(notes.contains(&said), "{notes}");
+    }
+    for kind in ["O", "O-1", "AL+3"] {
+        let notes = of(kind);
+        assert!(!notes.contains("f₀"), "{notes}");
+    }
 }

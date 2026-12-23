@@ -213,3 +213,17 @@ fn a_short_line_after_a_gap_or_with_a_remark_is_refused() {
         assert!(Pcr::parse(&text).is_err(), "{text}");
     }
 }
+
+#[test]
+fn numbers_beyond_the_last_item_are_told_unless_zero() {
+    let codes = "  141.00000  141.00000  151.00000    0.00000    0.00000  141.00000";
+    let remarks = |more: &str| {
+        let text = with(SINGLE, codes, &format!("{codes}{more}"));
+        Pcr::parse(&text).unwrap().remarks
+    };
+    assert!(remarks("  0.0  0.00").is_empty());
+    let [remark] = &remarks("  0.0  7.5")[..] else {
+        panic!("one remark")
+    };
+    assert_eq!(remark.reason, "0.0 7.5 is left out: the line has 6 items");
+}

@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use hrpd_cli::{eprintln, println};
 use hrpd_pcr::Pcr;
-use hrpd_project::control::{self, Beside, Options};
+use hrpd_project::control::{self, Beside, Geometry, Options};
 
 /// Reads FullProf control files (PCR) and converts them.
 #[derive(Parser)]
@@ -39,6 +39,9 @@ enum Command {
         /// Goniometer radius in mm.
         #[arg(long)]
         radius: Option<f64>,
+        /// How the specimen was held; without it, what the control file shows of it.
+        #[arg(long)]
+        geometry: Option<GeometryName>,
         /// The table that scripts/fetch-magnetic-form-factors.sh makes, for phases with moments; it
         /// is copied into the project.
         #[arg(long)]
@@ -47,6 +50,12 @@ enum Command {
         #[arg(long)]
         drop_unsupported: bool,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum GeometryName {
+    Plate,
+    Capillary,
 }
 
 fn main() -> ExitCode {
@@ -58,6 +67,7 @@ fn main() -> ExitCode {
             out,
             pattern,
             radius,
+            geometry,
             magnetic_form_factors,
             drop_unsupported,
         } => {
@@ -66,13 +76,16 @@ fn main() -> ExitCode {
                 radius_mm: radius,
                 drop_unsupported,
             };
-            match write_project(
-                &pcr,
-                &data,
-                magnetic_form_factors.as_deref(),
-                &out,
-                &options,
-            ) {
+            let beside = Beside {
+                data: &data,
+                magnetic_form_factors: magnetic_form_factors.as_deref(),
+                table_with: "--magnetic-form-factors",
+                geometry: geometry.map(|given| match given {
+                    GeometryName::Plate => Geometry::Plate,
+                    GeometryName::Capillary => Geometry::Capillary,
+                }),
+            };
+            match write_project(&pcr, beside, &out, &options) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("{error}");
@@ -85,16 +98,10 @@ fn main() -> ExitCode {
 
 fn write_project(
     path: &Path,
-    data: &[PathBuf],
-    form_factors: Option<&Path>,
+    beside: Beside<'_>,
     out: &Path,
     options: &Options,
 ) -> Result<(), String> {
-    let beside = Beside {
-        data,
-        magnetic_form_factors: form_factors,
-        table_with: "--magnetic-form-factors",
-    };
     let done = control::convert(path, &path.display().to_string(), beside, options)?;
     let write = |file: &Path, text: &str| {
         std::fs::write(file, text).map_err(|error| format!("{}: {error}", file.display()))
