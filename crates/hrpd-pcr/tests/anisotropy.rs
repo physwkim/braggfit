@@ -244,11 +244,12 @@ fn a_lorentzian_share_below_zero_is_held_at_zero() {
     let (_, p, dropped) = converted(&Terms {
         str: 1,
         strain: ("0 0 0", 9),
-        lines: "60 70 80\n0 0 0\n-0.002 0\n",
+        lines: "60 70 80\n0 0 0\n-0.002 271\n",
         ..NONE
     });
     assert!(dropped.contains("Lorentzian strain"), "{dropped}");
     check(&p, "strain_mixing", 0.0);
+    assert!(p["Hexagonal/strain_mixing"].get("refine").is_none());
 }
 
 /// A file whose second phase has special reflections and profile function `npr`.

@@ -1062,7 +1062,15 @@ fn share(reader: &mut Reader, owner: &str, links: &mut Links, log: &mut Log) {
     if let Some(Block::Pairs(share)) = reader.blocks.clone().next() {
         reader.blocks.next();
         let given = value(share[0]);
-        let held = given.clamp(0.0, 1.0);
+        if given < 0.0 {
+            let reason = format!(
+                "{given} is below zero, which the program computes with; 0 takes its place and \
+                 is not refined"
+            );
+            log.drop(share[0].line, "Lorentzian strain", reason);
+            return;
+        }
+        let held = given.min(1.0);
         if held != given {
             let reason = format!("{given} is not a share; {held} takes its place");
             log.drop(share[0].line, "Lorentzian strain", reason);
