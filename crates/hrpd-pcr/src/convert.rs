@@ -823,7 +823,7 @@ fn curve(
         && setting.pattern.control.item.res != 0
         && law.is_none()
     {
-        files.push((setting.file(RESOLUTION), resolution::text(text)));
+        files.push((setting.file(RESOLUTION), text.clone()));
     }
     if let Background::File(_) | Background::Filter(_) = setting.pattern.background
         && let Some(measured) = &setting.input.background

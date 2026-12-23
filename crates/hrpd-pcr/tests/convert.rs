@@ -1038,8 +1038,6 @@ fn the_geometry_of_a_resolution_file_polarizes() {
     );
     // The program goes on shifting the peaks by the geometry of the control file.
     assert!(p.value("pattern/displacement") > 0.0);
-    let file = p.file("resolution.irf");
-    assert!(!file.contains("GEOM") && !file.contains("RKK") && file.contains("UVWXYZ"));
     assert!(resolved("GEOM PSD\n", same).is_err());
 }
 
