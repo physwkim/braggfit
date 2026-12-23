@@ -59,6 +59,7 @@ impl Axis {
             | TermSpec::Roughness { .. }
             | TermSpec::Pitschke { .. }
             | TermSpec::Wavelength
+            | TermSpec::LineWavelength { .. }
             | TermSpec::LineWidths { .. }
             | TermSpec::Offset { .. }
             | TermSpec::ResolutionFile { .. } => false,

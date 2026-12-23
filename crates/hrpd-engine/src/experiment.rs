@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::energy::GAIN;
 use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
-use crate::pattern::{Column, Evaluation, Intensities, Model, WAVELENGTH};
+use crate::pattern::{Column, Evaluation, Intensities, Model};
 use crate::restraints::Restraint;
 use crate::rigid::Body;
 use crate::terms::Condition;
@@ -319,8 +319,12 @@ impl<'a> Stack<'a> {
         };
         let refined: Vec<Option<String>> = (self.parts.iter())
             .map(|part| {
-                let mut scales = [WAVELENGTH, DIF_C, GAIN].into_iter();
-                scales.find_map(|local| global(part, local).filter(|name| moves(name)))
+                let one = |local: &str| global(part, local).filter(|name| moves(name));
+                let lines = part.model.wavelengths().unwrap_or_default();
+                // A line that stays holds the pattern.
+                let lines: Option<Vec<String>> = lines.iter().map(|local| one(local)).collect();
+                let first = lines.and_then(|lines| lines.into_iter().next());
+                first.or_else(|| [DIF_C, GAIN].into_iter().find_map(one))
             })
             .collect();
         let cells: Vec<Vec<String>> = (self.parts.iter())

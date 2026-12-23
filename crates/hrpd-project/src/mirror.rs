@@ -202,6 +202,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         }
         TermSpec::Extinction { .. }
         | TermSpec::Wavelength
+        | TermSpec::LineWavelength { .. }
         | TermSpec::LineWidths { .. }
         | TermSpec::Offset { .. }
         | TermSpec::Harmonics { .. }
@@ -506,27 +507,39 @@ pub fn lines(snapshot: &Snapshot, pattern: &str) -> Vec<Line> {
         return Vec::new();
     };
     let mut lines = member.setup.lines.clone();
-    let name = match patterns.len() {
-        1 => "pattern/wavelength".to_owned(),
-        _ => format!("{pattern}/wavelength"),
+    let own = match patterns.len() {
+        1 => "pattern",
+        _ => pattern,
     };
-    let present = match snapshot.params.get(&name) {
-        Some(own) if matches!(own.state, State::Tied(_)) => {
-            let now = hrpd_engine::resolve(&*snapshot.experiment, &snapshot.params).ok();
-            now.and_then(|now| Some(now.get(&name)?.value))
+    let present = |index: usize| {
+        let name = wavelength(own, index);
+        match snapshot.params.get(&name) {
+            Some(own) if matches!(own.state, State::Tied(_)) => {
+                let now = hrpd_engine::resolve(&*snapshot.experiment, &snapshot.params).ok();
+                now.and_then(|now| Some(now.get(&name)?.value))
+            }
+            own => own.map(|own| own.value),
         }
-        own => own.map(|own| own.value),
     };
     let given = member.setup.wavelength();
-    if let Some(present) = present.filter(|present| *present != given) {
-        let factor = present / given;
-        for (index, line) in lines.iter_mut().enumerate() {
-            line.wavelength = match index {
-                0 => present,
-                _ => line.wavelength * factor,
-            };
-            line.width *= factor;
+    let first = present(0).unwrap_or(given);
+    for (index, line) in lines.iter_mut().enumerate() {
+        let now = match present(index) {
+            Some(own) => own,
+            None => line.wavelength * (first / given),
+        };
+        if now != line.wavelength {
+            line.width *= now / line.wavelength;
+            line.wavelength = now;
         }
     }
     lines
+}
+
+/// The parameter of the wavelength of a line, counted from 0.
+pub(crate) fn wavelength(pattern: &str, line: usize) -> String {
+    match line {
+        0 => format!("{pattern}/wavelength"),
+        _ => format!("{pattern}/wavelength{}", line + 1),
+    }
 }

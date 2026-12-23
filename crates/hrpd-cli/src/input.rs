@@ -8,12 +8,12 @@ use hrpd_engine::{
     Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, CorrelatedStrain, Debye,
     EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
     ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
-    IntensityList, Internal, Interpolation, Line, LineWidths, Link, ListFile, ListKind, Listing,
-    Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset, OverallDisplacement,
-    PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile,
-    Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size,
-    SizeShape, SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain,
-    StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
+    IntensityList, Internal, Interpolation, Line, LineWavelength, LineWidths, Link, ListFile,
+    ListKind, Listing, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
+    OverallDisplacement, PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity,
+    Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength,
+    Setup, Single, Size, SizeShape, SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State,
+    Strain, StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_project::magnetic::form_factor;
@@ -781,6 +781,10 @@ struct LineEntry {
     weight: f64,
     #[serde(default)]
     width: f64,
+    /// Adds `pattern/wavelength2` for the second line, and so on, which stays where
+    /// `pattern/wavelength` is refined.
+    #[serde(default)]
+    own_wavelength: bool,
     /// Adds `pattern/U2`, `pattern/V2` and `pattern/W2` for the second line, and so on.
     #[serde(default)]
     own_widths: bool,
@@ -1342,8 +1346,13 @@ impl Input {
             terms.push(Arc::new(Wavelength));
         }
         let lines = instrument.lines.iter().enumerate();
-        for (line, _) in lines.filter(|(_, entry)| entry.own_widths) {
-            terms.push(Arc::new(LineWidths { line }));
+        for (line, entry) in lines {
+            if entry.own_wavelength {
+                terms.push(Arc::new(LineWavelength { line }));
+            }
+            if entry.own_widths {
+                terms.push(Arc::new(LineWidths { line }));
+            }
         }
         if let Some(resolution) = &instrument.resolution {
             terms.push(Arc::new(resolution.read(directory)?));
@@ -2450,8 +2459,8 @@ mod tests {
     }
 
     #[test]
-    fn the_second_line_has_widths_of_its_own_when_asked_for() {
-        let widths = |own: &str| {
+    fn the_second_line_has_a_wavelength_and_widths_of_its_own_when_asked_for() {
+        let own = |own: &str, names: [&str; 3]| {
             let line =
                 |more| format!("[[instrument.line]]\nwavelength = 1.5\nweight = 0.5\n{more}\n");
             let put = |text: String| {
@@ -2460,11 +2469,16 @@ mod tests {
             };
             let project = project_with("", put).unwrap();
             let snapshot = project.snapshot();
-            let names = ["pattern/U2", "pattern/V2", "pattern/W2"];
             names.map(|name| snapshot.params.get(name).map(|p| p.value))
         };
-        assert_eq!(widths(""), [None; 3]);
-        assert_eq!(widths("own_widths = true"), [Some(0.0); 3]);
+        let widths = ["pattern/U2", "pattern/V2", "pattern/W2"];
+        assert_eq!(own("", widths), [None; 3]);
+        assert_eq!(own("own_widths = true", widths), [Some(0.0); 3]);
+        let lengths = ["", "2", "3"].map(|line| format!("pattern/wavelength{line}"));
+        let lengths = lengths.each_ref().map(String::as_str);
+        assert_eq!(own("", lengths), [None; 3]);
+        let second = [None, Some(1.5), None];
+        assert_eq!(own("own_wavelength = true", lengths), second);
     }
 
     #[test]

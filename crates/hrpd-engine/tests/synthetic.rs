@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain,
     EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
-    FormFactor, Formula, FourierMoment, Harmonic, Image, Internal, Line, LineWidths, Link, Listed,
-    Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines, MagneticSite, March,
-    Modulated, ModulatedAtom, ModulatedMoment, Moments, Numerical, Offset, Outcome, Params,
-    PeakShape, Period, Phase, Pitschke, Plate, PulseShape, Quantity, RadialTerm, Radiation,
-    Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve,
-    Split, State, Status, StrainComponent, Symmetric, TermSpec, TextureAxis, TimeOfFlight, Tls,
-    Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    FormFactor, Formula, FourierMoment, Harmonic, Image, Internal, Line, LineWavelength,
+    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines,
+    MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments, Numerical, Offset,
+    Outcome, Params, PeakShape, Period, Phase, Pitschke, Plate, PulseShape, Quantity, RadialTerm,
+    Radiation, Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape,
+    SpectrumCurve, Split, State, Status, StrainComponent, Symmetric, Term, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -772,6 +772,25 @@ const LINE_WIDTHS: Case = Case {
         ("pattern/U2", 0.01),
         ("pattern/V2", -0.004),
         ("pattern/W2", 0.002),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// The second line, whose wavelength stays, gives the scale in place of a known cell.
+const OWN_WAVELENGTH: Case = Case {
+    prepare: |setup| {
+        (LINE_WIDTHS.prepare)(setup);
+        setup.terms = vec![Arc::new(Wavelength), Arc::new(LineWavelength { line: 1 })];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("pattern/wavelength", 1.5411),
+        ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
@@ -1833,14 +1852,47 @@ fn line_widths_pulls_are_standard_normal() {
 }
 
 #[test]
+fn a_wavelength_beside_one_that_stays_recovers_the_truth() {
+    recovers_the_truth(&OWN_WAVELENGTH);
+}
+
+#[test]
+fn pulls_of_a_wavelength_beside_one_that_stays_are_standard_normal() {
+    pulls_are_standard_normal(&OWN_WAVELENGTH, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn one_wavelength_has_to_stay_where_no_cell_does() {
+    let (experiment, truth) = at_the_truth(&OWN_WAVELENGTH);
+    let mut params = truth.clone();
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    for (name, _) in OWN_WAVELENGTH.truth {
+        params.get_mut(*name).unwrap().state = free.clone();
+    }
+    assert!(rietveld(&experiment, &params, &Control::default()).is_ok());
+    params.get_mut("pattern/wavelength2").unwrap().state = free;
+    let error = rietveld(&experiment, &params, &Control::default()).unwrap_err();
+    assert!(error.to_string().contains("only their ratio"), "{error}");
+}
+
+#[test]
 fn widths_of_a_line_that_cannot_have_them_are_refused() {
     let (experiment, _) = at_the_truth(&LINE_WIDTHS);
     for line in [0, 2] {
         let mut setup = experiment.patterns[0].setup.clone();
-        setup.terms = vec![Arc::new(LineWidths { line })];
-        let error = hrpd_engine::initial_parameters(&setup).unwrap_err();
         let wanted = format!("not for line {} of 2", line + 1);
-        assert!(error.to_string().contains(&wanted), "{error}");
+        let terms: [Arc<dyn Term>; 2] = [
+            Arc::new(LineWidths { line }),
+            Arc::new(LineWavelength { line }),
+        ];
+        for term in terms {
+            setup.terms = vec![term];
+            let error = hrpd_engine::initial_parameters(&setup).unwrap_err();
+            assert!(error.to_string().contains(&wanted), "{error}");
+        }
     }
 }
 

@@ -69,7 +69,13 @@ const GROUPS: usize = 256;
 /// d (Å) from which a satellite counts as the origin.
 const LONGEST: f64 = 1.0e4;
 
-pub(crate) const WAVELENGTH: &str = "pattern/wavelength";
+/// The parameter of the wavelength of a line, counted from 0.
+fn wavelength_name(line: usize) -> String {
+    match line {
+        0 => "pattern/wavelength".into(),
+        _ => format!("pattern/wavelength{}", line + 1),
+    }
+}
 
 pub(crate) fn execution() -> &'static ExecutionContext {
     static CONTEXT: OnceLock<ExecutionContext> = OnceLock::new();
@@ -96,7 +102,8 @@ enum Slot {
     /// Index in [`Setup::background_parts`] and in the parameters of that part.
     BackgroundPart(usize, usize),
     Lattice(usize, usize),
-    Wavelength,
+    /// Of a line.
+    Wavelength(usize),
     Scale(usize),
     /// Phase, site and allowed direction.
     Coordinate(usize, usize, usize),
@@ -547,6 +554,9 @@ struct Peaks {
     /// The peak area is phase scale × factor × strength, where strength is multiplicity
     /// times |F|², or the extracted intensity at unit scale.
     factor: Vec<Effect>,
+    /// Relative change of the factor by that of the first wavelength, through an area that is
+    /// given for the first line.
+    by_first: Vec<f64>,
     strength: Vec<f64>,
     /// Relative change of the intensity per relative change of |F|², at constant factor.
     gain: Vec<f64>,
@@ -1083,14 +1093,20 @@ impl<'a> Model<'a> {
             )));
         }
         let other = 1..setup.lines.len();
-        if let Some(line) = (crate::LineWidths::of(setup).iter()).find(|line| !other.contains(line))
-        {
-            return Err(EngineError::Unsupported(format!(
-                "widths of its own are for the second emission line and the following, not for \
-                 line {} of {}",
-                line + 1,
-                setup.lines.len()
-            )));
+        for (lines, what) in [
+            (crate::LineWidths::of(setup), "widths of its own are"),
+            (
+                crate::LineWavelength::of(setup),
+                "a wavelength of its own is",
+            ),
+        ] {
+            if let Some(line) = lines.iter().find(|line| !other.contains(line)) {
+                return Err(EngineError::Unsupported(format!(
+                    "{what} for the second emission line and the following, not for line {} of {}",
+                    line + 1,
+                    setup.lines.len()
+                )));
+            }
         }
         let floor = variance_floor(setup);
         let terms = Terms::new(setup, floor)?;
@@ -1133,7 +1149,11 @@ impl<'a> Model<'a> {
         }
         let refinable = |term: &Shared<dyn Term>| term.spec() == Some(TermSpec::Wavelength);
         if setup.terms.iter().any(refinable) {
-            add(WAVELENGTH.into(), Slot::Wavelength, setup.wavelength());
+            add(wavelength_name(0), Slot::Wavelength(0), setup.wavelength());
+        }
+        for line in crate::LineWavelength::of(setup) {
+            let own = setup.lines[line].wavelength;
+            add(wavelength_name(line), Slot::Wavelength(line), own);
         }
         let mut phases = Vec::new();
         for (p, phase) in setup.phases.iter().enumerate() {
@@ -1378,7 +1398,7 @@ impl<'a> Model<'a> {
                 let bounds = self.lattice_bounds(p, params)?;
                 [bounds.lower()[j], bounds.upper()[j]]
             }
-            Some(Slot::Wavelength) => self.wavelength_bounds(params)?,
+            Some(Slot::Wavelength(line)) => self.wavelength_bounds(line, params)?,
             Some(Slot::Wave(p, i)) => self.wave_bounds(p, i, params)?,
             Some(Slot::Term(i)) => self.terms.parameters[i].limits,
             Some(Slot::Shape(k, i)) => self.shapes[k].parameters()[i].limits,
@@ -1408,28 +1428,64 @@ impl<'a> Model<'a> {
         )
     }
 
-    /// The emission lines at the refined wavelength.
-    pub fn lines(&self, params: &Params) -> Result<Vec<Line>, EngineError> {
-        let factor = match self.entries.contains_key(WAVELENGTH) {
-            true => value(params, WAVELENGTH)? / self.setup.wavelength(),
-            false => 1.0,
-        };
-        let lines = self.setup.lines.iter();
-        Ok(lines.map(|line| line.scaled(factor)).collect())
+    /// The line whose parameter moves `line`: its own, or the first.
+    fn mover(&self, line: usize) -> usize {
+        match self.entries.contains_key(&wavelength_name(line)) {
+            true => line,
+            false => 0,
+        }
     }
 
-    /// Between which the wavelength may move. As for the cell a fixed one has a range too, so that
-    /// a calculation and a refinement take the same reflections.
-    fn wavelength_bounds(&self, params: &Params) -> Result<[f64; 2], EngineError> {
-        let now = self.lines(params)?[0].wavelength;
-        if !self.entries.contains_key(WAVELENGTH) {
+    /// The names of the parameters that move the emission lines, or `None` where a line has a
+    /// given wavelength.
+    pub fn wavelengths(&self) -> Option<Vec<String>> {
+        let movers = (0..self.setup.lines.len()).map(|line| wavelength_name(self.mover(line)));
+        movers
+            .map(|name| self.entries.contains_key(&name).then_some(name))
+            .collect()
+    }
+
+    /// The emission lines at the refined wavelengths.
+    pub fn lines(&self, params: &Params) -> Result<Vec<Line>, EngineError> {
+        let given = &self.setup.lines;
+        let lines = given.iter().enumerate().map(|(index, line)| {
+            let mover = self.mover(index);
+            let name = wavelength_name(mover);
+            let factor = match self.entries.contains_key(&name) {
+                true => value(params, &name)? / given[mover].wavelength,
+                false => 1.0,
+            };
+            Ok(line.scaled(factor))
+        });
+        lines.collect()
+    }
+
+    /// Between which the wavelength of a line may move. As for the cell a fixed one has a range
+    /// too, so that a calculation and a refinement take the same reflections.
+    fn wavelength_bounds(&self, line: usize, params: &Params) -> Result<[f64; 2], EngineError> {
+        let now = self.lines(params)?[line].wavelength;
+        let name = wavelength_name(line);
+        if !self.entries.contains_key(&name) {
             return Ok([now; 2]);
         }
         let mut bounds = [now * (1.0 - LATTICE_RANGE), now * (1.0 + LATTICE_RANGE)];
-        if let State::Free { min, max } = params[WAVELENGTH].state {
+        if let State::Free { min, max } = params[&name].state {
             bounds = [min.unwrap_or(bounds[0]), max.unwrap_or(bounds[1])];
         }
         Ok(bounds)
+    }
+
+    /// The least and the largest factor that a wavelength may change by.
+    fn wavelength_reach(&self, params: &Params) -> Result<[f64; 2], EngineError> {
+        let lines = self.lines(params)?;
+        let mut reach = [f64::INFINITY, 0.0_f64];
+        for line in 0..lines.len() {
+            let mover = self.mover(line);
+            let [low, high] = self.wavelength_bounds(mover, params)?;
+            let now = lines[mover].wavelength;
+            reach = [reach[0].min(low / now), reach[1].max(high / now)];
+        }
+        Ok(reach)
     }
 
     /// Between which a component of a propagation vector may move.
@@ -1575,8 +1631,8 @@ impl<'a> Model<'a> {
             .iter()
             .map(|l| l.wavelength)
             .fold(f64::INFINITY, f64::min);
-        let [least, _] = self.wavelength_bounds(params)?;
-        let shortest = shortest * least / self.lines(params)?[0].wavelength;
+        let [least, _] = self.wavelength_reach(params)?;
+        let shortest = shortest * least;
         for p in 0..self.phases.len() {
             let bounds = self.lattice_bounds(p, params)?;
             let values = self.lattice_values(p, params)?;
@@ -1950,10 +2006,9 @@ impl<'a> Model<'a> {
                 (range[1].recip() - reach).max(LONGEST.recip()).recip(),
             ];
         }
-        let now = self.lines(params)?[0].wavelength;
-        let [low, high] = self.wavelength_bounds(params)?;
+        let [low, high] = self.wavelength_reach(params)?;
         for range in &mut ranges {
-            *range = [range[0] * now / high, range[1] * now / low];
+            *range = [range[0] / high, range[1] / low];
         }
         Ok(ranges)
     }
@@ -2811,6 +2866,7 @@ impl<'a> Model<'a> {
                         continue;
                     };
                     let tan = |two_theta: f64| (0.5 * two_theta).to_radians().tan();
+                    let mut by_first = 0.0;
                     let factor = match areas {
                         false => self.terms.intensity(&ray, &at.terms),
                         // What is given is the reference line's own area, whatever the terms are.
@@ -2822,9 +2878,13 @@ impl<'a> Model<'a> {
                                 continue;
                             };
                             let slope = tan(own.two_theta) / tan(ray.two_theta);
+                            let first = self.terms.intensity(&own, &at.terms);
+                            let d_bragg = (2.0 * tan(own.two_theta)).to_degrees();
+                            by_first =
+                                -(first.by_wavelength + first.by_two_theta * d_bragg) / first.value;
                             self.terms
                                 .intensity(&ray, &at.terms)
-                                .relative_to(self.terms.intensity(&own, &at.terms), slope)
+                                .relative_to(first, slope)
                         }
                     }
                     .scaled(weight);
@@ -2881,6 +2941,7 @@ impl<'a> Model<'a> {
                         peaks.owner.push((p, r));
                         peaks.ray.push(ray.clone());
                         peaks.factor.push(factor);
+                        peaks.by_first.push(by_first);
                     }
                 }
             }
@@ -3350,7 +3411,15 @@ impl<'a> Model<'a> {
                 .map(|(c, by)| lattice_jacobians[p][c * count + j] * by)
                 .sum()
         };
-        let wavelength = self.lines(params)?[0].wavelength;
+        let wavelengths: Vec<f64> = (self.lines(params)?.iter())
+            .map(|line| line.wavelength)
+            .collect();
+        let movers: Vec<usize> = (0..wavelengths.len()).map(|l| self.mover(l)).collect();
+        // Relative change of the wavelength of a peak by that of a line.
+        let by_line = |line: usize, peak: usize| match movers[peaks.ray[peak].source] == line {
+            true => 1.0 / wavelengths[line],
+            false => 0.0,
+        };
         let turning = entries.iter().map(|&slot| match slot {
             Slot::Wave(p, i) => self.turning(p, i, &peaks, params, given[p].is_some()),
             _ => Ok(Vec::new()),
@@ -3369,7 +3438,7 @@ impl<'a> Model<'a> {
                         by_lattice(&effect.by_cell, p, j)
                             + effect.by_wavelength * peaks.d_wave_d_spacing[peak] * d_spacing
                     }
-                    Slot::Wavelength => effect.by_wavelength / wavelength,
+                    Slot::Wavelength(line) => effect.by_wavelength * by_line(line, peak),
                     Slot::Wave(..) => {
                         effect.by_wavelength
                             * peaks.d_wave_d_spacing[peak]
@@ -3563,16 +3632,24 @@ impl<'a> Model<'a> {
                     values
                 }
                 // |F|² stays: it belongs to the reflection.
-                Slot::Wavelength => {
+                Slot::Wavelength(line) => {
                     let mut values = accumulate(usize::MAX, &|peak, p, r| {
+                        let own = by_line(line, peak);
                         let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
                         let d_bragg = -peaks.d_bragg_d_spacing[peak] * spacings[p][r];
-                        let d_factor = factor.by_wavelength + factor.by_two_theta * d_bragg;
+                        let by_first = factor.value * peaks.by_first[peak];
+                        let d_factor =
+                            factor.by_wavelength + factor.by_two_theta * d_bragg - by_first;
+                        let through_first = match line {
+                            0 => by_first / wavelengths[0],
+                            _ => 0.0,
+                        };
                         [
-                            peaks.scale[p] * peaks.strength[peak] * d_factor / wavelength,
-                            (d_bragg * (1.0 + shift.by_two_theta) + shift.by_wavelength)
-                                / wavelength,
-                            d_bragg / wavelength,
+                            peaks.scale[p]
+                                * peaks.strength[peak]
+                                * (d_factor * own + through_first),
+                            (d_bragg * (1.0 + shift.by_two_theta) + shift.by_wavelength) * own,
+                            d_bragg * own,
                         ]
                     });
                     widen(&mut values, w);
@@ -4485,6 +4562,7 @@ mod tests {
         intensities: &Intensities,
         structural: bool,
         filter: Option<usize>,
+        own_wavelength: bool,
     ) {
         let axis = crate::TextureAxis::Spindle;
         let rule = crate::HklRule::new([1, 1, 0], 2, 1).unwrap();
@@ -4527,6 +4605,11 @@ mod tests {
         setup.terms.extend(terms);
         setup.terms.push(Arc::new(crate::Wavelength));
         setup.terms.push(Arc::new(crate::LineWidths { line: 1 }));
+        if own_wavelength {
+            setup
+                .terms
+                .push(Arc::new(crate::LineWavelength { line: 1 }));
+        }
         let x = &setup.data.two_theta;
         let (first, last) = (x[0], x[x.len() - 1]);
         let at = |i: usize| first + (last - first) * i as f64 / 4.0;
@@ -4555,19 +4638,28 @@ mod tests {
     #[test]
     fn derivatives_with_every_term_match_finite_differences() {
         let shape = crate::SizeShape::Harmonics(4);
-        check_every_term(
-            Sampling::Point,
-            shape,
-            &Intensities::Structure,
-            true,
-            Some(80),
-        );
+        let intensities = Intensities::Structure;
+        check_every_term(Sampling::Point, shape, &intensities, true, Some(80), false);
+    }
+
+    #[test]
+    fn derivatives_with_a_wavelength_of_its_own_match_finite_differences() {
+        let shape = crate::SizeShape::Quadratic;
+        let intensities = Intensities::Structure;
+        check_every_term(Sampling::Point, shape, &intensities, true, None, true);
+    }
+
+    #[test]
+    fn extracted_derivatives_with_a_wavelength_of_its_own_match_finite_differences() {
+        let shape = crate::SizeShape::Quadratic;
+        let intensities = Intensities::All(&[]);
+        check_every_term(Sampling::Point, shape, &intensities, false, None, true);
     }
 
     #[test]
     fn extracted_derivatives_with_every_term_match_finite_differences() {
         let shape = crate::SizeShape::Quadratic;
-        check_every_term(BINS, shape, &Intensities::All(&[]), false, None);
+        check_every_term(BINS, shape, &Intensities::All(&[]), false, None, false);
     }
 
     const SKEWED: Option<Asymmetry> = Some(Asymmetry {

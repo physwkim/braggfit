@@ -1294,7 +1294,6 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 }
             }
             let setup = &mut member(&mut next, pattern)?.setup;
-            let before = setup.wavelength();
             setup.lines.clone_from(lines);
             let reference = setup.wavelength();
             for part in &mut setup.background_parts {
@@ -1306,10 +1305,10 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 [_] => "pattern",
                 _ => pattern.as_str(),
             };
-            if reference != before
-                && let Some(refined) = next.params.get_mut(&format!("{own}/wavelength"))
-            {
-                refined.value = reference;
+            for (index, line) in lines.iter().enumerate() {
+                if let Some(refined) = next.params.get_mut(&mirror::wavelength(own, index)) {
+                    refined.value = line.wavelength;
+                }
             }
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }

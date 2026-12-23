@@ -567,3 +567,37 @@ fn lines_are_read_at_the_present_wavelength() {
     assert_eq!(mirror::lines(&after, PATTERN), one);
     assert_eq!(after.params["pattern/wavelength"].value, 1.02);
 }
+
+#[test]
+fn a_line_with_a_wavelength_of_its_own_is_read_at_it() {
+    let project = project(5);
+    let line = |wavelength| Line {
+        wavelength,
+        weight: 1.0,
+        width: 1.0e-4,
+    };
+    let lines = |lines| Command::SetLines {
+        pattern: PATTERN.to_owned(),
+        lines,
+    };
+    run(&project, lines(vec![line(1.0), line(1.5), line(2.0)]));
+    run(
+        &project,
+        Command::SetTerms {
+            pattern: PATTERN.to_owned(),
+            terms: vec![TermSpec::Wavelength, TermSpec::LineWavelength { line: 1 }],
+        },
+    );
+    set(&project, "pattern/wavelength", 1.02);
+    let now = || mirror::lines(&project.snapshot(), PATTERN);
+    let lengths = |lines: &[Line]| [0, 1, 2].map(|i| lines[i].wavelength);
+    assert_eq!(lengths(&now()), [1.02, 1.5, 2.04]);
+    assert_eq!(now()[1].width, 1.0e-4);
+    set(&project, "pattern/wavelength2", 1.6);
+    assert_eq!(lengths(&now()), [1.02, 1.6, 2.04]);
+    unchanged(&project);
+    let mut given = now();
+    (given[0].wavelength, given[1].wavelength) = (1.0, 1.55);
+    run(&project, lines(given.clone()));
+    assert_eq!(now(), given);
+}

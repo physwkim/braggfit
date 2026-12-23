@@ -450,8 +450,8 @@ struct SetModel {
     /// agreement factors, a plot or an exported file. An empty list brings them back.
     excluded: Option<Vec<[f64; 2]>>,
     /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts, a
-    /// refinable wavelength, widths of a further emission line, widths and shift of the magnetic
-    /// lines of a phase, single reflections), `time_of_flight`, `energy_dispersive` and `intensities`;
+    /// refinable wavelength, wavelength and widths of a further emission line, widths and shift of
+    /// the magnetic lines of a phase, single reflections), `time_of_flight`, `energy_dispersive` and `intensities`;
     /// write out those that stay, as list_models shows them. `phase` in one is the position in the phases of
     /// the pattern, `line` that in its emission lines, both from 0. A `form` of `correlated_strain`
     /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of

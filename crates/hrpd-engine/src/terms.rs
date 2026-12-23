@@ -184,6 +184,11 @@ pub enum TermSpec {
     /// Makes the wavelength a parameter, `pattern/wavelength`: that of the first line, with which
     /// the others and all widths change in proportion. f′ and f″ stay those of the given lines.
     Wavelength,
+    /// `pattern/wavelength2`: the second of [`Setup::lines`], `line` = 1, has a wavelength of its
+    /// own, which stays where `pattern/wavelength` moves the others. Its width goes with it.
+    LineWavelength {
+        line: usize,
+    },
     /// `pattern/U2`, `pattern/V2` and `pattern/W2`, which add to U, V and W for the second of
     /// [`Setup::lines`], `line` = 1, and so on.
     LineWidths {
@@ -289,6 +294,7 @@ impl TermSpec {
             Self::Roughness { p, q } => Arc::new(Roughness { p, q }),
             Self::Pitschke { c, tau } => Arc::new(Pitschke { c, tau }),
             Self::Wavelength => Arc::new(Wavelength),
+            Self::LineWavelength { line } => Arc::new(LineWavelength { line }),
             Self::LineWidths { line } => Arc::new(LineWidths { line }),
             Self::Offset { radius_mm } => Arc::new(Offset::new(radius_mm)?),
             Self::March {
@@ -1027,6 +1033,36 @@ impl Term for Wavelength {
 
     fn spec(&self) -> Option<TermSpec> {
         Some(TermSpec::Wavelength)
+    }
+}
+
+/// [`TermSpec::LineWavelength`]
+#[derive(Debug)]
+pub struct LineWavelength {
+    pub line: usize,
+}
+
+impl LineWavelength {
+    /// The lines that have one.
+    pub(crate) fn of(setup: &Setup) -> Vec<usize> {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        specs
+            .filter_map(|spec| match spec {
+                TermSpec::LineWavelength { line } => Some(line),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl Term for LineWavelength {
+    /// None, for no reflection sees it but through its [`Ray::line`].
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::LineWavelength { line: self.line })
     }
 }
 

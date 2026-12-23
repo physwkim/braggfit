@@ -18,6 +18,7 @@ pub fn corrections() -> Vec<Value> {
         json!({ "pitschke": { "c": 0.5, "tau": 0.02 } }),
         json!({ "offset": { "radius_mm": 200.0 } }),
         json!("wavelength"),
+        json!({ "line_wavelength": { "line": 1 } }),
         json!({ "line_widths": { "line": 1 } }),
         json!({ "magnetic_lines": { "phase": 0 } }),
         json!({ "satellite_size": { "phase": 0 } }),
