@@ -447,8 +447,6 @@ struct Entry {
     scattering: [Option<Vec<String>>; 2],
     /// Cell of the first pattern with the phase.
     cell: Vec<Param>,
-    /// `Bov` of the first pattern with the phase; no pattern of a project has one of its own.
-    bov: Param,
     /// Tables of rigid bodies and restraints.
     tables: Vec<String>,
 }
@@ -536,14 +534,6 @@ fn pattern_tables(
         let cell = contribution.cell.values().to_vec();
         let line = cell[0].line;
         links.reenter(place.map(|_| name.clone()));
-        let bov = contribution.sample.bov;
-        let first = place.map_or(bov, |i| entries[i].bov);
-        if !lebail && first.item != bov.item {
-            // The line is 0 in a list, which has no such value.
-            let line = if bov.line > 0 { bov.line } else { first.line };
-            let reason = "differs between the patterns, and a project has one for all";
-            log.fatal(line, "Bov", format!("{name}: {reason}"));
-        }
         let before = place.map(|i| &entries[i].cell);
         let is_same = |before: &Vec<Param>| before.iter().zip(&cell).all(|(a, b)| a.item == b.item);
         let owner = match (&setting.scope, before) {
@@ -568,6 +558,13 @@ fn pattern_tables(
             peaks::widths(setting, name, contribution, links, log);
         }
         let mut keys: Vec<String> = converted.toml.lines().map(str::to_owned).collect();
+        let bov = contribution.sample.bov;
+        if !lebail && (bov.item.value.get() != 0.0 || links.is_coded(bov)) {
+            keys.push("b_overall = 0.0".into());
+            let name = format!("{name}/b_overall");
+            links.set(&name, bov.item.value.get());
+            links.refine(&name, bov, Unit::scale(1.0), log);
+        }
         if let Some(list) = &list {
             let unit = intensity * converted.intensity;
             keys.extend(list::scale(setting, member, list, unit, links, log));
@@ -599,7 +596,6 @@ fn pattern_tables(
                     scattering,
                     keys,
                     cell,
-                    bov,
                 });
                 files.push((format!("{name}.cif"), converted.cif));
                 if listed(member.phase).is_some() {
@@ -2191,7 +2187,6 @@ fn atoms(
         "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n\
          _atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n_atom_site_U_iso_or_equiv\n",
     );
-    let bov = contribution.sample.bov;
     let reciprocal = match cell.geometry() {
         Ok(geometry) => geometry.reciprocal_metric,
         Err(error) => {
@@ -2209,7 +2204,6 @@ fn atoms(
     let mut anomalous = Vec::new();
     let mut lengths = Vec::new();
     let mut forms = Vec::new();
-    let mut together = Vec::new();
     let mut tensor_loop = Vec::new();
     for Placed {
         atom,
@@ -2269,7 +2263,7 @@ fn atoms(
 
         let tensor = place.and_then(|place| place.tensor);
         if let Some(tensor) = tensor {
-            if is_active(site.biso) || is_active(bov) {
+            if is_active(site.biso) {
                 let reason = "a displacement next to the TLS of a body";
                 log.drop(site.biso.line, "Biso", reason);
             }
@@ -2293,50 +2287,22 @@ fn atoms(
             let units: [Unit; 6] = std::array::from_fn(|k| {
                 let (i, j) = INDICES[k];
                 let length = (reciprocal[i][i] * reciprocal[j][j]).sqrt();
-                Unit {
-                    gain: 1.0 / (2.0 * PI * PI * length),
-                    shift: DISPLACEMENT * bov.item.value.get() * reciprocal[i][j] / length,
-                }
+                Unit::scale(1.0 / (2.0 * PI * PI * length))
             });
             let u: [f64; 6] = std::array::from_fn(|k| units[k].of(params[k].item.value.get()));
             tensor_loop.push((label.clone(), u));
             let names = COMPONENTS.map(|c| format!("{prefix}/{c}"));
             refine_site(names, params, units, &tensors(group, *xyz), links, log);
-            if links.refines(bov) {
-                log.drop(
-                    bov.line,
-                    "Bov",
-                    "refined with an atom of anisotropic displacement",
-                );
-            }
         }
-        let shift = DISPLACEMENT * bov.item.value.get();
-        let b_unit = Unit {
-            gain: DISPLACEMENT,
-            shift,
-        };
+        let b_unit = Unit::scale(DISPLACEMENT);
         let u = match tensor {
             Some(u) => (u[0] + u[1] + u[2]) / 3.0,
             None => b_unit.of(b),
         };
         let u_name = format!("{prefix}/uiso");
-        let is_isotropic = beta.is_none() && tensor.is_none();
-        if is_isotropic {
+        if beta.is_none() && tensor.is_none() {
             links.set(&u_name, u);
-        }
-        if is_isotropic {
-            if links.refines(site.biso) && links.refines(bov) {
-                log.drop(bov.line, "Bov", "refined together with the Biso of atoms");
-            } else {
-                links.refine(&u_name, site.biso, b_unit, log);
-                together.push((
-                    u_name,
-                    Unit {
-                        gain: DISPLACEMENT,
-                        shift: DISPLACEMENT * b,
-                    },
-                ));
-            }
+            links.refine(&u_name, site.biso, b_unit, log);
         }
         let [x, y, z] = xyz;
         // PhaseSmith reads no atom whose Uiso is negative; the parameter holds the value.
@@ -2393,7 +2359,6 @@ fn atoms(
             writeln!(cif, "{label} {u}").ok()?;
         }
     }
-    links.refine_together(together, bov, log);
     if !lengths.is_empty() {
         writeln!(toml, "lengths = {{ {} }}", lengths.join(", ")).ok()?;
     }
