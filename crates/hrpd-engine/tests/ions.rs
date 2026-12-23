@@ -139,9 +139,8 @@ fn an_ion_the_table_lacks_is_a_neutral_atom_with_a_warning() {
 
 #[test]
 fn neutrons_do_not_see_the_charge() {
-    let (ions, warnings) = heights("Ti1+", "O2-", Radiation::Neutron);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(ions, heights("Ti", "O", Radiation::Neutron).0);
+    let ions = heights("Ti1+", "O2-", Radiation::Neutron);
+    assert_eq!(ions, heights("Ti", "O", Radiation::Neutron));
 }
 
 /// The numbers of the built-in table, given by hand as Gaussians and as a table of values.

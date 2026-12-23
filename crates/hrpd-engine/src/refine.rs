@@ -55,12 +55,17 @@ pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Param
 }
 
 /// One common phase scale from linear least squares against the starting background. A pattern
-/// with a phase without atoms has none: it serves a Le Bail fit alone.
+/// with a phase without atoms has none: it serves a Le Bail fit alone. Nor has one that waits for
+/// scattering lengths.
 fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError> {
     if (setup.phases.iter()).any(|p| p.atoms().is_empty() && p.intensities.is_none()) {
         return Ok(());
     }
-    let model = Model::new(setup)?.with_reflections(params)?;
+    let model = Model::new(setup)?;
+    if model.lacks_lengths() {
+        return Ok(());
+    }
+    let model = model.with_reflections(params)?;
     let calculation = model.evaluate(params, &Intensities::Structure, &[])?;
     // Any weighting serves for an estimate; the caller's choice is not changed.
     let sigma = setup.sigma();

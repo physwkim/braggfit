@@ -122,6 +122,8 @@ enum Scattering {
     EnergyDispersive(FormFactors, Dispersion),
     /// Real part of the length (fm) by site, the same at every angle.
     Neutron(Vec<f64>),
+    /// Why neutron lengths are missing: the names and a Le Bail fit do without them.
+    Unknown(String),
 }
 
 impl Scattering {
@@ -154,6 +156,7 @@ impl Scattering {
                     unit: ScatteringAmplitudeUnit::Femtometres,
                 })
             }
+            Self::Unknown(reason) => Err(unsupported(reason.clone())),
         }
     }
 }
@@ -619,7 +622,7 @@ impl PhaseModel {
             values: vec![values; setup.lines.len()],
             warnings: Vec::new(),
         };
-        let mut lengths = Vec::new();
+        let mut neutrons = Scattering::Neutron(Vec::new());
         let detector = EnergyDispersive::of(setup);
         let anomalous::Resolved {
             values,
@@ -628,9 +631,21 @@ impl PhaseModel {
             _ if fixed.is_some() || detector.is_some() => constant(vec![[0.0; 2]; atoms.len()]),
             Radiation::XRay { .. } => anomalous::resolve(phase, &setup.lines)?,
             Radiation::Neutron => {
-                let known = neutron::lengths(phase)?;
-                lengths.extend(known.iter().map(|length| length.real));
-                constant(known.iter().map(|b| [0.0, b.imaginary.abs()]).collect())
+                let own = neutron::lengths(phase)?;
+                let imaginary = match own.by_site {
+                    Ok(known) => {
+                        neutrons = Scattering::Neutron(known.iter().map(|b| b.real).collect());
+                        known.iter().map(|b| [0.0, b.imaginary.abs()]).collect()
+                    }
+                    Err(reason) => {
+                        neutrons = Scattering::Unknown(reason);
+                        vec![[0.0; 2]; atoms.len()]
+                    }
+                };
+                anomalous::Resolved {
+                    warnings: own.warnings,
+                    ..constant(imaginary)
+                }
             }
         };
         warnings.extend(adapted(phase)?);
@@ -679,7 +694,7 @@ impl PhaseModel {
                     }
                 }
             }
-            _ => Scattering::Neutron(lengths),
+            _ => neutrons,
         };
         Ok(Self {
             fixed: fixed.transpose()?,
@@ -2667,6 +2682,12 @@ impl<'a> Model<'a> {
             }
         }
         Ok(arcs)
+    }
+
+    /// Whether the atoms have no intensities before someone gives their scattering lengths.
+    pub fn lacks_lengths(&self) -> bool {
+        let mut phases = self.phases.iter();
+        phases.any(|phase| matches!(phase.scattering, Scattering::Unknown(_)))
     }
 
     /// What to say about the scattering factors, the atoms of the CIFs and the given intensities.

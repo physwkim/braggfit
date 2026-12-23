@@ -24,6 +24,7 @@ mod magnetic;
 mod model;
 mod modulated;
 mod neutron;
+mod nuclides;
 mod offset;
 mod pattern;
 mod plate;
@@ -75,6 +76,7 @@ pub use model::{
 };
 pub use modulated::{Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period};
 pub use neutron::ScatteringLength;
+pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;
 pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub use plate::{Pitschke, Plate, Roughness};
