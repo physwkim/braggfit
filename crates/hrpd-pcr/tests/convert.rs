@@ -1556,6 +1556,58 @@ fn points_beyond_the_range_of_the_control_file_stay() {
 }
 
 #[test]
+fn banks_of_constant_steps() {
+    let x = vec![5.0, 5.1, 5.2];
+    let bank = |rest: &str| format!("title\nBANK 1 3 1 CONST 500.0 10.0 0 0 {rest}\n");
+    let esd = format!("{}     100      10     -20     4.5      30\n", bank("ESD"));
+    let expected = [x.clone(), vec![100.0, -20.0, 30.0], vec![100.0, 20.25, 0.0]];
+    assert_eq!(scan(&esd, 12), expected);
+    let std = " 2   100     200 4     0\n";
+    let expected = [x, vec![100.0, 200.0, 1.0], vec![50.0, 200.0, 0.25]];
+    assert_eq!(scan(&format!("{}{std}", bank("STD")), 12), expected);
+    assert_eq!(scan(&format!("{}{std}", bank("")), 12), expected);
+
+    let refused = |text: &str| Data::parse(text, 12).unwrap_err().to_string();
+    assert!(refused(&esd.replace("BANK", "bank")).contains("BANK"));
+    assert!(refused(&esd.replace(" 3 1 ", " 4 1 ")).contains("announces 4"));
+    assert!(refused(&esd.replace("ESD", "FXYE")).contains("FXYE"));
+    assert!(refused(&esd.replace("CONST", "RALF")).contains("RALF"));
+    assert!(refused(&esd.replace("500.0", "18000.0")).contains("beyond 180"));
+    assert!(refused(&format!("{esd}{esd}")).contains("several banks"));
+}
+
+#[test]
+fn banks_with_their_times() {
+    let line = "   32000    4.0  2.0   32064    8.0  4.0   32192    6.0  2.0\n";
+    let text = format!("title\nBANK 1 3 1 RALF 32000 64 32192 0.002 ALT\n{line}");
+    let [x, y, variance] = scan(&text, 12);
+    assert_eq!(x, [1000.0, 1002.0]);
+    assert_eq!(y, [2000.0, 2000.0]);
+    assert_eq!(variance, [1.0e6, 1.0e6]);
+    let same = text.replace("RALF", "CONST");
+    assert_eq!(scan(&same, 12)[1], [4.0, 8.0, 6.0]);
+    let no_points = "   32000  40000  200   32064  80000  400   32192  60000  200\n";
+    let [_, y, variance] = scan(&same.replace(line, no_points), 12);
+    assert_eq!(y, [4.0, 8.0, 6.0]);
+    assert_eq!(variance, [4.0, 16.0, 4.0]);
+    let refused = |text: &str| Data::parse(text, 12).unwrap_err().to_string();
+    assert!(refused(&text.replace("32064", "32000")).contains("do not increase"));
+    assert!(refused(&text.replace("RALF", "SLOG")).contains("SLOG"));
+
+    let given = Input {
+        data: Some(Data::parse(&same, 12).unwrap()),
+        ..Input::default()
+    };
+    let gsas = with(
+        SINGLE,
+        "   0   0   0   1   0   0   0   0   0   1   0",
+        "   0   0   0   1   0   0   0   0   0   1  12",
+    );
+    let error = supplied(&gsas, &given, &Options::default()).err().unwrap();
+    assert!(error.contains("times of flight"), "{error}");
+}
+
+#[test]
 fn a_bank_of_channels_is_divided_by_their_widths() {
     let text = "title\n# made up\nBANK 1 4 4 RALF FXYE\n100 4 2\n102 8 4\n106 6 2\n107 1 1\n";
     let data = Data::parse(text, 14).unwrap();

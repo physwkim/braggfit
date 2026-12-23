@@ -78,6 +78,7 @@ impl Data {
             8 => apart(&lines),
             10 => headed_columns(&lines),
             11 => timed(&lines),
+            12 => gsas(&lines),
             14 => bank(&lines),
             _ => Err(Issue::new(
                 1,
@@ -432,12 +433,9 @@ fn headed_columns(lines: &[Numbered]) -> Result<Data, Issue> {
     columns(body, factors)
 }
 
-/// `Ins` = 14: a title, comments, and after a line `BANK` time, intensity and σ. With `RALF` in
-/// that line both are counts of a channel and are divided by its width, so the last point, whose
-/// channel has no end, is left out.
-fn bank(lines: &[Numbered]) -> Result<Data, Issue> {
-    let starts = |text: &str| text.trim_start().to_uppercase().starts_with("BANK");
-    let mut banks = (0..lines.len()).filter(|&i| i > 0 && starts(lines[i].1));
+/// The index of the one line that starts a bank.
+fn only_bank(lines: &[Numbered], starts: impl Fn(usize, &str) -> bool) -> Result<usize, Issue> {
+    let mut banks = (0..lines.len()).filter(|&i| starts(i, lines[i].1));
     let Some(header) = banks.next() else {
         return Err(Issue::new(1, "BANK", "no line begins with it"));
     };
@@ -445,6 +443,133 @@ fn bank(lines: &[Numbered]) -> Result<Data, Issue> {
         let reason = "a file of several banks is not supported; give each bank a file of its own";
         return Err(Issue::new(lines[second].0, "BANK", reason));
     }
+    Ok(header)
+}
+
+/// Points of `N` fields of these widths and implied decimals, `a_line` of them in a line.
+fn points<const N: usize>(
+    lines: &[Numbered],
+    fields: [(usize, i32); N],
+    a_line: usize,
+    count: usize,
+    header: usize,
+) -> Result<Vec<[f64; N]>, Issue> {
+    let width: usize = fields.iter().map(|f| f.0).sum();
+    let mut found = Vec::new();
+    for line in lines {
+        for i in 0..line.1.trim_end().len().div_ceil(width).min(a_line) {
+            if found.len() == count {
+                return Ok(found);
+            }
+            let mut from = i * width;
+            let mut point = [0.0; N];
+            for (value, (width, decimals)) in point.iter_mut().zip(fields) {
+                *value = field(line, from, width, decimals)?;
+                from += width;
+            }
+            found.push(point);
+        }
+    }
+    enough(&mut found, count, header)?;
+    Ok(found)
+}
+
+/// `Ins` = 12: after `BANK` the number of the bank, of points and of lines, how the points are
+/// spaced, four numbers and the kind of the fields. `ESD` and `STD` count from the first angle and
+/// the step in 0.01°; `ALT` has its times in 1/32 µs and with `RALF` counts of a channel, which are
+/// divided by its width in ms. A point whose uncertainty is zero was not measured.
+fn gsas(lines: &[Numbered]) -> Result<Data, Issue> {
+    let at = only_bank(lines, |_, text| text.starts_with("BANK"))?;
+    let (number, text) = lines[at];
+    let issue = |reason: String| Issue::new(number, "BANK", reason);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let count = (words.get(2).and_then(|word| word.parse().ok()))
+        .filter(|&count: &usize| count > 0 && (count as f64) < MOST_POINTS)
+        .ok_or_else(|| issue("no number of points".into()))?;
+    let spacing = words.get(4).copied().unwrap_or_default();
+    let values = numbers(&words.get(5..).unwrap_or_default().join(" "));
+    let kind = words.get(5 + values.len()).copied().unwrap_or("STD");
+    let body = &lines[at + 1..];
+    match (kind, spacing) {
+        ("ESD" | "STD", "CONST") => {
+            let [first, step, ..] = values[..] else {
+                return Err(issue("no first angle and step".into()));
+            };
+            let two_theta = angles(first / 100.0, step / 100.0, count);
+            if step <= 0.0 {
+                return Err(issue("no step".into()));
+            }
+            if two_theta[count - 1] > 180.0 {
+                let reason = "goes beyond 180°; times of flight in equal steps are not supported";
+                return Err(issue(reason.into()));
+            }
+            let (intensity, sigma) = if kind == "ESD" {
+                let read = points(body, [(8, 0), (8, 0)], 5, count, number)?;
+                read.into_iter().map(|[y, sigma]| (y, sigma)).unzip()
+            } else {
+                let read = points(body, [(2, 0), (6, 0)], 10, count, number)?;
+                let counted = |[n, y]: [f64; 2]| {
+                    let y = if y <= 0.0 { 1.0 } else { y };
+                    (y, (y / n.max(1.0)).sqrt())
+                };
+                read.into_iter().map(counted).unzip()
+            };
+            Ok(Data {
+                two_theta,
+                intensity,
+                sigma: Some(sigma),
+            })
+        }
+        ("ALT", "CONST" | "RALF") => {
+            let read = points(body, [(8, 0), (7, 4), (5, 2)], 4, count, number)?;
+            let data = Data {
+                two_theta: read.iter().map(|p| p[0] / 32.0).collect(),
+                intensity: read.iter().map(|p| p[1]).collect(),
+                sigma: Some(read.iter().map(|p| p[2]).collect()),
+            };
+            if data.two_theta.windows(2).any(|pair| pair[1] <= pair[0]) {
+                return Err(issue("its times do not increase".into()));
+            }
+            if spacing == "RALF" {
+                per_width(data, 1000.0, number)
+            } else {
+                Ok(data)
+            }
+        }
+        _ => {
+            let reason = format!("fields {kind} with the spacing {spacing:?} are not supported");
+            Err(issue(reason))
+        }
+    }
+}
+
+/// Counts of channels, times `factor`, divided by the widths. The last point, whose channel has no
+/// end, is left out.
+fn per_width(mut data: Data, factor: f64, header: usize) -> Result<Data, Issue> {
+    let widths: Vec<f64> = (data.two_theta.windows(2))
+        .map(|pair| pair[1] - pair[0])
+        .collect();
+    if let Some(at) = widths.iter().position(|width| *width <= 0.0) {
+        let reason = format!("{} comes twice", data.two_theta[at]);
+        return Err(Issue::new(header, "time", reason));
+    }
+    data.two_theta.truncate(widths.len());
+    for values in std::iter::once(&mut data.intensity).chain(&mut data.sigma) {
+        values.truncate(widths.len());
+        for (value, width) in values.iter_mut().zip(&widths) {
+            *value *= factor / width;
+        }
+    }
+    Ok(data)
+}
+
+/// `Ins` = 14: a title, comments, and after a line `BANK` time, intensity and σ. With `RALF` in
+/// that line both are counts of a channel and are divided by its width, so the last point, whose
+/// channel has no end, is left out.
+fn bank(lines: &[Numbered]) -> Result<Data, Issue> {
+    let header = only_bank(lines, |i, text| {
+        i > 0 && text.trim_start().to_uppercase().starts_with("BANK")
+    })?;
     let mut factor = 1000.0;
     for (number, text) in &lines[1..header] {
         let mut words = text.split_whitespace();
@@ -455,25 +580,12 @@ fn bank(lines: &[Numbered]) -> Result<Data, Issue> {
                 .ok_or_else(|| Issue::new(*number, "fac_y", "no positive number follows it"))?;
         }
     }
-    let mut data = columns(&lines[header + 1..], [1.0, factor])?;
-    if !lines[header].1.to_uppercase().contains("RALF") {
-        return Ok(data);
+    let data = columns(&lines[header + 1..], [1.0, factor])?;
+    if lines[header].1.to_uppercase().contains("RALF") {
+        per_width(data, 1.0, lines[header].0)
+    } else {
+        Ok(data)
     }
-    let widths: Vec<f64> = (data.two_theta.windows(2))
-        .map(|pair| pair[1] - pair[0])
-        .collect();
-    if let Some(at) = widths.iter().position(|width| *width <= 0.0) {
-        let reason = format!("{} comes twice", data.two_theta[at]);
-        return Err(Issue::new(lines[header].0, "time", reason));
-    }
-    data.two_theta.truncate(widths.len());
-    for values in std::iter::once(&mut data.intensity).chain(&mut data.sigma) {
-        values.truncate(widths.len());
-        for (value, width) in values.iter_mut().zip(&widths) {
-            *value /= width;
-        }
-    }
-    Ok(data)
 }
 
 fn columns(body: &[Numbered], factors: [f64; 2]) -> Result<Data, Issue> {

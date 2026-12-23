@@ -810,6 +810,16 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
             blank
         }
     };
+    let has_times = data.two_theta.last().is_some_and(|last| *last > 180.0);
+    if setting.pattern.output.item.ins == 12 && has_times != setting.pattern.flight.is_some() {
+        let reason = if has_times {
+            "the file has times of flight and the pattern angles"
+        } else {
+            "the file has angles and the pattern times of flight"
+        };
+        log.fatal(setting.pattern.output.line, "Ins", reason);
+        return None;
+    }
     let every = setting.pattern.control.item.ste.max(1) as usize;
     let scan = data.only(|i, _| i % every == 0);
     let ends = |data: &Data| Some([*data.two_theta.first()?, *data.two_theta.last()?]);
