@@ -280,3 +280,10 @@ fn times_of_flight() {
     assert_eq!(new.len(), 1, "{new:?}");
     assert!(refusal(&block("VARY sigma0_3")).contains("\"sigma0_3\""));
 }
+
+#[test]
+fn a_file_of_magnetic_structure_factors_is_not_missed() {
+    let p = project(&hexagonal("VARY scale\nSave_Mag_Strf"));
+    assert_eq!(p.free(""), ["Hexagonal/scale"]);
+    assert!(p.notes().contains("only writes"), "{}", p.notes());
+}

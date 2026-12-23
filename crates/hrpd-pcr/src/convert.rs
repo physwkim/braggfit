@@ -1505,7 +1505,13 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     for command in &phase.commands {
         let mut reason = format!("{:?}", command.item);
         let keyword = command.item.split_whitespace().next().unwrap_or_default();
-        if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.to_uppercase().as_str()) {
+        let keyword = keyword.to_uppercase();
+        if keyword == "SAVE_MAG_STRF" {
+            reason += " only writes the magnetic structure factors to a file";
+            log.note(command.line, "command", reason);
+            continue;
+        }
+        if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.as_str()) {
             reason += ", the phase as a single layer; a pattern of the three-dimensional crystal \
                        cannot be compared with FullProf's";
         }
