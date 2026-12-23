@@ -57,9 +57,14 @@ const HIGHEST: f64 = 179.0;
 /// Towards 180° the area and the width of a line go to infinity, and there it ends. A refined cell
 /// can take a line across, so it fades out over these degrees before [`HIGHEST`].
 const FADING: f64 = 1.0;
-/// A reflection outside the data belongs to the model when its tail reaches this fraction of the
-/// highest calculated point inside them.
-const TAIL: f64 = 1.0e-4;
+/// The tails of all reflections left out reach together at most this fraction of the highest
+/// calculated point where the data have no uncertainties of their own size. What is calculated so
+/// may be fitted later, by [`UNSEEN`].
+const TAIL: f64 = 1.0e-7;
+/// Where they have, those tails shift no parameter by more than this many of its esds.
+const UNSEEN: f64 = 0.01;
+/// Groups of points in which the tails are summed.
+const GROUPS: usize = 256;
 /// d (Å) from which a satellite counts as the origin.
 const LONGEST: f64 = 1.0e4;
 
@@ -180,16 +185,13 @@ struct PhaseModel {
     set: Vec<usize>,
     warnings: Vec<String>,
     waves: Option<Waves>,
-    /// Of the space group. `multiplicity` and `tails` go on with the satellites, which are magnetic
+    /// Of the space group. `multiplicity` goes on with the satellites, which are magnetic
     /// or all that a modulated structure has.
     hkl: Vec<[i32; 3]>,
     /// [`crate::Component::partial`] of each of `hkl`; empty without a list.
     partial: Vec<[f64; 2]>,
     satellites: Vec<Satellite>,
     multiplicity: Vec<usize>,
-    /// Largest value inside the data, for any cell the bounds allow, as a fraction of the
-    /// highest calculated point; infinite for a reflection that can lie inside them.
-    tails: Vec<f64>,
     /// Position of this phase's first reflection among those of all phases.
     first: usize,
 }
@@ -226,6 +228,72 @@ struct Dense {
     points: Vec<bool>,
     /// Layers of every line; 0 when no term spreads them.
     layers: usize,
+}
+
+/// [`Model::outside`]
+#[derive(Default)]
+struct Outside {
+    /// How far from the data each reflection of each phase stays.
+    distances: Vec<Vec<f64>>,
+    /// Sum of the tails in every group of points, and the number of reflections, by step.
+    tails: Vec<Vec<f64>>,
+    counts: Vec<usize>,
+    /// Highest calculated point.
+    top: f64,
+}
+
+/// Neighbouring points, over which a tail from outside is even.
+struct Groups {
+    ends: Vec<[f64; 2]>,
+    /// Sum of 1/σ² by group and height of the data; `None` where one of them is missing.
+    counted: Option<(Vec<f64>, f64)>,
+    limit: f64,
+}
+
+impl Groups {
+    fn of(setup: &Setup, limit: f64) -> Self {
+        let x = &setup.data.two_theta;
+        let size = x.len().div_ceil(GROUPS);
+        let y = &setup.data.intensity;
+        let ends = |y: &[f64]| {
+            (y.iter()).fold([f64::INFINITY, 0.0], |[low, high]: [f64; 2], &y| {
+                [low.min(y), high.max(y)]
+            })
+        };
+        let [low, high] = ends(y);
+        let unit = setup.data.sigma.is_none() && setup.weighting == Some(crate::Weighting::Unit);
+        let counted = setup.sigma().filter(|_| high > low && !unit);
+        let counted = counted.map(|sigma| {
+            let weights = sigma.chunks(size);
+            let weights = weights.map(|part| part.iter().map(|sigma| sigma.powi(-2)).sum());
+            (weights.collect(), high - low.max(0.0))
+        });
+        Self {
+            ends: x.chunks(size).map(ends).collect(),
+            counted,
+            limit,
+        }
+    }
+
+    /// What the `tails` add up to beside peaks as high as `top`, over the limit. A pattern Δ left
+    /// out shifts no parameter by more than |Δ/σ| of its esds: Δ/σ is projected on a unit vector.
+    fn size<'a>(&self, tails: impl Iterator<Item = &'a Vec<f64>>, top: f64) -> f64 {
+        let mut sum = vec![0.0; self.ends.len()];
+        for tail in tails {
+            sum.iter_mut().zip(tail).for_each(|(sum, y)| *sum += y);
+        }
+        let highest = sum.iter().copied().fold(0.0, f64::max);
+        if highest == 0.0 && top > 0.0 {
+            return 0.0;
+        }
+        let relative = highest / (self.limit * top);
+        // The scale may still be far off, the height of the data is not.
+        let seen = self.counted.as_ref().map(|(weights, height)| {
+            let square: f64 = sum.iter().zip(weights).map(|(y, w)| w * y * y).sum();
+            square.sqrt() * height / top / UNSEEN
+        });
+        seen.unwrap_or(relative)
+    }
 }
 
 pub(crate) struct Model<'a> {
@@ -701,7 +769,6 @@ impl PhaseModel {
             partial: Vec::new(),
             satellites: Vec::new(),
             multiplicity: Vec::new(),
-            tails: Vec::new(),
             first: 0,
         })
     }
@@ -1427,7 +1494,6 @@ impl<'a> Model<'a> {
             model.hkl = std::mem::take(&mut hkl);
             model.satellites = satellites;
             model.multiplicity = multiplicity;
-            model.tails = vec![f64::INFINITY; model.count()];
             if let Some(fixed) = &model.fixed {
                 let listed = model.hkl.iter().map(|&hkl| fixed.get(hkl));
                 model.listed = listed.collect::<Result<_, _>>()?;
@@ -1448,7 +1514,6 @@ impl<'a> Model<'a> {
             only(&mut phase.hkl, nuclear);
             only(&mut phase.satellites, satellites);
             only(&mut phase.multiplicity, keep);
-            only(&mut phase.tails, keep);
             if phase.fixed.is_some() {
                 only(&mut phase.listed, keep);
             }
@@ -1459,7 +1524,12 @@ impl<'a> Model<'a> {
 
     /// The reflections the structure puts into the data, tails from outside included, and the
     /// nodes for the peak widths at `params`.
-    pub fn with_reflections(mut self, params: &Params) -> Result<Self, EngineError> {
+    pub fn with_reflections(self, params: &Params) -> Result<Self, EngineError> {
+        self.with_tails_to(TAIL, params)
+    }
+
+    /// `limit` is what [`TAIL`] is.
+    fn with_tails_to(mut self, limit: f64, params: &Params) -> Result<Self, EngineError> {
         self.check_conditions(params)?;
         if self.terms.list().is_some() {
             return self.with_observations(params);
@@ -1473,32 +1543,30 @@ impl<'a> Model<'a> {
                 (0.02 * edge, 0.5 * edge)
             }
         };
-        // Steps of two, with every reflection inside, so that the set does not follow the
-        // intensities at `params`: models that differ in them alone get the same one.
-        let step = |distance: f64| {
-            let mut step = least;
-            while step < distance {
-                step *= 2.0;
-            }
-            step
-        };
+        // Steps of two, with every reflection inside, so that the set seldom follows the
+        // intensities at `params`.
+        let step = |distance: f64| (distance / least).log2().ceil().max(0.0) as usize;
+        let groups = Groups::of(self.setup, limit);
         let mut margin = least;
         let keep: Vec<Vec<bool>> = loop {
             let (lines, high) = self.edge(params, margin)?;
             self.generate(params, (&lines, high))?;
-            let (reach, distances) = self.set_tails(params, (&lines, high))?;
-            // Half the limit, so that a small change of the parameters calls for no new reflection.
-            let needed = (self.phases.iter().zip(&distances))
-                .flat_map(|(phase, distances)| phase.tails.iter().zip(distances))
-                .filter(|(tail, _)| **tail >= 0.5 * TAIL)
-                .fold(0.0, |furthest: f64, (_, &distance)| furthest.max(distance));
-            let kept = step(needed);
-            let wanted = step(reach.min(most)).max(kept).min(most);
-            if wanted <= margin {
-                let within = |of: &Vec<f64>| of.iter().map(|&far| far <= kept).collect();
-                break distances.iter().map(within).collect();
+            let outside = self.outside(params, &groups, step)?;
+            let last = step(margin);
+            let beyond = |from: usize| groups.size(outside.tails.iter().skip(from), outside.top);
+            // What lies beyond the margin brings, over the data, about twice what its outer half
+            // does; lines get wider towards 180°.
+            let unlisted = match margin < most {
+                true if outside.counts.iter().skip(last).sum::<usize>() < 10 => f64::INFINITY,
+                true => 4.0 * beyond(last),
+                false => 0.0,
+            };
+            let enough = (0..=last).find(|&k| beyond(k + 1) + unlisted <= 1.0);
+            if let Some(kept) = enough.or((margin >= most).then_some(last + 1)) {
+                let within = |of: &Vec<f64>| of.iter().map(|&far| step(far) <= kept).collect();
+                break outside.distances.iter().map(within).collect();
             }
-            margin = wanted;
+            margin = (2.0 * margin).min(most);
         };
         self.retain(&keep);
         for p in 0..self.phases.len() {
@@ -1601,8 +1669,8 @@ impl<'a> Model<'a> {
                 let placed = self
                     .ray(p, (*hkl, self.kind(p, r)), cell, (l, line), d[r])
                     .and_then(|ray| self.place(ray, &values));
-                if let Some(placed) = placed {
-                    let arc = self.arc(placed, &values)?;
+                let arc = placed.map(|placed| self.arc(placed, &values)).transpose()?;
+                if let Some(arc) = arc.flatten() {
                     let width = arc.wide();
                     *reaches |= arc.low() - width <= x[x.len() - 1] && x[0] <= arc.high() + width;
                 }
@@ -1663,14 +1731,13 @@ impl<'a> Model<'a> {
         Ok(ranges)
     }
 
-    /// Set [`PhaseModel::tails`]. Returns how far beyond the data the strongest reflection would
-    /// still reach the limit, its width and factor taken at the edge, and how far from the data
-    /// each reflection of each phase stays.
-    fn set_tails(
-        &mut self,
+    /// The reflections beside the data and what they put there, by `step` of their distance.
+    fn outside(
+        &self,
         params: &Params,
-        (edge, high): (&[Line], f64),
-    ) -> Result<(f64, Vec<Vec<f64>>), EngineError> {
+        groups: &Groups,
+        step: impl Fn(f64) -> usize,
+    ) -> Result<Outside, EngineError> {
         let x = &self.setup.data.two_theta;
         let (start, last) = (x[0], x[x.len() - 1]);
         let at = self.values(params)?;
@@ -1680,8 +1747,7 @@ impl<'a> Model<'a> {
             .map(|phase| value(params, &format!("{}/scale", phase.name)))
             .collect::<Result<Vec<_>, _>>()?;
         let blank = scales.iter().all(|&scale| scale == 0.0);
-        let (mut highest, mut strongest) = (0.0f64, Vec::new());
-        let (mut tails, mut distances) = (Vec::new(), Vec::new());
+        let mut found = Outside::default();
         for (p, scale) in scales.into_iter().enumerate() {
             let scale = if blank { 1.0 } else { scale.abs() };
             let cell = self.cell(p, params)?;
@@ -1690,39 +1756,13 @@ impl<'a> Model<'a> {
             let structures = self.structures(p, &d, params)?;
             let strength = |l: usize| &structures[self.phases[p].set[l]].intensity;
             let areas = self.phases[p].has_areas();
-            // Area and arc of a line.
-            let draw = |r: usize, l: usize, ray: &Ray| -> Result<Option<(f64, Arc)>, EngineError> {
-                let weight = scale * ray.line.weight / reference.weight * strength(l)[r];
-                let factor = match areas {
-                    true => self.terms.unit(),
-                    false => {
-                        let factor = self.terms.intensity(ray, &at.terms);
-                        self.extinguish(factor, ray, strength(l)[r], r, &at).0
-                    }
-                };
-                let area = weight * self.faded(factor, ray).value;
-                let Some(placed) = self.place(ray.clone(), &at) else {
-                    return Ok(None);
-                };
-                Ok(Some((area, self.arc(placed, &at)?)))
-            };
-            let mut tail = vec![0.0f64; d.len()];
             let mut far = vec![f64::INFINITY; d.len()];
             for (r, [short, long]) in self.spacing_ranges(p, params)?.into_iter().enumerate() {
+                let mut beside = Vec::new();
                 for (l, &line) in lines.iter().enumerate() {
                     let ray_at = |d| self.ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d);
-                    if let Some(ray) = ray_at(d[r])
-                        && let Some((area, arc)) = draw(r, l, &ray)?
-                        && start <= arc.low()
-                        && arc.high() <= last
-                    {
-                        // No mixture of a Gaussian and a Lorentzian is lower.
-                        let width = arc.mean() + arc.lowered;
-                        let height = 2.0 * area / (std::f64::consts::PI * width);
-                        highest = highest.max(height * self.excess(&ray, 0.0, &at)?);
-                    }
                     let place = |d| ray_at(d).map(|ray| self.unshifted(&ray, &at));
-                    // Where the line is nearest to the data. Beyond 180° it does not exist.
+                    // Where the bounds of the cell let the line go. Beyond 180° it does not exist.
                     let (first, second) = match self.terms.bank() {
                         Some(bank) if bank.grows_with_spacing() => (short, long),
                         _ => (long, short),
@@ -1730,83 +1770,60 @@ impl<'a> Model<'a> {
                     let Some(lowest) = place(first) else {
                         continue;
                     };
-                    let nearest = match place(second) {
-                        _ if lowest > last => first,
-                        Some(top) if top < start => second,
-                        _ => {
-                            (tail[r], far[r]) = (f64::INFINITY, 0.0);
-                            continue;
+                    if lowest <= last && place(second).is_none_or(|top| top >= start) {
+                        far[r] = 0.0;
+                    }
+                    let Some(ray) = ray_at(d[r]) else {
+                        continue;
+                    };
+                    let factor = match areas {
+                        true => self.terms.unit(),
+                        false => {
+                            let factor = self.terms.intensity(&ray, &at.terms);
+                            self.extinguish(factor, &ray, strength(l)[r], r, &at).0
                         }
                     };
-                    let ray = ray_at(nearest).expect("has an angle");
-                    if let Some((area, arc)) = draw(r, l, &ray)? {
-                        let distance = (arc.low() - last).max(start - arc.high()).max(0.0);
-                        far[r] = far[r].min(distance);
+                    let area = scale * line.weight / reference.weight
+                        * strength(l)[r]
+                        * self.faded(factor, &ray).value;
+                    let Some(placed) = self.place(ray.clone(), &at) else {
+                        continue;
+                    };
+                    let Some(arc) = self.arc(placed, &at)? else {
+                        continue;
+                    };
+                    if start <= arc.low() && arc.high() <= last {
+                        // No mixture of a Gaussian and a Lorentzian is lower.
+                        let width = arc.mean() + arc.lowered;
+                        let height = 2.0 * area / (std::f64::consts::PI * width);
+                        found.top = found.top.max(height * self.excess(&ray, 0.0, &at)?);
+                    }
+                    let distance = (arc.low() - last).max(start - arc.high()).max(0.0);
+                    far[r] = far[r].min(distance);
+                    if distance > 0.0 {
                         // A Lorentzian this far from its centre.
-                        let height =
-                            area * arc.mean() / (2.0 * std::f64::consts::PI * distance.powi(2));
-                        tail[r] = tail[r].max(height * self.excess(&ray, distance, &at)?);
+                        let square = area * arc.mean() / (2.0 * std::f64::consts::PI)
+                            * self.excess(&ray, distance, &at)?;
+                        beside.push((square, [arc.low(), arc.high()]));
+                    }
+                }
+                if far[r] > 0.0 && far[r].is_finite() {
+                    let step = step(far[r]);
+                    if found.tails.len() <= step {
+                        found.tails.resize(step + 1, vec![0.0; groups.ends.len()]);
+                        found.counts.resize(step + 1, 0);
+                    }
+                    found.counts[step] += 1;
+                    for (square, [low, high]) in beside {
+                        for (sum, [from, to]) in found.tails[step].iter_mut().zip(&groups.ends) {
+                            *sum += square / (low - to).max(from - high).powi(2);
+                        }
                     }
                 }
             }
-            // One of each kind, which can have their own widths.
-            let mut kinds = Vec::new();
-            for first in 0..indices.len() {
-                let kind = self.kind(p, first);
-                if kinds.contains(&kind) {
-                    continue;
-                }
-                kinds.push(kind);
-                for (l, &line) in edge.iter().enumerate() {
-                    let top = strength(l).iter().copied().fold(0.0, f64::max);
-                    let ray = |hkl| Ray {
-                        phase: p,
-                        hkl,
-                        kind,
-                        cell,
-                        line,
-                        source: l,
-                        two_theta: high,
-                    };
-                    // What narrows one reflection at its own angle can be too much at this one.
-                    let mut same =
-                        (indices.iter().enumerate()).filter(|(r, _)| self.kind(p, *r) == kind);
-                    let hkl = (same.find(|(_, hkl)| self.fwhm(&ray(**hkl), &at).is_ok()))
-                        .map_or(indices[first], |(_, &hkl)| hkl);
-                    let ray = ray(hkl);
-                    let [low, high] = self.fwhm(&ray, &at)?;
-                    let after = (self.terms.bank().and_then(FixedAngle::pulse))
-                        .and_then(|pulse| self.pulse_span(pulse, &ray, &at))
-                        .map_or(0.0, |[_, after]| after);
-                    let factor = match areas {
-                        true => 1.0,
-                        false => self.terms.intensity(&ray, &at.terms).value,
-                    };
-                    let weight = scale * line.weight / reference.weight;
-                    strongest.push((ray, weight * top * factor * 0.5 * (low + high), after));
-                }
-            }
-            tails.push(tail);
-            distances.push(far);
+            found.distances.push(far);
         }
-        for (phase, tail) in self.phases.iter_mut().zip(tails) {
-            phase.tails = tail.into_iter().map(|height| height / highest).collect();
-        }
-        if highest == 0.0 {
-            return Ok((f64::INFINITY, distances));
-        }
-        let mut furthest = 0.0f64;
-        for (ray, area, after) in strongest {
-            let square = area / (std::f64::consts::PI * TAIL * highest);
-            let (mut reach, mut before) = (square.sqrt(), 0.0);
-            // Heavier tails reach further, where they exceed a Lorentzian by more.
-            while reach > 1.001 * before && reach < HIGHEST {
-                before = reach;
-                reach = (square * self.excess(&ray, reach, &at)?).sqrt();
-            }
-            furthest = furthest.max(reach + after);
-        }
-        Ok((furthest, distances))
+        Ok(found)
     }
 
     pub fn same_reflections(&self, other: &Self) -> bool {
@@ -1935,9 +1952,28 @@ impl<'a> Model<'a> {
         })
     }
 
-    /// Of a line at the angle of `ray`, from all terms together: one alone may be negative.
-    fn widths(&self, ray: &Ray, values: &Values) -> Result<Widths, EngineError> {
-        let widths = self.terms.widths(ray, &values.terms);
+    /// Whether a line reaches the data with no more than its tail.
+    fn is_beside(&self, ray: &Ray, values: &Values) -> bool {
+        let x = &self.setup.data.two_theta;
+        !(x[0]..=x[x.len() - 1]).contains(&self.unshifted(ray, values))
+    }
+
+    /// From all terms together: one alone may be negative. Those of the instrument are known for
+    /// the range of the data; the powers of tan θ in them can go below zero far beyond it, which
+    /// must not keep a parameter from its value.
+    fn summed(&self, ray: &Ray, values: &Values) -> Widths {
+        let mut widths = self.terms.widths(ray, &values.terms);
+        let is_negative = widths.variance.value < 0.0 || widths.lorentzian.value < 0.0;
+        if is_negative && self.is_beside(ray, values) {
+            widths.variance = widths.variance.not_negative(0.0);
+            widths.lorentzian = widths.lorentzian.not_negative(0.0);
+        }
+        widths
+    }
+
+    /// Of a line at the angle of `ray`; `None` for one beside the data whose shape has no width.
+    fn widths(&self, ray: &Ray, values: &Values) -> Result<Option<Widths>, EngineError> {
+        let widths = self.summed(ray, values);
         let refuse = |what: &str, value: f64| {
             let phase = &self.setup.phases[ray.phase].name;
             let [h, k, l] = ray.hkl;
@@ -1948,25 +1984,24 @@ impl<'a> Model<'a> {
         match (widths.variance.value, widths.lorentzian.value) {
             (variance, _) if variance < 0.0 => refuse("Gaussian variance", variance),
             (_, fwhm) if fwhm < 0.0 => refuse("Lorentzian width", fwhm),
-            _ => Ok(widths),
+            _ if self.is_beside(ray, values) => {
+                let k = self.shape_of[ray.phase];
+                let fwhm = self.shapes[k].fwhm(ray.two_theta, &widths, &values.shapes[k]);
+                Ok(fwhm.is_ok().then_some(widths))
+            }
+            _ => Ok(Some(widths)),
         }
-    }
-
-    /// Of both halves of a line that is at the angle of `ray`.
-    fn fwhm(&self, ray: &Ray, values: &Values) -> Result<[f64; 2], EngineError> {
-        let k = self.shape_of[ray.phase];
-        let widths = self.widths(ray, values)?;
-        self.shapes[k].fwhm(ray.two_theta, &widths, &values.shapes[k])
     }
 
     /// [`Shape::excess`] of a line that is at the angle of `ray`.
     fn excess(&self, ray: &Ray, distance: f64, values: &Values) -> Result<f64, EngineError> {
         let k = self.shape_of[ray.phase];
-        let widths = self.widths(ray, values)?;
+        let widths = self.summed(ray, values);
         self.shapes[k].excess(distance, ray.two_theta, &widths, &values.shapes[k])
     }
 
-    fn arc(&self, placed: Placed, values: &Values) -> Result<Arc, EngineError> {
+    /// `None` as in [`Self::widths`].
+    fn arc(&self, placed: Placed, values: &Values) -> Result<Option<Arc>, EngineError> {
         let Placed {
             ray,
             position,
@@ -1974,9 +2009,13 @@ impl<'a> Model<'a> {
             ..
         } = placed;
         let depth = self.terms.depth(&ray, &values.terms);
-        let fwhm = self.fwhm(&ray, values)?;
+        let k = self.shape_of[ray.phase];
+        let Some(widths) = self.widths(&ray, values)? else {
+            return Ok(None);
+        };
+        let fwhm = self.shapes[k].fwhm(ray.two_theta, &widths, &values.shapes[k])?;
         let narrow = fwhm[0].min(fwhm[1]);
-        Ok(Arc {
+        Ok(Some(Arc {
             position,
             span,
             lowered: match self.terms.bank() {
@@ -1987,7 +2026,7 @@ impl<'a> Model<'a> {
             fwhm,
             depth: depth.as_ref().map_or(0.0, |(depth, _)| depth.reach()),
             layers: depth.map_or(0.0, |(depth, _)| depth.layers(narrow)),
-        })
+        }))
     }
 
     fn coordinates(&self, phase: usize, params: &Params) -> Result<Vec<[f64; 3]>, EngineError> {
@@ -2456,6 +2495,9 @@ impl<'a> Model<'a> {
                         continue;
                     };
                     let Placed { ray, shift, .. } = placed;
+                    let Some(widths) = self.widths(&ray, &at)? else {
+                        continue;
+                    };
                     let tan = |two_theta: f64| (0.5 * two_theta).to_radians().tan();
                     let factor = match areas {
                         false => self.terms.intensity(&ray, &at.terms),
@@ -2502,7 +2544,7 @@ impl<'a> Model<'a> {
                         };
                         peaks.d_bragg_d_spacing.push(d_bragg);
                         peaks.d_wave_d_spacing.push(d_wave);
-                        peaks.widths.push(self.widths(&ray, &at)?);
+                        peaks.widths.push(widths.clone());
                         peaks.tails.extend(self.terms.tails(&ray, &at.terms));
                         peaks.position.push(position);
                         peaks.shift.push(shift);
@@ -2574,7 +2616,7 @@ impl<'a> Model<'a> {
                         self.terms.intensity(&own, &at.terms).value
                     }
                 };
-                let widths = self.terms.widths(&ray, &at.terms);
+                let widths = self.summed(&ray, &at);
                 [
                     match given {
                         true => 1.0,
@@ -2616,7 +2658,12 @@ impl<'a> Model<'a> {
     fn dense(&self, params: &Params, margin: f64) -> Result<Dense, EngineError> {
         let bins = Bins::of(self.setup);
         let x = &self.setup.data.two_theta;
-        let arcs = self.arcs(params)?;
+        // A tail is smooth, however narrow its line.
+        let mut arcs = self.arcs(params)?;
+        arcs.retain(|arc| {
+            let wide = arc.wide();
+            x[0] <= arc.high() + wide && arc.low() - wide <= x[x.len() - 1]
+        });
         // A bank has the narrowest lines and bins together, but not in proportion.
         let counts = match self.terms.bank() {
             None => {
@@ -2624,7 +2671,6 @@ impl<'a> Model<'a> {
                 sampling::count(bins, x[0], narrowest)?
             }
             Some(_) => (arcs.iter())
-                .filter(|arc| x[0] <= arc.high() && arc.low() <= x[x.len() - 1])
                 .map(|arc| sampling::count(bins, arc.position, arc.narrow()))
                 .try_fold(1, |most, count| Ok::<_, EngineError>(most.max(count?)))?,
         };
@@ -2680,7 +2726,7 @@ impl<'a> Model<'a> {
                         .ray(p, (hkl, self.kind(p, r)), cell, (l, line), d)
                         .and_then(|ray| self.place(ray, &values));
                     if let Some(placed) = placed {
-                        arcs.push(self.arc(placed, &values)?);
+                        arcs.extend(self.arc(placed, &values)?);
                     }
                 }
             }
@@ -3453,7 +3499,7 @@ mod tests {
     ) {
         let model = Model::new(setup)
             .unwrap()
-            .with_reflections(&params)
+            .with_tails_to(1.0e-4, &params)
             .unwrap();
         let ones = vec![100.0; model.reflection_count()];
         let intensities = match intensities {
@@ -3942,18 +3988,22 @@ mod tests {
         }
         params.get_mut("g/S1/u22").unwrap().value = 0.0;
         params.get_mut("g/S1/u33").unwrap().value = 0.0;
+        params.get_mut("g/S1/u11").unwrap().value = 0.0;
+        let model = (Model::new(&setup).unwrap())
+            .with_reflections(&params)
+            .unwrap();
         let intensity = |u11: f64| {
             let mut params = params.clone();
             params.get_mut("g/S1/u11").unwrap().value = u11;
-            let model = (Model::new(&setup).unwrap())
-                .with_reflections(&params)
-                .unwrap();
             let lattice = model.lattice_values(0, &params).unwrap();
             let (d, _) =
                 spacing(&model.phases[0], &lattice, &model.phases[0].indices(&[])).unwrap();
-            model.structures(0, &d, &params).unwrap()[0]
-                .intensity
-                .clone()
+            // The curvature by u grows as 1/d^4.
+            let structures = model.structures(0, &d, &params).unwrap();
+            let pairs = structures[0].intensity.iter().zip(&d);
+            pairs
+                .map(|(&i, &d)| if d > 1.0 { i } else { 0.0 })
+                .collect::<Vec<_>>()
         };
         let (below, at, above) = (intensity(-2.0e-4), intensity(0.0), intensity(2.0e-4));
         let top = at.iter().copied().fold(0.0, f64::max);
@@ -4246,12 +4296,8 @@ mod tests {
         let sum: Vec<f64> = (0..alone[0].len())
             .map(|i| alone.iter().map(|y| y[i]).sum())
             .collect();
-        // The limit for a tail from outside the data is relative to the highest point of all.
-        near(
-            &y(None, &[Some(PEARSON), None, Some(SPLIT)]),
-            &sum,
-            50.0 * TAIL,
-        );
+        // The sampled shapes agree to 2e-6.
+        near(&y(None, &[Some(PEARSON), None, Some(SPLIT)]), &sum, 4.0e-6);
         near(
             &y(Some(SPLIT), &[None, None]),
             &y(None, &[Some(SPLIT), Some(SPLIT)]),
@@ -4284,9 +4330,41 @@ mod tests {
     fn a_window_holds_the_tails_from_outside() {
         for m in [0.6, 0.8, 1.0, 5.0] {
             let shape = PeakShape::Symmetric(Symmetric::PearsonVii { m: [m, 0.0, 0.0] }, None);
-            let (left, worst) = window(shaped(Sampling::Point, Some(shape), &[None]), &[]);
-            // Each of the two lines of a reflection left out is below the limit.
-            assert!(worst < 2.0 * TAIL * (left + 1) as f64);
+            let worst = window(shaped(Sampling::Point, Some(shape), &[None]), &[]);
+            assert!(worst < UNSEEN, "{worst:e}");
+        }
+    }
+
+    /// The data end at 48°, where tan² θ is 0.2; at 179.7° it is 1.5·10⁵.
+    #[test]
+    fn a_width_below_zero_beyond_the_data_refuses_nothing() {
+        for shape in [None, Some(SPLIT)] {
+            let name = "g/magnetic_U";
+            let mut setup = directional(&[[0.0; 3]], true);
+            (setup.axial, setup.shape) = (None, shape);
+            let own = crate::MagneticLines::new(0, &setup.phases[0]).unwrap();
+            setup.terms.push(Arc::new(own));
+            let mut params = started(&setup);
+            let model = Model::new(&setup).unwrap();
+            let model = model.with_reflections(&params).unwrap();
+            let at = |value: f64, params: &mut Params| {
+                params.get_mut(name).unwrap().value = value;
+                let wanted = [name.to_string()];
+                model.evaluate(params, &Intensities::Structure, &wanted)
+            };
+            for u in [-0.001, 0.0] {
+                let step = 1.0e-6;
+                let own = at(u, &mut params).unwrap();
+                let slopes = &own.columns[0];
+                let most = slopes.values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                let [low, high] = [u - step, u + step].map(|u| at(u, &mut params).unwrap().y);
+                for (i, slope) in slopes.values.iter().enumerate() {
+                    let i = slopes.start + i;
+                    let numeric = (high[i] - low[i]) / (2.0 * step);
+                    assert!((slope - numeric).abs() < 1.0e-3 * most, "{u} {i}");
+                }
+            }
+            assert!(at(-0.2, &mut params).is_err());
         }
     }
 
@@ -4297,21 +4375,16 @@ mod tests {
         let term = crate::SatelliteSize::new(0, &setup.phases[0]).unwrap();
         setup.terms.push(Arc::new(term));
         // Without the kinds of their own, half of the reflections are left out and 1e-3 is missing.
-        let (_, worst) = window(setup, &[("g/satellite_size1", 40.0)]);
-        assert!(worst < 2.0 * TAIL, "{worst:e}");
+        let worst = window(setup, &[("g/satellite_size1", 40.0)]);
+        assert!(worst < UNSEEN, "{worst:e}");
     }
 
-    /// How many reflections a window leaves out, and how far it is from the same part of a whole
-    /// pattern, relative to its highest point.
-    fn window(mut wide: Setup, values: &[(&str, f64)]) -> (usize, f64) {
+    /// The most, in esds, that a parameter could shift because a window lacks something of the same
+    /// part of a whole pattern.
+    fn window(mut wide: Setup, values: &[(&str, f64)]) -> f64 {
         let data = Arc::make_mut(&mut wide.data);
         data.two_theta = (0..3500).map(|i| 5.0 + 0.04 * f64::from(i)).collect();
         data.intensity = vec![100.0; 3500];
-        let mut narrow = wide.clone();
-        let inside = 675..775;
-        let data = Arc::make_mut(&mut narrow.data);
-        data.two_theta = data.two_theta[inside.clone()].to_vec();
-        data.intensity = data.intensity[inside.clone()].to_vec();
         let mut params = started(&wide);
         for &(name, value) in values {
             params.get_mut(name).unwrap().value = value;
@@ -4325,14 +4398,23 @@ mod tests {
             let made = model.evaluate(&params, &Intensities::Structure, &[]);
             made.unwrap().y
         };
-        let (all, some) = (model(&wide), model(&narrow));
-        let (whole, own) = (y(&all), y(&some));
-        let top = own.iter().copied().fold(0.0, f64::max);
-        let pairs = whole[inside].iter().zip(&own);
-        let worst = pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / top;
+        let all = model(&wide);
+        let whole = y(&all);
+        let mut narrow = wide.clone();
+        let inside = 675..775;
+        let data = Arc::make_mut(&mut narrow.data);
+        data.two_theta = data.two_theta[inside.clone()].to_vec();
+        data.intensity = whole[inside].to_vec();
+        let top = data.intensity.iter().copied().fold(0.0, f64::max);
+        let sigma = data.intensity.iter().map(|y| 0.3 * y + 0.03 * top);
+        let sigma = data.sigma.insert(sigma.collect());
+        let sigma = sigma.clone();
+        let some = model(&narrow);
+        let off = narrow.data.intensity.iter().zip(y(&some)).zip(&sigma);
+        let off: f64 = off.map(|((a, b), sigma)| ((a - b) / sigma).powi(2)).sum();
         let [have, of] = [&some, &all].map(Model::reflection_count);
-        println!("{have} of {of} reflections, {worst:.1e} off");
-        (of - have, worst)
+        println!("{have} of {of} reflections, {:.1e} esd", off.sqrt());
+        off.sqrt()
     }
 
     /// A cell that takes a line across 180° must not make a step in the pattern.
@@ -4394,7 +4476,8 @@ mod tests {
         let mut setup = directional(&[[0.13, 0.21, 0.0]], true);
         let data = Arc::make_mut(&mut setup.data);
         data.two_theta = (0..200).map(|i| 32.0 + 0.04 * f64::from(i)).collect();
-        data.intensity = vec![100.0; 200];
+        data.intensity = (0..200).map(|i| 100.0 + 10.0 * f64::from(i % 20)).collect();
+        data.sigma = Some(vec![10.0; 200]);
         let model = |factor: f64| {
             let mut params = started(&setup);
             let moments = ["mx", "my", "mz", "mxi", "myi", "mzi"];

@@ -266,19 +266,21 @@ impl Model<'_> {
                 let Some(placed) = ray.and_then(|ray| self.place(ray, &at)) else {
                     continue;
                 };
-                let halves = self.fwhm(&placed.ray, &at)?;
+                let intensity = self.terms.intensity(&placed.ray, &at.terms).value;
+                let Some(arc) = self.arc(placed, &at)? else {
+                    continue;
+                };
                 let number = phase.first + r;
                 numbers.push(number);
                 found.push(Extracted {
                     phase: self.setup.phases[p].name.clone(),
                     hkl,
                     multiplicity: phase.multiplicity[r],
-                    position: placed.position,
-                    width: 0.5 * (halves[0] + halves[1]),
+                    position: arc.position,
+                    width: arc.mean(),
                     area: areas.values[number],
                     esd: areas.covariance(number, number).map(f64::sqrt),
-                    factor: phase.multiplicity[r] as f64
-                        * self.terms.intensity(&placed.ray, &at.terms).value,
+                    factor: phase.multiplicity[r] as f64 * intensity,
                     covariances: Vec::new(),
                 });
             }

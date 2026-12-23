@@ -95,7 +95,6 @@ impl Model<'_> {
                     multiplicity,
                 })
                 .collect();
-            phase.tails = vec![f64::INFINITY; phase.count()];
             phase.first = first;
             first += phase.count();
             if phase.waves.is_none() {
@@ -928,7 +927,8 @@ mod tests {
             let is_modulated = matches!(phase.waves, Some(Waves::Modulated(_)));
             let nuclear = phase.hkl.len();
             let still = |r: usize| (d[r] * 1.0e9).round() as i64;
-            let mut expected: HashMap<(i64, usize), f64> = HashMap::new();
+            let indices = model.indices(0, &params).unwrap();
+            let mut expected: HashMap<(i64, [i32; 3]), f64> = HashMap::new();
             let mut components = Vec::new();
             for (r, value) in structures[0].intensity.iter().enumerate() {
                 let component = match r < nuclear {
@@ -949,14 +949,11 @@ mod tests {
                     }
                 };
                 // Of different crystallographic forms at one place each keeps its own.
-                let mut form = component.hkl.map(i32::abs);
-                if component.satellite != 0 && !is_modulated {
-                    form = [0; 3];
-                }
-                let key = (
-                    still(r),
-                    (form[0] * 10000 + form[1] * 100 + form[2]) as usize,
-                );
+                let form = match is_modulated {
+                    true => component.hkl.map(|h| 100 * h.abs()),
+                    false => indices[r].map(|h| (100.0 * h).round().abs() as i32),
+                };
+                let key = (still(r), form);
                 *expected.entry(key).or_default() += value;
                 components.push((key, component));
             }

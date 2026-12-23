@@ -61,10 +61,13 @@ fn made(radiation: Radiation) -> (Setup, Params) {
 
 fn extracted(setup: &Setup, params: &Params) -> Vec<Extracted> {
     let mut start = params.clone();
-    start.get_mut("g/a").unwrap().state = State::Free {
-        min: None,
-        max: None,
-    };
+    // The background takes up the tails of the lines beyond the data, which a Le Bail fit has not.
+    for name in ["g/a", "pattern/background/0"] {
+        start.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
     let outcome = lebail(setup, &start, &Control::default()).unwrap();
     assert_eq!(outcome.status, Status::Converged);
     outcome.patterns.into_iter().next().unwrap().extracted

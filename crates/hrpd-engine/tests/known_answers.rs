@@ -596,7 +596,6 @@ fn pulls_are_standard_normal(case: &Case) {
 }
 
 #[test]
-#[ignore = "fails: the engine drops far lines whose tails add up to 0.1 esd of the background"]
 fn a_representation_is_recovered() {
     finds_the_truth(&representation());
 }
