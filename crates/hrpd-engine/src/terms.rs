@@ -1552,6 +1552,12 @@ pub(crate) trait Shape: Send + Sync {
     /// Rules in 2θ keep their value at the `ends` of the data for the lines outside them.
     fn hold_beyond(&mut self, _ends: [f64; 2]) {}
 
+    /// What keeps the shares of a mixture between 0 and 1 inside the data. A fit can end beyond, so
+    /// these do not bind it, but far beyond χ² has minima of its own.
+    fn shares(&self) -> Vec<Condition> {
+        Vec::new()
+    }
+
     /// How far (2θ, degrees) the shape spreads a peak that lies at its Bragg angle; `None` where it
     /// is not defined.
     fn end(&self, angle: f64, values: &[f64]) -> Option<f64>;

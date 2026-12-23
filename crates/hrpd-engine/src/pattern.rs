@@ -58,6 +58,8 @@ pub(crate) const EIGHT_PI_SQUARED: f64 = 8.0 * std::f64::consts::PI * std::f64::
 /// U_ij (Å²) of a CIF are taken to be rounded to this.
 const TENSOR_ROUNDING: f64 = 1.0e-4;
 const HIGHEST: f64 = 179.0;
+/// How far the share of a mixture may be from 0 to 1 before the result says so.
+const SHARE_BEYOND: f64 = 0.01;
 /// Towards 180° the area and the width of a line go to infinity, and there it ends. A refined cell
 /// can take a line across, so it fades out over these degrees before [`HIGHEST`].
 const FADING: f64 = 1.0;
@@ -3231,6 +3233,26 @@ impl<'a> Model<'a> {
         Ok(binding.flat_map(|(_, conditions)| conditions).collect())
     }
 
+    /// See [`Shape::shares`].
+    pub fn mixtures(&self) -> Vec<Condition> {
+        self.shapes.iter().flat_map(|s| s.shares()).collect()
+    }
+
+    pub fn share_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
+        let mut warnings = Vec::new();
+        for condition in self.mixtures() {
+            let beyond = -excess(&condition, params)?;
+            if beyond > SHARE_BEYOND {
+                warnings.push(format!(
+                    "{} by {beyond:.2}: no mixture of a Gaussian and a Lorentzian is like that, and a \
+                     fit can converge there on peaks unlike those of the data, so compare them",
+                    condition.broken
+                ));
+            }
+        }
+        Ok(warnings)
+    }
+
     fn conditions_by_term(
         &self,
         params: &Params,
@@ -4041,11 +4063,15 @@ fn governed(name: &str, value: f64, sources: &[String]) -> String {
 }
 
 fn is_met(condition: &Condition, params: &Params) -> Result<bool, EngineError> {
-    let mut total = condition.offset + condition.slack;
+    Ok(excess(condition, params)? + condition.slack >= 0.0)
+}
+
+pub(crate) fn excess(condition: &Condition, params: &Params) -> Result<f64, EngineError> {
+    let mut total = condition.offset;
     for (name, c) in &condition.terms {
         total += c * value(params, name)?;
     }
-    Ok(total >= 0.0)
+    Ok(total)
 }
 
 fn value(params: &Params, name: &str) -> Result<f64, EngineError> {

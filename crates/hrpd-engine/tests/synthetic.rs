@@ -2719,3 +2719,105 @@ fn iterations_of_a_repeated_fit_count_together() {
     println!("{} then {}", whole.iterations, rest.iterations);
     assert!(whole.iterations > rest.iterations + 2);
 }
+
+fn mixed(share: [f64; 2], start: [f64; 2], refined: bool) -> Outcome {
+    let truth = [
+        ("g/scale", 1.0e-3),
+        ("g/a", 4.1569),
+        ("pattern/W", 0.003),
+        ("pattern/eta", share[0]),
+        ("pattern/eta_slope", share[1]),
+        ("pattern/background/0", 80.0),
+    ];
+    let case = Case {
+        cif: "../../examples/LaB6.cif",
+        prepare: |setup| {
+            let eta = [0.5, 0.0];
+            setup.shape = Some(PeakShape::Symmetric(Symmetric::PseudoVoigt { eta }, None));
+        },
+        truth: Vec::from(truth).leak(),
+        ..RIETVELD
+    };
+    let (experiment, params) = at_the_truth(&case);
+    let (experiment, mut params) =
+        with_start(&case, &(case.pattern)(&experiment, &params), Some(7));
+    for (name, value) in ["pattern/eta", "pattern/eta_slope"].into_iter().zip(start) {
+        let param = params.get_mut(name).unwrap();
+        param.value = value;
+        if !refined {
+            param.state = State::Fixed;
+        }
+    }
+    rietveld(&experiment, &params, &Control::default()).unwrap()
+}
+
+/// Peaks with a tail that the shape does not have: with a share far from 0 to 1, χ² has minima
+/// of its own, about 1 % above the lowest here.
+#[test]
+fn a_share_far_outside_a_mixture_does_not_keep_the_fit_there() {
+    let tailed = Case {
+        cif: "../../examples/LaB6.cif",
+        prepare: |setup| setup.axial = Some([0.02, 0.02]),
+        truth: &[
+            ("g/scale", 1.0e-3),
+            ("g/a", 4.1569),
+            ("pattern/W", 3.0e-4),
+            ("pattern/S_L", 0.06),
+            ("pattern/background/0", 80.0),
+        ],
+        ..RIETVELD
+    };
+    let (experiment, params) = at_the_truth(&tailed);
+    let measured = structural_truth(&experiment, &params);
+    let case = Case {
+        prepare: |setup| {
+            let eta = [0.5, 0.0];
+            setup.shape = Some(PeakShape::Symmetric(Symmetric::PseudoVoigt { eta }, None));
+        },
+        truth: &[
+            ("g/scale", 1.0e-3),
+            ("g/a", 4.1569),
+            ("pattern/U", 0.0),
+            ("pattern/V", 0.0),
+            ("pattern/W", 3.0e-4),
+            ("pattern/eta", 0.1),
+            ("pattern/eta_slope", 0.0),
+            ("pattern/background/0", 80.0),
+        ],
+        ..tailed
+    };
+    let ends = [[0.3, 0.0], [0.0, 0.04], [5.0, 0.0], [0.9, 0.01]].map(|share| {
+        let (experiment, mut params) = with_start(&case, &measured, Some(7));
+        let start = [("pattern/U", 0.0), ("pattern/V", 0.0)];
+        let share = [("pattern/eta", share[0]), ("pattern/eta_slope", share[1])];
+        for (name, value) in start.into_iter().chain(share) {
+            params.get_mut(name).unwrap().value = value;
+        }
+        let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        outcome.factors.chi2
+    });
+    println!("{ends:?}");
+    assert!(ends.iter().all(|end| (end / ends[0] - 1.0).abs() < 1.0e-4));
+}
+
+#[test]
+fn a_share_that_the_data_put_outside_a_mixture_is_found_and_told() {
+    let outcome = mixed([0.9, 0.004], [0.2, 0.0], true);
+    let found = ["pattern/eta", "pattern/eta_slope"].map(|name| fitted(&outcome, name));
+    println!("{found:?} {:?}", outcome.warnings);
+    assert!((found[0] - 0.9).abs() < 0.03 && (found[1] - 0.004).abs() < 5.0e-4);
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|w| w.contains("pattern/eta is above 1"))
+    );
+
+    let held = mixed([0.1, 0.004], [2.0, 0.0], false);
+    assert!(
+        held.warnings
+            .iter()
+            .any(|w| w.contains("pattern/eta is above 1"))
+    );
+}

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::background::{curvature, increasing, spline};
 use crate::pattern::execution;
-use crate::terms::{Parameter, Peaks, Profile, Shape, Widths, voigt_variance};
+use crate::terms::{Condition, Parameter, Peaks, Profile, Shape, Widths, voigt_variance};
 use crate::{EngineError, upstream};
 
 /// Beyond this many FWHM a Gaussian is below 10⁻⁴³ of its height.
@@ -31,8 +31,8 @@ pub enum Symmetric {
     ModifiedLorentzian,
     /// (1 + bx²)^(−3/2)
     IntermediateLorentzian,
-    /// η L + (1 − η) G with η = `eta[0]` + `eta[1]`·2θ, a share of the area. It is not kept
-    /// between 0 and 1.
+    /// η L + (1 − η) G with η = `eta[0]` + `eta[1]`·2θ, a share of the area. A refinement looks
+    /// for its minimum with η between 0 and 1 first and leaves that range only from there.
     PseudoVoigt {
         eta: [f64; 2],
     },
@@ -943,6 +943,35 @@ pub(crate) fn accumulate<const N: usize>(
 impl Shape for Analytic {
     fn hold_beyond(&mut self, ends: [f64; 2]) {
         self.span = ends;
+    }
+
+    fn shares(&self) -> Vec<Condition> {
+        let names: &[&str] = match &self.shape {
+            PeakShape::Symmetric(Symmetric::PseudoVoigt { .. }, _) | PeakShape::Triple(_) => {
+                &["eta"]
+            }
+            PeakShape::Split(_) => &["eta", "eta_right"],
+            PeakShape::Symmetric(..) | PeakShape::Numerical(_) => &[],
+        };
+        let of = |name: &&str| {
+            let constant = format!("{}/{name}", self.owner);
+            self.span.map(|angle| {
+                [("below 0", 0.0, 1.0), ("above 1", 1.0, -1.0)].map(|(side, offset, sign)| {
+                    Condition {
+                        offset,
+                        terms: vec![
+                            (constant.clone(), sign),
+                            (format!("{constant}_slope"), sign * angle),
+                        ],
+                        slack: 0.0,
+                        broken: format!(
+                            "the Lorentzian share {constant} is {side} at 2θ = {angle:.2}°"
+                        ),
+                    }
+                })
+            })
+        };
+        names.iter().flat_map(of).flatten().collect()
     }
 
     fn parameters(&self) -> Vec<Parameter> {
