@@ -703,7 +703,7 @@ fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, 
             .flat_map(|part| part.range().map(|i| sigma[i] / part.weight.sqrt()))
             .chain(restraints.iter().map(|restraint| restraint.sigma))
             .collect();
-        fit.covariance = problem.sandwich(&fit, &scale);
+        fit.covariance = problem.sandwich(&fit, &unknowns, &scale);
     }
 
     let now = at(&fit.values)?;

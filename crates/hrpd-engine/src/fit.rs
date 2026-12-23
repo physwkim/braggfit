@@ -186,13 +186,18 @@ struct Normal {
 impl Problem<'_> {
     /// Covariance C B C of a fit whose weights are not 1/σ²: B is the normal matrix with the
     /// squares of the weights times σ², which `scale`, σ over the factor on 1/σ², stands for.
-    pub fn sandwich<T: Sync>(&self, fit: &Fit<T>, scale: &[f64]) -> Vec<f64> {
-        let normal = Problem {
+    /// The ridge is in B as it is in C⁻¹: along what the data do not say there is nothing else, and
+    /// C² would multiply the rounding of B.
+    pub fn sandwich<T: Sync>(&self, fit: &Fit<T>, unknowns: &[Unknown], scale: &[f64]) -> Vec<f64> {
+        let mut normal = Problem {
             sigma: scale,
             ..*self
         }
         .normal(&fit.point);
         let (n, m) = (fit.point.columns.len(), fit.active.len());
+        for (i, _) in unknowns.iter().enumerate().filter(|(_, u)| u.degenerate) {
+            normal.matrix[i * n + i] *= 1.0 + RIDGE;
+        }
         let c = &fit.covariance;
         let mut left = vec![0.0; m * m];
         for (i, row) in left.chunks_mut(m).enumerate() {

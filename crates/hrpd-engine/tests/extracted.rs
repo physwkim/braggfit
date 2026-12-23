@@ -3,8 +3,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Control, Extracted, Line, Params, Phase, Radiation, Sampling, Setup, State, Status, amplitudes,
-    calculate, esd_of_sum, initial_parameters, lebail, rietveld,
+    Control, Experiment, Extracted, Line, Member, Params, Phase, Radiation, Sampling, Setup, State,
+    Status, amplitudes, calculate, esd_of_sum, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -198,6 +198,61 @@ fn overlapping_reflections_have_an_esd_together() {
         (1.0..2.0).contains(&(found / expected)),
         "{found} {expected}"
     );
+}
+
+/// Two that lie on each other can only be told apart by rounding, whatever the pattern weighs.
+#[test]
+fn the_weight_of_a_pattern_leaves_the_esds_alone() {
+    let (mut setup, cubic) = made(Radiation::Neutron);
+    // Right angles that the symmetry does not ask for lay hkl and hk-l on each other.
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/oblique.cif");
+    setup.phases = vec![Phase::from_cif("g", &cif).unwrap()];
+    let data = Arc::make_mut(&mut setup.data);
+    data.two_theta.truncate(4000);
+    data.intensity.truncate(4000);
+    data.sigma = Some(vec![10.0; 4000]);
+    let mut truth = initial_parameters(&setup).unwrap();
+    for name in ["pattern/W", "pattern/X", "pattern/background/0"] {
+        truth.get_mut(name).unwrap().value = cubic[name].value;
+    }
+    for name in ["g/alpha", "g/beta", "g/gamma"] {
+        truth.get_mut(name).unwrap().value = 90.0;
+    }
+    truth.get_mut("g/scale").unwrap().value = 1.0;
+    let y = calculate(&setup, &truth).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = y;
+    let of_weight = |weight| {
+        let member = |name: &str, weight| Member {
+            name: name.into(),
+            weight,
+            setup: setup.clone(),
+        };
+        let experiment = Experiment {
+            patterns: vec![member("one", 1.0), member("two", weight)],
+            restraints: Vec::new(),
+            bodies: Vec::new(),
+        };
+        let mut start = initial_parameters(&experiment).unwrap();
+        for (name, param) in &mut start {
+            let own = name.replace("one/", "").replace("two/", "");
+            let own = [own.clone(), format!("pattern/{own}")];
+            param.value = own.iter().find_map(|name| truth.get(name)).unwrap().value;
+        }
+        start.get_mut("g/a").unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+        let outcome = lebail(&experiment, &start, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        outcome.patterns.into_iter().next_back().unwrap().extracted
+    };
+    let [one, four] = [1.0, 4.0].map(of_weight);
+    let pair = |own: &[Extracted]| (own[0].position - own[1].position).abs() < 1e-9;
+    assert!(one.windows(2).any(pair));
+    for (one, four) in one.iter().zip(&four) {
+        let [a, b] = [one, four].map(|own| own.esd.unwrap());
+        assert!((b / a - 1.0).abs() < 1e-3, "{:?}: {a} {b}", one.hkl);
+    }
 }
 
 #[test]
