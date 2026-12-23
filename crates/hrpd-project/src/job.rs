@@ -7,6 +7,7 @@ use hrpd_search::Run;
 
 use crate::azint::{self, Item};
 use crate::guard::guarded;
+use crate::index::{self, Index, Stage};
 use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Opened, Sequence};
 use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, Tally, refined};
@@ -16,6 +17,7 @@ pub(crate) enum Task {
     Refine(Method),
     Sequence(Box<Sequence>, Vec<Item>),
     Search(Box<Search>),
+    Index(Box<Index>),
 }
 
 impl Task {
@@ -31,6 +33,7 @@ pub enum Kind {
     Refinement,
     Sequence,
     Search,
+    Index,
 }
 
 /// The last job of each kind and the last refinement that made a snapshot, in the order of their
@@ -82,6 +85,7 @@ pub struct Job {
 struct Done {
     files: Vec<Arc<FileResult>>,
     runs: Vec<Run>,
+    stages: Vec<Stage>,
     end: Option<End>,
 }
 
@@ -106,6 +110,12 @@ pub enum End {
         cancelled: bool,
         found: Arc<Found>,
     },
+    /// Of a search for the cell.
+    Index {
+        /// Then `found` has only the cells that were found by then.
+        cancelled: bool,
+        found: Arc<index::Found>,
+    },
     Failed(String),
 }
 
@@ -114,6 +124,7 @@ pub struct JobStatus {
     pub id: u64,
     /// Who started it.
     pub author: Author,
+    pub kind: Kind,
     pub method: Method,
     /// What the job works on; its results belong to it.
     pub snapshot: Arc<Snapshot>,
@@ -127,6 +138,8 @@ pub struct JobStatus {
     pub runs: Vec<Run>,
     /// How many runs the search has; 0 for any other job.
     pub run_count: usize,
+    /// Of a search for the cell, those begun so far.
+    pub stages: Vec<Stage>,
     /// `None` while it runs.
     pub end: Option<End>,
 }
@@ -215,6 +228,17 @@ impl Job {
                     Err(reason) => End::Failed(reason),
                 }
             }
+            Task::Index(index) => {
+                let mut told = |stage| {
+                    self.done().stages.push(stage);
+                    self.changed.notify_all();
+                    project.owned().tell();
+                };
+                match index.run(&self.snapshot, &self.control, &mut told) {
+                    Ok((cancelled, found)) => End::Index { cancelled, found },
+                    Err(reason) => End::Failed(reason),
+                }
+            }
         };
         (end, None)
     }
@@ -247,6 +271,7 @@ impl Job {
             Task::Refine(_) => Kind::Refinement,
             Task::Sequence(..) => Kind::Sequence,
             Task::Search(_) => Kind::Search,
+            Task::Index(_) => Kind::Index,
         }
     }
 
@@ -279,7 +304,7 @@ impl Job {
         match &self.task {
             Task::Refine(method) => *method,
             Task::Sequence(sequence, _) => sequence.method,
-            Task::Search(_) => Method::LeBail,
+            Task::Search(_) | Task::Index(_) => Method::LeBail,
         }
     }
 
@@ -290,16 +315,22 @@ impl Job {
                 let done = self.done().files.clone();
                 sequence.open(number, &done, &self.snapshot)
             }
-            Task::Refine(_) | Task::Search(_) => Err("it is not a sequence".into()),
+            Task::Refine(_) | Task::Search(_) | Task::Index(_) => {
+                Err("it is not a sequence".into())
+            }
         };
         opened.map_err(|reason| ProjectError::Refused(format!("job {}: {reason}", self.id)))
     }
 
-    /// Returns when more than `seen` files or runs are done or the job has ended.
+    /// Returns when more than `seen` files, runs or stages are there or the job has ended.
     #[must_use]
     pub fn wait_beyond(&self, seen: usize) -> JobStatus {
-        let news =
-            |done: &mut Done| done.end.is_none() && done.files.len().max(done.runs.len()) <= seen;
+        let news = |done: &mut Done| {
+            let count = (done.files.len())
+                .max(done.runs.len())
+                .max(done.stages.len());
+            done.end.is_none() && count <= seen
+        };
         let done = self.changed.wait_while(self.done(), news);
         self.report(&done.unwrap_or_else(PoisonError::into_inner))
     }
@@ -314,19 +345,21 @@ impl Job {
         JobStatus {
             id: self.id,
             author: self.author,
+            kind: self.kind(),
             method: self.method(),
             snapshot: Arc::clone(&self.snapshot),
             step: self.control.step(),
             files: done.files.clone(),
             file_count: match &self.task {
                 Task::Sequence(_, items) => items.len(),
-                Task::Refine(_) | Task::Search(_) => 0,
+                Task::Refine(_) | Task::Search(_) | Task::Index(_) => 0,
             },
             runs: done.runs.clone(),
             run_count: match &self.task {
                 Task::Search(search) => search.options.runs,
-                Task::Refine(_) | Task::Sequence(..) => 0,
+                Task::Refine(_) | Task::Sequence(..) | Task::Index(_) => 0,
             },
+            stages: done.stages.clone(),
             end: done.end.clone(),
         }
     }

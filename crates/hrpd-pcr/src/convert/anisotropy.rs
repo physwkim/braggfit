@@ -418,6 +418,7 @@ pub struct Crystal {
     /// Reciprocal metric up to a factor.
     metric: [[f64; 3]; 3],
     lengths: [f64; 3],
+    gamma: f64,
 }
 
 /// A form that counts by the product of some parameters of the program.
@@ -442,9 +443,11 @@ struct Covariance {
 }
 
 /// In models 1 to 6 the program takes the deviations of the relative lengths, and so
-/// Δ(1/d²) = 2·e·(h/a)².
-fn covariance(model: i32, [a, b, c]: [f64; 3]) -> Option<Covariance> {
+/// Δ(1/d²) = 2·e·(h/a)². Its model 7 goes with the square of the cosine to `axis`, which it
+/// takes as indices of a reflection.
+fn covariance(model: i32, crystal: &Crystal, axis: [f64; 3]) -> Option<Covariance> {
     use By::{Number, Param};
+    let [a, b, c] = crystal.lengths;
     let form =
         |parts: &[(&str, f64)]| -> Form { parts.iter().map(|&(p, x)| (powers(p), x)).collect() };
     let relative = [("200", a), ("020", b), ("002", c)].map(|(p, x)| form(&[(p, 2.0 / (x * x))]));
@@ -455,11 +458,28 @@ fn covariance(model: i32, [a, b, c]: [f64; 3]) -> Option<Covariance> {
             (vec![form(&[("200", x), ("020", -x)])], vec![])
         }
         2 => (relative[..1].to_vec(), vec![]),
+        3 | 4 => {
+            let half = crystal.gamma.to_radians() / 2.0;
+            let diagonal = |sign: f64, length: f64| {
+                let x = 0.5 / length.powi(2);
+                form(&[("200", x), ("110", sign * 2.0 * x), ("020", x)])
+            };
+            let along = diagonal(1.0, a * half.cos());
+            match model {
+                3 => (vec![along], vec![]),
+                _ => {
+                    let forms = [along, diagonal(-1.0, b * half.sin())];
+                    let halves = forms.map(|form| form.into_iter().map(|(p, x)| (p, x / 2.0)));
+                    (halves.map(Iterator::collect).to_vec(), vec![])
+                }
+            }
+        }
         5 => (relative[..2].to_vec(), vec![(0, 1, Param(2))]),
         6 => {
             let correlations = vec![(0, 1, Number(-1.0)), (0, 2, Number(1.0))];
             (relative.to_vec(), correlations)
         }
+        7 => (vec![crystal.along(axis)?], vec![]),
         8 => {
             let plane = form(&[("200", 1.0), ("110", 1.0), ("020", 1.0)]);
             (vec![plane, plain[2].clone()], vec![(0, 1, Param(2))])
@@ -535,6 +555,7 @@ impl Crystal {
         Self {
             rotations,
             lengths: [a, b, c],
+            gamma: cell[5],
             metric: [
                 [(b * c).powi(2) * (1.0 - ca * ca), ab, ac],
                 [ab, (a * c).powi(2) * (1.0 - cb * cb), bc],
@@ -547,8 +568,8 @@ impl Crystal {
         self.rotations.contains(&rotation)
     }
 
-    fn spacing(&self, hkl: [i32; 3]) -> f64 {
-        let hkl = hkl.map(f64::from);
+    /// The square of the volume of the cell.
+    fn square(&self) -> f64 {
         let [x, y, z] = self.metric;
         let cross = [
             y[1] * z[2] - y[2] * z[1],
@@ -556,8 +577,27 @@ impl Crystal {
             y[0] * z[1] - y[1] * z[0],
         ];
         // The metric is that of the reciprocal lattice times V², so its determinant is V⁴.
-        let square = dot(x, cross).sqrt();
-        (square / dot(hkl, self.metric.map(|row| dot(row, hkl)))).sqrt()
+        dot(x, cross).sqrt()
+    }
+
+    fn spacing(&self, hkl: [i32; 3]) -> f64 {
+        let hkl = hkl.map(f64::from);
+        (self.square() / dot(hkl, self.metric.map(|row| dot(row, hkl)))).sqrt()
+    }
+
+    /// 1/d² times the square of the cosine between a reflection and `axis`, both by their indices.
+    fn along(&self, axis: [f64; 3]) -> Option<Form> {
+        let [x, y, z] = self.metric.map(|row| dot(row, axis));
+        let whole = self.square() * dot(axis, [x, y, z]);
+        let terms = [
+            ("200", x * x),
+            ("020", y * y),
+            ("002", z * z),
+            ("110", 2.0 * x * y),
+            ("101", 2.0 * x * z),
+            ("011", 2.0 * y * z),
+        ];
+        (whole > 0.0).then(|| terms.map(|(p, x)| (powers(p), x / whole)).into())
     }
 
     /// Whether the harmonics of a size model are those of the Laue class in these axes.
@@ -1139,17 +1179,20 @@ fn strain(
             return None;
         }
         let mut params = three.to_vec();
+        let mut axis = [0.0; 3];
         if model == 7 {
-            reader.blocks.next();
+            let given = reader.plain(1)[0];
+            axis = std::array::from_fn(|i| given.item[i].get());
         } else if model > 8 {
             params.extend(reader.coded(5));
         }
         match model {
-            1 | 2 => idle(&three[1..], STRAINS, log),
+            1 | 2 | 3 | 7 => idle(&three[1..], STRAINS, log),
+            4 => idle(&three[2..], STRAINS, log),
             10 => idle(&params[6..], "Str7 and Str8", log),
             _ => {}
         }
-        let Some(correlated) = covariance(model, crystal.lengths) else {
+        let Some(correlated) = covariance(model, crystal, axis) else {
             return refuse(&format!("strain model {model}"), log);
         };
         let own = crystal.correlated(owner, &correlated, &params, gain, links, log);

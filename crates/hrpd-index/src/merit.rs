@@ -178,8 +178,100 @@ pub struct Rules {
     pub least: f64,
 }
 
-/// Assigns, refines and judges the cell that `own` and `zero` are near to.
+/// What the indices become in the cells of a half or a third of the volume and less, where they
+/// stay whole. The first three numbers of a line belong to h, k and l, the last divides their sum.
+fn smaller(system: System) -> Vec<[[i32; 4]; 3]> {
+    const H: [i32; 4] = [1, 0, 0, 1];
+    const K: [i32; 4] = [0, 1, 0, 1];
+    const L: [i32; 4] = [0, 0, 1, 1];
+    let over = |line: [i32; 4], p: i32| [line[0], line[1], line[2], p];
+    let mut all = Vec::new();
+    for p in [2, 3] {
+        let least = 1 - p / 2;
+        match system {
+            System::Cubic => all.push([over(H, p), over(K, p), over(L, p)]),
+            System::Hexagonal | System::Trigonal | System::Tetragonal => {
+                all.push([over(H, p), over(K, p), L]);
+                all.push([H, K, over(L, p)]);
+            }
+            System::Orthorhombic => {
+                all.extend([[over(H, p), K, L], [H, over(K, p), L], [H, K, over(L, p)]]);
+            }
+            System::Monoclinic => {
+                all.extend([[H, over(K, p), L], [H, K, over(L, p)]]);
+                all.extend((least..=1).map(|l| [[1, 0, l, p], K, L]));
+            }
+            System::Triclinic => {
+                all.push([H, K, over(L, p)]);
+                all.extend((least..=1).map(|l| [H, [0, 1, l, p], L]));
+                for k in least..=1 {
+                    all.extend((least..=1).map(|l| [[1, k, l, p], K, L]));
+                }
+            }
+        }
+    }
+    match system {
+        System::Tetragonal => all.push([[1, 1, 0, 2], [1, -1, 0, 2], L]),
+        System::Hexagonal => all.push([[2, 1, 0, 3], [-1, 1, 0, 3], L]),
+        _ => {}
+    }
+    all
+}
+
+/// Assigns, refines and judges the cell that `own` and `zero` are near to, or the better one of
+/// those that share its reflections and are smaller.
 pub fn polish(
+    system: System,
+    own: &[f64; 6],
+    zero: f64,
+    lines: &[Line],
+    rules: &Rules,
+    wide: f64,
+) -> Option<Cell> {
+    let mut best = judge(system, own, zero, lines, rules, wide)?;
+    let need = (lines.len() - rules.spare).max(system.size() + 1);
+    let changes = smaller(system);
+    let change = |hkls: &[Option<Hkl>]| -> Vec<Vec<Option<Hkl>>> {
+        let new = |change| {
+            hkls.iter()
+                .map(move |hkl| hkl.and_then(|own| renamed(own, change)))
+        };
+        let all = changes.iter().map(|change| new(change).collect::<Vec<_>>());
+        all.filter(|hkls| hkls.iter().flatten().count() >= need)
+            .collect()
+    };
+    loop {
+        let hkls: Vec<Option<Hkl>> = best.lines.iter().map(|line| line.hkl).collect();
+        let mut all = change(&hkls);
+        // With half an edge a centred cell may become a primitive one of the same size.
+        if best.lattice != Lattice::P {
+            let more: Vec<_> = all.iter().flat_map(|hkls| change(hkls)).collect();
+            all.extend(more);
+        }
+        let cells = all.iter().filter_map(|hkls| {
+            let fit = refine(system, lines, hkls, rules.zero > 0.0)?;
+            let zero = fit.zero.clamp(-rules.zero, rules.zero);
+            judge(system, &fit.own, zero, lines, rules, 1.0)
+        });
+        let next = cells.max_by(|a, b| a.rank.total_cmp(&b.rank));
+        match next.filter(|cell| cell.rank > best.rank) {
+            Some(better) => best = better,
+            None => return Some(best),
+        }
+    }
+}
+
+/// None if an index would not be whole.
+fn renamed(hkl: Hkl, change: &[[i32; 4]; 3]) -> Option<Hkl> {
+    let mut new = [0; 3];
+    for (new, line) in new.iter_mut().zip(change) {
+        let sum: i32 = (0..3).map(|i| line[i] * hkl[i]).sum();
+        *new = (sum % line[3] == 0).then_some(sum / line[3])?;
+    }
+    Some(new)
+}
+
+fn judge(
     system: System,
     own: &[f64; 6],
     zero: f64,

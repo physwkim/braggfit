@@ -15,6 +15,7 @@ mod file;
 pub mod forms;
 pub mod groups;
 mod guard;
+pub mod index;
 pub mod instrument;
 mod job;
 pub mod magnetic;
@@ -56,6 +57,7 @@ use peaks::{Listed, PeakEdit};
 pub use azint::Frames;
 pub use file::{VERSION, is_project};
 pub use guard::{Panicked, guarded};
+pub use index::Index;
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
 use reflections::Reflections;
@@ -594,6 +596,9 @@ pub enum Command {
     Sequence(Sequence),
     /// Starts a job that leaves the project as it is.
     Search(Box<Search>),
+    /// Starts a job that leaves the project as it is: it looks for the cell that explains the
+    /// peaks of a pattern.
+    Index(Box<Index>),
     Job {
         id: u64,
     },
@@ -1142,6 +1147,7 @@ impl Project {
             Command::Refine { method } => self.start(caller, job::Task::Refine(method)),
             Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),
             Command::Search(search) => self.start(caller, job::Task::Search(search)),
+            Command::Index(index) => self.start(caller, job::Task::Index(index)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
                 let job = Arc::clone(self.owned_by(caller)?.job(id)?);
@@ -1260,6 +1266,7 @@ impl Project {
                 sequence.check(items, owned.current())?;
             }
             job::Task::Search(search) => search.check(owned.current())?,
+            job::Task::Index(index) => index.check(owned.current())?,
         }
         if let Some(job) = owned.jobs.last().filter(|job| job.running()) {
             return Err(ProjectError::Busy(job.id()));

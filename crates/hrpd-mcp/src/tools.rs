@@ -28,6 +28,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::cells::{self, Index};
 use crate::correlation::{self, Correlations};
 use crate::density;
 use crate::magnetic;
@@ -873,6 +874,9 @@ struct Progress {
     job: u64,
     /// Number of the first file of a sequence to show, from 1.
     first_file: Option<usize>,
+    /// Number of a cell that index found, from 1: then the peaks come with the indices that this
+    /// one gives them, instead of those of the best.
+    cell: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -2221,7 +2225,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too.",
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, and the cells that index found. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too.",
         annotations(read_only_hint = true)
     )]
     async fn job_status(
@@ -2230,7 +2234,11 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let status = job_status(&server.project()?, asked.job)?;
-            answer(&progress(&status, asked.first_file))
+            let mut value = progress(&status, asked.first_file);
+            if let Some(number) = asked.cell {
+                value["indexed"] = cells::assigned(&status, number)?;
+            }
+            answer(&value)
         })
         .await
     }
@@ -2385,7 +2393,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Find the peaks of a pattern and fit each by itself, without a model of the sample, in the place of the list it has. The answer is the new list: place, spacing d, width, height and area with uncertainties. The parameters and the last refinement stay as they are. The list is what a search of the cell starts from; put it right with edit_peaks."
+        description = "Find the peaks of a pattern and fit each by itself, without a model of the sample, in the place of the list it has. The answer is the new list: place, spacing d, width, height and area with uncertainties. The parameters and the last refinement stay as they are. The list is what a search of the cell starts from; put it right with edit_peaks, then call index."
     )]
     async fn find_peaks(
         &self,
@@ -2564,6 +2572,20 @@ impl Server {
     }
 
     #[tool(
+        description = "Look for the cell of an unknown phase from the list of peaks of a pattern, in all crystal systems by two independent methods, and return the job number at once. Find the peaks first with find_peaks, and look at them: the first 20 in use count most, a missing one does no harm, a false one may. A zero shift of the pattern is found with the cell. The project stays as it is: job_status has the cells, the best first by the figures of merit M(N) and F(N), with the indices of the peaks. Above M(20) = 10 with at most two peaks left over a cell is mostly right; still compare the first few."
+    )]
+    async fn index(
+        &self,
+        Parameters(asked): Parameters<Index>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            answer(&server.start(base, Command::Index(Box::new(asked.into())))?)
+        })
+        .await
+    }
+
+    #[tool(
         description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, and set the scale to match. One step of the history. The positions stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
     )]
     async fn take_solution(
@@ -2647,7 +2669,7 @@ impl Server {
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Of an unknown phase, find_peaks, index and job_status give the cell. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
 )]
 impl ServerHandler for Server {
     /// Tells the project of the call, so that a window can show what the client does.

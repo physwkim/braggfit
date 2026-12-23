@@ -21,6 +21,7 @@ use hrpd_io::Pattern;
 use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
 use hrpd_project::beside::{Seen, Target};
+use hrpd_project::peaks::PeakEdit;
 use hrpd_project::{Author, Command, Method, Origin, Project, Reply};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -60,6 +61,8 @@ fn project(points: usize, max_iterations: usize) -> Project {
     Project::new(setup).unwrap()
 }
 
+#[path = "../../hrpd-index/tests/support/pattern.rs"]
+mod cell;
 #[path = "../../hrpd-io/tests/support/nxazint.rs"]
 mod nxazint;
 
@@ -315,6 +318,7 @@ fn the_tools_are_those_of_the_design() {
             "geometry",
             "get_result",
             "import_model",
+            "index",
             "job_status",
             "list_models",
             "list_parameters",
@@ -4076,6 +4080,18 @@ fn every_command_has_a_tool() {
     let _ = job.wait();
     let taken = json!({ "base_revision": base, "job": job.id() });
     asked("take_solution", "take_solution", taken);
+    let places: Vec<f64> = (0..6).map(|i| 20.0 + 2.0 * f64::from(i)).collect();
+    let pattern = String::from("first");
+    let edit = PeakEdit::Add { places };
+    shared
+        .execute(Command::EditPeaks { pattern, edit })
+        .unwrap();
+    let base = shared.snapshot().revision;
+    let index = json!({
+        "base_revision": base, "pattern": "first", "systems": ["cubic"], "methods": ["trial"],
+    });
+    asked("index", "index", index);
+    let _ = shared.job().unwrap().wait();
     let saved = json!({ "kind": "project", "path": "saved.json" });
     for (command, tool, arguments) in [
         ("show", "list_parameters", json!({ "revision": 0 })),
@@ -4249,6 +4265,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         ),
         ("export", json!({ "kind": "report", "path": "report.txt" })),
         ("find_peaks", json!({})),
+        ("index", json!({})),
         (
             "edit_peaks",
             json!({ "change": { "add": { "places": [20.0] } } }),
@@ -4543,6 +4560,51 @@ fn a_control_file_is_told_the_geometry_and_the_temperature() {
         let refused = import(more).unwrap_err();
         assert!(refused.contains("are for a PCR"), "{refused}");
     }
+}
+
+#[test]
+fn a_cell_is_found_from_the_peaks() {
+    let flat = project(6_000, 5).snapshot();
+    let mut experiment = Experiment::clone(&flat.experiment);
+    let setup = &mut experiment.patterns[0].setup;
+    let data = Pattern::clone(&setup.data);
+    let edges = [6.60, 6.60, 5.98, 90.0, 90.0, 90.0];
+    let body = |hkl: [i32; 3]| hkl.iter().sum::<i32>() % 2 == 0;
+    setup.phases.clear();
+    setup.lines = vec![hrpd_engine::Line::sharp(1.0)];
+    setup.data = Arc::new(Pattern {
+        intensity: cell::counts(&data.two_theta, edges, body, 0.0, &[]),
+        ..data
+    });
+    let own = Project::new(experiment).unwrap();
+    let place = Place::new("cell", Some(own.clone()));
+    let client = place.client();
+    let base = own.snapshot().revision;
+    let index = |base: u64| client.call("index", json!({ "base_revision": base, "threads": 2 }));
+    let early = index(base).unwrap_err();
+    assert!(early.contains("the list has 0 in use"), "{early}");
+
+    let found = client.call("find_peaks", json!({ "base_revision": base }));
+    let base = found.unwrap()["revision"].as_u64().unwrap();
+    let job = index(base).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": job })).unwrap();
+    let best = &status["cells"][0];
+    assert_eq!(
+        [&best["system"], &best["lattice"]],
+        ["tetragonal", "I"],
+        "{status}"
+    );
+    for (value, edge) in best["constants"].as_array().unwrap().iter().zip(edges) {
+        assert!((value.as_f64().unwrap() - edge).abs() < 0.01, "{status}");
+    }
+    assert!(best["m"].as_f64().unwrap() > 20.0, "{status}");
+    assert_eq!(status["indexed"]["cell"], json!(1));
+    let lines = status["indexed"]["lines"].as_array().unwrap();
+    assert!(lines.iter().all(|line| line["hkl"].is_array()), "{status}");
+    assert_eq!(own.snapshot().revision, base);
+    let missing = client.call("job_status", json!({ "job": job, "cell": 900 }));
+    assert!(missing.unwrap_err().contains("no cell 900"));
 }
 
 #[test]

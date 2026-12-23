@@ -1129,6 +1129,12 @@ fn optics(
             toml.push_str("own_wavelength = true\n");
             links.set("pattern/wavelength2", second);
         }
+        if links.refines(pattern.ratio) {
+            toml.push_str("own_ratio = true\n");
+            links.set("pattern/ratio2", ratio.abs());
+            let unit = Unit::scale(ratio.signum());
+            links.refine("pattern/ratio2", pattern.ratio, unit, log);
+        }
         if setting.has_second_widths() {
             toml.push_str("own_widths = true\n");
         }

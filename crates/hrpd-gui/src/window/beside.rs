@@ -2,7 +2,7 @@
 
 use egui::{Align, Label, Layout, Ui};
 use hrpd_project::beside::{Call, Pointed, Seen, Target};
-use hrpd_project::{Author, JobStatus};
+use hrpd_project::{Author, JobStatus, Kind};
 
 use super::desk::{colored, name};
 use super::find::Go;
@@ -24,10 +24,11 @@ fn called(call: &Call) -> String {
 fn doing(view: &View, place: &Place) -> (bool, String) {
     let calls = &view.beside.calls;
     if let Some(job) = job(view) {
-        let what = match job {
-            job if job.run_count > 0 => "searching",
-            job if job.file_count > 0 => "refining a series",
-            _ => "refining",
+        let what = match job.kind {
+            Kind::Search => "searching",
+            Kind::Index => "looking for the cell",
+            Kind::Sequence => "refining a series",
+            Kind::Refinement => "refining",
         };
         return (true, format!("{what} (job {})", job.id));
     }

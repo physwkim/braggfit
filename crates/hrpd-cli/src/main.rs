@@ -1,3 +1,4 @@
+mod index;
 mod peaks;
 mod search;
 
@@ -116,6 +117,8 @@ enum Action {
     Search(search::Args),
     /// Find the peaks of a pattern and fit each by itself, without a model of the sample.
     Peaks(peaks::Args),
+    /// Look for the cell of an unknown phase from the peaks of a pattern, in all crystal systems.
+    Index(index::Args),
     /// Serve a project to an AI client by the Model Context Protocol, over stdio or HTTP.
     Mcp(Serve),
 }
@@ -790,6 +793,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Sequence(args) => return sequence(args),
         Action::Search(args) => return search::run(args),
         Action::Peaks(args) => peaks::run(args)?,
+        Action::Index(args) => return index::run(args),
         Action::Mcp(args) => return serve(args),
     }
     Ok(ExitCode::SUCCESS)

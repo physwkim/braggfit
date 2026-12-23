@@ -197,9 +197,13 @@ fn a_background_by_points() {
 }
 
 #[test]
-fn the_ratio_of_two_wavelengths_cannot_be_refined() {
-    let reasons = refusal(&global("VARY ratio"));
-    assert!(reasons.contains("which a project keeps fixed"), "{reasons}");
+fn the_ratio_of_two_wavelengths() {
+    let p = project(&global("VARY ratio"));
+    assert_eq!(p.free(""), ["pattern/ratio2"]);
+    let start = &p.parameters["pattern/ratio2"]["value"];
+    assert_eq!(start.as_float(), Some(0.5));
+    let p = project(&global("VARY ratio\nFIX ratio"));
+    assert!(p.free("").is_empty());
 }
 
 #[test]

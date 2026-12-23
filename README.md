@@ -14,6 +14,7 @@ $hrpd lebail   examples/lab6-lebail.toml
 $hrpd rietveld examples/lab6.toml --save lab6.h5   # a saved project is an input like a .toml
 $hrpd sequence lab6.h5 run/*.xye --table run.csv   # one model against file after file
 $hrpd peaks    data.toml --table peaks.txt   # places, widths and heights of the peaks, no structure needed
+$hrpd index    data.toml   # the cells that explain those places
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
@@ -647,6 +648,15 @@ get them from their scatter. A peak
 only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
 `--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
 Tools, Peaks of the pattern. A new search replaces the list, and none of this changes the model or its refinement.
+
+`hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
+Up to two of them may belong to another phase (`--impurities`), and the places may have a zero shift. Two methods look for
+themselves, trial of small indices and dichotomy of the cell edges; the second then only confirms a good cell of the first.
+The cells are ranked by de Wolff's M(N), less for constants that were free and for lines left over, and told with M, F of Smith and Snyder
+and the indices of every line. M above 10 with 20 lines is mostly right; a `NOTE` says when it is not, or when the next
+cell is about as good. Each cell is tried against the smaller ones that explain the same lines. Without a clear answer in the
+high symmetries the low ones take long: the search ends after 5 minutes (`--minutes`) with what it has, and says so.
+Over MCP it is `index`, then `job_status` with `cell` for the indices of another cell; in the window Tools, Cell from the peaks.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not

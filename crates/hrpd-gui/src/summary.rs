@@ -2,7 +2,7 @@
 
 use egui::Color32;
 use hrpd_mcp::view::{Grade, Judged, counted};
-use hrpd_project::JobStatus;
+use hrpd_project::{JobStatus, Kind};
 
 use crate::plot::Colors;
 
@@ -40,9 +40,10 @@ pub fn values(judged: &Judged) -> (String, Option<String>) {
 }
 
 pub fn progress(job: &JobStatus) -> String {
-    let what = match job.run_count {
-        0 => "Refining…",
-        _ => "Searching…",
+    let what = match job.kind {
+        Kind::Refinement | Kind::Sequence => "Refining…",
+        Kind::Search => "Searching…",
+        Kind::Index => "Looking for the cell…",
     };
     if !job.runs.is_empty() {
         return format!("{what} ({} of {} runs done)", job.runs.len(), job.run_count);

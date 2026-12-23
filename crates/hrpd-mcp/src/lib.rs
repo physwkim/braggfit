@@ -10,6 +10,7 @@ use rmcp::ServiceExt as _;
 use serde_json::Value;
 
 mod bodies;
+pub mod cells;
 mod cif;
 pub mod correlation;
 mod create;

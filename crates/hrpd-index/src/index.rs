@@ -84,6 +84,32 @@ impl Default for Options {
     }
 }
 
+impl Options {
+    pub const LEAST_LINES: usize = 5;
+
+    pub fn check(&self) -> Result<(), IndexError> {
+        if self.methods.is_empty() || self.systems.is_empty() {
+            return refuse("name a method and a crystal system");
+        }
+        if !(Self::LEAST_LINES..=40).contains(&self.lines) {
+            return refuse("a cell is looked for with 5 to 40 lines");
+        }
+        if self.impurities > 5 {
+            return refuse("at most 5 lines may be left over");
+        }
+        if self.zero.is_some_and(|z| !(z >= 0.0 && z.is_finite())) {
+            return refuse("the largest zero shift is a number not below zero");
+        }
+        if self.volume.is_some_and(|v| !(v > 0.0 && v.is_finite())) {
+            return refuse("the largest volume is a number above zero");
+        }
+        if !(self.merit > 0.0 && self.merit.is_finite()) {
+            return refuse("the least M(N) is a number above zero");
+        }
+        Ok(())
+    }
+}
+
 /// Where a search is.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Stage {
@@ -121,27 +147,10 @@ pub fn index(
     }) {
         return refuse("a line has a place, 1/d² and a tolerance above zero");
     }
-    if options.methods.is_empty() || options.systems.is_empty() {
-        return refuse("name a method and a crystal system");
-    }
-    if !(5..=40).contains(&options.lines) {
-        return refuse("a cell is looked for with 5 to 40 lines");
-    }
-    if options.impurities > 5 {
-        return refuse("at most 5 lines may be left over");
-    }
-    if options.zero.is_some_and(|z| !(z >= 0.0 && z.is_finite())) {
-        return refuse("the largest zero shift is a number not below zero");
-    }
-    if options.volume.is_some_and(|v| !(v > 0.0 && v.is_finite())) {
-        return refuse("the largest volume is a number above zero");
-    }
-    if !(options.merit > 0.0 && options.merit.is_finite()) {
-        return refuse("the least M(N) is a number above zero");
-    }
+    options.check()?;
     lines.sort_by(|a, b| a.q.total_cmp(&b.q));
     lines.truncate(options.lines);
-    if lines.len() < 5 {
+    if lines.len() < Options::LEAST_LINES {
         return refuse(format!(
             "a cell needs five lines at least, and there are {}",
             lines.len()

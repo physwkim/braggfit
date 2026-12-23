@@ -1,0 +1,93 @@
+//! The search for a cell in the window.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use hrpd_gui::session::{Action, Session, Subject};
+use hrpd_gui::window::Side;
+use hrpd_io::Pattern;
+use hrpd_project::Project;
+use serde_json::{Value, json};
+
+use crate::cell::counts;
+use crate::common::{Client, folder, save, setup, until};
+use crate::screen::{SIZES, Screen};
+
+const CELL: [f64; 6] = [6.60, 6.60, 5.98, 90.0, 90.0, 90.0];
+const FOREIGN: f64 = 24.9;
+
+fn measured() -> Project {
+    let mut setup = setup(6000, 1.0);
+    setup.phases.clear();
+    let two_theta = setup.data.two_theta.clone();
+    let body = |hkl: [i32; 3]| hkl.iter().sum::<i32>() % 2 == 0;
+    setup.data = Arc::new(Pattern {
+        intensity: counts(&two_theta, CELL, body, 0.03, &[FOREIGN]),
+        two_theta,
+        sigma: None,
+    });
+    Project::new(setup).unwrap()
+}
+
+/// What a client gets from the same file.
+fn by_client(input: &Path) -> Value {
+    let folder = input.parent().unwrap().to_owned();
+    let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
+    session.send(Action::Serve(0), 0, Subject::Window);
+    let client = Client::new(&until("server", || session.place().server.clone()));
+    let opened = client.call("open_project", json!({ "path": input, "base_revision": 0 }));
+    let base = opened.unwrap()["revision"].clone();
+    let found = client.call("find_peaks", json!({ "base_revision": base }));
+    let base = found.unwrap()["revision"].clone();
+    let started = client.call("index", json!({ "base_revision": base }));
+    let job = started.unwrap()["job"].clone();
+    until("cells", || {
+        let status = client.call("job_status", json!({ "job": job })).unwrap();
+        status["cells"].is_array().then_some(status)
+    })
+}
+
+#[test]
+fn a_cell_is_found_and_marks_the_peaks() {
+    let path = folder("index").join("p.json");
+    save(&measured(), &path);
+    let mut screen = Screen::opened("index", &path, SIZES[0]);
+    screen.tool("Cell from the peaks");
+    screen.settle();
+    assert!(screen.sees("Find the peaks first."));
+    screen.click("Show the peaks");
+    screen.settle();
+    assert_eq!(screen.harness.state().side, Side::Peaks);
+    screen.click("Find the peaks");
+    let count = |s: &Screen| s.session().view().snapshot.peaks("pattern").len();
+    screen.until("peaks", |s| count(s) > 10);
+    let before = screen.session().view().snapshot.revision;
+
+    screen.tool("Cell from the peaks");
+    screen.settle();
+    screen.typed("cell lines", "many");
+    screen.click("Look for the cell");
+    screen.settle();
+    assert!(screen.sees("⚠ “many” is not a whole number"));
+    screen.typed("cell lines", "20");
+    screen.click("Look for the cell");
+    screen.until("cells", |s| s.session().view().indexed().is_some());
+    screen.settle();
+    screen.picture("index");
+
+    let view = screen.session().view().clone();
+    let found = view.indexed().unwrap();
+    let best = &found.cells[0];
+    for (own, known) in best.cell.iter().zip(CELL) {
+        assert!((own - known).abs() < 0.01, "{:?}", best.cell);
+    }
+    assert_eq!(view.snapshot.revision, before);
+    let theirs = by_client(&path);
+    assert_eq!(theirs["cells"].as_array().unwrap().len(), found.cells.len());
+    assert_eq!(theirs["cells"][0]["constants"], json!(best.cell));
+    let marks = &screen.harness.state().plot.peaks;
+    let left: Vec<f64> = marks.iter().filter(|m| !m.used).map(|m| m.at).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!((left[0] - FOREIGN).abs() < 0.01, "{left:?}");
+    assert!(screen.sees("Cell 1"));
+}

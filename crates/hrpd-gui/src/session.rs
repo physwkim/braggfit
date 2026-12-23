@@ -23,8 +23,8 @@ use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
-    Author, Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search,
-    Sequence, Snapshot, azint, guarded,
+    Author, Caller, Command, End, Index, Job, JobStatus, Kind, Method, Project, ProjectError,
+    Reply, Search, Sequence, Snapshot, azint, guarded, index,
 };
 use serde_json::Value;
 
@@ -67,6 +67,7 @@ pub enum Action {
     Stage(Vec<(String, State)>, Method),
     Sequence(Sequence),
     Search(Box<Search>),
+    Index(Box<Index>),
     Open(PathBuf),
     /// A file of [`Session::rescue`], which goes once its project is saved or given up.
     Recover(PathBuf),
@@ -155,6 +156,7 @@ pub struct View {
     pub refinement: Option<JobStatus>,
     pub sequence: Option<JobStatus>,
     pub search: Option<JobStatus>,
+    pub index: Option<JobStatus>,
     pub unsaved: bool,
     pub beside: beside::Beside,
     /// `None` if a person had the last word.
@@ -174,6 +176,14 @@ pub struct Theirs {
 impl View {
     pub fn running(&self) -> Option<&JobStatus> {
         self.job.as_ref().filter(|job| job.end.is_none())
+    }
+
+    /// What the last search for a cell gave.
+    pub fn indexed(&self) -> Option<&index::Found> {
+        match &self.index.as_ref()?.end {
+            Some(End::Index { found, .. }) => Some(found),
+            _ => None,
+        }
     }
 
     pub fn steps(&self) -> Steps {
@@ -604,6 +614,7 @@ fn look(project: &Project, before: Option<&View>) -> View {
         refinement: last(Kind::Refinement),
         sequence: last(Kind::Sequence),
         search: last(Kind::Search),
+        index: last(Kind::Index),
         unsaved,
         beside,
         theirs,
@@ -930,6 +941,7 @@ impl Worker {
             }
             Action::Sequence(sequence) => return self.start(Command::Sequence(sequence), base),
             Action::Search(search) => return self.start(Command::Search(search), base),
+            Action::Index(index) => return self.start(Command::Index(index), base),
             Action::Open(path) => return self.open(&path, base),
             Action::Recover(path) => {
                 let opened = (self.reader)(From::File(&path))?;
