@@ -30,6 +30,11 @@ parameters of the chosen one on the right, and Result, History and Series open b
 refines those of its parameters that a first refinement takes, or fixes them; every parameter is in exactly one step, and the
 MCP tools list and free them by the same steps (`group`).
 
+"New…" (Ctrl+N; over MCP `new_project`) starts a refinement from data files and CIF files, without an input file. Several data
+files are one joint refinement; a run of patterns against temperature or time belongs in Series. The values of the instrument
+are kept with "Save instrument…" in a named JSON file and chosen again next time. A value that is not known stays empty (`null`
+in the file): the form names it, and does not create the refinement as long as the calculation needs it.
+
 A project saved as `.h5` is also its result, a NeXus-style HDF5 file that silx, h5py and any other HDF5 reader open: an entry for
 each pattern with the axis, observed, σ, calculated, background, difference and one curve per phase (`data`), the reflections
 of each phase, and an entry `refinement` with the values, esds, units, covariance, R values and whether the fit converged.

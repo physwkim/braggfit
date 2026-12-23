@@ -73,13 +73,24 @@ pub fn new_name(opened: Option<&Path>, rest: &str) -> String {
     format!("{stem}{rest}")
 }
 
-/// The name for a project. Nobody was asked about a file with the longer one.
+/// The name for a project.
 pub fn as_project(chosen: PathBuf) -> Result<PathBuf, String> {
-    if PROJECT.contains(&&*extension(&chosen)) {
+    named(chosen, PROJECT)
+}
+
+pub fn as_instrument(chosen: PathBuf) -> Result<PathBuf, String> {
+    named(chosen, &["json"])
+}
+
+/// With the first of the `extensions` if it has none of them. Nobody was asked about a file with
+/// the longer name.
+fn named(chosen: PathBuf, extensions: &[&str]) -> Result<PathBuf, String> {
+    if extensions.contains(&&*extension(&chosen)) {
         return Ok(chosen);
     }
     let mut name = chosen.into_os_string();
-    name.push(".h5");
+    name.push(".");
+    name.push(extensions[0]);
     let path = PathBuf::from(name);
     match path.exists() {
         true => Err(format!("{} is there already", path.display())),

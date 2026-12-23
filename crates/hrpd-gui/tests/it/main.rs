@@ -1,4 +1,5 @@
 mod common;
+mod create;
 mod energies;
 #[path = "../../../hrpd-mcp/tests/list/mod.rs"]
 mod list;

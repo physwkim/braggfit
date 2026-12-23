@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use hrpd_engine::{Experiment, Found, Member, Params, State};
 use hrpd_mcp::view::{self, Judged};
-use hrpd_mcp::{Folders, Http, Reader, Server};
+use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
 use hrpd_project::control::{Beside, Options};
+use hrpd_project::create::New;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search, Sequence,
@@ -52,6 +53,7 @@ pub enum Action {
     Sequence(Sequence),
     Search(Box<Search>),
     Open(PathBuf),
+    New(Box<New>),
     Save(PathBuf),
     Pcr(Pcr),
     Export(Export, PathBuf),
@@ -683,6 +685,7 @@ impl Worker {
             Action::Sequence(sequence) => return self.start(Command::Sequence(sequence), base),
             Action::Search(search) => return self.start(Command::Search(search), base),
             Action::Open(path) => return self.open(&path, base),
+            Action::New(new) => return self.create(&new, base),
             Action::Save(path) => {
                 let saved = self.project.execute(Command::Save { path: path.clone() });
                 if let Reply::Saved(snapshot) = saved.map_err(words)? {
@@ -721,7 +724,32 @@ impl Worker {
     }
 
     fn open(&mut self, path: &Path, base: u64) -> Result<Done, String> {
-        let opened = (self.reader)(path)?;
+        let opened = (self.reader)(From::File(path))?;
+        let done = self.take_over(opened, base, path, true)?;
+        Ok(Done {
+            words: Some(format!("opened {}", path.display())),
+            ..done
+        })
+    }
+
+    fn create(&mut self, new: &New, base: u64) -> Result<Done, String> {
+        let Created { opened, notes } = hrpd_mcp::create(new, &self.reader)?;
+        let done = self.take_over(opened, base, &new.patterns[0], false)?;
+        Ok(Done {
+            words: Some("made a new refinement, which is not saved yet".into()),
+            notes: done.notes.into_iter().chain(notes).collect(),
+            ..done
+        })
+    }
+
+    /// Puts `opened` in the place of what is open; the files beside `path` are the next offered.
+    fn take_over(
+        &mut self,
+        opened: Opened,
+        base: u64,
+        path: &Path,
+        is_project: bool,
+    ) -> Result<Done, String> {
         let search = opened.search.unwrap_or_default();
         let (form, notes) = Form::of(search, &opened.project.snapshot());
         let taken = (self.project).take_over(self.caller(base), &opened.project, true);
@@ -733,7 +761,7 @@ impl Worker {
         };
         let moved = folder != self.folder();
         self.place(|place| {
-            place.file = Some((path.to_owned(), revision));
+            place.file = is_project.then(|| (path.to_owned(), revision));
             place.folder = folder;
             place.stages = opened.stages;
             place.opened = revision;
@@ -749,7 +777,7 @@ impl Worker {
         Ok(Done {
             opened: Some(Box::new(form)),
             notes,
-            ..said(format!("opened {}", path.display()))
+            words: None,
         })
     }
 

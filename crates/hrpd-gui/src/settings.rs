@@ -12,6 +12,8 @@ use crate::words::Language;
 pub struct Settings {
     pub notation: Notation,
     pub language: Language,
+    /// Of the last new refinement, in ångströms.
+    pub wavelength: Option<f64>,
 }
 
 /// Where programs keep the settings of the person, with a folder for this one.
