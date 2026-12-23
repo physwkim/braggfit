@@ -98,7 +98,9 @@ fn input(
         parsed.map_err(|issue| format!("{}: {issue}", path.display()))
     };
     let mut input = Input::default();
-    if let Some(data) = data {
+    if pattern.list.is_some() {
+        input.list = data.map(read).transpose()?;
+    } else if let Some(data) = data {
         let format = pattern.output.item.ins;
         input.data = Some(named(data, Data::parse(&read(data)?, format))?);
     }

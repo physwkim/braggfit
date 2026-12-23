@@ -58,6 +58,7 @@ impl Display for Pcr {
             Layout::Single => {
                 for p in patterns {
                     row(f, LINE_4, |name| p.head(name).or_else(|| common(name)))?;
+                    list_weights(f, p)?;
                 }
             }
             Layout::Multi => {
@@ -77,6 +78,7 @@ impl Display for Pcr {
                 row(f, LINE_4_COMMON, common)?;
                 for p in patterns {
                     row(f, LINE_4_PATTERN, |name| p.head(name))?;
+                    list_weights(f, p)?;
                 }
                 for p in patterns {
                     line(f, p.data.iter().map(|name| &name.item))?;
@@ -101,7 +103,7 @@ impl Display for Pcr {
         for name in patterns.iter().filter_map(|p| p.points.as_ref()) {
             writeln!(f, "{}", name.item)?;
         }
-        for p in patterns {
+        for p in patterns.iter().filter(|p| p.list.is_none()) {
             let own = |name: &str| string(p.optics.item.get(name));
             match &p.flight {
                 None => row(f, Optics::LABELS, own)?,
@@ -122,6 +124,7 @@ impl Display for Pcr {
             let own = |name: &str| string(p.range.item.get(name));
             match self.layout {
                 Layout::Single => row(f, LINE_9, |name| own(name).or_else(|| common(name)))?,
+                Layout::Multi if p.list.is_some() => {}
                 Layout::Multi => row(f, Range::LABELS, own)?,
             }
         }
@@ -140,7 +143,7 @@ impl Display for Pcr {
             scattering(f, &entry.item)?;
         }
         writeln!(f, "{}", self.refined.item)?;
-        for p in patterns {
+        for p in patterns.iter().filter(|p| p.list.is_none()) {
             let shifts = match &p.flight {
                 None => p.shifts.values(),
                 Some(flight) => flight.law.values(),
@@ -168,6 +171,9 @@ impl Display for Pcr {
                 l.parameter, l.low, l.high, l.step, l.bound, l.name
             )?;
         }
+        for settings in &self.search {
+            line(f, &settings.item)?;
+        }
         for plot in patterns.iter().filter_map(|p| p.plot.as_ref()) {
             line(f, &plot.item)?;
         }
@@ -175,6 +181,13 @@ impl Display for Pcr {
             line(f, &plot.item)?;
         }
         Ok(())
+    }
+}
+
+fn list_weights(f: &mut Formatter, pattern: &Pattern) -> fmt::Result {
+    match pattern.list.as_ref().and_then(|list| list.weights.as_ref()) {
+        Some(weights) => writeln!(f, "{}", weights.item),
+        None => Ok(()),
     }
 }
 
@@ -511,7 +524,12 @@ fn rigid_atom(f: &mut Formatter, atom: &Atom) -> fmt::Result {
 
 fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
     let mut sample = c.sample.values();
-    if let Some(flight) = &c.flight {
+    if let Some(list) = &c.list {
+        coded(f, &list.domains.values())?;
+        coded_with(f, &list.extinction.values(), list.model.item)?;
+        coded(f, &c.cell.values())?;
+        coded(f, &list.half_wavelength)?;
+    } else if let Some(flight) = &c.flight {
         let own = flight.values();
         sample[1] = own[0];
         coded_with(f, &sample, c.strain_model.item)?;

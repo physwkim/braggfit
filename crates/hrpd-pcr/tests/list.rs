@@ -1,0 +1,185 @@
+//! Control files of integrated intensities.
+
+use hrpd_pcr::{Conversion, Input, Options, Pcr, convert_with};
+
+const CRYSTAL: &str = include_str!("data/list.pcr");
+const TWINNED: &str = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   \
+                       1   0   0   -90.0     3.0   1\n   \
+                       0   1   0    90.0     3.0   2\n   \
+                       0   0   2   120.0     4.0   1\n";
+const POWDER: &str = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 2\n   \
+                      1   0   0    90.0     3.0   1\n   \
+                      0   0   2   120.0     4.0   1\n";
+
+fn with(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old}");
+    text.replace(old, new)
+}
+
+fn convert(text: &str, list: Option<&str>, drop_unsupported: bool) -> Result<Conversion, String> {
+    let pcr = Pcr::parse(text).unwrap().pcr;
+    let input = Input {
+        list: list.map(str::to_owned),
+        ..Input::default()
+    };
+    let options = Options {
+        drop_unsupported,
+        ..Options::default()
+    };
+    convert_with(&pcr, &[input], &options)
+        .map_err(|issues| issues.iter().map(|issue| format!("{issue}\n")).collect())
+}
+
+fn project(text: &str, list: &str) -> toml::Table {
+    let conversion = convert(text, Some(list), false).unwrap_or_else(|reasons| panic!("{reasons}"));
+    conversion.files[0].1.parse().unwrap()
+}
+
+fn refusal(text: &str, list: &str) -> String {
+    match convert(text, Some(list), false) {
+        Ok(_) => panic!("converted"),
+        Err(reasons) => reasons,
+    }
+}
+
+fn value(project: &toml::Table, name: &str) -> f64 {
+    let entry = project["parameters"].get(name);
+    let entry = entry.unwrap_or_else(|| panic!("no {name}"));
+    entry["value"].as_float().unwrap()
+}
+
+fn is_free(project: &toml::Table, name: &str) -> bool {
+    project["parameters"][name].get("refine").is_some()
+}
+
+#[track_caller]
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1.0e-9 * b.abs(), "{a} for {b}");
+}
+
+#[test]
+fn a_list_is_read_and_written() {
+    let pcr = Pcr::parse(CRYSTAL).unwrap().pcr;
+    let again = Pcr::parse(&pcr.to_string()).unwrap().pcr;
+    assert_eq!(again.to_string(), pcr.to_string());
+    let list = again.patterns[0].list.as_ref().unwrap();
+    assert!(list.weights.as_ref().unwrap().item.contains("0.05"));
+}
+
+#[test]
+fn a_twinned_crystal_has_one_scale_and_shares() {
+    let p = project(CRYSTAL, TWINNED);
+    near(value(&p, "Oxide/scale"), 0.04);
+    near(value(&p, "Oxide/twin2"), 0.25);
+    near(value(&p, "Oxide/extinction"), 0.005);
+    near(value(&p, "pattern/half_wavelength"), 0.002);
+    for name in [
+        "Oxide/scale",
+        "Oxide/twin2",
+        "Oxide/extinction",
+        "pattern/half_wavelength",
+        "Oxide/Ni/uiso",
+    ] {
+        assert!(is_free(&p, name), "{name}");
+    }
+    let data = &p["data"];
+    assert_eq!(data["weighting"]["shelx"]["a"].as_float(), Some(0.05));
+    assert_eq!(data["weighting"]["shelx"]["b"].as_float(), Some(0.3));
+    let list = &data["intensities"];
+    assert_eq!(list["format"].as_str(), Some("fullprof"));
+    assert_eq!(list["min_over_sigma"].as_float(), Some(3.0));
+    assert_eq!(list["half_wavelength"].as_bool(), Some(true));
+}
+
+#[test]
+fn scales_of_domains_with_one_codeword_are_one_scale() {
+    let together = with(
+        CRYSTAL,
+        "       31.00       41.00 ",
+        "       31.00       30.50 ",
+    );
+    let together = with(&together, "   3.000       1.000 ", "   3.000       1.500 ");
+    let p = project(&together, TWINNED);
+    assert!(is_free(&p, "Oxide/scale"));
+    assert!(!is_free(&p, "Oxide/twin2"));
+    let one = with(
+        CRYSTAL,
+        "       31.00       41.00 ",
+        "       31.00        0.00 ",
+    );
+    let refused = refusal(&one, TWINNED);
+    assert!(refused.contains("Sc1"), "{refused}");
+    let dropped = convert(&one, Some(TWINNED), true).unwrap();
+    assert!(dropped.notes.iter().any(|note| note.item == "Sc1"));
+}
+
+#[test]
+fn powder_lines_have_half_the_factor_and_no_extinction() {
+    let refused = refusal(CRYSTAL, POWDER);
+    assert!(refused.contains("Ext1"), "{refused}");
+    assert!(refused.contains("x-Lambda/2"), "{refused}");
+    let plain = with(CRYSTAL, "  0.500      0.000", "  0.000      0.000");
+    let plain = with(&plain, "      51.00       0.00", "       0.00       0.00");
+    let plain = with(&plain, "     0.00200 ", "     0.00000 ");
+    let plain = with(&plain, "       61.00 ", "        0.00 ");
+    let p = project(&plain, POWDER);
+    near(value(&p, "Oxide/scale"), 0.015);
+    assert!(p["parameters"].get("Oxide/twin2").is_none());
+}
+
+#[test]
+fn a_partial_structure_factor() {
+    let p = project(
+        &with(CRYSTAL, "1.0   0   4   0", "1.0   0  -4   0"),
+        TWINNED,
+    );
+    let list = &p["data"]["intensities"];
+    assert_eq!(list["partial"].as_float(), Some(10.0));
+}
+
+#[test]
+fn what_a_list_cannot_say_is_refused_by_name() {
+    let missing = convert(CRYSTAL, None, false).err().unwrap();
+    assert!(missing.contains("is missing"), "{missing}");
+    let broken = refusal(CRYSTAL, "Made up\n(3i4,2f8.1,i4)\n");
+    assert!(broken.contains("the list of intensities"), "{broken}");
+    for (old, new, item) in [
+        ("1.0   0   4   0", "1.0   0   0   0", "Irf"),
+        (
+            "       1\n      51.00",
+            "       2\n      51.00",
+            "Ext-Model",
+        ),
+        ("  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ", ""),
+        ("  1.0000  3.0000", "  2.0000  3.0000", "RMua"),
+    ] {
+        let text = with(CRYSTAL, old, new);
+        match convert(&text, Some(TWINNED), false) {
+            Err(reasons) => assert!(!item.is_empty() && reasons.contains(item), "{reasons}"),
+            Ok(done) => assert!(item.is_empty() && done.notes.iter().any(|n| n.item == "RMuc")),
+        }
+    }
+}
+
+#[test]
+fn a_search_becomes_a_refinement_with_a_note() {
+    let text = with(
+        CRYSTAL,
+        "   0   0   0   0   0   1   0   0   0   0\nWGHT",
+        "   0   0   0   0   0   2   0   0   0   0\nWGHT",
+    );
+    let text = with(
+        &text,
+        "!  2Th1",
+        "!Nconfg Nsolu Num_Ref Nscalef\n   500   1   10   0\n!  2Th1",
+    );
+    let conversion = convert(&text, Some(TWINNED), false).unwrap_or_else(|r| panic!("{r}"));
+    assert!(conversion.notes.iter().any(|note| note.item == "Cry"));
+}
+
+#[test]
+fn multipole_atoms_are_refused() {
+    let text = with(CRYSTAL, "Ni      NI  ", "Ni      MULT");
+    let issue = Pcr::parse(&text).err().unwrap();
+    assert!(issue.to_string().contains("MULT"), "{issue}");
+}
