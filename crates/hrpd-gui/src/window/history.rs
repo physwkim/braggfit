@@ -93,14 +93,14 @@ impl History {
     fn compare(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
         let current = desk.view.snapshot.revision;
         let chosen = self.chosen.unwrap_or(current);
+        let source = |revision| match revision == current {
+            true => Source::Current,
+            false => Source::Revision(revision),
+        };
         ui.horizontal(|ui| {
             ui.strong(format!("Snapshot {chosen}"));
             if ui.button("Show its curves").clicked() {
-                let source = match chosen == current {
-                    true => Source::Current,
-                    false => Source::Revision(chosen),
-                };
-                desk.session.show(source);
+                desk.session.show(source(chosen));
             }
             let back = egui::Button::new("Go back to it");
             if ui.add_enabled(chosen != current, back).clicked() {
@@ -122,6 +122,12 @@ impl History {
                 }
             });
             name(ui.ctx(), response.response.id, "compare with");
+            let overlay = ui.add_enabled(against != chosen, egui::Button::new("Overlay"));
+            let overlay = overlay.on_hover_text("Draws the calculated curves of both");
+            if overlay.clicked() {
+                desk.session.show(source(chosen));
+                desk.session.overlay(Some(against));
+            }
         });
         let (Some(from), Some(to)) = (desk.view.at(against), desk.view.at(chosen)) else {
             return;

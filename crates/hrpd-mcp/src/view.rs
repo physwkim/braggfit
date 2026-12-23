@@ -478,6 +478,25 @@ pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, Str
         .collect())
 }
 
+/// Of the curves of snapshot `revision`, those that can be laid over `pattern` on `axis`.
+pub fn overlay<'a>(
+    curves: &'a [Curves],
+    revision: u64,
+    pattern: &str,
+    axis: Axis,
+) -> Result<&'a Curves, String> {
+    let found = curves.iter().find(|own| own.pattern == pattern);
+    let found = found.ok_or_else(|| format!("snapshot {revision} has no pattern {pattern}"))?;
+    match found.axis == axis {
+        true => Ok(found),
+        false => Err(format!(
+            "in snapshot {revision} {pattern} is by {}, not by {}",
+            found.axis.title(),
+            axis.title()
+        )),
+    }
+}
+
 /// As [`of_job`], with what was freed last before a refinement that did not converge.
 fn ended(project: &Project, status: &JobStatus) -> Result<Found, String> {
     let mut found = of_job(status)?;

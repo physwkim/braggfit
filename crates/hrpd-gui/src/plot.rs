@@ -7,7 +7,7 @@ use egui::{
     vec2,
 };
 use hrpd_mcp::plot::Plot;
-use hrpd_mcp::view::{Axis, MarkRow, Places, Scattering};
+use hrpd_mcp::view::{self, Axis, MarkRow, Places, Scattering};
 use hrpd_project::background::Pick;
 use rsplot::widget::chrome::axis_text;
 use rsplot::{
@@ -32,6 +32,8 @@ pub struct Colors {
     pub background: Color32,
     pub difference: Color32,
     pub magnetic: Color32,
+    /// The calculated curve of another snapshot.
+    pub other: Color32,
     pub good: Color32,
     pub notice: Color32,
     pub warning: Color32,
@@ -56,6 +58,8 @@ pub fn colors(dark: bool) -> Colors {
         background: pick(0x00b894, 0x00a888),
         difference: pick(0x666666, 0x9c9c9c),
         magnetic: pick(0x6a4ce2, 0x9887ef),
+        // Far from the other lines for every kind of colour vision; near the blue, which is dots.
+        other: pick(0x6a4ce2, 0x9887ef),
         // As words on the surface, so darker than the marks of the palette.
         good: pick(0x0a7a1b, 0x0aac23),
         notice: pick(0x1d5fbf, 0x7db0ff),
@@ -141,6 +145,7 @@ enum Series {
     Observed,
     Calculated,
     Background,
+    Other,
 }
 
 /// How much of the calculated curve between the ends of the horizontal axis is in view.
@@ -156,11 +161,17 @@ pub struct PatternPlot {
     lower: Plot1D,
     shown: Option<Arc<Shown>>,
     pub data: Observed,
+    /// The same pattern in another snapshot, by its revision.
+    pub other: Option<(u64, Observed)>,
+    /// Why there is none, although one was asked for.
+    pub no_other: Option<String>,
     places: Option<Places>,
     /// Points before which the lines are interrupted.
     breaks: Vec<usize>,
     uploaded: Option<Uploaded>,
     curves: Vec<(Series, ItemHandle)>,
+    /// Of `other`, in the curves and in the difference.
+    others: Vec<ItemHandle>,
     pub scale: Scale,
     pub pattern: usize,
     /// Name and length of the pattern whose ranges are kept.
@@ -171,7 +182,7 @@ pub struct PatternPlot {
     /// Whether the calculated curve left these ranges, which only a new curve can make it do.
     pub left_view: bool,
     next: Option<(f64, f64)>,
-    pub visible: [bool; 3],
+    pub visible: [bool; 4],
     pub drag: Drag,
     /// Where the drag that marks a region began.
     from: Option<f64>,
@@ -205,10 +216,13 @@ impl PatternPlot {
             lower,
             shown: None,
             data: Observed::default(),
+            other: None,
+            no_other: None,
             places: None,
             breaks: Vec::new(),
             uploaded: None,
             curves: Vec::new(),
+            others: Vec::new(),
             scale: Scale::default(),
             pattern: 0,
             framed: None,
@@ -216,7 +230,7 @@ impl PatternPlot {
             best: None,
             left_view: false,
             next: None,
-            visible: [true; 3],
+            visible: [true; 4],
             drag: Drag::default(),
             from: None,
             marked: None,
@@ -255,6 +269,7 @@ impl PatternPlot {
             square_root: self.scale == Scale::SquareRoot,
             job,
             revision: job.is_none().then_some(shown.snapshot.revision),
+            against: self.other.as_ref().map(|(revision, _)| *revision),
             ..Plot::default()
         };
         // The axes of a list are other quantities than its picture is asked by.
@@ -271,9 +286,10 @@ impl PatternPlot {
     }
 
     pub fn whole(&mut self) {
-        let ends = [&self.data.two_theta, &self.data.excluded.two_theta]
-            .map(|angles| angles.first().copied().zip(angles.last().copied()));
-        let ends = ends.into_iter().flatten();
+        let mut places = vec![&self.data.two_theta, &self.data.excluded.two_theta];
+        places.extend(self.other.iter().map(|(_, other)| &other.two_theta));
+        let ends = places.into_iter();
+        let ends = ends.filter_map(|angles| angles.first().copied().zip(angles.last().copied()));
         if let Some((first, last)) = ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) {
             self.zoom(first, last);
         }
@@ -301,11 +317,19 @@ impl PatternPlot {
             values.extend(&curves.calculated[window.clone()]);
             values.extend(&curves.background[window.clone()]);
         }
+        let mut differences = self.data.differences(self.scale)[window].to_vec();
+        if let Some((_, other)) = &self.other {
+            let window = picture::window(&other.two_theta, self.x.0, self.x.1);
+            differences.extend(&other.differences(self.scale)[window.clone()]);
+            if let Some(curves) = &other.calculated {
+                values.extend(&curves.calculated[window]);
+            }
+        }
         let scaled: Vec<f64> = values.iter().map(|v| self.scale.apply(*v)).collect();
         if let Some((low, high)) = picture::span(&scaled) {
             self.main.set_graph_y_limits(low, high, YAxis::Left);
         }
-        if let Some((low, high)) = picture::span(&self.difference()[window]) {
+        if let Some((low, high)) = picture::span(&differences) {
             let far = high.abs().max(low.abs());
             self.lower.set_graph_y_limits(-far, far, YAxis::Left);
         }
@@ -345,22 +369,6 @@ impl PatternPlot {
         }
     }
 
-    /// Of the curves as they are drawn, so that it is their distance on either scale.
-    fn difference(&self) -> Vec<f64> {
-        match &self.data.calculated {
-            None => vec![0.0; self.data.observed.len()],
-            Some(curves) => match self.scale {
-                Scale::Linear => curves.difference.clone(),
-                scale => {
-                    let pairs = self.data.observed.iter().zip(&curves.calculated);
-                    pairs
-                        .map(|(o, c)| scale.apply(*o) - scale.apply(*c))
-                        .collect()
-                }
-            },
-        }
-    }
-
     fn upload(&mut self, shown: &Arc<Shown>, colors: &Colors, dark: bool) {
         let wanted = Uploaded {
             shown: Arc::as_ptr(shown) as usize,
@@ -381,6 +389,22 @@ impl PatternPlot {
             None => Observed::of(&shown.snapshot, &member.name).unwrap_or_default(),
         }
         .against(self.scale);
+        let other = shown.overlay.as_ref().zip(shown.wanted.against);
+        let other = other.map(|(overlay, revision)| {
+            let overlay = overlay.as_ref().map_err(String::clone)?;
+            let (name, axis) = (&member.name, self.data.axis);
+            let curves = view::overlay(&overlay.curves, revision, name, axis)?;
+            let data = Observed::with(curves, &overlay.snapshot, name).against(self.scale);
+            Ok::<_, String>((revision, data))
+        });
+        let before_it = self.other.as_ref().map(|(revision, _)| *revision);
+        (self.other, self.no_other) = match other {
+            None => (None, None),
+            Some(Ok(other)) => (Some(other), None),
+            Some(Err(reason)) => (None, Some(reason)),
+        };
+        let laid = self.other.as_ref().map(|(revision, _)| *revision);
+        let laid = laid.is_some() && laid != before_it;
         let params = &shown.snapshot.params;
         self.places = Places::of(&member.setup, params, &member.name).ok();
         let against = self.data.is_against();
@@ -400,6 +424,7 @@ impl PatternPlot {
         self.main.clear();
         self.lower.clear();
         self.curves.clear();
+        self.others.clear();
         let x = picture::broken(&self.data.two_theta, &self.breaks);
         let scale = self.scale;
         let drawn = |values: &[f64]| {
@@ -422,6 +447,33 @@ impl PatternPlot {
             spec.symbol_size = if against { 5.0 } else { 3.0 };
             self.curves
                 .push((Series::Observed, self.main.add_curve_spec(spec)));
+        }
+        if let Some((_, other)) = &self.other {
+            let breaks = match against {
+                true => Vec::new(),
+                false => picture::breaks(&other.two_theta, &other.excluded.regions),
+            };
+            let x = picture::broken(&other.two_theta, &breaks);
+            let values = match (&other.calculated, against) {
+                (Some(curves), false) => &curves.calculated,
+                _ => &other.observed,
+            };
+            let values: Vec<f64> = values.iter().map(|v| scale.apply(*v)).collect();
+            let differences = other.differences(scale);
+            for (plot, values, width) in [
+                (&mut self.main, values, 1.5),
+                (&mut self.lower, differences, 1.0),
+            ] {
+                let values = picture::broken(&values, &breaks);
+                let mut spec = CurveSpec::new(&x, &values, colors.other);
+                spec.line_width = width;
+                if against {
+                    spec.line_style = LineStyle::None;
+                    spec.symbol = Some(Symbol::Circle);
+                    spec.symbol_size = 4.0;
+                }
+                self.others.push(plot.add_curve_spec(spec));
+            }
         }
         if let Some(curves) = &self.data.calculated {
             for (series, values, color, width) in [
@@ -446,7 +498,7 @@ impl PatternPlot {
                 spec.line_width = width;
                 self.curves.push((series, self.main.add_curve_spec(spec)));
             }
-            let difference = picture::broken(&self.difference(), &self.breaks);
+            let difference = picture::broken(&self.data.differences(scale), &self.breaks);
             let mut spec = CurveSpec::new(&x, &difference, colors.difference);
             spec.line_width = 1.0;
             if against {
@@ -472,7 +524,7 @@ impl PatternPlot {
         if self.framed != framed || against && rescaled {
             self.framed = framed;
             self.whole();
-        } else if rescaled || bare && self.data.calculated.is_some() {
+        } else if rescaled || laid || bare && self.data.calculated.is_some() {
             self.fit_height();
         }
     }
@@ -498,6 +550,12 @@ impl PatternPlot {
         for (series, handle) in &self.curves {
             let visible = self.visible[*series as usize];
             self.main.set_item_visible(*handle, visible);
+        }
+        for (plot, handle) in [&mut self.main, &mut self.lower]
+            .into_iter()
+            .zip(&self.others)
+        {
+            plot.set_item_visible(*handle, self.visible[Series::Other as usize]);
         }
         let none = Vec::new();
         let marks = shown.marks.get(self.pattern);
@@ -594,6 +652,11 @@ impl PatternPlot {
                 }
                 let d = self.places.as_ref().and_then(|p| p.spacing(angle));
                 self.readout = picture::read(&self.data, marks, d, angle);
+                if let Some((revision, other)) = &self.other
+                    && let Some(value) = other.calculated_at(angle)
+                {
+                    self.readout += &format!("   in snapshot {revision} {value:.1}");
+                }
             } else {
                 self.readout.clear();
             }
@@ -616,7 +679,7 @@ impl PatternPlot {
         let Some((part, pointer)) = hovered else {
             return;
         };
-        let differences = self.difference();
+        let differences = self.data.differences(self.scale);
         let place = |part: usize, index: usize| {
             let value = match part {
                 0 => self.scale.apply(self.data.observed[index]),

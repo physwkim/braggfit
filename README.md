@@ -51,6 +51,9 @@ Over MCP they are the part `points` of the background in `set_model`.
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 
+"Overlay" beside a line of History lays the calculated curve of that snapshot, and its difference, under those that are
+shown. `plot` does the same with `against`.
+
 A project saved as `.h5` is also its result, a NeXus-style HDF5 file that silx, h5py and any other HDF5 reader open: an entry for
 each pattern with the axis, observed, σ, calculated, background, difference and one curve per phase (`data`), the reflections
 of each phase, and an entry `refinement` with the values, esds, units, covariance, R values and whether the fit converged.

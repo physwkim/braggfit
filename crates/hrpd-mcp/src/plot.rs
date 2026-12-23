@@ -14,7 +14,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
 use crate::curves::{MarkRow, Scattering};
-use crate::view::{curves, job_status, mark_rows, of_job, one, shown};
+use crate::view::{curves, job_status, mark_rows, of_job, one, overlay, shown};
 
 const INK: [u8; 3] = [0x19, 0x19, 0x19];
 const SECOND_INK: [u8; 3] = [0x66, 0x66, 0x66];
@@ -24,6 +24,8 @@ const OBSERVED: [u8; 3] = [0x25, 0x7d, 0xe0];
 const CALCULATED: [u8; 3] = [0xf4, 0x72, 0x30];
 const BACKGROUND: [u8; 3] = [0x00, 0xb8, 0x94];
 const MAGNETIC: [u8; 3] = [0x6a, 0x4c, 0xe2];
+/// Far from the other lines for every kind of colour vision; near the blue, which is dots.
+const OTHER: [u8; 3] = MAGNETIC;
 
 const TEXT: f32 = 15.0;
 const LEFT: f32 = 110.0;
@@ -48,12 +50,22 @@ struct Figure<'a> {
     calculated: &'a [f64],
     background: &'a [f64],
     marks: &'a [MarkRow],
+    /// Of another snapshot, drawn below that of this one.
+    other: Option<Other<'a>>,
     /// Square roots of the intensities, which show weak peaks beside strong ones.
     square_root: bool,
     /// The lowest and highest intensity in the picture; chosen for the curves if left out.
     heights: Option<[f64; 2]>,
     width: u32,
     height: u32,
+}
+
+#[derive(Debug)]
+struct Other<'a> {
+    name: String,
+    two_theta: &'a [f64],
+    observed: &'a [f64],
+    calculated: &'a [f64],
 }
 
 /// What is drawn, in the order of drawing. A PNG and an SVG are made of the same shapes.
@@ -428,6 +440,8 @@ pub struct Plot {
     pub job: Option<u64>,
     /// This snapshot. Without `job` and `revision` it is the current one.
     pub revision: Option<u64>,
+    /// Also draws the calculated curve of this snapshot, and its difference from the data.
+    pub against: Option<u64>,
     /// In pixels, 480 to 3000.
     pub width: Option<u32>,
     /// In pixels, 400 to 3000, to which the rows of the reflection marks are added.
@@ -518,6 +532,36 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
         1 => title,
         _ => format!("{}, {title}", curves.pattern),
     };
+    let beside = match asked.against {
+        None => None,
+        Some(revision) => Some((
+            revision,
+            self::curves(project, &*shown(project, Some(revision))?)?,
+        )),
+    };
+    let other = match &beside {
+        None => None,
+        Some((revision, all)) => {
+            let own = overlay(all, *revision, &curves.pattern, curves.axis)?;
+            let start = own.two_theta.partition_point(|t| *t < range[0]);
+            let end = own.two_theta.partition_point(|t| *t <= range[1]);
+            if end < start + 2 {
+                return Err(format!(
+                    "snapshot {revision} has fewer than two points in this range"
+                ));
+            }
+            Some(Other {
+                name: format!("snapshot {revision}"),
+                two_theta: &own.two_theta[start..end],
+                observed: &own.observed[start..end],
+                calculated: &own.calculated[start..end],
+            })
+        }
+    };
+    let title = match &other {
+        None => title,
+        Some(other) => format!("{title} against {}", other.name),
+    };
     let figure = Figure {
         title: &title,
         range,
@@ -527,6 +571,7 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
         calculated: &curves.calculated[start..end],
         background: &curves.background[start..end],
         marks: &rows,
+        other,
         square_root: asked.square_root,
         heights: asked.intensities,
         width,
@@ -541,6 +586,16 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
         ),
         revision: snapshot.revision,
     })
+}
+
+/// The lengths of the lines through these points, which stop where data are left out.
+fn runs(two_theta: &[f64]) -> Vec<usize> {
+    let steps = two_theta.windows(2).map(|pair| pair[1] - pair[0]);
+    let mut steps: Vec<f64> = steps.collect();
+    let middle = two_theta.len() / 2 - 1;
+    let usual = *steps.select_nth_unstable_by(middle, f64::total_cmp).1;
+    let runs = two_theta.chunk_by(|a, b| b - a <= 10.0 * usual);
+    runs.map(<[f64]>::len).collect()
 }
 
 /// The file of a figure.
@@ -578,11 +633,17 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     let difference_top = bottom - DIFFERENCE;
     let marks_top = difference_top - TITLE - marks;
     let is_list = figure.axis == Axis::Number;
-    let places: Vec<f64> = match is_list {
-        true => figure.calculated.iter().map(|v| root(*v)).collect(),
-        false => figure.two_theta.to_vec(),
+    let places = |two_theta: &[f64], calculated: &[f64]| -> Vec<f64> {
+        match is_list {
+            true => calculated.iter().map(|v| root(*v)).collect(),
+            false => two_theta.to_vec(),
+        }
     };
+    let own = places(figure.two_theta, figure.calculated);
+    let other =
+        (figure.other.as_ref()).map(|other| (other, places(other.two_theta, other.calculated)));
     let curves = figure.observed.iter().chain(figure.calculated);
+    let curves = curves.chain(other.iter().flat_map(|(other, _)| other.calculated));
     let (mut low, mut high) = (f64::MAX, f64::MIN);
     for value in curves.chain(figure.background).map(|v| root(*v)) {
         (low, high) = (low.min(value), high.max(value));
@@ -604,7 +665,10 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     };
     let x = match is_list {
         true => {
-            let ends = places.iter().fold([f64::MAX, f64::MIN], |[low, high], v| {
+            let all = own
+                .iter()
+                .chain(other.iter().flat_map(|(_, places)| places));
+            let ends = all.fold([f64::MAX, f64::MIN], |[low, high], v| {
                 [low.min(*v), high.max(*v)]
             });
             let margin = (0.02 * (ends[1] - ends[0]))
@@ -622,10 +686,18 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
         }
         false => x,
     };
-    let differences: Vec<f64> = (figure.observed.iter().zip(figure.calculated))
-        .map(|(o, c)| o - c)
-        .collect();
-    let largest = differences.iter().fold(1e-9_f64, |a, b| a.max(b.abs()));
+    let distance = |observed: &[f64], calculated: &[f64]| -> Vec<f64> {
+        let pairs = observed.iter().zip(calculated);
+        pairs.map(|(o, c)| o - c).collect()
+    };
+    let differences = distance(figure.observed, figure.calculated);
+    let others = other.map(|(other, places)| {
+        let differences = distance(other.observed, other.calculated);
+        (other, places, differences)
+    });
+    let all = differences.iter();
+    let all = all.chain(others.iter().flat_map(|(_, _, differences)| differences));
+    let largest = all.fold(1e-9_f64, |a, b| a.max(b.abs()));
     let difference = Scale {
         values: [-1.08 * largest, 1.08 * largest],
         pixels: [bottom, difference_top],
@@ -656,20 +728,12 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
         canvas.line([(LEFT, floor), (width - RIGHT, floor)], AXIS, 1.0);
     }
 
-    let points = |scale: Scale, values: Vec<f64>| -> Vec<(f32, f32)> {
+    let at = |places: &[f64], scale: Scale, values: Vec<f64>| -> Vec<(f32, f32)> {
         let pairs = places.iter().zip(values);
         pairs.map(|(t, v)| (x.at(*t), scale.at(v))).collect()
     };
-    // Lines stop where data are left out.
-    let mut steps: Vec<f64> = (figure.two_theta.windows(2))
-        .map(|pair| pair[1] - pair[0])
-        .collect();
-    let usual = *steps
-        .select_nth_unstable_by(figure.two_theta.len() / 2 - 1, f64::total_cmp)
-        .1;
-    let runs: Vec<usize> = (figure.two_theta.chunk_by(|a, b| b - a <= 10.0 * usual))
-        .map(<[f64]>::len)
-        .collect();
+    let points = |scale: Scale, values: Vec<f64>| at(&own, scale, values);
+    let runs = runs(figure.two_theta);
     if figure.heights.is_some() {
         let area = Rect::from_ltrb(LEFT, TOP, width - RIGHT, y.pixels[0]);
         canvas.shapes.push(Shape::Clip(area));
@@ -680,9 +744,16 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
         canvas.runs(&background, &runs, BACKGROUND, 2.0);
     }
     let observed = points(y, rooted(figure.observed));
+    if let (false, Some((other, places, _))) = (is_list, &others) {
+        let calculated = at(places, y, rooted(other.calculated));
+        canvas.runs(&calculated, &self::runs(other.two_theta), OTHER, 1.5);
+    }
     if is_list {
         let ends = [x.values[0].max(y.values[0]), x.values[1].min(y.values[1])];
         canvas.line(ends.map(|v| (x.at(v), y.at(v))), CALCULATED, 1.5);
+        if let Some((other, places, _)) = &others {
+            canvas.dots(at(places, y, rooted(other.observed)), OTHER, 2.5);
+        }
         canvas.dots(observed, OBSERVED, 2.5);
     } else {
         canvas.dots(observed, OBSERVED, 2.0);
@@ -694,6 +765,15 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     }
     let zero = difference.at(0.0);
     canvas.line([(LEFT, zero), (width - RIGHT, zero)], AXIS, 1.0);
+    let beside = others.map(|(other, places, differences)| {
+        let name = other.name.clone();
+        let points = at(&places, difference, differences);
+        match is_list {
+            true => canvas.dots(points, OTHER, 2.0),
+            false => canvas.runs(&points, &self::runs(other.two_theta), OTHER, 1.2),
+        }
+        name
+    });
     match is_list {
         true => canvas.dots(points(difference, differences), INK, 2.0),
         false => canvas.runs(&points(difference, differences), &runs, INK, 1.2),
@@ -730,11 +810,12 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
         SECOND_INK,
     );
     let mut pen = width - RIGHT;
-    for (name, color) in [
+    let named = beside.iter().map(|name| (&**name, OTHER));
+    for (name, color) in named.chain([
         ("background", BACKGROUND),
         ("calculated", CALCULATED),
         ("observed", OBSERVED),
-    ] {
+    ]) {
         let name = match (is_list, name) {
             (true, "background") => continue,
             (true, "calculated") => "observed = calculated",
@@ -744,7 +825,9 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
         canvas.text(name, pen, 52.0, SECOND_INK);
         pen -= 8.0;
         match name {
-            "observed" => canvas.dots([(pen - 10.0, 47.0)], color, 4.0),
+            _ if name == "observed" || is_list && color == OTHER => {
+                canvas.dots([(pen - 10.0, 47.0)], color, 4.0)
+            }
             _ => canvas.line([(pen - 20.0, 47.0), (pen, 47.0)], color, 2.0),
         }
         pen -= 40.0;
@@ -790,6 +873,7 @@ mod tests {
                 calculated: &[1.0, 2.0],
                 background: &[0.0, 0.0],
                 marks,
+                other: None,
                 square_root: false,
                 heights: None,
                 width: 640,
