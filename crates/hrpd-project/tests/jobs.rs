@@ -224,9 +224,11 @@ fn values_given_for_the_files_are_in_the_results_and_in_the_table() {
     let text = refused(given("temperature", &[300.0, f64::NAN, 280.0]));
     assert!(text.contains("value 2 of temperature"), "{text}");
     assert!(refused(given(" ", &[1.0, 2.0, 3.0])).contains("need a name"));
-    let mut taken = given("file", &[1.0, 2.0, 3.0]);
-    taken.x_axis.as_mut().unwrap().unit = None;
-    assert!(refused(taken).contains("another name"));
+    for name in ["file", "message"] {
+        let mut taken = given(name, &[1.0, 2.0, 3.0]);
+        taken.x_axis.as_mut().unwrap().unit = None;
+        assert!(refused(taken).contains("another name"), "{name}");
+    }
 
     let status = run(&project, given("temperature", &[300.0, 290.0, 280.0]));
     let values = status.files.iter().map(|file| file.x.as_ref().unwrap().1);

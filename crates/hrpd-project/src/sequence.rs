@@ -96,7 +96,7 @@ impl XAxis {
             .iter()
             .flat_map(|file| quantities(file).unwrap_or_default());
         let mut taken = of_files.map(|quantity| quantity.to_string());
-        if COLUMNS.contains(&&*own) || taken.any(|name| name == own) {
+        if own == MESSAGE || COLUMNS.contains(&&*own) || taken.any(|name| name == own) {
             return Err(format!(
                 "the table has {own} already: give the values for the x axis another name"
             ));
@@ -520,6 +520,8 @@ const COLUMNS: [&str; 11] = [
     "Rwp_over_lowest",
     "warning",
 ];
+/// The last column.
+const MESSAGE: &str = "message";
 
 /// The entry of the HDF5 file.
 const ENTRY: &str = "sequence";
@@ -612,7 +614,7 @@ impl Table {
         for name in table.columns() {
             names.extend([name.clone(), format!("{name} esd")]);
         }
-        names.push("message".into());
+        names.push(MESSAGE.into());
         table.line(&names)?;
         Ok(table)
     }
