@@ -211,13 +211,14 @@ pub fn widths(setting: &Setting, links: &mut Links, log: &mut Log) {
             links.refine(&name, added, beside(whole), log);
         }
     }
-    let alone: [(&str, &str, Field); 6] = [
+    let alone: [(&str, &str, Field); 7] = [
         ("sigma0", "Sigma-0", |p| p.sigma0),
         ("gamma0", "Gamma-0", |p| p.gamma0),
         ("alpha0", "alph0", |p| p.alph0),
         ("alpha1", "alph1", |p| p.alph1),
         ("beta0", "beta0", |p| p.beta0),
         ("beta1", "beta1", |p| p.beta1),
+        ("betaQ", "betaQ", |p| p.beta_q),
     ];
     for (name, label, of) in alone {
         let param = common(setting, label, of, log);
@@ -225,13 +226,20 @@ pub fn widths(setting: &Setting, links: &mut Links, log: &mut Log) {
     }
     for member in &setting.phases {
         let own = profile(member.contribution);
-        for (label, param) in [
-            ("Sigma-Q", own.sigma_q),
-            ("alphQ", own.alph_q),
-            ("betaQ", own.beta_q),
+        for (label, param, reason) in [
+            (
+                "Sigma-Q",
+                own.sigma_q,
+                "adds Sigma-Q·d to the variance; the sigmaQ of a project is divided by d²",
+            ),
+            (
+                "alphQ",
+                own.alph_q,
+                "adds alphQ/√d to the rise, a term the engine does not have",
+            ),
         ] {
             if is_active(param) {
-                log.drop(param.line, label, "a term the engine does not have");
+                log.drop(param.line, label, reason);
             }
         }
     }

@@ -282,6 +282,28 @@ fn single_reflections_of_a_bank_have_widths_in_time() {
 }
 
 #[test]
+fn the_fall_has_a_term_in_1_over_d_squared() {
+    let mut text = BANKS.to_owned();
+    for (old, new) in [
+        (
+            "    0.010000    0.000000    0.000000",
+            "    0.010000    0.000000   -0.002000",
+        ),
+        (
+            "      101.00        0.00        0.00        0.00",
+            "      101.00        0.00        0.00      141.00",
+        ),
+        ("      13    !", "      14    !"),
+    ] {
+        text = with(&text, old, new);
+    }
+    let p = project(&text);
+    p.is("p1/betaQ", -0.002);
+    assert!(p.is_free("p1/betaQ"));
+    p.is("p2/betaQ", 0.0);
+}
+
+#[test]
 fn terms_without_a_counterpart_are_left_out_on_request() {
     let sigma = "        2.0000        0.0000        5.0000";
     let pulse = "    0.010000    0.000000    0.000000";
@@ -292,7 +314,6 @@ fn terms_without_a_counterpart_are_left_out_on_request() {
             "Sigma-Q",
         ),
         (pulse, "    0.010000    0.100000    0.000000", "alphQ"),
-        (pulse, "    0.010000    0.000000    0.100000", "betaQ"),
         (
             "   50.000        0.0000",
             "   50.000       -3.0000",
