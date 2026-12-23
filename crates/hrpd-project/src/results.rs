@@ -504,6 +504,12 @@ pub(crate) fn program() -> Group {
     process
 }
 
+pub(crate) fn process(method: Method) -> Group {
+    let mut process = program();
+    process.field("method", Data::Text(called(method).into()));
+    process
+}
+
 fn called(method: Method) -> &'static str {
     match method {
         Method::Rietveld => "Rietveld",

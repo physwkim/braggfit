@@ -6,13 +6,16 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hrpd_engine::{Control, EngineError, Experiment, Outcome, Params, State, Status};
+use hrpd_engine::{Control, EngineError, Experiment, Outcome, Params, RFactors, State, Status};
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
 use crate::guard::guarded;
 use crate::job::End;
-use crate::{Method, ProjectError, Report, Snapshot, UNEXPLAINED, refined};
+use crate::nexus::{self, Data, Group};
+use crate::{
+    Method, ProjectError, Report, Snapshot, UNEXPLAINED, container, refined, results, units,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,7 +26,8 @@ pub struct Sequence {
     /// Each is cut to the range of the data it replaces.
     pub files: Vec<PathBuf>,
     pub start: Start,
-    /// CSV file with a line for each file, written as soon as this is done.
+    /// CSV file with a line for each file, written as soon as this is done. At the end the same
+    /// goes into an HDF5 file at [`Sequence::beside`].
     pub table: Option<PathBuf>,
 }
 
@@ -60,6 +64,13 @@ pub struct FileFit {
 }
 
 impl Sequence {
+    /// The HDF5 file that is made with `table`. Its name is not the one that a project gets.
+    #[must_use]
+    pub fn beside(table: &Path) -> PathBuf {
+        let stem = table.file_stem().unwrap_or_default().to_string_lossy();
+        table.with_file_name(format!("{stem}-sequence.h5"))
+    }
+
     /// The position of the pattern that takes the files.
     fn member(&self, experiment: &Experiment) -> Result<usize, ProjectError> {
         let refuse = |reason: String| Err(ProjectError::Refused(reason));
@@ -79,14 +90,22 @@ impl Sequence {
             return Err(ProjectError::Refused("a sequence needs files".into()));
         }
         if let Some(table) = &self.table {
+            let refuse = |path: &Path, reason: &str| {
+                let text = format!("{} {reason}", path.display());
+                Err(ProjectError::Refused(text))
+            };
             let real = |path: &Path| path.canonicalize().ok();
-            if real(table)
-                .is_some_and(|table| self.files.iter().any(|f| real(f) == Some(table.clone())))
-            {
-                return Err(ProjectError::Refused(format!(
-                    "{} is one of the files to refine",
-                    table.display()
-                )));
+            let beside = Self::beside(table);
+            for made in [table, &beside] {
+                let own = real(made);
+                if own.is_some() && self.files.iter().any(|file| real(file) == own) {
+                    return refuse(made, "is one of the files to refine");
+                }
+            }
+            let filled = beside.metadata().is_ok_and(|file| file.len() > 0);
+            if filled && !container::has_group(&beside, ENTRY) {
+                let reason = "goes with the table, but there is a file of another kind already";
+                return refuse(&beside, reason);
             }
         }
         Ok(())
@@ -110,14 +129,31 @@ impl Sequence {
                 Err(error) => return End::Failed(error.to_string()),
             }
         }
-        let mut broken = None;
+        let cancelled = self.each(snapshot, member, control, fit, |result| {
+            if let Some(table) = &mut table {
+                table.add(&result, &self.files);
+            }
+            report(result);
+        });
+        End::Sequence {
+            cancelled,
+            table: table.and_then(|table| table.finish(snapshot)),
+        }
+    }
+
+    /// Whether it was cancelled.
+    fn each(
+        &self,
+        snapshot: &Snapshot,
+        member: usize,
+        control: &Control,
+        fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
+        mut report: impl FnMut(FileResult),
+    ) -> bool {
         let mut last: Option<(usize, Snapshot)> = None;
         for (index, path) in self.files.iter().enumerate() {
             if control.is_cancelled() {
-                return End::Sequence {
-                    cancelled: true,
-                    table: broken,
-                };
+                return true;
             }
             let (start, from) = match (&last, self.start) {
                 (Some((position, from)), Start::Last) => (Some(*position), from),
@@ -131,10 +167,7 @@ impl Sequence {
             let end = match result {
                 Err(reason) => FileEnd::Failed(reason),
                 Ok((_, outcome)) if outcome.status == Status::Cancelled => {
-                    return End::Sequence {
-                        cancelled: true,
-                        table: broken,
-                    };
+                    return true;
                 }
                 Ok((from, outcome)) => {
                     let fitted = FileFit {
@@ -155,18 +188,9 @@ impl Sequence {
                 start,
                 end,
             };
-            if let Some(open) = &mut table
-                && let Err(error) = open.add(&result, &self.files)
-            {
-                broken = Some(error.to_string());
-                table = None;
-            }
             report(result);
         }
-        End::Sequence {
-            cancelled: false,
-            table: broken,
-        }
+        false
     }
 }
 
@@ -187,12 +211,34 @@ fn with_data(from: &Snapshot, member: usize, path: &Path) -> Result<Snapshot, St
     Ok(next)
 }
 
+/// The entry of the HDF5 file.
+const ENTRY: &str = "sequence";
+
+/// With its esd.
+type Measured = Option<(f64, Option<f64>)>;
+
 struct Table {
     file: File,
     path: PathBuf,
+    method: Method,
     values: Vec<String>,
     /// Pattern and phase.
     fractions: Vec<(String, String)>,
+    done: Vec<Row>,
+    /// Why the CSV file ends early.
+    broken: Option<String>,
+}
+
+/// What became of one file.
+struct Row {
+    file: String,
+    result: &'static str,
+    started_from: String,
+    /// The number of iterations and the R values.
+    fit: Option<(usize, RFactors)>,
+    /// Those of the parameters and then of the fractions, none without a fit.
+    values: Vec<Measured>,
+    message: String,
 }
 
 impl Table {
@@ -221,20 +267,27 @@ impl Table {
         ]
         .map(str::to_owned)
         .into();
-        let columns = values.iter().cloned();
-        let columns = columns.chain(fractions.iter().map(|(p, f)| format!("{p}/{f}/fraction")));
-        for name in columns {
-            names.extend([name.clone(), format!("{name} esd")]);
-        }
-        names.push("message".into());
         let mut table = Self {
             file: File::create(path).map_err(ProjectError::io(path))?,
             path: path.to_owned(),
+            method,
             values,
             fractions,
+            done: Vec::new(),
+            broken: None,
         };
+        for name in table.columns() {
+            names.extend([name.clone(), format!("{name} esd")]);
+        }
+        names.push("message".into());
         table.line(&names)?;
         Ok(table)
+    }
+
+    fn columns(&self) -> Vec<String> {
+        let fractions = self.fractions.iter();
+        let fractions = fractions.map(|(pattern, phase)| format!("{pattern}/{phase}/fraction"));
+        self.values.iter().cloned().chain(fractions).collect()
     }
 
     fn line(&mut self, fields: &[String]) -> Result<(), ProjectError> {
@@ -252,10 +305,16 @@ impl Table {
         written.map_err(ProjectError::io(&self.path))
     }
 
-    fn add(&mut self, result: &FileResult, files: &[PathBuf]) -> Result<(), ProjectError> {
-        let start = result
-            .start
-            .map_or_else(|| "snapshot".into(), |i| files[i].display().to_string());
+    fn add(&mut self, result: &FileResult, files: &[PathBuf]) {
+        let row = self.row(result, files);
+        if self.broken.is_none() {
+            let written = self.line(&row.fields());
+            self.broken = written.err().map(|error| error.to_string());
+        }
+        self.done.push(row);
+    }
+
+    fn row(&self, result: &FileResult, files: &[PathBuf]) -> Row {
         let (kind, fit, message) = match &result.end {
             FileEnd::Accepted(fit) => ("accepted", Some(fit), String::new()),
             FileEnd::Rejected(fit) => {
@@ -270,34 +329,140 @@ impl Table {
             }
             FileEnd::Failed(reason) => ("failed", None, reason.clone()),
         };
-        let mut fields = vec![result.path.display().to_string(), kind.into(), start];
-        let pair = |value: f64, esd: Option<f64>| {
-            [
-                value.to_string(),
-                esd.map_or_else(String::new, |esd| esd.to_string()),
-            ]
-        };
-        if let Some(FileFit { report, .. }) = fit {
-            let f = &report.factors;
-            fields.push(report.iterations.to_string());
-            fields.extend(
-                [100.0 * f.rp, 100.0 * f.rwp, 100.0 * f.rexp, f.chi2].map(|v| v.to_string()),
-            );
-            for name in &self.values {
-                let found = report.values.iter().find(|value| value.name == *name);
-                fields.extend(found.map_or_else(Default::default, |v| pair(v.value, v.esd)));
-            }
-            for (pattern, phase) in &self.fractions {
-                let mut patterns = report.patterns.iter().filter(|p| p.name == *pattern);
-                let found = patterns.find_map(|p| p.fractions.iter().find(|f| f.phase == *phase));
-                fields.extend(found.map_or_else(Default::default, |f| pair(f.value, f.esd)));
-            }
-        } else {
-            let empty = 5 + 2 * (self.values.len() + self.fractions.len());
-            fields.resize(fields.len() + empty, String::new());
+        let report = fit.map(|fit| &fit.report);
+        let values = self.values.iter().map(|name| {
+            let found = report?.values.iter().find(|value| value.name == *name)?;
+            Some((found.value, found.esd))
+        });
+        let fractions = self.fractions.iter().map(|(pattern, phase)| {
+            let mut patterns = report?.patterns.iter().filter(|p| p.name == *pattern);
+            let found = patterns.find_map(|p| p.fractions.iter().find(|f| f.phase == *phase))?;
+            Some((found.value, found.esd))
+        });
+        Row {
+            file: result.path.display().to_string(),
+            result: kind,
+            started_from: result
+                .start
+                .map_or_else(|| "snapshot".into(), |i| files[i].display().to_string()),
+            fit: report.map(|report| (report.iterations, report.factors)),
+            values: values.chain(fractions).collect(),
+            message,
         }
-        fields.push(message);
-        self.line(&fields)
+    }
+
+    /// Makes the HDF5 file. What went wrong, there or with the CSV file.
+    fn finish(self, snapshot: &Snapshot) -> Option<String> {
+        let beside = Sequence::beside(&self.path);
+        let made = crate::file::replace(&beside, |new| {
+            let made = guarded(|| {
+                let file = container::create(new)?;
+                nexus::write_root(&file, &[self.entry(snapshot)])
+                    .and_then(|()| file.close())
+                    .map_err(|error| error.to_string())
+            });
+            made.map_err(|reason| ProjectError::File {
+                path: beside.display().to_string(),
+                reason: format!("not written: {reason}"),
+            })
+        });
+        let reasons = [self.broken, made.err().map(|error| error.to_string())];
+        let reasons: Vec<String> = reasons.into_iter().flatten().collect();
+        (!reasons.is_empty()).then(|| reasons.join("; "))
+    }
+
+    fn entry(&self, snapshot: &Snapshot) -> Group {
+        let texts = |of: fn(&Row) -> &str| {
+            let texts = self.done.iter().map(|row| of(row).to_owned());
+            Data::Texts(texts.collect())
+        };
+        let numbers = |of: &dyn Fn(&Row) -> Option<f64>| {
+            let numbers = self.done.iter().map(|row| of(row).unwrap_or(f64::NAN));
+            Data::Numbers(numbers.collect())
+        };
+        let mut entry = Group::new(ENTRY, "NXentry");
+        entry.attribute("default", "data");
+        entry.field(
+            "title",
+            Data::Text("one model refined against file after file".into()),
+        );
+        entry.add(results::process(self.method));
+
+        let mut data = Group::new("data", "NXdata");
+        data.attribute("axes", vec!["number".to_owned()]);
+        let about = "position of the file in the sequence, from 1";
+        let about = vec![("long_name", about.into())];
+        data.described(
+            "number",
+            Data::Counts((1..=self.done.len() as u64).collect()),
+            about,
+        );
+        let mut names = Vec::new();
+        for (index, column) in self.columns().iter().enumerate() {
+            let name = data.free_name(column);
+            let mut about = vec![("long_name", column.clone())];
+            let unit = match index < self.values.len() {
+                true => units::unit(&snapshot.experiment, column).unwrap_or_default(),
+                false => "",
+            };
+            if !unit.is_empty() {
+                about.push(("units", unit.into()));
+            }
+            let own = |row: &Row| row.values[index];
+            data.described(&name, numbers(&|row| Some(own(row)?.0)), about);
+            let esds = numbers(&|row| own(row)?.1);
+            data.field(&format!("{name}_errors"), esds);
+            names.push(name);
+        }
+        let shown = names.split_first();
+        if let Some((first, others)) = shown {
+            data.attribute("signal", first.clone());
+            data.attribute("auxiliary_signals", others.to_vec());
+        }
+        entry.add(data);
+
+        let mut files = Group::new("files", "NXcollection");
+        files.attribute("description", "one line for each file in every column");
+        files.field("file", texts(|row| &row.file));
+        files.field("result", texts(|row| row.result));
+        files.field("started_from", texts(|row| &row.started_from));
+        files.field("message", texts(|row| &row.message));
+        let of = |factor: fn(&RFactors) -> f64| numbers(&|row| Some(factor(&row.fit.as_ref()?.1)));
+        files.field(
+            "iterations",
+            numbers(&|row| Some(row.fit.as_ref()?.0 as f64)),
+        );
+        let about = || vec![("description", "as a fraction, not in percent".into())];
+        files.described("Rp", of(|factors| factors.rp), about());
+        files.described("Rwp", of(|factors| factors.rwp), about());
+        files.described("Rexp", of(|factors| factors.rexp), about());
+        files.field("chi2", of(|factors| factors.chi2));
+        entry.add(files);
+        entry
+    }
+}
+
+impl Row {
+    fn fields(&self) -> Vec<String> {
+        let mut fields = vec![
+            self.file.clone(),
+            self.result.to_owned(),
+            self.started_from.clone(),
+        ];
+        match &self.fit {
+            Some((iterations, f)) => {
+                fields.push(iterations.to_string());
+                let factors = [100.0 * f.rp, 100.0 * f.rwp, 100.0 * f.rexp, f.chi2];
+                fields.extend(factors.map(|value| value.to_string()));
+            }
+            None => fields.extend([const { String::new() }; 5]),
+        }
+        let text = |value: Option<f64>| value.map_or_else(String::new, |value| value.to_string());
+        for value in &self.values {
+            fields.extend([text(value.map(|v| v.0)), text(value.and_then(|v| v.1))]);
+        }
+        fields.push(self.message.clone());
+        fields
     }
 }
 

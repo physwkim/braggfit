@@ -33,6 +33,7 @@ of each phase, and an entry `refinement` with the values, esds, units, covarianc
 All this belongs to the current snapshot and is written for others: hrpd opens only the group `/project`, which has the whole
 history. A name ending in `.json` gives the project alone as text; files of both kinds stay readable. The calculated curves
 and reflections of a Le Bail fit are there only if the file is saved before the program is closed.
+`hrpd sequence … --table run.csv` makes `run-sequence.h5` beside the table.
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.

@@ -593,7 +593,8 @@ struct RunSequence {
     /// Where each file starts: at the result of the last accepted one, or at the current values.
     #[serde(default)]
     start: StartName,
-    /// Also write a CSV file with a line for each file.
+    /// Also write a CSV file with a line for each file. At the end the same values go into an
+    /// HDF5 (NeXus) file beside it, whose name is in the answer.
     table: Option<PathBuf>,
 }
 
@@ -1713,10 +1714,12 @@ impl Server {
             let Some(table) = &asked.table else {
                 return answer(&server.start(base, sequence(None))?);
             };
-            let (path, mut started) = server.folders.write(table, |path| {
-                server.start(base, sequence(Some(path.to_owned())))
+            let beside = Sequence::beside(table);
+            let (paths, mut started) = server.folders.write_all(&[table, &beside], |paths| {
+                server.start(base, sequence(Some(paths[0].clone())))
             })?;
-            started["table"] = json!(path);
+            started["table"] = json!(paths[0]);
+            started["hdf5"] = json!(paths[1]);
             answer(&started)
         })
         .await

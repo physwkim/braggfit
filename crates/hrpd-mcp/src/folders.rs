@@ -83,31 +83,38 @@ impl Folders {
         path: &Path,
         write: impl FnOnce(&Path) -> Result<T, String>,
     ) -> Result<(PathBuf, T), String> {
+        let (mut paths, value) = self.write_all(&[path], |paths| write(&paths[0]))?;
+        Ok((paths.remove(0), value))
+    }
+
+    /// [`Self::write`] for files that are made together, all or none.
+    pub fn write_all<T>(
+        &self,
+        paths: &[&Path],
+        write: impl FnOnce(&[PathBuf]) -> Result<T, String>,
+    ) -> Result<(Vec<PathBuf>, T), String> {
         let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
-        let target = self.resolve(path)?;
-        let known = own.contains(&target) && target.exists();
-        if !known {
-            let options = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target);
-            options.map_err(|error| match error.kind() {
-                std::io::ErrorKind::AlreadyExists => format!(
-                    "{}: exists and was not written by this server, so it is left alone; choose \
-                     another name",
-                    target.display()
-                ),
-                _ => format!("{}: {error}", target.display()),
-            })?;
-        }
-        match write(&target) {
+        let mut new = Vec::new();
+        let mut targets = Vec::new();
+        let mut claim = || {
+            for path in paths {
+                let target = self.resolve(path)?;
+                if !(own.contains(&target) && target.exists()) {
+                    create(&target)?;
+                    new.push(target.clone());
+                }
+                targets.push(target);
+            }
+            Ok(())
+        };
+        match claim().and_then(|()| write(&targets)) {
             Ok(value) => {
-                own.insert(target.clone());
-                Ok((target, value))
+                own.extend(targets.iter().cloned());
+                Ok((targets, value))
             }
             Err(reason) => {
-                if !known {
-                    let _ = std::fs::remove_file(&target);
+                for target in &new {
+                    let _ = std::fs::remove_file(target);
                 }
                 Err(reason)
             }
@@ -136,6 +143,19 @@ impl Folders {
         }
         Err(format!("{name}: there are 1000 folders of this name"))
     }
+}
+
+fn create(target: &Path) -> Result<(), String> {
+    let mut options = OpenOptions::new();
+    let made = options.write(true).create_new(true).open(target);
+    made.map(drop).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => format!(
+            "{}: exists and was not written by this server, so it is left alone; choose another \
+             name",
+            target.display()
+        ),
+        _ => format!("{}: {error}", target.display()),
+    })
 }
 
 #[cfg(test)]

@@ -113,7 +113,7 @@ struct Files {
     /// Le Bail extraction instead of Rietveld refinement.
     #[arg(long)]
     lebail: bool,
-    /// CSV file with a line for each file.
+    /// CSV file with a line for each file, and NAME-sequence.h5 with the same beside it.
     #[arg(long)]
     table: Option<PathBuf>,
 }
