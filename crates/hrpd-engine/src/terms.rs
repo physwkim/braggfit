@@ -21,12 +21,12 @@ use crate::tof::Bank;
 use crate::{
     AngleCurve, Capillary, CellAxis, Component, CorrelatedStrain, DirectedPart, DirectedStrain,
     Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
-    ExtraSize, Film, FilmLayer, FixedIncidence, Harmonics, HklShift, HklShifts, Integrated,
-    IntensityCurve, IntensityList, LineAbsorption, Lorentz, LorentzLaw, MagneticLines, March,
-    Offset, Oriented, OverallDisplacement, Overflow, PhaseShift, Pitschke, Plate, PoleDensity,
-    PoleShare, Poles, PulseShape, Radiation, ResolutionFile, Roughness, SatelliteSize, Single,
-    Size, SizeShape, Strain, StrainComponent, TextureAxis, TextureMixture, TimeOfFlight,
-    Transmission, Turbostratic, VariableSlit, upstream,
+    ExtraSize, Film, FilmLayer, FixedIncidence, Harmonics, HklFactor, HklFactors, HklShift,
+    HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, Lorentz, LorentzLaw,
+    MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow, PhaseShift, Pitschke,
+    Plate, PoleDensity, PoleShare, Poles, PulseShape, Radiation, ResolutionFile, Roughness,
+    SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TextureMixture,
+    TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -274,6 +274,11 @@ pub enum TermSpec {
         phase: usize,
         direction: [i32; 3],
     },
+    /// [`HklFactors`]
+    HklFactors {
+        phase: usize,
+        factors: Vec<HklFactor>,
+    },
     /// [`Turbostratic`]
     Turbostratic {
         phase: usize,
@@ -425,6 +430,10 @@ impl TermSpec {
                 phase: index,
                 direction,
             } => Arc::new(Oriented::new(index, phase(index)?, direction)?),
+            Self::HklFactors {
+                phase: index,
+                ref factors,
+            } => Arc::new(HklFactors::new(index, phase(index)?, factors)?),
             Self::Turbostratic {
                 phase: index,
                 stacking,
@@ -562,6 +571,11 @@ pub trait Term: Debug + Send + Sync {
     /// What the user has to know about it for data over this range of 2θ.
     fn warnings(&self, _range: [f64; 2]) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Whether this term has a list of the reflections of the phase without this one.
+    fn unlisted(&self, _phase: usize, _hkl: [f64; 3]) -> bool {
+        false
     }
 
     /// Whether [`Term::shift`] and [`Term::widths`] are in the unit of the axis also where that
@@ -1109,6 +1123,11 @@ impl Terms {
     pub fn warnings(&self, range: [f64; 2]) -> Vec<String> {
         let terms = self.terms.iter();
         terms.flat_map(|(term, _)| term.warnings(range)).collect()
+    }
+
+    pub fn unlisted(&self, phase: usize, hkl: [f64; 3]) -> bool {
+        let mut terms = self.terms.iter();
+        terms.any(|(term, _)| term.unlisted(phase, hkl))
     }
 
     pub fn textures(&self, values: &[f64]) -> Vec<(usize, Distribution)> {

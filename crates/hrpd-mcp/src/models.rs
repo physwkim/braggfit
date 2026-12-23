@@ -53,6 +53,9 @@ pub fn corrections() -> Vec<Value> {
             "rest": { "direction": [1, 1, 0], "coefficient": 1.0 },
         } }),
         json!({ "oriented": { "phase": 0, "direction": [0, 0, 1] } }),
+        json!({ "hkl_factors": {
+            "phase": 0, "factors": [{ "hkl": [0.0, 0.0, 1.0], "value": 1.0 }],
+        } }),
         json!({ "turbostratic": { "phase": 0, "stacking": "c", "layers": 1 } }),
         json!({ "harmonics": { "phase": 0, "order": 4, "axis": "spindle" } }),
         json!({ "strain": { "phase": 0, "strain": 0.001, "mixing": 0.5 } }),

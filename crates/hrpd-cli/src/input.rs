@@ -8,12 +8,12 @@ use hrpd_engine::{
     Amount, AngleCurve, Anomalous, Background, BeamAbsorption, Body, Capillary, CellAxis, Cloud,
     CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive,
     EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction, Film, FilmLayer,
-    FixedIncidence, FormFactor, Formula, Harmonics, Held, HklShift, HklShifts, Image,
-    IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation, Line, LineAbsorption,
-    LineRatio, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw,
-    Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset, Oriented,
-    OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase, PhaseShift, Pitschke, Plate,
-    Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile,
+    FixedIncidence, FormFactor, Formula, Harmonics, Held, HklFactor, HklFactors, HklShift,
+    HklShifts, Image, IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation,
+    Line, LineAbsorption, LineRatio, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
+    Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
+    Oriented, OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase, PhaseShift, Pitschke,
+    Plate, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile,
     Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size,
     SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Spherical,
     SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TextureMixture,
@@ -394,6 +394,9 @@ struct Data {
     smallest_d: Option<SmallestD>,
     /// The same for what the moments scatter, while the nuclei keep all of their reflections.
     smallest_magnetic_d: Option<SmallestD>,
+    /// By phase: what the intensities of single reflections are multiplied with.
+    #[serde(default)]
+    reflection_factors: BTreeMap<String, HeldEntry>,
     /// `"sqrt"`, `"unit"`, `"likelihood"` or `{ shelx = { a = …, b = …, f = … } }`.
     weighting: Option<Weighting>,
     /// See [`Input::without_data`].
@@ -1078,9 +1081,28 @@ struct ExtractionEntry {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum HeldEntry {
-    /// A file with h, k, l and the area on each line.
+    /// A file with h, k, l and the value on each line.
     Path(PathBuf),
     List(Vec<[f64; 4]>),
+}
+
+impl HeldEntry {
+    fn read(&self, directory: &Path) -> Result<Vec<Held>, EngineError> {
+        let path = match self {
+            Self::List(list) => {
+                let of = |&[h, k, l, area]: &[f64; 4]| Held {
+                    hkl: [h, k, l],
+                    area,
+                };
+                return Ok(list.iter().map(of).collect());
+            }
+            Self::Path(path) => directory.join(path),
+        };
+        let explain =
+            |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
+        let text = std::fs::read_to_string(&path).map_err(|error| explain(error.to_string()))?;
+        hrpd_engine::read_held(&text).map_err(|error| explain(error.to_string()))
+    }
 }
 
 /// A file with two title lines, then h, k, l, multiplicity and value.
@@ -1227,25 +1249,8 @@ impl PhaseFile {
         phase.own_widths = self.own_widths;
         phase.lebail = self.lebail;
         if let Some(entry) = &self.extraction {
-            let held = match &entry.held {
-                None => Vec::new(),
-                Some(HeldEntry::List(list)) => (list.iter())
-                    .map(|&[h, k, l, area]| Held {
-                        hkl: [h, k, l],
-                        area,
-                    })
-                    .collect(),
-                Some(HeldEntry::Path(path)) => {
-                    let path = directory.join(path);
-                    let explain = |error: String| {
-                        EngineError::Unsupported(format!("{}: {error}", path.display()))
-                    };
-                    let text = std::fs::read_to_string(&path);
-                    let text = text.map_err(|error| explain(error.to_string()))?;
-                    let held = hrpd_engine::read_held(&text);
-                    held.map_err(|error| explain(error.to_string()))?
-                }
-            };
+            let held = entry.held.as_ref().map(|own| own.read(directory));
+            let held = held.transpose()?.unwrap_or_default();
             phase.extraction = Extraction {
                 region: entry.region,
                 only: entry.only,
@@ -1540,6 +1545,7 @@ impl Input {
             weighting: Some(Weighting::Unit),
             smallest_d: None,
             smallest_magnetic_d: None,
+            reflection_factors: BTreeMap::new(),
             absent: true,
         });
         self
@@ -1720,6 +1726,12 @@ impl Input {
             if let Some(direction) = entry.oriented.filter(|_| has_texture) {
                 terms.push(Arc::new(Oriented::new(index, phase, direction)?));
             }
+            if let Some(given) = own.data.reflection_factors.get(&entry.name) {
+                let list = given.read(directory)?.into_iter();
+                let list = list.map(|Held { hkl, area }| HklFactor { hkl, value: area });
+                let list: Vec<_> = list.collect();
+                terms.push(Arc::new(HklFactors::new(index, phase, &list)?));
+            }
             if let Some(given) = entry.turbostratic.as_ref().filter(|_| has_texture) {
                 let &LayersEntry { stacking, layers } = given;
                 terms.push(Arc::new(Turbostratic::new(index, phase, stacking, layers)?));
@@ -1782,6 +1794,11 @@ impl Input {
             }
             if !phases.iter().any(|phase| phase.name == *name) {
                 return Err(format!("anomalous: no phase is named {name}").into());
+            }
+        }
+        for name in own.data.reflection_factors.keys() {
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("reflection_factors: no phase is named {name}").into());
             }
         }
         for name in own.shapes.into_iter().flat_map(BTreeMap::keys) {
@@ -2678,6 +2695,35 @@ mod tests {
             let told = given(entry, "").unwrap_err().to_string();
             assert!(told.contains(wanted), "{told}");
         }
+    }
+
+    #[test]
+    fn a_pattern_has_factors_for_the_reflections_of_a_phase() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let file = std::env::temp_dir().join(format!("{}-known.hkl", std::process::id()));
+        std::fs::write(&file, "# h k l factor\n1 1 1 0.8 measured\n").unwrap();
+        let given = |entry: &str| {
+            let entry = format!("[data]\nreflection_factors = {entry}");
+            let input: Input = toml::from_str(&text.replacen("[data]", &entry, 1))?;
+            let snapshot = input.project(&directory)?.snapshot();
+            let terms = &snapshot.experiment.patterns[0].setup.terms;
+            Ok::<_, Error>(terms.iter().find_map(|term| match term.spec() {
+                Some(TermSpec::HklFactors { phase: 0, factors }) => Some(factors),
+                _ => None,
+            }))
+        };
+        let hkl = [1.0; 3];
+        for entry in [
+            "[[1, 1, 1, 0.8]]",
+            &format!("{:?}", file.display().to_string()),
+        ] {
+            let found = given(&format!("{{ g = {entry} }}")).unwrap();
+            assert_eq!(found, Some(vec![HklFactor { hkl, value: 0.8 }]), "{entry}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        let told = given("{ h = [[1, 1, 1, 0.8]] }").unwrap_err().to_string();
+        assert!(told.contains("no phase is named h"), "{told}");
     }
 
     #[test]

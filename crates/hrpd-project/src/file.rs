@@ -25,7 +25,7 @@ use crate::peaks::Listed;
 use crate::{Author, Command, Fit, Origin, ProjectError, Snapshot, container, results};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 40;
+pub const VERSION: u32 = 41;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.

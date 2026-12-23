@@ -1,6 +1,7 @@
 //! Which intensities of an extracted phase a fit takes from the data, and how it divides those of
 //! reflections that overlap.
 
+use phasesmith_crystallography::SpaceGroup;
 use serde::{Deserialize, Serialize};
 
 use crate::{EngineError, unsupported};
@@ -83,6 +84,26 @@ impl Extraction {
     }
 }
 
+/// Difference of the indices of one reflection, written with few digits.
+const SAME_INDEX: f64 = 2.0e-3;
+
+/// One of each pair of opposite ones at least.
+pub(crate) fn equivalents(group: &SpaceGroup, hkl: [f64; 3]) -> Vec<[f64; 3]> {
+    let turned = |r: &[[i32; 3]; 3]| {
+        std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(r[i][j])).sum())
+    };
+    group.rotations().iter().map(turned).collect()
+}
+
+/// Whether `hkl` is one of [`equivalents`] or opposite to one.
+pub(crate) fn is_same(images: &[[f64; 3]], hkl: [f64; 3]) -> bool {
+    images.iter().any(|image| {
+        let both = || hkl.iter().zip(image);
+        both().all(|(a, b)| (a - b).abs() < SAME_INDEX)
+            || both().all(|(a, b)| (a + b).abs() < SAME_INDEX)
+    })
+}
+
 /// Reads h, k, l and the area on each line; what follows on a line is ignored, and so are lines
 /// that start with # or !.
 pub fn read_held(text: &str) -> Result<Vec<Held>, EngineError> {
@@ -99,7 +120,7 @@ pub fn read_held(text: &str) -> Result<Vec<Held>, EngineError> {
             let area = numbers.next()?;
             Some(Held { hkl, area })
         };
-        let line = || format!("line {} is not h k l area: {line}", i + 1);
+        let line = || format!("line {} is not h k l and a value: {line}", i + 1);
         four().ok_or_else(|| unsupported(line()))
     });
     read.collect()

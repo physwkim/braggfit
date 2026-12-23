@@ -239,6 +239,11 @@ What the shares leave belongs to `rest`, and without it lies at random. `density
 the coefficient, α in radians from the axis and G < 0 for platelets on a plate; it is divided by its mean over all
 directions, so that it does not change the scale.
 
+`reflection_factors = { name = "known.hkl" }` in `[data]` multiplies the intensities of single reflections of a phase, for a texture that was measured on its
+own or any other known correction. Each line has h, k, l and the factor, and counts for all equivalents; the indices of a
+satellite are not whole. `{ name = [[0, 0, 1, 0.8]] }` gives them in place. Reflections that are not in the
+list keep their intensity, and a warning names them.
+
 `turbostratic = { stacking = "c", layers = 15 }` is for layers that lie on each other at random, as in smectites (Ufer et
 al. 2004). The cell of the phase is then 15 layer spacings long along c and holds the atoms of one layer, whose rods are
 summed at the points l/15. Of the reflections 0 0 l only the orders of the spacing are left, as strong as in the ordered

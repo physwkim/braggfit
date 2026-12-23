@@ -3426,20 +3426,23 @@ impl<'a> Model<'a> {
         warnings
     }
 
-    /// The reflections that the calculated pattern is without, though they have a Bragg angle.
+    /// The reflections that the calculated pattern is without, though they have a Bragg angle, and
+    /// those without a factor that others have.
     pub fn left_out(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         if self.terms.list().is_some() {
             return Ok(Vec::new());
         }
         let at = self.values(params)?;
         let lines = self.lines(params)?;
+        let x = &self.setup.data.two_theta;
+        let inside = x[0]..=x[x.len() - 1];
         let mut found = Vec::new();
         for (p, phase) in self.phases.iter().enumerate() {
             let cell = self.cell(p, params)?;
             let indices = self.indices(p, params)?;
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
             let areas = phase.extracted || phase.has_areas();
-            let (mut lost, mut without) = (Vec::new(), Vec::new());
+            let (mut lost, mut without, mut unlisted) = (Vec::new(), Vec::new(), Vec::new());
             for (r, &hkl) in indices.iter().enumerate() {
                 let ray = |l: usize| self.ray(p, (hkl, self.kind(p, r)), cell, (l, lines[l]), d[r]);
                 let rays: Vec<Ray> = (0..lines.len()).filter_map(ray).collect();
@@ -3448,6 +3451,11 @@ impl<'a> Model<'a> {
                 }
                 if areas && !rays.is_empty() && ray(0).is_none() {
                     without.push(hkl);
+                }
+                if (rays.first()).is_some_and(|ray| inside.contains(&self.base(ray)))
+                    && self.terms.unlisted(p, hkl)
+                {
+                    unlisted.push(hkl);
                 }
             }
             let name = &self.setup.phases[p].name;
@@ -3472,6 +3480,14 @@ impl<'a> Model<'a> {
                          {some}"
                     ));
                 }
+            }
+            if !unlisted.is_empty() {
+                found.push(format!(
+                    "{name}: {} of the reflections have no factor in the list for them and keep \
+                     their intensity: {}",
+                    unlisted.len(),
+                    listed(&unlisted)
+                ));
             }
         }
         Ok(found)

@@ -10,14 +10,14 @@ use std::time::Duration;
 use hrpd_engine::{
     Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud,
     DirectedPart, EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize, Flipping,
-    Formula, FourierMoment, Harmonic, HklRule, HklShift, Image, IncidentSpectrum, IntensityFormat,
-    IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing, LorentzLaw,
-    Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated, ModulatedAtom,
-    ModulatedMoment, Moments, Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period,
-    Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint,
-    SOrbital, Sampling, Shell, SizeShape, SlaterDensity, SlaterMultipole, Solid, SpecimenShape,
-    SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls,
-    Weighting,
+    Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Image, IncidentSpectrum,
+    IntensityFormat, IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing,
+    LorentzLaw, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated,
+    ModulatedAtom, ModulatedMoment, Moments, Multipole, OrbitalCoefficient, OrbitalRadial,
+    Orbitals, Period, Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm,
+    Radiation, Restraint, SOrbital, Sampling, Shell, SizeShape, SlaterDensity, SlaterMultipole,
+    Solid, SpecimenShape, SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -117,6 +117,13 @@ fn everything() -> Project {
         TermSpec::Oriented {
             phase: 0,
             direction: [0, 0, 1],
+        },
+        TermSpec::HklFactors {
+            phase: 0,
+            factors: vec![HklFactor {
+                hkl: [1.0, 0.0, 1.0],
+                value: 1.25,
+            }],
         },
         TermSpec::Turbostratic {
             phase: 0,
@@ -1075,6 +1082,7 @@ versions! {
     version_38 38
     version_39 39
     version_40 40
+    version_41 41
 }
 
 #[test]

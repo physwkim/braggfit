@@ -11,6 +11,7 @@ mod energy;
 mod experiment;
 mod extinction;
 mod extraction;
+mod factors;
 mod fit;
 mod fixed;
 mod form_factors;
@@ -72,6 +73,7 @@ pub use energy::{
 pub use experiment::{Experiment, Member, Patterns};
 pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
 pub use extraction::{Extraction, Held, Overlap, Part, read_held};
+pub use factors::{HklFactor, HklFactors};
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::{FormFactor, form_factor};
 pub use geometry::{

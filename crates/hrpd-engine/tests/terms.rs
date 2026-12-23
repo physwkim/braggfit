@@ -167,6 +167,13 @@ fn a_term_gives_back_what_it_was_made_from() {
             phase: 0,
             direction: [1, 0, 2],
         },
+        TermSpec::HklFactors {
+            phase: 0,
+            factors: vec![HklFactor {
+                hkl: [1.0, 1.0, 0.31],
+                value: 0.8,
+            }],
+        },
         TermSpec::Turbostratic {
             phase: 0,
             stacking: CellAxis::B,

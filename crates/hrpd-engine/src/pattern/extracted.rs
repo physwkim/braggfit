@@ -9,15 +9,13 @@ use serde::{Deserialize, Serialize};
 use super::shelled::Sums;
 use super::{Atoms, Column, Intensities, Model, PhaseModel, spacing, value};
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
-use crate::extraction::{Held, Overlap, Part};
+use crate::extraction::{Held, Overlap, Part, equivalents, is_same};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
 use crate::{EngineError, unsupported};
 
 /// Correlations below this are left out of [`Extracted::covariances`].
 const CORRELATION: f64 = 1.0e-3;
-/// Difference of the indices of one reflection, written with few digits.
-const SAME_INDEX: f64 = 2.0e-3;
 
 /// A reflection of a Le Bail fit, as its reference line shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -508,22 +506,13 @@ impl Model<'_> {
         given: &[Held],
         held: &mut [Option<f64>],
     ) -> Result<usize, EngineError> {
-        let rotations = self.phases[p].lattice.space_group().rotations();
+        let group = self.phases[p].lattice.space_group();
         let indices = self.indices(p, params)?;
         let mut taken = vec![false; indices.len()];
         let mut absent = 0;
         for Held { hkl, area } in given {
-            let images: Vec<[f64; 3]> = rotations
-                .iter()
-                .map(|r| std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(r[i][j])).sum()))
-                .collect();
-            let is = |own: &[f64; 3]| {
-                images.iter().any(|image| {
-                    let both = || own.iter().zip(image);
-                    both().all(|(a, b)| (a - b).abs() < SAME_INDEX)
-                        || both().all(|(a, b)| (a + b).abs() < SAME_INDEX)
-                })
-            };
+            let images = equivalents(group, *hkl);
+            let is = |own: &[f64; 3]| is_same(&images, *own);
             let Some(r) = indices.iter().position(is) else {
                 absent += 1;
                 continue;
