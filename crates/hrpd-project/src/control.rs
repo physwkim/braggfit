@@ -19,6 +19,8 @@ pub struct Beside<'a> {
     pub table_with: &'a str,
     /// How the specimen was held, where the user knows it; it holds for all patterns.
     pub geometry: Option<Geometry>,
+    /// Of the sample, in K, where the user knows it; without it, that of the data.
+    pub temperature: Option<f64>,
 }
 
 /// An input of hrpd made from a control file.
@@ -37,6 +39,11 @@ pub fn convert(
     beside: Beside<'_>,
     options: &Options,
 ) -> Result<Converted, String> {
+    if let Some(kelvin) = beside.temperature
+        && !(kelvin.is_finite() && kelvin > 0.0)
+    {
+        return Err(format!("a temperature of {kelvin} K is not above 0"));
+    }
     let listed = |issues: &[Issue]| -> Vec<String> {
         let lines = issues.iter().map(|issue| {
             let remedy = match issue.kind {
@@ -62,6 +69,7 @@ pub fn convert(
         Ok(Input {
             magnetic_form_factors: table.clone(),
             geometry: beside.geometry,
+            temperature: beside.temperature,
             ..input(&pcr.patterns[index], pcr.phases.len(), path, data)?
         })
     });

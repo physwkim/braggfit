@@ -1028,6 +1028,7 @@ impl Worker {
                 magnetic_form_factors: asked.magnetic_form_factors.as_deref(),
                 table_with: "“Choose table…”",
                 geometry: None,
+                temperature: None,
             },
             &asked.options,
             &folders,

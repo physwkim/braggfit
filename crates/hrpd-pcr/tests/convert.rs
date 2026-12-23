@@ -1817,9 +1817,24 @@ fn linear_restraints_that_depend_on_the_temperature() {
         let p = supplied(&text, &input, &Options::default()).ok().unwrap();
         assert_eq!(p.toml["restraint"].as_array().unwrap().len(), 1);
         near(restraint(&p, 0)["target"].as_float().unwrap(), target);
-        let left_out = format!("linear restraint {other}: does not act at the {kelvin} K");
+        let left_out = format!("linear restraint {other}: does not act at {kelvin} K");
         assert!(p.notes().contains(&left_out), "{}", p.notes());
     }
+
+    let said_otherwise = Input {
+        data: Some(Data {
+            two_theta: vec![20.0, 100.0],
+            intensity: vec![5.0, 9.0],
+            temperature: Some(20.0),
+            ..Data::default()
+        }),
+        temperature: Some(8.0),
+        ..Input::default()
+    };
+    let p = supplied(&text, &said_otherwise, &Options::default())
+        .ok()
+        .unwrap();
+    near(restraint(&p, 0)["target"].as_float().unwrap(), 0.39);
 }
 
 #[test]

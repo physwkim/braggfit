@@ -42,6 +42,10 @@ enum Command {
         /// How the specimen was held; without it, what the control file shows of it.
         #[arg(long)]
         geometry: Option<GeometryName>,
+        /// Temperature of the sample in K, for restraints that depend on it; without it, that of
+        /// the data file.
+        #[arg(long)]
+        temperature: Option<f64>,
         /// The table that scripts/fetch-magnetic-form-factors.sh makes, for phases with moments; it
         /// is copied into the project.
         #[arg(long)]
@@ -68,6 +72,7 @@ fn main() -> ExitCode {
             pattern,
             radius,
             geometry,
+            temperature,
             magnetic_form_factors,
             drop_unsupported,
         } => {
@@ -84,6 +89,7 @@ fn main() -> ExitCode {
                     GeometryName::Plate => Geometry::Plate,
                     GeometryName::Capillary => Geometry::Capillary,
                 }),
+                temperature,
             };
             match write_project(&pcr, beside, &out, &options) {
                 Ok(()) => ExitCode::SUCCESS,
