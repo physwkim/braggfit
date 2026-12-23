@@ -2680,6 +2680,30 @@ fn an_undone_refinement_is_not_the_result_of_the_project() {
 }
 
 #[test]
+fn relative_weights_say_nothing_about_noise() {
+    let shared = freed();
+    let place = Place::new("relative", Some(shared.clone()));
+    let client = place.client();
+    let pattern = shared.snapshot().experiment.patterns[0].name.clone();
+    let judged = |weighting: &str| {
+        let base = json!({
+            "base_revision": shared.snapshot().revision, "pattern": pattern, "weighting": weighting,
+        });
+        client.call("set_model", base).unwrap();
+        let base = shared.snapshot().revision;
+        let asked = json!({ "base_revision": base, "method": "rietveld" });
+        client.call("refine", asked).unwrap();
+        let _ = shared.job().unwrap().wait();
+        client.call("get_result", json!({})).unwrap()
+    };
+    let counted = judged("sqrt");
+    assert_eq!(counted["relative_weights"], json!(null), "{counted}");
+    let relative = judged("unit");
+    assert_eq!(relative["relative_weights"], true, "{relative}");
+    assert_eq!(relative["verdict"]["kind"], "converged", "{relative}");
+}
+
+#[test]
 fn every_command_has_a_tool() {
     let shared = project(300, 5);
     let mut experiment = Experiment::clone(&shared.snapshot().experiment);

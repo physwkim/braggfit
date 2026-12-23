@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use hrpd_engine::{IntensityList, Params, RFactors, State, Status};
+use hrpd_engine::{Experiment, IntensityList, Params, RFactors, State, Status, Weighting};
 use hrpd_project::{Method, PatternReport, Report, UNEXPLAINED};
 use serde::Serialize;
 
@@ -19,15 +19,91 @@ pub struct Judged {
     pub job: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    pub verdict: Verdict,
     pub converged: bool,
     /// Empty when none was found.
     pub problems: Vec<String>,
+    /// Of a refinement that did not converge: what was freed last before it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub last_freed: Vec<String>,
+    /// The weights do not come from counting statistics, so that chi2 says nothing about noise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub relative_weights: bool,
     pub method: Option<Method>,
     pub iterations: usize,
     pub factors: Factors,
     pub patterns: Vec<PatternResult>,
     pub values: Vec<Refined>,
     pub worst_regions: Vec<Region>,
+}
+
+/// The one sentence on a result. "Converged" alone only says that the calculation came to an end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Verdict {
+    pub kind: Grade,
+    pub text: String,
+}
+
+/// The first that fits, from the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grade {
+    NotConverged,
+    NotASolution,
+    Problems,
+    AboveNoise,
+    BelowNoise,
+    Converged,
+}
+
+/// Beyond these chi2 has a word of its own. They choose the words and reject nothing: with many
+/// counts a small defect of the model is far above the noise.
+const NOISE: [f64; 2] = [0.5, 2.0];
+
+impl Verdict {
+    fn new(report: &Report, problems: usize, relative_weights: bool) -> Self {
+        let chi2 = report.factors.chi2;
+        let (kind, text) = if let Some(reason) = not_converged(report) {
+            let text = format!("Not converged: {reason} — result not applied");
+            (Grade::NotConverged, text)
+        } else if report.factors.unexplained > UNEXPLAINED {
+            let text = "Converged, but not a solution: peaks do not match";
+            (Grade::NotASolution, text.into())
+        } else if problems > 0 {
+            let text = format!("Converged · ⚠ {}", counted(problems, "problem"));
+            (Grade::Problems, text)
+        } else if !relative_weights && chi2 > NOISE[1] {
+            let text = format!("Converged · misfit above counting noise (Chi2 {chi2:.2})");
+            (Grade::AboveNoise, text)
+        } else if !relative_weights && chi2 < NOISE[0] {
+            let text =
+                format!("Converged · misfit below noise; check the σ column (Chi2 {chi2:.2})");
+            (Grade::BelowNoise, text)
+        } else {
+            (Grade::Converged, "Converged".into())
+        };
+        Self { kind, text }
+    }
+}
+
+pub fn counted(count: usize, what: &str) -> String {
+    match count {
+        1 => format!("1 {what}"),
+        _ => format!("{count} {what}s"),
+    }
+}
+
+/// Whether chi2 cannot be compared with the noise of counting.
+fn relative_weights(experiment: &Experiment) -> bool {
+    experiment.patterns.iter().any(|member| {
+        let setup = &member.setup;
+        member.weight != 1.0
+            || match setup.weighting {
+                Some(Weighting::Unit) => setup.data.sigma.is_none(),
+                Some(Weighting::Shelx { .. }) => true,
+                _ => false,
+            }
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -113,20 +189,23 @@ pub fn parse_value(text: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("“{text}” is not a number"))
 }
 
+fn not_converged(report: &Report) -> Option<String> {
+    match &report.status {
+        Status::Converged => None,
+        Status::Cancelled => Some("cancelled".into()),
+        Status::NotConverged(reason) if reason == "max_iterations" => Some(format!(
+            "stopped at the iteration limit after {}",
+            counted(report.iterations, "iteration")
+        )),
+        Status::NotConverged(reason) => Some(reason.clone()),
+    }
+}
+
 /// What speaks against a result, the gravest first.
 pub fn problems(report: &Report) -> Vec<String> {
     let mut found = Vec::new();
-    match &report.status {
-        Status::Converged => {}
-        Status::Cancelled => found.push("not converged: cancelled; no snapshot was made".into()),
-        Status::NotConverged(reason) if reason == "max_iterations" => found.push(format!(
-            "not converged: stopped at the iteration limit after {} iterations; no snapshot was \
-             made",
-            report.iterations
-        )),
-        Status::NotConverged(reason) => {
-            found.push(format!("not converged: {reason}; no snapshot was made"));
-        }
+    if let Some(reason) = not_converged(report) {
+        found.push(format!("not converged: {reason}; no snapshot was made"));
     }
     if report.factors.unexplained > UNEXPLAINED {
         found.push(format!(
@@ -152,7 +231,11 @@ pub fn problems(report: &Report) -> Vec<String> {
 }
 
 impl Judged {
-    pub fn new(report: &Report) -> Self {
+    /// Of a refinement of `experiment`, with the problems that the report does not know of.
+    pub fn new(report: &Report, experiment: &Experiment, more: Vec<String>) -> Self {
+        let mut problems = problems(report);
+        problems.extend(more);
+        let relative_weights = relative_weights(experiment);
         let values = report.values.iter().map(|value| Refined {
             name: value.name.clone(),
             value: value.value,
@@ -163,8 +246,11 @@ impl Judged {
             revision: None,
             job: None,
             note: None,
+            verdict: Verdict::new(report, problems.len(), relative_weights),
             converged: report.status == Status::Converged,
-            problems: problems(report),
+            problems,
+            last_freed: Vec::new(),
+            relative_weights,
             method: None,
             iterations: report.iterations,
             factors: report.factors.into(),
@@ -220,11 +306,8 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
     if let Some(note) = &judged.note {
         let _ = writeln!(text, "{note}");
     }
-    let end = match judged.converged {
-        true => "Converged",
-        false => "NOT CONVERGED",
-    };
-    let _ = writeln!(text, "{end} after {} iterations", judged.iterations);
+    let _ = writeln!(text, "{}", judged.verdict.text);
+    let _ = writeln!(text, "{}", counted(judged.iterations, "iteration"));
     if judged.problems.is_empty() {
         text += "No problem found\n";
     }
@@ -232,6 +315,9 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
         let _ = writeln!(text, "PROBLEM: {problem}");
     }
     let _ = writeln!(text, "\n{}", factors(&judged.factors));
+    if judged.relative_weights {
+        text += "The weights are relative: chi2 cannot be compared with the counting noise\n";
+    }
     for pattern in &judged.patterns {
         if judged.patterns.len() > 1 {
             let _ = writeln!(text, "{}: {}", pattern.name, factors(&pattern.factors));
@@ -287,6 +373,14 @@ mod tests {
 
     use super::*;
 
+    fn empty() -> Experiment {
+        Experiment {
+            patterns: Vec::new(),
+            restraints: Vec::new(),
+            bodies: Vec::new(),
+        }
+    }
+
     #[test]
     fn every_problem_is_named_before_the_r_values() {
         let factors = RFactors {
@@ -333,7 +427,7 @@ mod tests {
         for (found, expected) in found.iter().zip(expected) {
             assert!(found.starts_with(expected), "{found}");
         }
-        let judged = Judged::new(&report);
+        let judged = Judged::new(&report, &empty(), Vec::new());
         let json = serde_json::to_string(&judged).unwrap();
         for text in [json, text(&judged, &params, &[])] {
             let last = text.find("warning: w").unwrap();
@@ -341,5 +435,87 @@ mod tests {
                 assert!(text.find(r_value).is_none_or(|at| at > last), "{text}");
             }
         }
+    }
+
+    fn report(status: Status, chi2: f64, unexplained: f64, warnings: usize) -> Report {
+        Report {
+            status,
+            iterations: 7,
+            factors: RFactors {
+                rp: 0.01,
+                rwp: 0.02,
+                rexp: 0.01,
+                chi2,
+                points: 100,
+                free: 2,
+                unexplained,
+            },
+            values: Vec::new(),
+            unresolved: Vec::new(),
+            warnings: vec!["w".into(); warnings],
+            patterns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_verdict_is_the_first_that_fits() {
+        let stopped = Status::NotConverged("max_iterations".into());
+        let diverged = Status::NotConverged("the matrix is singular".into());
+        let done = || Status::Converged;
+        for (report, kind, text) in [
+            (
+                report(stopped, 9.0, 0.9, 1),
+                Grade::NotConverged,
+                "Not converged: stopped at the iteration limit after 7 iterations — result not \
+                 applied",
+            ),
+            (
+                report(diverged, 1.0, 0.0, 0),
+                Grade::NotConverged,
+                "Not converged: the matrix is singular — result not applied",
+            ),
+            (
+                report(Status::Cancelled, 1.0, 0.0, 0),
+                Grade::NotConverged,
+                "Not converged: cancelled — result not applied",
+            ),
+            (
+                report(done(), 9.0, 0.51, 1),
+                Grade::NotASolution,
+                "Converged, but not a solution: peaks do not match",
+            ),
+            (
+                report(done(), 9.0, 0.5, 2),
+                Grade::Problems,
+                "Converged · ⚠ 2 problems",
+            ),
+            (
+                report(done(), 1.0, 0.0, 1),
+                Grade::Problems,
+                "Converged · ⚠ 1 problem",
+            ),
+            (
+                report(done(), 2.01, 0.0, 0),
+                Grade::AboveNoise,
+                "Converged · misfit above counting noise (Chi2 2.01)",
+            ),
+            (
+                report(done(), 0.49, 0.0, 0),
+                Grade::BelowNoise,
+                "Converged · misfit below noise; check the σ column (Chi2 0.49)",
+            ),
+            (report(done(), 2.0, 0.0, 0), Grade::Converged, "Converged"),
+            (report(done(), 0.5, 0.0, 0), Grade::Converged, "Converged"),
+        ] {
+            let judged = Judged::new(&report, &empty(), Vec::new());
+            let expected = Verdict {
+                kind,
+                text: text.into(),
+            };
+            assert_eq!(judged.verdict, expected);
+        }
+        let problems = report(done(), 1.0, 0.0, 0);
+        let judged = Judged::new(&problems, &empty(), vec!["a moment".into()]);
+        assert_eq!(judged.verdict.text, "Converged · ⚠ 1 problem");
     }
 }

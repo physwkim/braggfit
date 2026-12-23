@@ -1599,7 +1599,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The result of a refinement. First what speaks against it (not converged, iteration limit, parameters at bounds, negative displacements, large correlations, warnings), then R values, values with standard uncertainties, and the regions with the largest misfit. A low R value does not make up for a problem."
+        description = "The result of a refinement. First a verdict in one sentence and what speaks against the result (not converged, iteration limit, parameters at bounds, negative displacements, large correlations, warnings), then R values, values with standard uncertainties, and the regions with the largest misfit. A low R value does not make up for a problem, and converged alone only means that the calculation ended. If it did not converge, last_freed names the parameters to fix again first."
     )]
     async fn get_result(
         &self,

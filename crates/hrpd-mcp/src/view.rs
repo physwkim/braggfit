@@ -6,7 +6,8 @@ use std::sync::Arc;
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
-    Report, Snapshot, moments, steps::lineage,
+    Report, Snapshot, moments,
+    steps::{last_freed, lineage},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ use crate::modulated;
 use crate::restraints;
 use crate::result::text;
 pub use crate::result::{
-    Factors, Judged, PatternResult, Refined, number, parse_value, problems, state,
+    Factors, Grade, Judged, PatternResult, Refined, counted, number, parse_value, problems, state,
 };
 use crate::search;
 pub use hrpd_project::axis::{Axis, Places};
@@ -397,10 +398,12 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         Some(End::Search { .. }) => Err(format!("job {id} is a search: see job_status")),
         Some(End::Refined { outcome, committed }) => {
             let curves = of_outcome(&status.snapshot.experiment, outcome);
-            let mut judged = Judged::new(&Report::from(&**outcome));
-            if status.method == Method::Rietveld {
-                (judged.problems).extend(moments::problems_of(outcome));
-            }
+            let of_moments = match status.method {
+                Method::Rietveld => moments::problems_of(outcome),
+                Method::LeBail => Vec::new(),
+            };
+            let report = Report::from(&**outcome);
+            let mut judged = Judged::new(&report, &status.snapshot.experiment, of_moments);
             judged.job = Some(id);
             judged.revision = committed.as_ref().map(|snapshot| snapshot.revision);
             judged.method = Some(status.method);
@@ -458,13 +461,24 @@ pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, Str
         .collect())
 }
 
+/// As [`of_job`], with what was freed last before a refinement that did not converge.
+fn ended(project: &Project, status: &JobStatus) -> Result<Found, String> {
+    let mut found = of_job(status)?;
+    if !found.judged.converged {
+        let mut history = history(project)?;
+        history.retain(|snapshot| snapshot.revision <= status.snapshot.revision);
+        found.judged.last_freed = last_freed(&history);
+    }
+    Ok(found)
+}
+
 /// A refinement by its job or by the snapshot it made; without either the last one.
 pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Result<Found, String> {
     if job.is_some() && revision.is_some() {
         return Err("give `job` or `revision`, not both".into());
     }
     if let Some(id) = job {
-        return of_job(&job_status(project, id)?);
+        return ended(project, &job_status(project, id)?);
     }
     let history = history(project)?;
     let current = match revision {
@@ -476,7 +490,7 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
         if let Some(status) = refinement(project)
             && status.snapshot.revision == current.revision
         {
-            return of_job(&status);
+            return ended(project, &status);
         }
     }
     let line = match revision {
@@ -493,7 +507,7 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
             }
             continue;
         };
-        let mut judged = Judged::new(report);
+        let mut of_moments = Vec::new();
         let mut phases = (snapshot.experiment.patterns.iter()).flat_map(|m| &m.setup.phases);
         if *method == Method::Rietveld
             && phases.any(|phase| phase.magnetic.is_some() || phase.modulated.is_some())
@@ -502,13 +516,13 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
             match structures(snapshot) {
                 Ok(all) => {
                     let phases: Vec<Phase> = all.into_iter().flat_map(|(_, own)| own).collect();
-                    let found =
+                    of_moments =
                         moments::problems(&phases, &snapshot.params, &report.values, covariance);
-                    judged.problems.extend(found);
                 }
-                Err(reason) => (judged.problems).push(format!("moments not checked: {reason}")),
+                Err(reason) => of_moments.push(format!("moments not checked: {reason}")),
             }
         }
+        let mut judged = Judged::new(report, &snapshot.experiment, of_moments);
         judged.revision = Some(snapshot.revision);
         judged.method = Some(*method);
         if index > 0 {
@@ -595,10 +609,11 @@ pub fn progress(status: &JobStatus) -> Value {
         };
         match fit {
             Ok(fit) => {
-                let judged = Judged::new(&fit.report);
+                let judged = Judged::new(&fit.report, &status.snapshot.experiment, Vec::new());
                 json!({
                     "file": file.path,
                     "end": end,
+                    "verdict": judged.verdict,
                     "problems": judged.problems,
                     "result": judged.factors,
                     "values": judged.values,
