@@ -566,6 +566,7 @@ mod tests {
             size: None,
             strain: None,
             observed: None,
+            esd: None,
             measured: 1.0,
         };
         let observed = Observed {

@@ -81,6 +81,9 @@ pub struct Reflection {
     /// The calculated one times the share it has, by Rietveld's partition, of what was observed
     /// above the background; below 0 where the data are. `None` without a measured point.
     pub observed: Option<f64>,
+    /// Of `observed`, from the σ of the data with the model, its background and the shares taken as
+    /// exact. `None` also for data without σ.
+    pub esd: Option<f64>,
     /// How much of its profile lies on measured points, 0 to 1.
     pub measured: f64,
 }
@@ -89,9 +92,19 @@ impl Reflection {
     /// |F|² as [`Self::observed`] has it, freed of every correction, the extinction among them.
     #[must_use]
     pub fn squared_observed(&self) -> Option<f64> {
+        self.as_squared(self.observed?)
+    }
+
+    /// Of [`Self::squared_observed`], as [`Self::esd`] is of the area.
+    #[must_use]
+    pub fn squared_esd(&self) -> Option<f64> {
+        self.as_squared(self.esd?)
+    }
+
+    fn as_squared(&self, area: f64) -> Option<f64> {
         match self.calculated {
             0.0 => None,
-            calculated => Some(self.squared? * self.observed? / calculated),
+            calculated => Some(self.squared? * area / calculated),
         }
     }
 }

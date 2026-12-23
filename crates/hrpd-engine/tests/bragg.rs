@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     DirectedPart, Line, Observed, Params, Phase, Radiation, Reflection, Sampling, Setup, SizeShape,
-    StrainLaw, TermSpec, calculate, initial_parameters, observed_intensities,
+    StrainLaw, TermSpec, Weighting, calculate, initial_parameters, observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -303,6 +303,7 @@ fn overlapping_reflections_count_as_one() {
         size: None,
         strain: None,
         observed: None,
+        esd: None,
         measured: 1.0,
     };
     let lines = [
@@ -468,4 +469,62 @@ fn beside_a_resolution_file_the_widths_of_the_pattern_are_those_of_the_sample() 
             .iter()
             .all(|r| r.size.is_none() && r.strain.is_none())
     );
+}
+
+/// Over many patterns with normal noise the observed areas scatter by the esd each has.
+#[test]
+fn the_esd_of_an_observed_area_is_its_scatter() {
+    let (mut setup, params) = made(&[("g", 0.02, 4.157)], vec![Line::sharp(1.5406)]);
+    let exact = setup.data.intensity.clone();
+    let sigma: Vec<f64> = exact.iter().map(|y| y.sqrt()).collect();
+    Arc::make_mut(&mut setup.data).sigma = Some(sigma.clone());
+    let truth = observed(&setup, &params);
+    let mut state = 1_u64;
+    let mut uniform = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 11) as f64 + 0.5) / (1_u64 << 53) as f64
+    };
+    let runs = 400;
+    let mut squares = vec![0.0; truth.reflections.len()];
+    for _ in 0..runs {
+        let data = Arc::make_mut(&mut setup.data);
+        for ((y, exact), sigma) in data.intensity.iter_mut().zip(&exact).zip(&sigma) {
+            let (a, b) = (uniform(), uniform());
+            *y = exact + sigma * (-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos();
+        }
+        let found = observed(&setup, &params);
+        for ((sum, one), truth) in squares
+            .iter_mut()
+            .zip(found.reflections)
+            .zip(&truth.reflections)
+        {
+            if let (Some(a), Some(b)) = (one.observed, truth.observed) {
+                *sum += (a - b).powi(2) / f64::from(runs);
+            }
+        }
+    }
+    let mut seen = 0;
+    for (square, one) in squares.iter().zip(&truth.reflections) {
+        let Some(esd) = one.esd else { continue };
+        // The spread of a standard deviation from 400 values is 3.5 %.
+        close(square.sqrt(), esd, 0.15);
+        close(
+            one.squared_esd().unwrap() / one.squared.unwrap(),
+            esd / one.calculated,
+            1.0e-9,
+        );
+        seen += 1;
+    }
+    assert!(seen > 5);
+}
+
+#[test]
+fn equal_weights_give_no_esd() {
+    let (mut setup, params) = one();
+    setup.weighting = Some(Weighting::Unit);
+    assert_eq!(at(&observed(&setup, &params), [0.0, 1.0, 1.0]).esd, None);
+    setup.weighting = Some(Weighting::Sqrt);
+    assert!(at(&observed(&setup, &params), [0.0, 1.0, 1.0]).esd.unwrap() > 0.0);
 }

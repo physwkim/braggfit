@@ -10,7 +10,7 @@ use super::shelled::Sums;
 use super::{Atoms, Column, Intensities, Model, PhaseModel, spacing, value};
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::fit::Fit;
-use crate::model::{Params, Setup};
+use crate::model::{Params, Setup, Weighting};
 use crate::{EngineError, unsupported};
 
 /// Correlations below this are left out of [`Extracted::covariances`].
@@ -186,6 +186,19 @@ impl Model<'_> {
         (area > 0.0).then(|| shared / area)
     }
 
+    /// The σ of [`Self::share`] if `net` has these.
+    fn share_esd(column: &Column, sigma: &[f64], calculated: &[f64]) -> Option<f64> {
+        let (mut variance, mut area) = (0.0, 0.0);
+        let points = sigma.iter().zip(calculated).skip(column.start);
+        for (v, (sigma, calculated)) in column.values.iter().zip(points) {
+            if *calculated > 0.0 {
+                variance += (v * sigma / calculated).powi(2);
+            }
+            area += v;
+        }
+        (area > 0.0).then(|| variance.sqrt() / area)
+    }
+
     /// `areas` are those of the extracted phases, which are not in the answer.
     pub(crate) fn observed(&self, params: &Params, areas: &[f64]) -> Result<Observed, EngineError> {
         if self.terms.list().is_some() {
@@ -202,6 +215,9 @@ impl Model<'_> {
         };
         let data = &self.setup.data;
         let (net, calculated) = (above(&data.intensity), above(&whole.y));
+        // Equal weights are no uncertainties.
+        let known = data.sigma.is_some() || self.setup.weighting != Some(Weighting::Unit);
+        let sigma = self.setup.sigma().filter(|_| known);
         let unit = vec![1.0; self.reflection_count()];
         let shapes = self.evaluate(params, &Intensities::All(&unit), &[])?;
         let steps: Vec<f64> = steps(&data.two_theta).collect();
@@ -286,6 +302,9 @@ impl Model<'_> {
                     size: size.map(|breadth| wavelength / (breadth * theta.cos())),
                     strain: strain.map(|breadth| breadth / (4.0 * theta.tan())),
                     observed,
+                    esd: (sigma.as_ref())
+                        .and_then(|sigma| Self::share_esd(column, sigma, &calculated))
+                        .map(|esd| area * esd),
                     measured,
                 };
                 if let (Some(o), Some(c)) = (one.squared_observed(), one.squared) {

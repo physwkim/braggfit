@@ -30,11 +30,14 @@ pub struct Listed {
     pub width: Option<f64>,
     /// The areas of the reference line.
     pub observed: Option<f64>,
+    /// [`hrpd_engine::Reflection::esd`], or that of the fit for an extracted one, which is scaled
+    /// as those of the parameters are.
     pub esd: Option<f64>,
     pub calculated: Option<f64>,
     /// |F|² of one unit cell in e² or fm², the mean over the equivalents; of an extracted
     /// intensity up to the scale of the phase.
     pub squared_observed: Option<f64>,
+    pub squared_esd: Option<f64>,
     pub squared_calculated: Option<f64>,
     /// [`hrpd_engine::Reflection::factor`]
     pub factor: Option<[f64; 2]>,
@@ -50,6 +53,7 @@ impl Listed {
     fn modelled(own: hrpd_engine::Reflection) -> Self {
         Self {
             squared_observed: own.squared_observed(),
+            squared_esd: own.squared_esd(),
             phase: own.phase,
             hkl: own.hkl,
             multiplicity: own.multiplicity,
@@ -58,7 +62,7 @@ impl Listed {
             position: own.position,
             width: own.width,
             observed: own.observed,
-            esd: None,
+            esd: own.esd,
             calculated: Some(own.calculated),
             squared_calculated: own.squared,
             factor: own.factor,
@@ -81,6 +85,7 @@ impl Listed {
             esd: own.esd,
             calculated: None,
             squared_observed: (own.factor > 0.0).then(|| own.area / own.factor),
+            squared_esd: (own.esd.filter(|_| own.factor > 0.0)).map(|esd| esd / own.factor),
             squared_calculated: None,
             factor: None,
             size: None,

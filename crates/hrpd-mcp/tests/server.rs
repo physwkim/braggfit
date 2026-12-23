@@ -1023,6 +1023,10 @@ fn reflections_are_listed_and_written_as_a_table_and_as_a_cif() {
         if own.get("f2_observed").is_some() && number(own, "measured") > 0.9 {
             let (seen, model) = (number(own, "f2_observed"), number(own, "f2_calculated"));
             assert!((seen - model).abs() < 1.0e-4 * model.max(1.0), "{own}");
+            let of_area = number(own, "area_esd") / number(own, "area_calculated");
+            assert!(of_area > 0.0, "{own}");
+            let of_square = number(own, "f2_esd") / model;
+            assert!((of_square / of_area - 1.0).abs() < 1.0e-4, "{own}");
         }
     }
     let some = json!({ "min": 20.0, "max": 30.0, "most": 3 });
