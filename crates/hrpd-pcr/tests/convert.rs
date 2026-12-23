@@ -1782,7 +1782,7 @@ fn data_formats() {
     assert!(same.remarks.is_empty());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "0.9 6.0 0.6"), 10).is_err());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "1.1 6.0"), 10).is_err());
-    assert!(Data::parse(xy, 13).unwrap_err().to_string().contains("Ins"));
+    assert!(Data::parse(xy, 15).unwrap_err().to_string().contains("Ins"));
 }
 
 /// Angles, intensities and variances.

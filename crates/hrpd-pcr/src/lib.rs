@@ -4,6 +4,7 @@
 mod convert;
 mod data;
 mod model;
+mod panalytical;
 mod read;
 mod text;
 mod uxd;
