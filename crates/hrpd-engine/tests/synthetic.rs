@@ -4,14 +4,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain,
-    EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
-    FormFactor, Formula, FourierMoment, Harmonic, Image, Internal, Line, LineRatio, LineWavelength,
-    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines,
-    MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments, Numerical, Offset,
-    Outcome, Params, PeakShape, Period, Phase, Pitschke, Plate, PulseShape, Quantity, RadialTerm,
-    Radiation, Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape,
-    SpectrumCurve, Split, State, Status, StrainComponent, Symmetric, Term, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
+    Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment, Harmonic, Image, Internal,
+    Line, LineRatio, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated, ModulatedAtom,
+    ModulatedMoment, Moments, Numerical, Offset, Outcome, Params, PeakShape, Period, Phase,
+    Pitschke, Plate, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling,
+    SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status,
+    StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple,
+    Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -672,6 +673,31 @@ const CORRELATED: Case = Case {
         ("g/strain2", 12.0),
         ("g/strain3", 15.0),
         ("g/strain1_2", 0.4),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+const DIRECTED: Case = Case {
+    prepare: |setup| {
+        let laws = [
+            StrainLaw::Stretch([1, 1, 0]),
+            StrainLaw::Cosine([0, 0, 1]),
+            StrainLaw::H2k2,
+        ];
+        let parts = laws.map(|law| DirectedPart { law, start: 1.5e-3 });
+        let strain = DirectedStrain::new(0, &setup.phases[0], &parts, 0.0).unwrap();
+        setup.terms = vec![Arc::new(strain)];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/strain_variance1", 700.0),
+        ("g/strain_variance2", 250.0),
+        ("g/strain_variance3", 60.0),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
@@ -1566,6 +1592,16 @@ fn correlated_strain_recovers_the_truth() {
 #[test]
 fn correlated_strain_pulls_are_standard_normal() {
     pulls_are_standard_normal(&CORRELATED, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn directed_strain_recovers_the_truth() {
+    recovers_the_truth(&DIRECTED);
+}
+
+#[test]
+fn directed_strain_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&DIRECTED, [0.432, 0.705, 1.316]);
 }
 
 #[test]

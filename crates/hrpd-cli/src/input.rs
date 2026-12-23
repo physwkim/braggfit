@@ -6,15 +6,15 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, CorrelatedStrain, Debye,
-    EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
-    ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
-    IntensityList, Internal, Interpolation, Line, LineRatio, LineWavelength, LineWidths, Link,
-    ListFile, ListKind, Listing, Magnetic, MagneticLines, March, Measured, Member, Modulated,
-    Offset, OverallDisplacement, PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity,
-    Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength,
-    Setup, Shell, Single, Size, SizeShape, SmallestSpacing, SpecimenShape, SpectrumCurve,
-    Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Wavelength, Weighting,
+    DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
+    Extinction, ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts,
+    Image, IncidentSpectrum, IntensityList, Internal, Interpolation, Line, LineRatio,
+    LineWavelength, LineWidths, Link, ListFile, ListKind, Listing, Magnetic, MagneticLines, March,
+    Measured, Member, Modulated, Offset, OverallDisplacement, PeakShape, Phase, Pitschke, Plate,
+    Points, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling,
+    SatelliteSize, ScatteringLength, Setup, Shell, Single, Size, SizeShape, SmallestSpacing,
+    SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term,
+    TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_project::magnetic::form_factor;
@@ -926,6 +926,7 @@ struct PhaseFile {
     texture_order: Option<usize>,
     strain: Option<StrainEntry>,
     correlated_strain: Option<CorrelatedStrainEntry>,
+    directed_strain: Option<DirectedStrainEntry>,
     size: Option<SizeEntry>,
     /// Shifts by reflection indices.
     #[serde(default)]
@@ -988,6 +989,14 @@ struct StrainEntry {
 #[serde(deny_unknown_fields)]
 struct CorrelatedStrainEntry {
     components: Vec<StrainComponent>,
+    /// Lorentzian share.
+    mixing: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectedStrainEntry {
+    parts: Vec<DirectedPart>,
     /// Lorentzian share.
     mixing: f64,
 }
@@ -1459,6 +1468,10 @@ impl Input {
                 let strain = CorrelatedStrain::new(index, phase, components, *mixing)?;
                 terms.push(Arc::new(strain));
             }
+            let strain = entry.directed_strain.as_ref().filter(|_| has_lines);
+            if let Some(DirectedStrainEntry { parts, mixing }) = strain {
+                terms.push(Arc::new(DirectedStrain::new(index, phase, parts, *mixing)?));
+            }
             if let Some(size) = entry.size.as_ref().filter(|_| has_lines) {
                 let SizeEntry {
                     diameter,
@@ -1882,7 +1895,7 @@ impl Input {
 
 #[cfg(test)]
 mod tests {
-    use hrpd_engine::{HklRule, MagneticCurve, Moments, TermSpec};
+    use hrpd_engine::{HklRule, MagneticCurve, Moments, StrainLaw, TermSpec};
 
     use super::*;
 
@@ -2698,6 +2711,20 @@ mod tests {
         let expected = TermSpec::CorrelatedStrain {
             phase: 0,
             components: vec![first],
+            mixing: 0.0,
+        };
+        assert_eq!(found.unwrap(), [expected]);
+        let found = of(
+            "directed_strain = { parts = [{ law = { stretch = [1, 1, 0] }, start = 1e-3 }, \
+             { law = \"l4\", start = 0 }], mixing = 0 }",
+        );
+        let part = |law, start| DirectedPart { law, start };
+        let expected = TermSpec::DirectedStrain {
+            phase: 0,
+            parts: vec![
+                part(StrainLaw::Stretch([1, 1, 0]), 1.0e-3),
+                part(StrainLaw::L4, 0.0),
+            ],
             mixing: 0.0,
         };
         assert_eq!(found.unwrap(), [expected]);

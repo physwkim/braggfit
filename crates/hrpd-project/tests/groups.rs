@@ -50,6 +50,7 @@ fn every_kind_of_parameter_is_in_its_group() {
         ("one/g/s022", Group::Widths),
         ("one/g/size_plate", Group::Widths),
         ("two/g/strain1_2", Group::Widths),
+        ("two/h/strain_variance1", Group::Widths),
         ("two/g/magnetic_W", Group::Widths),
         ("g/Pb1/occ", Group::Atoms),
         ("k/O1/uiso", Group::Atoms),

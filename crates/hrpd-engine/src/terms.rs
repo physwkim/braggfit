@@ -18,11 +18,12 @@ use crate::shapes::{
 };
 use crate::tof::Bank;
 use crate::{
-    Capillary, Component, CorrelatedStrain, Distribution, EnergyDispersive, EngineError,
-    Extinction, ExtinctionModel, Extinguished, ExtraSize, Harmonics, HklShift, HklShifts,
-    Integrated, IntensityList, MagneticLines, March, Offset, OverallDisplacement, Pitschke, Plate,
-    PulseShape, Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape,
-    Strain, StrainComponent, TextureAxis, TimeOfFlight, upstream,
+    Capillary, Component, CorrelatedStrain, DirectedPart, DirectedStrain, Distribution,
+    EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize, Harmonics,
+    HklShift, HklShifts, Integrated, IntensityList, MagneticLines, March, Offset,
+    OverallDisplacement, Pitschke, Plate, PulseShape, Radiation, ResolutionFile, Roughness,
+    SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TimeOfFlight,
+    upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -232,6 +233,12 @@ pub enum TermSpec {
         components: Vec<StrainComponent>,
         mixing: f64,
     },
+    /// [`DirectedStrain::new`]
+    DirectedStrain {
+        phase: usize,
+        parts: Vec<DirectedPart>,
+        mixing: f64,
+    },
     /// [`Size::new`]
     Size {
         phase: usize,
@@ -344,6 +351,11 @@ impl TermSpec {
                 let strain = CorrelatedStrain::new(index, phase(index)?, components, mixing)?;
                 Arc::new(strain)
             }
+            Self::DirectedStrain {
+                phase: index,
+                ref parts,
+                mixing,
+            } => Arc::new(DirectedStrain::new(index, phase(index)?, parts, mixing)?),
             Self::Size {
                 phase: index,
                 diameter,

@@ -97,6 +97,16 @@ impl Metric {
         let slope = |m: &Matrix| -dot(vector, m.map(|row| dot(row, vector)));
         (dot(hkl, vector), self.by_cell.each_ref().map(slope))
     }
+
+    /// cos² of the angle between a scattering vector and a lattice vector.
+    pub fn cosine_squared(&self, axis: [i32; 3], hkl: [f64; 3]) -> (f64, [f64; 6]) {
+        let along = dot(axis.map(f64::from), hkl);
+        let (length, length_by_cell) = self.length_squared(axis);
+        let (q, q_by_cell) = self.q_squared(hkl);
+        let square = (along * along / (length * q)).min(1.0);
+        let by_cell = |i: usize| -square * (length_by_cell[i] / length + q_by_cell[i] / q);
+        (square, std::array::from_fn(by_cell))
+    }
 }
 
 /// L of A = L Lᵀ, lower triangular.
@@ -602,7 +612,8 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::strain::tests::{image, laue_classes};
+    use crate::strain::image;
+    use crate::strain::tests::laue_classes;
     use crate::terms::tests::RAY;
 
     const AXES: [TextureAxis; 2] = [TextureAxis::ScatteringVector, TextureAxis::Spindle];

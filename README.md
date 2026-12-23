@@ -210,6 +210,7 @@ These keys of `[[phase]]` broaden, shift and weigh reflections by their directio
 ```toml
 strain = { start = 1e-3, mixing = 0.5 }      # Stephens (1999): PbSO4/s400, …, PbSO4/strain_mixing
 correlated_strain = { components = [{ form = [1, 0, 0, 0, 0, 0], start = 1e-4 }], mixing = 0 }   # PbSO4/strain1
+directed_strain = { parts = [{ law = { stretch = [1, 1, 0] }, start = 1e-3 }], mixing = 0 }   # PbSO4/strain_variance1
 size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/size_…, PbSO4/size_mixing
 shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
@@ -238,6 +239,13 @@ l², kl, hl, hk: what 1/d² gains by one unit of the component, `[1, 0, 0, 0, 0,
 deviations σ in units of 10⁻⁴, `<phase>/strain1_2`, … the correlations, 0 to start from. A value of a σ below 0 or of a
 correlation outside -1 to 1 is an error, and a fit stops at these limits. Three correlations may each be within them and
 still give a reflection a negative variance; that is an error too, and a fit stays where the variance is not negative.
+
+`directed_strain` adds up parts with a direction each. `<phase>/strain_variance1`, `strain_variance2`, … are variances of
+Δd/d in units of 10⁻⁸, not below 0, times the factor of the `law`: `{ stretch = [1, 1, 0] }`, a spread of the length
+along a lattice vector, has cos⁴ φ of the angle φ to it, `{ cosine = [0, 0, 1] }` cos² φ, `"uniform"` 1. `"l4"`,
+`"h2k2_k2l2"` and `"h2k2"` have l⁴, h²k² + k²l² and h²k² over h² + k² + l², as FullProf's strain model 9 for LaNi₅.
+Factors are means over the equivalent reflections, so that two diagonals the symmetry exchanges are one part. A phase
+takes one of `strain`, `correlated_strain` and `directed_strain`.
 
 `single = [[1, 0, 1], [2, 0, -1]]` gives these reflections and their equivalents parameters of their own:
 `<phase>/variance_1_0_1` (deg², Gaussian) and `<phase>/lorentzian_1_0_1` (FWHM in degrees), which add to the widths and

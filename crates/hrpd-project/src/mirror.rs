@@ -159,6 +159,9 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
             }));
             all
         }
+        TermSpec::DirectedStrain { phase, mixing, .. } => {
+            slots(owner(*phase), [("strain_mixing", mixing)])
+        }
         TermSpec::Size {
             phase,
             diameter,

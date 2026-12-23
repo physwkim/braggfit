@@ -134,6 +134,20 @@ fn a_term_gives_back_what_it_was_made_from() {
             }],
             mixing: 0.25,
         },
+        TermSpec::DirectedStrain {
+            phase: 0,
+            parts: vec![
+                DirectedPart {
+                    law: StrainLaw::Stretch([1, 1, 0]),
+                    start: 1.0e-3,
+                },
+                DirectedPart {
+                    law: StrainLaw::L4,
+                    start: 0.0,
+                },
+            ],
+            mixing: 0.25,
+        },
         TermSpec::Size {
             phase: 0,
             diameter: 500.0,

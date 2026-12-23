@@ -470,7 +470,10 @@ struct SetModel {
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and
     /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. A `form` of `correlated_strain`
     /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of
-    /// the component, with the symmetry of the phase. `time_of_flight` makes the
+    /// the component, with the symmetry of the phase. The parts of `directed_strain` add their
+    /// variances of Δd/d, `strain_variance1`, …, by the angle φ to a lattice vector (`stretch`
+    /// cos⁴ φ, `cosine` cos² φ), `uniform` or by the indices as in LaNi5 (`l4`, `h2k2_k2l2`,
+    /// `h2k2`); of `strain`, `correlated_strain` and `directed_strain` a phase takes one. `time_of_flight` makes the
     /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,
     /// excluded regions, bins, background points and plots are then times in µs. A pattern of
     /// angles gets one with its data, by load_data. `energy_dispersive` is the X-ray detector at the

@@ -93,7 +93,9 @@ pub use shell::Shell;
 pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
 pub use stats::RFactors;
-pub use strain::{CorrelatedStrain, Strain, StrainComponent};
+pub use strain::{
+    CorrelatedStrain, DirectedPart, DirectedStrain, Strain, StrainComponent, StrainLaw,
+};
 pub use symmetry::{
     centring, centring_vectors, inversion, inversion_centre, laue_class, operation,
     parse_operation, space_group,

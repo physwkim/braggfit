@@ -7,13 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, EnergyAbsorption, EnergyDispersive,
-    ExtinctionModel, ExtraSize, Formula, FourierMoment, Harmonic, HklRule, HklShift, Image,
-    IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
-    ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member,
-    Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, Phase, PulseShape, Quantity,
-    RadialTerm, Radiation, Restraint, Sampling, SizeShape, SpecimenShape, SpectrumCurve, State,
-    StrainComponent, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, DirectedPart, EnergyAbsorption,
+    EnergyDispersive, ExtinctionModel, ExtraSize, Formula, FourierMoment, Harmonic, HklRule,
+    HklShift, Image, IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation,
+    Line, Link, ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve,
+    MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, Phase,
+    PulseShape, Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape, SpecimenShape,
+    SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls,
+    Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -286,6 +287,23 @@ fn everything() -> Project {
                             start: 1.0e-3 / 3.0,
                         })
                         .to_vec(),
+                    mixing: 0.25,
+                },
+                TermSpec::DirectedStrain {
+                    phase: 1,
+                    parts: [
+                        StrainLaw::Stretch([1, -1, 0]),
+                        StrainLaw::Cosine([0, 0, 1]),
+                        StrainLaw::Uniform,
+                        StrainLaw::L4,
+                        StrainLaw::H2k2K2l2,
+                        StrainLaw::H2k2,
+                    ]
+                    .map(|law| DirectedPart {
+                        law,
+                        start: 1.0e-3 / 3.0,
+                    })
+                    .to_vec(),
                     mixing: 0.25,
                 },
             ],
@@ -893,6 +911,7 @@ versions! {
     version_31 31
     version_32 32
     version_33 33
+    version_34 34
 }
 
 #[test]
