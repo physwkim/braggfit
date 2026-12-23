@@ -161,6 +161,9 @@ impl Display for Pcr {
                 None => writeln!(f, " {}", i32::from(p.microabsorption.is_some()))?,
                 Some(two_theta) => writeln!(f, " {}", two_theta.item)?,
             }
+            if let Some(thermal) = p.flight.and_then(|flight| flight.thermal) {
+                coded(f, &thermal.values())?;
+            }
             if let Some(values) = p.microabsorption {
                 line(f, pairs(&values.values()))?;
             }
@@ -608,7 +611,10 @@ fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
         coded(f, &own[8..13])?;
         coded(f, &c.cell.values())?;
         coded(f, &[&[c.shape.pref1, c.shape.pref2], &own[13..19]].concat())?;
-        line(f, pairs(&own[19..]))?;
+        if c.thermal {
+            coded(f, &own[21..])?;
+        }
+        line(f, pairs(&own[19..21]))?;
     } else {
         coded_with(f, &sample, c.strain_model.item)?;
         coded_with(f, &c.widths.values(), c.size_model.item)?;

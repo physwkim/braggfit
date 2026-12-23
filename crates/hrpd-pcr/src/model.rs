@@ -138,6 +138,12 @@ record! {
     }
 }
 record! {
+    /// Line 16, the calibration of the thermal neutrons with `Npr` = 10.
+    ThermalLaw: Param {
+        zero "Zerot", dtt1 "Dtt1t", dtt2 "Dtt2t", x_cross "x-cross", width "Width",
+    }
+}
+record! {
     /// Line 15.
     Microabsorption: Param {
         p0 "P0", cp "Cp", tau "Tau",
@@ -203,6 +209,7 @@ record! {
         alph0 "alph0", beta0 "beta0", alph1 "alph1", beta1 "beta1", alph_q "alphQ",
         beta_q "betaQ",
         abs1 "ABS1", abs2 "ABS2",
+        alph0t "alph0t", beta0t "beta0t", alph1t "alph1t", beta1t "beta1t",
     }
 }
 record! {
@@ -342,6 +349,8 @@ pub struct Energy {
 pub struct Flight {
     pub iabscor: At<i32>,
     pub law: FlightLaw,
+    /// There with `Npr` = 10, where the other law is that of the epithermal neutrons.
+    pub thermal: Option<ThermalLaw>,
     /// Scattering angle (degrees).
     pub two_theta: At<Number>,
 }
@@ -630,6 +639,8 @@ pub struct Contribution {
     pub flight: Option<FlightProfile>,
     /// Whether the file has `S_L D_L`, which are zero otherwise.
     pub axial: bool,
+    /// Whether the file has `alph0t` to `beta1t`, which are zero otherwise.
+    pub thermal: bool,
     /// U2, V2, W2, there when `Ratio` is negative.
     pub second: Vec<Param>,
     /// SHP1 and SHP2, there when `Npr` is 4 or above 7.
