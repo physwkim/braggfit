@@ -1867,6 +1867,8 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
     so.internal = so.internal.spherical().unwrap();
     let restraint = |text: &str| hrpd_mcp::restraints::parse(text).unwrap();
     let restraints: Vec<Restraint> = vec![restraint(&distance), restraint(sum)];
+    let made = made.as_array().unwrap().iter();
+    let made = made.map(|text| restraint(text.as_str().unwrap())).collect();
     assert!(matches!(restraints[0].quantity, Quantity::Distance { .. }));
     let curve = FormFactor::Gaussians {
         terms: vec![[7.0, 10.0]],
@@ -1886,6 +1888,7 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
         value: 10.0,
     };
     for command in [
+        Command::SetRestraints(made),
         Command::SetSymmetry {
             phase: phase(),
             operations: vec!["x,y,z".into(), "-x,y+1/2,-z".into()],
