@@ -348,6 +348,35 @@ fn a_message_that_goes_moves_nothing_away_from_the_pointer() {
 }
 
 #[test]
+fn a_message_that_goes_leaves_the_words_of_the_drawer_in_place() {
+    for drawer in [None, Some("Result")] {
+        let path = folder("message-drawer").join("p.json");
+        save(&project(800), &path);
+        let mut screen = open(&path);
+        if let Some(drawer) = drawer {
+            screen.drawer(drawer);
+        }
+        screen.session().send(Action::Undo, 0, Subject::Window);
+        screen.until("refusal", |s| s.sees("Dismiss"));
+        screen.harness.run_steps(3);
+
+        let base = screen.session().view().snapshot.revision;
+        let change = Command::Set {
+            name: "g/scale".into(),
+            value: 2.0,
+        };
+        let change = Action::Change(vec![change]);
+        screen.session().send(change, base, Subject::Window);
+        until("answer", || (!screen.session().pending()).then_some(()));
+        assert!(screen.sees("Dismiss"));
+        screen.node("History").click();
+        screen.harness.run_steps(3);
+        assert!(!screen.sees("Dismiss"));
+        assert!(screen.sees("Changes since"), "{drawer:?}");
+    }
+}
+
+#[test]
 fn what_comes_during_a_click_does_not_lose_it() {
     let path = folder("click").join("p.json");
     save(&project(800), &path);

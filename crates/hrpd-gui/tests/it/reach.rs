@@ -39,7 +39,9 @@ fn revision(session: &Session) -> u64 {
 pub fn changes(screen: &mut Screen, what: &str, act: impl FnOnce(&mut Screen)) {
     let before = revision(screen.session());
     act(screen);
-    screen.until(what, |s| revision(s.session()) > before);
+    screen.until(what, |s| {
+        revision(s.session()) > before && !s.session().pending()
+    });
     screen.harness.run_steps(3);
 }
 
