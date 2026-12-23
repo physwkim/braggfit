@@ -428,6 +428,7 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 # kind = "powder"                    # with the multiplicity and Lorentz factor of a powder; "crystal" without it
 # phase = "PbSO4"                    # needed with several phases
 # half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2
+# flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
 # min_over_sigma = 3                 # leaves out what is below 3 σ
 # partial = 1                        # adds the partial structure factors of a FullProf file, times this
 ```
@@ -682,7 +683,8 @@ Known limits:
   allowed. Another published sample has the refined `a` within 0.03 %. The size ratio of the CeO2 round robin is
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
-- Lists of intensities know no white beam, no flipping ratios and no symmetry-adapted harmonics. Of the
+- Lists of intensities know no white beam and no symmetry-adapted harmonics. Flipping ratios
+  are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam. Of the
   extinction models they have that of SHELXL and its anisotropic form, not those of Becker and Coppens.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.

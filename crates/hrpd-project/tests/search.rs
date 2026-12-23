@@ -539,6 +539,7 @@ fn list_of_a_crystal(project: &Project, pattern: &str, own: &str, half: f64) -> 
             list: ListFile {
                 twins: vec![[[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]],
                 half_wavelength: half > 0.0,
+                flipping: None,
                 ..ListFile::new(IntensityFormat::Columns)
             },
             wavelength: None,

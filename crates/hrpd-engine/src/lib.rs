@@ -67,7 +67,7 @@ pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{Found, geometry, placed, resolve, restrained};
 pub use likelihood::{Counts, Maximum};
-pub use list::{Component, Integrated, IntensityList, ListFile, ListKind};
+pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
     MagneticSite, Moments, RadialTerm,

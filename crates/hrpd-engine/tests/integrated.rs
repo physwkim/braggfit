@@ -63,6 +63,7 @@ fn list(kind: ListKind, observations: Vec<Vec<Component>>) -> Setup {
     let list = TermSpec::Intensities(IntensityList {
         kind,
         half_wavelength: false,
+        flipping: None,
         observations: Arc::new(observations),
     });
     setup.terms = vec![list.build(&setup.phases).unwrap()];

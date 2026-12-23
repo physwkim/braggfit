@@ -1,4 +1,4 @@
-use crate::cell::{Cell, apply, dot, form, matrix};
+use crate::cell::{Cell, apply, determinant, dot, form, matrix};
 use crate::operation::{Member, is_self_opposite, turn};
 use crate::reflection::vector;
 use crate::structure::amplitude;
@@ -26,6 +26,18 @@ pub struct Aspherical {
     pub by_own: Vec<Complex64>,
 }
 
+/// What the spin of the neutrons brings in at k = 0, for h = k_f − k_i and F = Σ exp(2πi h·r).
+/// The derivatives are in the order of [`Strength::intensity_by`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Polarized {
+    /// F⊥ along the polarization (fm), for one reflection.
+    pub along: Complex64,
+    pub along_by: Vec<Complex64>,
+    /// −i P·(F⊥* × F⊥) of the unit polarization P (fm²).
+    pub handed: f64,
+    pub handed_by: Vec<f64>,
+}
+
 impl Structure {
     pub fn evaluate(&self, reflection: &Reflection) -> Strength {
         self.evaluate_with(reflection, &[], |_, _| None)
@@ -41,6 +53,33 @@ impl Structure {
         own: &[usize],
         density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
     ) -> Strength {
+        self.both(reflection, own, density, None).0
+    }
+
+    /// As [`Self::evaluate_with`], for a polarization along `field`, a direction in the cell.
+    /// `None` where the wave of the reflection is not k = 0, or there is no such direction.
+    pub fn polarized_with(
+        &self,
+        reflection: &Reflection,
+        own: &[usize],
+        density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
+        field: [f64; 3],
+    ) -> Option<(Strength, Polarized)> {
+        let is_whole = self.model.waves[reflection.wave] == [0.0; 3];
+        if !is_whole || form(&self.cell.metric, field) <= 0.0 {
+            return None;
+        }
+        let (strength, polarized) = self.both(reflection, own, density, Some(field));
+        polarized.map(|polarized| (strength, polarized))
+    }
+
+    fn both(
+        &self,
+        reflection: &Reflection,
+        own: &[usize],
+        density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
+        field: Option<[f64; 3]>,
+    ) -> (Strength, Option<Polarized>) {
         let wave = reflection.wave;
         let k = self.model.waves[wave];
         let q = vector(reflection.hkl, k);
@@ -57,6 +96,16 @@ impl Structure {
             })
             .collect();
         let (total, total_by) = self.sum(wave, q, square, &square_by, own, density);
+        let polarized = field.map(|field| {
+            let changes = total_by.iter().enumerate().map(|(i, total)| {
+                let cell = match self.parameters().get(i) {
+                    Some(&Parameter::Cell(p)) => Some(p),
+                    _ => None,
+                };
+                (cell, total)
+            });
+            polarized(&self.cell, q, field, &total, changes)
+        });
         let (perpendicular, perpendicular_by) = perpendicular(
             &self.cell,
             q,
@@ -79,7 +128,7 @@ impl Structure {
         let half = if is_self_opposite(k) { 1.0 } else { 0.5 };
         let scale = f64::from(reflection.multiplicity) * (half * LENGTH_PER_MAGNETON).powi(2);
         let spacing = square.sqrt().recip();
-        Strength {
+        let strength = Strength {
             spacing,
             spacing_by: square_by
                 .iter()
@@ -87,7 +136,8 @@ impl Structure {
                 .collect(),
             intensity: scale * perpendicular,
             intensity_by: perpendicular_by.iter().map(|by| scale * by).collect(),
-        }
+        };
+        (strength, polarized)
     }
 
     /// The sum of the moments of the cell with their phases, and its derivatives.
@@ -332,6 +382,75 @@ pub(crate) fn perpendicular<'a>(
             + along.norm_sqr() * change.square / (square * square)
     });
     (value, by.collect())
+}
+
+/// Everything through the metric G, with c the components of F in units of the edges, u the
+/// direction and h the indices: F·P = (u·G·c − (u·h)(h·c)/q²)/|u|, and F⊥* × F⊥ is the part of
+/// F* × F along h.
+fn polarized<'a>(
+    cell: &Cell,
+    h: [f64; 3],
+    u: [f64; 3],
+    total: &Moments,
+    changes: impl Iterator<Item = (Option<usize>, &'a Moments)>,
+) -> Polarized {
+    let square = cell.inverse_square(h);
+    let long = form(&cell.metric, u);
+    let volume = determinant(&cell.metric).sqrt();
+    let with = |v: [f64; 3], c: &Moments| -> Complex64 { (0..3).map(|a| v[a] * c[a]).sum() };
+    // i a* × b, in units of the reciprocal edges times the volume.
+    let cross = |a: &Moments, b: &Moments| -> [Complex64; 3] {
+        std::array::from_fn(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            Complex64::i() * (a[j].conj() * b[k] - a[k].conj() * b[j])
+        })
+    };
+    let c: Moments = std::array::from_fn(|a| total[a] / cell.lengths[a]);
+    let (tilt, across) = (dot(u, h), apply(&cell.metric, u));
+    let turned = apply(&cell.reciprocal, h);
+    let own = cross(&c, &c);
+    let bare = with(across, &c) - tilt * with(h, &c) / square;
+    let twist = with(turned, &own).re;
+    let along = bare / long.sqrt();
+    let share = -tilt * volume / (square * long.sqrt());
+    let handed = share * twist;
+    let scale = LENGTH_PER_MAGNETON;
+    let (along_by, handed_by) = changes
+        .map(|(parameter, change)| {
+            let mut dc: Moments = std::array::from_fn(|a| change[a] / cell.lengths[a]);
+            let [mut by_across, mut by_turned] = [[0.0; 3]; 2];
+            let [mut by_square, mut by_long, mut by_volume] = [0.0; 3];
+            if let Some(p) = parameter {
+                if p < 3 {
+                    dc[p] -= c[p] / cell.lengths[p];
+                }
+                let metric = &cell.metric_derivatives[p];
+                by_across = apply(metric, u);
+                by_turned = apply(&cell.reciprocal_derivatives[p], h);
+                by_square = dot(h, by_turned) / square;
+                by_long = dot(u, by_across) / long;
+                // Of the logarithm of the volume: half the trace of G⁻¹ dG.
+                by_volume = 0.5
+                    * (0..3)
+                        .map(|a| dot(cell.reciprocal[a], metric[a]))
+                        .sum::<f64>();
+            }
+            let d_bare = with(across, &dc) + with(by_across, &c)
+                - tilt * (with(h, &dc) - by_square * with(h, &c)) / square;
+            let d_twist = 2.0 * with(turned, &cross(&c, &dc)).re + with(by_turned, &own).re;
+            let relative = by_volume - by_square - 0.5 * by_long;
+            (
+                scale * (d_bare / long.sqrt() - 0.5 * by_long * along),
+                scale * scale * (share * d_twist + relative * handed),
+            )
+        })
+        .unzip();
+    Polarized {
+        along: scale * along,
+        along_by,
+        handed: scale * scale * handed,
+        handed_by,
+    }
 }
 
 struct Image<'a> {

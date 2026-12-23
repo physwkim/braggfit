@@ -25,6 +25,8 @@ pub struct Curves {
     pub two_theta: Vec<f64>,
     /// Of a list of intensities, what each observation is.
     pub reflections: Vec<String>,
+    /// The observations are flipping ratios, not intensities.
+    pub ratios: bool,
     pub observed: Vec<f64>,
     pub sigma: Option<Vec<f64>>,
     /// That the fit was weighted by: other ones where the weights follow the calculated pattern.
@@ -41,6 +43,7 @@ impl Curves {
             pattern: pattern.to_owned(),
             axis: Axis::of(setup),
             two_theta: setup.data.two_theta.clone(),
+            ratios: IntensityList::of(setup).is_some_and(|list| list.flipping.is_some()),
             reflections: reflections(setup),
             observed: setup.data.intensity.clone(),
             weighted_by: followed.or_else(|| sigma.clone()),
@@ -486,6 +489,7 @@ mod tests {
             axis,
             two_theta: (1..=count).map(|i| i as f64).collect(),
             reflections: Vec::new(),
+            ratios: false,
             sigma: Some(vec![sigma; count]),
             weighted_by: Some(vec![sigma; count]),
             calculated: vec![100.0; count],

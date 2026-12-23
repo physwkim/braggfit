@@ -212,6 +212,9 @@ fn listed(
         setup,
         ..
     } = &patterns[member];
+    if list.flipping.is_some() {
+        return refuse("flipping ratios are no intensities".into());
+    }
     let Some(sigma) = &setup.data.sigma else {
         return refuse("the intensities of the list have no σ".into());
     };

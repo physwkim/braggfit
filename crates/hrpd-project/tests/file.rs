@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use hrpd_engine::{
     Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, DirectedPart, EnergyAbsorption,
-    EnergyDispersive, ExtinctionModel, ExtraSize, Formula, FourierMoment, Harmonic, HklRule,
-    HklShift, Image, IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation,
-    Line, Link, ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve,
+    EnergyDispersive, ExtinctionModel, ExtraSize, Flipping, Formula, FourierMoment, Harmonic,
+    HklRule, HklShift, Image, IncidentSpectrum, IntensityFormat, IntensityList, Internal,
+    Interpolation, Line, Link, ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve,
     MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, Phase,
     PulseShape, Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape, SpecimenShape,
     SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls,
@@ -420,6 +420,45 @@ fn everything() -> Project {
     project
         .execute(Command::Restore { revision: plain })
         .unwrap();
+    let mut ferromagnetic = magnetic();
+    ferromagnetic.waves = vec![[0.0; 3]];
+    if let Moments::Atoms(atoms) = &mut ferromagnetic.moments {
+        atoms
+            .iter_mut()
+            .for_each(|atom| atom.moments[0].imaginary = [0.0; 3]);
+    }
+    for command in [
+        Command::SetIntensities {
+            pattern: "two".into(),
+            phase: "h".into(),
+            intensities: None,
+        },
+        Command::SetRadiation {
+            pattern: "two".into(),
+            radiation: Radiation::Neutron,
+        },
+        Command::SetMagnetic {
+            phase: "g".into(),
+            magnetic: Some(ferromagnetic),
+        },
+        Command::LoadIntensityList {
+            pattern: "two".into(),
+            path: "tests/data/ratios.txt".into(),
+            list: ListFile {
+                phase: Some("g".into()),
+                flipping: Some(Flipping {
+                    field: [0.0, 0.1 + 0.2, 1.0],
+                    polarization: 0.95,
+                    flipper: 0.98,
+                }),
+                ..ListFile::new(IntensityFormat::Columns)
+            },
+            wavelength: Some(0.71),
+        },
+        Command::Restore { revision: plain },
+    ] {
+        project.execute(command).unwrap();
+    }
     let extinction = TermSpec::Extinction {
         phase: 0,
         model: ExtinctionModel::Anisotropic,
@@ -440,6 +479,7 @@ fn everything() -> Project {
                 kind: None,
                 twins: Vec::new(),
                 half_wavelength: true,
+                flipping: None,
                 min_over_sigma: Some(-1.0e3),
                 partial: None,
             },
@@ -919,6 +959,7 @@ versions! {
     version_33 33
     version_34 34
     version_35 35
+    version_36 36
 }
 
 #[test]

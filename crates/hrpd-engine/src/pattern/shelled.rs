@@ -9,6 +9,11 @@ use crate::shell::{ShellModel, Spread, q};
 /// Real and imaginary part of the scattering factors summed apart.
 type Pair = [Complex64; 2];
 
+pub(super) struct Sums {
+    pub(super) value: Pair,
+    pub(super) slopes: Vec<Pair>,
+}
+
 impl PhaseModel {
     /// The rotations of the operations that keep a site in place.
     pub(super) fn site_rotations(
@@ -60,16 +65,16 @@ impl Model<'_> {
         shells.collect()
     }
 
-    /// The columns are those of [`P1ParameterLayout`], by the tensors and by the shells.
-    pub(super) fn shelled(
+    /// By reflection. The columns are those of [`P1ParameterLayout`], then the tensors and the
+    /// shells.
+    pub(super) fn sums(
         &self,
         p: usize,
         s: &[f64],
         params: &Params,
         atoms: &Atoms,
         scattering: &ScatteringBatch,
-        mates_apart: bool,
-    ) -> Result<Structure, EngineError> {
+    ) -> Result<Vec<Sums>, EngineError> {
         let phase = &self.phases[p];
         let cell = self.cell(p, params)?;
         let metric = Metric::new(cell);
@@ -103,7 +108,7 @@ impl Model<'_> {
                 *slope += by * f;
             }
         };
-        let rows = execution().map_ordered(s.len(), 4, |r| {
+        Ok(execution().map_ordered(s.len(), 4, |r| {
             let s = s[r];
             let hkl = phase.hkl[r].map(f64::from);
             let s_by_cell = metric.q_squared(hkl).1.map(|slope| slope / (8.0 * s));
@@ -112,7 +117,7 @@ impl Model<'_> {
                 .collect();
             // The part of the atoms outside the model goes with the real part.
             let [a, b] = phase.partial.get(r).copied().unwrap_or_default();
-            let mut sums: Pair = [Complex64::new(a, b), Complex64::default()];
+            let mut value: Pair = [Complex64::new(a, b), Complex64::default()];
             let mut slopes = vec![[Complex64::default(); 2]; columns];
             let places = images.source_site.iter().zip(&images.fractional_xyz);
             for ((&site, xyz), rotation) in places.zip(&images.representative_rotation) {
@@ -183,10 +188,31 @@ impl Model<'_> {
                         *slope += all * (by_s * s_by_cell);
                     }
                 }
-                for (sum, f) in sums.iter_mut().zip(factors) {
+                for (sum, f) in value.iter_mut().zip(factors) {
                     *sum += all * f;
                 }
             }
+            Sums { value, slopes }
+        }))
+    }
+
+    pub(super) fn shelled(
+        &self,
+        p: usize,
+        s: &[f64],
+        params: &Params,
+        atoms: &Atoms,
+        scattering: &ScatteringBatch,
+        mates_apart: bool,
+    ) -> Result<Structure, EngineError> {
+        let phase = &self.phases[p];
+        let tensors = 6 + 5 * phase.sites.len();
+        let own = tensors + 6 * phase.sites.len();
+        let shells = self.shell_values(p, params)?;
+        let columns = own + shells.iter().map(Vec::len).sum::<usize>();
+        let sums = self.sums(p, s, params, atoms, scattering)?;
+        let rows = execution().map_ordered(sums.len(), 16, |r| {
+            let Sums { value, slopes } = &sums[r];
             // As in `by_tensor`: the mates are P ± iQ but for a conjugation.
             let product = |a: Pair, b: Pair| match mates_apart {
                 true => {
@@ -197,9 +223,9 @@ impl Model<'_> {
             };
             let multiplicity = phase.multiplicity[r] as f64;
             let slopes = slopes.iter();
-            let slopes = slopes.map(|slope| 2.0 * multiplicity * product(sums, *slope));
+            let slopes = slopes.map(|slope| 2.0 * multiplicity * product(*value, *slope));
             (
-                multiplicity * product(sums, sums),
+                multiplicity * product(*value, *value),
                 slopes.collect::<Vec<_>>(),
             )
         });

@@ -2,6 +2,7 @@
 
 mod extracted;
 mod integrated;
+mod polarized;
 mod shelled;
 
 pub(crate) use extracted::Areas;
@@ -2732,6 +2733,11 @@ impl<'a> Model<'a> {
                 self.setup.phases[p].name
             )));
         }
+        if let Some(flipping) = self.terms.list().and_then(|list| list.flipping)
+            && self.phases[p].waves.is_some()
+        {
+            return self.polarized(p, d, params, &flipping);
+        }
         let nuclear = &d[..self.phases[p].hkl.len()];
         let sets = self.phases[p].anomalous.iter();
         let sets = sets.map(|set| self.structure(p, nuclear, params, set));
@@ -3605,7 +3611,11 @@ impl<'a> Model<'a> {
         intensities: &Intensities,
         wanted: &[String],
     ) -> Result<Evaluation, EngineError> {
-        let points = self.setup.data.two_theta.len();
+        let is_ratio = self
+            .terms
+            .list()
+            .is_some_and(|list| list.flipping.is_some());
+        let points = self.setup.data.two_theta.len() * if is_ratio { 2 } else { 1 };
         let mut spacings = Vec::new();
         let mut d_spacings = Vec::new();
         let mut structures = Vec::new();
@@ -4025,12 +4035,16 @@ impl<'a> Model<'a> {
                 Column { start, values }
             });
         }
-        Ok(Evaluation {
+        let own = Evaluation {
             y,
             background,
             columns,
             reflections,
-        })
+        };
+        if is_ratio {
+            return polarized::ratio(own);
+        }
+        Ok(own)
     }
 }
 

@@ -3,7 +3,7 @@ use crate::operation::is_self_opposite;
 use crate::structure::fits;
 use crate::{
     Amplitudes, Aspherical, Atom, Displacement, Error, FormFactor, Model, Moment, Operation,
-    Parameter, Part, Reflection, Strength, Structure,
+    Parameter, Part, Polarized, Reflection, Strength, Structure,
 };
 use num_complex::Complex64;
 
@@ -173,28 +173,67 @@ impl ModeStructure {
         own: &[usize],
         density: impl Fn((usize, usize), [f64; 3]) -> Option<Aspherical>,
     ) -> Strength {
-        let count = |site: usize| own.get(site).copied().unwrap_or(0);
-        let counts: Vec<usize> = self.origins.iter().map(|&(site, _)| count(site)).collect();
+        let counts = self.counts(own);
         let of_atom = |atom: usize, q| density(self.origins[atom], q);
         let full = self.structure.evaluate_with(reflection, &counts, of_atom);
-        let mut intensity_by = self.gather(&full.intensity_by);
-        let known = intensity_by.len();
-        intensity_by.resize(known + own.iter().sum::<usize>(), 0.0);
-        let mut added = &full.intensity_by[self.links.len()..];
-        for &(site, _) in &self.origins {
-            let (here, rest) = added.split_at(count(site));
+        self.by_site(full, own)
+    }
+
+    /// As [`Structure::polarized_with`].
+    pub fn polarized_with(
+        &self,
+        reflection: &Reflection,
+        own: &[usize],
+        density: impl Fn((usize, usize), [f64; 3]) -> Option<Aspherical>,
+        field: [f64; 3],
+    ) -> Option<(Strength, Polarized)> {
+        let counts = self.counts(own);
+        let of_atom = |atom: usize, q| density(self.origins[atom], q);
+        let (strength, found) =
+            (self.structure).polarized_with(reflection, &counts, of_atom, field)?;
+        let part = |of: fn(&Complex64) -> f64| {
+            let values: Vec<f64> = found.along_by.iter().map(of).collect();
+            self.gather_all(&values, own)
+        };
+        let polarized = Polarized {
+            along_by: (part(|by| by.re).into_iter().zip(part(|by| by.im)))
+                .map(|(re, im)| Complex64::new(re, im))
+                .collect(),
+            handed_by: self.gather_all(&found.handed_by, own),
+            ..found
+        };
+        Some((self.by_site(strength, own), polarized))
+    }
+
+    /// Of the atoms, from those of the sites.
+    fn counts(&self, own: &[usize]) -> Vec<usize> {
+        let count = |&(site, _): &(usize, usize)| own.get(site).copied().unwrap_or(0);
+        self.origins.iter().map(count).collect()
+    }
+
+    fn by_site(&self, full: Strength, own: &[usize]) -> Strength {
+        Strength {
+            spacing_by: self.gather(&full.spacing_by),
+            intensity_by: self.gather_all(&full.intensity_by, own),
+            ..full
+        }
+    }
+
+    /// With the parameters of the densities after the others.
+    fn gather_all(&self, by: &[f64], own: &[usize]) -> Vec<f64> {
+        let mut all = self.gather(by);
+        let known = all.len();
+        all.resize(known + own.iter().sum::<usize>(), 0.0);
+        let mut added = &by[self.links.len()..];
+        for (&(site, _), count) in self.origins.iter().zip(self.counts(own)) {
+            let (here, rest) = added.split_at(count);
             let first = known + own.iter().take(site).sum::<usize>();
-            for (sum, by) in intensity_by[first..].iter_mut().zip(here) {
+            for (sum, by) in all[first..].iter_mut().zip(here) {
                 *sum += by;
             }
             added = rest;
         }
-        Strength {
-            spacing: full.spacing,
-            spacing_by: self.gather(&full.spacing_by),
-            intensity: full.intensity,
-            intensity_by,
-        }
+        all
     }
 
     fn gather(&self, by: &[f64]) -> Vec<f64> {

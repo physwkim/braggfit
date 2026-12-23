@@ -745,6 +745,42 @@ impl Now {
         }
     }
 
+    /// Which of the waves is k = 0.
+    pub(crate) fn uniform(&self) -> Option<usize> {
+        let waves = match &self.built {
+            Built::Atoms(built) => &built.model().waves,
+            Built::Modes(built) => &built.model().waves,
+            Built::Modulated(_) => return None,
+        };
+        waves.iter().position(|k| *k == [0.0; 3])
+    }
+
+    /// `None` where [`magnetic::Structure::polarized_with`] has it.
+    pub(crate) fn polarized(
+        &self,
+        satellite: &Satellite,
+        field: [f64; 3],
+    ) -> Option<(magnetic::Strength, magnetic::Polarized)> {
+        let reflection = magnetic::Reflection {
+            wave: satellite.wave,
+            hkl: satellite.hkl,
+            spacing: satellite.spacing,
+            multiplicity: satellite.multiplicity,
+        };
+        let (own, densities) = (&self.densities.counts, &self.densities);
+        match &self.built {
+            Built::Atoms(built) => {
+                let density = |atom, q| densities.at(atom, 0, q);
+                built.polarized_with(&reflection, own, density, field)
+            }
+            Built::Modes(built) => {
+                let density = |(site, image), q| densities.at(site, image, q);
+                built.polarized_with(&reflection, own, density, field)
+            }
+            Built::Modulated(_) => None,
+        }
+    }
+
     /// Derivatives of the intensity, each perhaps in several parts.
     pub(crate) fn derivatives<'a>(
         &'a self,

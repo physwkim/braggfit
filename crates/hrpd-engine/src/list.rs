@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Phase, Setup, Weighting};
 use crate::terms::{Condition, Effect, Parameter, Term, TermSpec};
-use crate::{EngineError, unsupported};
+use crate::{EngineError, Radiation, unsupported};
 
 pub use file::ListFile;
 
@@ -55,6 +55,63 @@ fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
+/// The beam of polarized neutrons that gives a flipping ratio: the intensity with the spins along
+/// the field over that with the flipper on, each with the extinction of its own. A phase with
+/// moments of k = 0 has the interference of the nuclear amplitude with the magnetic one.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Flipping {
+    /// Direction of the field at the crystal, in components along a, b, c. A moment along it makes
+    /// the ratio larger than 1 where the nuclear amplitude is positive.
+    pub field: [f64; 3],
+    /// Polarization of the beam with the flipper off.
+    #[serde(default = "one")]
+    pub polarization: f64,
+    /// What share of the polarization points against the field with the flipper on.
+    #[serde(default = "one")]
+    pub flipper: f64,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+impl Flipping {
+    fn check(&self, list: &IntensityList, setup: &Setup) -> Result<(), EngineError> {
+        let share = |value: f64| value > 0.0 && value <= 1.0;
+        let field = self.field;
+        let several = setup.phases.iter().filter(|phase| phase.magnetic.is_some());
+        let refused = [
+            (list.kind == ListKind::Powder, "are not of a powder"),
+            (list.half_wavelength, "have no share of λ/2"),
+            (setup.radiation != Radiation::Neutron, "are of neutrons"),
+            (
+                field == [0.0; 3] || field.iter().any(|c| !c.is_finite()),
+                "need the direction of the field",
+            ),
+            (
+                !share(self.polarization) || !share(self.flipper),
+                "need a polarization and a flipper above 0 and up to 1",
+            ),
+            (
+                several.count() != 1,
+                "need one phase with moments, in whose axes the field is",
+            ),
+            (
+                list.observations
+                    .iter()
+                    .flatten()
+                    .any(|own| own.satellite != 0 || own.domain != 0),
+                "are of main reflections of one domain, along whose axes the field is",
+            ),
+        ];
+        match refused.iter().find(|(is, _)| *is) {
+            Some((_, what)) => Err(unsupported(format!("flipping ratios {what}"))),
+            None => Ok(()),
+        }
+    }
+}
+
 /// What the points of a [`Setup`] are when they are not those of a pattern: the `two_theta` of
 /// each is the number of its observation, from 1, its `intensity` the sum over the components.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,6 +122,9 @@ pub struct IntensityList {
     /// twice the indices is added to every reflection, with the extinction it has at λ/2.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub half_wavelength: bool,
+    /// For a crystal of which the values are flipping ratios.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flipping: Option<Flipping>,
     #[serde(with = "shared")]
     pub observations: Arc<Vec<Vec<Component>>>,
 }
@@ -171,7 +231,10 @@ impl IntensityList {
             Some((_, what)) => Err(unsupported(format!(
                 "a list of intensities cannot have {what}"
             ))),
-            None => Ok(()),
+            None => match &self.flipping {
+                Some(flipping) => flipping.check(self, setup),
+                None => Ok(()),
+            },
         }
     }
 

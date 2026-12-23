@@ -250,6 +250,11 @@ struct ListName {
     /// Adds what half the wavelength gives at 2h, 2k, 2l, times `pattern/half_wavelength`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     half_wavelength: bool,
+    /// The values are flipping ratios of polarized neutrons, spins along the field over spins
+    /// against it: `{"field": [0, 0, 1], "polarization": 0.95, "flipper": 0.98}`, the field along
+    /// a, b, c of the crystal, both shares 1 without them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flipping: Option<Value>,
     /// Leaves out what is below this many σ.
     #[serde(skip_serializing_if = "Option::is_none")]
     min_over_sigma: Option<f64>,
@@ -483,7 +488,7 @@ struct SetModel {
     /// `pattern/spectrum/i` over `range` (keV), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
     /// twice, and `size_mm` is the radius of a cylinder or the thickness of a plate. A spectrum and
     /// coefficients have to cover the data. `intensities` is a list, loaded by load_data; here only
-    /// its `kind` and `half_wavelength` change. A list of a crystal takes `extinction` as the only
+    /// its `kind`, `half_wavelength` and `flipping` (the beam of flipping ratios) change. A list of a crystal takes `extinction` as the only
     /// other correction, whose model `anisotropic` has six coefficients; one of a powder takes
     /// absorption in a capillary and texture.
     corrections: Option<Vec<Value>>,
