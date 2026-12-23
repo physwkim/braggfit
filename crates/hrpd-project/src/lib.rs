@@ -468,6 +468,13 @@ pub enum Command {
         phase: String,
         own_widths: bool,
     },
+    /// Whether a fit takes the intensities of a phase of a pattern from the data, as a Le Bail fit
+    /// does, beside phases that have them from their structure.
+    SetLeBail {
+        pattern: String,
+        phase: String,
+        lebail: bool,
+    },
     /// Diameters of the particles by phase of a pattern (µm), which correct the weight fractions
     /// for microabsorption: of all phases, or none.
     SetParticles {
@@ -988,6 +995,7 @@ impl Project {
             | Command::SetModulated { .. }
             | Command::SetAnomalous { .. }
             | Command::SetOwnWidths { .. }
+            | Command::SetLeBail { .. }
             | Command::SetParticles { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
@@ -1614,6 +1622,15 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             phase_mut(setup, phase)?.own_widths = *own_widths;
             renew(&mut next, current, &common)?;
         }
+        Command::SetLeBail {
+            pattern,
+            phase,
+            lebail,
+        } => {
+            let setup = &mut member(&mut next, pattern)?.setup;
+            phase_mut(setup, phase)?.lebail = *lebail;
+            hrpd_engine::initial_parameters(&*next.experiment)?;
+        }
         Command::SetParticles {
             pattern,
             particle_um,
@@ -1887,6 +1904,7 @@ fn set_bank(
     for phase in &mut setup.phases {
         phase.shape = None;
         phase.own_widths = false;
+        phase.lebail = phase.lebail && !is_list;
         phase.particle_um = phase.particle_um.filter(|_| !is_list);
     }
     setup.terms.push(bank.build(&setup.phases)?);

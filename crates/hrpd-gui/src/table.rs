@@ -373,6 +373,14 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
             true => format!("own widths for {phase} in {pattern}"),
             false => format!("no own widths for {phase} in {pattern}"),
         },
+        Command::SetLeBail {
+            pattern,
+            phase,
+            lebail,
+        } => match lebail {
+            true => format!("intensities of {phase} in {pattern} from the data"),
+            false => format!("intensities of {phase} in {pattern} from its structure"),
+        },
         Command::SetParticles {
             pattern,
             particle_um,

@@ -8,7 +8,7 @@ use crate::fit::{Constraint, End, Hold, Point, Problem, Unknown};
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
 use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
-use crate::pattern::{Areas, Column, Intensities, Model};
+use crate::pattern::{Areas, Column, Extracted, Intensities, Model};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
 use crate::terms::{Condition, beyond};
@@ -57,7 +57,8 @@ pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Param
 /// One common phase scale from linear least squares against the starting background. A pattern
 /// with a phase without atoms has none: it serves a Le Bail fit alone.
 fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError> {
-    if (setup.phases.iter()).any(|p| p.atoms().is_empty() && p.intensities.is_none()) {
+    let mut phases = setup.phases.iter();
+    if phases.any(|p| p.atoms().is_empty() && p.intensities.is_none() && !p.lebail) {
         return Ok(());
     }
     let model = Model::new(setup)?.with_reflections(params)?;
@@ -73,7 +74,7 @@ fn estimate_scales(setup: &Setup, params: &mut Params) -> Result<(), EngineError
     }
     let factor = top / bottom;
     if factor.is_finite() && factor > 0.0 {
-        for phase in &setup.phases {
+        for phase in setup.phases.iter().filter(|phase| !phase.lebail) {
             if let Some(param) = params.get_mut(&format!("{}/scale", phase.name)) {
                 param.value *= factor;
             }
@@ -108,18 +109,31 @@ fn texture_warnings(textures: &[Texture]) -> impl Iterator<Item = String> {
 
 /// The calculated pattern at the given parameter values, without refinement.
 pub fn calculate(setup: &Setup, params: &Params) -> Result<Calculation, EngineError> {
-    calculated(setup, &Resolved::new(params)?.params)
+    calculated(setup, &Resolved::new(params)?.params, &[])
 }
 
 /// `params` with the tied ones calculated: the formulas know them by their names in the whole
 /// experiment, not in one pattern.
-fn calculated(setup: &Setup, params: &Params) -> Result<Calculation, EngineError> {
+fn calculated(
+    setup: &Setup,
+    params: &Params,
+    extracted: &[Extracted],
+) -> Result<Calculation, EngineError> {
     let model = Model::new(setup)?.with_reflections(params)?;
-    let result = model.filtered(model.evaluate(params, &Intensities::Structure, &[])?);
+    let areas = model.areas(extracted, params)?;
+    let result = model.filtered(model.evaluate(params, &Intensities::Extracted(&areas), &[])?);
     let mut warnings = model.structure_warnings();
     warnings.extend(model.displacement_warnings(params)?);
     warnings.extend(model.range_warnings());
-    warnings.extend(model.left_out(params, false)?);
+    warnings.extend(model.left_out(params)?);
+    let missing = model.extracted_phases();
+    let missing = missing.filter(|name| extracted.iter().all(|own| own.phase != **name));
+    warnings.extend(missing.map(|name| {
+        format!(
+            "{name}: its intensities are extracted by a fit alone, and it is not in the \
+             calculated pattern"
+        )
+    }));
     warnings.extend(texture_warnings(&model.textures(params)?));
     Ok(Calculation {
         calculated: result.y,
@@ -133,11 +147,25 @@ pub fn calculate_all<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
 ) -> Result<Vec<Calculation>, EngineError> {
+    calculate_extracted(patterns, params, &[])
+}
+
+/// [`calculate_all`] with the intensities that a [fit](crate::Fitted::extracted) took from the
+/// data, by pattern. A reflection that is not among them has none.
+pub fn calculate_extracted<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    extracted: &[Vec<Extracted>],
+) -> Result<Vec<Calculation>, EngineError> {
     let patterns = patterns.into();
     let params = resolve(patterns.clone(), params)?;
     let stack = Stack::new(&patterns, &Reflections::Calculated(&params))?;
-    (stack.parts.iter())
-        .map(|part| calculated(part.setup, &part.local(&params)?))
+    let parts = stack.parts.iter().enumerate();
+    parts
+        .map(|(i, part)| {
+            let own = extracted.get(i).map_or(&[][..], Vec::as_slice);
+            calculated(part.setup, &part.local(&params)?, own)
+        })
         .collect()
 }
 
@@ -325,7 +353,7 @@ fn rietveld_once(
         &resolve(patterns.clone(), params)?,
         |params| Stack::new(patterns, &Reflections::Calculated(params)),
         control,
-        |stack, params, control| refine(stack, params, None, control),
+        refine,
     )
 }
 
@@ -393,28 +421,21 @@ fn lebail_once(
     control: &Control,
 ) -> Result<Outcome, EngineError> {
     let params = Resolved::new(params)?.params;
-    let build = |params: &Params| Stack::new(patterns, &Reflections::Observed(params));
-    let stack = build(&params)?;
-    for (name, param) in &params {
-        if param.state != State::Fixed
-            && let Some(reason) = stack.no_lebail(name)
-        {
-            return Err(EngineError::Unsupported(reason));
-        }
-    }
-    settle(&params, build, control, |stack, params, control| {
-        let mut start = Vec::new();
-        for part in &stack.parts {
-            start.extend(partition(part.setup, &part.model, &part.local(params)?)?);
-        }
-        refine(stack, params, Some(start), control)
-    })
+    settle(
+        &params,
+        |params| Stack::new(patterns, &Reflections::Observed(params)),
+        control,
+        refine,
+    )
 }
 
-/// I_k ← Σ_i (y_i - b_i) I_k φ_ki / Σ_j I_j φ_ji, from equal intensities: exactly overlapped
-/// reflections stay equal.
+/// I_k ← Σ_i (y_i - b_i) I_k φ_ki / (r_i + Σ_j I_j φ_ji), from equal intensities: exactly
+/// overlapped reflections stay equal. r is what the phases that are not extracted calculate.
 fn partition(setup: &Setup, model: &Model, params: &Params) -> Result<Vec<f64>, EngineError> {
-    let count = model.reflection_count();
+    let count = model.extracted_count();
+    if count == 0 {
+        return Ok(Vec::new());
+    }
     let shapes = model.evaluate(params, &Intensities::Extracted(&vec![1.0; count]), &[])?;
     let net: Vec<f64> = setup
         .data
@@ -423,9 +444,17 @@ fn partition(setup: &Setup, model: &Model, params: &Params) -> Result<Vec<f64>, 
         .zip(&shapes.background)
         .map(|(y, b)| (y - b).max(0.0))
         .collect();
+    let rest = match model.is_extraction() {
+        true => vec![0.0; net.len()],
+        false => {
+            let alone = model.evaluate(params, &Intensities::Structure, &[])?;
+            let above = alone.y.iter().zip(&alone.background);
+            above.map(|(y, b)| (y - b).max(0.0)).collect()
+        }
+    };
     let mut intensities = vec![1.0; count];
     for _ in 0..PARTITION_CYCLES {
-        let mut calculated = vec![0.0; net.len()];
+        let mut calculated = rest.clone();
         for (column, intensity) in shapes.reflections.iter().zip(&intensities) {
             for (y, v) in calculated[column.start..].iter_mut().zip(&column.values) {
                 *y += intensity * v;
@@ -438,12 +467,18 @@ fn partition(setup: &Setup, model: &Model, params: &Params) -> Result<Vec<f64>, 
     Ok(intensities)
 }
 
-fn refine(
-    stack: &Stack,
-    params: &Params,
-    extracted: Option<Vec<f64>>,
-    control: &Control,
-) -> Result<Outcome, EngineError> {
+fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, EngineError> {
+    for (name, param) in params {
+        if param.state != State::Fixed
+            && let Some(reason) = stack.no_lebail(name)
+        {
+            return Err(EngineError::Unsupported(reason));
+        }
+    }
+    let mut extracted = Vec::new();
+    for part in &stack.parts {
+        extracted.extend(partition(part.setup, &part.model, &part.local(params)?)?);
+    }
     let several = stack.parts.len() > 1;
     let mut observed = Vec::new();
     let mut sigma = Vec::new();
@@ -522,11 +557,11 @@ fn refine(
             }
         }
     }
-    if free.is_empty() && extracted.is_none() {
+    if free.is_empty() && extracted.is_empty() {
         return Err(EngineError::Unsupported("no free parameter".into()));
     }
     let named = free.len();
-    unknowns.extend(extracted.iter().flatten().map(|&value| Unknown {
+    unknowns.extend(extracted.iter().map(|&value| Unknown {
         value,
         limits: [0.0, f64::INFINITY],
         degenerate: true,
@@ -619,8 +654,7 @@ fn refine(
     };
     let evaluate = |values: &[f64]| {
         let now = at(values)?;
-        let intensities = extracted.as_ref().map(|_| &values[named..]);
-        let mut all = stack.evaluate(&now, named, intensities)?;
+        let mut all = stack.evaluate(&now, named, &values[named..])?;
         let mut columns = all.columns;
         if !restraints.is_empty() {
             for (restrained, slopes) in stack.known.restrain(&now)? {
@@ -763,18 +797,15 @@ fn refine(
     let mut first = named;
     for part in &stack.parts {
         let (model, local) = (&part.model, part.local(refined)?);
-        let areas = match &extracted {
-            None => Vec::new(),
-            Some(_) => model.extracted(&local, &Areas::new(&fit, first, &sigma, unit))?,
-        };
-        first += model.reflection_count();
+        let areas = model.extracted(&local, &Areas::new(&fit, first, &sigma, unit))?;
+        first += model.extracted_count();
         let mut found: Vec<String> = model.shape_warning(&local)?.into_iter().collect();
         found.extend(model.cautions(&local));
         found.extend(model.range_warnings());
-        found.extend(model.left_out(&local, extracted.is_some())?);
+        found.extend(model.left_out(&local)?);
         let mut fractions = Vec::new();
         let mut textures = Vec::new();
-        if extracted.is_none() {
+        if !model.is_extraction() {
             found.extend(model.structure_warnings());
             found.extend(model.displacement_warnings(&local)?);
             textures = model.textures(&local)?;

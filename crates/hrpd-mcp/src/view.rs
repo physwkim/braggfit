@@ -233,6 +233,9 @@ pub fn model(snapshot: &Snapshot) -> Value {
             if phase.own_widths {
                 shown["own_widths"] = json!(true);
             }
+            if phase.lebail {
+                shown["lebail"] = json!(true);
+            }
             if let Some(size) = phase.particle_um {
                 shown["particle_um"] = json!(size);
             }

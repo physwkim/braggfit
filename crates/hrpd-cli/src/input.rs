@@ -907,6 +907,10 @@ struct PhaseFile {
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
+    /// A fit takes the intensities of this phase from the data and those of the others from their
+    /// structure.
+    #[serde(default)]
+    lebail: bool,
     /// Atoms with an anisotropic displacement, `*` for any text; left out, those the CIF gives
     /// a tensor for.
     anisotropic: Option<Vec<String>>,
@@ -1044,6 +1048,7 @@ impl PhaseFile {
     fn read(&self, directory: &Path) -> Result<Phase, EngineError> {
         let mut phase = Phase::from_cif(&self.name, &directory.join(&self.cif))?;
         phase.own_widths = self.own_widths;
+        phase.lebail = self.lebail;
         phase.particle_um = self.particle_um;
         phase.shape = self.shape.clone();
         if let Some(patterns) = &self.anisotropic {
@@ -1394,6 +1399,7 @@ impl Input {
             }
             if !has_lines {
                 phase.own_widths = false;
+                phase.lebail = false;
                 phase.particle_um = None;
                 phase.shape = None;
             }

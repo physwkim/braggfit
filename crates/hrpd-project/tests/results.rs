@@ -242,6 +242,51 @@ fn a_le_bail_fit_has_its_intensities_until_it_is_closed() {
     );
 }
 
+/// Of a phase with extracted intensities beside one with a structure.
+#[test]
+fn a_mixture_has_the_reflections_of_both_kinds() {
+    let project = two_phases();
+    let command = Command::SetLeBail {
+        pattern: "pattern".into(),
+        phase: "large".into(),
+        lebail: true,
+    };
+    project.execute(command).unwrap();
+    let (name, state) = ("large/scale".into(), hrpd_engine::State::Fixed);
+    project.execute(Command::SetState { name, state }).unwrap();
+    let outcome = match refine(&project, Method::Rietveld) {
+        End::Refined { outcome, .. } => outcome,
+        other => panic!("{other:?}"),
+    };
+    let (path, file) = saved(&project, "mixture.h5");
+    let fitted = &outcome.patterns[0];
+    assert_eq!(numbers(&file, "pattern/data/calculated"), fitted.calculated);
+    let [own, other] =
+        ["g", "large"].map(|name| numbers(&file, &format!("pattern/data/calculated_{name}")));
+    let height = fitted.calculated.iter().copied().fold(0.0, f64::max);
+    for (i, whole) in fitted.calculated.iter().enumerate() {
+        let sum = fitted.background[i] + own[i] + other[i];
+        assert!(
+            (sum - whole).abs() < 1e-3 * height,
+            "{i}: {sum} for {whole}"
+        );
+    }
+    let areas = numbers(&file, "pattern/reflections_large/intensity_observed");
+    assert!(fitted.extracted.iter().map(|r| r.area).eq(areas));
+    let main = numbers(&file, "pattern/reflections_g/intensity_calculated");
+    assert!(main.iter().any(|area| *area > 0.0));
+
+    let opened = Project::open(&path).unwrap();
+    let (_, file) = saved(&opened, "mixture-again.h5");
+    let names = members(&file, "pattern");
+    assert!(!names.iter().any(|name| name.starts_with("reflections")));
+    let notes = texts(&file, "refinement/process/notes");
+    assert!(
+        notes.iter().any(|note| note.contains("Le Bail")),
+        "{notes:?}"
+    );
+}
+
 #[test]
 fn a_changed_model_has_curves_and_no_r_values() {
     let project = two_phases();

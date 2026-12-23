@@ -73,7 +73,6 @@ impl Model<'_> {
             }
             parts.push(own);
         }
-        let mut first = 0;
         for (p, [nuclear, satellites]) in found.into_iter().enumerate() {
             let phase = &mut self.phases[p];
             let all = nuclear.iter().chain(&satellites);
@@ -93,8 +92,6 @@ impl Model<'_> {
                     multiplicity,
                 })
                 .collect();
-            phase.first = first;
-            first += phase.count();
             if phase.waves.is_none() {
                 let own = parts.iter().flatten();
                 let own = own.filter(|(component, _, is_half)| component.phase == p && !is_half);

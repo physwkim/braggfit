@@ -3,6 +3,7 @@
 use crate::experiment::{Patterns, Reflections, Stack};
 use crate::known::resolve;
 use crate::model::Params;
+use crate::pattern::Extracted;
 use crate::{EngineError, unsupported};
 
 /// The intensities of one pattern, by its reference line.
@@ -35,18 +36,31 @@ pub struct Reflection {
     pub measured: f64,
 }
 
-/// The observed intensities at the given parameter values, by pattern.
+/// The observed intensities at the given parameter values, by pattern. `extracted` are those of
+/// the [fit](crate::Fitted::extracted) by pattern, for the phases that have their intensities from
+/// it: they take their share of the data and are not in the answer.
 pub fn observed_intensities<'a>(
     patterns: impl Into<Patterns<'a>>,
     params: &Params,
+    extracted: &[Vec<Extracted>],
 ) -> Result<Vec<Observed>, EngineError> {
     let patterns = patterns.into();
     let params = resolve(patterns.clone(), params)?;
     let stack = Stack::new(&patterns, &Reflections::Calculated(&params))?;
-    let parts = stack.parts.iter();
+    let parts = stack.parts.iter().enumerate();
     parts
-        .map(|part| {
-            let observed = part.model.observed(&part.local(&params)?);
+        .map(|(i, part)| {
+            let local = part.local(&params)?;
+            let own = extracted.get(i).map_or(&[][..], Vec::as_slice);
+            if own.is_empty() && part.model.extracted_count() > 0 {
+                let names: Vec<_> = part.model.extracted_phases().collect();
+                return Err(unsupported(part.say(format!(
+                    "the intensities of {} are those a fit extracts, and none are given",
+                    names.join(", ")
+                ))));
+            }
+            let areas = part.model.areas(own, &local)?;
+            let observed = part.model.observed(&local, &areas);
             observed.map_err(|error| match error {
                 EngineError::Unsupported(text) => unsupported(part.say(text)),
                 error => error,

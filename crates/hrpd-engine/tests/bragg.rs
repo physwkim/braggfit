@@ -56,7 +56,7 @@ fn one() -> (Setup, Params) {
 }
 
 fn observed(setup: &Setup, params: &Params) -> Observed {
-    observed_intensities(setup, params).unwrap().remove(0)
+    observed_intensities(setup, params, &[]).unwrap().remove(0)
 }
 
 fn at(found: &Observed, hkl: [f64; 3]) -> &Reflection {

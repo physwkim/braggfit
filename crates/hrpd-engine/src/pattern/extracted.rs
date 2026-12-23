@@ -1,6 +1,8 @@
 //! What a structure solution needs of a pattern: the amplitudes its model scatters with, and the
 //! intensities a Le Bail fit leaves.
 
+use std::collections::HashMap;
+
 use phasesmith_crystallography::ScatteringBatch;
 
 use super::{Column, Intensities, Model, PhaseModel, spacing, value};
@@ -69,7 +71,9 @@ pub fn amplitudes(setup: &Setup, phase: &str, s: &[f64]) -> Result<Amplitudes, E
     if own.intensities.is_some() || own.sites().is_empty() {
         return Err(unsupported(format!("{phase} has no atoms that scatter")));
     }
-    let model = PhaseModel::new(own, setup)?;
+    let mut own = own.clone();
+    own.lebail = false;
+    let model = PhaseModel::new(&own, setup)?;
     let reference = model.set.first().copied().unwrap_or(0);
     let batch = model.amplitudes(s, &model.anomalous[reference])?;
     let parts = batch.real.iter().zip(&batch.imag);
@@ -173,14 +177,15 @@ impl Model<'_> {
         (area > 0.0).then(|| shared / area)
     }
 
-    pub(crate) fn observed(&self, params: &Params) -> Result<Observed, EngineError> {
+    /// `areas` are those of the extracted phases, which are not in the answer.
+    pub(crate) fn observed(&self, params: &Params, areas: &[f64]) -> Result<Observed, EngineError> {
         if self.terms.list().is_some() {
             return Ok(Observed {
                 reflections: Vec::new(),
                 bragg: Vec::new(),
             });
         }
-        let whole = self.filtered(self.evaluate(params, &Intensities::Structure, &[])?);
+        let whole = self.filtered(self.evaluate(params, &Intensities::Extracted(areas), &[])?);
         let above = |y: &[f64]| -> Vec<f64> {
             (y.iter().zip(&whole.background))
                 .map(|(y, background)| y - background)
@@ -189,7 +194,7 @@ impl Model<'_> {
         let data = &self.setup.data;
         let (net, calculated) = (above(&data.intensity), above(&whole.y));
         let unit = vec![1.0; self.reflection_count()];
-        let shapes = self.evaluate(params, &Intensities::Extracted(&unit), &[])?;
+        let shapes = self.evaluate(params, &Intensities::All(&unit), &[])?;
         let steps: Vec<f64> = steps(&data.two_theta).collect();
         let at = self.values(params)?;
         let lines = self.lines(params)?;
@@ -198,7 +203,13 @@ impl Model<'_> {
             reflections: Vec::new(),
             bragg: Vec::new(),
         };
+        let mut first = 0;
         for (p, phase) in self.phases.iter().enumerate() {
+            let shapes = &shapes.reflections[first..];
+            first += phase.count();
+            if phase.extracted {
+                continue;
+            }
             let name = &self.setup.phases[p].name;
             let scale = value(params, &format!("{name}/scale"))?;
             let cell = self.cell(p, params)?;
@@ -222,7 +233,7 @@ impl Model<'_> {
                     }
                 };
                 let area = scale * factor * strengths[r];
-                let column = &shapes.reflections[phase.first + r];
+                let column = &shapes[r];
                 let widths = steps.iter().skip(column.start);
                 let part: f64 = column.values.iter().zip(widths).map(|(v, w)| v * w).sum();
                 let measured = (part / all).clamp(0.0, 1.0);
@@ -248,6 +259,26 @@ impl Model<'_> {
         Ok(found)
     }
 
+    /// The areas of the extracted phases among `found`, in the order of their reflections.
+    pub(crate) fn areas(
+        &self,
+        found: &[Extracted],
+        params: &Params,
+    ) -> Result<Vec<f64>, EngineError> {
+        let mut areas = Vec::new();
+        for p in (0..self.phases.len()).filter(|&p| self.phases[p].extracted) {
+            let name = &self.setup.phases[p].name;
+            let own = found.iter().filter(|own| own.phase == *name);
+            // A propagation vector has moved since by rounding alone.
+            let key = |hkl: [f64; 3]| hkl.map(|v| (v * 1.0e6).round() as i64);
+            let own: HashMap<_, _> = own.map(|own| (key(own.hkl), own.area)).collect();
+            let indices = self.indices(p, params)?;
+            let known = indices.into_iter().map(|hkl| own.get(&key(hkl)));
+            areas.extend(known.map(|area| area.copied().unwrap_or(0.0)));
+        }
+        Ok(areas)
+    }
+
     pub(crate) fn extracted(
         &self,
         params: &Params,
@@ -257,11 +288,17 @@ impl Model<'_> {
         let reference = self.lines(params)?[0];
         let mut found = Vec::new();
         let mut numbers = Vec::new();
+        let mut first = 0;
         for (p, phase) in self.phases.iter().enumerate() {
+            if !phase.extracted {
+                continue;
+            }
+            let own = first..;
+            first += phase.count();
             let cell = self.cell(p, params)?;
             let indices = self.indices(p, params)?;
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
-            for (r, (&hkl, d)) in indices.iter().zip(d).enumerate() {
+            for (number, (r, (&hkl, d))) in own.zip(indices.iter().zip(d).enumerate()) {
                 let ray = self.ray(p, (hkl, self.kind(p, r)), cell, (0, reference), d);
                 let Some(placed) = ray.and_then(|ray| self.place(ray, &at)) else {
                     continue;
@@ -270,7 +307,6 @@ impl Model<'_> {
                 let Some(arc) = self.arc(placed, &at)? else {
                     continue;
                 };
-                let number = phase.first + r;
                 numbers.push(number);
                 found.push(Extracted {
                     phase: self.setup.phases[p].name.clone(),

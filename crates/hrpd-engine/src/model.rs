@@ -49,6 +49,9 @@ pub struct Phase {
     /// Intensities in place of those of the atoms, which then have no parameters. A Le Bail fit
     /// has no use for them.
     pub intensities: Option<Listing>,
+    /// The intensities of its reflections are unknowns that a fit takes from the data, as in a
+    /// Le Bail fit, beside phases that have those of their structure. The atoms take no part.
+    pub lebail: bool,
     /// For neutrons. Positions, occupancies, displacements, cell and scale are those of the phase.
     pub magnetic: Option<Magnetic>,
     /// Waves along the structure, in place of `magnetic`. The atoms of the phase are the average.
@@ -72,6 +75,7 @@ impl Phase {
             particle_um,
             shape,
             intensities,
+            lebail,
             magnetic,
             modulated,
         } = self;
@@ -92,6 +96,7 @@ impl Phase {
             particle_um,
             shape,
             intensities,
+            lebail,
             magnetic,
             modulated
         )
@@ -130,6 +135,7 @@ impl Phase {
             particle_um: None,
             shape: None,
             intensities: None,
+            lebail: false,
             magnetic: None,
             modulated: None,
         })

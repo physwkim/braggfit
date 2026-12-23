@@ -131,6 +131,7 @@ const AXIAL: &str = "axial divergence first: axial";
 const ANOMALOUS: &str = "f′ and f″ first/g: anomalous";
 const PAIR: &str = "f′ f″ of an atom first/g: f′ f″";
 const WIDTHS: &str = "widths first/g: widths";
+const LE_BAIL: &str = "intensities from first/g: intensities from";
 const PARTICLES: &str = "particles (µm) first: particles";
 const LENGTH: &str = "scattering length first/g: length";
 
@@ -314,6 +315,8 @@ fn every_command_has_a_widget() {
     chooses(&mut screen, ANOMALOUS, "from the table");
     enters(&mut screen, PAIR, "Pb1: -4 8.5");
     chooses(&mut screen, WIDTHS, "own ones, added to those");
+    chooses(&mut screen, LE_BAIL, "the data, by Le Bail");
+    chooses(&mut screen, LE_BAIL, "its structure");
     enters(&mut screen, PARTICLES, "g: 28");
     enters(&mut screen, PARTICLES, "");
     chooses(&mut screen, "radiation first: radiation", "neutrons");
@@ -569,6 +572,8 @@ fn a_phase_takes_anomalous_scattering_widths_and_a_particle_size() {
                 .params
                 .contains_key("first/g/X")
         );
+        chooses(&mut screen, LE_BAIL, "the data, by Le Bail");
+        assert!(phase(&screen).lebail);
         enters(&mut screen, PARTICLES, "g: 28");
         assert_eq!(phase(&screen).particle_um, Some(28.0));
         screen.settle();

@@ -3082,6 +3082,7 @@ fn every_command_has_a_tool() {
             "form_factors": { "O1": curve_of_one() },
             "anomalous": { "table": true, "sites": { "Pb1": [[-4.0, 8.5]] } },
             "own_widths": true,
+            "lebail": true,
             "particle_um": { "g": 28.0 },
             "restraints": [],
             "bodies": [],
@@ -3091,14 +3092,16 @@ fn every_command_has_a_tool() {
     let phase = &shown["in_use"][1]["phases"][0];
     assert_eq!(phase["anomalous"]["sites"]["Pb1"], json!([[-4.0, 8.5]]));
     assert_eq!(phase["own_widths"], true);
+    assert_eq!(phase["lebail"], true);
     assert_eq!(phase["particle_um"], 28.0);
     based(
         "set_model",
-        json!({ "pattern": "second", "own_widths": false, "particle_um": {} }),
+        json!({ "pattern": "second", "own_widths": false, "lebail": false, "particle_um": {} }),
     );
     let shown = client.call("list_models", json!({})).unwrap();
     let phase = &shown["in_use"][1]["phases"][0];
     assert!(phase.get("own_widths").is_none() && phase.get("particle_um").is_none());
+    assert!(phase.get("lebail").is_none());
     for intensities in [
         json!({ "file": { "path": "made.int", "amount": "area" } }),
         json!("atoms"),

@@ -399,6 +399,7 @@ impl Part {
             Self::Own => any(|phase| {
                 phase.shape.is_some()
                     || phase.own_widths
+                    || phase.lebail
                     || phase.intensities.is_some()
                     || phase.particle_um.is_some()
                     || !phase.symmetry().is_empty()
@@ -1097,6 +1098,18 @@ impl Model {
                         pattern: member.name.clone(),
                         phase: phase.name.clone(),
                         own_widths: index == 1,
+                    }])
+                });
+            }
+            if Axis::of(&member.setup) != Axis::Number {
+                let words = ["its structure", "the data, by Le Bail"].map(str::to_owned);
+                let key = format!("{}/{}: intensities from", member.name, phase.name);
+                let now = &words[usize::from(phase.lebail)];
+                desk.choice(ui, &key, "intensities from", now, &words, |index| {
+                    Ok(vec![Command::SetLeBail {
+                        pattern: member.name.clone(),
+                        phase: phase.name.clone(),
+                        lebail: index == 1,
                     }])
                 });
             }

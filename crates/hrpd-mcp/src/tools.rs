@@ -416,8 +416,8 @@ struct SetModel {
     /// Not needed when there is only one.
     pattern: Option<String>,
     /// The phase that `symmetry`, `intensities`, `form_factors`, `scattering_lengths`, `anomalous`,
-    /// `own_widths`, `magnetic` and `modulated` are for; not needed when there is only one. With
-    /// `shape`, gives this phase its own peak shape instead of changing that of the pattern.
+    /// `own_widths`, `lebail`, `magnetic` and `modulated` are for; not needed when there is only
+    /// one. With `shape`, gives this phase its own peak shape instead of changing that of the pattern.
     phase: Option<String>,
     /// One of the shapes of list_models with its numbers, or "default": the default of a
     /// pattern, that of the pattern for a phase. `asymmetry` and `asymmetry_below` (degrees 2θ)
@@ -490,6 +490,10 @@ struct SetModel {
     /// Whether the phase has <phase>/U, V, W, X and Y, which add to the widths of the pattern. With
     /// those of every phase free, those of the pattern have to be fixed.
     own_widths: Option<bool>,
+    /// Whether a fit by "rietveld" takes the intensities of the phase from the data, as a Le Bail
+    /// fit does, and those of the other phases from their structure: for an impurity with a known
+    /// cell and unknown atoms. There are no weight fractions then.
+    lebail: Option<bool>,
     /// Replaces the particle diameters (µm) of the pattern, by phase: {"A": 28.0, "B": 5.0}. They
     /// correct the weight fractions of a mixture for microabsorption and change no fit; give every
     /// phase one, or an empty object for no correction. Not for neutrons.
@@ -1643,12 +1647,14 @@ impl Server {
                 || asked.scattering_lengths.is_some()
                 || asked.anomalous.is_some()
                 || asked.own_widths.is_some()
+                || asked.lebail.is_some()
                 || asked.magnetic.is_some()
                 || asked.modulated.is_some();
             if asked.phase.is_some() && asked.shape.is_none() && !of_phase {
                 return Err(
                     "`phase` needs `shape`, `symmetry`, `intensities`, `form_factors`, \
-                     `scattering_lengths`, `anomalous`, `own_widths`, `magnetic` or `modulated`"
+                     `scattering_lengths`, `anomalous`, `own_widths`, `lebail`, `magnetic` or \
+                     `modulated`"
                         .into(),
                 );
             }
@@ -1936,8 +1942,15 @@ impl Server {
                 if let Some(own_widths) = asked.own_widths {
                     commands.push(Command::SetOwnWidths {
                         pattern: pattern.clone(),
-                        phase,
+                        phase: phase.clone(),
                         own_widths,
+                    });
+                }
+                if let Some(lebail) = asked.lebail {
+                    commands.push(Command::SetLeBail {
+                        pattern: pattern.clone(),
+                        phase,
+                        lebail,
                     });
                 }
             }

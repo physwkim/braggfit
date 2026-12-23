@@ -79,8 +79,8 @@ pub use offset::Offset;
 pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
-    Calculation, calculate, calculate_all, explain, initial_parameters, lebail, parameters,
-    rietveld, shared,
+    Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,
+    lebail, parameters, rietveld, shared,
 };
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint};
 pub use rigid::{Body, Internal, Link, Placed, Tls};

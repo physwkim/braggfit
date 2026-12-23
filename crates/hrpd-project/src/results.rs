@@ -2,11 +2,11 @@
 //! They are made from the project whenever it is saved, and never read back.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, Covariance, EnergyDispersive, Experiment, Extracted, Fitted, Fraction, Listed, Listing,
-    Member, Observed, Outcome, Params, RFactors, Radiation, Sampling, Setup, State, Status,
-    TimeOfFlight, Value,
+    Covariance, EnergyDispersive, Experiment, Extracted, Fitted, Fraction, Member, Observed,
+    Outcome, Params, RFactors, Radiation, Sampling, Setup, State, Status, TimeOfFlight, Value,
 };
 use hrpd_io::Pattern;
 
@@ -28,7 +28,6 @@ struct Curves {
 
 /// The entry of each pattern, in their order, and then the one of the refinement.
 pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Group> {
-    let experiment = &*snapshot.experiment;
     let mut notes = Vec::new();
     let le_bail = matches!(
         snapshot.origin,
@@ -37,8 +36,18 @@ pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Grou
             ..
         }
     );
-    let curves = match (outcome, le_bail) {
-        (Some(outcome), true) => extracted_curves(experiment, outcome, &mut notes),
+    let mut experiment = Arc::clone(&snapshot.experiment);
+    if le_bail {
+        let patterns = &mut Arc::make_mut(&mut experiment).patterns;
+        let phases = patterns.iter_mut().flat_map(|own| &mut own.setup.phases);
+        phases.for_each(|phase| phase.lebail = true);
+    }
+    let experiment = &*experiment;
+    let every = || (experiment.patterns.iter()).flat_map(|own| &own.setup.phases);
+    let extracts = every().any(|phase| phase.lebail);
+    let outcome = outcome.filter(|_| extracts);
+    let curves = match (outcome, extracts) {
+        (Some(outcome), true) => Some(extracted_curves(experiment, outcome, &mut notes)),
         (None, true) => {
             notes.push(
                 "No calculated curves and no reflections: the project keeps the intensities of a \
@@ -47,7 +56,7 @@ pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Grou
             );
             None
         }
-        (_, false) => match calculated(experiment, &snapshot.params) {
+        (_, false) => match calculated(experiment, &snapshot.params, None) {
             Ok(curves) => Some(curves),
             Err(reason) => {
                 notes.push(format!("No calculated curves: {reason}"));
@@ -55,11 +64,12 @@ pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Grou
             }
         },
     };
-    let observed = match le_bail {
+    let observed = match every().all(|phase| phase.lebail) || (extracts && outcome.is_none()) {
         true => None,
         false => {
+            let areas = areas(outcome, |_| true);
             let observed = guarded::<_, String>(|| {
-                hrpd_engine::observed_intensities(experiment, &snapshot.params)
+                hrpd_engine::observed_intensities(experiment, &snapshot.params, &areas)
                     .map_err(|error| error.to_string())
             });
             observed
@@ -100,9 +110,10 @@ pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Grou
         }
         let observed = observed.as_ref().and_then(|all| all.get(index));
         entry.add(phases(&member.setup, own, observed));
-        if let Some(outcome) = outcome.filter(|_| le_bail) {
+        if let Some(outcome) = outcome {
             extracted(&mut entry, member, &outcome.patterns[index]);
-        } else if let Some(observed) = observed {
+        }
+        if let Some(observed) = observed {
             partitioned(&mut entry, member, observed);
         }
         entries.push(entry);
@@ -113,13 +124,29 @@ pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Grou
 
 const REFINEMENT: &str = "refinement";
 
-fn calculated(experiment: &Experiment, params: &Params) -> Result<Vec<Curves>, String> {
-    let all = |params: &Params| {
+/// The intensities that a fit took from the data, by pattern.
+fn areas(fit: Option<&Outcome>, of: impl Fn(&str) -> bool) -> Vec<Vec<Extracted>> {
+    let patterns = fit.into_iter().flat_map(|fit| &fit.patterns);
+    let own = patterns.map(|fitted| {
+        let own = fitted.extracted.iter().filter(|r| of(&r.phase));
+        own.cloned().collect()
+    });
+    own.collect()
+}
+
+fn calculated(
+    experiment: &Experiment,
+    params: &Params,
+    fit: Option<&Outcome>,
+) -> Result<Vec<Curves>, String> {
+    let all = |params: &Params, only: Option<&str>| {
+        let areas = areas(fit, |phase| only.is_none_or(|only| phase == only));
         guarded(|| {
-            hrpd_engine::calculate_all(experiment, params).map_err(|error| error.to_string())
+            hrpd_engine::calculate_extracted(experiment, params, &areas)
+                .map_err(|error| error.to_string())
         })
     };
-    let mut curves: Vec<Curves> = all(params)?
+    let mut curves: Vec<Curves> = all(params, None)?
         .into_iter()
         .map(|own| Curves {
             calculated: own.calculated,
@@ -154,7 +181,7 @@ fn calculated(experiment: &Experiment, params: &Params) -> Result<Vec<Curves>, S
                 }
             }
         }
-        let of_phase = all(&alone)?;
+        let of_phase = all(&alone, Some(name))?;
         let members = experiment.patterns.iter().zip(&mut curves).zip(of_phase);
         for ((member, curves), own) in members {
             if member.setup.phases.len() > 1
@@ -180,39 +207,19 @@ fn above(calculated: &[f64], background: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Of a Le Bail fit, whose phases are told apart by giving their areas to the engine.
+/// Of a fit that took intensities from the data.
 fn extracted_curves(
     experiment: &Experiment,
     outcome: &Outcome,
     notes: &mut Vec<String>,
-) -> Option<Vec<Curves>> {
+) -> Vec<Curves> {
     let whole = outcome.patterns.iter().map(|fitted| Curves {
         calculated: fitted.calculated.clone(),
         background: fitted.background.clone(),
         phases: Vec::new(),
     });
     let mut curves: Vec<Curves> = whole.collect();
-    let apart = || -> Result<Vec<Curves>, String> {
-        let mut given = experiment.clone();
-        for (member, fitted) in given.patterns.iter_mut().zip(&outcome.patterns) {
-            for phase in &mut member.setup.phases {
-                let own = fitted.extracted.iter().filter(|r| r.phase == phase.name);
-                phase.intensities = Some(Listing {
-                    amount: Amount::Area,
-                    reflections: own.map(listed).collect::<Result<_, _>>()?,
-                });
-            }
-        }
-        let mut params = outcome.params.clone();
-        for (name, param) in &mut params {
-            if name.ends_with("/scale") {
-                param.value = 1.0;
-                param.state = State::Fixed;
-            }
-        }
-        calculated(&given, &params)
-    };
-    match apart() {
+    match calculated(experiment, &outcome.params, Some(outcome)) {
         Ok(apart) => {
             for (curves, apart) in curves.iter_mut().zip(apart) {
                 curves.phases = apart.phases;
@@ -220,18 +227,7 @@ fn extracted_curves(
         }
         Err(reason) => notes.push(format!("No curves of the single phases: {reason}")),
     }
-    Some(curves)
-}
-
-fn listed(reflection: &Extracted) -> Result<Listed, String> {
-    if reflection.hkl.iter().any(|index| index.fract() != 0.0) {
-        return Err("satellites cannot be calculated from their areas".into());
-    }
-    Ok(Listed {
-        hkl: reflection.hkl.map(|index| index as i32),
-        multiplicity: reflection.multiplicity as u32,
-        value: reflection.area.max(0.0),
-    })
+    curves
 }
 
 fn instrument(setup: &Setup) -> Group {
@@ -423,7 +419,7 @@ fn reflections(entry: &Group, member: &Member, phase: &str, lines: &[Line]) -> G
     group
 }
 
-/// The reflections of a Rietveld model.
+/// The reflections of the phases that have their intensities from their structure.
 fn partitioned(entry: &mut Group, member: &Member, observed: &Observed) {
     for phase in &member.setup.phases {
         let own = observed.reflections.iter();
@@ -457,7 +453,7 @@ fn partitioned(entry: &mut Group, member: &Member, observed: &Observed) {
     }
 }
 
-/// The reflections of a Le Bail fit.
+/// The reflections of the phases that have their intensities from the data.
 fn extracted(entry: &mut Group, member: &Member, fitted: &Fitted) {
     for phase in &fitted.phases {
         let own = fitted.extracted.iter().filter(|r| r.phase == phase.name);

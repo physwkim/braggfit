@@ -304,6 +304,11 @@ fn everything() -> Project {
             phase: "g".into(),
             own_widths: true,
         },
+        Command::SetLeBail {
+            pattern: "one".into(),
+            phase: "g".into(),
+            lebail: true,
+        },
         Command::SetParticles {
             pattern: "one".into(),
             particle_um: [("g".to_owned(), 28.5)].into(),

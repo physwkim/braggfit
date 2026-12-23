@@ -266,9 +266,9 @@ impl<'a> Stack<'a> {
             parts.push(part);
         }
         let known = Known::new(patterns)?;
-        let known = match reflections {
-            Reflections::Observed(_) => known.without_atoms(),
-            Reflections::None | Reflections::Calculated(_) => known,
+        let known = match parts.iter().all(|part| part.model.is_extraction()) {
+            true => known.without_atoms(),
+            false => known,
         };
         Ok(Self { parts, known })
     }
@@ -383,15 +383,20 @@ impl<'a> Stack<'a> {
         EngineError::UnknownParameter(name.to_owned())
     }
 
-    /// Why a Le Bail extraction cannot determine a parameter.
+    /// Why the extraction of intensities leaves nothing to determine a parameter by.
     pub fn no_lebail(&self, name: &str) -> Option<String> {
         if self.known.parameters.iter().any(|own| own.name == name) {
-            return Some(format!("{name} is not a Le Bail parameter"));
+            let all = self.parts.iter().all(|part| part.model.is_extraction());
+            return all.then(|| format!("{name} is not a Le Bail parameter"));
         }
-        self.parts.iter().find_map(|part| {
-            let reason = part.model.no_lebail(part.local_name(name)?)?;
-            Some(part.say(reason))
-        })
+        let mut first = None;
+        for part in &self.parts {
+            if let Some(local) = part.local_name(name) {
+                let reason = part.model.no_lebail(local)?;
+                first.get_or_insert_with(|| part.say(reason));
+            }
+        }
+        first
     }
 
     /// What the models of all patterns allow; `None` for a name that is not a parameter.
@@ -473,12 +478,12 @@ impl<'a> Stack<'a> {
     }
 
     /// All patterns with their derivatives by `count` free parameters and then by the
-    /// intensities, if these are `extracted`.
+    /// intensities that are `extracted`.
     pub fn evaluate(
         &self,
         now: &Resolved,
         count: usize,
-        extracted: Option<&[f64]>,
+        extracted: &[f64],
     ) -> Result<Evaluation, EngineError> {
         let mut all = Evaluation {
             y: Vec::new(),
@@ -494,12 +499,9 @@ impl<'a> Stack<'a> {
         };
         let mut rest = extracted;
         for part in &self.parts {
-            let own = rest.map(|values| {
-                let (own, others) = values.split_at(part.model.reflection_count());
-                rest = Some(others);
-                own
-            });
-            let intensities = own.map_or(Intensities::Structure, Intensities::Extracted);
+            let (own, others) = rest.split_at(part.model.extracted_count());
+            rest = others;
+            let intensities = Intensities::Extracted(own);
             let (wanted, names): (Vec<String>, Vec<&String>) = (part.names.iter())
                 .filter(|(_, name)| {
                     // The atoms of a rigid body stay fixed and move with it.

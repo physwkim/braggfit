@@ -1,0 +1,277 @@
+//! Phases whose intensities a fit extracts beside phases that have them from their structure.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use hrpd_engine::*;
+use hrpd_io::Pattern;
+
+const CELL: f64 = 5.4649;
+const TRUTH: [(&str, f64); 7] = [
+    ("main/a", CELL),
+    ("main/scale", 2.0e-3),
+    ("main/Ca1/uiso", 0.006),
+    ("main/F1/uiso", 0.011),
+    ("other/a", 4.1569),
+    ("pattern/W", 6.0e-3),
+    ("pattern/background/0", 200.0),
+];
+
+fn phase(name: &str, file: &str) -> Phase {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    Phase::from_cif(name, &folder.join(file)).unwrap()
+}
+
+/// Fluorite and a fifth as much LaB6, whose reflections overlap it in part.
+fn made(noise: Option<u64>) -> (Setup, Params) {
+    let two_theta: Vec<f64> = (0..5000).map(|i| 20.0 + 0.02 * f64::from(i)).collect();
+    let mut setup = Setup {
+        data: Arc::new(Pattern {
+            intensity: vec![1.0; two_theta.len()],
+            sigma: None,
+            two_theta,
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(1.5406)],
+        radiation: Radiation::XRay { polarization: 0.5 },
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![
+            phase("main", "tests/data/fluorite.cif"),
+            phase("other", "../../examples/LaB6.cif"),
+        ],
+        background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 40,
+        terms: Vec::new(),
+    };
+    let mut params = initial_parameters(&setup).unwrap();
+    for (name, value) in TRUTH {
+        params.get_mut(name).unwrap().value = value;
+    }
+    params.get_mut("other/scale").unwrap().value = 1.0e-4;
+    let mut y = calculate(&setup, &params).unwrap().calculated;
+    let sigma: Vec<f64> = y.iter().map(|y| y.sqrt()).collect();
+    if let Some(seed) = noise {
+        let mut state = seed;
+        let mut uniform = || {
+            // SplitMix64.
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for (y, sigma) in y.iter_mut().zip(&sigma) {
+            *y += sigma * ((0..12).map(|_| uniform()).sum::<f64>() - 6.0);
+        }
+    }
+    let data = Arc::make_mut(&mut setup.data);
+    (data.intensity, data.sigma) = (y, Some(sigma));
+    (setup, params)
+}
+
+/// Off the truth, with all of it refined.
+fn start(params: &Params) -> Params {
+    let mut start = params.clone();
+    for (name, value) in TRUTH {
+        let param = start.get_mut(name).unwrap();
+        param.value = value * if name.ends_with("/a") { 1.0003 } else { 1.1 };
+        param.state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    start
+}
+
+fn free(params: &mut Params, name: &str) {
+    params.get_mut(name).unwrap().state = State::Free {
+        min: None,
+        max: None,
+    };
+}
+
+fn value(outcome: &Outcome, name: &str) -> (f64, f64) {
+    let own = outcome.values.iter().find(|own| own.name == name).unwrap();
+    (own.value, own.esd.unwrap())
+}
+
+#[test]
+fn a_mixture_recovers_the_truth() {
+    let (mut setup, truth) = made(None);
+    setup.phases[1].lebail = true;
+    let outcome = rietveld(&setup, &start(&truth), &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    for (name, wanted) in TRUTH {
+        let (found, esd) = value(&outcome, name);
+        assert!(
+            (found - wanted).abs() < 1.0e-2 * esd,
+            "{name} {found} {wanted} {esd}"
+        );
+    }
+    let extracted = &outcome.patterns[0].extracted;
+    assert!(extracted.len() > 10);
+    assert!(extracted.iter().all(|own| own.phase == "other"));
+    assert!(outcome.patterns[0].fractions.is_empty());
+
+    // Of what the data have, the main phase's share is that of its structure.
+    let shares =
+        observed_intensities(&setup, &outcome.params, std::slice::from_ref(extracted)).unwrap();
+    assert!(shares[0].reflections.iter().all(|own| own.phase == "main"));
+    let within = shares[0]
+        .reflections
+        .iter()
+        .filter(|own| own.position < 119.0);
+    for own in within {
+        let off = (own.observed.unwrap() - own.calculated).abs();
+        assert!(off < 1.0e-3 * own.calculated.max(1.0), "{:?}", own.hkl);
+    }
+}
+
+#[test]
+fn a_mixture_is_as_wrong_as_its_esds_say() {
+    let mut squares = [0.0; TRUTH.len()];
+    const SEEDS: u64 = 24;
+    for seed in 0..SEEDS {
+        let (mut setup, truth) = made(Some(seed));
+        setup.phases[1].lebail = true;
+        let outcome = rietveld(&setup, &start(&truth), &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged, "{seed}");
+        for (sum, (name, wanted)) in squares.iter_mut().zip(TRUTH) {
+            let (found, esd) = value(&outcome, name);
+            *sum += ((found - wanted) / esd).powi(2) / SEEDS as f64;
+        }
+    }
+    // χ² of 24 between its 0.1 and 99.9 percent points.
+    assert!(
+        squares.iter().all(|s| (0.36..2.14).contains(s)),
+        "{squares:?}"
+    );
+}
+
+#[test]
+fn all_phases_extracted_are_a_le_bail_fit() {
+    let (mut setup, truth) = made(Some(7));
+    let mut params = truth.clone();
+    for name in ["main/a", "other/a", "pattern/W", "pattern/background/0"] {
+        free(&mut params, name);
+    }
+    let wanted = lebail(&setup, &params, &Control::default()).unwrap();
+    for phase in &mut setup.phases {
+        phase.lebail = true;
+    }
+    for found in [
+        lebail(&setup, &params, &Control::default()).unwrap(),
+        rietveld(&setup, &params, &Control::default()).unwrap(),
+    ] {
+        assert_eq!(found.patterns[0].calculated, wanted.patterns[0].calculated);
+        assert_eq!(found.warnings, wanted.warnings);
+    }
+}
+
+#[test]
+fn what_the_intensities_take_up_is_refused_for_the_extracted_phase_alone() {
+    let (mut setup, truth) = made(None);
+    setup.phases[1].lebail = true;
+    let mut refused = Vec::new();
+    for name in [
+        "other/scale",
+        "other/La/uiso",
+        "other/B/x",
+        "main/scale",
+        "main/F1/occ",
+    ] {
+        let mut params = truth.clone();
+        free(&mut params, name);
+        if let Err(error) = rietveld(&setup, &params, &Control::default()) {
+            assert!(error.to_string().contains(name), "{error}");
+            refused.push(name);
+        }
+    }
+    assert_eq!(refused, ["other/scale", "other/La/uiso", "other/B/x"]);
+
+    let alone = calculate(&setup, &truth).unwrap();
+    assert!(
+        alone
+            .warnings
+            .iter()
+            .any(|text| text.starts_with("other: its intensities"))
+    );
+    let error = observed_intensities(&setup, &truth, &[]).unwrap_err();
+    assert!(error.to_string().contains("other"), "{error}");
+}
+
+/// The phase is known by its cell and its satellites only.
+#[test]
+fn an_extracted_phase_has_satellites_without_atoms() {
+    let bare = |name: &str| {
+        let text = format!(
+            "data_o\n_cell_length_a 4.1\n_cell_length_b 4.1\n_cell_length_c 6.3\n\
+             _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+             _symmetry_space_group_name_H-M '{name}'\n"
+        );
+        Phase::from_cif_text("other", text.into()).unwrap()
+    };
+    let magnetic = Magnetic {
+        nuclear: true,
+        waves: vec![[0.0, 0.0, 0.31]],
+        operations: Vec::new(),
+        moments: Moments::Atoms(Vec::new()),
+    };
+    let modulated = Modulated {
+        operations: Vec::new(),
+        wave: [0.0, 0.0, 0.31],
+        period: Period::Incommensurate { order: 2 },
+        atoms: Vec::new(),
+    };
+    let (mut setup, _) = made(None);
+    setup.radiation = Radiation::Neutron;
+    setup.lines = vec![Line::sharp(1.8)];
+    for of_moments in [true, false] {
+        let mut other = bare("P 1");
+        other.lebail = true;
+        match of_moments {
+            true => other.magnetic = Some(magnetic.clone()),
+            false => other.modulated = Some(modulated.clone()),
+        }
+        setup.phases[1] = other;
+        let mut params = initial_parameters(&setup).unwrap();
+        params.get_mut("main/scale").unwrap().value = 0.02;
+        params.get_mut("pattern/W").unwrap().value = 6.0e-3;
+        params.get_mut("pattern/background/0").unwrap().value = 200.0;
+        // Peaks where the satellites of (0 0 1) and (1 0 0) are.
+        let mut y = calculate(&setup, &params).unwrap().calculated;
+        let wave: f64 = 0.31;
+        let inverse = [
+            (1.0 + wave) / 6.3,
+            (1.0 - wave) / 6.3,
+            (4.1f64.powi(-2) + (wave / 6.3).powi(2)).sqrt(),
+        ];
+        let data = Arc::make_mut(&mut setup.data);
+        for one in inverse {
+            let at = 2.0 * (0.9 * one).asin().to_degrees();
+            for (x, y) in data.two_theta.iter().zip(&mut y) {
+                *y += 900.0 * (-((x - at) / 0.05).powi(2)).exp();
+            }
+        }
+        data.sigma = Some(y.iter().map(|y| y.sqrt()).collect());
+        data.intensity = y;
+        let mut names = vec!["main/scale", "main/a"];
+        let wave = params.keys().find(|name| name.starts_with("other/k"));
+        let wave = wave.cloned();
+        names.extend(wave.as_deref());
+        for name in names {
+            free(&mut params, name);
+        }
+        let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
+        let extracted = &outcome.patterns[0].extracted;
+        let strong = extracted.iter().filter(|own| own.area > 20.0);
+        let strong: Vec<_> = strong.map(|own| own.hkl).collect();
+        assert!(!strong.is_empty(), "{of_moments}");
+        assert!(strong.iter().all(|hkl| hkl[2].fract() != 0.0), "{strong:?}");
+    }
+}

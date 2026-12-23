@@ -946,10 +946,9 @@ impl MagneticModel {
             !name.is_empty()
                 && (name.chars()).all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
         };
-        if names.is_empty() || spec.waves.is_empty() {
+        if spec.waves.is_empty() {
             return Err(unsupported(
-                "a magnetic structure needs an atom and a propagation vector, [0, 0, 0] included"
-                    .into(),
+                "a magnetic structure needs a propagation vector, [0, 0, 0] included".into(),
             ));
         }
         for (i, name) in names.iter().enumerate() {

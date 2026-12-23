@@ -113,8 +113,9 @@ impl<'a> Quantities<'a> {
                 "the correction for microabsorption is for X-rays, not for neutrons".into(),
             ));
         }
-        // A phase of given intensities has a scale that says nothing about its mass.
-        let given = setup.phases.iter().any(|phase| phase.intensities.is_some());
+        // A phase of given or extracted intensities has a scale that says nothing about its mass.
+        let mut phases = setup.phases.iter();
+        let given = phases.any(|phase| phase.intensities.is_some() || phase.lebail);
         if setup.phases.iter().filter(|p| has_mass(p)).count() < 2 || given {
             return Ok(None);
         }
