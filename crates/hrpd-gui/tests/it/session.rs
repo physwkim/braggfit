@@ -200,6 +200,26 @@ fn own_changes_follow_each_other_and_those_of_others_do_not() {
     let late = json!({ "base_revision": base, "changes": [{ "name": "g/scale", "value": 1.5 }] });
     assert!(client.call("set_parameters", late).is_err());
     assert_eq!(session.view().snapshot.params["g/scale"].value, 1.4);
+    // What is not saved here is only given up by the person.
+    let file = folder("conflict").join("kept.json");
+    let now = session.view().snapshot.revision;
+    let open = |base: u64| {
+        let asked = json!({ "path": file, "base_revision": base, "discard_unsaved": true });
+        client.call("open_project", asked)
+    };
+    let saved = act(&session, Action::Save(file.clone()), now);
+    saved.result.unwrap();
+    until("saved", || (!session.unsaved()).then_some(()));
+    act(&session, set("g/scale", 1.6), now).result.unwrap();
+    assert!(session.unsaved());
+    let refused = open(now + 1).unwrap_err();
+    assert!(refused.contains("let the person open"), "{refused}");
+    assert_eq!(session.view().snapshot.params["g/scale"].value, 1.6);
+    let now = session.view().snapshot.revision;
+    act(&session, Action::Save(file.clone()), now)
+        .result
+        .unwrap();
+    open(now).unwrap();
     act(&session, Action::StopServing, base).result.unwrap();
     assert!(std::net::TcpStream::connect(("127.0.0.1", serving.port)).is_err());
 }

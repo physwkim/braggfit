@@ -2251,7 +2251,10 @@ fn a_list_is_loaded_refined_undone_and_reopened() {
     client.call("export", saved).unwrap();
     call("revert", json!({ "revision": before.revision })).unwrap();
     assert_eq!(shared.snapshot().params, before.params);
-    call("open_project", json!({ "path": "saved.json" })).unwrap();
+    let refused = call("open_project", json!({ "path": "saved.json" })).unwrap_err();
+    assert!(refused.contains("save it first"), "{refused}");
+    let discard = json!({ "path": "saved.json", "discard_unsaved": true });
+    call("open_project", discard).unwrap();
     let again = shared.snapshot();
     assert_eq!(again.params, refined.params);
     let setup = |snapshot: &hrpd_project::Snapshot| {

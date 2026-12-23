@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hrpd_engine::{
     Body, Control, Extracted, FormFactor, Formula, Internal, Line, Link, Param, Params, Phase,
@@ -764,4 +766,27 @@ fn a_list_of_intensities_is_read() {
     assert_eq!(list[0].reflections[0].factor, 1.0);
     let open = powder.replace("30.00", "-1.00");
     assert!(read_intensities(&open, &phase).is_err());
+}
+
+#[test]
+fn a_panic_in_a_run_keeps_its_words_and_ends_the_search() {
+    let (problem, _) = salt_problem(&[]);
+    for threads in [1, 3] {
+        let options = Options {
+            runs: 1000,
+            threads,
+            cycles: 10,
+            ..Options::default()
+        };
+        let finished = AtomicUsize::new(0);
+        let searched = catch_unwind(AssertUnwindSafe(|| {
+            search(&problem, &options, &Control::default(), &|run| {
+                finished.fetch_add(1, Ordering::Relaxed);
+                assert!(run.number != 4, "run {} is broken", run.number);
+            })
+        }));
+        let panic = searched.unwrap_err();
+        assert_eq!(panic.downcast_ref::<String>().unwrap(), "run 4 is broken");
+        assert!(finished.into_inner() < 1000);
+    }
 }

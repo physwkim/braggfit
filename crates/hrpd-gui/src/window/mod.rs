@@ -13,7 +13,7 @@ pub mod search;
 pub mod sequence;
 pub mod server;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -246,7 +246,7 @@ impl App {
 
     fn ask(&self, ctx: &egui::Context, purpose: Purpose) {
         let place = self.session.place();
-        let question = question(&purpose, &place);
+        let question = question(&purpose, &place.folder, self.session.file().as_deref());
         let base = self.session.view().snapshot.revision;
         let wait = (self.chooser)(question);
         let (picks, ctx) = (self.picks.clone(), ctx.clone());
@@ -433,7 +433,7 @@ impl App {
     }
 
     fn save(&mut self, ctx: &egui::Context) {
-        match files::project_file(self.session.place().file.as_deref()) {
+        match files::project_file(self.session.file().as_deref()) {
             Some(path) => self.send(Action::Save(path)),
             None => self.ask(ctx, Purpose::SaveAs),
         }
@@ -581,7 +581,8 @@ impl App {
                 if ui.link(colored(text, color)).clicked() {
                     self.tab = Tab::Ai;
                 }
-                let file = place.file.as_ref().and_then(|file| file.file_name());
+                let file = self.session.file();
+                let file = file.as_ref().and_then(|file| file.file_name());
                 let file = file.map(|file| file.to_string_lossy()).unwrap_or_default();
                 let mark = if self.session.unsaved() {
                     " (not saved)"
@@ -1020,12 +1021,11 @@ fn options(form: &PcrForm) -> Result<hrpd_pcr::Options, String> {
     })
 }
 
-fn question(purpose: &Purpose, place: &Place) -> Question {
-    let opened = place.file.as_deref();
+fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question {
     let new = |rest: &str| Some(files::new_name(opened, rest));
     let ask = |title, new| Question {
         title,
-        folder: place.folder.clone(),
+        folder: folder.to_owned(),
         new,
         ..Question::default()
     };

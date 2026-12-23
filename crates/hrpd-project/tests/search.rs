@@ -188,7 +188,9 @@ fn the_second_solution_can_be_taken_after_the_first_was_refined() {
     let gone = project.execute(Command::Job { id: job });
     assert!(matches!(gone, Err(ProjectError::NoJob(_))), "{gone:?}");
     assert_eq!(project.last(Kind::Search).unwrap().id(), next.id());
-    project.take_over(Caller::default(), &unsolved()).unwrap();
+    project
+        .take_over(Caller::default(), &unsolved(), false)
+        .unwrap();
     assert!(project.last(Kind::Search).is_none());
 }
 
@@ -716,4 +718,49 @@ fn a_list_with_partial_structure_factors_is_refused_with_what_to_do() {
         ..Search::default()
     };
     assert_eq!(found(&project, search).observed, 2);
+}
+
+#[test]
+fn a_history_has_data_throughout_or_nowhere() {
+    let full = project(1);
+    let without = || Project::without_data((*full.snapshot().experiment).clone()).unwrap();
+    let import =
+        |into: &Project, other: &Project| into.import(Caller::default(), "a.pcr".into(), other);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-imported.json");
+    let save = |project: &Project| project.execute(Command::Save { path: path.clone() });
+    let bare = without();
+    for (into, other) in [(&bare, &full), (&full, &bare)] {
+        let before = into.snapshot();
+        let error = import(into, other).unwrap_err().to_string();
+        assert!(
+            error.contains("import into an empty or a saved project"),
+            "{error}"
+        );
+        assert!(Arc::ptr_eq(&into.snapshot(), &before));
+    }
+
+    import(&bare, &without()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(save(&bare).is_err() && !path.exists());
+
+    let empty = Project::new(Experiment {
+        patterns: Vec::new(),
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    });
+    for into in [empty.unwrap(), full] {
+        import(&into, &project(2)).unwrap();
+        save(&into).unwrap();
+        let again = Project::open(&path).unwrap();
+        let history = |of: &Project| match of.execute(Command::History).unwrap() {
+            Reply::History(history) => history,
+            _ => panic!(),
+        };
+        let (kept, had) = (history(&again), history(&into));
+        assert_eq!(kept.len(), had.len());
+        for (kept, had) in kept.iter().zip(&had) {
+            assert_eq!(kept.params, had.params);
+            assert_eq!(kept.measured("pattern"), had.measured("pattern"));
+        }
+    }
 }

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -620,7 +621,8 @@ fn solve(normal: &[Vec<f64>], right: &[f64], damping: f64) -> Vec<f64> {
 }
 
 /// Simulated annealing (Kirkpatrick, Gelatt & Vecchi, Science 220 (1983) 671) from as many random
-/// starts as there are runs. `finished` is told of each run as it ends, in any order.
+/// starts as there are runs. `finished` is told of each run as it ends, in any order. A panic in
+/// a run goes on in the caller, and no further run is started.
 pub fn search(
     problem: &Problem,
     options: &Options,
@@ -650,11 +652,21 @@ pub fn search(
             results.extend(run);
         }
     };
-    std::thread::scope(|scope| {
-        for _ in 0..threads.min(options.runs) {
-            scope.spawn(work);
-        }
+    let worker = || {
+        catch_unwind(AssertUnwindSafe(work)).inspect_err(|_| {
+            next.store(options.runs, Ordering::Relaxed);
+        })
+    };
+    let ended = std::thread::scope(|scope| {
+        let workers = 0..threads.min(options.runs);
+        let workers: Vec<_> = workers.map(|_| scope.spawn(worker)).collect();
+        let ended = workers.into_iter().map(|worker| worker.join().flatten());
+        ended.collect::<Vec<_>>()
     });
+    // The scope itself would replace what the panic says.
+    if let Some(panic) = ended.into_iter().find_map(Result::err) {
+        resume_unwind(panic);
+    }
     let results = results
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

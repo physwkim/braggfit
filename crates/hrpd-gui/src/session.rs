@@ -105,6 +105,7 @@ pub struct View {
     pub refinement: Option<JobStatus>,
     pub sequence: Option<JobStatus>,
     pub search: Option<JobStatus>,
+    pub unsaved: bool,
     handle: Option<Arc<Job>>,
 }
 
@@ -149,9 +150,9 @@ pub struct Shown {
 /// Where the project is kept and who else may reach it.
 #[derive(Clone, Debug, Default)]
 pub struct Place {
-    pub file: Option<PathBuf>,
+    /// With a revision of the project it is of: a client can open another one.
+    file: Option<(PathBuf, u64)>,
     pub folder: PathBuf,
-    pub saved: Option<u64>,
     pub stages: Vec<Vec<(String, State)>>,
     /// The snapshot that the stages were read with.
     pub opened: u64,
@@ -265,6 +266,7 @@ impl Session {
         repaint: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let project = empty().map_err(|error| error.to_string())?;
+        project.attend();
         let changes = project.changes();
         let place = Place {
             folder,
@@ -383,9 +385,14 @@ impl Session {
 
     /// Whether there is something that no file holds.
     pub fn unsaved(&self) -> bool {
-        let view = self.view();
-        let started = view.snapshot.experiment.patterns.is_empty() && view.history.len() == 1;
-        !started && self.place().saved != Some(view.snapshot.revision)
+        self.view().unsaved
+    }
+
+    /// Where the project was opened or saved last.
+    pub fn file(&self) -> Option<PathBuf> {
+        let place = self.place();
+        let (path, revision) = place.file.as_ref()?;
+        self.view().at(*revision).map(|_| path.clone())
     }
 
     /// Cancels what runs and waits until every thread is done.
@@ -435,6 +442,7 @@ fn look(project: &Project, before: Option<&View>) -> View {
             table::rows(&history),
         ),
     };
+    let unsaved = project.unsaved();
     let handle = project.job();
     let last = |kind| project.last(kind).map(|job| job.status());
     View {
@@ -446,6 +454,7 @@ fn look(project: &Project, before: Option<&View>) -> View {
         refinement: last(Kind::Refinement),
         sequence: last(Kind::Sequence),
         search: last(Kind::Search),
+        unsaved,
         handle,
     }
 }
@@ -663,8 +672,7 @@ impl Worker {
                 let saved = self.project.execute(Command::Save { path: path.clone() });
                 if let Reply::Saved(snapshot) = saved.map_err(words)? {
                     self.place(|place| {
-                        place.saved = Some(snapshot.revision);
-                        place.file = Some(path.clone());
+                        place.file = Some((path.clone(), snapshot.revision));
                     });
                 }
                 return Ok(said(format!("saved {}", path.display())));
@@ -701,7 +709,7 @@ impl Worker {
         let opened = (self.reader)(path)?;
         let search = opened.search.unwrap_or_default();
         let (form, notes) = Form::of(search, &opened.project.snapshot());
-        let taken = self.project.take_over(self.caller(base), &opened.project);
+        let taken = (self.project).take_over(self.caller(base), &opened.project, true);
         let revision = taken.map_err(words)?.revision;
         self.own.clear();
         let folder = match path.parent() {
@@ -710,9 +718,8 @@ impl Worker {
         };
         let moved = folder != self.folder();
         self.place(|place| {
-            place.file = Some(path.to_owned());
+            place.file = Some((path.to_owned(), revision));
             place.folder = folder;
-            place.saved = Some(revision);
             place.stages = opened.stages;
             place.opened = revision;
             place.geometry = None;
