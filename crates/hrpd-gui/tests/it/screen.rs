@@ -72,8 +72,12 @@ impl Screen {
             })
             .wgpu_setup(setup)
             .build_eframe(move |cc| {
+                // As eframe does it.
+                let fonts = egui_system_font_provider::SystemFontProvider::new();
+                cc.egui_ctx.add_font_provider(Arc::new(fonts));
                 let reader = Arc::new(hrpd_cli::read);
-                App::new(cc, input, home, reader, chooser).unwrap()
+                let settings = Some(home.join("settings"));
+                App::new(cc, input, home, reader, chooser, settings).unwrap()
             });
         harness.step();
         Self { harness, picks }
@@ -110,7 +114,7 @@ impl Screen {
         );
     }
 
-    fn names(&self) -> String {
+    pub fn names(&self) -> String {
         let named = By::new().predicate(|node| node.label().is_some());
         let nodes = self.harness.query_all(named);
         let lines = nodes.map(|node| {

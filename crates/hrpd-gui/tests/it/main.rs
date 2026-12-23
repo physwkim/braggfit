@@ -3,6 +3,7 @@ mod energies;
 #[path = "../../../hrpd-mcp/tests/list/mod.rs"]
 mod list;
 mod lists;
+mod names;
 mod pictures;
 mod reach;
 mod screen;

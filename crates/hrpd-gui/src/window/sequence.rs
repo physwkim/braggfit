@@ -7,6 +7,7 @@ use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
 use super::desk::{Desk, colored, long_name, name};
 use super::{Purpose, Request, method_choice};
+use crate::notation::Notation;
 use crate::plot;
 use crate::runs;
 use crate::session::{Action, Subject};
@@ -21,7 +22,7 @@ pub struct Sequence {
     /// Drawn against the number of the file.
     pub parameter: Option<String>,
     trend: Plot1D,
-    drawn: Option<(u64, usize, String, bool)>,
+    drawn: Option<(u64, usize, String, Notation, bool)>,
 }
 
 impl Sequence {
@@ -186,7 +187,8 @@ impl Sequence {
             .column(Column::exact(90.0))
             .column(Column::remainder().clip(true))
             .header(20.0, |mut header| {
-                let parameter = chosen.as_deref().unwrap_or("");
+                let parameter = chosen.as_deref().map(|name| desk.shown(name).name);
+                let parameter = parameter.as_deref().unwrap_or("");
                 for text in ["", "file", "Rwp %", "Chi2", parameter, ""] {
                     header.col(|ui| {
                         let text = colored(text, desk.colors.muted);
@@ -213,7 +215,10 @@ impl Sequence {
                     let texts = [
                         number(row.rwp_percent),
                         number(row.chi2),
-                        value.map_or_else(String::new, |(v, e)| crate::cells::value(v, e)),
+                        value.map_or_else(String::new, |(value, esd)| {
+                            let shown = desk.shown(chosen.as_deref().unwrap_or(""));
+                            crate::cells::value(shown.value(value), shown.esd(esd))
+                        }),
                     ];
                     for text in texts {
                         line.col(|ui| {
@@ -233,13 +238,17 @@ impl Sequence {
             return;
         };
         let ui = trend;
+        let shown = desk.shown(&chosen);
         ui.horizontal(|ui| {
             ui.label("Plot");
             let combo = ComboBox::from_id_salt("trend").width(150.0);
-            let response = combo.selected_text(&chosen).show_ui(ui, |ui| {
+            let response = combo.selected_text(&shown.name).show_ui(ui, |ui| {
                 ScrollArea::vertical().show(ui, |ui| {
                     for name in &names {
-                        if ui.selectable_label(*name == chosen, name).clicked() {
+                        if ui
+                            .selectable_label(*name == chosen, desk.shown(name).name)
+                            .clicked()
+                        {
                             self.parameter = Some(name.clone());
                         }
                     }
@@ -248,9 +257,12 @@ impl Sequence {
             name(ui.ctx(), response.response.id, "parameter to plot");
             ui.label("against the file, with its esd");
         });
-        let series = runs::series(job, &chosen);
+        let mut series = runs::series(job, &chosen);
+        for value in series.value.iter_mut().chain(&mut series.esd) {
+            *value = shown.value(*value);
+        }
         let dark = ui.visuals().dark_mode;
-        let wanted = (job.id, job.files.len(), chosen, dark);
+        let wanted = (job.id, job.files.len(), shown.name, desk.notation, dark);
         if self.drawn.as_ref() != Some(&wanted) {
             plot::paint(&mut self.trend, desk.colors);
             self.trend.clear();

@@ -4,12 +4,16 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Sampling, State};
+use hrpd_engine::{Body, Experiment, Sampling, State};
 use hrpd_mcp::view::{self, Entry, Together};
 use hrpd_project::groups::{self, Group};
 use hrpd_project::steps::grouped;
 use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot, guarded};
 use serde_json::Value;
+
+use crate::cells;
+use crate::notation::Notation;
+use crate::words::{self, About};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -28,7 +32,8 @@ pub struct Row {
 }
 
 impl Row {
-    pub fn remarks(&self) -> Vec<String> {
+    /// `named` gives the names of others as they are shown.
+    pub fn remarks(&self, named: impl Fn(&str) -> String) -> Vec<String> {
         let mut remarks = Vec::new();
         if self.at_bound || !self.held_by.is_empty() {
             remarks.push(match self.held_by.is_empty() {
@@ -41,7 +46,8 @@ impl Row {
             remarks.push("below zero, which is not physical".to_owned());
         }
         if !self.correlated.is_empty() {
-            remarks.push(format!("correlated with {}", self.correlated.join(", ")));
+            let names: Vec<String> = self.correlated.iter().map(|name| named(name)).collect();
+            remarks.push(format!("correlated with {}", names.join(", ")));
         }
         remarks
     }
@@ -109,8 +115,15 @@ pub enum Only {
     Remarked,
 }
 
-/// Positions of the rows whose name has `text` in it, or fits it where it has a `*`.
-pub fn filter(rows: &[Row], text: &str, only: Only) -> Vec<usize> {
+/// Positions of the rows whose name, in hrpd or in `notation`, has `text` in it, or fits it where
+/// it has a `*`. Text also finds what other programs call so.
+pub fn filter(
+    rows: &[Row],
+    text: &str,
+    only: Only,
+    experiment: &Experiment,
+    notation: Notation,
+) -> Vec<usize> {
     let text = text.trim();
     let named = |name: &str| match text.contains('*') {
         true => view::matches(text, name),
@@ -122,7 +135,14 @@ pub fn filter(rows: &[Row], text: &str, only: Only) -> Vec<usize> {
         Only::Remarked => row.at_bound || !row.held_by.is_empty() || !row.correlated.is_empty(),
     };
     let found = rows.iter().enumerate();
-    let found = found.filter(|(_, row)| named(&row.name) && wanted(row));
+    let found = found.filter(|(_, row)| {
+        let called = |about: &About| about.is_called(text);
+        wanted(row)
+            && (text.is_empty()
+                || named(&row.name)
+                || named(&notation.of(experiment, &row.name).name)
+                || words::parameter(experiment, &row.name).is_some_and(called))
+    });
     found.map(|(index, _)| index).collect()
 }
 
@@ -175,11 +195,27 @@ pub struct Line {
     /// The last snapshot of the step.
     pub revision: u64,
     pub author: Author,
-    pub what: String,
-    /// What each command of the call did.
-    pub all: String,
+    /// The snapshots of the step.
+    of: Vec<Arc<Snapshot>>,
     pub rwp_percent: Option<f64>,
     pub chi2: Option<f64>,
+}
+
+impl Line {
+    pub fn what(&self, notation: Notation) -> String {
+        let first = self.of.first().map(|s| describe(s, notation));
+        let first = first.unwrap_or_default();
+        match self.of.len() {
+            0 | 1 => first,
+            count => format!("{first} (and {} more)", count - 1),
+        }
+    }
+
+    /// What each command of the call did.
+    pub fn all(&self, notation: Notation) -> String {
+        let each: Vec<String> = self.of.iter().map(|s| describe(s, notation)).collect();
+        each.join("\n")
+    }
 }
 
 /// One line for each step, the oldest first.
@@ -189,16 +225,10 @@ pub fn lines(history: &[Arc<Snapshot>]) -> Vec<Line> {
 
 fn line(step: &[Arc<Snapshot>]) -> Line {
     let entry = Entry::new(step.last().expect("never empty"));
-    let each: Vec<String> = step.iter().map(|s| describe(&s.origin)).collect();
-    let what = match each.len() {
-        1 => each[0].clone(),
-        count => format!("{} (and {} more)", each[0], count - 1),
-    };
     Line {
         revision: entry.revision,
         author: entry.author,
-        what,
-        all: each.join("\n"),
+        of: step.to_vec(),
         rwp_percent: entry.rwp_percent,
         chi2: entry.chi2,
     }
@@ -219,8 +249,9 @@ pub fn method(method: Method) -> &'static str {
 }
 
 /// One line on what made a snapshot.
-pub fn describe(origin: &Origin) -> String {
-    let command = match origin {
+fn describe(snapshot: &Snapshot, notation: Notation) -> String {
+    let shown = |name: &str| notation.of(&snapshot.experiment, name);
+    let command = match &snapshot.origin {
         Origin::Start => return "start".into(),
         Origin::Refined { method: by, .. } => return format!("{} refinement", method(*by)),
         Origin::Imported { from } => return format!("imported {}", from.display()),
@@ -229,12 +260,21 @@ pub fn describe(origin: &Origin) -> String {
         Origin::Changed(command) => command,
     };
     match command {
-        Command::Set { name, value } => format!("{name} = {value}"),
-        Command::SetState { name, state } => match state {
-            State::Tied(formula) => format!("{name} tied = {formula}"),
-            _ => format!("{name} {}", view::state(state)),
-        },
-        Command::Share { name } => format!("{name} shared again"),
+        Command::Set { name, value } => {
+            let shown = shown(name);
+            match shown.factor {
+                1.0 => format!("{} = {value}", shown.name),
+                _ => format!("{} = {}", shown.name, cells::number(shown.value(*value))),
+            }
+        }
+        Command::SetState { name, state } => {
+            let shown = shown(name);
+            match state {
+                State::Tied(formula) => format!("{} tied = {formula}", shown.name),
+                _ => format!("{} {}", shown.name, view::state(&shown.state(state))),
+            }
+        }
+        Command::Share { name } => format!("{} shared again", shown(name).name),
         Command::SetWeight { pattern, weight } => format!("weight of {pattern} = {weight}"),
         Command::SetMaxIterations {
             pattern,
@@ -334,7 +374,7 @@ pub fn describe(origin: &Origin) -> String {
             false => {
                 let sizes = particle_um.iter();
                 let sizes: Vec<String> = sizes
-                    .map(|(phase, size)| format!("{phase} {} µm", crate::cells::number(*size)))
+                    .map(|(phase, size)| format!("{phase} {} µm", cells::number(*size)))
                     .collect();
                 format!("particles in {pattern}: {}", sizes.join(", "))
             }
@@ -412,18 +452,25 @@ pub struct Difference {
 }
 
 /// What differs between two snapshots: parameters first, then the model.
-pub fn differences(from: &Snapshot, to: &Snapshot) -> Vec<Difference> {
+pub fn differences(from: &Snapshot, to: &Snapshot, notation: Notation) -> Vec<Difference> {
     let compared = view::compare(from, to);
-    let side = |side: &Value| match (side["value"].as_f64(), side["state"].as_str()) {
-        (Some(value), Some(state)) => format!("{}, {state}", crate::cells::number(value)),
-        _ => "–".into(),
+    let side = |of: &Snapshot, name: &str| {
+        let shown = notation.of(&of.experiment, name);
+        of.params.get(name).map_or("–".into(), |param| {
+            let value = cells::number(shown.value(param.value));
+            format!("{value}, {}", view::state(&shown.state(&param.state)))
+        })
     };
     let parameters = compared["parameters"].as_array().into_iter().flatten();
     let mut all: Vec<Difference> = parameters
-        .map(|change| Difference {
-            name: change["name"].as_str().unwrap_or_default().into(),
-            before: side(&change["from"]),
-            after: side(&change["to"]),
+        .filter_map(|change| change["name"].as_str())
+        .map(|name| Difference {
+            name: match to.params.contains_key(name) {
+                true => notation.of(&to.experiment, name).name,
+                false => notation.of(&from.experiment, name).name,
+            },
+            before: side(from, name),
+            after: side(to, name),
         })
         .collect();
     if compared["data_changed"] == true {
@@ -542,19 +589,36 @@ mod tests {
             row("LaB6/B/x", free.clone(), true),
             row("pattern/U", free, false),
         ];
-        assert_eq!(filter(&rows, "", Only::All), [0, 1, 2]);
-        assert_eq!(filter(&rows, " lab6 ", Only::All), [0, 1]);
-        assert_eq!(filter(&rows, "*/U", Only::All), [2]);
-        assert_eq!(filter(&rows, "LaB6", Only::Free), [1]);
-        assert_eq!(filter(&rows, "", Only::Remarked), [1]);
-        assert_eq!(rows[1].remarks(), ["at its limit"]);
+        let none = crate::session::empty()
+            .unwrap()
+            .snapshot()
+            .experiment
+            .clone();
+        assert_eq!(
+            filter(&rows, "", Only::All, &none, Notation::Hrpd),
+            [0, 1, 2]
+        );
+        assert_eq!(
+            filter(&rows, " lab6 ", Only::All, &none, Notation::Hrpd),
+            [0, 1]
+        );
+        assert_eq!(filter(&rows, "*/U", Only::All, &none, Notation::Hrpd), [2]);
+        assert_eq!(
+            filter(&rows, "LaB6", Only::Free, &none, Notation::Hrpd),
+            [1]
+        );
+        assert_eq!(
+            filter(&rows, "", Only::Remarked, &none, Notation::Hrpd),
+            [1]
+        );
+        assert_eq!(rows[1].remarks(str::to_owned), ["at its limit"]);
         let mut held = row("LaB6/B/Biso", State::Fixed, true);
         held.held_by = vec!["its limit 0".into(), "u > 0".into()];
-        assert_eq!(held.remarks(), ["held by its limit 0; u > 0"]);
+        assert_eq!(held.remarks(str::to_owned), ["held by its limit 0; u > 0"]);
         let told = |name| {
             let mut row = row(name, State::Fixed, false);
             row.value = -0.01;
-            row.remarks().len()
+            row.remarks(str::to_owned).len()
         };
         assert_eq!(
             ["g/A/uiso", "g/A/u33", "g/A/u12", "g/A/x"].map(told),

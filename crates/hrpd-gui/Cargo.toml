@@ -13,6 +13,7 @@ hrpd-cli = { path = "../hrpd-cli" }
 hrpd-mcp = { path = "../hrpd-mcp" }
 hrpd-search.workspace = true
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 # Without x11 and wayland winit finds no window system on Linux.
 eframe = { version = "0.38.1", default-features = false, features = [
@@ -33,7 +34,6 @@ pollster = "0.4"
 
 [dev-dependencies]
 hrpd-io.workspace = true
-serde.workspace = true
 egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
 egui_system_font_provider = "0.38.1"
 image = { version = "0.25", default-features = false, features = ["png"] }

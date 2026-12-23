@@ -3,8 +3,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use hrpd_gui::files;
 use hrpd_gui::window::App;
+use hrpd_gui::{files, settings};
 
 /// Powder diffraction Rietveld and Le Bail refinement in a window.
 #[derive(Parser)]
@@ -32,7 +32,14 @@ fn main() -> ExitCode {
         options,
         Box::new(move |cc| {
             let reader = Arc::new(hrpd_cli::read);
-            let app = App::new(cc, cli.input, cli.folder, reader, files::dialog())?;
+            let app = App::new(
+                cc,
+                cli.input,
+                cli.folder,
+                reader,
+                files::dialog(),
+                settings::folder(),
+            )?;
             Ok(Box::new(app))
         }),
     );

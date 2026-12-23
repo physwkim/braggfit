@@ -543,9 +543,6 @@ fn a_pcr_file_is_imported_with_its_notes() {
     let counts = "100 ".repeat(6001);
     std::fs::write(folder.join("some.dat"), format!("10 0.02 130\n{counts}\n")).unwrap();
     let mut screen = Screen::new("pcr-window", None);
-    // As eframe does it.
-    let fonts = egui_system_font_provider::SystemFontProvider::new();
-    screen.harness.ctx.add_font_provider(Arc::new(fonts));
     screen.pick(&folder.join("model.pcr"));
     screen.click("Import");
     screen.click("FullProf PCR…");

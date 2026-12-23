@@ -2,6 +2,7 @@
 
 use egui::{Align, Button, Checkbox, Layout, Ui};
 use hrpd_engine::State;
+use hrpd_mcp::view::Axis;
 use hrpd_project::groups::Group;
 
 use super::desk::{Desk, colored, name};
@@ -58,13 +59,17 @@ pub fn list(
                         Turn::Refine(those) => ("Refines", those),
                         Turn::Fix(those) => ("Fixes", those),
                     };
-                    let names = those.iter().map(|index| rows[*index].name.as_str());
-                    let mut about: Vec<&str> = names.take(12).collect();
-                    if those.len() > about.len() {
-                        about.push("…");
-                    }
-                    let about = format!("{word} {}:\n{}", those.len(), about.join("\n"));
-                    if boxed.on_hover_text(about).clicked() {
+                    let about = |ui: &mut Ui| {
+                        let names = those
+                            .iter()
+                            .map(|index| desk.shown(&rows[*index].name).name);
+                        let mut about: Vec<String> = names.take(12).collect();
+                        if those.len() > about.len() {
+                            about.push("…".into());
+                        }
+                        ui.label(format!("{word} {}:\n{}", those.len(), about.join("\n")));
+                    };
+                    if boxed.on_hover_ui(about).clicked() {
                         parameters::turn(desk, place, turn);
                     }
                 }
@@ -129,6 +134,10 @@ pub fn show(
             ui.label(colored(step.count(), desk.colors.muted));
             parameters::turn_all(ui, desk, place, &step.rows, ["Refine all", "Fix all"]);
         });
+        let angles = Axis::of(&member.setup) == Axis::Angle;
+        if group == Group::Widths && angles {
+            parameters::head(ui, desk, desk.notation.widths());
+        }
         ui.add_space(4.0);
         let height = match parts.is_empty() {
             true => ui.available_height(),

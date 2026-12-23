@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::common::{Client, cif, folder, many_phases, project, save, two_patterns};
 use crate::screen::{SIZES, Screen};
 
-fn press(screen: &mut Screen, key: Key) {
+pub fn press(screen: &mut Screen, key: Key) {
     screen.harness.key_press_modifiers(Modifiers::COMMAND, key);
     screen.harness.run_steps(3);
 }
