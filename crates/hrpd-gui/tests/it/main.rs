@@ -8,6 +8,7 @@ mod lists;
 mod names;
 mod neutrons;
 mod overlay;
+mod peaks;
 mod phaseless;
 mod pictures;
 mod reach;

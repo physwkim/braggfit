@@ -21,10 +21,11 @@ use serde_json::Value;
 use crate::cut::Cuts;
 use crate::guard::guarded;
 use crate::nexus::{self, Data, Group};
-use crate::{Author, Fit, Origin, ProjectError, Snapshot, container, results};
+use crate::peaks::Listed;
+use crate::{Author, Command, Fit, Origin, ProjectError, Snapshot, container, results};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 32;
+pub const VERSION: u32 = 33;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -48,6 +49,9 @@ struct Saved {
     /// As the restraints. Since version 7.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     bodies: BTreeMap<usize, Vec<Body>>,
+    /// Lists of peaks by pattern. Since version 33.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    peaks: Vec<BTreeMap<String, Vec<Listed>>>,
     /// In the order of their revisions, from 0.
     history: Vec<SavedSnapshot>,
 }
@@ -76,6 +80,9 @@ struct SavedSnapshot {
     /// Since version 7.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fit: Option<Fit>,
+    /// Position in [`Saved::peaks`]. Since version 33.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peaks: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -260,6 +267,7 @@ fn save_member(
 fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
     let (mut data, mut cifs) = (Vec::new(), Vec::new());
     let mut kept: Vec<&Snapshot> = Vec::new();
+    let mut peaks: Vec<&Arc<BTreeMap<String, Vec<Listed>>>> = Vec::new();
     let snapshots = history.iter().map(|snapshot| {
         let same = |other: &&Snapshot| {
             Arc::ptr_eq(&other.experiment, &snapshot.experiment)
@@ -276,9 +284,17 @@ fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
             experiment,
             params: snapshot.params.clone(),
             fit: snapshot.fit.as_deref().cloned(),
+            peaks: (!snapshot.peaks.is_empty()).then(|| {
+                let same = |other: &&Arc<_>| Arc::ptr_eq(other, &snapshot.peaks);
+                peaks.iter().position(same).unwrap_or_else(|| {
+                    peaks.push(&snapshot.peaks);
+                    peaks.len() - 1
+                })
+            }),
         }
     });
     let history = snapshots.collect();
+    let peaks = peaks.into_iter().map(|lists| (**lists).clone()).collect();
     let experiments: Vec<&Experiment> = kept.iter().map(|s| &*s.experiment).collect();
     let restraints = (experiments.iter().enumerate())
         .filter(|(_, experiment)| !experiment.restraints.is_empty())
@@ -312,6 +328,7 @@ fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
         experiments,
         restraints,
         bodies,
+        peaks,
         history,
     })
 }
@@ -464,6 +481,7 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
     if let Some(index) = left.next() {
         return Err(format!("experiment {index} is missing"));
     }
+    let peaks: Vec<_> = saved.peaks.into_iter().map(Arc::new).collect();
     let mut history = Vec::new();
     for (revision, mut snapshot) in saved.history.into_iter().enumerate() {
         let (experiment, cuts, needed) = at(&experiments, snapshot.experiment, "experiment")?;
@@ -486,6 +504,15 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
         hrpd_engine::check_ties(&saved.params)
             .and_then(|()| hrpd_engine::restrained(&**experiment, &saved.params))
             .map_err(|error| error.to_string())?;
+        let report = match &saved.origin {
+            Origin::Refined { method, report } => Some(Arc::new((*method, report.clone()))),
+            Origin::Changed(Command::FindPeaks { .. } | Command::EditPeaks { .. }) => history
+                .last()
+                .and_then(|s: &Arc<Snapshot>| s.report.clone()),
+            other => (other.back_to())
+                .and_then(|to| history.get(usize::try_from(to).ok()?))
+                .and_then(|s| s.report.clone()),
+        };
         let mut snapshot = Snapshot {
             revision: revision as u64,
             author: saved.author,
@@ -495,6 +522,11 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
             cuts: Arc::clone(cuts),
             params: saved.params,
             fit: saved.fit.map(Arc::new),
+            report,
+            peaks: match saved.peaks {
+                Some(index) => Arc::clone(at(&peaks, index, "list of peaks")?),
+                None => Arc::default(),
+            },
             no_data: false,
         };
         crate::mirror::settle(&mut snapshot);

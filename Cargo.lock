@@ -1950,6 +1950,7 @@ name = "hrpd-project"
 version = "0.1.0"
 dependencies = [
  "hrpd-engine",
+ "hrpd-index",
  "hrpd-io",
  "hrpd-magnetic",
  "hrpd-pcr",

@@ -283,6 +283,10 @@ pub fn model(snapshot: &Snapshot) -> Value {
             "max_iterations": setup.max_iterations,
             "phases": phases.collect::<Vec<_>>(),
         });
+        let peaks = snapshot.peaks(&member.name).len();
+        if peaks > 0 {
+            shown["peaks"] = json!(peaks);
+        }
         if axis == Axis::Energy {
             shown["radiation"] = json!("x_ray");
         }
@@ -516,10 +520,7 @@ pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, Str
             return Ok(of_outcome(&status.snapshot.experiment, outcome));
         }
     }
-    if let Origin::Refined {
-        method: Method::LeBail,
-        ..
-    } = snapshot.origin
+    if let Some((Method::LeBail, _)) = snapshot.refined()
         && snapshot.extracted().is_empty()
     {
         return Err(format!(
@@ -699,10 +700,9 @@ pub fn structure(
     pattern: Option<&str>,
     phase: Option<&str>,
 ) -> Result<String, String> {
-    let values: &[_] = match &snapshot.origin {
-        Origin::Refined { report, .. } => &report.values,
-        _ => &[],
-    };
+    let values = snapshot
+        .refined()
+        .map_or(&[][..], |(_, report)| &report.values);
     let mut found: Vec<(String, String)> = Vec::new();
     for (name, phases) in structures(snapshot)? {
         if pattern.is_some_and(|asked| asked != name) {

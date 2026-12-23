@@ -307,13 +307,16 @@ fn the_tools_are_those_of_the_design() {
         [
             "cancel",
             "compare",
+            "edit_peaks",
             "export",
+            "find_peaks",
             "geometry",
             "get_result",
             "import_model",
             "job_status",
             "list_models",
             "list_parameters",
+            "list_peaks",
             "list_snapshots",
             "load_data",
             "new_project",
@@ -3601,6 +3604,11 @@ fn every_command_has_a_tool() {
     };
     experiment.patterns[0].name = "first".into();
     experiment.patterns.push(second);
+    let mut data = Pattern::clone(&experiment.patterns[0].setup.data);
+    for (i, count) in (0..).zip(&mut data.intensity) {
+        *count = 50.0 + 3000.0 * (-(f64::from(i - 150) / 2.0).powi(2)).exp();
+    }
+    experiment.patterns[0].setup.data = Arc::new(data);
     let shared = Project::new(experiment).unwrap();
     let place = Place::new("every", Some(shared.clone()));
     let client = place.client();
@@ -3622,6 +3630,9 @@ fn every_command_has_a_tool() {
         answer.unwrap_or_else(|error| panic!("{tool}: {error}"))
     };
 
+    based("find_peaks", json!({ "pattern": "first" }));
+    let clear = json!({ "pattern": "first", "change": "clear" });
+    based("edit_peaks", clear);
     let own = "second/g/a";
     based(
         "set_parameters",
@@ -3983,6 +3994,11 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
             json!({ "intensities": "few.int", "runs": 1, "cycles": 1, "temperatures": 2 }),
         ),
         ("export", json!({ "kind": "report", "path": "report.txt" })),
+        ("find_peaks", json!({})),
+        (
+            "edit_peaks",
+            json!({ "change": { "add": { "places": [20.0] } } }),
+        ),
     ];
     let mut others: BTreeSet<String> = BTreeSet::new();
     let listed = client.message("tools/list", json!({}));
@@ -4006,6 +4022,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "job_status",
         "list_models",
         "list_parameters",
+        "list_peaks",
         "list_snapshots",
         "plot",
         "point_at",
@@ -4269,4 +4286,54 @@ fn a_control_file_is_told_the_geometry_and_the_temperature() {
         let refused = import(more).unwrap_err();
         assert!(refused.contains("are for a PCR"), "{refused}");
     }
+}
+
+#[test]
+fn the_peaks_of_a_pattern_are_found_changed_and_written() {
+    let flat = project(6_000, 5).snapshot();
+    let mut experiment = Experiment::clone(&flat.experiment);
+    let data = Pattern::clone(&experiment.patterns[0].setup.data);
+    let counts = data.two_theta.iter().map(|at| {
+        let top = |place: f64| 5_000.0 * (-((at - place) / 0.06).powi(2)).exp();
+        100.0 + [20.0, 28.4, 35.0, 40.7].map(top).iter().sum::<f64>()
+    });
+    experiment.patterns[0].setup.data = Arc::new(Pattern {
+        intensity: counts.collect(),
+        ..data
+    });
+    let own = Project::new(experiment).unwrap();
+    let place = Place::new("peaks", Some(own.clone()));
+    let client = place.client();
+    let base = own.snapshot().revision;
+    let first = (client.call("find_peaks", json!({ "base_revision": base }))).unwrap();
+    let peaks = first["peaks"].as_array().unwrap();
+    assert_eq!(peaks.len(), 4, "{first}");
+    let known = |own: &Value| own["d"].as_f64().unwrap() > 0.0 && own["esd"].as_f64().is_some();
+    assert!(peaks.iter().all(known), "{first}");
+    assert_eq!(client.call("list_peaks", json!({})).unwrap(), first);
+
+    let change = json!({ "use": { "peaks": [2], "used": false } });
+    let base = first["revision"].as_u64().unwrap();
+    let asked = json!({ "base_revision": base, "change": change });
+    let second = client.call("edit_peaks", asked.clone()).unwrap();
+    assert_eq!(second["peaks"][1]["used"], json!(false));
+    let stale = client.call("edit_peaks", asked).unwrap_err();
+    assert!(stale.contains("revision"), "{stale}");
+    let old = client.call("list_peaks", json!({ "revision": base }));
+    assert_eq!(old.unwrap(), first);
+
+    let base = second["revision"].as_u64().unwrap();
+    let asked = json!({ "base_revision": base, "change": { "remove": { "peaks": [900] } } });
+    let refused = client.call("edit_peaks", asked).unwrap_err();
+    assert!(refused.contains("there is no peak 900"), "{refused}");
+
+    let written = client.call("export", json!({ "kind": "peaks", "path": "a.txt" }));
+    let text = std::fs::read_to_string(written.unwrap()["path"].as_str().unwrap()).unwrap();
+    assert!(text.starts_with("# two_theta esd d "), "{text}");
+    assert_eq!(text.lines().count(), peaks.len() + 1);
+    let list = client.call("list_models", json!({})).unwrap();
+    assert!(
+        list.to_string()
+            .contains(&format!("\"peaks\":{}", peaks.len()))
+    );
 }

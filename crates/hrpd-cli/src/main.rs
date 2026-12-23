@@ -1,3 +1,4 @@
+mod peaks;
 mod search;
 
 use std::path::{Path, PathBuf};
@@ -60,6 +61,8 @@ enum Action {
     Sequence(Files),
     /// Find the positions of the atoms from the intensities of a Le Bail fit, or a list of them.
     Search(search::Args),
+    /// Find the peaks of a pattern and fit each by itself, without a model of the sample.
+    Peaks(peaks::Args),
     /// Serve a project to an AI client by the Model Context Protocol, over stdio or HTTP.
     Mcp(Serve),
 }
@@ -670,6 +673,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Lebail(args) => return refine(Method::LeBail, args),
         Action::Sequence(args) => return sequence(args),
         Action::Search(args) => return search::run(args),
+        Action::Peaks(args) => peaks::run(args)?,
         Action::Mcp(args) => return serve(args),
     }
     Ok(ExitCode::SUCCESS)
