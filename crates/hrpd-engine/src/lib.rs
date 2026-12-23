@@ -5,6 +5,7 @@ mod anomalous;
 mod axial;
 mod background;
 mod bragg;
+mod density;
 mod displacement;
 mod energy;
 mod experiment;
@@ -55,6 +56,10 @@ pub use background::{
 pub use bragg::{
     Observed, PhaseFit, Reflection, density, effective_reflections, observed_intensities,
 };
+pub use density::{
+    Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, SOrbital, SlaterDensity,
+    SlaterMultipole,
+};
 pub use displacement::OverallDisplacement;
 pub use energy::{
     EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,
@@ -69,7 +74,7 @@ pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{Found, geometry, placed, resolve, restrained};
 pub use likelihood::{Counts, Maximum};
-pub use list::{Component, Integrated, IntensityList, ListFile, ListKind};
+pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
     MagneticSite, Moments, RadialTerm,
@@ -96,14 +101,16 @@ pub use shell::Shell;
 pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
-pub use strain::{CorrelatedStrain, Strain, StrainComponent};
+pub use strain::{
+    CorrelatedStrain, DirectedPart, DirectedStrain, Strain, StrainComponent, StrainLaw,
+};
 pub use symmetry::{
     centring, centring_vectors, inversion, inversion_centre, laue_class, operation,
     parse_operation, space_group,
 };
 pub use terms::{
-    Condition, Depth, Effect, LineWavelength, LineWidths, Parameter, Ray, RayKind, SmallestSpacing,
-    Tails, Term, TermSpec, Wavelength, Widths,
+    Condition, Depth, Effect, LineRatio, LineWavelength, LineWidths, Parameter, Ray, RayKind,
+    SmallestSpacing, Tails, Term, TermSpec, Wavelength, Widths,
 };
 pub use texture::{March, TextureAxis};
 pub use tie::{Formula, check_ties};

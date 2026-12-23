@@ -556,6 +556,7 @@ impl ModulatedModel {
         Ok(Now {
             built: Built::Modulated(Box::new(built)),
             targets,
+            densities: Default::default(),
         })
     }
 

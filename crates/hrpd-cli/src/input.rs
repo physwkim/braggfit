@@ -6,18 +6,18 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, CorrelatedStrain, Debye,
-    EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
-    ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
-    IntensityList, Internal, Interpolation, Line, LineWavelength, LineWidths, Link, ListFile,
-    ListKind, Listing, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
-    OverallDisplacement, PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity,
-    Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength,
-    Setup, Shell, Single, Size, SizeShape, SmallestSpacing, SpecimenShape, SpectrumCurve,
-    Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Wavelength, Weighting,
+    DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
+    Extinction, ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts,
+    Image, IncidentSpectrum, IntensityList, Internal, Interpolation, Line, LineRatio,
+    LineWavelength, LineWidths, Link, ListFile, ListKind, Listing, Magnetic, MagneticLines, March,
+    Measured, Member, Modulated, Offset, OverallDisplacement, PeakShape, Phase, Pitschke, Plate,
+    Points, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling,
+    SatelliteSize, ScatteringLength, Setup, Shell, Single, Size, SizeShape, SmallestSpacing,
+    SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term,
+    TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
-use hrpd_project::magnetic::form_factor;
+use hrpd_project::magnetic::{form_factor, multipoles};
 use hrpd_project::{Caller, Command, Project, Reply, Search};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
@@ -807,6 +807,10 @@ struct LineEntry {
     /// Adds `pattern/U2`, `pattern/V2` and `pattern/W2` for the second line, and so on.
     #[serde(default)]
     own_widths: bool,
+    /// Adds `pattern/ratio2` for the second line, and so on: its intensity over that of the first,
+    /// which starts from the ratio of the weights.
+    #[serde(default)]
+    own_ratio: bool,
 }
 
 impl Instrument {
@@ -922,6 +926,7 @@ struct PhaseFile {
     texture_order: Option<usize>,
     strain: Option<StrainEntry>,
     correlated_strain: Option<CorrelatedStrainEntry>,
+    directed_strain: Option<DirectedStrainEntry>,
     size: Option<SizeEntry>,
     /// Shifts by reflection indices.
     #[serde(default)]
@@ -984,6 +989,14 @@ struct StrainEntry {
 #[serde(deny_unknown_fields)]
 struct CorrelatedStrainEntry {
     components: Vec<StrainComponent>,
+    /// Lorentzian share.
+    mixing: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectedStrainEntry {
+    parts: Vec<DirectedPart>,
     /// Lorentzian share.
     mixing: f64,
 }
@@ -1128,12 +1141,15 @@ impl PhaseFile {
     }
 }
 
-fn read_form_factor(own: &mut toml::Value, directory: &Path) -> Result<(), Error> {
-    let read = |path: &str| {
+fn read_table(directory: &Path) -> impl Fn(&str) -> Result<String, String> {
+    move |path| {
         let path = directory.join(path);
         std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
-    };
-    let found = form_factor(serde_json::to_value(&*own)?, read)?;
+    }
+}
+
+fn read_form_factor(own: &mut toml::Value, directory: &Path) -> Result<(), Error> {
+    let found = form_factor(serde_json::to_value(&*own)?, read_table(directory))?;
     *own = toml::Value::try_from(found)?;
     Ok(())
 }
@@ -1159,8 +1175,14 @@ fn magnetic(
     let atoms = atoms
         .filter_map(|(_, atoms)| atoms.as_array_mut())
         .flatten();
-    for own in atoms.filter_map(|atom| atom.get_mut("form_factor")) {
-        read_form_factor(own, directory)?;
+    for atom in atoms {
+        if let Some(own) = atom.get_mut("form_factor") {
+            read_form_factor(own, directory)?;
+        }
+        if let Some(own) = atom.get_mut("multipoles") {
+            let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
+            *own = toml::Value::try_from(found)?;
+        }
     }
     let atoms = entry.get_mut("moments").and_then(|v| v.get_mut("atoms"));
     for atom in atoms.and_then(|v| v.as_array_mut()).into_iter().flatten() {
@@ -1376,6 +1398,9 @@ impl Input {
             if entry.own_widths {
                 terms.push(Arc::new(LineWidths { line }));
             }
+            if entry.own_ratio {
+                terms.push(Arc::new(LineRatio { line }));
+            }
         }
         if let Some(resolution) = &instrument.resolution {
             terms.push(Arc::new(resolution.read(directory)?));
@@ -1451,6 +1476,10 @@ impl Input {
             if let Some(CorrelatedStrainEntry { components, mixing }) = strain {
                 let strain = CorrelatedStrain::new(index, phase, components, *mixing)?;
                 terms.push(Arc::new(strain));
+            }
+            let strain = entry.directed_strain.as_ref().filter(|_| has_lines);
+            if let Some(DirectedStrainEntry { parts, mixing }) = strain {
+                terms.push(Arc::new(DirectedStrain::new(index, phase, parts, *mixing)?));
             }
             if let Some(size) = entry.size.as_ref().filter(|_| has_lines) {
                 let SizeEntry {
@@ -1875,7 +1904,7 @@ impl Input {
 
 #[cfg(test)]
 mod tests {
-    use hrpd_engine::{HklRule, MagneticCurve, Moments, TermSpec};
+    use hrpd_engine::{HklRule, MagneticCurve, Moments, StrainLaw, TermSpec};
 
     use super::*;
 
@@ -2543,12 +2572,12 @@ mod tests {
     }
 
     #[test]
-    fn the_second_line_has_a_wavelength_and_widths_of_its_own_when_asked_for() {
+    fn the_second_line_has_values_of_its_own_when_asked_for() {
         let own = |own: &str, names: [&str; 3]| {
             let line =
                 |more| format!("[[instrument.line]]\nwavelength = 1.5\nweight = 0.5\n{more}\n");
             let put = |text: String| {
-                let lines = format!("{}{}", line(""), line(own));
+                let lines = format!("{}{}", line("").replace("0.5", "2.0"), line(own));
                 format!("{text}\n{lines}").replace("wavelength = 1.2\n", "")
             };
             let project = project_with("", put).unwrap();
@@ -2563,6 +2592,9 @@ mod tests {
         assert_eq!(own("", lengths), [None; 3]);
         let second = [None, Some(1.5), None];
         assert_eq!(own("own_wavelength = true", lengths), second);
+        let ratios = ["pattern/ratio", "pattern/ratio1", "pattern/ratio2"];
+        assert_eq!(own("", ratios), [None; 3]);
+        assert_eq!(own("own_ratio = true", ratios), [None, None, Some(0.25)]);
     }
 
     #[test]
@@ -2688,6 +2720,20 @@ mod tests {
         let expected = TermSpec::CorrelatedStrain {
             phase: 0,
             components: vec![first],
+            mixing: 0.0,
+        };
+        assert_eq!(found.unwrap(), [expected]);
+        let found = of(
+            "directed_strain = { parts = [{ law = { stretch = [1, 1, 0] }, start = 1e-3 }, \
+             { law = \"l4\", start = 0 }], mixing = 0 }",
+        );
+        let part = |law, start| DirectedPart { law, start };
+        let expected = TermSpec::DirectedStrain {
+            phase: 0,
+            parts: vec![
+                part(StrainLaw::Stretch([1, 1, 0]), 1.0e-3),
+                part(StrainLaw::L4, 0.0),
+            ],
             mixing: 0.0,
         };
         assert_eq!(found.unwrap(), [expected]);

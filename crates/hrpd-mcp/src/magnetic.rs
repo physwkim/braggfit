@@ -5,14 +5,14 @@
 
 use hrpd_engine::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite, Moments,
-    Phase, Spherical, SphericalAxes,
+    Multipole, Phase, Spherical, SphericalAxes,
 };
 use hrpd_magnetic::{
     Amplitudes, Complex64, ModeStructure, Operation, Orbit, Reflection, SpaceGroup, Structure,
 };
 use hrpd_project::Snapshot;
 pub use hrpd_project::magnetic::{Moment, constant, moments, site, size};
-use hrpd_project::magnetic::{applied, form_factor, mode_model};
+use hrpd_project::magnetic::{applied, form_factor, mode_model, multipoles};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -153,6 +153,8 @@ pub struct Wanted<'a> {
     pub vectors: &'a [usize],
     /// Without it that of the site stays.
     pub form_factor: Option<MagneticFormFactor>,
+    /// Those of the site stay if there are none.
+    pub multipoles: Vec<Multipole>,
     /// Coefficient of the first vector on each orbit; the others start from 0.
     pub start: f64,
 }
@@ -205,6 +207,7 @@ pub fn with_representation(
         .flat_map(|orbit| orbit.positions.iter().copied())
         .collect();
     let mut form_factor = wanted.form_factor;
+    let mut multipoles = wanted.multipoles;
     let mut modes = Vec::new();
     let mut place = sites.len();
     while let Some(at) = sites.iter().position(|own| own.site == label) {
@@ -224,6 +227,9 @@ pub fn with_representation(
             modes.push(BasisVector { amplitudes, ..mode });
         }
         form_factor = form_factor.or(Some(own.form_factor));
+        if multipoles.is_empty() {
+            multipoles = own.multipoles;
+        }
     }
     let mut started = vec![false; choices.orbits.len()];
     for &index in wanted.vectors {
@@ -260,6 +266,7 @@ pub fn with_representation(
             .flat_map(|orbit| orbit.images.iter().map(operation_text))
             .collect(),
         form_factor: form_factor.unwrap_or_else(constant),
+        multipoles,
         modes,
     };
     sites.insert(place, own);
@@ -296,6 +303,7 @@ pub fn with_atom(
         site: label.to_owned(),
         image: "x,y,z".into(),
         form_factor: form_factor.unwrap_or_else(constant),
+        multipoles: Vec::new(),
         moments,
         spherical: false,
     });
@@ -304,7 +312,8 @@ pub fn with_atom(
 }
 
 /// With the moments that the basis vectors give now as components of every atom. What the
-/// representation ties is free after it.
+/// representation ties is free after it, the coefficients of multipoles too, which each atom has
+/// for itself then.
 pub fn as_components(phase: &Phase, magnetic: &Magnetic) -> Result<Magnetic, String> {
     let Moments::Modes(sites) = &magnetic.moments else {
         return Ok(magnetic.clone());
@@ -319,6 +328,7 @@ pub fn as_components(phase: &Phase, magnetic: &Magnetic) -> Result<Magnetic, Str
                 site: own.site.clone(),
                 image: image.clone(),
                 form_factor: own.form_factor.clone(),
+                multipoles: own.multipoles.clone(),
                 moments: one.moments,
                 spherical: false,
             });
@@ -456,12 +466,40 @@ pub fn reflections(
 pub fn examples() -> Vec<Value> {
     let ion = json!({ "table": "ions.txt", "ion": "Mn3+", "c2": 0.0 });
     let own = json!({ "ion": "Mn3+", "table": [[0.0, 1.0], [0.25, 0.7], [0.5, 0.3], [1.0, 0.05]] });
+    let orbitals = json!({ "orbitals": {
+        "degree": 2,
+        "radial": { "slater": { "power": 2, "zeta": 8.0 } },
+        "coefficients": [{ "m": 0, "real": 1.0 }, { "m": 2, "real": 0.3 }],
+        "axes": [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+    } });
     vec![
+        json!({
+            "waves": [[0.0, 0.0, 0.0]],
+            "moments": { "atoms": [
+                {
+                    "name": "Mn", "site": "Mn1", "image": "x,y,z",
+                    "form_factor": { "slater": { "power": 4, "zeta": 8.0 } },
+                    "multipoles": [
+                        { "isotropic": { "table": "ions.txt", "ion": "Mn3+", "orders": [2] } },
+                        { "slater": { "order": 4, "power": 4, "zeta": 8.0 } },
+                    ],
+                    "moments": [{ "real": [0.0, 0.0, 3.8], "imaginary": [0.0, 0.0, 0.0] }],
+                },
+            ] },
+        }),
+        json!({
+            "waves": [[0.0, 0.0, 0.0]],
+            "moments": { "atoms": [{
+                "name": "Mn", "site": "Mn1", "image": "x,y,z", "form_factor": orbitals,
+                "moments": [{ "real": [0.0, 0.0, 3.8], "imaginary": [0.0, 0.0, 0.0] }],
+            }] },
+        }),
         json!({
             "waves": [[0.0, 0.0, 0.5]],
             "operations": ["x,y,z,1"],
             "moments": { "atoms": [{
                 "name": "Mn", "site": "Mn1", "image": "x,y,z", "form_factor": ion,
+                "multipoles": { "table": "ions.txt", "ion": "Mn3+", "orders": [2] },
                 "moments": [{ "real": [0.0, 0.0, 3.8], "imaginary": [0.0, 0.0, 0.0] }],
             }] },
         }),
@@ -494,6 +532,8 @@ struct FromRepresentation {
     number: usize,
     vectors: Option<Vec<usize>>,
     form_factor: MagneticFormFactor,
+    #[serde(default)]
+    multipoles: Vec<Multipole>,
     #[serde(default = "one")]
     start: f64,
 }
@@ -572,9 +612,14 @@ pub fn read(
     for kind in ["atoms", "modes", "representations"] {
         let entries = given.pointer_mut(&format!("/moments/{kind}"));
         let entries = entries.and_then(Value::as_array_mut).into_iter().flatten();
-        for factor in entries.filter_map(|entry| entry.get_mut("form_factor")) {
-            let read = form_factor(factor.take(), &table);
-            *factor = json!(read.map_err(|error| format!("magnetic: {error}"))?);
+        let told = |error| format!("magnetic: {error}");
+        for entry in entries {
+            if let Some(factor) = entry.get_mut("form_factor") {
+                *factor = json!(form_factor(factor.take(), &table).map_err(told)?);
+            }
+            if let Some(own) = entry.get_mut("multipoles") {
+                *own = json!(multipoles(own.take(), &table).map_err(told)?);
+            }
         }
     }
     let atoms = given.pointer_mut("/moments/atoms");
@@ -617,6 +662,7 @@ pub fn read(
             representation,
             vectors: &vectors,
             form_factor: Some(one.form_factor),
+            multipoles: one.multipoles,
             start: one.start,
         };
         let made = with_representation(phase, Some(&magnetic), wanted);
@@ -734,6 +780,7 @@ mod tests {
             representation: 0,
             vectors: &found.representations[0].first(),
             form_factor: None,
+            multipoles: Vec::new(),
             start: 1.5,
         };
         with_representation(phase, before, wanted).unwrap()

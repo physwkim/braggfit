@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Line, Observed, Params, Phase, Radiation, Reflection, Sampling, Setup, SizeShape, TermSpec,
-    calculate, initial_parameters, observed_intensities,
+    DirectedPart, Line, Observed, Params, Phase, Radiation, Reflection, Sampling, Setup, SizeShape,
+    StrainLaw, TermSpec, calculate, initial_parameters, observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -398,14 +398,25 @@ fn apparent_size_and_strain_are_those_of_the_model() {
             0.5 * std::f64::consts::PI * (8.0 * std::f64::consts::LN_2).sqrt(),
         ),
     ] {
-        let (setup, params) = with(TermSpec::Strain {
+        let everywhere = TermSpec::Strain {
             phase: 0,
             strain: rms,
             mixing,
-        });
-        for r in &observed(&setup, &params).reflections {
-            close(r.strain.unwrap(), 0.5 * breadth * rms, 1.0e-9);
-            assert_eq!(r.size, None);
+        };
+        let by_law = TermSpec::DirectedStrain {
+            phase: 0,
+            parts: vec![DirectedPart {
+                law: StrainLaw::Uniform,
+                start: rms,
+            }],
+            mixing,
+        };
+        for term in [everywhere, by_law] {
+            let (setup, params) = with(term);
+            for r in &observed(&setup, &params).reflections {
+                close(r.strain.unwrap(), 0.5 * breadth * rms, 1.0e-9);
+                assert_eq!(r.size, None);
+            }
         }
     }
 }

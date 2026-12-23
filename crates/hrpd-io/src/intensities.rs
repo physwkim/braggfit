@@ -9,7 +9,8 @@ use crate::PatternError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntensityFormat {
-    /// FullProf manual, "Reflection file" CODFILn.hkl, whose third line says what the values are.
+    /// FullProf manual, "Reflection file" CODFILn.hkl, whose third line says what the values are,
+    /// or with `dim` on its second line the list of several phases of `Int = 2`.
     Fullprof,
     /// Lines of h, k, l, F, σ in the format (3I4,2F8.2), up to 0 0 0.
     Hklf3,
@@ -324,7 +325,95 @@ fn monochromatic(values: &[f64]) -> Option<f64> {
     (is_part(cthm) && is_part(k) && is_part(polarization)).then_some(polarization)
 }
 
+/// The word that starts a line of the head of a list of several phases, and what follows it.
+fn item<'a>(line: &'a str, word: &str) -> Option<&'a str> {
+    let line = line.trim_start();
+    let (first, rest) = line.split_at_checked(word.len())?;
+    let ends = rest.is_empty() || rest.starts_with(char::is_whitespace);
+    (first.eq_ignore_ascii_case(word) && ends).then(|| rest.trim())
+}
+
+/// F² of reflections of several phases and their domains (FullProf, notes of August 2022): a
+/// negative one adds the reflection to the next that is not.
+fn mixed(text: &str) -> Result<Intensities, PatternError> {
+    let mut lines = (1..).zip(text.lines()).skip(1);
+    let mut next = |reason| {
+        lines
+            .next()
+            .ok_or_else(|| fail(text.lines().count(), reason))
+    };
+    let (line, dimension) = next("needs the dimension on the line after it")?;
+    if item(dimension, "dim") != Some("3") {
+        return Err(fail(line, "asks for other indices than h, k, l"));
+    }
+    let (line, format) = next("needs a format on the line after it")?;
+    let own = fields(format);
+    let own = own.ok_or_else(|| fail(line, "is not a Fortran format of i, f and x"))?;
+    let kinds = own.iter().map(|field| field.0);
+    let kinds: Vec<Kind> = kinds.filter(|kind| *kind != Kind::Skip).collect();
+    use Kind::{Real, Whole};
+    if !matches!(
+        kinds[..],
+        [Whole, Whole, Whole, Real(_), Real(_), Whole, Whole]
+    ) {
+        return Err(fail(
+            line,
+            "is not a format of h, k, l, intensity, σ, phase and domain",
+        ));
+    }
+    let (line, wavelength) = next("needs the wavelength on the line after it")?;
+    let wavelength = item(wavelength, "lambda").and_then(|given| given.parse::<f64>().ok());
+    let wavelength = wavelength.filter(|v| *v > 0.0 && v.is_finite());
+    let wavelength = wavelength.ok_or_else(|| fail(line, "has no wavelength after lambda"))?;
+
+    let mut sums = Sums::default();
+    for (line, raw) in lines {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let read = || {
+            let found = split(raw, &own)?;
+            let index = |i: usize| found[i].and_then(whole);
+            let place = |i: usize| usize::try_from(index(i)?).ok()?.checked_sub(1);
+            let reflection = Indexed {
+                hkl: [index(0)?, index(1)?, index(2)?],
+                phase: Some(place(5)?),
+                domain: place(6)?,
+                ..Indexed::default()
+            };
+            Some((reflection, [found[3]?, found[4].unwrap_or(0.0)]))
+        };
+        let (reflection, values) = read().ok_or_else(|| {
+            fail(
+                line,
+                "does not follow the format, or has a phase or a domain below 1",
+            )
+        })?;
+        if reflection.hkl == [0; 3] {
+            return Err(fail(line, "is no reflection"));
+        }
+        if values[0] < 0.0 {
+            sums.waits(line, reflection);
+        } else {
+            sums.ends(line, reflection, values)?;
+        }
+    }
+    Ok(Intensities {
+        wavelength: Some(wavelength),
+        powder: Some(false),
+        observations: sums.finish()?,
+        ..Intensities::default()
+    })
+}
+
 fn fullprof(text: &str) -> Result<Intensities, PatternError> {
+    if text
+        .lines()
+        .nth(1)
+        .is_some_and(|line| item(line, "dim").is_some())
+    {
+        return mixed(text);
+    }
     let mut lines = (1..).zip(text.lines()).skip(1);
     let mut next = |reason| {
         lines
@@ -545,6 +634,58 @@ mod tests {
         assert!(refused(&of(0), IntensityFormat::Fullprof).contains("line 4: needs an intensity"));
         let end = format!("{}   1   1   1   -1.00\n", of(1));
         assert!(refused(&end, IntensityFormat::Fullprof).contains("line 7: adds to an intensity"));
+    }
+
+    #[test]
+    fn a_mixed_list_names_phase_and_domain() {
+        let text = "two phases\ndim 3\n(3i4,2f12.2,2i4)\nlambda 0.84\n   \
+                    0  -4   2       -1.00        0.00   1   2\n   \
+                    2   0   2       -1.00        0.00   2   1\n  \
+                    -1  -1   0   265052.81      433.11   2   3\n   \
+                    0   0   2        0.00      422.18   1   1\n";
+        let list = Intensities::parse(text, IntensityFormat::Fullprof).unwrap();
+        assert_eq!((list.wavelength, list.powder), (Some(0.84), Some(false)));
+        let of = |hkl, phase, domain| Indexed {
+            phase: Some(phase),
+            ..single(hkl, domain)
+        };
+        let wanted = [
+            Observation {
+                reflections: vec![
+                    of([0, -4, 2], 0, 1),
+                    of([2, 0, 2], 1, 0),
+                    of([-1, -1, 0], 1, 2),
+                ],
+                value: 265052.81,
+                sigma: 433.11,
+            },
+            Observation {
+                reflections: vec![of([0, 0, 2], 0, 0)],
+                value: 0.0,
+                sigma: 422.18,
+            },
+        ];
+        assert_eq!(list.observations, wanted);
+        for (from, to, said) in [
+            ("dim 3", "dim 4", "other indices than h, k, l"),
+            ("2i4)", "i4)", "intensity, σ, phase and domain"),
+            ("lambda 0.84", "0.84", "no wavelength after lambda"),
+            (
+                "422.18   1   1",
+                "422.18   0   1",
+                "a phase or a domain below 1",
+            ),
+            ("   0   0   2 ", "   0   0   0 ", "is no reflection"),
+            (
+                "        0.00      422",
+                "       -1.00      422",
+                "that does not follow",
+            ),
+        ] {
+            assert!(text.contains(from), "{from}");
+            let found = refused(&text.replace(from, to), IntensityFormat::Fullprof);
+            assert!(found.contains(said), "{to}: {found}");
+        }
     }
 
     #[test]

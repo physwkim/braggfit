@@ -1,7 +1,11 @@
 //! Changes of the magnetic structure of a phase, as they are typed.
 
-use hrpd_engine::{FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, Moments, Params};
+use hrpd_engine::{
+    FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, Moments, Multipole, OrbitalRadial,
+    Params, RadialTerm,
+};
 use hrpd_project::Command;
+use hrpd_project::magnetic as shared;
 
 use crate::{cells, curves};
 
@@ -102,8 +106,11 @@ pub fn atom(text: &str) -> Result<NewAtom<'_>, String> {
 }
 
 /// `Mn3+` or `Mn3+, 0.2` with the coefficient of ⟨j2⟩, or `Mn3+: table 0 1, 0.5 0.4` with or
-/// without the ion.
+/// without the ion, or in braces as a project file has it.
 pub fn ion(text: &str, table: Option<&str>) -> Result<MagneticFormFactor, String> {
+    if text.trim_start().starts_with('{') {
+        return shared::form_factor(as_stored(text)?, chosen(table));
+    }
     let (ion, own) = match text.split_once(':') {
         Some((ion, own)) => (Some(ion.trim().to_owned()), own),
         None => (None, text),
@@ -125,6 +132,68 @@ pub fn ion(text: &str, table: Option<&str>) -> Result<MagneticFormFactor, String
     MagneticFormFactor::from_table(table, ion.trim(), c2).map_err(|error| error.to_string())
 }
 
+fn as_stored(text: &str) -> Result<serde_json::Value, String> {
+    serde_json::from_str(text).map_err(|error| error.to_string())
+}
+
+/// Whatever a text calls it, the table is the one that is open.
+fn chosen(table: Option<&str>) -> impl Fn(&str) -> Result<String, String> {
+    move |_| {
+        let table = table.ok_or("choose the table of form factors first")?;
+        Ok(table.to_owned())
+    }
+}
+
+/// The orders of multipoles, as 2, 4, with the functions of the ion of the form factor; none for a
+/// density that is the same in all directions. In brackets or braces as a project file has them.
+pub fn multipoles(
+    text: &str,
+    of: &MagneticFormFactor,
+    table: Option<&str>,
+) -> Result<Vec<Multipole>, String> {
+    if text.trim_start().starts_with(['[', '{']) {
+        return shared::multipoles(as_stored(text)?, chosen(table));
+    }
+    let orders = text.split([',', ' ']).filter(|part| !part.is_empty());
+    let orders: Result<Vec<u8>, _> = orders.map(str::parse).collect();
+    let orders = orders.map_err(|_| format!("“{text}” is not a list of orders, such as 2, 4"))?;
+    if orders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ion = of.ion.as_deref().ok_or("give the ion first")?;
+    let table = table.ok_or("choose the table of form factors first")?;
+    let terms = RadialTerm::from_table(table, ion, &orders).map_err(|error| error.to_string())?;
+    Ok(terms.into_iter().map(Multipole::Integral).collect())
+}
+
+/// As [`multipoles`] reads them.
+pub fn orders(of: &[Multipole]) -> String {
+    let order = |one: &Multipole| match one {
+        Multipole::Integral(term) => Some(term.order.to_string()),
+        _ => None,
+    };
+    let orders: Option<Vec<String>> = of.iter().map(order).collect();
+    orders.map_or_else(
+        || serde_json::json!(of).to_string(),
+        |orders| orders.join(", "),
+    )
+}
+
+fn radial(of: &OrbitalRadial) -> String {
+    match of {
+        OrbitalRadial::Integrals(_) => "the ⟨j⟩ of a table".into(),
+        OrbitalRadial::Hydrogen { shell, zeta } => {
+            format!(
+                "shell {shell} of hydrogen, ζ from {} Å⁻¹",
+                cells::number(*zeta)
+            )
+        }
+        OrbitalRadial::Slater { power, zeta } => {
+            format!("r^{power} exp(−ζr), ζ from {} Å⁻¹", cells::number(*zeta))
+        }
+    }
+}
+
 pub fn form_factor(of: &MagneticFormFactor) -> String {
     if *of == hrpd_mcp::magnetic::constant() {
         return "1 at every angle".into();
@@ -135,6 +204,19 @@ pub fn form_factor(of: &MagneticFormFactor) -> String {
             weight => format!("{} ⟨j{}⟩", cells::number(weight), term.order),
         }),
         MagneticCurve::Table(points) => return format!("table of {} values", points.len()),
+        MagneticCurve::Slater(own) => {
+            let zeta = cells::number(own.zeta);
+            return format!("density r^{} exp(−ζr), ζ from {zeta} Å⁻¹", own.power);
+        }
+        MagneticCurve::Orbitals(own) => {
+            let s = own.s.as_ref().map_or("", |_| " with s");
+            let radial = radial(&own.radial);
+            return format!(
+                "{} orbitals of l = {}{s}, {radial}",
+                own.coefficients.len(),
+                own.degree
+            );
+        }
     };
     terms.collect::<Vec<_>>().join(" + ")
 }
@@ -201,6 +283,10 @@ mod tests {
             let read = ion(text, None).unwrap();
             assert_eq!((read.curve, read.ion.as_deref()), (curve.clone(), name));
         }
+        let slater = ion("{\"slater\": {\"power\": 4, \"zeta\": 8}}", None).unwrap();
+        assert_eq!(form_factor(&slater), "density r^4 exp(−ζr), ζ from 8 Å⁻¹");
+        let text = "[{\"slater\":{\"order\":3,\"power\":4,\"zeta\":8.0}}]";
+        assert_eq!(orders(&multipoles(text, &slater, None).unwrap()), text);
         assert!(ion("table 0 1, 0.5", None).unwrap_err().contains("pairs"));
         assert!(ion("Mn3+", None).unwrap_err().contains("choose the table"));
     }

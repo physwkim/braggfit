@@ -208,6 +208,7 @@ fn a_list_of_intensities_without_a_phase_is_refused() {
         kind: ListKind::Crystal,
         half_wavelength: false,
         observations: Arc::new(vec![vec![Component::default()]; 2]),
+        flipping: None,
     };
     let error = TermSpec::Intensities(list).build(&[]).err().unwrap();
     let wanted = "intensity 1 is of phase 0, which is missing";

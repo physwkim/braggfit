@@ -405,6 +405,7 @@ mod tests {
             .into(),
             image: "x,y,z".into(),
             form_factor: magnetic::constant(),
+            multipoles: Vec::new(),
             moments: vec![FourierMoment { real, imaginary }],
             spherical: false,
         }

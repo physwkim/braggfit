@@ -183,6 +183,7 @@ fn a_commensurate_wave_is_a_supercell() {
                         site: label.clone(),
                         image: "x,y,z".into(),
                         form_factor: form_factor(),
+                        multipoles: Vec::new(),
                         moments: vec![FourierMoment {
                             real: std::array::from_fn(|i| moment.mean[i] + wave[i]),
                             imaginary: [0.0; 3],
@@ -283,6 +284,7 @@ fn a_wave_of_moments_alone_is_that_of_a_magnetic_phase() {
             site: "O1".into(),
             image: "x,y,z".into(),
             form_factor: form_factor(),
+            multipoles: Vec::new(),
             moments: vec![FourierMoment {
                 real: std::array::from_fn(|i| moment.cosine[i] * cos + moment.sine[i] * sin),
                 imaginary: std::array::from_fn(|i| moment.sine[i] * cos - moment.cosine[i] * sin),

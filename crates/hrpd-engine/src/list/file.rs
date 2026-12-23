@@ -5,7 +5,7 @@ use std::sync::Arc;
 use hrpd_io::{Indexed, Intensities, IntensityFormat, Pattern};
 use serde::{Deserialize, Serialize};
 
-use super::{Component, IntensityList, ListKind, MOST_DOMAINS};
+use super::{Component, Flipping, IntensityList, ListKind, MOST_DOMAINS};
 use crate::model::Phase;
 use crate::terms::TermSpec;
 use crate::{EngineError, Radiation, unsupported};
@@ -37,6 +37,9 @@ pub struct ListFile {
     /// [`IntensityList::half_wavelength`]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub half_wavelength: bool,
+    /// [`IntensityList::flipping`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flipping: Option<Flipping>,
     /// Leaves out what is below this many σ. The others keep their numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_over_sigma: Option<f64>,
@@ -55,6 +58,7 @@ impl ListFile {
             kind: None,
             twins: Vec::new(),
             half_wavelength: false,
+            flipping: None,
             min_over_sigma: None,
             partial: None,
         }
@@ -216,6 +220,7 @@ impl ListFile {
         let list = IntensityList {
             kind,
             half_wavelength: self.half_wavelength,
+            flipping: self.flipping,
             observations: Arc::new(observations),
         };
         Ok((list, data))

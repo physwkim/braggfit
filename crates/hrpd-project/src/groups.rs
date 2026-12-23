@@ -9,7 +9,7 @@ use crate::units::{Owner, numbered, owner};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Group {
-    /// The wavelength.
+    /// The wavelengths and the ratios of the lines.
     Data,
     /// The phases themselves, which have no parameter of their own.
     Phases,
@@ -111,7 +111,7 @@ fn is_width(name: &str) -> bool {
 
 fn of_pattern(name: &str) -> Group {
     match name {
-        _ if name.starts_with("wavelength") || name == "half_wavelength" => Group::Data,
+        _ if starts(name, &["wavelength", "ratio"]) || name == "half_wavelength" => Group::Data,
         _ if starts(name, &["background/", "spectrum/"]) => Group::Scale,
         "zero" | "zero_e" | "difC" | "difC_e" | "difA" | "difB" | "gain" | "gain2"
         | "displacement" | "offset_across" | "offset_along" | "crossover" | "crossover_width" => {

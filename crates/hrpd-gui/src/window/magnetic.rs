@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{CollapsingHeader, ComboBox, Grid, TextEdit, Ui};
-use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Phase};
+use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Multipole, Phase};
 use hrpd_mcp::magnetic::{self as shared, Choices, Moment, Wanted};
 use hrpd_project::{Command, Snapshot, forms};
 
@@ -263,13 +263,16 @@ impl State {
             let label = &labels[self.site];
             let made = cells::parse_value(&self.start).and_then(|start| {
                 let vectors: Vec<usize> = self.vectors.iter().copied().collect();
+                let (form_factor, multipoles) =
+                    before.and_then(|own| density_of(own, label)).unzip();
                 let wanted = Wanted {
                     site: label,
                     wave: self.wave.min(before.map_or(0, |own| own.waves.len() - 1)),
                     choices,
                     representation: self.representation,
                     vectors: &vectors,
-                    form_factor: before.and_then(|own| form_factor_of(own, label)),
+                    form_factor,
+                    multipoles: multipoles.unwrap_or_default(),
                     start,
                 };
                 shared::with_representation(phase, before, wanted)
@@ -311,12 +314,12 @@ impl State {
 }
 
 /// That of the same atom, which stays when its moments are given in another way.
-fn form_factor_of(magnetic: &Magnetic, label: &str) -> Option<MagneticFormFactor> {
+fn density_of(magnetic: &Magnetic, label: &str) -> Option<(MagneticFormFactor, Vec<Multipole>)> {
     match &magnetic.moments {
         Moments::Atoms(atoms) => atoms.iter().find(|own| own.site == label),
         Moments::Modes(_) => None,
     }
-    .map(|own| own.form_factor.clone())
+    .map(|own| (own.form_factor.clone(), own.multipoles.clone()))
 }
 
 fn remove(ui: &mut Ui, desk: &Desk<'_>, phase: &Phase) {
@@ -456,9 +459,9 @@ fn moments(
             false => coefficients(ui, desk, now, index),
         }
         computed(ui, desk, now, &format!("{phase}/{own}"), found);
-        let form_factor = match &now.magnetic.moments {
-            Moments::Atoms(atoms) => &atoms[index].form_factor,
-            Moments::Modes(sites) => &sites[index].form_factor,
+        let (form_factor, terms) = match &now.magnetic.moments {
+            Moments::Atoms(atoms) => (&atoms[index].form_factor, &atoms[index].multipoles),
+            Moments::Modes(sites) => (&sites[index].form_factor, &sites[index].multipoles),
         };
         ion(ui, desk, phase, own, form_factor, table, |ion| {
             let mut changed = now.magnetic.clone();
@@ -468,6 +471,23 @@ fn moments(
             }
             set(phase, Some(changed))
         });
+        let shown = magnetic::orders(terms);
+        let key = format!("{phase}/{own}: multipoles");
+        desk.line(ui, &key, "multipoles", &shown, |text| {
+            let table = table.map(|(_, text)| &**text);
+            let terms = magnetic::multipoles(text, form_factor, table)?;
+            let mut changed = now.magnetic.clone();
+            match &mut changed.moments {
+                Moments::Atoms(atoms) => atoms[index].multipoles = terms,
+                Moments::Modes(sites) => sites[index].multipoles = terms,
+            }
+            Ok(vec![set(phase, Some(changed))])
+        });
+        let words = "orders such as 2, 4 for a density that depends on the direction in the atom, \
+                     with the ⟨j2⟩ and ⟨j4⟩ of the ion; empty for one that does not. Their \
+                     coefficients are parameters. Isotropic ⟨j2⟩ and functions of your own are typed as in a \
+                     project file, such as [{\"slater\": {\"order\": 3, \"power\": 4, \"zeta\": 8}}]";
+        ui.label(colored(words, desk.colors.muted));
     }
     if by_atom {
         let k = now.magnetic.waves[0];
@@ -759,7 +779,8 @@ pub fn ion(
     }
     let words = "an ion of the table, such as Mn3+, or Mn3+, 0.2 with the coefficient of ⟨j2⟩; or \
                  a curve of your own, such as Mn3+: table 0 1, 0.25 0.7, 0.5 0.3, with pairs of \
-                 sin θ/λ in Å⁻¹ and value as far as the magnetic reflections go";
+                 sin θ/λ in Å⁻¹ and value as far as the magnetic reflections go; or in braces as in a \
+                 project file, such as {\"slater\": {\"power\": 4, \"zeta\": 8}} or {\"orbitals\": …}";
     ui.label(colored(words, desk.colors.muted));
 }
 

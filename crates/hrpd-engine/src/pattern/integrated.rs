@@ -65,6 +65,8 @@ impl Model<'_> {
             for &component in list.components(number)? {
                 let mut add = |of: &Component, is_half: bool| -> Result<(), EngineError> {
                     let keys = self.keys(of, list.kind, params)?.into_iter();
+                    // The two amplitudes of a flipping ratio are one line.
+                    let keys = keys.filter(|(kind, _)| list.flipping.is_none() || *kind == 0);
                     let rows = keys.map(|(kind, key)| row(of.phase, kind, key)).collect();
                     let beside = match self.nuclear_beside(of, params)? {
                         None => None,
@@ -409,10 +411,21 @@ impl Model<'_> {
             indices.push(self.indices(p, params)?);
             cells.push(self.cell(p, params)?);
         }
-        for (point, parts) in self.observed.iter().enumerate() {
-            for part in parts {
+        let is_ratio = self
+            .terms
+            .list()
+            .is_some_and(|list| list.flipping.is_some());
+        let count = self.observed.len();
+        let states = (0..if is_ratio { 2 } else { 1 })
+            .flat_map(|state| (0..count).map(move |point| (state, point)));
+        for (state, point) in states {
+            for part in &self.observed[point] {
                 let p = part.component.phase;
-                let set = self.phases[p].set[0];
+                // A phase without moments has one structure for both states of the spin.
+                let set = match structures[p].len() {
+                    2.. if is_ratio => state,
+                    _ => self.phases[p].set[0],
+                };
                 let intensity = &structures[p][set].intensity;
                 for &r in &part.rows {
                     let (hkl, spacing) = (indices[p][r], d[p][r]);
@@ -440,7 +453,7 @@ impl Model<'_> {
                     let factor =
                         (self.terms).shared(factor, &part.component, part.is_half, &at.terms);
                     let tan = (0.5 * ray.two_theta).to_radians().tan();
-                    peaks.point.push(point);
+                    peaks.point.push(state * count + point);
                     peaks
                         .intensity
                         .push(peaks.scale[p] * factor.value * intensity[r]);
@@ -516,6 +529,7 @@ pub(super) mod tests {
             TermSpec::Intensities(IntensityList {
                 kind,
                 half_wavelength: false,
+                flipping: None,
                 observations: Arc::new(observations),
             })
             .build(&setup.phases)
@@ -805,6 +819,36 @@ pub(super) mod tests {
                 check(&list(modulated(radiation), kind, components), &[]);
             }
         }
+    }
+
+    #[test]
+    fn derivatives_of_flipping_ratios_match_finite_differences() {
+        let components = some(&[0]).into_iter().map(|c| vec![c]).collect();
+        let mut own = list(
+            directional(&[[0.0; 3]], true),
+            ListKind::Crystal,
+            components,
+        );
+        let magnetic = own.phases[0].magnetic.as_mut().unwrap();
+        let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {
+            unreachable!()
+        };
+        atoms[0].multipoles = vec![crate::Multipole::Integral(crate::RadialTerm {
+            weight: 1.0,
+            order: 2,
+            gaussians: [[3.0, 18.0], [4.0, 7.0], [1.2, 2.6]],
+            constant: 0.002,
+        })];
+        let mut given = IntensityList::of(&own).unwrap();
+        given.flipping = Some(crate::Flipping {
+            field: [1.0, -2.0, 1.0],
+            polarization: 0.93,
+            flipper: 0.96,
+        });
+        let given = TermSpec::Intensities(given);
+        own.terms[0] = given.build(&own.phases).unwrap();
+        check(&own, &[]);
+        check(&with_extinction(own, 0.02), &[("g/extinction", 0.02)]);
     }
 
     /// Extinction weakens both parts of a ray alike, so that it leaves the share of the magnetic one

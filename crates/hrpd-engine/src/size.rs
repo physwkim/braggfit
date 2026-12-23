@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::harmonics::{Basis, HIGHEST, Metric};
 use crate::model::{Phase, unit_cell};
-use crate::strain::{Invariant, Rotation, directions, geometry, invariants};
+use crate::strain::{Invariant, Rotation, directions, geometry, image, invariants};
 use crate::terms::{
     Breadths, Condition, Effect, Parameter, Ray, Sample, Term, TermSpec, Widths, whole,
 };
@@ -72,10 +72,6 @@ impl HklRule {
     }
 }
 
-fn image(hkl: [f64; 3], rotation: &Rotation) -> [f64; 3] {
-    std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(rotation[i][j])).sum())
-}
-
 /// A value and its derivatives by a, b, c, α, β, γ.
 type Sloped = (f64, [f64; 6]);
 
@@ -104,14 +100,6 @@ impl Selector {
     }
 
     fn value(&self, hkl: [f64; 3], metric: &Metric, rotations: &[Rotation]) -> Sloped {
-        let square = |axis: [i32; 3], hkl: [f64; 3]| {
-            let along: f64 = (axis.iter().zip(hkl)).map(|(&u, h)| f64::from(u) * h).sum();
-            let (length, length_by_cell) = metric.length_squared(axis);
-            let (q, q_by_cell) = metric.q_squared(hkl);
-            let square = (along * along / (length * q)).min(1.0);
-            let by_cell = |i: usize| -square * (length_by_cell[i] / length + q_by_cell[i] / q);
-            (square, std::array::from_fn(by_cell))
-        };
         // Neither root has a slope at zero.
         let root = |square: f64, by_cell: [f64; 6]| {
             let root = square.sqrt();
@@ -124,11 +112,11 @@ impl Selector {
             let hkl = image(hkl, rotation);
             let (value, by_cell) = match self {
                 Self::Cosine(axis) => {
-                    let (square, by_cell) = square(*axis, hkl);
+                    let (square, by_cell) = metric.cosine_squared(*axis, hkl);
                     root(square, by_cell)
                 }
                 Self::Sine(axis) => {
-                    let (square, by_cell) = square(*axis, hkl);
+                    let (square, by_cell) = metric.cosine_squared(*axis, hkl);
                     root(1.0 - square, by_cell.map(|by| -by))
                 }
                 Self::Rule(rule) => {

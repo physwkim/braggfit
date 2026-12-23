@@ -44,7 +44,7 @@ mod superspace;
 mod table;
 
 pub use basis::Amplitudes;
-pub use factor::LENGTH_PER_MAGNETON;
+pub use factor::{Aspherical, LENGTH_PER_MAGNETON, Polarized};
 pub use form_factor::{FormFactor, RadialIntegral};
 pub use mode::{Mode, ModeModel, ModeParameter, ModeStructure, Site, SitePart};
 pub use modulated::{

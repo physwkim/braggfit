@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use phasesmith_crystallography::ScatteringBatch;
 use serde::{Deserialize, Serialize};
 
+use super::shelled::Sums;
 use super::{Atoms, Column, Intensities, Model, PhaseModel, spacing, value};
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::fit::Fit;
@@ -206,7 +207,7 @@ impl Model<'_> {
         let steps: Vec<f64> = steps(&data.two_theta).collect();
         let at = self.values(params)?;
         let lines = self.lines(params)?;
-        let all: f64 = lines.iter().map(|line| line.weight / lines[0].weight).sum();
+        let all: f64 = self.shares(params)?.iter().sum();
         let mut found = Observed {
             reflections: Vec::new(),
             phases: Vec::new(),
@@ -320,8 +321,11 @@ impl Model<'_> {
             occupancy: &self.site_values(p, params, "occ")?,
             displacements: &self.displacements(p, params)?,
         };
-        let found = self.shelled(p, &s, params, &atoms, &scattering, false);
-        found.map(|(_, factors)| factors)
+        // The real parts of the scattering factors alone make the mean of F(hkl) and the conjugate
+        // of F(-h-k-l), which is the Fourier coefficient of the density.
+        let sums = self.sums(p, &s, params, &atoms, &scattering)?;
+        let factor = |sum: &Sums| [sum.value[0].re, sum.value[0].im];
+        Ok(sums.iter().map(factor).collect())
     }
 
     /// The areas of the extracted phases among `found`, in the order of their reflections.

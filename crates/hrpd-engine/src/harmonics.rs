@@ -97,6 +97,21 @@ impl Metric {
         let slope = |m: &Matrix| -dot(vector, m.map(|row| dot(row, vector)));
         (dot(hkl, vector), self.by_cell.each_ref().map(slope))
     }
+
+    /// By the indices (Å⁻²).
+    pub fn q_squared_by_index(&self, hkl: [f64; 3]) -> [f64; 3] {
+        self.reciprocal.map(|row| 2.0 * dot(row, hkl))
+    }
+
+    /// cos² of the angle between a scattering vector and a lattice vector.
+    pub fn cosine_squared(&self, axis: [i32; 3], hkl: [f64; 3]) -> (f64, [f64; 6]) {
+        let along = dot(axis.map(f64::from), hkl);
+        let (length, length_by_cell) = self.length_squared(axis);
+        let (q, q_by_cell) = self.q_squared(hkl);
+        let square = (along * along / (length * q)).min(1.0);
+        let by_cell = |i: usize| -square * (length_by_cell[i] / length + q_by_cell[i] / q);
+        (square, std::array::from_fn(by_cell))
+    }
 }
 
 /// L of A = L Lᵀ, lower triangular.
@@ -124,6 +139,8 @@ fn solve(l: &Matrix, b: [f64; 3]) -> [f64; 3] {
 pub(crate) struct Direction {
     pub unit: [f64; 3],
     pub by_cell: [[f64; 3]; 6],
+    /// By the indices of the planes.
+    pub by_index: [[f64; 3]; 3],
 }
 
 /// Cartesian axes tied to the symmetry, so that a change of the cell leaves the symmetrized
@@ -189,6 +206,10 @@ impl Frame {
         let v = solve(&l, self.vectors.map(|x| dot(x, hkl)));
         let length = dot(v, v).sqrt();
         let unit = v.map(|x| x / length);
+        let across = |dv: [f64; 3]| {
+            let along = dot(dv, unit);
+            zxy(std::array::from_fn(|i| dv[i] - along * unit[i]))
+        };
         // With M = L⁻¹ dA L⁻ᵀ, dL = L Φ(M), where Φ keeps the lower triangle and half the
         // diagonal, and L v is constant.
         let by_cell = by_cell.map(|d| {
@@ -197,27 +218,34 @@ impl Frame {
             let dv: [f64; 3] = std::array::from_fn(|i| {
                 -(0..i).map(|j| m[i][j] * unit[j]).sum::<f64>() - 0.5 * m[i][i] * unit[i]
             });
-            let along = dot(dv, unit);
-            let turned = std::array::from_fn(|i| dv[i] - along * unit[i]);
-            zxy(turned)
+            across(dv)
         });
+        let by_index =
+            transposed(&self.vectors).map(|column| across(solve(&l, column).map(|x| x / length)));
         Direction {
             unit: zxy(unit),
             by_cell,
+            by_index,
         }
     }
 
-    /// What the rotations do to a direction.
-    fn matrices(&self, rotations: &[Rotation], cell: [f64; 6]) -> Vec<Matrix> {
+    /// Of the vector h a* + k b* + l c*.
+    fn to_frame(&self, cell: [f64; 6]) -> Matrix {
         let l = cholesky(&times(
             &times(&self.vectors, &metric(cell).0),
             &transposed(&self.vectors),
         ));
         let units = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-        let from_index =
-            transposed(&units.map(|hkl: [i32; 3]| {
+        transposed(
+            &units.map(|hkl: [i32; 3]| {
                 zxy(solve(&l, self.vectors.map(|x| dot(x, hkl.map(f64::from)))))
-            }));
+            }),
+        )
+    }
+
+    /// What the rotations do to a direction.
+    fn matrices(&self, rotations: &[Rotation], cell: [f64; 6]) -> Vec<Matrix> {
+        let from_index = self.to_frame(cell);
         let to_index = inverse(&from_index);
         let turned = |r: &Rotation| {
             let r = transposed(&r.map(|row| row.map(f64::from)));
@@ -254,15 +282,15 @@ fn axis(rotation: &Rotation, order: usize) -> [i32; 3] {
 }
 
 #[derive(Clone, Copy)]
-struct Value {
-    value: f64,
+pub(crate) struct Value {
+    pub value: f64,
     /// By x, y, z, of the polynomial that continues the function off the sphere.
     gradient: [f64; 3],
 }
 
 /// The real spherical harmonics of degree `l` in the order m = 0, 1 cosine, 1 sine, 2 cosine …,
 /// with a mean square of 1 over the sphere.
-fn harmonics(l: usize, [x, y, z]: [f64; 3]) -> Vec<Value> {
+pub(crate) fn harmonics(l: usize, [x, y, z]: [f64; 3]) -> Vec<Value> {
     // d^m P_l / dz^m
     let legendre = |m: usize| {
         if m > l {
@@ -320,11 +348,12 @@ pub(crate) struct Basis {
     functions: Vec<Function>,
 }
 
-/// Value and derivatives by the cell of one function.
+/// Value and derivatives by the cell and the indices of one function.
 #[derive(Clone, Copy)]
 pub(crate) struct Component {
     pub value: f64,
     pub by_cell: [f64; 6],
+    pub by_index: [f64; 3],
 }
 
 impl Basis {
@@ -371,6 +400,42 @@ impl Basis {
         lowest
     }
 
+    /// Unit vectors x, y, z of a system with z along one lattice vector and x in the plane of both.
+    pub fn axes(&self, z: [f64; 3], x: [f64; 3], cell: [f64; 6]) -> Option<[[f64; 3]; 3]> {
+        let from_direct = transposed(&inverse(&self.frame.to_frame(cell)));
+        let [z, x] = [z, x].map(|v| from_direct.map(|row| dot(row, v)));
+        let unit = |v: [f64; 3], of: f64| {
+            let length = dot(v, v).sqrt();
+            (length > 1.0e-6 * of).then(|| v.map(|c| c / length))
+        };
+        let z = unit(z, 0.0)?;
+        let y = unit(cross(z, x), dot(x, x).sqrt())?;
+        Some([cross(y, z), y, z])
+    }
+
+    /// Of every function, the mean over the sphere of its product with polynomials of a degree.
+    pub fn means(&self, degree: usize, of: impl Fn([f64; 3]) -> Vec<f64>) -> Vec<Vec<f64>> {
+        let all = degree + self.degrees().max().unwrap_or(0);
+        let (nodes, weights) = gauss_legendre(all / 2 + 1);
+        let turns = all + 1;
+        let mut means = vec![Vec::new(); self.functions.len()];
+        for (z, weight) in nodes.iter().zip(weights) {
+            let across = (1.0 - z * z).sqrt();
+            for turn in 0..turns {
+                let (sin, cos) = (2.0 * PI * turn as f64 / turns as f64).sin_cos();
+                let n = [across * cos, across * sin, *z];
+                let given = of(n);
+                for (mean, y) in means.iter_mut().zip(self.evaluate(n, |_, y| y.value)) {
+                    mean.resize(given.len(), 0.0);
+                    for (total, value) in mean.iter_mut().zip(&given) {
+                        *total += weight / turns as f64 * y * value;
+                    }
+                }
+            }
+        }
+        means
+    }
+
     /// Calls `each` with every function, its degree and its value and gradient.
     fn evaluate<T>(&self, unit: [f64; 3], each: impl Fn(usize, Value) -> T) -> Vec<T> {
         let mut degree = None;
@@ -400,6 +465,7 @@ impl Basis {
         self.evaluate(direction.unit, |_, sum| Component {
             value: sum.value,
             by_cell: direction.by_cell.map(|d| dot(d, sum.gradient)),
+            by_index: direction.by_index.map(|d| dot(d, sum.gradient)),
         })
     }
 }
@@ -602,7 +668,8 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::strain::tests::{image, laue_classes};
+    use crate::strain::image;
+    use crate::strain::tests::laue_classes;
     use crate::terms::tests::RAY;
 
     const AXES: [TextureAxis; 2] = [TextureAxis::ScatteringVector, TextureAxis::Spindle];

@@ -1778,6 +1778,16 @@ fn a_representation_becomes_the_moments_of_a_phase() {
         takes(&mut screen, |s| s.enter(&ion, "MX2, 0.1"));
         screen.settle();
         assert!(screen.sees("⟨j0⟩ + 0.1 ⟨j2⟩") && !screen.sees("no form factor given"));
+        let multipoles = format!("multipoles g/{site}: multipoles");
+        screen.reach(&multipoles);
+        takes(&mut screen, |s| s.enter(&multipoles, "2"));
+        let coefficient = format!("g/{site}/multipole_2_0");
+        let has = |s: &Screen| (s.session().view().snapshot.params).contains_key(&coefficient);
+        assert!(has(&screen));
+        screen.settle();
+        screen.picture("multipoles");
+        takes(&mut screen, |s| s.enter(&multipoles, ""));
+        assert!(!has(&screen));
         // The number that a field changed stays when the structure is given anew.
         let kept = screen.session().view().snapshot.params[&format!("g/{site}/c1")].value;
         assert_eq!(kept, 3.0);

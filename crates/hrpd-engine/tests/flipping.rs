@@ -1,0 +1,450 @@
+//! Flipping ratios against a sum over the atoms in Cartesian components.
+
+use std::f64::consts::{PI, TAU};
+use std::path::Path;
+use std::sync::Arc;
+
+use hrpd_engine::{
+    BasisVector, Component, Control, EngineError, Extinction, ExtinctionModel, Flipping,
+    FourierMoment, IntensityList, Line, ListKind, Magnetic, MagneticAtom, MagneticCurve,
+    MagneticFormFactor, MagneticSite, Moments, Multipole, OrbitalCoefficient, OrbitalRadial,
+    Orbitals, Param, Params, Phase, RadialTerm, Radiation, SOrbital, Sampling, Setup,
+    SlaterDensity, SlaterMultipole, State, Status, TermSpec, Weighting, calculate,
+    initial_parameters, rietveld,
+};
+use hrpd_io::Pattern;
+use hrpd_magnetic::Complex64;
+
+/// γr₀/2 (fm), from the constants of CODATA 2018.
+const PER_MAGNETON: f64 = 1.913_042_73 * 2.817_940_326_2 / 2.0;
+const LENGTHS: [[f64; 2]; 3] = [[9.4, 1.3], [2.8, 0.0], [5.8, 0.0]];
+const PLACES: [[f64; 3]; 3] = [[0.15, 0.22, 0.31], [0.4, 0.1, 0.7], [0.6, 0.35, 0.12]];
+const MOMENTS: [[f64; 3]; 3] = [[1.2, -0.7, 2.1], [0.4, 1.5, -0.3], [0.0, 0.6, 1.1]];
+const U_ISO: [f64; 3] = [0.012, 0.009, 0.015];
+const WIDE: [f64; 2] = [1.0, 11.0];
+const CELL: [f64; 6] = [5.0, 6.0, 7.0, 82.0, 97.0, 108.0];
+const FIELD: [f64; 3] = [1.0, -2.0, 1.0];
+const LABELS: [&str; 3] = ["Pb1", "S1", "O1"];
+
+fn phase() -> Phase {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/oblique.cif");
+    let mut phase = Phase::from_cif("g", &path).unwrap();
+    phase.set_anisotropic(|_| false).unwrap();
+    phase.lengths = (LABELS.iter().zip(LENGTHS))
+        .map(|(label, b)| ((*label).to_owned(), b.into()))
+        .collect();
+    let form_factor = MagneticFormFactor::from(vec![RadialTerm {
+        weight: 1.0,
+        order: 0,
+        gaussians: [WIDE, [0.0; 2], [0.0; 2]],
+        constant: 0.0,
+    }]);
+    let atoms = LABELS
+        .iter()
+        .zip(MOMENTS)
+        .map(|(label, real)| MagneticAtom {
+            name: format!("m{label}"),
+            site: (*label).to_owned(),
+            image: "x,y,z".into(),
+            form_factor: form_factor.clone(),
+            multipoles: Vec::new(),
+            moments: vec![FourierMoment {
+                real,
+                imaginary: [0.0; 3],
+            }],
+            spherical: false,
+        });
+    phase.magnetic = Some(Magnetic {
+        nuclear: true,
+        waves: vec![[0.0; 3]],
+        operations: Vec::new(),
+        moments: Moments::Atoms(atoms.collect()),
+    });
+    phase
+}
+
+fn hkls() -> Vec<[i32; 3]> {
+    let all = (-3..=3).flat_map(|h| (-3..=3).flat_map(move |k| (0..=4).map(move |l| [h, k, l])));
+    all.filter(|hkl| *hkl != [0; 3]).collect()
+}
+
+fn setup(flipping: Flipping) -> Setup {
+    let hkls = hkls();
+    let mut setup = Setup {
+        data: Arc::new(Pattern {
+            two_theta: (1..=hkls.len()).map(|n| n as f64).collect(),
+            intensity: vec![1.0; hkls.len()],
+            sigma: None,
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(0.8)],
+        radiation: Radiation::Neutron,
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![phase()],
+        background_terms: 0,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 60,
+        terms: Vec::new(),
+    };
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Crystal,
+        half_wavelength: false,
+        flipping: Some(flipping),
+        observations: Arc::new(
+            (hkls.into_iter())
+                .map(|hkl| {
+                    vec![Component {
+                        hkl,
+                        ..Component::default()
+                    }]
+                })
+                .collect(),
+        ),
+    });
+    setup.terms = vec![list.build(&setup.phases).unwrap()];
+    setup
+}
+
+fn beam(polarization: f64, flipper: f64) -> Flipping {
+    Flipping {
+        field: FIELD,
+        polarization,
+        flipper,
+    }
+}
+
+fn started(setup: &Setup) -> Params {
+    let mut params = initial_parameters(setup).unwrap();
+    for (label, u) in LABELS.iter().zip(U_ISO) {
+        params.get_mut(&format!("g/{label}/uiso")).unwrap().value = u;
+    }
+    params
+}
+
+type Vector = [f64; 3];
+
+fn dot(a: Vector, b: Vector) -> f64 {
+    (0..3).map(|i| a[i] * b[i]).sum()
+}
+
+fn cross(a: Vector, b: Vector) -> Vector {
+    std::array::from_fn(|i| {
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        a[j] * b[k] - a[k] * b[j]
+    })
+}
+
+fn sum(parts: [Vector; 3], by: Vector) -> Vector {
+    std::array::from_fn(|i| (0..3).map(|a| parts[a][i] * by[a]).sum())
+}
+
+fn unit(v: Vector) -> Vector {
+    v.map(|c| c / dot(v, v).sqrt())
+}
+
+/// a, b, c.
+fn edges() -> [Vector; 3] {
+    let [a, b, c, alpha, beta, gamma] = CELL;
+    let [ca, cb, cg] = [alpha, beta, gamma].map(|v: f64| v.to_radians().cos());
+    let sg = gamma.to_radians().sin();
+    let y = (ca - cb * cg) / sg;
+    let z = (1.0 - cb * cb - y * y).sqrt();
+    [[a, 0.0, 0.0], [b * cg, b * sg, 0.0], [c * cb, c * y, c * z]]
+}
+
+/// |⟨out|A|in⟩|² summed over the spin of the neutron that leaves, for A = N + σ·M⊥ with the phases
+/// of a plane wave exp(ik·r), so with exp(-2πi h·r) for h = k_f - k_i, and the mean over the
+/// spins of a beam of polarization `p` along the field.
+fn intensity(hkl: [i32; 3], p: f64) -> f64 {
+    let direct = edges();
+    let volume = dot(direct[0], cross(direct[1], direct[2]));
+    let reciprocal: [Vector; 3] = std::array::from_fn(|a| {
+        cross(direct[(a + 1) % 3], direct[(a + 2) % 3]).map(|c| c / volume)
+    });
+    let q = sum(reciprocal, hkl.map(f64::from));
+    let square = dot(q, q);
+    let along = unit(q);
+    let f = WIDE[0] * (-WIDE[1] * square / 4.0).exp();
+    let (mut n, mut m) = (Complex64::ZERO, [Complex64::ZERO; 3]);
+    for site in 0..3 {
+        let turns: f64 = (0..3).map(|a| f64::from(hkl[a]) * PLACES[site][a]).sum();
+        let wave =
+            Complex64::from_polar((-2.0 * PI * PI * U_ISO[site] * square).exp(), -TAU * turns);
+        // An absorbing length is b - ib″ for such waves.
+        n += wave * Complex64::new(LENGTHS[site][0], -LENGTHS[site][1]);
+        let moment = sum(direct.map(unit), MOMENTS[site]);
+        let normal = dot(along, moment);
+        for i in 0..3 {
+            m[i] += wave * PER_MAGNETON * f * (moment[i] - normal * along[i]);
+        }
+    }
+    let i = Complex64::i();
+    let matrix = [[n + m[2], m[0] - i * m[1]], [m[0] + i * m[1], n - m[2]]];
+    let [x, y, z] = unit(sum(direct, FIELD));
+    // Of the spin along the field and against it.
+    let up = [Complex64::from(1.0 + z), Complex64::new(x, y)];
+    let down = [Complex64::new(-x, y), Complex64::from(1.0 + z)];
+    let [up, down] = [up, down].map(|spin| {
+        let size: f64 = spin.iter().map(Complex64::norm_sqr).sum();
+        let out = matrix.map(|row| (row[0] * spin[0] + row[1] * spin[1]).norm_sqr());
+        (out[0] + out[1]) / size
+    });
+    0.5 * ((1.0 + p) * up + (1.0 - p) * down)
+}
+
+#[test]
+fn ratios_are_those_of_spins_on_the_moments() {
+    for (polarization, flipper) in [(1.0, 1.0), (0.93, 0.96)] {
+        let setup = setup(beam(polarization, flipper));
+        let found = calculate(&setup, &started(&setup)).unwrap().calculated;
+        let mut spread = 0.0_f64;
+        for (hkl, found) in hkls().into_iter().zip(found) {
+            let truth = intensity(hkl, polarization) / intensity(hkl, -polarization * flipper);
+            assert!(
+                (found / truth - 1.0).abs() < 1.0e-7,
+                "{hkl:?}: {found} for {truth}"
+            );
+            spread = spread.max((truth - 1.0).abs());
+        }
+        assert!(spread > 0.5);
+    }
+}
+
+#[test]
+fn basis_vectors_give_the_ratios_of_the_moments() {
+    let atoms = setup(beam(0.93, 0.96));
+    let mut modes = atoms.clone();
+    let magnetic = modes.phases[0].magnetic.as_mut().unwrap();
+    let Moments::Atoms(own) = &magnetic.moments else {
+        unreachable!()
+    };
+    let sites = own.iter().map(|atom| MagneticSite {
+        name: atom.name.clone(),
+        site: atom.site.clone(),
+        images: vec![atom.image.clone()],
+        form_factor: atom.form_factor.clone(),
+        multipoles: Vec::new(),
+        modes: vec![BasisVector {
+            wave: 0,
+            amplitudes: vec![atom.moments[0].real.map(|c| [c / 2.0, 0.0])],
+            real: 2.0,
+            imaginary: 0.0,
+        }],
+    });
+    magnetic.moments = Moments::Modes(sites.collect());
+    let of = |setup: &Setup| calculate(setup, &started(setup)).unwrap().calculated;
+    for (one, other) in of(&atoms).iter().zip(of(&modes)) {
+        assert!((one / other - 1.0).abs() < 1.0e-12);
+    }
+}
+
+#[test]
+fn a_fit_finds_the_moments_and_takes_no_notice_of_the_scale() {
+    let mut setup = setup(beam(0.93, 0.96));
+    let truth = started(&setup);
+    let ratios = calculate(&setup, &truth).unwrap().calculated;
+    setup.data = Arc::new(Pattern {
+        two_theta: setup.data.two_theta.clone(),
+        sigma: Some(ratios.iter().map(|r| 0.01 * r).collect()),
+        intensity: ratios,
+    });
+    let mut params = truth.clone();
+    let free = State::Free {
+        min: Some(-20.0),
+        max: Some(20.0),
+    };
+    let mut freed = Vec::new();
+    for label in LABELS {
+        for part in ["mx", "my", "mz"] {
+            let name = format!("g/m{label}/{part}");
+            let value = truth[&name].value;
+            let value = value + 0.2;
+            params.insert(
+                name.clone(),
+                Param {
+                    value,
+                    state: free.clone(),
+                },
+            );
+            freed.push(name);
+        }
+    }
+    let fitted = rietveld(&setup, &params, &Control::default()).unwrap();
+    assert_eq!(fitted.status, Status::Converged);
+    for name in freed {
+        let found = fitted.values.iter().find(|v| v.name == name).unwrap();
+        let off = (found.value - truth[&name].value) / found.esd.unwrap();
+        assert!(off.abs() < 1.0e-3, "{name}: {off} esd");
+    }
+    let of = |scale: f64| {
+        let mut params = truth.clone();
+        params.get_mut("g/scale").unwrap().value = scale;
+        calculate(&setup, &params).unwrap().calculated
+    };
+    for (one, other) in of(1.0).iter().zip(of(7.0)) {
+        assert!((one / other - 1.0).abs() < 1.0e-12);
+    }
+}
+
+/// A hybrid of s and p, a d orbital with a complex coefficient and Slater functions of l = 0 and 3,
+/// each away from the truth at the start.
+#[test]
+fn a_fit_finds_the_density_in_the_atoms() {
+    let mut setup = setup(beam(0.93, 0.96));
+    let Moments::Atoms(atoms) = &mut setup.phases[0].magnetic.as_mut().unwrap().moments else {
+        unreachable!()
+    };
+    let coefficient = |m, real, imaginary| OrbitalCoefficient { m, real, imaginary };
+    let curves = [
+        MagneticCurve::Orbitals(Box::new(Orbitals {
+            degree: 1,
+            radial: OrbitalRadial::Slater {
+                power: 1,
+                zeta: 3.0,
+            },
+            coefficients: vec![coefficient(0, 1.0, None), coefficient(-1, 0.3, None)],
+            s: Some(SOrbital {
+                radial: OrbitalRadial::Slater {
+                    power: 1,
+                    zeta: 3.0,
+                },
+                real: 0.3,
+                imaginary: None,
+            }),
+            axes: Some([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]),
+        })),
+        MagneticCurve::Orbitals(Box::new(Orbitals {
+            degree: 2,
+            radial: OrbitalRadial::Hydrogen {
+                shell: 3,
+                zeta: 3.0,
+            },
+            coefficients: vec![coefficient(0, 1.0, None), coefficient(2, 0.3, Some(0.3))],
+            s: None,
+            axes: None,
+        })),
+        MagneticCurve::Slater(SlaterDensity {
+            power: 2,
+            zeta: 5.0,
+        }),
+    ];
+    for (atom, curve) in atoms.iter_mut().zip(curves) {
+        atom.form_factor.curve = curve;
+    }
+    atoms[2].multipoles = vec![Multipole::Slater {
+        slater: SlaterMultipole {
+            order: 3,
+            power: 4,
+            zeta: 5.0,
+        },
+    }];
+    let start = started(&setup);
+    let own = start.keys().filter(|name| {
+        let mut parts = name.split('/').skip(1);
+        parts.next().is_some_and(|atom| atom.starts_with('m'))
+            && parts.next().is_some_and(|own| {
+                own.starts_with("orbital")
+                    || own.starts_with("multipole")
+                    || own.starts_with("zeta")
+            })
+    });
+    let own: Vec<String> = own.cloned().collect();
+    assert_eq!(own.len(), 3 + 1 + 3 + 1 + 8);
+    let mut truth = start.clone();
+    for (n, name) in own.iter().enumerate() {
+        truth.get_mut(name).unwrap().value += if n % 2 == 0 { 0.2 } else { -0.15 };
+    }
+    let ratios = calculate(&setup, &truth).unwrap().calculated;
+    setup.data = Arc::new(Pattern {
+        two_theta: setup.data.two_theta.clone(),
+        sigma: Some(ratios.iter().map(|r| 0.01 * r).collect()),
+        intensity: ratios,
+    });
+    let mut params = start;
+    for name in &own {
+        params.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    let fitted = rietveld(&setup, &params, &Control::default()).unwrap();
+    assert_eq!(fitted.status, Status::Converged);
+    for name in own {
+        let found = fitted.values.iter().find(|v| v.name == name).unwrap();
+        let off = (found.value - truth[&name].value) / found.esd.unwrap();
+        assert!(off.abs() < 1.0e-2, "{name}: {off} esd");
+    }
+}
+
+#[test]
+fn extinction_draws_a_ratio_towards_one() {
+    let mut setup = setup(beam(1.0, 1.0));
+    let free = calculate(&setup, &started(&setup)).unwrap().calculated;
+    let term = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, 5.0);
+    setup.terms.push(Arc::new(term));
+    let mut params = started(&setup);
+    params.get_mut("g/scale").unwrap().value = 1.0;
+    let weak = calculate(&setup, &params).unwrap().calculated;
+    let mut moved = false;
+    for (free, weak) in free.iter().zip(weak) {
+        assert!(weak.ln().abs() <= free.ln().abs() + 1.0e-12);
+        assert!(weak.ln() * free.ln() >= 0.0);
+        moved |= (weak / free - 1.0).abs() > 0.05;
+    }
+    assert!(moved);
+}
+
+fn refusal(change: impl Fn(&mut Setup, &mut IntensityList)) -> String {
+    let mut setup = setup(beam(1.0, 1.0));
+    let mut list = IntensityList::of(&setup).unwrap();
+    change(&mut setup, &mut list);
+    let list = TermSpec::Intensities(list);
+    let made = list.build(&setup.phases).and_then(|list| {
+        setup.terms = vec![list];
+        let params: Result<Params, EngineError> = initial_parameters(&setup);
+        calculate(&setup, &params?)
+    });
+    made.unwrap_err().to_string()
+}
+
+#[test]
+fn a_ratio_that_makes_no_sense_is_refused() {
+    let flipping = |list: &mut IntensityList, change: fn(&mut Flipping)| {
+        change(list.flipping.as_mut().unwrap());
+    };
+    type Change<'a> = &'a dyn Fn(&mut Setup, &mut IntensityList);
+    let cases: [(Change, &str); 7] = [
+        (&|_, list| list.kind = ListKind::Powder, "not of a powder"),
+        (&|_, list| list.half_wavelength = true, "no share of λ/2"),
+        (
+            &|setup, _| setup.radiation = Radiation::XRay { polarization: 0.5 },
+            "are of neutrons",
+        ),
+        (
+            &|_, list| flipping(list, |own| own.field = [0.0; 3]),
+            "direction of the field",
+        ),
+        (
+            &|_, list| flipping(list, |own| own.polarization = 1.1),
+            "a polarization and a flipper",
+        ),
+        (
+            &|setup, _| setup.phases[0].magnetic = None,
+            "one phase with moments",
+        ),
+        (
+            &|setup, _| {
+                setup.phases[0].magnetic.as_mut().unwrap().waves = vec![[0.0, 0.0, 0.5]];
+            },
+            "no moments with k = 0",
+        ),
+    ];
+    for (change, reason) in cases {
+        let said = refusal(change);
+        assert!(said.contains(reason), "{said} for {reason}");
+    }
+}

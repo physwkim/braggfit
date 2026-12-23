@@ -3,6 +3,7 @@
 mod density;
 mod extracted;
 mod integrated;
+mod polarized;
 mod shelled;
 
 pub use density::{Density, MapKind, Peak, Synthesis};
@@ -60,6 +61,8 @@ pub(crate) const EIGHT_PI_SQUARED: f64 = 8.0 * std::f64::consts::PI * std::f64::
 /// U_ij (Å²) of a CIF are taken to be rounded to this.
 const TENSOR_ROUNDING: f64 = 1.0e-4;
 const HIGHEST: f64 = 179.0;
+/// How far the share of a mixture may be from 0 to 1 before the result says so.
+const SHARE_BEYOND: f64 = 0.01;
 /// Towards 180° the area and the width of a line go to infinity, and there it ends. A refined cell
 /// can take a line across, so it fades out over these degrees before [`HIGHEST`].
 const FADING: f64 = 1.0;
@@ -1131,6 +1134,7 @@ impl<'a> Model<'a> {
                 crate::LineWavelength::of(setup),
                 "a wavelength of its own is",
             ),
+            (crate::LineRatio::of(setup), "a ratio to the first line is"),
         ] {
             if let Some(line) = lines.iter().find(|line| !other.contains(line)) {
                 return Err(EngineError::Unsupported(format!(
@@ -1508,6 +1512,19 @@ impl<'a> Model<'a> {
             Ok(line.scaled(factor))
         });
         lines.collect()
+    }
+
+    /// The intensity of every emission line over that of the first.
+    fn shares(&self, params: &Params) -> Result<Vec<f64>, EngineError> {
+        let given = &self.setup.lines;
+        let shares = given.iter().enumerate().map(|(index, line)| {
+            let name = crate::LineRatio::name(index);
+            match self.entries.contains_key(&name) {
+                true => value(params, &name),
+                false => Ok(line.weight / given[0].weight),
+            }
+        });
+        shares.collect()
     }
 
     /// Between which the wavelength of a line may move. As for the cell a fixed one has a range
@@ -2111,7 +2128,8 @@ impl<'a> Model<'a> {
         let (start, last) = (x[0], x[x.len() - 1]);
         let at = self.values(params)?;
         let lines = self.lines(params)?;
-        let reference = lines[0];
+        let given = lines[0].weight;
+        let shares = self.shares(params)?;
         let scales = (self.setup.phases.iter().zip(&self.phases))
             .map(|(phase, own)| match own.extracted {
                 true => Ok(0.0),
@@ -2153,16 +2171,15 @@ impl<'a> Model<'a> {
                         continue;
                     };
                     let factor = match areas {
-                        true => self.terms.unit(),
+                        true => self.terms.unit().scaled(shares[l]),
                         false => {
                             let factor = self.held(self.terms.intensity(&ray, &at.terms), &ray);
+                            let factor = factor.scaled(line.weight / given);
                             let arms = self.phases[p].arms.get(r).map_or(&[][..], Vec::as_slice);
                             (self.extinguish(factor, &ray, (r, arms), strength(l), &at)).factor
                         }
                     };
-                    let area = scale * line.weight / reference.weight
-                        * strength(l)[r]
-                        * self.faded(factor, &ray).value;
+                    let area = scale * strength(l)[r] * self.faded(factor, &ray).value;
                     let Some(placed) = self.place(ray.clone(), &at) else {
                         continue;
                     };
@@ -2717,6 +2734,11 @@ impl<'a> Model<'a> {
                 self.setup.phases[p].name
             )));
         }
+        if let Some(flipping) = self.terms.list().and_then(|list| list.flipping)
+            && self.phases[p].waves.is_some()
+        {
+            return self.polarized(p, d, params, &flipping);
+        }
         let nuclear = &d[..self.phases[p].hkl.len()];
         let sets = self.phases[p].anomalous.iter();
         let sets = sets.map(|set| self.structure(p, nuclear, params, set));
@@ -2822,8 +2844,7 @@ impl<'a> Model<'a> {
                 occupancy: &occupancy,
                 displacements: &displacements,
             };
-            let found = self.shelled(p, &s, params, &atoms, &scattering, mates_apart);
-            return found.map(|(structure, _)| structure);
+            return self.shelled(p, &s, params, &atoms, &scattering, mates_apart);
         }
         let by_tensor = match displacements
             .iter()
@@ -3219,6 +3240,26 @@ impl<'a> Model<'a> {
         Ok(binding.flat_map(|(_, conditions)| conditions).collect())
     }
 
+    /// See [`Shape::shares`].
+    pub fn mixtures(&self) -> Vec<Condition> {
+        self.shapes.iter().flat_map(|s| s.shares()).collect()
+    }
+
+    pub fn share_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
+        let mut warnings = Vec::new();
+        for condition in self.mixtures() {
+            let beyond = -excess(&condition, params)?;
+            if beyond > SHARE_BEYOND {
+                warnings.push(format!(
+                    "{} by {beyond:.2}: no mixture of a Gaussian and a Lorentzian is like that, and a \
+                     fit can converge there on peaks unlike those of the data, so compare them",
+                    condition.broken
+                ));
+            }
+        }
+        Ok(warnings)
+    }
+
     fn conditions_by_term(
         &self,
         params: &Params,
@@ -3571,7 +3612,11 @@ impl<'a> Model<'a> {
         intensities: &Intensities,
         wanted: &[String],
     ) -> Result<Evaluation, EngineError> {
-        let points = self.setup.data.two_theta.len();
+        let is_ratio = self
+            .terms
+            .list()
+            .is_some_and(|list| list.flipping.is_some());
+        let points = self.setup.data.two_theta.len() * if is_ratio { 2 } else { 1 };
         let mut spacings = Vec::new();
         let mut d_spacings = Vec::new();
         let mut structures = Vec::new();
@@ -3991,12 +4036,16 @@ impl<'a> Model<'a> {
                 Column { start, values }
             });
         }
-        Ok(Evaluation {
+        let own = Evaluation {
             y,
             background,
             columns,
             reflections,
-        })
+        };
+        if is_ratio {
+            return polarized::ratio(own);
+        }
+        Ok(own)
     }
 }
 
@@ -4029,11 +4078,15 @@ fn governed(name: &str, value: f64, sources: &[String]) -> String {
 }
 
 fn is_met(condition: &Condition, params: &Params) -> Result<bool, EngineError> {
-    let mut total = condition.offset + condition.slack;
+    Ok(excess(condition, params)? + condition.slack >= 0.0)
+}
+
+pub(crate) fn excess(condition: &Condition, params: &Params) -> Result<f64, EngineError> {
+    let mut total = condition.offset;
     for (name, c) in &condition.terms {
         total += c * value(params, name)?;
     }
-    Ok(total >= 0.0)
+    Ok(total)
 }
 
 fn value(params: &Params, name: &str) -> Result<f64, EngineError> {
@@ -5053,7 +5106,7 @@ mod tests {
         intensities: &Intensities,
         structural: bool,
         filter: Option<usize>,
-        own_wavelength: bool,
+        own_line: bool,
     ) {
         let axis = crate::TextureAxis::Spindle;
         let rule = crate::HklRule::new([1, 1, 0], 2, 1).unwrap();
@@ -5096,10 +5149,11 @@ mod tests {
         setup.terms.extend(terms);
         setup.terms.push(Arc::new(crate::Wavelength));
         setup.terms.push(Arc::new(crate::LineWidths { line: 1 }));
-        if own_wavelength {
+        if own_line {
             setup
                 .terms
                 .push(Arc::new(crate::LineWavelength { line: 1 }));
+            setup.terms.push(Arc::new(crate::LineRatio { line: 1 }));
         }
         let x = &setup.data.two_theta;
         let (first, last) = (x[0], x[x.len() - 1]);
@@ -5134,14 +5188,14 @@ mod tests {
     }
 
     #[test]
-    fn derivatives_with_a_wavelength_of_its_own_match_finite_differences() {
+    fn derivatives_with_a_line_of_its_own_match_finite_differences() {
         let shape = crate::SizeShape::Quadratic;
         let intensities = Intensities::Structure;
         check_every_term(Sampling::Point, shape, &intensities, true, None, true);
     }
 
     #[test]
-    fn extracted_derivatives_with_a_wavelength_of_its_own_match_finite_differences() {
+    fn extracted_derivatives_with_a_line_of_its_own_match_finite_differences() {
         let shape = crate::SizeShape::Quadratic;
         let intensities = Intensities::All(&[]);
         check_every_term(Sampling::Point, shape, &intensities, false, None, true);
@@ -5715,6 +5769,7 @@ mod tests {
             site: site.into(),
             image: "x,y,z".into(),
             form_factor: factor.clone(),
+            multipoles: Vec::new(),
             moments: (0..waves.len())
                 .map(|w| crate::FourierMoment {
                     real: [2.1 * along, 1.0 + 0.3 * w as f64, 0.7],

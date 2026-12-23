@@ -93,6 +93,6 @@ fn cofactor(m: &Matrix, i: usize, j: usize) -> f64 {
     at(1, 1) * at(2, 2) - at(1, 2) * at(2, 1)
 }
 
-fn determinant(m: &Matrix) -> f64 {
+pub(crate) fn determinant(m: &Matrix) -> f64 {
     (0..3).map(|j| m[0][j] * cofactor(m, 0, j)).sum()
 }

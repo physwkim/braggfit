@@ -147,6 +147,7 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
         TermSpec::Roughness { .. } | TermSpec::Pitschke { .. } => Some("surface roughness"),
         TermSpec::Wavelength => Some("a refined wavelength: refine the calibration of the bank"),
         TermSpec::LineWavelength { .. } => Some("a wavelength of an emission line"),
+        TermSpec::LineRatio { .. } => Some("the ratio of two emission lines"),
         TermSpec::LineWidths { .. } => Some("widths of an emission line"),
         TermSpec::Offset { .. } => Some("an offset capillary"),
         TermSpec::ResolutionFile { .. } => Some("a resolution file in degrees"),

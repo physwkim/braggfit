@@ -19,11 +19,12 @@ use crate::shapes::{
 use crate::tails::scaled_erfc;
 use crate::tof::Bank;
 use crate::{
-    Capillary, Component, CorrelatedStrain, Distribution, EnergyDispersive, EngineError,
-    Extinction, ExtinctionModel, Extinguished, ExtraSize, Harmonics, HklShift, HklShifts,
-    Integrated, IntensityList, MagneticLines, March, Offset, OverallDisplacement, Pitschke, Plate,
-    PulseShape, Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape,
-    Strain, StrainComponent, TextureAxis, TimeOfFlight, upstream,
+    Capillary, Component, CorrelatedStrain, DirectedPart, DirectedStrain, Distribution,
+    EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize, Harmonics,
+    HklShift, HklShifts, Integrated, IntensityList, MagneticLines, March, Offset,
+    OverallDisplacement, Pitschke, Plate, PulseShape, Radiation, ResolutionFile, Roughness,
+    SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TimeOfFlight,
+    upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -190,6 +191,11 @@ pub enum TermSpec {
     LineWavelength {
         line: usize,
     },
+    /// `pattern/ratio2`: the intensity of the second of [`Setup::lines`], `line` = 1, over that of
+    /// the first, in place of the ratio of their weights, from which it starts.
+    LineRatio {
+        line: usize,
+    },
     /// [`SmallestSpacing::new`]
     SmallestSpacing {
         phase: usize,
@@ -226,6 +232,12 @@ pub enum TermSpec {
     CorrelatedStrain {
         phase: usize,
         components: Vec<StrainComponent>,
+        mixing: f64,
+    },
+    /// [`DirectedStrain::new`]
+    DirectedStrain {
+        phase: usize,
+        parts: Vec<DirectedPart>,
         mixing: f64,
     },
     /// [`Size::new`]
@@ -311,6 +323,7 @@ impl TermSpec {
                 Arc::new(SmallestSpacing::new(index, phase(index)?, d)?)
             }
             Self::LineWidths { line } => Arc::new(LineWidths { line }),
+            Self::LineRatio { line } => Arc::new(LineRatio { line }),
             Self::Offset { radius_mm } => Arc::new(Offset::new(radius_mm)?),
             Self::March {
                 phase: index,
@@ -339,6 +352,11 @@ impl TermSpec {
                 let strain = CorrelatedStrain::new(index, phase(index)?, components, mixing)?;
                 Arc::new(strain)
             }
+            Self::DirectedStrain {
+                phase: index,
+                ref parts,
+                mixing,
+            } => Arc::new(DirectedStrain::new(index, phase(index)?, parts, mixing)?),
             Self::Size {
                 phase: index,
                 diameter,
@@ -777,6 +795,10 @@ impl Terms {
             terms.push(Arc::new(Displacement { radius_mm }));
         }
         terms.extend(setup.terms.iter().cloned());
+        for line in LineRatio::of(setup) {
+            let given = setup.lines[line].weight / setup.lines[0].weight;
+            terms.push(Arc::new(Ratio { line, given }));
+        }
         Ok(Self::of(terms, None))
     }
 
@@ -1206,6 +1228,63 @@ impl Term for LineWavelength {
     }
 }
 
+/// [`TermSpec::LineRatio`]
+#[derive(Debug)]
+pub struct LineRatio {
+    pub line: usize,
+}
+
+impl LineRatio {
+    /// The lines that have one.
+    pub(crate) fn of(setup: &Setup) -> Vec<usize> {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        specs
+            .filter_map(|spec| match spec {
+                TermSpec::LineRatio { line } => Some(line),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn name(line: usize) -> String {
+        format!("pattern/ratio{}", line + 1)
+    }
+}
+
+impl Term for LineRatio {
+    /// None, for they are those of [`Ratio`], which knows the weights of the lines.
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::LineRatio { line: self.line })
+    }
+}
+
+/// What [`LineRatio`] does to the peaks of its line, which have the `given` ratio already.
+#[derive(Debug)]
+struct Ratio {
+    line: usize,
+    given: f64,
+}
+
+impl Term for Ratio {
+    fn parameters(&self) -> Vec<Parameter> {
+        vec![Parameter {
+            limits: [0.0, f64::INFINITY],
+            ..Parameter::new(&LineRatio::name(self.line), self.given)
+        }]
+    }
+
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        (ray.source == self.line).then(|| Effect {
+            by_parameters: vec![1.0 / self.given],
+            ..Effect::constant(values[0] / self.given, 1)
+        })
+    }
+}
+
 /// Leaves the reflections of a phase with a spacing below `d` (Å) out of the pattern.
 #[derive(Debug)]
 pub struct SmallestSpacing {
@@ -1558,6 +1637,12 @@ pub(crate) trait Shape: Send + Sync {
 
     /// Rules in 2θ keep their value at the `ends` of the data for the lines outside them.
     fn hold_beyond(&mut self, _ends: [f64; 2]) {}
+
+    /// What keeps the shares of a mixture between 0 and 1 inside the data. A fit can end beyond, so
+    /// these do not bind it, but far beyond χ² has minima of its own.
+    fn shares(&self) -> Vec<Condition> {
+        Vec::new()
+    }
 
     /// How far (2θ, degrees) the shape spreads a peak that lies at its Bragg angle; `None` where it
     /// is not defined.

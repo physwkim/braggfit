@@ -4,17 +4,19 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::experiment::{Patterns, Reflections, Stack, add};
-use crate::fit::{Constraint, End, Hold, Point, Problem, Unknown};
+use crate::fit::{Constraint, End, Hold, Point, Problem, Unknown, nearest};
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
 use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
-use crate::pattern::{Areas, Column, Extracted, Intensities, Model};
+use crate::pattern::{Areas, Column, Extracted, Intensities, Model, excess};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
 use crate::terms::{Condition, beyond};
 use crate::tie::Resolved;
 use crate::{EngineError, RFactors, Weighting};
 
+/// A share of a mixture this near to 0 or 1 is held there.
+const AT_THE_EDGE: f64 = 1.0e-5;
 /// Le Bail cycles that turn equal intensities into a starting set for the joint fit.
 const PARTITION_CYCLES: usize = 10;
 /// Correlation above which a pair of parameters is reported as not separated.
@@ -505,7 +507,109 @@ fn partition(setup: &Setup, model: &Model, params: &Params) -> Result<Vec<f64>, 
     Ok(intensities)
 }
 
+/// The minimum with the shares of every mixture between 0 and 1, and from there the one without
+/// that condition: beyond, χ² has minima of its own, where the peaks are no longer like the data.
 fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, EngineError> {
+    let Some((start, shares)) = within_shares(stack, params)? else {
+        return refine_with(stack, params, control, &[]);
+    };
+    let within = refine_with(stack, &start, control, &shares)?;
+    let mut at_the_edge = false;
+    for share in &shares {
+        at_the_edge |= excess(share, &within.params)? < AT_THE_EDGE;
+    }
+    if within.status != Status::Converged || !at_the_edge {
+        return Ok(within);
+    }
+    let control = control.following(within.iterations);
+    refine_with(stack, &within.params, &control, &[])
+}
+
+/// The nearest start with the shares of the mixtures between 0 and 1, and the conditions that keep
+/// them there. `None` if nothing refined moves one, or if nothing is refined but only calculated.
+fn within_shares(
+    stack: &Stack,
+    params: &Params,
+) -> Result<Option<(Params, Vec<Condition>)>, EngineError> {
+    let now = stack.known.resolve(params)?;
+    let free = &now.free;
+    let mut shares = stack.mixtures();
+    shares.retain(|share| linear(share, &now, free).is_some());
+    let calculated = stack.parts.iter().all(|p| p.setup.max_iterations == 0);
+    if shares.is_empty() || calculated {
+        return Ok(None);
+    }
+    let mut rows: Vec<Constraint> = (shares.iter())
+        .filter_map(|share| linear(share, &now, free))
+        .collect();
+    for (i, name) in free.iter().enumerate() {
+        if let State::Free { min, max } = params[name].state
+            && rows.iter().any(|row| row.terms.iter().any(|t| t.0 == i))
+        {
+            let limits = [min.map(|min| (-min, 1.0)), max.map(|max| (max, -1.0))];
+            rows.extend(
+                limits
+                    .into_iter()
+                    .flatten()
+                    .map(|(offset, sign)| Constraint {
+                        offset,
+                        terms: vec![(i, sign)],
+                        broken: String::new(),
+                    }),
+            );
+        }
+    }
+    let values: Vec<f64> = free.iter().map(|name| params[name].value).collect();
+    let mut start = params.clone();
+    for (name, value) in free.iter().zip(nearest(&values, &rows)) {
+        let param = start.get_mut(name).expect("same keys");
+        param.value = match param.state {
+            State::Free { min, max } => value
+                .max(min.unwrap_or(f64::NEG_INFINITY))
+                .min(max.unwrap_or(f64::INFINITY)),
+            _ => value,
+        };
+    }
+    let moved = stack.known.resolve(&start)?.params;
+    let mut kept = Vec::new();
+    for share in shares {
+        // What is fixed can leave no place.
+        if excess(&share, &moved)? > -AT_THE_EDGE {
+            kept.push(share);
+        }
+    }
+    Ok((!kept.is_empty()).then_some((start, kept)))
+}
+
+/// The condition by the `free` parameters, linearized; `None` if none of them moves it.
+fn linear(condition: &Condition, now: &Resolved, free: &[String]) -> Option<Constraint> {
+    let mut offset = condition.offset;
+    let mut coefficients = vec![0.0; free.len()];
+    for (name, c) in &condition.terms {
+        offset += c * now.params[name].value;
+        for (total, slope) in coefficients.iter_mut().zip(now.slopes(name)) {
+            *total += c * slope;
+        }
+    }
+    let terms: Vec<(usize, f64)> = (coefficients.into_iter().enumerate())
+        .filter(|(_, c)| *c != 0.0)
+        .collect();
+    for &(i, c) in &terms {
+        offset -= c * now.params[&free[i]].value;
+    }
+    (!terms.is_empty()).then(|| Constraint {
+        offset,
+        terms,
+        broken: condition.broken.clone(),
+    })
+}
+
+fn refine_with(
+    stack: &Stack,
+    params: &Params,
+    control: &Control,
+    shares: &[Condition],
+) -> Result<Outcome, EngineError> {
     for (name, param) in params {
         if param.state != State::Fixed
             && let Some(reason) = stack.no_lebail(name)
@@ -643,29 +747,8 @@ fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, 
     let constraints = |now: &Resolved| -> Result<Vec<Constraint>, EngineError> {
         let conditions = stack.conditions(&now.params)?;
         let constraints = (conditions.iter().chain(&tied_conditions))
-            .filter_map(|condition| {
-                let mut offset = condition.offset;
-                let mut coefficients = vec![0.0; named];
-                for (name, c) in &condition.terms {
-                    offset += c * now.params[name].value;
-                    for (total, slope) in coefficients.iter_mut().zip(now.slopes(name)) {
-                        *total += c * slope;
-                    }
-                }
-                let terms: Vec<(usize, f64)> = coefficients
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(_, c)| *c != 0.0)
-                    .collect();
-                for &(i, c) in &terms {
-                    offset -= c * now.params[&free[i]].value;
-                }
-                (!terms.is_empty()).then(|| Constraint {
-                    offset,
-                    terms,
-                    broken: condition.broken.clone(),
-                })
-            })
+            .chain(shares)
+            .filter_map(|condition| linear(condition, now, &free))
             .collect();
         Ok(constraints)
     };
@@ -856,6 +939,7 @@ fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, 
         let mut found: Vec<String> = model.shape_warning(&local)?.into_iter().collect();
         found.extend(model.cautions(&local));
         found.extend(model.range_warnings());
+        found.extend(model.share_warnings(&local)?);
         found.extend(model.lifted_warnings(&local)?);
         found.extend(model.left_out(&local)?);
         let mut fractions = Vec::new();

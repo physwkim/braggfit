@@ -156,7 +156,8 @@ both needs the cell of one phase fixed (a standard), or a second pattern of know
 line keeps its own value while the first is refined, and one that stays fixed holds the cell too.
 
 `own_widths = true` under the second `[[instrument.line]]` or a later one adds `pattern/U2`, `pattern/V2` and `pattern/W2`,
-which add to U, V and W for that line.
+which add to U, V and W for that line. `own_ratio = true` adds `pattern/ratio2`: the intensity of that line over that of
+the first, which starts from the ratio of the weights and is refined where the peaks of both lines are seen apart.
 
 `[specimen.plate]` with `mu_per_cm = 50.0` (of the packed powder) and, unless it is opaque, `thickness_mm = 0.2`
 adds `pattern/mu` and `pattern/thickness`: the thin plate's loss of intensity at high angles, and with
@@ -187,6 +188,9 @@ parameters `pattern/m`, or `<phase>/m` for a shape of the phase:
 A rule in 2θ for a shape (`eta_slope`, `m_1`, …) holds within the data; lines beside them keep the shape of its end. In
 the same way the intensities grow with a displacement below zero up to the end of the data and no further.
 
+The Lorentzian share of the pseudo-Voigt shapes is refined between 0 and 1 first, and past that only from the minimum
+found there: far outside, the fit has false minima. A share that ends outside is named in a warning.
+
 Each entry of the `table` of a numerical profile is a distance from the peak, in FWHM, and the height there at each of
 the `angles`: `angles = [30, 90], table = [[-3, 0, 0], …, [0, 1, 0.98], …, [3, 0, 0]]`. The heights are brought to unit
 area, and interpolated linearly between two angles. FullProf has the same in its `.shp` files, with a slope after each
@@ -210,6 +214,7 @@ These keys of `[[phase]]` broaden, shift and weigh reflections by their directio
 ```toml
 strain = { start = 1e-3, mixing = 0.5 }      # Stephens (1999): PbSO4/s400, …, PbSO4/strain_mixing
 correlated_strain = { components = [{ form = [1, 0, 0, 0, 0, 0], start = 1e-4 }], mixing = 0 }   # PbSO4/strain1
+directed_strain = { parts = [{ law = { stretch = [1, 1, 0] }, start = 1e-3 }], mixing = 0 }   # PbSO4/strain_variance1
 size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/size_…, PbSO4/size_mixing
 shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
@@ -238,6 +243,13 @@ l², kl, hl, hk: what 1/d² gains by one unit of the component, `[1, 0, 0, 0, 0,
 deviations σ in units of 10⁻⁴, `<phase>/strain1_2`, … the correlations, 0 to start from. A value of a σ below 0 or of a
 correlation outside -1 to 1 is an error, and a fit stops at these limits. Three correlations may each be within them and
 still give a reflection a negative variance; that is an error too, and a fit stays where the variance is not negative.
+
+`directed_strain` adds up parts with a direction each. `<phase>/strain_variance1`, `strain_variance2`, … are variances of
+Δd/d in units of 10⁻⁸, not below 0, times the factor of the `law`: `{ stretch = [1, 1, 0] }`, a spread of the length
+along a lattice vector, has cos⁴ φ of the angle φ to it, `{ cosine = [0, 0, 1] }` cos² φ, `"uniform"` 1. `"l4"`,
+`"h2k2_k2l2"` and `"h2k2"` have l⁴, h²k² + k²l² and h²k² over h² + k² + l², as FullProf's strain model 9 for LaNi₅.
+Factors are means over the equivalent reflections, so that two diagonals the symmetry exchanges are one part. A phase
+takes one of `strain`, `correlated_strain` and `directed_strain`.
 
 `single = [[1, 0, 1], [2, 0, -1]]` gives these reflections and their equivalents parameters of their own:
 `<phase>/variance_1_0_1` (deg², Gaussian) and `<phase>/lorentzian_1_0_1` (FWHM in degrees), which add to the widths and
@@ -304,6 +316,34 @@ A form factor of one's own is `form_factor = { table = [[0, 1], [0.05, 0.99], �
 and the value, with a natural cubic spline in (sin θ/λ)² through them; `ion` may be left out. The table has to reach every
 magnetic reflection, else the calculation is refused. The field "ion" of the window takes it as
 `Mn3+: table 0 1, 0.05 0.99, …`.
+
+A density that depends on the direction in the atom has `multipoles = { table = "…", ion = "Mn3+", orders = [2, 4] }`
+beside `form_factor`, for an atom or a site of basis vectors: 1 + Σ C y with the harmonics y that the symmetry of the site
+allows (mean square 1), whose form factor has iˡ C ⟨jₗ⟩ y(Q) added to it (Brown, International Tables C, 6.1.2). The orders
+are 2, 4 and 6 and the coefficients are the parameters `<phase>/<name>/multipole_<l>_<m>`, from 0. On a cubic site the one
+of order 4 is C = 0.4364 (5γ/2 − 1) with the share γ of the electrons in e_g (Weiss & Freeman, J. Phys. Chem. Solids 10
+(1959) 147). The direction of the moment is the same in the whole atom. Atoms of modulated structures have none.
+
+`multipoles` may also be a list, whose entries are such a table, `{ isotropic = { table = "…", ion = "Mn3+", orders = [2] } }`
+for C ⟨jₗ⟩ without a direction (parameter `isotropic_<l>`), or `{ slater = { order = 3, power = 4, zeta = 8 } }` for
+rⁿ exp(−ζr) in place of a table (Hansen & Coppens, Acta Cryst. A34 (1978) 909), with ζ in Å⁻¹ the parameter
+`multipole_zeta_<l>`. Its order goes from 0, a second spherical part, to 6, odd ones included. Coefficients of order 0 count
+in the moment: it is (1 + C) times the parameter.
+
+In place of the table of an ion, `form_factor = { slater = { power = 4, zeta = 8 } }` is the density rⁿ exp(−ζr) with the
+parameter `zeta`, and orbitals are the density of one electron, |Σ c R(r) y_m|², normalized:
+
+```toml
+form_factor = { orbitals = { degree = 2, radial = { hydrogen = { shell = 3, zeta = 8 } }, coefficients = [
+  { m = 0, real = 1 }, { m = 2, real = 0.3, imaginary = 0.1 } ], axes = [[0, 0, 1], [1, 0, 0]] } }
+```
+
+`degree` is 1, 2 or 3; m > 0 has cos mφ, m < 0 sin |m|φ, so 0, 1, −1, 2, −2 of degree 2 are z², xz, yz, x²−y², xy. `axes`
+are lattice vectors along z and towards x. `radial` is `{ table = "…", ion = "…" }`, `{ hydrogen = { shell, zeta } }` with
+ζ = Z/(n a₀), or `{ slater = { power, zeta } }`, R going as rⁿ exp(−ζr). `s = { radial = …, real = 0.2 }` mixes an s orbital
+in. The first coefficient sets the scale; the others are the parameters `orbital_<m>`, `orbital_i_<m>` (only with
+`imaginary`), `orbital_s`, `orbital_i_s`, `zeta` and `zeta_s`. The mean over the orientations that the symmetry of the site
+makes of them counts. The windows take both fields in the form of a project file, in braces.
 
 The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
 with components along unit vectors parallel to a, b and c. With `real = { size = 3.8, theta = 90, phi = 30 }`, or with
@@ -414,6 +454,7 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 # kind = "powder"                    # with the multiplicity and Lorentz factor of a powder; "crystal" without it
 # phase = "PbSO4"                    # needed with several phases
 # half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2
+# flipping = { field = [0, 0, 1], polarization = 0.95, flipper = 0.98 }   # the values are flipping ratios
 # min_over_sigma = 3                 # leaves out what is below 3 σ
 # partial = 1                        # adds the partial structure factors of a FullProf file, times this
 ```
@@ -427,7 +468,9 @@ and `f` of WGHT. `columns` may have the number of the domain after σ, or those 
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
 R(F) of each list. The wavelength is that of the file unless `[instrument]` has one.
 X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
-the domains, the first being the rest; `hklf5` brings the domains itself. Equivalent reflections are not merged.
+the domains, the first being the rest; `hklf5` brings the domains itself, and FullProf's list of several phases
+(`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
+Equivalent reflections are not merged.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
 on patterns and powder lists.
@@ -690,7 +733,8 @@ Known limits:
   allowed. Another published sample has the refined `a` within 0.03 %. The size ratio of the CeO2 round robin is
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
-- Lists of intensities know no white beam, no flipping ratios, no multipoles and no symmetry-adapted harmonics. Of the
+- Lists of intensities know no white beam. Flipping ratios
+  are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam. Of the
   extinction models they have that of SHELXL and its anisotropic form, not those of Becker and Coppens.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.

@@ -108,6 +108,7 @@ fn a_term_gives_back_what_it_was_made_from() {
         TermSpec::LineWavelength { line: 1 },
         TermSpec::SmallestSpacing { phase: 0, d: 1.5 },
         TermSpec::LineWidths { line: 1 },
+        TermSpec::LineRatio { line: 1 },
         TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {
             phase: 0,
@@ -131,6 +132,20 @@ fn a_term_gives_back_what_it_was_made_from() {
                 form: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 start: 1.0e-3,
             }],
+            mixing: 0.25,
+        },
+        TermSpec::DirectedStrain {
+            phase: 0,
+            parts: vec![
+                DirectedPart {
+                    law: StrainLaw::Stretch([1, 1, 0]),
+                    start: 1.0e-3,
+                },
+                DirectedPart {
+                    law: StrainLaw::L4,
+                    start: 0.0,
+                },
+            ],
             mixing: 0.25,
         },
         TermSpec::Size {

@@ -56,7 +56,7 @@ pub enum Other {
     Times(Box<TimeOfFlight>),
     Energies(EnergyDispersive),
     List {
-        list: ListFile,
+        list: Box<ListFile>,
         wavelength: Option<f64>,
     },
 }
@@ -559,7 +559,7 @@ impl App {
                 Some(Other::List { list, wavelength }) => Command::LoadIntensityList {
                     pattern,
                     path,
-                    list,
+                    list: *list,
                     wavelength,
                 },
                 Some(Other::Energies(detector)) => Command::LoadEnergies {

@@ -256,7 +256,7 @@ fn an_overall_b_and_the_wavelength_of_a_line_stand_in_their_steps() {
     screen.click("1 Data");
     enters(&mut screen, "another line pattern: line", "1.0025, 0.5");
     screen.tool("Corrections");
-    for kind in ["overall displacement", "line wavelength"] {
+    for kind in ["overall displacement", "line wavelength", "line ratio"] {
         changes(&mut screen, "correction", |s| {
             s.reach("Add correction");
             s.click("Add correction");
@@ -268,6 +268,7 @@ fn an_overall_b_and_the_wavelength_of_a_line_stand_in_their_steps() {
     for (step, name, about) in [
         ("7 Atoms", "g/b_overall", "FullProf: Bov"),
         ("1 Data", "pattern/wavelength2", "this emission line alone"),
+        ("1 Data", "pattern/ratio2", "over that of the first"),
     ] {
         screen.click(step);
         let label = format!("refine {name}");

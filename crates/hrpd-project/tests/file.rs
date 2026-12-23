@@ -7,13 +7,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, EnergyAbsorption, EnergyDispersive,
-    ExtinctionModel, ExtraSize, Formula, FourierMoment, Harmonic, HklRule, HklShift, Image,
-    IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
-    ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member,
-    Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, Phase, PulseShape, Quantity,
-    RadialTerm, Radiation, Restraint, Sampling, SizeShape, SpecimenShape, SpectrumCurve, State,
-    StrainComponent, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, DirectedPart, EnergyAbsorption,
+    EnergyDispersive, ExtinctionModel, ExtraSize, Flipping, Formula, FourierMoment, Harmonic,
+    HklRule, HklShift, Image, IncidentSpectrum, IntensityFormat, IntensityList, Internal,
+    Interpolation, Line, Link, ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve,
+    MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole,
+    OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PulseShape, Quantity, RadialTerm,
+    Radiation, Restraint, SOrbital, Sampling, SizeShape, SlaterDensity, SlaterMultipole,
+    SpecimenShape, SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
+    TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -77,6 +79,7 @@ fn everything() -> Project {
         TermSpec::LineWavelength { line: 1 },
         TermSpec::SmallestSpacing { phase: 0, d: 0.9 },
         TermSpec::LineWidths { line: 1 },
+        TermSpec::LineRatio { line: 1 },
         TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {
             phase: 0,
@@ -287,6 +290,23 @@ fn everything() -> Project {
                         .to_vec(),
                     mixing: 0.25,
                 },
+                TermSpec::DirectedStrain {
+                    phase: 1,
+                    parts: [
+                        StrainLaw::Stretch([1, -1, 0]),
+                        StrainLaw::Cosine([0, 0, 1]),
+                        StrainLaw::Uniform,
+                        StrainLaw::L4,
+                        StrainLaw::H2k2K2l2,
+                        StrainLaw::H2k2,
+                    ]
+                    .map(|law| DirectedPart {
+                        law,
+                        start: 1.0e-3 / 3.0,
+                    })
+                    .to_vec(),
+                    mixing: 0.25,
+                },
             ],
         },
         Command::SetState {
@@ -401,6 +421,45 @@ fn everything() -> Project {
     project
         .execute(Command::Restore { revision: plain })
         .unwrap();
+    let mut ferromagnetic = magnetic();
+    ferromagnetic.waves = vec![[0.0; 3]];
+    if let Moments::Atoms(atoms) = &mut ferromagnetic.moments {
+        atoms
+            .iter_mut()
+            .for_each(|atom| atom.moments[0].imaginary = [0.0; 3]);
+    }
+    for command in [
+        Command::SetIntensities {
+            pattern: "two".into(),
+            phase: "h".into(),
+            intensities: None,
+        },
+        Command::SetRadiation {
+            pattern: "two".into(),
+            radiation: Radiation::Neutron,
+        },
+        Command::SetMagnetic {
+            phase: "g".into(),
+            magnetic: Some(ferromagnetic),
+        },
+        Command::LoadIntensityList {
+            pattern: "two".into(),
+            path: "tests/data/ratios.txt".into(),
+            list: ListFile {
+                phase: Some("g".into()),
+                flipping: Some(Flipping {
+                    field: [0.0, 0.1 + 0.2, 1.0],
+                    polarization: 0.95,
+                    flipper: 0.98,
+                }),
+                ..ListFile::new(IntensityFormat::Columns)
+            },
+            wavelength: Some(0.71),
+        },
+        Command::Restore { revision: plain },
+    ] {
+        project.execute(command).unwrap();
+    }
     let extinction = TermSpec::Extinction {
         phase: 0,
         model: ExtinctionModel::Anisotropic,
@@ -421,6 +480,7 @@ fn everything() -> Project {
                 kind: None,
                 twins: Vec::new(),
                 half_wavelength: true,
+                flipping: None,
                 min_over_sigma: Some(-1.0e3),
                 partial: None,
             },
@@ -478,10 +538,27 @@ fn modulated() -> Modulated {
 }
 
 fn magnetic() -> Magnetic {
+    let second = RadialTerm {
+        weight: 1.0,
+        order: 2,
+        gaussians: [[1.5, 18.0], [0.5, 7.0], [0.1 + 0.2, 3.0]],
+        constant: 0.002,
+    };
     let atom = |name: &str, site: &str, spherical| MagneticAtom {
         name: name.into(),
         site: site.into(),
         image: "x,y,z".into(),
+        multipoles: vec![
+            Multipole::Integral(second),
+            Multipole::Isotropic { isotropic: second },
+            Multipole::Slater {
+                slater: SlaterMultipole {
+                    order: 4,
+                    power: 4,
+                    zeta: 0.1 + 0.2,
+                },
+            },
+        ],
         form_factor: MagneticFormFactor {
             ion: Some("Mn3+".into()),
             curve: MagneticCurve::Integrals(vec![RadialTerm {
@@ -497,11 +574,40 @@ fn magnetic() -> Magnetic {
         }],
         spherical,
     };
+    let mut atoms = vec![
+        atom("m", "Pb1", false),
+        atom("n", "O1", true),
+        atom("o", "S1", false),
+    ];
+    let hydrogen = OrbitalRadial::Hydrogen {
+        shell: 2,
+        zeta: 0.1 + 0.2,
+    };
+    let coefficient = |m, imaginary| OrbitalCoefficient {
+        m,
+        real: 0.1 + 0.2,
+        imaginary,
+    };
+    atoms[1].form_factor.curve = MagneticCurve::Orbitals(Box::new(Orbitals {
+        degree: 1,
+        radial: hydrogen.clone(),
+        coefficients: vec![coefficient(0, None), coefficient(-1, Some(0.5))],
+        s: Some(SOrbital {
+            radial: hydrogen,
+            real: 0.25,
+            imaginary: Some(0.5),
+        }),
+        axes: Some([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]),
+    }));
+    atoms[2].form_factor.curve = MagneticCurve::Slater(SlaterDensity {
+        power: 4,
+        zeta: 8.0,
+    });
     Magnetic {
         nuclear: true,
         waves: vec![[0.1 + 0.2, 0.0, 0.0]],
         operations: vec!["x1,x2,x3,x4,1".into()],
-        moments: Moments::Atoms(vec![atom("m", "Pb1", false), atom("n", "O1", true)]),
+        moments: Moments::Atoms(atoms),
     }
 }
 
@@ -892,6 +998,11 @@ versions! {
     version_31 31
     version_32 32
     version_33 33
+    version_34 34
+    version_35 35
+    version_36 36
+    version_37 37
+    version_38 38
 }
 
 #[test]

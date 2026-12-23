@@ -552,7 +552,9 @@ impl Judged {
     pub fn look_at(&mut self, curves: &[Curves], observed: Result<Vec<Observed>, String>) {
         self.worst_regions = curves.iter().flat_map(worst_regions).collect();
         for pattern in &mut self.patterns {
-            let mut lists = curves.iter().filter(|curves| curves.axis == Axis::Number);
+            let mut lists = curves
+                .iter()
+                .filter(|curves| curves.axis == Axis::Number && !curves.ratios);
             pattern.r_of_f_percent = (lists.find(|curves| curves.pattern == pattern.name))
                 .map(|list| 100.0 * IntensityList::r_of_f(&list.observed, &list.calculated));
             let mut own = curves.iter().filter(|own| own.axis != Axis::Number);

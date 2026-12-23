@@ -21,6 +21,7 @@ pub fn corrections() -> Vec<Value> {
         json!({ "line_wavelength": { "line": 1 } }),
         json!({ "smallest_spacing": { "phase": 0, "d": 1.0 } }),
         json!({ "line_widths": { "line": 1 } }),
+        json!({ "line_ratio": { "line": 1 } }),
         json!({ "magnetic_lines": { "phase": 0 } }),
         json!({ "satellite_size": { "phase": 0 } }),
         json!({ "march": {
@@ -31,6 +32,16 @@ pub fn corrections() -> Vec<Value> {
         json!({ "correlated_strain": {
             "phase": 0, "mixing": 0.5,
             "components": [{ "form": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0], "start": 0.0001 }],
+        } }),
+        json!({ "directed_strain": {
+            "phase": 0, "mixing": 0.0, "parts": [
+                { "law": { "stretch": [1, 1, 0] }, "start": 0.001 },
+                { "law": { "cosine": [0, 0, 1] }, "start": 0.0 },
+                { "law": "uniform", "start": 0.0 },
+                { "law": "l4", "start": 0.0 },
+                { "law": "h2k2_k2l2", "start": 0.0 },
+                { "law": "h2k2", "start": 0.0 },
+            ],
         } }),
         json!({ "size": {
             "phase": 0, "diameter": 1000.0, "mixing": 0.5, "shape": { "harmonics": 4 },

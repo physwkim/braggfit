@@ -3,8 +3,8 @@ use std::sync::mpsc::{Receiver, channel};
 
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
-    Amount, EnergyDispersive, Experiment, IntensityFormat, Line, ListFile, ListKind, Member, Phase,
-    PulseShape, Radiation, Restraint, Sampling, TimeOfFlight, Weighting,
+    Amount, EnergyDispersive, Experiment, Flipping, IntensityFormat, Line, ListFile, ListKind,
+    Member, Phase, PulseShape, Radiation, Restraint, Sampling, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::groups::Group;
@@ -222,6 +222,7 @@ struct ListForm {
     weakest: String,
     partial: String,
     twins: String,
+    flipping: String,
     half_wavelength: bool,
 }
 
@@ -239,16 +240,38 @@ impl ListForm {
                 _ => Err(format!("twins: “{text}” is not nine numbers, row by row")),
             }
         };
+        let beam: Vec<&str> = self.flipping.split(';').map(str::trim).collect();
+        let flipping = match beam[..] {
+            [""] => None,
+            [field, ref shares @ ..] if shares.len() <= 2 => {
+                let words = field.split([' ', ',']).filter(|word| !word.is_empty());
+                let axes: Result<Vec<f64>, _> = words.map(cells::parse_value).collect();
+                let Ok(&[a, b, c]) = axes.as_deref() else {
+                    return Err(format!("flipping ratios: “{field}” is not three numbers"));
+                };
+                let share = |place: usize| {
+                    let text = shares.get(place).copied().unwrap_or_default();
+                    number(text, "flipping ratios").map(|share| share.unwrap_or(1.0))
+                };
+                Some(Flipping {
+                    field: [a, b, c],
+                    polarization: share(0)?,
+                    flipper: share(1)?,
+                })
+            }
+            _ => return Err("flipping ratios: field; polarization; flipper".into()),
+        };
         Ok(Other::List {
-            list: ListFile {
+            list: Box::new(ListFile {
                 phase: self.phase.clone().filter(|name| phases.contains(name)),
                 kind: KINDS[self.kind].0,
                 twins: matrices.map(matrix).collect::<Result<_, _>>()?,
                 half_wavelength: self.half_wavelength,
+                flipping,
                 min_over_sigma: number(&self.weakest, "weakest I/σ")?,
                 partial: number(&self.partial, "partial F")?,
                 ..ListFile::new(FORMATS[self.format].0)
-            },
+            }),
             wavelength: number(&self.wavelength, "wavelength")?,
         })
     }
@@ -305,6 +328,11 @@ impl ListForm {
             ("weakest I/σ", &mut self.weakest, "all"),
             ("twins", &mut self.twins, "none, or 9 numbers; 9 numbers"),
             ("partial F ×", &mut self.partial, "not taken; 1 or 10"),
+            (
+                "flipping ratios",
+                &mut self.flipping,
+                "no, or field; polarization; flipper",
+            ),
         ] {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, label);
@@ -1449,4 +1477,38 @@ fn add(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn beam(typed: &str) -> Result<Option<Flipping>, String> {
+        let form = ListForm {
+            flipping: typed.into(),
+            ..ListForm::default()
+        };
+        match form.read(&[])? {
+            Other::List { list, .. } => Ok(list.flipping),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn the_beam_of_flipping_ratios_is_read() {
+        let of = |polarization, flipper| {
+            Some(Flipping {
+                field: [0.0, 0.0, 1.0],
+                polarization,
+                flipper,
+            })
+        };
+        assert_eq!(beam(" "), Ok(None));
+        assert_eq!(beam("0 0 1"), Ok(of(1.0, 1.0)));
+        assert_eq!(beam("0, 0, 1; 0.95"), Ok(of(0.95, 1.0)));
+        assert_eq!(beam("0 0 1; 0.95; 0.98"), Ok(of(0.95, 0.98)));
+        for wrong in ["0 1", "0 0 1; x", "0 0 1; 1; 1; 1"] {
+            assert!(beam(wrong).is_err(), "{wrong}");
+        }
+    }
 }

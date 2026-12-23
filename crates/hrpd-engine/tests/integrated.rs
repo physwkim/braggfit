@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel,
     IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, Param, Params,
-    Phase, Radiation, Sampling, Setup, State, Status, TermSpec, Weighting, calculate_all,
+    Phase, Radiation, Sampling, Setup, Shell, State, Status, TermSpec, Weighting, calculate_all,
     initial_parameters, lebail, rietveld, sigma_of,
 };
 use hrpd_io::{Intensities, Pattern};
@@ -63,6 +63,7 @@ fn list(kind: ListKind, observations: Vec<Vec<Component>>) -> Setup {
     let list = TermSpec::Intensities(IntensityList {
         kind,
         half_wavelength: false,
+        flipping: None,
         observations: Arc::new(observations),
     });
     setup.terms = vec![list.build(&setup.phases).unwrap()];
@@ -228,6 +229,155 @@ fn an_extinction_that_depends_on_the_direction_is_recovered() {
 #[test]
 fn clusters_of_powder_lines_recover_the_truth() {
     recovers_the_truth(Experiment::from(clusters()), 14);
+}
+
+/// Fits what a file has of `truth` at `params`, which the values of `truths` go into: name, value
+/// and how far off the fit starts.
+fn recovers_from_a_file(mut truth: Setup, truths: &[(&str, f64, f64)]) {
+    let experiment = Experiment::from(truth.clone());
+    let mut params = initial_parameters(&experiment).unwrap();
+    for (name, value, _) in truths {
+        params.get_mut(*name).expect(name).value = *value;
+    }
+    let exact = calculate_all(&experiment, &params).unwrap().remove(0);
+    let largest = exact.calculated.iter().copied().fold(0.0, f64::max);
+    let mut text = "two phases\ndim 3\n(3i4,2e16.8,2i4)\nlambda 0.71\n".to_owned();
+    let all = IntensityList::of(&truth).unwrap();
+    for (own, value) in all.observations.iter().zip(&exact.calculated) {
+        let sigma = 0.01 * value + 3.0e-4 * largest;
+        for (n, one) in (1..).zip(own) {
+            let [h, k, l] = one.hkl;
+            let [value, sigma] = if n < own.len() {
+                [-1.0, 0.0]
+            } else {
+                [*value, sigma]
+            };
+            let (phase, domain) = (one.phase + 1, one.domain + 1);
+            text += &format!("{h:4}{k:4}{l:4}{value:16.8e}{sigma:16.8e}{phase:4}{domain:4}\n");
+        }
+    }
+    let file = Intensities::parse(&text, IntensityFormat::Fullprof).unwrap();
+    let own = ListFile::new(IntensityFormat::Fullprof);
+    let (list, data) = own.take(&file, &truth.phases).unwrap();
+    assert_eq!(list, all);
+    truth.data = Arc::new(data);
+    truth.weighting = None;
+    truth.terms[0] = TermSpec::Intensities(list).build(&truth.phases).unwrap();
+    for (name, value, off) in truths {
+        let value = value + off;
+        params.insert((*name).into(), Param { value, state: FREE });
+    }
+    let outcome = rietveld(&Experiment::from(truth), &params, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    for (name, truth, _) in truths {
+        let value = fitted(&outcome, name);
+        let off = (value.value - truth) / value.esd.unwrap();
+        println!("{name:<16} {truth:>7.4} esd {:.4}", value.esd.unwrap());
+        assert!(off.abs() < EXACT, "{name}: {off} esd");
+    }
+}
+
+fn with_edges(name: &str, cif: &str, [from, to]: [&str; 2]) -> Phase {
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(cif);
+    let text = std::fs::read_to_string(cif).unwrap();
+    assert!(text.contains(from));
+    let mut phase = Phase::from_cif_text(name, text.replace(from, to).into()).unwrap();
+    phase.anomalous.table = true;
+    phase
+}
+
+/// Two crystals grown together, each with two domains, whose reflections lie on one another.
+#[test]
+fn a_mixed_list_recovers_both_phases_and_their_domains() {
+    let of = |phase, domain, [h, k, l]: [i32; 3]| Component {
+        phase,
+        domain,
+        ..single(if domain == 0 { [h, k, l] } else { [k, h, l] })
+    };
+    let observations = (hkls(7).enumerate())
+        .map(|(i, hkl)| {
+            let [h, k, l] = hkl;
+            let other = [l, h, k];
+            match i % 4 {
+                0 => vec![
+                    of(1, 1, other),
+                    of(1, 0, other),
+                    of(0, 1, hkl),
+                    of(0, 0, hkl),
+                ],
+                1 => vec![of(0, 0, hkl), of(1, 0, other)],
+                2 => vec![of(0, 1, hkl)],
+                _ => vec![of(1, 1, other)],
+            }
+        })
+        .collect();
+    let mut own = setup(
+        "general.cif",
+        (1..=hkls(7).count()).map(|n| n as f64).collect(),
+    );
+    own.phases
+        .push(with_edges("h", "general.cif", ["6.0", "6.6"]));
+    let list = IntensityList {
+        kind: ListKind::Crystal,
+        half_wavelength: false,
+        flipping: None,
+        observations: Arc::new(observations),
+    };
+    own.terms = vec![TermSpec::Intensities(list).build(&own.phases).unwrap()];
+    recovers_from_a_file(
+        own,
+        &[
+            ("g/scale", 0.4, 0.05),
+            ("g/twin2", 0.35, 0.05),
+            ("g/Pb1/x", 0.151, 0.004),
+            ("g/Pb1/uiso", 0.011, 0.003),
+            ("g/S1/y", 0.099, 0.004),
+            ("g/O1/z", 0.121, -0.004),
+            ("h/scale", 0.15, 0.03),
+            ("h/twin2", 0.2, 0.05),
+            ("h/Pb1/x", 0.147, 0.004),
+            ("h/Pb1/uiso", 0.013, -0.003),
+            ("h/S1/y", 0.104, -0.004),
+            ("h/O1/z", 0.117, 0.004),
+        ],
+    );
+}
+
+/// A turning molecule of 60 atoms at the corner of a cube (Press & Hüller 1973; the harmonics of
+/// Kara & Kurki-Suonio, Acta Cryst. A37 (1981) 201).
+#[test]
+fn a_crystal_list_recovers_the_harmonics_of_a_shell() {
+    let indices = hkls(12).filter(|[h, k, l]| {
+        let is_unique = h >= k && k >= l;
+        is_unique && (h + k) % 2 == 0 && (k + l) % 2 == 0
+    });
+    let mut own = list(
+        ListKind::Crystal,
+        indices.map(|hkl| vec![single(hkl)]).collect(),
+    );
+    own.terms.truncate(1);
+    let mut phase = with_edges("g", "oxide.cif", [" 4.2", " 14.2"]);
+    phase.shells.insert(
+        "O1".into(),
+        Shell {
+            radius: 3.5,
+            order: 10,
+        },
+    );
+    own.phases = vec![phase];
+    recovers_from_a_file(
+        own,
+        &[
+            ("g/scale", 0.4, 0.05),
+            ("g/O1/radius", 3.54, 0.03),
+            ("g/O1/shell_4_0", 0.12, -0.12),
+            ("g/O1/shell_6_0", -0.3, 0.3),
+            ("g/O1/shell_8_0", 0.08, -0.08),
+            ("g/O1/shell_10_0", 0.4, -0.4),
+        ],
+    );
 }
 
 fn beside_a_pattern() -> Experiment {

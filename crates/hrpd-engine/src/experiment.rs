@@ -209,6 +209,22 @@ impl Part<'_> {
         }
     }
 
+    /// Conditions of the model, by the names that all patterns together have.
+    fn outside(&self, conditions: Vec<Condition>) -> impl Iterator<Item = Condition> {
+        conditions.into_iter().map(|condition| {
+            let terms = condition.terms.into_iter().map(|(local, c)| {
+                let mut names = self.names.iter();
+                let name = names.find(|(l, _)| *l == local);
+                (name.map_or(local, |(_, name)| name.clone()), c)
+            });
+            Condition {
+                terms: terms.collect(),
+                broken: self.say(condition.broken),
+                ..condition
+            }
+        })
+    }
+
     pub fn explain(&self, error: EngineError) -> EngineError {
         match self.alone {
             true => error,
@@ -474,22 +490,18 @@ impl<'a> Stack<'a> {
         let mut found = Vec::new();
         for part in &self.parts {
             let conditions = part.model.conditions(&part.local(params)?);
-            for condition in conditions.map_err(|error| part.explain(error))? {
-                let terms = condition.terms.into_iter().map(|(local, c)| {
-                    let mut names = part.names.iter();
-                    let name = names
-                        .find(|(l, _)| *l == local)
-                        .map(|(_, name)| name.clone());
-                    (name.unwrap_or(local), c)
-                });
-                found.push(Condition {
-                    terms: terms.collect(),
-                    broken: part.say(condition.broken),
-                    ..condition
-                });
-            }
+            let conditions = conditions.map_err(|error| part.explain(error))?;
+            found.extend(part.outside(conditions));
         }
         Ok(found)
+    }
+
+    /// See [`Model::mixtures`].
+    pub fn mixtures(&self) -> Vec<Condition> {
+        let parts = self.parts.iter();
+        parts
+            .flat_map(|part| part.outside(part.model.mixtures()))
+            .collect()
     }
 
     pub fn same_reflections(&self, other: &Self) -> bool {

@@ -1058,6 +1058,36 @@ fn constrained(
     (step, binding)
 }
 
+/// The nearest place to `values` that `constraints` leave, or near it when they leave none. Each
+/// value counts by the largest coefficient it has.
+pub(crate) fn nearest(values: &[f64], constraints: &[Constraint]) -> Vec<f64> {
+    let n = values.len();
+    let mut scale = vec![0.0f64; n];
+    for &(i, c) in constraints.iter().flat_map(|k| &k.terms) {
+        scale[i] = scale[i].max(c.abs());
+    }
+    let unit: Vec<f64> = (0..n * n)
+        .map(|k| f64::from(u8::from(k / n == k % n)))
+        .collect();
+    let rows: Vec<(Vec<f64>, f64)> = (constraints.iter())
+        .map(|constraint| {
+            let mut row = vec![0.0; n];
+            for &(i, c) in constraint.terms.iter().filter(|(_, c)| *c != 0.0) {
+                row[i] += c / scale[i];
+            }
+            (row, constraint.slack(values))
+        })
+        .collect();
+    let (step, _) = constrained(&unit, &vec![0.0; n], &rows);
+    let moved = values.iter().zip(step).zip(&scale);
+    moved
+        .map(|((value, step), scale)| match *scale > 0.0 {
+            true => value + step / scale,
+            false => *value,
+        })
+        .collect()
+}
+
 /// Covariance given that the combination `row` is exactly known.
 fn condition(covariance: &mut [f64], row: &[f64]) {
     let n = row.len();

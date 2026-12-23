@@ -4,14 +4,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain,
-    EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
-    FormFactor, Formula, FourierMoment, Harmonic, Image, Internal, Line, LineWavelength,
-    LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines,
-    MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments, Numerical, Offset,
-    Outcome, Params, PeakShape, Period, Phase, Pitschke, Plate, PulseShape, Quantity, RadialTerm,
-    Radiation, Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape,
-    SpectrumCurve, Split, State, Status, StrainComponent, Symmetric, Term, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
+    Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment, Harmonic, Image, Internal,
+    Line, LineRatio, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
+    ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
+    OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, Pitschke, Plate,
+    PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, SatelliteSize,
+    Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status, StrainComponent, StrainLaw,
+    Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple, Wavelength, Weighting,
+    initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -678,6 +680,31 @@ const CORRELATED: Case = Case {
     ..RIETVELD
 };
 
+const DIRECTED: Case = Case {
+    prepare: |setup| {
+        let laws = [
+            StrainLaw::Stretch([1, 1, 0]),
+            StrainLaw::Cosine([0, 0, 1]),
+            StrainLaw::H2k2,
+        ];
+        let parts = laws.map(|law| DirectedPart { law, start: 1.5e-3 });
+        let strain = DirectedStrain::new(0, &setup.phases[0], &parts, 0.0).unwrap();
+        setup.terms = vec![Arc::new(strain)];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/strain_variance1", 700.0),
+        ("g/strain_variance2", 250.0),
+        ("g/strain_variance3", 60.0),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// q is held: with p it only trades one form of the loss for another.
 const ROUGH: Case = Case {
     prepare: |setup| setup.terms = vec![Arc::new(Roughness { p: 0.4, q: 0.1 })],
@@ -790,6 +817,25 @@ const OWN_WAVELENGTH: Case = Case {
         ("g/b", 6.9987),
         ("g/c", 8.0013),
         ("pattern/wavelength", 1.5411),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// The lines come with twice the intensity that the second one has.
+const RATIO: Case = Case {
+    prepare: |setup| {
+        (LINE_WIDTHS.prepare)(setup);
+        setup.terms = vec![Arc::new(LineRatio { line: 1 })];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("pattern/ratio2", 0.25),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -1189,6 +1235,12 @@ const LEBAIL: Case = Case {
     ties: &[],
 };
 
+const LEBAIL_RATIO: Case = Case {
+    prepare: RATIO.prepare,
+    truth: RATIO.truth,
+    ..LEBAIL
+};
+
 const LEBAIL_LAB6: Case = Case {
     cif: "../../examples/LaB6.cif",
     truth: &LAB6_TRUTH,
@@ -1544,6 +1596,16 @@ fn correlated_strain_pulls_are_standard_normal() {
 }
 
 #[test]
+fn directed_strain_recovers_the_truth() {
+    recovers_the_truth(&DIRECTED);
+}
+
+#[test]
+fn directed_strain_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&DIRECTED, [0.432, 0.705, 1.316]);
+}
+
+#[test]
 fn a_written_group_recovers_the_truth() {
     recovers_the_truth(&WRITTEN);
 }
@@ -1852,6 +1914,21 @@ fn line_widths_pulls_are_standard_normal() {
 }
 
 #[test]
+fn the_ratio_of_two_lines_recovers_the_truth() {
+    recovers_the_truth(&RATIO);
+}
+
+#[test]
+fn an_extraction_recovers_the_ratio_of_two_lines() {
+    recovers_the_truth(&LEBAIL_RATIO);
+}
+
+#[test]
+fn pulls_of_the_ratio_of_two_lines_are_standard_normal() {
+    pulls_are_standard_normal(&RATIO, [0.432, 0.705, 1.316]);
+}
+
+#[test]
 fn a_wavelength_beside_one_that_stays_recovers_the_truth() {
     recovers_the_truth(&OWN_WAVELENGTH);
 }
@@ -1884,9 +1961,10 @@ fn widths_of_a_line_that_cannot_have_them_are_refused() {
     for line in [0, 2] {
         let mut setup = experiment.patterns[0].setup.clone();
         let wanted = format!("not for line {} of 2", line + 1);
-        let terms: [Arc<dyn Term>; 2] = [
+        let terms: [Arc<dyn Term>; 3] = [
             Arc::new(LineWidths { line }),
             Arc::new(LineWavelength { line }),
+            Arc::new(LineRatio { line }),
         ];
         for term in terms {
             setup.terms = vec![term];
@@ -1990,6 +2068,7 @@ fn magnetic(wave: [f64; 3], operations: &[&str], site: &str, moment: [[f64; 3]; 
             site: site.into(),
             image: "x,y,z".into(),
             form_factor: form_factor(),
+            multipoles: Vec::new(),
             moments: vec![FourierMoment { real, imaginary }],
             spherical: false,
         }]),
@@ -2037,6 +2116,88 @@ const ANTIFERROMAGNET: Case = Case {
         ("g/m/mx", 3.0),
         ("g/m/my", -2.0),
         ("g/m/mz", 4.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// The density of the moment is not the same in all directions.
+const MULTIPOLES: Case = Case {
+    prepare: |setup| {
+        (ANTIFERROMAGNET.prepare)(setup);
+        let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
+        let Moments::Atoms(atoms) = &mut magnetic.moments else {
+            unreachable!()
+        };
+        atoms[0].multipoles = vec![Multipole::Integral(RadialTerm {
+            weight: 1.0,
+            order: 2,
+            gaussians: [[3.0, 18.0], [4.0, 7.0], [1.2, 2.6]],
+            constant: 0.002,
+        })];
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/z", 0.31),
+        ("g/O1/y", 0.35),
+        ("g/m/mx", 3.0),
+        ("g/m/my", -2.0),
+        ("g/m/mz", 4.0),
+        ("g/m/multipole_2_0", 0.5),
+        ("g/m/multipole_2_2+", -0.3),
+        ("g/m/multipole_2_2-", 0.4),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// One electron in a mixture of d orbitals.
+const ORBITALS: Case = Case {
+    prepare: |setup| {
+        (ANTIFERROMAGNET.prepare)(setup);
+        let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
+        let Moments::Atoms(atoms) = &mut magnetic.moments else {
+            unreachable!()
+        };
+        let coefficient = |m, real| OrbitalCoefficient {
+            m,
+            real,
+            imaginary: None,
+        };
+        atoms[0].form_factor.curve = MagneticCurve::Orbitals(Box::new(Orbitals {
+            degree: 2,
+            radial: OrbitalRadial::Hydrogen {
+                shell: 3,
+                zeta: 4.0,
+            },
+            coefficients: vec![coefficient(0, 1.0), coefficient(2, 0.2)],
+            s: None,
+            axes: Some([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        }));
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/z", 0.31),
+        ("g/O1/y", 0.35),
+        ("g/m/mx", 3.0),
+        ("g/m/my", -2.0),
+        ("g/m/mz", 4.0),
+        ("g/m/zeta", 4.6),
+        ("g/m/orbital_2+", 0.5),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -2363,6 +2524,7 @@ const MODES: Case = Case {
                 site: "Pb1".into(),
                 images: images.map(String::from).to_vec(),
                 form_factor: form_factor(),
+                multipoles: Vec::new(),
                 modes: vec![mode([c, down, c, down], 3.0), mode([a, a, back, back], 2.0)],
             }]),
         });
@@ -2415,6 +2577,16 @@ const APART: Case = Case {
 #[test]
 fn antiferromagnet_recovers_the_truth() {
     recovers_the_truth(&ANTIFERROMAGNET);
+}
+
+#[test]
+fn multipoles_of_a_moment_recover_the_truth() {
+    recovers_the_truth(&MULTIPOLES);
+}
+
+#[test]
+fn an_orbital_with_a_moment_recovers_the_truth() {
+    recovers_the_truth(&ORBITALS);
 }
 
 #[test]
@@ -2641,4 +2813,106 @@ fn iterations_of_a_repeated_fit_count_together() {
     let rest = rietveld(&experiment, &whole.params, &Control::default()).unwrap();
     println!("{} then {}", whole.iterations, rest.iterations);
     assert!(whole.iterations > rest.iterations + 2);
+}
+
+fn mixed(share: [f64; 2], start: [f64; 2], refined: bool) -> Outcome {
+    let truth = [
+        ("g/scale", 1.0e-3),
+        ("g/a", 4.1569),
+        ("pattern/W", 0.003),
+        ("pattern/eta", share[0]),
+        ("pattern/eta_slope", share[1]),
+        ("pattern/background/0", 80.0),
+    ];
+    let case = Case {
+        cif: "../../examples/LaB6.cif",
+        prepare: |setup| {
+            let eta = [0.5, 0.0];
+            setup.shape = Some(PeakShape::Symmetric(Symmetric::PseudoVoigt { eta }, None));
+        },
+        truth: Vec::from(truth).leak(),
+        ..RIETVELD
+    };
+    let (experiment, params) = at_the_truth(&case);
+    let (experiment, mut params) =
+        with_start(&case, &(case.pattern)(&experiment, &params), Some(7));
+    for (name, value) in ["pattern/eta", "pattern/eta_slope"].into_iter().zip(start) {
+        let param = params.get_mut(name).unwrap();
+        param.value = value;
+        if !refined {
+            param.state = State::Fixed;
+        }
+    }
+    rietveld(&experiment, &params, &Control::default()).unwrap()
+}
+
+/// Peaks with a tail that the shape does not have: with a share far from 0 to 1, χ² has minima
+/// of its own, about 1 % above the lowest here.
+#[test]
+fn a_share_far_outside_a_mixture_does_not_keep_the_fit_there() {
+    let tailed = Case {
+        cif: "../../examples/LaB6.cif",
+        prepare: |setup| setup.axial = Some([0.02, 0.02]),
+        truth: &[
+            ("g/scale", 1.0e-3),
+            ("g/a", 4.1569),
+            ("pattern/W", 3.0e-4),
+            ("pattern/S_L", 0.06),
+            ("pattern/background/0", 80.0),
+        ],
+        ..RIETVELD
+    };
+    let (experiment, params) = at_the_truth(&tailed);
+    let measured = structural_truth(&experiment, &params);
+    let case = Case {
+        prepare: |setup| {
+            let eta = [0.5, 0.0];
+            setup.shape = Some(PeakShape::Symmetric(Symmetric::PseudoVoigt { eta }, None));
+        },
+        truth: &[
+            ("g/scale", 1.0e-3),
+            ("g/a", 4.1569),
+            ("pattern/U", 0.0),
+            ("pattern/V", 0.0),
+            ("pattern/W", 3.0e-4),
+            ("pattern/eta", 0.1),
+            ("pattern/eta_slope", 0.0),
+            ("pattern/background/0", 80.0),
+        ],
+        ..tailed
+    };
+    let ends = [[0.3, 0.0], [0.0, 0.04], [5.0, 0.0], [0.9, 0.01]].map(|share| {
+        let (experiment, mut params) = with_start(&case, &measured, Some(7));
+        let start = [("pattern/U", 0.0), ("pattern/V", 0.0)];
+        let share = [("pattern/eta", share[0]), ("pattern/eta_slope", share[1])];
+        for (name, value) in start.into_iter().chain(share) {
+            params.get_mut(name).unwrap().value = value;
+        }
+        let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        outcome.factors.chi2
+    });
+    println!("{ends:?}");
+    assert!(ends.iter().all(|end| (end / ends[0] - 1.0).abs() < 1.0e-4));
+}
+
+#[test]
+fn a_share_that_the_data_put_outside_a_mixture_is_found_and_told() {
+    let outcome = mixed([0.9, 0.004], [0.2, 0.0], true);
+    let found = ["pattern/eta", "pattern/eta_slope"].map(|name| fitted(&outcome, name));
+    println!("{found:?} {:?}", outcome.warnings);
+    assert!((found[0] - 0.9).abs() < 0.03 && (found[1] - 0.004).abs() < 5.0e-4);
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|w| w.contains("pattern/eta is above 1"))
+    );
+
+    let held = mixed([0.1, 0.004], [2.0, 0.0], false);
+    assert!(
+        held.warnings
+            .iter()
+            .any(|w| w.contains("pattern/eta is above 1"))
+    );
 }

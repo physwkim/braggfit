@@ -257,6 +257,11 @@ struct ListName {
     /// Adds what half the wavelength gives at 2h, 2k, 2l, times `pattern/half_wavelength`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     half_wavelength: bool,
+    /// The values are flipping ratios of polarized neutrons, spins along the field over spins
+    /// against it: `{"field": [0, 0, 1], "polarization": 0.95, "flipper": 0.98}`, the field along
+    /// a, b, c of the crystal, both shares 1 without them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flipping: Option<Value>,
     /// Leaves out what is below this many σ.
     #[serde(skip_serializing_if = "Option::is_none")]
     min_over_sigma: Option<f64>,
@@ -272,7 +277,8 @@ struct ListName {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum FormatName {
-    /// A reflection file of FullProf, whose third line says what the values are.
+    /// A reflection file of FullProf, whose third line says what the values are, or its list of
+    /// several phases and domains with `dim 3` on the second line.
     Fullprof,
     /// SHELX, h, k, l, F, σ in the format (3I4,2F8.2).
     Hklf3,
@@ -462,7 +468,7 @@ struct SetModel {
     /// agreement factors, a plot or an exported file. An empty list brings them back.
     excluded: Option<Vec<[f64; 2]>>,
     /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts, a
-    /// refinable wavelength, wavelength and widths of a further emission line, widths and shift of
+    /// refinable wavelength, wavelength, widths and intensity ratio of a further emission line, widths and shift of
     /// the magnetic lines of a phase, single reflections), `time_of_flight`, `energy_dispersive` and `intensities`;
     /// write out those that stay, as list_models shows them. `phase` in one is the position in the phases of
     /// the pattern, `line` that in its emission lines, both from 0. `overall_displacement` gives a
@@ -470,13 +476,17 @@ struct SetModel {
     /// exp(-2B sin²θ/λ²), below 0 where the atoms were given too much, and not to be told from the
     /// uiso of all atoms freed with it. `line_wavelength` gives the second line or a later one a
     /// wavelength of its own (`line` 1 is `pattern/wavelength2`), which stays where
-    /// `pattern/wavelength` moves the others. `smallest_spacing` leaves the reflections of a phase
+    /// `pattern/wavelength` moves the others, and `line_ratio` its intensity over that of the first
+    /// line, `pattern/ratio2`, in place of the ratio of their weights. `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and
     /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. A `form` of `correlated_strain`
     /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of
-    /// the component, with the symmetry of the phase. `time_of_flight` makes the
+    /// the component, with the symmetry of the phase. The parts of `directed_strain` add their
+    /// variances of Δd/d, `strain_variance1`, …, by the angle φ to a lattice vector (`stretch`
+    /// cos⁴ φ, `cosine` cos² φ), `uniform` or by the indices as in LaNi5 (`l4`, `h2k2_k2l2`,
+    /// `h2k2`); of `strain`, `correlated_strain` and `directed_strain` a phase takes one. `time_of_flight` makes the
     /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,
     /// excluded regions, bins, background points and plots are then times in µs. A pattern of
     /// angles gets one with its data, by load_data. `energy_dispersive` is the X-ray detector at the
@@ -486,7 +496,7 @@ struct SetModel {
     /// `pattern/spectrum/i` over `range` (keV), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
     /// twice, and `size_mm` is the radius of a cylinder or the thickness of a plate. A spectrum and
     /// coefficients have to cover the data. `intensities` is a list, loaded by load_data; here only
-    /// its `kind` and `half_wavelength` change. A list of a crystal takes `extinction` as the only
+    /// its `kind`, `half_wavelength` and `flipping` (the beam of flipping ratios) change. A list of a crystal takes `extinction` as the only
     /// other correction, whose model `anisotropic` has six coefficients; one of a powder takes
     /// absorption in a capillary and texture.
     corrections: Option<Vec<Value>>,
@@ -536,7 +546,8 @@ struct SetModel {
     /// from x towards y) and takes `real` and `imaginary` as {"size", "theta", "phi"} too; add it
     /// to the structure as shown, or take it away, to change between the two with the moment
     /// kept. `form_factor` is one as shown, an ion of a table file with c₂ of ⟨j₂⟩, or a curve of
-    /// one's own as pairs of sin θ/λ (Å⁻¹) and value that reach every magnetic reflection.
+    /// one's own as pairs of sin θ/λ (Å⁻¹) and value that reach every magnetic reflection, a
+    /// Slater density or orbitals; exponents zeta are in Å⁻¹. `multipoles` add to its density.
     /// Give those of the numbers that stay as list_models shows them.
     magnetic: Option<Value>,
     /// Waves of occupancy, position and moment along the phase in every pattern, as list_models

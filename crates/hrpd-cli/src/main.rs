@@ -408,7 +408,15 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
         }
     }
     for (member, fitted) in (project.snapshot().experiment.patterns.iter()).zip(&outcome.patterns) {
-        if IntensityList::of(&member.setup).is_some() {
+        let list = IntensityList::of(&member.setup);
+        if list.as_ref().is_some_and(|list| list.flipping.is_some()) {
+            println!(
+                "list {}: R(ratio) {:.3}%  wR(ratio) {:.3}%",
+                fitted.name,
+                100.0 * fitted.factors.rp,
+                100.0 * fitted.factors.rwp
+            );
+        } else if list.is_some() {
             println!(
                 "list {}: R(F²) {:.3}%  wR(F²) {:.3}%  R(F) {:.3}%",
                 fitted.name,

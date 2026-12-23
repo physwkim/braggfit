@@ -158,6 +158,7 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
         (Axis::Energy, "gain") => "",
         (_, "muR" | "m" | "S_L" | "H_L" | "half_wavelength") => "",
         _ if name == "wavelength" || numbered(name, "wavelength") => "angstrom",
+        _ if numbered(name, "ratio") => "",
         _ if plain.iter().any(|start| name.starts_with(start)) => "",
         _ => return None,
     })
@@ -179,6 +180,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             _ if name.ends_with("_mixing") => "",
             _ if digits("s", 3) => "1e-8/angstrom^4",
             _ if name.starts_with("size_") || name.starts_with("satellite_size") => "1e-3/angstrom",
+            _ if name.starts_with("strain_variance") => "1e-8",
             _ if name.starts_with("strain") && name.contains('_') => "",
             _ if name.starts_with("strain") => "1e-4",
             _ => return None,
@@ -187,7 +189,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let wave = of_atom.split_once('_').map_or(of_atom, |(name, _)| name);
     let two = |letter: &str| numbered(of_atom, letter) && of_atom.len() == letter.len() + 2;
     Some(match wave {
-        "x" | "y" | "z" | "occ" | "shell" => "",
+        "x" | "y" | "z" | "occ" | "shell" | "multipole" => "",
         "radius" => "angstrom",
         "uiso" => ANGSTROM2,
         "mx" | "my" | "mz" | "ix" | "iy" | "iz" | "size" | "isize" => MOMENT,

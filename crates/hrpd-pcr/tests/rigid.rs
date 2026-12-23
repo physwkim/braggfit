@@ -1,3 +1,4 @@
+use hrpd_engine::{Internal, Link};
 use hrpd_pcr::{Options, Pcr, convert_with};
 
 const BODIES: &str = include_str!("data/rigid-bodies.pcr");
@@ -246,4 +247,201 @@ fn a_marker_scatters_nothing() {
     assert_eq!(p.numbers("Zm1", 0)[..3], plain.numbers("Zm1", 0)[..3]);
     assert_eq!(p.entry("Zm1/occ")["value"].as_float(), Some(0.0));
     assert_eq!(p.toml["phase"], plain.toml["phase"]);
+}
+
+/// The places that the Z-matrix gives, with the values that are parameters in place.
+fn drawn(p: &Project, changes: &[(&str, f64)]) -> Vec<(String, Vector)> {
+    let body = &p.toml["body"][0];
+    let labels: Vec<&str> = (body["atoms"].as_array().unwrap().iter())
+        .map(|label| label.as_str().unwrap())
+        .collect();
+    let links = body["z_matrix"].as_array().unwrap().iter().enumerate();
+    let links = links.map(|(i, line)| {
+        let name = match labels[i] {
+            "" => i.to_string(),
+            label => label.to_owned(),
+        };
+        let value = |item: &str| {
+            let name = format!("{name}/{item}");
+            let change = changes.iter().find(|(changed, _)| *changed == name);
+            change.map_or_else(|| line[item].as_float().unwrap(), |(_, value)| *value)
+        };
+        let to = |k: usize| line["to"][k].as_integer().unwrap() as usize;
+        match i {
+            0 => Link::First,
+            1 => Link::Second {
+                distance: value("distance"),
+            },
+            2 => Link::Third {
+                distance: value("distance"),
+                to: to(0),
+                angle: value("angle"),
+            },
+            _ => Link::Further {
+                distance: value("distance"),
+                angle: value("angle"),
+                torsion: value("torsion"),
+                to: [to(0), to(1), to(2)],
+            },
+        }
+    });
+    let places = Internal::ZMatrix(links.collect()).cartesian().unwrap();
+    let placed = labels.iter().map(|label| label.to_string()).zip(places);
+    placed.filter(|(label, _)| !label.is_empty()).collect()
+}
+
+/// Whether the Z-matrix has the shape that the places in the crystal have.
+#[track_caller]
+fn has_the_shape(places: &[(String, Vector)], p: &Project) {
+    let minus = |a: Vector, b: Vector| std::array::from_fn(|k| b[k] - a[k]);
+    for (a, x) in places {
+        for (b, y) in places {
+            near(length(minus(*x, *y)), p.distance(a, b));
+        }
+    }
+    let at = |name: &str| places.iter().find(|(label, _)| label == name).unwrap().1;
+    let hand = |x: Vector, y: Vector, z: Vector| dot(cross(x, y), z);
+    let names = ["Ma2", "Ma3", "Hs1", "Hs2", "Hc1"];
+    for k in 0..3 {
+        let [a, b, c] = [names[k], names[k + 1], names[k + 2]];
+        let own = hand(
+            minus(at("Ma1"), at(a)),
+            minus(at("Ma1"), at(b)),
+            minus(at("Ma1"), at(c)),
+        );
+        near(
+            own,
+            hand(
+                p.between("Ma1", a),
+                p.between("Ma1", b),
+                p.between("Ma1", c),
+            ),
+        );
+    }
+}
+
+const SATELLITE: &str =
+    "0.90000  1.10000  0.70000  0.00000  0.00000  0.00000  0.00000  2.00000    0    0
+         0.00     0.00     0.00";
+
+/// With numbers left for more parameters.
+fn coded() -> String {
+    let count = "      21    !Number";
+    with(BODIES, count, "      24    !Number")
+}
+
+#[test]
+fn a_cartesian_coordinate_in_a_satellite_is_refined() {
+    let place = |x: f64, y: f64, z: f64| {
+        let new = format!(
+            "{x:7.5} {y:8.5} {z:8.5}  0.00000  0.00000  0.00000 25.00000  2.00000    0    1
+       221.00   231.00   241.00"
+        );
+        attempt(&with(&coded(), SATELLITE, &new)).unwrap()
+    };
+    let (p, moved) = (place(0.3, -0.4, 0.8), place(-0.2, 0.5, -0.6));
+    has_the_shape(&drawn(&p, &[]), &p);
+    let free: Vec<&str> = (p.toml["parameters"].as_table().unwrap().keys())
+        .filter_map(|name| name.strip_prefix("Molecules/Ma/"))
+        .filter(|name| name.ends_with("distance") && !name.starts_with("Hs"))
+        .collect();
+    let value = |name: &str| {
+        moved.entry(&format!("Ma/{name}"))["value"]
+            .as_float()
+            .unwrap()
+    };
+    let changes: Vec<_> = free.iter().map(|name| (*name, value(name))).collect();
+    assert_eq!(changes.len(), 4, "{free:?}");
+    has_the_shape(&drawn(&p, &changes), &moved);
+}
+
+#[test]
+fn an_angle_beside_the_turn_of_its_satellite_is_refined() {
+    let old = "       101.00   111.00     0.00     0.00     0.00     0.00   121.00";
+    let text = with(
+        BODIES,
+        old,
+        &old.replace(
+            "  0.00     0.00     0.00     0.00",
+            "231.00     0.00     0.00     0.00",
+        ),
+    );
+    let p = attempt(&text).unwrap();
+    has_the_shape(&drawn(&p, &[]), &p);
+    let moved = with(
+        &text,
+        "20.00000  0.00000  0.00000  0.00000 15.00000",
+        "50.00000  0.00000  0.00000  0.00000 40.00000",
+    );
+    let moved = attempt(&moved).unwrap();
+    let names = p.toml["parameters"].as_table().unwrap().keys();
+    let names: Vec<&str> = (names.filter_map(|name| name.strip_prefix("Molecules/Ma/")))
+        .filter(|name| name.ends_with("/torsion") && !name.starts_with("Ma3"))
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&"Hs1/torsion"));
+    let value = |name: &str| {
+        moved.entry(&format!("Ma/{name}"))["value"]
+            .as_float()
+            .unwrap()
+    };
+    let changes: Vec<_> = names.iter().map(|name| (*name, value(name))).collect();
+    has_the_shape(&drawn(&p, &changes), &moved);
+}
+
+#[test]
+fn a_cartesian_coordinate_in_a_body_with_satellites_is_refined() {
+    let place = |x: f64, y: f64, z: f64| {
+        let text = with(
+            BODIES,
+            "0.12000  0.30000  0.00000    0    0",
+            "0.12000  0.30000  0.00000    1    1",
+        );
+        let text = with(
+            &text,
+            "1.25000  0.00000  0.00000\n        71.00     0.00     0.00",
+            "0.00000  0.00000  1.25000\n         0.00     0.00    71.00",
+        );
+        let text = with(
+            &text,
+            "1.35000  2.10000  0.50000\n         0.00    81.00    91.00",
+            &format!("{x:.5} {y:.5} {z:.5}\n       101.00    81.00    91.00"),
+        );
+        attempt(&text).unwrap()
+    };
+    let (p, moved) = (place(1.1, 0.6, -0.7), place(-0.9, -0.8, 0.4));
+    has_the_shape(&drawn(&p, &[]), &p);
+    let names = p.toml["parameters"].as_table().unwrap().keys();
+    let names: Vec<&str> = (names.filter_map(|name| name.strip_prefix("Molecules/Ma/")))
+        .filter(|name| name.ends_with("/distance") && !name.starts_with("Hs"))
+        .collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    let value = |name: &str| {
+        moved.entry(&format!("Ma/{name}"))["value"]
+            .as_float()
+            .unwrap()
+    };
+    let changes: Vec<_> = names.iter().map(|name| (*name, value(name))).collect();
+    let moved_places = drawn(&p, &changes);
+    let of = |label: &str| moved_places.iter().find(|(l, _)| l == label).unwrap().1;
+    let gap: Vector = std::array::from_fn(|k| of("Ma3")[k] - of("Ma2")[k]);
+    near(length(gap), moved.distance("Ma2", "Ma3"));
+    near(length(of("Ma3")), moved.distance("Ma1", "Ma3"));
+}
+
+#[test]
+fn x_and_y_with_one_number_are_one_distance() {
+    let place = |x: f64| {
+        let y = -2.0 * x;
+        let new = format!(
+            "{x:7.5} {y:8.5}  0.80000  0.00000  0.00000  0.00000 25.00000  2.00000    0    1
+       220.50  -221.00     0.00"
+        );
+        attempt(&with(&coded(), SATELLITE, &new)).unwrap()
+    };
+    let (p, moved) = (place(-0.3), place(-0.5));
+    has_the_shape(&drawn(&p, &[]), &p);
+    assert!(p.entry("Ma/Hc1/distance").get("refine").is_some());
+    let value = moved.entry("Ma/Hc1/distance")["value"].as_float().unwrap();
+    has_the_shape(&drawn(&p, &[("Hc1/distance", value)]), &moved);
 }

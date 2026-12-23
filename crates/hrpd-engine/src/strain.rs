@@ -18,6 +18,11 @@ const UNIT: f64 = 1.0e-8;
 /// Indices up to this one stand for all directions where a width must not be negative.
 const GRID: i32 = 4;
 
+/// The indices of an equivalent reflection.
+pub(crate) fn image(hkl: [f64; 3], rotation: &Rotation) -> [f64; 3] {
+    std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(rotation[i][j])).sum())
+}
+
 /// Coefficients of h^H k^K l^L by [H, K, L].
 type Polynomial = BTreeMap<[u8; 3], f64>;
 
@@ -291,23 +296,38 @@ impl Term for Strain {
         let sum: f64 = s.iter().zip(&quartics).map(|(a, b)| a * b).sum();
         let slopes = quartics.iter().map(|x| UNIT * x).collect();
         let is_signed = mixing[0] == 0.0;
-        Some(widths(ray, UNIT * sum, slopes, mixing[0], is_signed))
+        Some(widths(
+            ray,
+            (UNIT * sum, [0.0; 6]),
+            slopes,
+            mixing[0],
+            is_signed,
+        ))
     }
 }
 
-/// Those of a `variance` of 1/d² (Å⁻⁴) with its `slopes` by the parameters before the mixing.
-fn widths(ray: &Ray, variance: f64, mut slopes: Vec<f64>, mixing: f64, is_signed: bool) -> Widths {
+/// Those of a variance of 1/d² (Å⁻⁴), given with its slopes by the cell, and its `slopes` by the
+/// parameters before the mixing.
+fn widths(
+    ray: &Ray,
+    (variance, mut by_cell): (f64, [f64; 6]),
+    mut slopes: Vec<f64>,
+    mixing: f64,
+    is_signed: bool,
+) -> Widths {
     let (q, q_by_cell) = Metric::new(ray.cell).q_squared(ray.hkl);
     let theta = (0.5 * ray.two_theta).to_radians();
     // d(2θ) = tan θ d(1/d²) / (1/d²)
     let per_q = theta.tan().to_degrees() / q;
     let mut total = variance * per_q * per_q;
-    slopes.iter_mut().for_each(|by| *by *= per_q * per_q);
+    let all = slopes.iter_mut().chain(&mut by_cell);
+    all.for_each(|by| *by *= per_q * per_q);
     // Between the directions of the conditions the variance may dip below zero, and by rounding at
     // their border.
     if total < 0.0 && !(is_signed && variance < -UNIT * SLACK * q * q) {
         total = 0.0;
         slopes.fill(0.0);
+        by_cell.fill(0.0);
     }
     // d(tan θ)/d(2θ) / tan θ, per degree
     let by_angle = 1.0_f64.to_radians() / (2.0 * theta.sin() * theta.cos());
@@ -315,7 +335,7 @@ fn widths(ray: &Ray, variance: f64, mut slopes: Vec<f64>, mixing: f64, is_signed
         value,
         by_two_theta: power * value * by_angle,
         by_wavelength: 0.0,
-        by_cell: q_by_cell.map(|by| -power * value * by / q),
+        by_cell: std::array::from_fn(|i| by_total * by_cell[i] - power * value * q_by_cell[i] / q),
         by_parameters: (slopes.iter().map(|by| by_total * by))
             .chain([by_mixing])
             .collect(),
@@ -406,9 +426,7 @@ impl CorrelatedStrain {
         let point = [1.0, std::f64::consts::PI, std::f64::consts::E];
         let own = forms(point);
         for rotation in phase.structure.space_group.rotations() {
-            let image: [f64; 3] =
-                std::array::from_fn(|j| (0..3).map(|i| point[i] * f64::from(rotation[i][j])).sum());
-            let turned = forms(image);
+            let turned = forms(image(point, rotation));
             for (i, j) in pairs(own.len()).chain((0..own.len()).map(|i| (i, i))) {
                 let size = (own[i] * own[j]).abs().max((turned[i] * turned[j]).abs());
                 if (own[i] * own[j] - turned[i] * turned[j]).abs() > 1.0e-6 * size {
@@ -542,7 +560,184 @@ impl Term for CorrelatedStrain {
         let (mixing, own) = values.split_last()?;
         let (variance, mut slopes) = self.variance(&forms, own);
         slopes.iter_mut().for_each(|by| *by *= UNIT);
-        Some(widths(ray, UNIT * variance, slopes, *mixing, false))
+        Some(widths(
+            ray,
+            (UNIT * variance, [0.0; 6]),
+            slopes,
+            *mixing,
+            false,
+        ))
+    }
+}
+
+/// How the spread of Δd/d depends on the direction or the indices of a reflection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrainLaw {
+    /// The same everywhere.
+    Uniform,
+    /// The lattice is stretched along this vector: Δd/d goes with cos² of the angle φ to it.
+    /// FullProf Manual, strain models 3 and 4 with the diagonals of the a b plane.
+    Stretch([i32; 3]),
+    /// Δd/d goes with cos φ. FullProf Manual, strain model 7.
+    Cosine([i32; 3]),
+    /// The variance goes with l⁴ / (h² + k² + l²). This one and the next two, with
+    /// [`Self::Uniform`], are strain model 9 as the FullProf Manual prints it, after Thompson,
+    /// Reilly & Hastings, J. Less-Common Met. 129 (1987) 105 for LaNi₅.
+    #[serde(rename = "l4")]
+    L4,
+    /// (h²k² + k²l²) / (h² + k² + l²)
+    #[serde(rename = "h2k2_k2l2")]
+    H2k2K2l2,
+    /// h²k² / (h² + k² + l²)
+    #[serde(rename = "h2k2")]
+    H2k2,
+}
+
+impl StrainLaw {
+    /// The variance of Δd/d for one unit of the parameter, with its slopes by the cell.
+    fn value(self, hkl: [f64; 3], metric: &Metric) -> (f64, [f64; 6]) {
+        let [h2, k2, l2] = hkl.map(|i| i * i);
+        let by_indices = |x: f64| (x / (h2 + k2 + l2), [0.0; 6]);
+        match self {
+            Self::Uniform => (1.0, [0.0; 6]),
+            Self::Stretch(axis) => {
+                let (square, by_cell) = metric.cosine_squared(axis, hkl);
+                (square * square, by_cell.map(|by| 2.0 * square * by))
+            }
+            Self::Cosine(axis) => metric.cosine_squared(axis, hkl),
+            Self::L4 => by_indices(l2 * l2),
+            Self::H2k2K2l2 => by_indices(h2 * k2 + k2 * l2),
+            Self::H2k2 => by_indices(h2 * k2),
+        }
+    }
+}
+
+/// One of the independent parts of a [`DirectedStrain`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectedPart {
+    pub law: StrainLaw,
+    /// Standard deviation of Δd/d to start from, where the factor of the law is 1.
+    pub start: f64,
+}
+
+/// Strain whose variances add up, each with a direction of its own. Counted from 1,
+/// `<phase>/strain_varianceI` are the variances of Δd/d in units of 10⁻⁸; `<phase>/strain_mixing`
+/// is as in [`Strain`].
+///
+/// Where the symmetry turns the axis, the crystallites with each of its images contribute to the
+/// same peak, whose variance is the mean of theirs.
+#[derive(Debug)]
+pub struct DirectedStrain {
+    spec: TermSpec,
+    phase: usize,
+    name: String,
+    rotations: Vec<Rotation>,
+    parts: Vec<DirectedPart>,
+    mixing: f64,
+}
+
+impl DirectedStrain {
+    /// `index` is the position of `phase` in [`crate::Setup::phases`].
+    pub fn new(
+        index: usize,
+        phase: &Phase,
+        parts: &[DirectedPart],
+        mixing: f64,
+    ) -> Result<Self, EngineError> {
+        let refuse = |reason: &str| {
+            let text = format!("{}: the directed strain {reason}", phase.name);
+            Err(EngineError::Unsupported(text))
+        };
+        if parts.is_empty() || !(0.0..=1.0).contains(&mixing) {
+            return refuse("needs a part and a mixing between 0 and 1");
+        }
+        for (i, DirectedPart { law, start }) in parts.iter().enumerate() {
+            if matches!(
+                law,
+                StrainLaw::Stretch([0, 0, 0]) | StrainLaw::Cosine([0, 0, 0])
+            ) {
+                return refuse("cannot have the axis 0 0 0");
+            }
+            if !(*start >= 0.0 && start.is_finite()) {
+                return refuse("needs starts of 0 or more");
+            }
+            if parts[..i].iter().any(|before| before.law == *law) {
+                return refuse("has the same law twice");
+            }
+        }
+        Ok(Self {
+            spec: TermSpec::DirectedStrain {
+                phase: index,
+                parts: parts.to_vec(),
+                mixing,
+            },
+            phase: index,
+            name: phase.name.clone(),
+            rotations: phase.structure.space_group.rotations().to_vec(),
+            parts: parts.to_vec(),
+            mixing,
+        })
+    }
+}
+
+impl Term for DirectedStrain {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(self.spec.clone())
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let part = |(i, part): (usize, &DirectedPart)| Parameter {
+            limits: [0.0, f64::INFINITY],
+            ..Parameter::new(
+                &format!("{}/strain_variance{}", self.name, i + 1),
+                part.start * part.start / UNIT,
+            )
+        };
+        let mixing = Parameter {
+            limits: [0.0, 1.0],
+            ..Parameter::new(&format!("{}/strain_mixing", self.name), self.mixing)
+        };
+        let parts = self.parts.iter().enumerate().map(part);
+        parts.chain([mixing]).collect()
+    }
+
+    fn sample(&self, ray: &Ray, values: &[f64], _is_resolved: bool) -> Option<Sample> {
+        Some(Sample {
+            strain: Breadths::of(&self.widths(ray, values)?),
+            ..Sample::default()
+        })
+    }
+
+    fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
+        if ray.phase != self.phase {
+            return None;
+        }
+        let (mixing, own) = values.split_last()?;
+        let metric = Metric::new(ray.cell);
+        let (q, q_by_cell) = metric.q_squared(ray.hkl);
+        // Δ(1/d²) = -2 (1/d²) Δd/d
+        let unit = 4.0 * q * q * UNIT / self.rotations.len() as f64;
+        let mut variance = 0.0;
+        let mut by_cell = [0.0; 6];
+        let mut slopes = Vec::with_capacity(own.len());
+        for (part, value) in self.parts.iter().zip(own) {
+            let mut mean = 0.0;
+            for rotation in &self.rotations {
+                let (factor, factor_by_cell) = part.law.value(image(ray.hkl, rotation), &metric);
+                mean += factor;
+                for (by, slope) in by_cell.iter_mut().zip(factor_by_cell) {
+                    *by += unit * value * slope;
+                }
+            }
+            variance += unit * value * mean;
+            slopes.push(unit * mean);
+        }
+        for (by, q_by) in by_cell.iter_mut().zip(q_by_cell) {
+            *by += 2.0 * variance * q_by / q;
+        }
+        Some(widths(ray, (variance, by_cell), slopes, *mixing, false))
     }
 }
 
@@ -626,10 +821,6 @@ pub(crate) mod tests {
             class("m-3", &[TWO_A, TWO_B, THREE_R], CUBIC, 24, 2),
             class("m-3m", &[FOUR, THREE_R], CUBIC, 48, 2),
         ]
-    }
-
-    pub(crate) fn image(hkl: [f64; 3], rotation: &Rotation) -> [f64; 3] {
-        std::array::from_fn(|j| (0..3).map(|i| hkl[i] * f64::from(rotation[i][j])).sum())
     }
 
     /// Molien's formula: the mean over the rotations of the character of their action on the
@@ -943,6 +1134,106 @@ pub(crate) mod tests {
         assert!(holds(&[0.0, 0.0, 0.0, -0.9, -0.9, -0.9, 0.0]));
         let two = correlated(&phase, &lengths(&phase, 1.0e-3)[..2]);
         assert!(two.conditions(&[9.0, 14.0, -1.0, 0.0]).is_empty());
+    }
+
+    fn directed(phase: &Phase, laws: &[StrainLaw]) -> DirectedStrain {
+        let part = |&law| DirectedPart { law, start: 1.0e-3 };
+        let parts: Vec<DirectedPart> = laws.iter().map(part).collect();
+        DirectedStrain::new(0, phase, &parts, 0.5).unwrap()
+    }
+
+    #[test]
+    fn a_directed_strain_matches_finite_differences() {
+        let laws = [
+            StrainLaw::Uniform,
+            StrainLaw::Stretch([1, 1, 0]),
+            StrainLaw::Cosine([1, 0, 2]),
+            StrainLaw::L4,
+            StrainLaw::H2k2K2l2,
+            StrainLaw::H2k2,
+        ];
+        let strain = directed(&phase("general.cif"), &laws);
+        for mixing in [0.0, 0.3, 1.0] {
+            let values = [9.0, 140.0, 50.0, 2.0, 3.0, 4.0, mixing];
+            let widths = |ray: &Ray, v: &[f64]| strain.widths(ray, v).unwrap();
+            check_at("variance", &RAY, &values, &|r, v| widths(r, v).variance);
+            check_at("lorentzian", &RAY, &values, &|r, v| widths(r, v).lorentzian);
+        }
+    }
+
+    /// Mean of cos² over the six directions of ⟨100⟩ is 1/3, that of cos⁴ is Σ nᵢ⁴ / 3; the laws
+    /// of the indices are those of one reflection where the symmetry leaves h², k² and l².
+    #[test]
+    fn a_directed_strain_is_the_mean_over_the_equivalent_axes() {
+        let cubic = phase("fluorite.cif");
+        let at = |phase: &Phase, law, hkl: [f64; 3]| {
+            let ray = Ray {
+                hkl,
+                cell: phase.cell(),
+                two_theta: 60.0,
+                ..RAY
+            };
+            let widths = directed(phase, &[law]).widths(&ray, &[1.0, 0.0]).unwrap();
+            let per_strain = 2.0 * 30.0_f64.to_radians().tan().to_degrees();
+            widths.variance.value / (1.0e-8 * per_strain * per_strain)
+        };
+        for hkl in [[2.0, 0.0, 0.0], [1.0, 1.0, 1.0], [5.0, 3.0, 1.0]] {
+            let square: f64 = hkl.iter().map(|x| x * x).sum();
+            let fourth: f64 = hkl.iter().map(|x| x.powi(4)).sum();
+            let axis = [0, 0, 1];
+            for (law, expected) in [
+                (StrainLaw::Uniform, 1.0),
+                (StrainLaw::Cosine(axis), 1.0 / 3.0),
+                (StrainLaw::Stretch(axis), fourth / square.powi(2) / 3.0),
+            ] {
+                let found = at(&cubic, law, hkl);
+                assert!((found - expected).abs() < 1e-12, "{law:?} {hkl:?} {found}");
+            }
+        }
+        let general = phase("general.cif");
+        for (law, expected) in [
+            (StrainLaw::L4, 81.0 / 14.0),
+            (StrainLaw::H2k2K2l2, 40.0 / 14.0),
+            (StrainLaw::H2k2, 4.0 / 14.0),
+        ] {
+            let found = at(&general, law, [1.0, 2.0, 3.0]);
+            assert!((found - expected).abs() < 1e-12, "{law:?} {found}");
+        }
+    }
+
+    /// Stretched along a, 1/d² loses 2 Δa/a h²/a².
+    #[test]
+    fn a_stretch_along_an_axis_is_the_spread_of_its_length() {
+        let phase = phase("general.cif");
+        let lengths = correlated(&phase, &lengths(&phase, 1.0e-3)[..1]);
+        let stretch = directed(&phase, &[StrainLaw::Stretch([1, 0, 0])]);
+        for hkl in [[1.0, 2.0, 3.0], [2.0, 0.0, 1.0]] {
+            let ray = Ray {
+                hkl,
+                cell: phase.cell(),
+                two_theta: 60.0,
+                ..RAY
+            };
+            let x = lengths.widths(&ray, &[7.0, 0.3]).unwrap();
+            let y = stretch.widths(&ray, &[49.0, 0.3]).unwrap();
+            assert!((x.variance.value / y.variance.value - 1.0).abs() < 1e-12);
+            assert!((x.lorentzian.value / y.lorentzian.value - 1.0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_directed_strain_needs_an_axis_and_different_laws() {
+        let phase = phase("general.cif");
+        let refused = |laws: &[StrainLaw], start: f64, mixing: f64| {
+            let part = |&law| DirectedPart { law, start };
+            let parts: Vec<DirectedPart> = laws.iter().map(part).collect();
+            DirectedStrain::new(0, &phase, &parts, mixing).is_err()
+        };
+        let one = [StrainLaw::Uniform];
+        assert!(!refused(&one, 0.0, 0.0));
+        assert!(refused(&[], 0.0, 0.0) && refused(&one, -1.0, 0.0) && refused(&one, 0.0, 1.1));
+        assert!(refused(&[StrainLaw::Cosine([0; 3])], 0.0, 0.0));
+        assert!(refused(&[StrainLaw::L4, StrainLaw::L4], 0.0, 0.0));
     }
 
     #[test]
