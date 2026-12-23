@@ -1904,13 +1904,9 @@ fn contribution(
         Vec::new()
     };
     let cell = coded(lines, "cell", Cell::LABELS)?;
-    // Older files have no S_L and D_L with Npr = 7 either.
-    let (labels, optional) = if npr == 7 {
-        (Shape::LABELS, 2)
-    } else {
-        (&Shape::LABELS[..6], 0)
-    };
-    let values = lines.numbers("preferred orientation", labels, optional)?;
+    // Older files have no S_L and D_L with Npr = 7 either. With another function they are read for
+    // the resolution file, which can make it 7.
+    let values = lines.numbers("preferred orientation", Shape::LABELS, 2)?;
     let count = values.item.len();
     if count == 7 {
         return Err(Issue::new(values.line, "D_L", "missing after S_L"));
@@ -1919,7 +1915,7 @@ fn contribution(
         lines,
         values.line,
         "preferred orientation",
-        &labels[..count],
+        &Shape::LABELS[..count],
     )?;
     let shape = join(values, codes, lines);
     let axial = count == 8;

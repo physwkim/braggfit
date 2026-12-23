@@ -174,7 +174,7 @@ pub fn spacing_of_cell(setting: &Setting, limit: f64) -> Option<f64> {
         let shifts = setting.pattern.shifts;
         let [zero, cosine, sine] = [shifts.zero, shifts.sycos, shifts.sysin].map(value);
         let wavelength = setting.wavelength()?;
-        let is_about_axis = setting.shifts_about_an_axis();
+        let is_about_axis = setting.shifts_about_an_axis;
         let angle = move |d: f64| 2.0 * (wavelength / (2.0 * d)).min(1.0).asin();
         Box::new(move |d| {
             let own = angle(d);
