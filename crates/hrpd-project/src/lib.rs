@@ -137,7 +137,8 @@ impl Snapshot {
         match self.no_data {
             false => Ok(()),
             true => Err(ProjectError::Refused(format!(
-                "{what} needs data, and there are none: add [data] to the input and open it again"
+                "{what} needs data, and there are none: add [data] to the input and open it again, \
+                 or start a new refinement with them"
             ))),
         }
     }

@@ -54,7 +54,9 @@ use crate::{Created, Opened, Server, Source, create, read_pcr};
 struct NewProject {
     /// Files of 2theta, intensity and optional sigma, or of an area detector (NXazint1d, HDF5).
     /// Several are refined together; a series of measurements that are fitted one by one is for
-    /// run_sequence.
+    /// run_sequence. Without any there is only the model: export of `simulated` with steps writes
+    /// data of it, and nothing can be refined or saved as a project.
+    #[serde(default)]
     patterns: Vec<PathBuf>,
     /// The frame of the NXazint1d files with more than one, from 1; run_sequence does the others.
     frame: Option<usize>,
@@ -1618,7 +1620,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Open a saved project (.h5 or .json) or an input file of hrpd (.toml), in the place of what is open; refused while that has unsaved changes. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
+        description = "Open a saved project (.h5 or .json) or an input file of hrpd (.toml), in the place of what is open; refused while that has unsaved changes. An input without [data] gives a model to simulate data of or to search with a list of intensities. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
     )]
     async fn open_project(
         &self,

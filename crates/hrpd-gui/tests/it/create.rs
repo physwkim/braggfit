@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use egui::{Key, Modifiers};
 use hrpd_engine::Experiment;
 use hrpd_project::create::Instrument;
+use hrpd_project::{Simulation, Steps};
 
 use crate::common::{folder, input};
 use crate::pictures::{SMALL, no_clash};
@@ -71,7 +72,7 @@ fn it_refines_as_an_input_of_the_same_content_does() {
     screen.picture("new-nothing-open");
     by_key(&mut screen);
     screen.until("what is missing", |s| {
-        s.sees("Missing: data, wavelength, radiation, polarization, sampling")
+        s.sees("Missing: data or a structure, wavelength, radiation, polarization, sampling")
     });
     screen.picture("new-empty");
     no_clash(&screen);
@@ -123,6 +124,63 @@ fn it_refines_as_an_input_of_the_same_content_does() {
 }
 
 #[test]
+fn a_model_without_data_is_made_and_simulated() {
+    let there = folder("bare");
+    input(&there);
+    let mut screen = Screen::new("bare-window", None);
+    by_key(&mut screen);
+    screen.pick(&there.join("g.cif"));
+    screen.click("Choose CIF files…");
+    screen.until("structure", |s| {
+        s.sees("Missing: wavelength, radiation, polarization")
+    });
+    screen.typed("Wavelength", "1.2");
+    screen.click("X-rays");
+    screen.click("Fraction");
+    screen.typed("Polarized fraction", "0.5");
+    screen.until("nothing needed", |s| !s.sees("Missing:"));
+    screen.picture("new-bare");
+    no_clash(&screen);
+    screen.click("Create");
+    screen.until("project", |s| !s.session().view().rows.is_empty());
+    screen.settle();
+    assert!(!screen.session().view().snapshot.has_data());
+
+    screen.tool("Simulated data");
+    screen.click("Write data for pattern…");
+    screen.until("steps", |s| s.sees("as there are no data"));
+    for (field, text) in [("from", "10"), ("to", "40"), ("step", "0.02")] {
+        screen.typed(&format!("{field} of the simulation"), text);
+    }
+    screen.settle();
+    screen.picture("simulated-bare");
+    no_clash(&screen);
+    let made = there.join("made.xye");
+    screen.pick(&made);
+    screen.click("Write data for pattern…");
+    screen.until("simulated data", |s| s.sees("made.xye"));
+
+    let bare = there.join("bare.toml");
+    let text = "[instrument]\nwavelength = 1.2\npolarization = 0.5\n\
+                [[phase]]\nname = \"g\"\ncif = \"g.cif\"\n";
+    std::fs::write(&bare, text).unwrap();
+    let project = hrpd_cli::read(hrpd_mcp::Source::File(&bare))
+        .unwrap()
+        .project;
+    let asked = Simulation {
+        seed: 1,
+        counts: None,
+        steps: Some(Steps {
+            from: 10.0,
+            to: 40.0,
+            step: 0.02,
+        }),
+    };
+    let same = hrpd_mcp::simulate::simulated(&project, None, None, asked).unwrap();
+    assert_eq!(std::fs::read_to_string(made).unwrap(), same.text());
+}
+
+#[test]
 fn a_saved_instrument_is_picked_again_with_its_gaps() {
     let there = folder("again");
     input(&there);
@@ -147,7 +205,9 @@ fn a_saved_instrument_is_picked_again_with_its_gaps() {
     by_key(&mut screen);
     screen.click("Choose a saved one");
     screen.click("half known");
-    screen.until("read", |s| s.sees("Missing: data, wavelength, sampling"));
+    screen.until("read", |s| {
+        s.sees("Missing: data or a structure, wavelength, sampling")
+    });
     screen.picture("new-instrument-picked");
 
     // A file that is something else says so and changes nothing.
@@ -156,7 +216,7 @@ fn a_saved_instrument_is_picked_again_with_its_gaps() {
     screen.pick(&other);
     screen.click("From file…");
     screen.until("reason", |s| s.sees("not the values of an instrument"));
-    assert!(screen.sees("Missing: data, wavelength, sampling"));
+    assert!(screen.sees("Missing: data or a structure, wavelength, sampling"));
 }
 
 #[test]
@@ -169,9 +229,11 @@ fn the_last_wavelength_is_offered_and_not_filled_in() {
     let mut screen = Screen::new("last", Some(&path)).ready();
     screen.click("New…");
     screen.until("form", |s| s.sees("Use 1.2 of last time"));
-    assert!(screen.sees("Missing: data, wavelength"));
+    assert!(screen.sees("Missing: data or a structure, wavelength"));
     screen.click("Use 1.2 of last time");
-    screen.until("filled", |s| s.sees("Missing: data, radiation"));
+    screen.until("filled", |s| {
+        s.sees("Missing: data or a structure, radiation")
+    });
 }
 
 #[test]

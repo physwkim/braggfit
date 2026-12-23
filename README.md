@@ -552,7 +552,8 @@ calculated pattern with Poisson noise, 10000 counts expected at its highest poin
 intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement
 of the same model gives χ² near 1; where under one count is expected σ is that of one count, and χ² is lower. The same seed
 gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` may then be left out. Over MCP it is
-`export` of `simulated`, in the window Tools ▸ Simulated data.
+`export` of `simulated`, in the window Tools ▸ Simulated data; both open an input without `[data]` or start one from CIF
+files alone, to simulate from given steps.
 `hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over
 the rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc), `double` (2Fo − Fc) or
 `patterson` (Fo², or `patterson_calculated`, Fc²), whose peaks are the vectors between the atoms, with their length and the

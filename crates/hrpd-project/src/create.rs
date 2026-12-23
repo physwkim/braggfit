@@ -183,7 +183,7 @@ pub struct Structure {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct New {
-    /// Several are refined together.
+    /// Several are refined together. Without any there is only the model, to simulate data of.
     pub patterns: Vec<PathBuf>,
     /// Of the patterns with more than one, from 1.
     pub frame: Option<usize>,
@@ -349,12 +349,20 @@ impl New {
         taken
     }
 
+    /// A model without data.
+    #[must_use]
+    pub fn is_bare(&self) -> bool {
+        self.patterns.is_empty() && !self.structures.is_empty()
+    }
+
     /// What has to be known first.
     #[must_use]
     pub fn needed(&self) -> Vec<&'static str> {
+        let none = self.patterns.is_empty() && self.structures.is_empty();
         let missing = self.instrument.missing().into_iter();
+        let missing = missing.filter(|m| !(self.is_bare() && m.what == "sampling"));
         [
-            (self.patterns.is_empty(), "data"),
+            (none, "data or a structure"),
             (self.wavelength.is_none(), "wavelength"),
         ]
         .into_iter()
@@ -438,6 +446,7 @@ impl New {
             }));
         }
         let mut input = match &mut patterns[..] {
+            [] => json!({ "instrument": read, "specimen": specimen }),
             [alone] => alone.take(),
             several => {
                 for (path, pattern) in self.patterns.iter().zip(several) {
@@ -467,6 +476,13 @@ impl New {
                 Some(format!("the {} is not known: {without}", m.what))
             })
             .collect();
+        if self.is_bare() {
+            notes.push(
+                "there are no data: the model can be changed and data simulated, but nothing \
+                 refined or saved as a project"
+                    .into(),
+            );
+        }
         if self.structures.is_empty() {
             notes.push(
                 "there is no structure yet: the peaks of the data can be found and their cell \
@@ -550,7 +566,15 @@ mod tests {
     fn what_has_no_good_default_is_refused_by_name() {
         assert_eq!(
             New::default().input().unwrap_err(),
-            "missing: data, wavelength, radiation, polarization, sampling"
+            "missing: data or a structure, wavelength, radiation, polarization, sampling"
+        );
+        let bare = New {
+            structures: vec![Structure::default()],
+            ..New::default()
+        };
+        assert_eq!(
+            bare.input().unwrap_err(),
+            "missing: wavelength, radiation, polarization"
         );
     }
 

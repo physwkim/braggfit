@@ -3524,6 +3524,68 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
 }
 
 #[test]
+fn a_model_without_data_is_simulated_as_the_command_does() {
+    let place = example("simulate-bare");
+    let folder = place.root.join("project");
+    let input = "[instrument]\nwavelength = 1.5\npolarization = 0.9\n[[phase]]\n\
+                 name = \"sulfate\"\ncif = \"search.cif\"\n";
+    std::fs::write(folder.join("bare.toml"), input).unwrap();
+    let client = place.client();
+    let simulation = json!({
+        "seed": 2,
+        "counts": 5000.0,
+        "steps": { "from": 10.0, "to": 40.0, "step": 0.02 },
+    });
+    let write = |simulation: Value| {
+        let asked = json!({ "kind": "simulated", "path": "made.xye", "simulation": simulation });
+        let told = client.raw("export", asked)?;
+        let text = std::fs::read_to_string(folder.join("made.xye")).unwrap();
+        std::fs::remove_file(folder.join("made.xye")).unwrap();
+        Ok::<_, String>((told, text))
+    };
+    let opened = client
+        .call("open_project", json!({ "path": "bare.toml" }))
+        .unwrap();
+    let (_, by_input) = write(simulation.clone()).unwrap();
+
+    let read = hrpd_cli::input::Input::read(&folder.join("bare.toml")).unwrap();
+    let project = read.without_data().project(&folder).unwrap();
+    let asked = Simulation {
+        seed: 2,
+        counts: Some(5000.0),
+        steps: Some(hrpd_project::Steps {
+            from: 10.0,
+            to: 40.0,
+            step: 0.02,
+        }),
+    };
+    let same = hrpd_mcp::simulate::simulated(&project, None, None, asked).unwrap();
+    assert_eq!(by_input, same.text());
+    assert!(
+        write(json!({ "seed": 2 }))
+            .unwrap_err()
+            .contains("there are none")
+    );
+
+    let new = json!({
+        "structures": [{ "path": "search.cif", "name": "sulfate" }],
+        "wavelength": 1.5,
+        "instrument": { "radiation": "xray", "polarization": 0.9 },
+        "base_revision": opened["revision"],
+    });
+    let made = client.call("new_project", new).unwrap();
+    let notes = made["notes"].to_string();
+    assert!(notes.contains("there are no data"), "{notes}");
+    assert_eq!(write(simulation).unwrap().1, by_input);
+    let refused = client.raw("new_project", json!({ "wavelength": 1.5 }));
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.contains("missing: data or a structure"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     let place = example("azint");
     let folder = place.root.join("project");
@@ -3764,8 +3826,11 @@ fn an_input_without_data_is_searched_and_the_rest_is_refused() {
     std::fs::write(&input, &bare).unwrap();
     let client = place.client();
     let open = || json!({ "path": "search.toml" });
-    let refused = client.raw("open_project", open()).unwrap_err();
-    assert!(refused.contains("[data]"), "{refused}");
+    let opened = client.call("open_project", open()).unwrap();
+    let mut search = opened["search"].clone();
+    search["base_revision"] = opened["revision"].clone();
+    let refused = client.raw("search", search).unwrap_err();
+    assert!(refused.contains("a search without a list"), "{refused}");
 
     let list = "intensities = \"few.int\"\n\
                 options = { runs = 1, cycles = 1, temperatures = 2 }";

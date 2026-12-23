@@ -494,6 +494,10 @@ impl Form {
                     let text = "Refined together. For one by one, open one and use Series.";
                     ui.label(colored(text, colors.muted));
                 }
+                if self.patterns.is_empty() {
+                    let text = "without any only to simulate data";
+                    ui.label(colored(text, colors.muted));
+                }
             });
         });
         ui.end_row();
