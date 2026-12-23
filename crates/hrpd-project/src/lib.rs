@@ -3,6 +3,7 @@
 //! history.
 
 pub mod axis;
+mod container;
 mod cut;
 mod file;
 pub mod forms;
@@ -10,9 +11,12 @@ mod guard;
 mod job;
 pub mod magnetic;
 pub mod moments;
+mod nexus;
 pub mod numbers;
+mod results;
 pub mod search;
 mod sequence;
+pub mod units;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -31,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use cut::Cuts;
 
-pub use file::VERSION;
+pub use file::{VERSION, is_project};
 pub use guard::{Panicked, guarded};
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
@@ -898,7 +902,14 @@ impl Project {
                 let history = self.owned().history.clone();
                 let current = &history[history.len() - 1];
                 current.need_data("a project file")?;
-                file::write(&path, &history)?;
+                let fit = self
+                    .refinement_of(current.revision)
+                    .map(|job| job.status().end);
+                let outcome = match &fit {
+                    Some(Some(End::Refined { outcome, .. })) => Some(&**outcome),
+                    _ => None,
+                };
+                file::write(&path, &history, outcome)?;
                 let mut owned = self.owned();
                 // Another project may have come in its place meanwhile.
                 if owned.history.iter().any(|s| Arc::ptr_eq(s, current)) {

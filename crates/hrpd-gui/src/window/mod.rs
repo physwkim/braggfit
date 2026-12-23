@@ -276,7 +276,7 @@ impl App {
         let change = |command| Action::Change(vec![command]);
         let action = match purpose {
             Purpose::Open => Action::Open(path),
-            Purpose::SaveAs => match files::as_json(path) {
+            Purpose::SaveAs => match files::as_project(path) {
                 Ok(path) => Action::Save(path),
                 Err(reason) => {
                     self.after_save = None;
@@ -1032,14 +1032,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
     match purpose {
         Purpose::Open => Question {
             kinds: vec![
-                ("project or input file", &["json", "toml"]),
+                ("project or input file", &["h5", "json", "toml"]),
                 ("any file", &["*"]),
             ],
             ..ask("Open a project", None)
         },
         Purpose::SaveAs => Question {
-            kinds: vec![("project", &["json"])],
-            ..ask("Save the project", new(".json"))
+            kinds: vec![("project", files::PROJECT)],
+            ..ask("Save the project", new(".h5"))
         },
         Purpose::Export(Export::Report) => ask("Export the report", new("-report.txt")),
         Purpose::Export(Export::Curves { pattern }) => {

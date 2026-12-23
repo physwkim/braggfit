@@ -1004,7 +1004,7 @@ fn exports_stay_in_the_folders_and_can_be_read_again() {
         ("xye", "g.xye"),
         ("curves", "g.csv"),
         ("report", "g.txt"),
-        ("project", "g.json"),
+        ("project", "g.h5"),
     ] {
         client
             .call("export", json!({ "kind": kind, "path": name }))
@@ -1039,7 +1039,7 @@ fn exports_stay_in_the_folders_and_can_be_read_again() {
         report.contains("Converged") && report.contains("AI"),
         "{report}"
     );
-    let opened = json!({ "path": "g.json", "base_revision": shared.snapshot().revision });
+    let opened = json!({ "path": "g.h5", "base_revision": shared.snapshot().revision });
     client.call("open_project", opened).unwrap();
 }
 

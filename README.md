@@ -11,10 +11,10 @@ $hrpd params   examples/lab6.toml
 $hrpd calc     examples/lab6.toml --out calc.xy --data data.xy
 $hrpd rietveld examples/lab6.toml --calc fit.xy --data used.xy
 $hrpd lebail   examples/lab6-lebail.toml
-$hrpd rietveld examples/lab6.toml --save lab6.json   # a saved project is an input like a .toml
-$hrpd sequence lab6.json run/*.xye --table run.csv   # one model against file after file
-$hrpd search   examples/search.toml --save solved.json   # positions of the atoms from the intensities
-$hrpd rietveld solved.json --stages examples/search-stages.toml   # and their refinement
+$hrpd rietveld examples/lab6.toml --save lab6.h5   # a saved project is an input like a .toml
+$hrpd sequence lab6.h5 run/*.xye --table run.csv   # one model against file after file
+$hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
+$hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
 scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
 scripts/validate-reference.sh <dir>  # physics terms against independent tables (local data)
@@ -26,6 +26,13 @@ it on localhost with the token in `HRPD_MCP_TOKEN`, or a random one printed on s
 
 `hrpd-gui [input]` opens the project in a window. Its tab AI switches on the same server for the project in the window,
 and shows the address and the token.
+
+A project saved as `.h5` is also its result, a NeXus-style HDF5 file that silx, h5py and any other HDF5 reader open: an entry for
+each pattern with the axis, observed, σ, calculated, background, difference and one curve per phase (`data`), the reflections
+of each phase, and an entry `refinement` with the values, esds, units, covariance, R values and whether the fit converged.
+All this belongs to the current snapshot and is written for others: hrpd opens only the group `/project`, which has the whole
+history. A name ending in `.json` gives the project alone as text; files of both kinds stay readable. The calculated curves
+and reflections of a Le Bail fit are there only if the file is saved before the program is closed.
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
@@ -263,7 +270,7 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   free = ["A/Mn/m*"]
   ```
 
-  `hrpd params` lists the components that the operations leave free, `hrpd rietveld … --save fit.json` keeps the result.
+  `hrpd params` lists the components that the operations leave free, `hrpd rietveld … --save fit.h5` keeps the result.
 - **MCP:** `representations` with `{ "atom": "Mn1", "k": [0, 0, 0.5] }` lists them. `set_model` takes one as
   `"magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1,
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
@@ -382,7 +389,7 @@ sigma = 0.001
 
 With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
 each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
-`hrpd geometry lab6.json --reach 2.5` lists distances and angles, with esds after a fit.
+`hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 
 Mixtures print weight fractions. `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption
 (Brindley 1945). The sizes are never refined and change neither the fit nor any other value, so an assumed one goes
@@ -501,7 +508,7 @@ one to believe; if only one run found the best, the exit code is 2. `--save` tak
 as one step of the history, and the phase gets the scale that fits. `nearest` contacts become restraints, in place of those
 of a solution taken before; your own stay, unless they are of the same distance. What the Le Bail stages refined of the
 cell, the zero and the displacement comes along. The positions stay fixed until a stage frees them:
-`hrpd rietveld solved.json --stages FILE` takes a TOML file with only `[[stage]]`.
+`hrpd rietveld solved.h5 --stages FILE` takes a TOML file with only `[[stage]]`.
 
 Over MCP `search` starts it and `take_solution` takes a solution over. The stages are not run there: do that with `refine`
 first, else the intensities come from a profile that does not fit. `open_project` returns the `[search]` of an input as the

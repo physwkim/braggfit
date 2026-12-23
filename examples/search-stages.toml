@@ -1,4 +1,4 @@
-# Rietveld refinement of what `hrpd search examples/search.toml --save solved.json` found.
+# Rietveld refinement of what `hrpd search examples/search.toml --save solved.h5` found.
 
 [[stage]]
 free = ["sulfate/scale"]

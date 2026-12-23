@@ -346,7 +346,7 @@ fn every_command_has_a_widget() {
         }
     }
 
-    let copy = folder.join("copy.json");
+    let copy = folder.join("copy.h5");
     screen.pick(&copy);
     screen.click("Save as…");
     screen.until("file", |s| !s.session().unsaved());

@@ -1,23 +1,27 @@
-//! The project file: JSON with the whole history. Data, CIF texts and experiments that several
-//! snapshots share are kept once.
+//! The project file: the whole history, in which data, CIF texts and experiments that several
+//! snapshots share are kept once. It is either JSON or an HDF5 file, which has the results of the
+//! current snapshot for other programs beside it.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
     Anomalous, BackgroundSpec, Body, Experiment, FormFactor, Line, Listing, Magnetic, Member,
-    Modulated, Params, PeakShape, Phase, Radiation, Restraint, Sampling, ScatteringLength, Setup,
-    Site, TermSpec, Weighting,
+    Modulated, Outcome, Params, PeakShape, Phase, Radiation, Restraint, Sampling, ScatteringLength,
+    Setup, Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::cut::Cuts;
-use crate::{Author, Command, Fit, Origin, ProjectError, Snapshot};
+use crate::guard::guarded;
+use crate::nexus::{self, Data, Group};
+use crate::{Author, Command, Fit, Origin, ProjectError, Snapshot, container, results};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
 pub const VERSION: u32 = 22;
@@ -356,9 +360,8 @@ fn load_member(
     })
 }
 
-fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
-    let header: Header = serde_json::from_str(text)
-        .map_err(|error| format!("this is not a project file ({error})"))?;
+fn check(header: Result<Header, serde_json::Error>) -> Result<(), String> {
+    let header = header.map_err(|error| format!("this is not a project file ({error})"))?;
     if header.format != FORMAT {
         return Err(format!("this is a {} file, not a project", header.format));
     }
@@ -369,7 +372,21 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
             header.format_version
         ));
     }
-    let mut saved: Saved = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
+    check(serde_json::from_str(text))?;
+    build(serde_json::from_str(text).map_err(|error| error.to_string())?)
+}
+
+fn load_hdf5(path: &Path) -> Result<Vec<Arc<Snapshot>>, String> {
+    let saved = container::read(path)?;
+    check(Header::deserialize(&saved))?;
+    build(serde_json::from_value(saved).map_err(|error| error.to_string())?)
+}
+
+fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
     let data = saved.data.into_iter().map(|data| {
         let SavedData {
             two_theta,
@@ -449,34 +466,93 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
 }
 
 pub(crate) fn read(path: &Path) -> Result<Vec<Arc<Snapshot>>, ProjectError> {
-    let text = fs::read_to_string(path).map_err(ProjectError::io(path))?;
-    load(&text).map_err(|reason| ProjectError::File {
+    let history = match container::is_hdf5(path).map_err(ProjectError::io(path))? {
+        true => guarded(|| load_hdf5(path)),
+        false => load(&fs::read_to_string(path).map_err(ProjectError::io(path))?),
+    };
+    history.map_err(|reason| ProjectError::File {
         path: path.display().to_string(),
         reason,
     })
 }
 
-pub(crate) fn write(path: &Path, history: &[Arc<Snapshot>]) -> Result<(), ProjectError> {
+/// Whether [`crate::Project::open`] is to read `path`: the name of a JSON file is enough, an
+/// HDF5 file has to have a project in it.
+#[must_use]
+pub fn is_project(path: &Path) -> bool {
+    is_json(path) || container::has_project(path)
+}
+
+/// Any other name is given to an HDF5 file.
+fn is_json(path: &Path) -> bool {
+    (path.extension()).is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+}
+
+/// `outcome` is that of the refinement that made the last snapshot, as long as it is known.
+pub(crate) fn write(
+    path: &Path,
+    history: &[Arc<Snapshot>],
+    outcome: Option<&Outcome>,
+) -> Result<(), ProjectError> {
     let refuse = |reason: String| ProjectError::File {
         path: path.display().to_string(),
         reason: format!("not saved: {reason}"),
     };
-    let saved = save(&numbered(history.to_vec(), 0)).map_err(refuse)?;
-    let text = serde_json::to_string(&saved).map_err(|error| refuse(error.to_string()))?;
-    // JSON has no NaN or infinity, which would only come to light when the file is opened.
-    load(&text).map_err(refuse)?;
-    replace(path, text.as_bytes()).map_err(ProjectError::io(path))
+    let numbered = numbered(history.to_vec(), 0);
+    let saved = save(&numbered).map_err(refuse)?;
+    if is_json(path) {
+        let text = serde_json::to_string(&saved).map_err(|error| refuse(error.to_string()))?;
+        // JSON has no NaN or infinity, which would only come to light when the file is opened.
+        load(&text).map_err(refuse)?;
+        return replace(path, |new| {
+            fs::write(new, &text).map_err(ProjectError::io(path))
+        });
+    }
+    let saved = serde_json::to_value(&saved).map_err(|error| refuse(error.to_string()))?;
+    let results = numbered.last().map(|last| results(last, outcome));
+    replace(path, |new| {
+        guarded(|| {
+            write_hdf5(new, results.as_deref().unwrap_or_default(), saved)?;
+            load_hdf5(new).map(drop)
+        })
+        .map_err(refuse)
+    })
+}
+
+/// What cannot be calculated must not keep anyone from saving.
+fn results(last: &Snapshot, outcome: Option<&Outcome>) -> Vec<Group> {
+    let made = guarded::<_, String>(|| Ok(results::groups(last, outcome)));
+    made.unwrap_or_else(|reason| {
+        let mut entry = Group::new("refinement", "NXentry");
+        let mut process = results::program();
+        process.field("notes", Data::Text(format!("No results: {reason}")));
+        entry.add(process);
+        vec![entry]
+    })
+}
+
+fn write_hdf5(path: &Path, results: &[Group], saved: Value) -> Result<(), String> {
+    let file = container::create(path)?;
+    nexus::write_root(&file, results).map_err(|error| error.to_string())?;
+    container::write(&file, saved)?;
+    file.close().map_err(|error| error.to_string())
 }
 
 /// Keeps apart the temporary files of projects that are saved to one path at the same time.
 static SAVES: AtomicU64 = AtomicU64::new(0);
 
-/// The file has either its old contents or all of the new ones, whenever this is interrupted.
-fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Gives `write` a new file in the place of `path`, which has either its old contents or all of
+/// the new ones, whenever this is interrupted.
+pub(crate) fn replace(
+    path: &Path,
+    write: impl FnOnce(&Path) -> Result<(), ProjectError>,
+) -> Result<(), ProjectError> {
+    let io = |result: io::Result<()>| result.map_err(ProjectError::io(path));
     // A link keeps pointing to the file.
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
-    let directory = match path.parent() {
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let name = real.file_name().ok_or(io::ErrorKind::InvalidInput.into());
+    let name = name.map_err(ProjectError::io(path))?;
+    let directory = match real.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
@@ -486,19 +562,21 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::process::id(),
         SAVES.fetch_add(1, Ordering::Relaxed)
     ));
+    let old = fs::metadata(&real).ok().map(|old| old.permissions());
     let written = (|| {
         let mut options = OpenOptions::new();
-        let mut file = options
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temporary)?;
-        if let Ok(old) = fs::metadata(&path) {
-            file.set_permissions(old.permissions())?;
+        let options = options.write(true).create(true).truncate(true);
+        let file = options.open(&temporary).map_err(ProjectError::io(path))?;
+        // Before the contents, which not everyone may be allowed to read.
+        if let Some(old) = old.clone().filter(|old| !old.readonly()) {
+            io(file.set_permissions(old))?;
         }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, &path)
+        write(&temporary)?;
+        if let Some(old) = old {
+            io(file.set_permissions(old))?;
+        }
+        io(file.sync_all())?;
+        io(fs::rename(&temporary, &real))
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -506,5 +584,5 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     // Makes the new name last through a power failure; where a directory cannot be opened as a
     // file there is nothing to do.
-    File::open(directory).map_or(Ok(()), |directory| directory.sync_all())
+    io(File::open(directory).map_or(Ok(()), |directory| directory.sync_all()))
 }

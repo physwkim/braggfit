@@ -144,7 +144,7 @@ fn a_list_is_loaded_refined_undone_and_reopened() {
         let refined = screen.session().view().snapshot.clone();
         assert!((refined.params["g/scale"].value - 2.0).abs() < 0.05);
 
-        let saved = folder.join("saved.json");
+        let saved = folder.join("saved.h5");
         screen.pick(&saved);
         screen.click("Save as…");
         screen.until("file", |s| !s.session().unsaved());

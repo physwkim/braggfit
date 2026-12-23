@@ -1943,6 +1943,7 @@ dependencies = [
  "hrpd-search",
  "phasesmith-crystallography",
  "phasesmith-io",
+ "rust-hdf5",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

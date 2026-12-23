@@ -36,8 +36,8 @@ use crate::{Beside, Opened, Server, read_pcr};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct OpenProject {
-    /// A saved project (.json) or an input file of hrpd (.toml). A relative path starts from the
-    /// project folder.
+    /// A saved project (.h5, or .json) or an input file of hrpd (.toml). A relative path starts
+    /// from the project folder.
     path: PathBuf,
     /// The current revision; needed when a project is open, which this replaces.
     base_revision: Option<u64>,
@@ -642,7 +642,8 @@ enum Kind {
     Curves,
     /// The result, all parameters and the history as text.
     Report,
-    /// The project with its history (.json).
+    /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
+    /// tree, or .json).
     Project,
 }
 
@@ -978,7 +979,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Open a saved project (.json) or an input file of hrpd (.toml), in the place of what is open; refused while that has unsaved changes. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
+        description = "Open a saved project (.h5 or .json) or an input file of hrpd (.toml), in the place of what is open; refused while that has unsaved changes. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
     )]
     async fn open_project(
         &self,

@@ -290,9 +290,9 @@ fn a_saved_project_comes_back_and_an_older_snapshot_too() {
         s.session().view().snapshot.params["g/scale"].value == 3.5
     });
     assert!(screen.sees("(not saved)"));
-    save_as(&mut screen, &folder.join("own.json"));
+    save_as(&mut screen, &folder.join("own.h5"));
 
-    screen.pick(&folder.join("own.json"));
+    screen.pick(&folder.join("own.h5"));
     screen.click("Open…");
     screen.until("project", |s| s.sees("opened"));
     screen.settle();

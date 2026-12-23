@@ -12,6 +12,7 @@ hrpd-magnetic.workspace = true
 hrpd-search.workspace = true
 phasesmith-crystallography.workspace = true
 phasesmith-io.workspace = true
+rust-hdf5.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

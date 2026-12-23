@@ -5,7 +5,7 @@ pub mod input;
 use std::path::{Path, PathBuf};
 
 use hrpd_mcp::Opened;
-use hrpd_project::{Command, Origin, Project, Reply, Search};
+use hrpd_project::{Command, Origin, Project, Reply, Search, is_project};
 
 use crate::input::{Error, Input};
 
@@ -26,7 +26,7 @@ pub fn search_of(file: &Path, search: Search) -> Search {
 
 /// The input is `None` for a saved project, which has no stages.
 pub fn open(path: &Path) -> Result<(Option<Input>, Project), Error> {
-    if is_saved(path) {
+    if is_project(path) {
         return Ok((None, Project::open(path)?));
     }
     let (input, project) = open_to_search(path, None)?;
@@ -43,15 +43,10 @@ pub fn open_to_search(path: &Path, search: Option<&Search>) -> Result<(Input, Pr
     Ok((input, project))
 }
 
-fn is_saved(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension == "json")
-}
-
 /// The [`hrpd_mcp::Reader`] of the files that [`open`] takes.
 pub fn read(path: &Path) -> Result<Opened, String> {
     let read = || -> Result<Opened, Error> {
-        let (input, project) = match is_saved(path) {
+        let (input, project) = match is_project(path) {
             true => (None, Project::open(path)?),
             false => {
                 let search = Input::read(path)?.search;

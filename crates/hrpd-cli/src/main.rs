@@ -94,7 +94,8 @@ struct Refine {
     /// Export the observed data and weights used.
     #[arg(long)]
     data: Option<PathBuf>,
-    /// Save the project and its history. A .json file is accepted wherever an input is.
+    /// Save the project and its history, as an input for every command: .json, or .h5, in which any
+    /// HDF5 reader finds the results too.
     #[arg(long)]
     save: Option<PathBuf>,
 }
