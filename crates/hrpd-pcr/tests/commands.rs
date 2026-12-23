@@ -293,6 +293,13 @@ fn a_file_of_magnetic_structure_factors_is_not_missed() {
 }
 
 #[test]
+fn a_word_of_the_title_that_only_writes_a_file_is_named() {
+    assert!(!project(SINGLE).notes().contains("print_pcr"));
+    let notes = project(&with(SINGLE, "COMM ", "COMM print_pcr ")).notes();
+    assert!(notes.contains("print_pcr"), "{notes}");
+}
+
+#[test]
 fn a_smallest_spacing_belongs_to_a_phase_in_a_pattern() {
     let named = |name: &str, commands: &str| {
         let block = format!("\nNickel{name}\nCOMMANDS\nVARY scale\n{commands}\nEND_COMMANDS\n");

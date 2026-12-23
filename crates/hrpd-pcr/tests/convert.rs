@@ -1772,6 +1772,9 @@ fn data_formats() {
     assert_eq!(data.intensity, [50.0, 60.0]);
     assert_eq!(data.sigma, Some(vec![5.0, 6.0]));
     assert!(data.remarks.is_empty());
+    assert_eq!(data.temperature, None);
+    let cold = xy.replace(" 0\n\n", " 0\nTEMP 4.9 5.1 5.0\n");
+    assert_eq!(Data::parse(&cold, 10).unwrap().temperature, Some(4.9));
     let stepped = Data::parse(&xy.replace("10.0 0", "10.0 1 0.05"), 10).unwrap();
     assert_eq!(stepped.intensity, data.intensity);
     assert!(stepped.remarks[0].contains("as measured"));
@@ -1779,7 +1782,7 @@ fn data_formats() {
     assert!(same.remarks.is_empty());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "0.9 6.0 0.6"), 10).is_err());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "1.1 6.0"), 10).is_err());
-    assert!(Data::parse(xy, 13).unwrap_err().to_string().contains("Ins"));
+    assert!(Data::parse(xy, 15).unwrap_err().to_string().contains("Ins"));
 }
 
 /// Angles, intensities and variances.

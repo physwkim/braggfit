@@ -14,6 +14,7 @@ num-complex = "0.4"
 phasesmith-crystallography.workspace = true
 phasesmith-io.workspace = true
 phasesmith-workflows.workspace = true
+roxmltree = "0.21"
 thiserror.workspace = true
 
 [dev-dependencies]

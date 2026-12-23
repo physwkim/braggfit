@@ -371,6 +371,10 @@ fn files(
         };
         log.note(pcr.control.line, "NPATT", reason);
     }
+    if pcr.title.item.contains("print_pcr") {
+        let reason = "\"print_pcr\" only writes the lines of the file as they are read";
+        log.note(pcr.title.line, "COMM", reason);
+    }
     let commanded = commands::applied(pcr, log);
     let pcr = commanded.as_ref().unwrap_or(pcr);
     let emptied = without_scattering(pcr, log);
