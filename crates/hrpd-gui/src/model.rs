@@ -182,6 +182,9 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
         if let Some(mark) = first {
             example["single"]["reflections"] = json!([mark.hkl]);
         }
+        if matches!(axis, Axis::Time | Axis::Energy) {
+            example["single"]["of_axis"] = json!(true);
+        }
     }
     example
 }

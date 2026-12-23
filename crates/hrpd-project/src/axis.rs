@@ -53,6 +53,7 @@ impl Axis {
                 list == Some(ListKind::Powder)
             }
             _ if axis == Self::Number => false,
+            TermSpec::Single { of_axis: true, .. } if axis == Self::Angle => false,
             _ if axis == Self::Angle => true,
             TermSpec::Capillary { .. }
             | TermSpec::Plate { .. }

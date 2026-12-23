@@ -9,7 +9,7 @@ use crate::{EngineError, upstream};
 /// `<phase>/variance_h_k_l` (deg²) adds to the Gaussian variance of a reflection and its
 /// equivalents, `<phase>/lorentzian_h_k_l` (degrees) to its Lorentzian FWHM and
 /// `<phase>/shift_h_k_l` (degrees) to its 2θ. The widths may be negative as long as those of the
-/// reflection are not in total.
+/// reflection are not in total. With [`Single::of_axis`] all three are in the unit of the axis.
 #[derive(Debug)]
 pub struct Single {
     spec: TermSpec,
@@ -17,6 +17,7 @@ pub struct Single {
     names: Vec<String>,
     /// Which of the chosen reflections one is.
     chosen: HashMap<[i32; 3], usize>,
+    of_axis: bool,
 }
 
 impl Single {
@@ -44,11 +45,23 @@ impl Single {
             spec: TermSpec::Single {
                 phase: index,
                 reflections: reflections.to_vec(),
+                of_axis: false,
             },
             phase: index,
             names,
             chosen,
+            of_axis: false,
         })
+    }
+
+    /// With values in µs or keV, a positive shift to the later time or the higher energy.
+    #[must_use]
+    pub fn of_axis(mut self) -> Self {
+        self.of_axis = true;
+        if let TermSpec::Single { of_axis, .. } = &mut self.spec {
+            *of_axis = true;
+        }
+        self
     }
 
     fn effect(&self, ray: &Ray, values: &[f64], which: usize) -> Option<Effect> {
@@ -70,13 +83,18 @@ impl Term for Single {
 
     fn parameters(&self) -> Vec<Parameter> {
         let any = [f64::NEG_INFINITY, f64::INFINITY];
-        let limits = [any, any, [-1.0, 1.0]];
+        let shift = if self.of_axis { any } else { [-1.0, 1.0] };
+        let limits = [any, any, shift];
         (self.names.iter().zip(limits.into_iter().cycle()))
             .map(|(name, limits)| Parameter {
                 limits,
                 ..Parameter::new(name, 0.0)
             })
             .collect()
+    }
+
+    fn is_of_axis(&self) -> bool {
+        self.of_axis
     }
 
     fn shift(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {

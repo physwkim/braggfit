@@ -1439,7 +1439,9 @@ impl Input {
                 terms.push(Arc::new(HklShifts::new(index, phase, &entry.shifts)?));
             }
             if has_lines && !entry.single.is_empty() {
-                terms.push(Arc::new(Single::new(index, phase, &entry.single)?));
+                let single = Single::new(index, phase, &entry.single)?;
+                let of_axis = instrument.is_bank();
+                terms.push(Arc::new(if of_axis { single.of_axis() } else { single }));
             }
             if let Some(b) = entry.b_overall {
                 terms.push(Arc::new(OverallDisplacement::new(index, phase, b)));
@@ -2233,6 +2235,21 @@ mod tests {
                 })
             )
         );
+        let with_single = text.replace("[[phase]]", "[[phase]]\nsingle = [[1, 1, 1]]");
+        let instrument = format!("{bank}\"back_to_back\"");
+        let with_single = with_single.replace("wavelength = 1.2\npolarization = 0.5", &instrument);
+        let made = toml::from_str::<Input>(&with_single).unwrap();
+        let made = made.project(&directory).unwrap();
+        let made = made.snapshot().experiment.patterns[0].setup.terms.clone();
+        let single = TermSpec::Single {
+            phase: 0,
+            reflections: vec![[1, 1, 1]],
+            of_axis: true,
+        };
+        assert!(
+            made.iter()
+                .any(|term| term.spec().as_ref() == Some(&single))
+        );
         let mut coefficients = [0.0; 12];
         coefficients[0] = 2.0;
         assert_eq!(
@@ -2577,6 +2594,7 @@ mod tests {
             TermSpec::Single {
                 phase: 0,
                 reflections: vec![[1, 1, 1]],
+                of_axis: false,
             },
             TermSpec::Extinction {
                 phase: 0,

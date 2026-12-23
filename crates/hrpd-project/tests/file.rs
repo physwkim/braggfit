@@ -110,6 +110,7 @@ fn everything() -> Project {
         TermSpec::Single {
             phase: 0,
             reflections: vec![[1, 1, 1], [0, 2, 0]],
+            of_axis: false,
         },
         TermSpec::OverallDisplacement { phase: 0, b: -0.3 },
         TermSpec::Extinction {
@@ -868,6 +869,7 @@ versions! {
     version_24 24
     version_25 25
     version_26 26
+    version_27 27
 }
 
 #[test]

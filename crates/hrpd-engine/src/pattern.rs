@@ -4376,6 +4376,91 @@ mod tests {
         check_params(&setup, params, &Intensities::All(&[]), false, 1.0e-6);
     }
 
+    /// Values of a single reflection do what those of the whole axis do to a pattern that has no
+    /// other line, but for the `tails` of the lines beside it, which broaden with the axis only.
+    fn check_single(
+        mut setup: Setup,
+        spec: TermSpec,
+        x: [f64; 2],
+        widths: &[(&str, f64)],
+        own: [f64; 3],
+        tails: f64,
+    ) {
+        const POINTS: usize = 400;
+        let step = (x[1] - x[0]) / POINTS as f64;
+        setup.data = Arc::new(hrpd_io::Pattern {
+            two_theta: (0..POINTS).map(|i| x[0] + step * i as f64).collect(),
+            intensity: vec![100.0; POINTS],
+            sigma: None,
+        });
+        let single = crate::Single::new(0, &setup.phases[0], &[[1, 1, 0]]).unwrap();
+        setup.terms = vec![
+            spec.build(&setup.phases).unwrap(),
+            Arc::new(single.of_axis()),
+        ];
+        let mut params = initial_parameters(&setup).unwrap();
+        for &(name, value) in widths {
+            params.get_mut(name).unwrap().value = value;
+        }
+        let names = ["pattern/zero", "pattern/sigma0", "pattern/gamma0"];
+        let singles = ["g/shift_1_1_0", "g/variance_1_1_0", "g/lorentzian_1_1_0"];
+        for ((all, alone), value) in names.into_iter().zip(singles).zip(own) {
+            let with = |name: &str| {
+                let mut params = params.clone();
+                params.get_mut(name).unwrap().value += value;
+                calculate(&setup, &params).unwrap().calculated
+            };
+            let (all, alone) = (with(all), with(alone));
+            let before = calculate(&setup, &params).unwrap().calculated;
+            let largest = before.iter().fold(0.0, |most: f64, y| most.max(*y));
+            let apart = |other: &[f64]| {
+                let pairs = alone.iter().zip(other);
+                pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / largest
+            };
+            assert!(apart(&before) > 0.05, "{value}: {}", apart(&before));
+            assert!(apart(&all) < tails, "{value}: {}", apart(&all));
+        }
+        for (name, value) in singles.into_iter().zip(own) {
+            params.get_mut(name).unwrap().value = 0.4 * value;
+        }
+        check_params(&setup, params, &Intensities::Structure, true, 1.0e-6);
+    }
+
+    #[test]
+    fn a_single_reflection_moves_in_the_unit_of_the_axis() {
+        let widths = [
+            ("pattern/sigma0", 200.0),
+            ("pattern/gamma0", 2.0),
+            ("pattern/beta0", 0.05),
+        ];
+        let (setup, _) = bank(None, PulseShape::BackToBack);
+        let spec = TermSpec::TimeOfFlight(TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack));
+        check_single(
+            setup,
+            spec,
+            [22200.0, 23000.0],
+            &widths,
+            [12.0, 150.0, 9.0],
+            1.0e-3,
+        );
+        let widths = [("pattern/sigma0", 4.0e-4), ("pattern/gamma0", 2.0e-3)];
+        let (setup, _) = energies(Sampling::Point, crate::SpecimenShape::Plate);
+        let spec = TermSpec::EnergyDispersive(EnergyDispersive::new(14.0));
+        let mut angles = setup.clone();
+        let single = crate::Single::new(0, &setup.phases[0], &[[1, 1, 0]]).unwrap();
+        angles.terms = vec![Arc::new(single.of_axis())];
+        let error = Model::new(&angles).err().unwrap().to_string();
+        assert!(error.contains("µs or keV need"), "{error}");
+        check_single(
+            setup,
+            spec,
+            [11.0, 11.35],
+            &widths,
+            [0.01, 6.0e-4, 0.01],
+            0.02,
+        );
+    }
+
     #[test]
     fn back_to_back_derivatives_match_finite_differences() {
         check_bank(PulseShape::BackToBack);

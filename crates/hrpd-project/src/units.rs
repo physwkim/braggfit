@@ -49,7 +49,34 @@ pub fn unit(experiment: &Experiment, name: &str) -> Option<&'static str> {
     match owner(experiment, name)? {
         Owner::Pattern(member, rest) => of_pattern(rest, Axis::of(&member.setup)),
         Owner::Phase(member, _, "extinction") => of_extinction(member, name),
-        Owner::Phase(member, _, rest) => of_phase(rest, Axis::of(&member.setup)),
+        Owner::Phase(member, phase, rest) => {
+            let axis = Axis::of(&member.setup);
+            of_phase(rest, axis).or_else(|| of_single(member, phase, rest, axis))
+        }
+    }
+}
+
+/// Of single reflections away from angles, where they may be in degrees too.
+fn of_single(member: &Member, phase: &str, name: &str, axis: Axis) -> Option<&'static str> {
+    let mut specs = member.setup.terms.iter().filter_map(|term| term.spec());
+    let of_axis = specs.find_map(|spec| match spec {
+        TermSpec::Single {
+            phase: own,
+            of_axis,
+            ..
+        } if member.setup.phases.get(own)?.name == phase => Some(of_axis),
+        _ => None,
+    })?;
+    let [width, variance] = match axis {
+        Axis::Time if of_axis => ["us", "us^2"],
+        Axis::Energy if of_axis => ["keV", "keV^2"],
+        _ => [DEGREE, DEGREE2],
+    };
+    let is = |start: &str| name.starts_with(start);
+    match name {
+        _ if is("variance_") => Some(variance),
+        _ if is("lorentzian_") || is("shift_") => Some(width),
+        _ => None,
     }
 }
 
@@ -149,8 +176,6 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             _ if name.starts_with("size_") || name.starts_with("satellite_size") => "1e-3/angstrom",
             _ if name.starts_with("strain") && name.contains('_') => "",
             _ if name.starts_with("strain") => "1e-4",
-            _ if name.starts_with("variance_") && axis == Axis::Angle => DEGREE2,
-            _ if name.starts_with("lorentzian_") && axis == Axis::Angle => DEGREE,
             _ => return None,
         });
     };

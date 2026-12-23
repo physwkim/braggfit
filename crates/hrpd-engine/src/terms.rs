@@ -240,6 +240,9 @@ pub enum TermSpec {
     Single {
         phase: usize,
         reflections: Vec<[i32; 3]>,
+        /// [`Single::of_axis`]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        of_axis: bool,
     },
     /// [`MagneticLines::new`]
     MagneticLines {
@@ -341,7 +344,11 @@ impl TermSpec {
             Self::Single {
                 phase: index,
                 ref reflections,
-            } => Arc::new(Single::new(index, phase(index)?, reflections)?),
+                of_axis,
+            } => {
+                let own = Single::new(index, phase(index)?, reflections)?;
+                Arc::new(if of_axis { own.of_axis() } else { own })
+            }
             Self::MagneticLines { phase: index } => {
                 Arc::new(MagneticLines::new(index, phase(index)?)?)
             }
@@ -420,6 +427,12 @@ pub trait Term: Debug + Send + Sync {
     /// What the user has to know about it for data over this range of 2θ.
     fn warnings(&self, _range: [f64; 2]) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Whether [`Term::shift`] and [`Term::widths`] are in the unit of the axis also where that
+    /// is none of angles, and not in degrees 2θ.
+    fn is_of_axis(&self) -> bool {
+        false
     }
 
     /// Added to 2θ (degrees).
@@ -646,6 +659,13 @@ impl Terms {
             let detector = Arc::new(EnergyDetector::new(&detector)?.over(ends)?);
             return Ok(Self::at_one_angle(setup, detector));
         }
+        if setup.terms.iter().any(|term| term.is_of_axis()) {
+            return Err(EngineError::Unsupported(
+                "values of a single reflection in µs or keV need a time-of-flight or an \
+                 energy-dispersive pattern"
+                    .into(),
+            ));
+        }
         let polarization = LorentzPolarization(match setup.radiation {
             Radiation::XRay { polarization } => polarization,
             Radiation::Neutron => 1.0,
@@ -759,6 +779,9 @@ impl Terms {
         };
         let mut whole = self.none();
         whole.add(&effect, &self.terms[place].1);
+        if self.terms[place].0.is_of_axis() {
+            return whole;
+        }
         let own = &self.terms[*own].1;
         let unit = bank.per_degree(ray, &values[own.clone()]);
         (0..power).fold(whole, |whole, _| whole.times(&unit, own))
@@ -895,7 +918,8 @@ impl Terms {
             if let Some(shift) = term.shift(ray, &values[own.clone()]) {
                 // A larger spacing comes at a smaller angle and a lower energy, but later.
                 let later = (self.bank.as_ref())
-                    .is_some_and(|(bank, own)| *own != place && bank.grows_with_spacing());
+                    .is_some_and(|(bank, own)| *own != place && bank.grows_with_spacing())
+                    && !term.is_of_axis();
                 let shift = if later { shift.scaled(-1.0) } else { shift };
                 self.gather(&mut total, shift, place, 1, (ray, values));
             }
