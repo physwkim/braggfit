@@ -5,7 +5,7 @@
 
 use hrpd_engine::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticFormFactor, MagneticSite, Moments,
-    Phase, RadialTerm, Spherical, SphericalAxes,
+    Multipole, Phase, Spherical, SphericalAxes,
 };
 use hrpd_magnetic::{
     Amplitudes, Complex64, ModeStructure, Operation, Orbit, Reflection, SpaceGroup, Structure,
@@ -154,7 +154,7 @@ pub struct Wanted<'a> {
     /// Without it that of the site stays.
     pub form_factor: Option<MagneticFormFactor>,
     /// Those of the site stay if there are none.
-    pub multipoles: Vec<RadialTerm>,
+    pub multipoles: Vec<Multipole>,
     /// Coefficient of the first vector on each orbit; the others start from 0.
     pub start: f64,
 }
@@ -466,7 +466,34 @@ pub fn reflections(
 pub fn examples() -> Vec<Value> {
     let ion = json!({ "table": "ions.txt", "ion": "Mn3+", "c2": 0.0 });
     let own = json!({ "ion": "Mn3+", "table": [[0.0, 1.0], [0.25, 0.7], [0.5, 0.3], [1.0, 0.05]] });
+    let orbitals = json!({ "orbitals": {
+        "degree": 2,
+        "radial": { "slater": { "power": 2, "zeta": 8.0 } },
+        "coefficients": [{ "m": 0, "real": 1.0 }, { "m": 2, "real": 0.3 }],
+        "axes": [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+    } });
     vec![
+        json!({
+            "waves": [[0.0, 0.0, 0.0]],
+            "moments": { "atoms": [
+                {
+                    "name": "Mn", "site": "Mn1", "image": "x,y,z",
+                    "form_factor": { "slater": { "power": 4, "zeta": 8.0 } },
+                    "multipoles": [
+                        { "isotropic": { "table": "ions.txt", "ion": "Mn3+", "orders": [2] } },
+                        { "slater": { "order": 4, "power": 4, "zeta": 8.0 } },
+                    ],
+                    "moments": [{ "real": [0.0, 0.0, 3.8], "imaginary": [0.0, 0.0, 0.0] }],
+                },
+            ] },
+        }),
+        json!({
+            "waves": [[0.0, 0.0, 0.0]],
+            "moments": { "atoms": [{
+                "name": "Mn", "site": "Mn1", "image": "x,y,z", "form_factor": orbitals,
+                "moments": [{ "real": [0.0, 0.0, 3.8], "imaginary": [0.0, 0.0, 0.0] }],
+            }] },
+        }),
         json!({
             "waves": [[0.0, 0.0, 0.5]],
             "operations": ["x,y,z,1"],
@@ -506,7 +533,7 @@ struct FromRepresentation {
     vectors: Option<Vec<usize>>,
     form_factor: MagneticFormFactor,
     #[serde(default)]
-    multipoles: Vec<RadialTerm>,
+    multipoles: Vec<Multipole>,
     #[serde(default = "one")]
     start: f64,
 }

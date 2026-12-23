@@ -2,7 +2,6 @@
 //! is that of `hrpd_magnetic`.
 
 use std::f64::consts::TAU;
-use std::sync::Arc;
 
 use hrpd_magnetic as magnetic;
 use magnetic::{
@@ -11,8 +10,9 @@ use magnetic::{
 use serde::{Deserialize, Serialize};
 
 use crate::background::{curvature, increasing};
+use crate::density::{Density, Multipole, Orbitals, Shape, SlaterDensity};
 use crate::displacement::{self, Displacement};
-use crate::harmonics::{Basis, Metric};
+use crate::harmonics::Metric;
 use crate::modulated::Satellite;
 use crate::{EngineError, Phase, unsupported};
 
@@ -98,10 +98,9 @@ pub struct MagneticAtom {
     #[serde(default = "in_place")]
     pub image: String,
     pub form_factor: MagneticFormFactor,
-    /// ⟨j_l⟩ of l = 2, 4 or 6, each with the multipoles that the space group allows at the site:
-    /// they add Σ iˡ C ⟨j_l⟩ y(Q) to the form factor, y of mean square 1.
+    /// What the density has beside the form factor; the moment keeps one direction in the atom.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub multipoles: Vec<RadialTerm>,
+    pub multipoles: Vec<Multipole>,
     /// One per propagation vector.
     pub moments: Vec<FourierMoment>,
     /// The parameters are the size and the angles θ and φ of `real` and of `imaginary` in place of
@@ -137,7 +136,7 @@ pub struct MagneticSite {
     pub form_factor: MagneticFormFactor,
     /// As those of [`MagneticAtom`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub multipoles: Vec<RadialTerm>,
+    pub multipoles: Vec<Multipole>,
     pub modes: Vec<BasisVector>,
 }
 
@@ -172,6 +171,8 @@ pub enum MagneticCurve {
     /// them. They have to reach every magnetic reflection inside the data; one outside, of which
     /// the data see a tail alone, has the value at the end of the table.
     Table(Vec<[f64; 2]>),
+    Slater(SlaterDensity),
+    Orbitals(Box<Orbitals>),
 }
 
 /// The terms alone, as before there was a name, or both, or a table.
@@ -188,6 +189,16 @@ enum StoredFormFactor {
         ion: Option<String>,
         table: Vec<[f64; 2]>,
     },
+    Slater {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ion: Option<String>,
+        slater: SlaterDensity,
+    },
+    Orbitals {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ion: Option<String>,
+        orbitals: Box<Orbitals>,
+    },
 }
 
 impl From<StoredFormFactor> for MagneticFormFactor {
@@ -202,6 +213,14 @@ impl From<StoredFormFactor> for MagneticFormFactor {
                 curve: MagneticCurve::Table(table),
                 ion,
             },
+            StoredFormFactor::Slater { ion, slater } => Self {
+                curve: MagneticCurve::Slater(slater),
+                ion,
+            },
+            StoredFormFactor::Orbitals { ion, orbitals } => Self {
+                curve: MagneticCurve::Orbitals(orbitals),
+                ion,
+            },
         }
     }
 }
@@ -212,6 +231,8 @@ impl From<MagneticFormFactor> for StoredFormFactor {
             (MagneticCurve::Integrals(terms), None) => Self::Terms(terms),
             (MagneticCurve::Integrals(terms), Some(ion)) => Self::Named { ion, terms },
             (MagneticCurve::Table(table), ion) => Self::Table { ion, table },
+            (MagneticCurve::Slater(slater), ion) => Self::Slater { ion, slater },
+            (MagneticCurve::Orbitals(orbitals), ion) => Self::Orbitals { ion, orbitals },
         }
     }
 }
@@ -260,6 +281,12 @@ impl MagneticFormFactor {
         let terms = match &self.curve {
             MagneticCurve::Integrals(terms) => terms,
             MagneticCurve::Table(points) => return cubics(points),
+            MagneticCurve::Slater(_) | MagneticCurve::Orbitals(_) => {
+                return Err(unsupported(
+                    "a modulated structure takes no Slater function or orbitals for its moments"
+                        .into(),
+                ));
+            }
         };
         if terms.is_empty() || !terms.iter().all(RadialTerm::is_finite) {
             return Err(unsupported("a magnetic form factor without numbers".into()));
@@ -286,81 +313,18 @@ impl RadialTerm {
         orders.iter().map(term).collect()
     }
 
-    fn is_finite(&self) -> bool {
+    pub(crate) fn is_finite(&self) -> bool {
         let numbers = self.gaussians.as_flattened().iter();
         (numbers.chain([&self.weight, &self.constant])).all(|v| v.is_finite())
     }
 
-    fn weighted(&self) -> (f64, magnetic::RadialIntegral) {
+    pub(crate) fn weighted(&self) -> (f64, magnetic::RadialIntegral) {
         let integral = magnetic::RadialIntegral {
             order: self.order,
             gaussians: self.gaussians,
             constant: self.constant,
         };
         (self.weight, integral)
-    }
-}
-
-/// The density of a moment that keeps its direction and depends on the direction in the atom as
-/// 1 + Σ C y with y the harmonics of the symmetry of the site, mean square 1. Its form factor is
-/// f(Q) + Σ iˡ C ⟨j_l⟩ y(Q) (Brown, International Tables C, 6.1.2; for l = 4 in a cubic field
-/// Weiss & Freeman, J. Phys. Chem. Solids 10 (1959) 147).
-#[derive(Clone, Debug)]
-struct Multipoles {
-    basis: Arc<Basis>,
-    /// iˡ ⟨j_l⟩ of each function.
-    radial: Vec<magnetic::FormFactor>,
-    /// Of the parameter of the first function in `MagneticModel::own`.
-    first: usize,
-}
-
-/// [`Multipoles`] at some values of their parameters.
-pub(crate) struct Density {
-    multipoles: Multipoles,
-    values: Vec<f64>,
-    /// Of each image that `hrpd_magnetic` does not know as such, or as it numbers them.
-    rotations: Vec<[[i32; 3]; 3]>,
-}
-
-impl Density {
-    fn at(&self, image: usize, q: [f64; 3], cell: [f64; 6], metric: &Metric) -> Aspherical {
-        let rotation = &self.rotations[image];
-        let q = turned(q, rotation);
-        let real = |v: f64| Complex64::new(v, 0.0);
-        let (square, square_by) = metric.q_squared(q);
-        let square_by_index = metric.q_squared_by_index(q);
-        let mut by_index = [0.0; 3];
-        let mut by_cell = [0.0; 6];
-        let mut value = 0.0;
-        let functions = self.multipoles.basis.at(q, cell);
-        let radial = self.multipoles.radial.iter().map(|f| f.at(0.25 * square));
-        let by_own = (functions.iter().zip(radial).zip(&self.values))
-            .map(|((y, (j, slope)), c)| {
-                value += c * j * y.value;
-                let moved = 0.25 * slope * y.value;
-                for (sum, (y, square)) in by_cell.iter_mut().zip(y.by_cell.iter().zip(square_by)) {
-                    *sum += c * (j * y + moved * square);
-                }
-                for (sum, (y, square)) in
-                    (by_index.iter_mut()).zip(y.by_index.iter().zip(square_by_index))
-                {
-                    *sum += c * (j * y + moved * square);
-                }
-                real(j * y.value)
-            })
-            .collect();
-        Aspherical {
-            value: real(value),
-            by_index: std::array::from_fn(|i| {
-                real(
-                    (0..3)
-                        .map(|j| f64::from(rotation[i][j]) * by_index[j])
-                        .sum(),
-                )
-            }),
-            by_cell: by_cell.map(real),
-            by_own,
-        }
     }
 }
 
@@ -463,7 +427,7 @@ struct Carrier {
     site: usize,
     image: Operation,
     form_factor: magnetic::FormFactor,
-    multipoles: Option<Multipoles>,
+    shape: Option<Shape>,
 }
 
 /// A quantity of the structure as a sum of parameters.
@@ -820,7 +784,7 @@ fn cis(turns: f64) -> Complex64 {
 }
 
 /// k R.
-fn turned(k: [f64; 3], rotation: &[[i32; 3]; 3]) -> [f64; 3] {
+pub(crate) fn turned(k: [f64; 3], rotation: &[[i32; 3]; 3]) -> [f64; 3] {
     std::array::from_fn(|j| (0..3).map(|i| k[i] * f64::from(rotation[i][j])).sum())
 }
 
@@ -1114,8 +1078,8 @@ impl Nuclear<'_> {
         Ok(Carrier {
             site,
             image,
-            form_factor: form_factor.prepared()?,
-            multipoles: None,
+            form_factor: form_factor.plain()?,
+            shape: None,
         })
     }
 
@@ -1393,73 +1357,41 @@ impl MagneticModel {
         self.raw.iter().map(value).collect()
     }
 
-    /// The multipoles of the last atom, with a parameter for each.
-    fn add_multipoles(
+    /// The density of the last atom, with its parameters.
+    fn add_density(
         &mut self,
         name: &str,
-        terms: &[RadialTerm],
+        form_factor: &MagneticFormFactor,
+        multipoles: &[Multipole],
         nuclear: &Nuclear,
     ) -> Result<(), EngineError> {
-        let Some(carrier) = self.carriers.last_mut().filter(|_| !terms.is_empty()) else {
-            return Ok(());
-        };
-        let refuse = |why: &str| Err(unsupported(format!("magnetic atom {name}: {why}")));
-        let mut terms = terms.to_vec();
-        terms.sort_by_key(|term| term.order);
-        if !terms.iter().all(|term| matches!(term.order, 2 | 4 | 6))
-            || terms.windows(2).any(|two| two[0].order == two[1].order)
-        {
-            return refuse("multipoles are of ⟨j_l⟩ with l = 2, 4 or 6, each once");
+        if let Some(carrier) = self.carriers.last_mut() {
+            carrier.shape = Shape::new(
+                name,
+                &form_factor.curve,
+                multipoles,
+                &nuclear.keepers(carrier.site),
+                nuclear.cell,
+                &mut self.own,
+            )?;
         }
-        if !terms.iter().all(RadialTerm::is_finite) {
-            return refuse("a multipole without numbers");
-        }
-        let degrees = terms.iter().map(|term| usize::from(term.order));
-        let basis = Basis::of(&nuclear.keepers(carrier.site), nuclear.cell, degrees);
-        let radial = basis.degrees().map(|l| {
-            let of = |term: &&RadialTerm| usize::from(term.order) == l;
-            let (weight, integral) = terms
-                .iter()
-                .find(of)
-                .expect("a degree of a term")
-                .weighted();
-            let sign = if l % 4 == 2 { -1.0 } else { 1.0 };
-            magnetic::FormFactor::Integrals(vec![(sign * weight, integral)])
-        });
-        let first = self.own.len();
-        self.own.extend(basis.labels().map(|label| Own {
-            name: format!("{name}/multipole_{label}"),
-            default: 0.0,
-            kind: Kind::Coefficient,
-            reach: None,
-        }));
-        carrier.multipoles = Some(Multipoles {
-            radial: radial.collect(),
-            basis: Arc::new(basis),
-            first,
-        });
         Ok(())
     }
 
     fn densities(&self, cell: [f64; 6], own: &[f64]) -> Densities {
-        if self.carriers.iter().all(|c| c.multipoles.is_none()) {
+        if self.carriers.iter().all(|c| c.shape.is_none()) {
             return Densities::default();
         }
         let each: Vec<Option<Density>> = (self.carriers.iter().enumerate())
             .map(|(c, carrier)| {
-                let multipoles = carrier.multipoles.clone()?;
-                let count = multipoles.radial.len();
-                Some(Density {
-                    values: own[multipoles.first..multipoles.first + count].to_vec(),
-                    multipoles,
-                    rotations: match &self.modes {
-                        Some(sites) => sites[c].images.iter().map(|i| i.rotation).collect(),
-                        None => vec![carrier.image.rotation],
-                    },
-                })
+                let rotations = match &self.modes {
+                    Some(sites) => sites[c].images.iter().map(|i| i.rotation).collect(),
+                    None => vec![carrier.image.rotation],
+                };
+                Some(Density::new(carrier.shape.clone()?, own, rotations))
             })
             .collect();
-        let count = |density: &Option<Density>| density.as_ref().map_or(0, |d| d.values.len());
+        let count = |density: &Option<Density>| density.as_ref().map_or(0, Density::count);
         Densities {
             cell,
             metric: Some(Metric::new(cell)),
@@ -1468,10 +1400,10 @@ impl MagneticModel {
         }
     }
 
-    /// The parameters of the multipoles, in the order of [`Densities`].
-    fn multipole_targets(&self) -> impl Iterator<Item = Vec<(By, f64)>> {
-        let all = self.carriers.iter().filter_map(|c| c.multipoles.as_ref());
-        all.flat_map(|m| (m.first..m.first + m.radial.len()).map(|n| vec![(By::Own(n), 1.0)]))
+    /// The parameters of the densities, in the order of [`Densities`].
+    fn density_targets(&self) -> impl Iterator<Item = Vec<(By, f64)>> {
+        let all = self.carriers.iter().filter_map(|c| c.shape.as_ref());
+        all.flat_map(|shape| shape.own().map(|n| vec![(By::Own(n), 1.0)]))
     }
 
     /// Angles that mean nothing at these values: both of a moment of size 0, φ of one along z.
@@ -1539,7 +1471,7 @@ impl MagneticModel {
                 self.add_raw(&what, names, &given, &directions)?;
             }
         }
-        self.add_multipoles(&atom.name, &atom.multipoles, nuclear)
+        self.add_density(&atom.name, &atom.form_factor, &atom.multipoles, nuclear)
     }
 
     fn add_modes(
@@ -1643,7 +1575,7 @@ impl MagneticModel {
         self.add_raw(&what, names, &given, &allowed(rows, width))?;
         let sites = self.modes.get_or_insert_default();
         sites.push(ModeSite { images, modes });
-        self.add_multipoles(&site.name, &site.multipoles, nuclear)
+        self.add_density(&site.name, &site.form_factor, &site.multipoles, nuclear)
     }
 
     /// No atom twice, and a warning for the ones without a moment.
@@ -1828,7 +1760,7 @@ impl MagneticModel {
                         which => part(site, which),
                     },
                 })
-                .chain(self.multipole_targets())
+                .chain(self.density_targets())
                 .collect();
             return Ok(Now {
                 built: Built::Modes(built),
@@ -1879,7 +1811,7 @@ impl MagneticModel {
                     Part::Displacement(i) => part(atom, SitePart::Displacement(i)),
                 },
             })
-            .chain(self.multipole_targets())
+            .chain(self.density_targets())
             .collect();
         Ok(Now {
             built: Built::Atoms(built),
@@ -2642,7 +2574,9 @@ mod tests {
         let Moments::Atoms(own) = &mut spec.moments else {
             unreachable!()
         };
-        own[0].multipoles = vec![fourth, made_up_multipole(2, J2)];
+        own[0].multipoles = [fourth, made_up_multipole(2, J2)]
+            .map(Multipole::Integral)
+            .into();
         let model = MagneticModel::new(&spec, &nuclear).unwrap();
         let named: Vec<&str> = (model.own.iter().map(|own| own.name.as_str()))
             .filter(|name| name.contains("multipole"))
@@ -2769,7 +2703,7 @@ mod tests {
             imaginary: [0.0; 3],
         };
         let mut spec = atoms(&[wave], &["-x,-y,z,1"], &[moment]);
-        let multipoles = vec![made_up_multipole(2, J2)];
+        let multipoles = vec![Multipole::Integral(made_up_multipole(2, J2))];
         let Moments::Atoms(own) = &mut spec.moments else {
             unreachable!()
         };

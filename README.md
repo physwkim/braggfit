@@ -323,6 +323,27 @@ are 2, 4 and 6 and the coefficients are the parameters `<phase>/<name>/multipole
 of order 4 is C = 0.4364 (5γ/2 − 1) with the share γ of the electrons in e_g (Weiss & Freeman, J. Phys. Chem. Solids 10
 (1959) 147). The direction of the moment is the same in the whole atom. Atoms of modulated structures have none.
 
+`multipoles` may also be a list, whose entries are such a table, `{ isotropic = { table = "…", ion = "Mn3+", orders = [2] } }`
+for C ⟨jₗ⟩ without a direction (parameter `isotropic_<l>`), or `{ slater = { order = 3, power = 4, zeta = 8 } }` for
+rⁿ exp(−ζr) in place of a table (Hansen & Coppens, Acta Cryst. A34 (1978) 909), with ζ in Å⁻¹ the parameter
+`multipole_zeta_<l>`. Its order goes from 0, a second spherical part, to 6, odd ones included. Coefficients of order 0 count
+in the moment: it is (1 + C) times the parameter.
+
+In place of the table of an ion, `form_factor = { slater = { power = 4, zeta = 8 } }` is the density rⁿ exp(−ζr) with the
+parameter `zeta`, and orbitals are the density of one electron, |Σ c R(r) y_m|², normalized:
+
+```toml
+form_factor = { orbitals = { degree = 2, radial = { hydrogen = { shell = 3, zeta = 8 } }, coefficients = [
+  { m = 0, real = 1 }, { m = 2, real = 0.3, imaginary = 0.1 } ], axes = [[0, 0, 1], [1, 0, 0]] } }
+```
+
+`degree` is 1, 2 or 3; m > 0 has cos mφ, m < 0 sin |m|φ, so 0, 1, −1, 2, −2 of degree 2 are z², xz, yz, x²−y², xy. `axes`
+are lattice vectors along z and towards x. `radial` is `{ table = "…", ion = "…" }`, `{ hydrogen = { shell, zeta } }` with
+ζ = Z/(n a₀), or `{ slater = { power, zeta } }`, R going as rⁿ exp(−ζr). `s = { radial = …, real = 0.2 }` mixes an s orbital
+in. The first coefficient sets the scale; the others are the parameters `orbital_<m>`, `orbital_i_<m>` (only with
+`imaginary`), `orbital_s`, `orbital_i_s`, `zeta` and `zeta_s`. The mean over the orientations that the symmetry of the site
+makes of them counts. The windows take both fields in the form of a project file, in braces.
+
 The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
 with components along unit vectors parallel to a, b and c. With `real = { size = 3.8, theta = 90, phi = 30 }`, or with
 `spherical = true` beside `moments`, the parameters are the size and the angles in degrees instead:

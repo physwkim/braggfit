@@ -1,14 +1,14 @@
 //! The moments that a magnetic structure gives to the atoms of a phase.
 
 use hrpd_engine::{
-    BasisVector, FourierMoment, Magnetic, MagneticFormFactor, MagneticSite, Moments, Phase,
-    RadialTerm, Site,
+    BasisVector, FourierMoment, Magnetic, MagneticFormFactor, MagneticSite, Moments, Multipole,
+    Phase, RadialTerm, Site,
 };
 use hrpd_magnetic::{
     Complex64, Displacement, FormFactor, Mode, ModeModel, ModeStructure, Operation, RadialIntegral,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn words(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -38,7 +38,7 @@ pub fn constant() -> MagneticFormFactor {
 /// A form factor as a user gives it: as [`MagneticFormFactor`] is stored, or as an ion of a table.
 /// `read` gives the text of the table at a path.
 pub fn form_factor(
-    given: Value,
+    mut given: Value,
     read: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<MagneticFormFactor, String> {
     #[derive(Deserialize)]
@@ -53,9 +53,30 @@ pub fn form_factor(
         format!(
             "form_factor: {error}; it is {{ table, ion, c2 }} for an ion of a table file, or \
              {{ ion, terms }} or the terms alone for its coefficients, or {{ ion, table }} with \
-             pairs of sin θ/λ and the value in `table`"
+             pairs of sin θ/λ and the value in `table`, or {{ slater = {{ power, zeta }} }}, or \
+             {{ orbitals = {{ degree, radial, coefficients }} }}"
         )
     };
+    let own = |key: &str| given.get(key).is_some();
+    if own("orbitals") || own("slater") {
+        let degree = given.pointer("/orbitals/degree").and_then(Value::as_u64);
+        if let Some(radial) = given.pointer_mut("/orbitals/radial")
+            && radial.get("table").is_some()
+        {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Radial {
+                table: String,
+                ion: String,
+            }
+            let Radial { table, ion } =
+                serde_json::from_value(radial.take()).map_err(|error| refused(words(error)))?;
+            let orders = (0..=degree.unwrap_or(0).min(3) as u8).map(|half| 2 * half);
+            let terms = RadialTerm::from_table(&read(&table)?, &ion, &orders.collect::<Vec<_>>());
+            *radial = json!({ "integrals": terms.map_err(words)? });
+        }
+        return serde_json::from_value(given).map_err(|error| refused(words(error)));
+    }
     match (given.get("table"), given.get("terms")) {
         (Some(_), Some(_)) => Err(refused("both `table` and `terms`".into())),
         (None, None) if given.is_object() => Err(refused("neither `table` nor `terms`".into())),
@@ -68,12 +89,12 @@ pub fn form_factor(
     }
 }
 
-/// The multipoles of a density as a user gives them: the terms, or as `{ table, ion, orders }` those
-/// of an ion of a table.
+/// The multipoles of a density as a user gives them: one or a list of them as they are stored, or
+/// `{ table, ion, orders }` for those of an ion of a table, which may stand in `isotropic` too.
 pub fn multipoles(
     given: Value,
-    read: impl FnOnce(&str) -> Result<String, String>,
-) -> Result<Vec<RadialTerm>, String> {
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<Multipole>, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Ion {
@@ -84,14 +105,32 @@ pub fn multipoles(
     let refused = |error: serde_json::Error| {
         format!(
             "multipoles: {error}; they are {{ table, ion, orders }} for an ion of a table file, \
-             with orders such as [2, 4], or a list of terms with their coefficients"
+             with orders such as [2, 4], {{ isotropic = … }} with the same for ⟨j_l⟩ without a \
+             direction, {{ slater = {{ order, power, zeta }} }}, or a list of these or of terms \
+             with their coefficients"
         )
     };
-    if given.is_object() {
+    let terms = |given: Value| {
         let Ion { table, ion, orders } = serde_json::from_value(given).map_err(refused)?;
-        return RadialTerm::from_table(&read(&table)?, &ion, &orders).map_err(words);
+        RadialTerm::from_table(&read(&table)?, &ion, &orders).map_err(words)
+    };
+    let mut found = Vec::new();
+    let all = match given {
+        Value::Array(all) => all,
+        one => vec![one],
+    };
+    for one in all {
+        let kind = |of: &Value| of.get("table").is_some() || of.get("orders").is_some();
+        if kind(&one) {
+            found.extend(terms(one)?.into_iter().map(Multipole::Integral));
+        } else if let Some(own) = one.get("isotropic").filter(|own| kind(own)) {
+            let own = terms(own.clone())?.into_iter();
+            found.extend(own.map(|isotropic| Multipole::Isotropic { isotropic }));
+        } else {
+            found.push(serde_json::from_value(one).map_err(refused)?);
+        }
     }
-    serde_json::from_value(given).map_err(refused)
+    Ok(found)
 }
 
 pub fn applied(operation: &Operation, x: [f64; 3]) -> [f64; 3] {
@@ -219,10 +258,8 @@ pub fn mode_model(
 
 #[cfg(test)]
 mod tests {
-    use hrpd_engine::MagneticCurve;
-    use serde_json::json;
-
     use super::*;
+    use hrpd_engine::MagneticCurve;
 
     #[test]
     fn a_form_factor_has_one_of_three_forms() {
@@ -280,6 +317,24 @@ mod tests {
         }
         let error = read(json!({ "table": "none.txt", "ion": "MX2" })).unwrap_err();
         assert_eq!(error, "none.txt: no such file");
+        for given in [
+            json!({ "ion": "Mn3+", "slater": { "power": 4, "zeta": 8.0 } }),
+            json!({ "orbitals": {
+                "degree": 1,
+                "radial": { "hydrogen": { "shell": 2, "zeta": 4.0 } },
+                "coefficients": [{ "m": 0, "real": 1.0 }, { "m": -1, "real": 0.3, "imaginary": 0.1 }],
+                "s": { "radial": { "slater": { "power": 1, "zeta": 5.0 } }, "real": 0.2 },
+                "axes": [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+            } }),
+        ] {
+            assert_eq!(json!(read(given.clone()).unwrap()), given);
+        }
+        let given = json!({ "orbitals": {
+            "degree": 2, "radial": { "table": "ions.txt", "ion": "MX2" },
+            "coefficients": [{ "m": 2, "real": 1.0 }],
+        } });
+        let error = read(given).unwrap_err();
+        assert!(error.contains('4'), "{error}");
     }
 
     #[test]
@@ -288,8 +343,19 @@ mod tests {
         let read = |given: Value| multipoles(given, |_| Ok(ions.to_owned()));
         let given = json!({ "table": "ions.txt", "ion": "MX2", "orders": [2] });
         let found = read(given).unwrap();
-        assert_eq!((found.len(), found[0].order, found[0].weight), (1, 2, 1.0));
+        let [Multipole::Integral(second)] = found[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!((second.order, second.weight), (2, 1.0));
         assert_eq!(read(json!(found)).unwrap(), found);
+        let isotropic =
+            json!({ "isotropic": { "table": "ions.txt", "ion": "MX2", "orders": [2] } });
+        let slater = json!({ "slater": { "order": 3, "power": 4, "zeta": 8.0 } });
+        let mixed = read(json!([isotropic, slater, second])).unwrap();
+        assert!(matches!(mixed[0], Multipole::Isotropic { isotropic } if isotropic == second));
+        assert!(matches!(&mixed[1], Multipole::Slater { slater } if slater.order == 3));
+        assert_eq!(mixed[2], Multipole::Integral(second));
+        assert_eq!(read(json!(mixed)).unwrap(), mixed);
         for (given, why) in [
             (
                 json!({ "table": "ions.txt", "ion": "MX2", "orders": [4] }),
@@ -297,6 +363,7 @@ mod tests {
             ),
             (json!({ "table": "ions.txt", "ion": "MX2" }), "orders"),
             (json!([2, 4]), "multipoles"),
+            (json!({ "slater": { "order": 3 } }), "multipoles"),
         ] {
             let error = read(given.clone()).unwrap_err();
             assert!(error.contains(why), "{given}: {error}");

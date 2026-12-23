@@ -7,12 +7,13 @@ use hrpd_engine::{
     DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
     Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment, Harmonic, Image, Internal,
     Line, LineRatio, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated, ModulatedAtom,
-    ModulatedMoment, Moments, Numerical, Offset, Outcome, Params, PeakShape, Period, Phase,
-    Pitschke, Plate, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling,
-    SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status,
-    StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple,
-    Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
+    ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
+    OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, Pitschke, Plate,
+    PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, SatelliteSize,
+    Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status, StrainComponent, StrainLaw,
+    Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple, Wavelength, Weighting,
+    initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -2130,12 +2131,12 @@ const MULTIPOLES: Case = Case {
         let Moments::Atoms(atoms) = &mut magnetic.moments else {
             unreachable!()
         };
-        atoms[0].multipoles = vec![RadialTerm {
+        atoms[0].multipoles = vec![Multipole::Integral(RadialTerm {
             weight: 1.0,
             order: 2,
             gaussians: [[3.0, 18.0], [4.0, 7.0], [1.2, 2.6]],
             constant: 0.002,
-        }];
+        })];
     },
     truth: &[
         ("g/scale", 1.0e-1),
@@ -2152,6 +2153,51 @@ const MULTIPOLES: Case = Case {
         ("g/m/multipole_2_0", 0.5),
         ("g/m/multipole_2_2+", -0.3),
         ("g/m/multipole_2_2-", 0.4),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// One electron in a mixture of d orbitals.
+const ORBITALS: Case = Case {
+    prepare: |setup| {
+        (ANTIFERROMAGNET.prepare)(setup);
+        let magnetic = setup.phases[0].magnetic.as_mut().unwrap();
+        let Moments::Atoms(atoms) = &mut magnetic.moments else {
+            unreachable!()
+        };
+        let coefficient = |m, real| OrbitalCoefficient {
+            m,
+            real,
+            imaginary: None,
+        };
+        atoms[0].form_factor.curve = MagneticCurve::Orbitals(Box::new(Orbitals {
+            degree: 2,
+            radial: OrbitalRadial::Hydrogen {
+                shell: 3,
+                zeta: 4.0,
+            },
+            coefficients: vec![coefficient(0, 1.0), coefficient(2, 0.2)],
+            s: None,
+            axes: Some([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        }));
+    },
+    truth: &[
+        ("g/scale", 1.0e-1),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("g/Pb1/x", 0.15),
+        ("g/Pb1/z", 0.31),
+        ("g/O1/y", 0.35),
+        ("g/m/mx", 3.0),
+        ("g/m/my", -2.0),
+        ("g/m/mz", 4.0),
+        ("g/m/zeta", 4.6),
+        ("g/m/orbital_2+", 0.5),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -2536,6 +2582,11 @@ fn antiferromagnet_recovers_the_truth() {
 #[test]
 fn multipoles_of_a_moment_recover_the_truth() {
     recovers_the_truth(&MULTIPOLES);
+}
+
+#[test]
+fn an_orbital_with_a_moment_recovers_the_truth() {
+    recovers_the_truth(&ORBITALS);
 }
 
 #[test]

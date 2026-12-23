@@ -229,17 +229,23 @@ impl Frame {
         }
     }
 
-    /// What the rotations do to a direction.
-    fn matrices(&self, rotations: &[Rotation], cell: [f64; 6]) -> Vec<Matrix> {
+    /// Of the vector h a* + k b* + l c*.
+    fn to_frame(&self, cell: [f64; 6]) -> Matrix {
         let l = cholesky(&times(
             &times(&self.vectors, &metric(cell).0),
             &transposed(&self.vectors),
         ));
         let units = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-        let from_index =
-            transposed(&units.map(|hkl: [i32; 3]| {
+        transposed(
+            &units.map(|hkl: [i32; 3]| {
                 zxy(solve(&l, self.vectors.map(|x| dot(x, hkl.map(f64::from)))))
-            }));
+            }),
+        )
+    }
+
+    /// What the rotations do to a direction.
+    fn matrices(&self, rotations: &[Rotation], cell: [f64; 6]) -> Vec<Matrix> {
+        let from_index = self.to_frame(cell);
         let to_index = inverse(&from_index);
         let turned = |r: &Rotation| {
             let r = transposed(&r.map(|row| row.map(f64::from)));
@@ -276,15 +282,15 @@ fn axis(rotation: &Rotation, order: usize) -> [i32; 3] {
 }
 
 #[derive(Clone, Copy)]
-struct Value {
-    value: f64,
+pub(crate) struct Value {
+    pub value: f64,
     /// By x, y, z, of the polynomial that continues the function off the sphere.
     gradient: [f64; 3],
 }
 
 /// The real spherical harmonics of degree `l` in the order m = 0, 1 cosine, 1 sine, 2 cosine …,
 /// with a mean square of 1 over the sphere.
-fn harmonics(l: usize, [x, y, z]: [f64; 3]) -> Vec<Value> {
+pub(crate) fn harmonics(l: usize, [x, y, z]: [f64; 3]) -> Vec<Value> {
     // d^m P_l / dz^m
     let legendre = |m: usize| {
         if m > l {
@@ -392,6 +398,42 @@ impl Basis {
             }
         }
         lowest
+    }
+
+    /// Unit vectors x, y, z of a system with z along one lattice vector and x in the plane of both.
+    pub fn axes(&self, z: [f64; 3], x: [f64; 3], cell: [f64; 6]) -> Option<[[f64; 3]; 3]> {
+        let from_direct = transposed(&inverse(&self.frame.to_frame(cell)));
+        let [z, x] = [z, x].map(|v| from_direct.map(|row| dot(row, v)));
+        let unit = |v: [f64; 3], of: f64| {
+            let length = dot(v, v).sqrt();
+            (length > 1.0e-6 * of).then(|| v.map(|c| c / length))
+        };
+        let z = unit(z, 0.0)?;
+        let y = unit(cross(z, x), dot(x, x).sqrt())?;
+        Some([cross(y, z), y, z])
+    }
+
+    /// Of every function, the mean over the sphere of its product with polynomials of a degree.
+    pub fn means(&self, degree: usize, of: impl Fn([f64; 3]) -> Vec<f64>) -> Vec<Vec<f64>> {
+        let all = degree + self.degrees().max().unwrap_or(0);
+        let (nodes, weights) = gauss_legendre(all / 2 + 1);
+        let turns = all + 1;
+        let mut means = vec![Vec::new(); self.functions.len()];
+        for (z, weight) in nodes.iter().zip(weights) {
+            let across = (1.0 - z * z).sqrt();
+            for turn in 0..turns {
+                let (sin, cos) = (2.0 * PI * turn as f64 / turns as f64).sin_cos();
+                let n = [across * cos, across * sin, *z];
+                let given = of(n);
+                for (mean, y) in means.iter_mut().zip(self.evaluate(n, |_, y| y.value)) {
+                    mean.resize(given.len(), 0.0);
+                    for (total, value) in mean.iter_mut().zip(&given) {
+                        *total += weight / turns as f64 * y * value;
+                    }
+                }
+            }
+        }
+        means
     }
 
     /// Calls `each` with every function, its degree and its value and gradient.

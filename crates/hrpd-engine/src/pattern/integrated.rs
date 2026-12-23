@@ -833,12 +833,12 @@ pub(super) mod tests {
         let crate::Moments::Atoms(atoms) = &mut magnetic.moments else {
             unreachable!()
         };
-        atoms[0].multipoles = vec![crate::RadialTerm {
+        atoms[0].multipoles = vec![crate::Multipole::Integral(crate::RadialTerm {
             weight: 1.0,
             order: 2,
             gaussians: [[3.0, 18.0], [4.0, 7.0], [1.2, 2.6]],
             constant: 0.002,
-        }];
+        })];
         let mut given = IntensityList::of(&own).unwrap();
         given.flipping = Some(crate::Flipping {
             field: [1.0, -2.0, 1.0],

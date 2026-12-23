@@ -5,6 +5,7 @@ mod anomalous;
 mod axial;
 mod background;
 mod bragg;
+mod density;
 mod displacement;
 mod energy;
 mod experiment;
@@ -53,6 +54,10 @@ pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
 };
 pub use bragg::{Observed, Reflection, observed_intensities};
+pub use density::{
+    Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, SOrbital, SlaterDensity,
+    SlaterMultipole,
+};
 pub use displacement::OverallDisplacement;
 pub use energy::{
     EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,

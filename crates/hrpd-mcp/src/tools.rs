@@ -539,7 +539,8 @@ struct SetModel {
     /// from x towards y) and takes `real` and `imaginary` as {"size", "theta", "phi"} too; add it
     /// to the structure as shown, or take it away, to change between the two with the moment
     /// kept. `form_factor` is one as shown, an ion of a table file with c₂ of ⟨j₂⟩, or a curve of
-    /// one's own as pairs of sin θ/λ (Å⁻¹) and value that reach every magnetic reflection.
+    /// one's own as pairs of sin θ/λ (Å⁻¹) and value that reach every magnetic reflection, a
+    /// Slater density or orbitals; exponents zeta are in Å⁻¹. `multipoles` add to its density.
     /// Give those of the numbers that stay as list_models shows them.
     magnetic: Option<Value>,
     /// Waves of occupancy, position and moment along the phase in every pattern, as list_models

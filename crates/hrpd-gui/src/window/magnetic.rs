@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{CollapsingHeader, ComboBox, Grid, TextEdit, Ui};
-use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Phase, RadialTerm};
+use hrpd_engine::{Magnetic, MagneticFormFactor, Moments, Multipole, Phase};
 use hrpd_mcp::magnetic::{self as shared, Choices, Moment, Wanted};
 use hrpd_project::{Command, Snapshot, forms};
 
@@ -314,7 +314,7 @@ impl State {
 }
 
 /// That of the same atom, which stays when its moments are given in another way.
-fn density_of(magnetic: &Magnetic, label: &str) -> Option<(MagneticFormFactor, Vec<RadialTerm>)> {
+fn density_of(magnetic: &Magnetic, label: &str) -> Option<(MagneticFormFactor, Vec<Multipole>)> {
     match &magnetic.moments {
         Moments::Atoms(atoms) => atoms.iter().find(|own| own.site == label),
         Moments::Modes(_) => None,
@@ -485,7 +485,8 @@ fn moments(
         });
         let words = "orders such as 2, 4 for a density that depends on the direction in the atom, \
                      with the ⟨j2⟩ and ⟨j4⟩ of the ion; empty for one that does not. Their \
-                     coefficients are parameters";
+                     coefficients are parameters. Isotropic ⟨j2⟩ and functions of your own are typed as in a \
+                     project file, such as [{\"slater\": {\"order\": 3, \"power\": 4, \"zeta\": 8}}]";
         ui.label(colored(words, desk.colors.muted));
     }
     if by_atom {
@@ -778,7 +779,8 @@ pub fn ion(
     }
     let words = "an ion of the table, such as Mn3+, or Mn3+, 0.2 with the coefficient of ⟨j2⟩; or \
                  a curve of your own, such as Mn3+: table 0 1, 0.25 0.7, 0.5 0.3, with pairs of \
-                 sin θ/λ in Å⁻¹ and value as far as the magnetic reflections go";
+                 sin θ/λ in Å⁻¹ and value as far as the magnetic reflections go; or in braces as in a \
+                 project file, such as {\"slater\": {\"power\": 4, \"zeta\": 8}} or {\"orbitals\": …}";
     ui.label(colored(words, desk.colors.muted));
 }
 

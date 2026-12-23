@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     BasisVector, Component, Control, EngineError, Extinction, ExtinctionModel, Flipping,
-    FourierMoment, IntensityList, Line, ListKind, Magnetic, MagneticAtom, MagneticFormFactor,
-    MagneticSite, Moments, Param, Params, Phase, RadialTerm, Radiation, Sampling, Setup, State,
-    Status, TermSpec, Weighting, calculate, initial_parameters, rietveld,
+    FourierMoment, IntensityList, Line, ListKind, Magnetic, MagneticAtom, MagneticCurve,
+    MagneticFormFactor, MagneticSite, Moments, Multipole, OrbitalCoefficient, OrbitalRadial,
+    Orbitals, Param, Params, Phase, RadialTerm, Radiation, SOrbital, Sampling, Setup,
+    SlaterDensity, SlaterMultipole, State, Status, TermSpec, Weighting, calculate,
+    initial_parameters, rietveld,
 };
 use hrpd_io::Pattern;
 use hrpd_magnetic::Complex64;
@@ -285,6 +287,96 @@ fn a_fit_finds_the_moments_and_takes_no_notice_of_the_scale() {
     };
     for (one, other) in of(1.0).iter().zip(of(7.0)) {
         assert!((one / other - 1.0).abs() < 1.0e-12);
+    }
+}
+
+/// A hybrid of s and p, a d orbital with a complex coefficient and Slater functions of l = 0 and 3,
+/// each away from the truth at the start.
+#[test]
+fn a_fit_finds_the_density_in_the_atoms() {
+    let mut setup = setup(beam(0.93, 0.96));
+    let Moments::Atoms(atoms) = &mut setup.phases[0].magnetic.as_mut().unwrap().moments else {
+        unreachable!()
+    };
+    let coefficient = |m, real, imaginary| OrbitalCoefficient { m, real, imaginary };
+    let curves = [
+        MagneticCurve::Orbitals(Box::new(Orbitals {
+            degree: 1,
+            radial: OrbitalRadial::Slater {
+                power: 1,
+                zeta: 3.0,
+            },
+            coefficients: vec![coefficient(0, 1.0, None), coefficient(-1, 0.3, None)],
+            s: Some(SOrbital {
+                radial: OrbitalRadial::Slater {
+                    power: 1,
+                    zeta: 3.0,
+                },
+                real: 0.3,
+                imaginary: None,
+            }),
+            axes: Some([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]),
+        })),
+        MagneticCurve::Orbitals(Box::new(Orbitals {
+            degree: 2,
+            radial: OrbitalRadial::Hydrogen {
+                shell: 3,
+                zeta: 3.0,
+            },
+            coefficients: vec![coefficient(0, 1.0, None), coefficient(2, 0.3, Some(0.3))],
+            s: None,
+            axes: None,
+        })),
+        MagneticCurve::Slater(SlaterDensity {
+            power: 2,
+            zeta: 5.0,
+        }),
+    ];
+    for (atom, curve) in atoms.iter_mut().zip(curves) {
+        atom.form_factor.curve = curve;
+    }
+    atoms[2].multipoles = vec![Multipole::Slater {
+        slater: SlaterMultipole {
+            order: 3,
+            power: 4,
+            zeta: 5.0,
+        },
+    }];
+    let start = started(&setup);
+    let own = start.keys().filter(|name| {
+        let mut parts = name.split('/').skip(1);
+        parts.next().is_some_and(|atom| atom.starts_with('m'))
+            && parts.next().is_some_and(|own| {
+                own.starts_with("orbital")
+                    || own.starts_with("multipole")
+                    || own.starts_with("zeta")
+            })
+    });
+    let own: Vec<String> = own.cloned().collect();
+    assert_eq!(own.len(), 3 + 1 + 3 + 1 + 8);
+    let mut truth = start.clone();
+    for (n, name) in own.iter().enumerate() {
+        truth.get_mut(name).unwrap().value += if n % 2 == 0 { 0.2 } else { -0.15 };
+    }
+    let ratios = calculate(&setup, &truth).unwrap().calculated;
+    setup.data = Arc::new(Pattern {
+        two_theta: setup.data.two_theta.clone(),
+        sigma: Some(ratios.iter().map(|r| 0.01 * r).collect()),
+        intensity: ratios,
+    });
+    let mut params = start;
+    for name in &own {
+        params.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    let fitted = rietveld(&setup, &params, &Control::default()).unwrap();
+    assert_eq!(fitted.status, Status::Converged);
+    for name in own {
+        let found = fitted.values.iter().find(|v| v.name == name).unwrap();
+        let off = (found.value - truth[&name].value) / found.esd.unwrap();
+        assert!(off.abs() < 1.0e-2, "{name}: {off} esd");
     }
 }
 
