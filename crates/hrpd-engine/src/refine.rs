@@ -130,6 +130,7 @@ fn calculated(
     let mut warnings = model.structure_warnings();
     warnings.extend(model.displacement_warnings(params)?);
     warnings.extend(model.range_warnings());
+    warnings.extend(model.lifted_warnings(params)?);
     warnings.extend(model.left_out(params)?);
     let missing = model.extracted_phases();
     let missing = missing.filter(|name| extracted.iter().all(|own| own.phase != **name));
@@ -823,6 +824,7 @@ fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, 
         let mut found: Vec<String> = model.shape_warning(&local)?.into_iter().collect();
         found.extend(model.cautions(&local));
         found.extend(model.range_warnings());
+        found.extend(model.lifted_warnings(&local)?);
         found.extend(model.left_out(&local)?);
         let mut fractions = Vec::new();
         let mut textures = Vec::new();

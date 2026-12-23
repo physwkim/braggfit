@@ -391,6 +391,11 @@ pub trait Term: Debug + Send + Sync {
         Vec::new()
     }
 
+    /// The parameter without which [`Self::conditions`] do not matter: while it is held at 0.
+    fn lifts_conditions(&self) -> Option<String> {
+        None
+    }
+
     /// Multiplies the integrated intensity.
     fn intensity(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
         None
@@ -810,11 +815,16 @@ impl Terms {
         effect
     }
 
-    pub fn conditions(&self, values: &[f64]) -> Vec<Condition> {
-        let terms = self.terms.iter();
-        terms
-            .flat_map(|(term, own)| term.conditions(&values[own.clone()]))
-            .collect()
+    /// Of each term, and whether they hold while the parameters that `is_held_at_zero` are.
+    pub fn conditions(
+        &self,
+        values: &[f64],
+        is_held_at_zero: impl Fn(&str) -> bool,
+    ) -> impl Iterator<Item = (bool, Vec<Condition>)> {
+        self.terms.iter().map(move |(term, own)| {
+            let lifted = (term.lifts_conditions()).is_some_and(|name| is_held_at_zero(&name));
+            (!lifted, term.conditions(&values[own.clone()]))
+        })
     }
 
     fn none(&self) -> Effect {

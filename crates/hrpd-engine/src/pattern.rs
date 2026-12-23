@@ -3109,11 +3109,38 @@ impl<'a> Model<'a> {
     }
 
     pub fn conditions(&self, params: &Params) -> Result<Vec<Condition>, EngineError> {
+        let by_term = self.conditions_by_term(params)?.into_iter();
+        let binding = by_term.filter(|(is_binding, _)| *is_binding);
+        Ok(binding.flat_map(|(_, conditions)| conditions).collect())
+    }
+
+    fn conditions_by_term(
+        &self,
+        params: &Params,
+    ) -> Result<Vec<(bool, Vec<Condition>)>, EngineError> {
         let own = self.terms.parameters.iter();
         let values = own.map(|parameter| value(params, &parameter.name));
-        Ok(self
-            .terms
-            .conditions(&values.collect::<Result<Vec<_>, _>>()?))
+        let is_held_at_zero =
+            |name: &str| params[name].state == State::Fixed && params[name].value == 0.0;
+        let values = values.collect::<Result<Vec<_>, _>>()?;
+        Ok(self.terms.conditions(&values, is_held_at_zero).collect())
+    }
+
+    /// What the parameters say that no crystal can have, but the calculation can.
+    pub fn lifted_warnings(&self, params: &Params) -> Result<Vec<String>, EngineError> {
+        let mut warnings = Vec::new();
+        for (is_binding, conditions) in self.conditions_by_term(params)? {
+            for condition in conditions.into_iter().filter(|_| !is_binding) {
+                if !is_met(&condition, params)? {
+                    warnings.push(format!(
+                        "{}: it only corrects the widths of the other terms",
+                        condition.broken
+                    ));
+                    break;
+                }
+            }
+        }
+        Ok(warnings)
     }
 
     /// Several nodes for the points near a line, `margin` FWHM included.
@@ -3326,11 +3353,7 @@ impl<'a> Model<'a> {
             }
         }
         for condition in self.conditions(params)? {
-            let mut total = condition.offset + condition.slack;
-            for (name, c) in &condition.terms {
-                total += c * value(params, name)?;
-            }
-            if total < 0.0 {
+            if !is_met(&condition, params)? {
                 return Err(EngineError::Unsupported(condition.broken));
             }
         }
@@ -3896,6 +3919,14 @@ fn governed(name: &str, value: f64, sources: &[String]) -> String {
         true => format!("{name} is fixed at {value}"),
         false => format!("{name} follows {}", sources.join(" and ")),
     }
+}
+
+fn is_met(condition: &Condition, params: &Params) -> Result<bool, EngineError> {
+    let mut total = condition.offset + condition.slack;
+    for (name, c) in &condition.terms {
+        total += c * value(params, name)?;
+    }
+    Ok(total >= 0.0)
 }
 
 fn value(params: &Params, name: &str) -> Result<f64, EngineError> {

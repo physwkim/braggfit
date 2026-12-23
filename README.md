@@ -212,7 +212,9 @@ b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): Pb
 with several) and may be below zero. Refined together with the displacements of all atoms it is not determined: the
 result says so and names them.
 
-`mixing` is the Lorentzian share, `start` the strain Δd/d (rms) in every direction to start from. `size` takes `shape = { harmonics = 4 }`
+`mixing` is the Lorentzian share, `start` the strain Δd/d (rms) in every direction to start from. The variance of the
+strain must not be negative in any direction, unless `<phase>/strain_mixing` is fixed at 0: then it adds to U, V and W
+like any Gaussian width, only the total has to be positive at each reflection, and the result warns. `size` takes `shape = { harmonics = 4 }`
 or `"quadratic"` for a size that depends on the direction, and `extra`, a list of `{ platelet = [0, 0, 1] }`,
 `{ needle = [0, 0, 1] }` and `{ rule = { coefficients = [1, -1, 0], modulus = 3, remainder = 1 } }`. Shifts in 2θ are
 `cosine` and `sine` (of the angle to a lattice vector), `rule` like the one of `extra`, or `form = 2` or 4, a

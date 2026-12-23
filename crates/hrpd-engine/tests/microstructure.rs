@@ -174,3 +174,82 @@ fn a_correlated_strain_refines_at_the_border_of_its_conditions() {
         assert!(error.contains(what), "{error}");
     }
 }
+
+/// Σ S h^H k^K l^L below zero along a, which W makes up for.
+#[test]
+fn a_gaussian_strain_may_take_from_the_other_widths() {
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
+    let phase = Phase::from_cif("g", &cif).unwrap();
+    let two_theta: Vec<f64> = (0..2000).map(|i| 15.0 + 0.03 * f64::from(i)).collect();
+    let mut setup = Setup {
+        data: Arc::new(Pattern {
+            intensity: vec![10.0; two_theta.len()],
+            two_theta,
+            sigma: None,
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(1.1)],
+        radiation: Radiation::XRay { polarization: 0.5 },
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        terms: vec![Arc::new(Strain::new(0, &phase, 5.0e-4, 0.0).unwrap())],
+        phases: vec![phase],
+        background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 100,
+    };
+    let mut start = initial_parameters(&setup).unwrap();
+    start.get_mut("pattern/background/0").unwrap().value = 100.0;
+    start.get_mut("pattern/W").unwrap().value = 0.04;
+    let mut truth = start.clone();
+    let along_a = "g/s400";
+    truth.get_mut(along_a).unwrap().value *= -0.5;
+    let exact = calculate(&setup, &truth).unwrap();
+    let is_told = |warnings: &[String]| {
+        let own = warnings
+            .iter()
+            .filter(|w| w.contains("variance is negative"));
+        own.count()
+    };
+    assert_eq!(is_told(&exact.warnings), 1, "{:?}", exact.warnings);
+    assert_eq!(is_told(&calculate(&setup, &start).unwrap().warnings), 0);
+
+    Arc::make_mut(&mut setup.data).intensity = exact.calculated;
+    for name in [along_a, "pattern/W"] {
+        start.get_mut(name).unwrap().state = State::Free {
+            min: None,
+            max: None,
+        };
+    }
+    let outcome = rietveld(&setup, &start, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    for name in [along_a, "pattern/W"] {
+        let (found, real) = (outcome.params[name].value, truth[name].value);
+        assert!((found / real - 1.0).abs() < 1.0e-3, "{name} {found} {real}");
+    }
+
+    let refused = |change: &dyn Fn(&mut Params)| {
+        let mut params = truth.clone();
+        change(&mut params);
+        calculate(&setup, &params).unwrap_err().to_string()
+    };
+    let error = refused(&|params| params.get_mut("g/strain_mixing").unwrap().value = 0.1);
+    assert!(
+        error.contains("strain variance is negative along"),
+        "{error}"
+    );
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    let error = refused(&|params| params.get_mut("g/strain_mixing").unwrap().state = free.clone());
+    assert!(
+        error.contains("strain variance is negative along"),
+        "{error}"
+    );
+    let error = refused(&|params| params.get_mut("pattern/W").unwrap().value = 1.0e-4);
+    assert!(error.contains("Gaussian variance"), "{error}");
+}

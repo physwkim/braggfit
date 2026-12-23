@@ -135,6 +135,9 @@ pub(crate) fn invariants(rotations: &[Rotation], degree: u8) -> Vec<Invariant> {
         .collect()
 }
 
+/// Of the variance over 1/d⁴ in units of 10⁻⁸.
+const SLACK: f64 = 1.0e-9;
+
 /// One reflection for each family of directions with indices up to [`GRID`].
 pub(crate) fn directions(phase: &Phase) -> Result<Vec<[i32; 3]>, EngineError> {
     let mut seen = BTreeSet::new();
@@ -182,6 +185,9 @@ fn isotropic(quartics: &[Invariant], geometry: &CellGeometry) -> Vec<f64> {
 /// `<phase>/sHKL` (10⁻⁸ Å⁻⁴) are the coefficients that the symmetry leaves free. Of the width
 /// Γ (FWHM) that belongs to it, ξΓ is Lorentzian and (1 - ξ)Γ Gaussian; ξ is
 /// `<phase>/strain_mixing`.
+///
+/// With ξ held at 0 the variance only adds to that of the other terms and may be negative, as long
+/// as their sum is not. Γ of a Lorentzian share would be the root of a negative number.
 #[derive(Debug)]
 pub struct Strain {
     spec: TermSpec,
@@ -256,13 +262,17 @@ impl Term for Strain {
         let condition = |(hkl, values): &([i32; 3], Vec<f64>)| Condition {
             offset: 0.0,
             terms: self.names().zip(values.iter().copied()).collect(),
-            slack: 1.0e-9,
+            slack: SLACK,
             broken: format!(
                 "{}: the strain variance is negative along {hkl:?}",
                 self.name
             ),
         };
         self.positive.iter().map(condition).collect()
+    }
+
+    fn lifts_conditions(&self) -> Option<String> {
+        Some(format!("{}/strain_mixing", self.name))
     }
 
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
@@ -273,20 +283,22 @@ impl Term for Strain {
         let (s, mixing) = values.split_at(quartics.len());
         let sum: f64 = s.iter().zip(&quartics).map(|(a, b)| a * b).sum();
         let slopes = quartics.iter().map(|x| UNIT * x).collect();
-        Some(widths(ray, UNIT * sum, slopes, mixing[0]))
+        let is_signed = mixing[0] == 0.0;
+        Some(widths(ray, UNIT * sum, slopes, mixing[0], is_signed))
     }
 }
 
 /// Those of a `variance` of 1/d² (Å⁻⁴) with its `slopes` by the parameters before the mixing.
-fn widths(ray: &Ray, variance: f64, mut slopes: Vec<f64>, mixing: f64) -> Widths {
+fn widths(ray: &Ray, variance: f64, mut slopes: Vec<f64>, mixing: f64, is_signed: bool) -> Widths {
     let (q, q_by_cell) = Metric::new(ray.cell).q_squared(ray.hkl);
     let theta = (0.5 * ray.two_theta).to_radians();
     // d(2θ) = tan θ d(1/d²) / (1/d²)
     let per_q = theta.tan().to_degrees() / q;
     let mut total = variance * per_q * per_q;
     slopes.iter_mut().for_each(|by| *by *= per_q * per_q);
-    // Between the directions of the conditions the variance may dip below zero.
-    if total < 0.0 {
+    // Between the directions of the conditions the variance may dip below zero, and by rounding at
+    // their border.
+    if total < 0.0 && !(is_signed && variance < -UNIT * SLACK * q * q) {
         total = 0.0;
         slopes.fill(0.0);
     }
@@ -302,7 +314,7 @@ fn widths(ray: &Ray, variance: f64, mut slopes: Vec<f64>, mixing: f64) -> Widths
             .collect(),
     };
     let gaussian = 1.0 - mixing;
-    let fwhm = (8.0 * LN_2 * total).sqrt();
+    let fwhm = (8.0 * LN_2 * total.max(0.0)).sqrt();
     // The square root has no slope at zero.
     let by_total = if total > 0.0 {
         0.5 * mixing * fwhm / total
@@ -516,7 +528,7 @@ impl Term for CorrelatedStrain {
         let (mixing, own) = values.split_last()?;
         let (variance, mut slopes) = self.variance(&forms, own);
         slopes.iter_mut().for_each(|by| *by *= UNIT);
-        Some(widths(ray, UNIT * variance, slopes, *mixing))
+        Some(widths(ray, UNIT * variance, slopes, *mixing, false))
     }
 }
 
