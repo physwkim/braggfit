@@ -31,8 +31,8 @@ use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinate
 
 use crate::data::Data;
 use crate::model::{
-    Atom, Background, Beta, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase, Point,
-    Symmetry,
+    Atom, Background, Beta, Coded, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase,
+    Point, Symmetry,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
@@ -1545,15 +1545,25 @@ fn march(contribution: &Contribution, nor: i32) -> Option<([Number; 3], Param)> 
     (!is_none || first.item.is_refined()).then_some(([axis.pr1, axis.pr2, axis.pr3], first))
 }
 
-fn nonnegative(value: f64, line: usize, item: &str, log: &mut Log) -> f64 {
-    if value < 0.0 {
-        log.drop(
-            line,
-            item,
-            format!("{value} is negative; zero takes its place"),
-        );
+/// `param` for a quantity that the engine refuses below zero: held there, without its codeword.
+fn nonnegative(param: Param, item: &str, links: &Links, log: &mut Log) -> Param {
+    let given = param.item.value.get();
+    if given >= 0.0 {
+        return param;
     }
-    value.max(0.0)
+    let mut reason = format!("{given} is negative; zero takes its place");
+    if links.can_move(param) {
+        reason += match param.item.parameter() {
+            0 => " and stays fixed".to_owned(),
+            number => format!(", without its tie to the other values of number {number}"),
+        }
+        .as_str();
+    }
+    log.drop(param.line, item, reason);
+    At {
+        line: param.line,
+        item: Coded::default(),
+    }
 }
 
 /// A coordinate cut off after a few digits, where symmetry needs the fraction itself.
@@ -2381,9 +2391,10 @@ fn atoms(
         }
 
         let occ = Unit::scale(per_occ / unit);
-        let occupancy = nonnegative(occ.of(site.occ.item.value.get()), site.occ.line, "Occ", log);
+        let given_occ = nonnegative(site.occ, &format!("Occ of {label}"), links, log);
+        let occupancy = occ.of(given_occ.item.value.get());
         links.set(format!("{prefix}/occ"), occupancy);
-        links.refine(format!("{prefix}/occ"), site.occ, occ, log);
+        links.refine(format!("{prefix}/occ"), given_occ, occ, log);
 
         let tensor = place.and_then(|place| place.tensor);
         if let Some(tensor) = tensor {

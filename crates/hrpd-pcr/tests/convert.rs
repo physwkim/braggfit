@@ -390,6 +390,30 @@ fn a_code_against_the_site_symmetry_is_noted() {
 }
 
 #[test]
+fn an_occupancy_below_zero_is_held_there_without_its_tie() {
+    let coded = |occ: &str, code: &str| {
+        let zinc = "0.50000   0.16667   0   0   0    0\n                  0.00     0.00     0.00   121.00     0.00";
+        let oxygen = "0.70000   0.16667   0   0   0    0\n                  0.00     0.00   131.00     0.00     0.00";
+        let text = with(
+            SINGLE,
+            zinc,
+            &zinc.replace("121.00     0.00", "121.00   271.00"),
+        );
+        let new = (oxygen.replace("0.16667", occ)).replace("131.00     0.00     0.00", code);
+        with(&text, oxygen, &new)
+    };
+    let tied = |p: &Project| p.toml["parameters"]["Hexagonal/O/occ"].get("tie").is_some();
+    let p = project(&coded("0.01000", "131.00     0.00  -271.00"));
+    assert!(tied(&p));
+    let text = coded("-0.01000", "131.00     0.00  -271.00");
+    assert!(refusal(&text).contains("without its tie to the other values of number 27"));
+    let p = dropping(&text);
+    assert_eq!(p.value("Hexagonal/O/occ"), 0.0);
+    assert!(!tied(&p) && !p.is_free("Hexagonal/O/occ"));
+    assert!(p.is_free("Hexagonal/Zn/occ"));
+}
+
+#[test]
 fn occupancies_in_any_unit() {
     let occ = |cation: &str, oxygen: &str| {
         let text = SINGLE.replace("0.16667   0   0   0    0", "OCC   0   0   0    0");
