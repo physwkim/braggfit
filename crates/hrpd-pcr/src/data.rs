@@ -57,7 +57,7 @@ const MOST_POINTS: f64 = 1.0e7;
 
 type Numbered<'a> = (usize, &'a str);
 
-fn numbers(text: &str) -> Vec<f64> {
+pub(crate) fn numbers(text: &str) -> Vec<f64> {
     (text.split([' ', '\t', ',']).filter(|word| !word.is_empty()))
         .map_while(|word| word.parse().ok().filter(|v: &f64| v.is_finite()))
         .collect()
@@ -93,6 +93,7 @@ impl Data {
             6 => detectors(&lines),
             7 => triples(&lines),
             8 => apart(&lines),
+            9 => crate::uxd::parse(text),
             10 => headed_columns(&lines),
             11 => timed(&lines),
             // The program goes to the next bank with times only.

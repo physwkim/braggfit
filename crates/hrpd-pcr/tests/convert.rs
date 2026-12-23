@@ -1719,7 +1719,7 @@ fn data_formats() {
     assert!(same.remarks.is_empty());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "0.9 6.0 0.6"), 10).is_err());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "1.1 6.0"), 10).is_err());
-    assert!(Data::parse(xy, 9).unwrap_err().to_string().contains("Ins"));
+    assert!(Data::parse(xy, 13).unwrap_err().to_string().contains("Ins"));
 }
 
 /// Angles, intensities and variances.
@@ -2386,4 +2386,46 @@ fn an_atom_with_another_form_factor_than_in_the_program_is_named() {
         let notes = of(kind);
         assert!(!notes.contains("f₀"), "{notes}");
     }
+}
+
+#[test]
+fn scans_of_a_laboratory_diffractometer() {
+    let head = "; made up\n_SAMPLE = 'x'\n_DRIVE='COUPLED'\n_STEPTIME = 2.0\n_STEPSIZE=0.5\n";
+    let one = format!("{head}_THETA = 5\n_2THETA = 10.0\n_COUNTS\n 100 400\n 0\n");
+    let [x, y, variance] = scan(&one, 9);
+    assert_eq!((x, y), (vec![10.0, 10.5, 11.0], vec![100.0, 400.0, 0.0]));
+    assert!(variance.is_empty());
+
+    let [_, y, variance] = scan(&one.replace("_COUNTS", "_CPS"), 9);
+    assert_eq!(y, [100.0, 400.0, 0.0]);
+    near(variance[0], 50.0);
+    near(variance[2], 0.25);
+
+    let pairs = "_2THETACPS\n10.0 100\n10.7 50\n";
+    let [x, y, variance] = scan(&format!("{head}{pairs}"), 9);
+    assert_eq!((x, y), (vec![10.0, 10.7], vec![200.0, 100.0]));
+    assert!(variance.is_empty());
+    let error = Data::parse(pairs, 9).unwrap_err();
+    assert!(error.to_string().contains("_STEPTIME"), "{error}");
+
+    // Three points of 2 s and two of 7 s: 4 s in the mean. 11° is in both.
+    let second = "_STEPTIME = 7.0\n_START = 11.0\n_COUNTS\n 900 700\n";
+    let both = format!("{one}{second}");
+    let data = Data::parse(&both, 9).unwrap();
+    assert_eq!(data.two_theta, [10.0, 10.5, 11.0, 11.5]);
+    for (y, wanted) in data.intensity.iter().zip([200.0, 800.0, 400.0, 400.0]) {
+        near(*y, wanted);
+    }
+    let sigma = data.sigma.unwrap();
+    near(sigma[0], 20.0);
+    near(sigma[2], 30.0 * 4.0 / 9.0);
+    assert!(data.remarks[0].contains("4.0000 s"), "{:?}", data.remarks);
+
+    let refusal = |text: &str| Data::parse(text, 9).unwrap_err().to_string();
+    let other = both.replace("_START = 11.0", "_START = 11.0\n_DRIVE = 'THETA'");
+    assert!(refusal(&other).contains("_DRIVE"));
+    assert!(refusal(&both.replace("_STEPTIME = 2.0", "")).contains("_STEPTIME"));
+    assert!(refusal(&one.replace("_COUNTS", "_2THETACOUNTS")).contains("3 numbers"));
+    assert!(refusal(&one.replace("_COUNTS", "_PSD")).contains("_PSD"));
+    assert!(refusal(head).contains("no scan"));
 }

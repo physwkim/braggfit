@@ -6,6 +6,7 @@ mod data;
 mod model;
 mod read;
 mod text;
+mod uxd;
 mod write;
 
 pub use convert::{Conversion, Geometry, Input, Options, convert, convert_with};
