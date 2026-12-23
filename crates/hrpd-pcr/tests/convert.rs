@@ -463,19 +463,31 @@ fn polarization_and_wavelengths_in_the_scale() {
     near(p.value("Cubic/scale"), 1.2e-3 * 0.5);
 }
 
-/// The fixture with this kind of background and these rows of it.
-/// The program passes over such a point, except from the one before it to the one after.
+fn with_point(before: &str, own: &str) -> Project {
+    let text = with(SINGLE, before, &format!("{own}\n{before}"));
+    project(&with(&text, "2   4   1   1   1", "2   5   1   1   1"))
+}
+
+/// By calculations with the program, which goes through the points as they are written.
 #[test]
-fn a_point_of_the_background_out_of_order_is_left_out() {
+fn a_point_of_the_background_behind_the_one_before_it_makes_a_step() {
     let last = "      100.0000        75.0000";
-    let text = with(
-        SINGLE,
-        last,
-        &format!("       30.0000        50.0000\n{last}"),
-    );
-    let text = with(&text, "2   4   1   1   1", "2   5   1   1   1");
-    assert!(refusal(&text).contains("is not beyond the one before it"));
-    assert_eq!(dropping(&text).points(), project(SINGLE).points());
+    let name = |i| format!("pattern/background/point{i}");
+    let plain = project(SINGLE);
+    let p = with_point(last, "       30.0000        50.0000        471.00");
+    let points = p.points();
+    assert_eq!(points.len(), 5);
+    assert!(points[2] < 60.0 && points[2] > 59.999_99);
+    assert_eq!(points[3], 60.0);
+    near(p.value(&name(3)), plain.value(&name(3)));
+    near(p.value(&name(4)), 50.0 + 25.0 * 30.0 / 70.0);
+    near(p.value(&name(5)), 75.0);
+    assert!(p.is_free(&name(4)));
+
+    let twice = with_point(last, "       60.0000        50.0000          0.00");
+    assert_eq!(twice.points()[3], 60.0);
+    near(twice.value(&name(4)), 50.0);
+    assert!(!twice.is_free(&name(4)));
 }
 
 /// The phase of zinc oxide in a group with free positions, and with modes.
@@ -596,6 +608,7 @@ fn background(kind: &str, rows: &str) -> Project {
     project(&with_background(kind, rows))
 }
 
+/// The fixture with this kind of background and these rows of it.
 fn with_background(kind: &str, rows: &str) -> String {
     let text = with(
         SINGLE,

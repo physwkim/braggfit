@@ -1283,6 +1283,69 @@ fn background(
     keys
 }
 
+/// A corner of the background: `height` and, by its `share`, the height of the `next` point.
+struct Knot {
+    at: f64,
+    height: Param,
+    next: Param,
+    share: f64,
+}
+
+impl Knot {
+    fn new(at: f64, height: Param) -> Self {
+        Self {
+            at,
+            height,
+            next: height,
+            share: 0.0,
+        }
+    }
+}
+
+/// By calculations with the program it goes through the points as they are written and takes the
+/// line to the next once a position is reached. A point not beyond those before it thus makes a
+/// step at the farthest of them, down or up to the line from this point to the next.
+fn walk(points: &[Point]) -> Vec<Knot> {
+    const STEP: f64 = 1e-9;
+    let mut knots = vec![Knot::new(points[0].two_theta.get(), points[0].value)];
+    let mut is_behind = false;
+    for (i, point) in points.iter().enumerate().skip(1) {
+        let (at, farthest) = (point.two_theta.get(), knots[knots.len() - 1].at);
+        if at <= farthest {
+            is_behind = true;
+            if i + 1 < points.len() {
+                continue;
+            }
+        }
+        if is_behind {
+            let last = knots.len() - 1;
+            knots[last].at -= STEP * farthest.abs();
+            let from = if at <= farthest {
+                point
+            } else {
+                &points[i - 1]
+            };
+            let start = from.two_theta.get();
+            let share = if at <= farthest {
+                0.0
+            } else {
+                (farthest - start) / (at - start)
+            };
+            knots.push(Knot {
+                at: farthest,
+                height: from.value,
+                next: point.value,
+                share,
+            });
+            is_behind = false;
+        }
+        if at > farthest {
+            knots.push(Knot::new(at, point.value));
+        }
+    }
+    knots
+}
+
 fn through_points(
     given: &Background,
     points: &[Point],
@@ -1291,49 +1354,57 @@ fn through_points(
     log: &mut Log,
 ) -> String {
     let line = given.line();
-    let mut knots: Vec<(f64, Param)> = Vec::new();
-    for point in points {
-        let at = point.two_theta.get();
-        if knots.last().is_some_and(|last| last.0 >= at) {
-            let reason = format!("the point at {at} is not beyond the one before it");
-            log.drop(line, "background", reason);
-        } else {
-            knots.push((at, point.value));
-        }
-    }
-    if knots.len() < 2 {
+    let is_spline = matches!(given, Background::Spline(_));
+    let is_in_order = (points.windows(2)).all(|w| w[0].two_theta.get() < w[1].two_theta.get());
+    if points.len() < 2 || is_spline && !is_in_order {
         log.fatal(line, "background", "it needs two points in order");
         return String::new();
     }
-    let is_spline = matches!(given, Background::Spline(_));
-    let (first, last) = (knots[0], knots[knots.len() - 1]);
-    let (before, after) = (range[0] < first.0, range[1] > last.0);
+    let mut knots = walk(points);
+    let (first, last) = (points[0].value, points[points.len() - 1].value);
+    let (before, after) = (range[0] < knots[0].at, range[1] > knots[knots.len() - 1].at);
     if is_spline && (before || after) {
         let reason = "beyond its points the spline goes on as a straight line";
         log.note(line, "background", reason);
     } else {
         // The program keeps the outer heights, the engine goes on with the slope.
         if before {
-            knots.insert(0, (range[0], first.1));
+            knots.insert(0, Knot::new(range[0], first));
         }
         if after {
-            knots.push((range[1], last.1));
+            knots.push(Knot::new(range[1], last));
         }
     }
     let mut list = Vec::new();
-    let mut heights: Vec<(Param, Vec<String>)> = Vec::new();
-    for (i, (two_theta, height)) in knots.into_iter().enumerate() {
+    let mut heights: Vec<(Param, Vec<(String, Unit)>)> = Vec::new();
+    for (i, knot) in knots.into_iter().enumerate() {
         let name = format!("pattern/background/point{}", i + 1);
-        links.set(&name, height.item.value.get());
-        list.push(format!("[{two_theta:?}, {:?}]", height.item.value.get()));
+        let of = |param: Param| param.item.value.get();
+        let (own, next) = (1.0 - knot.share, knot.share);
+        let value = own * of(knot.height) + next * of(knot.next);
+        links.set(&name, value);
+        list.push(format!("[{:?}, {value:?}]", knot.at));
+        let (param, unit) = if next == 0.0 {
+            (knot.height, Unit::scale(1.0))
+        } else if links.refines(knot.height) {
+            let number = knot.height.item.parameter();
+            let bearers = points.iter().filter(|p| p.value.item.parameter() == number);
+            if links.refines(knot.next) && number != 0 && bearers.count() > 1 {
+                let reason = "a point out of order shares its number with another; it stays fixed";
+                log.drop(knot.height.line, "background", reason);
+                continue;
+            }
+            (knot.height, Unit::meeting(own, of(knot.height), value))
+        } else {
+            (knot.next, Unit::meeting(next, of(knot.next), value))
+        };
         match heights.last_mut() {
-            Some((param, names)) if *param == height => names.push(name),
-            _ => heights.push((height, vec![name])),
+            Some((last, names)) if *last == param => names.push((name, unit)),
+            _ => heights.push((param, vec![(name, unit)])),
         }
     }
     for (height, names) in heights {
-        let names = names.into_iter().map(|n| (n, Unit::scale(1.0)));
-        links.refine_together(names.collect(), height, log);
+        links.refine_together(names, height, log);
     }
     let kind = if is_spline { "spline" } else { "linear" };
     format!(
