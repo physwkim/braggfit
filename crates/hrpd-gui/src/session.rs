@@ -79,6 +79,8 @@ pub struct Pcr {
     pub path: PathBuf,
     pub data: Option<PathBuf>,
     pub magnetic_form_factors: Option<PathBuf>,
+    pub geometry: Option<control::Geometry>,
+    pub temperature: Option<f64>,
     pub options: Options,
 }
 
@@ -1028,8 +1030,8 @@ impl Worker {
                 magnetic_form_factors: asked.magnetic_form_factors.as_deref(),
                 table_with: "“Choose table…”",
                 place: control::Place::Behind,
-                geometry: None,
-                temperature: None,
+                geometry: asked.geometry,
+                temperature: asked.temperature,
             },
             &asked.options,
             &folders,

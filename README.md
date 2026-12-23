@@ -102,7 +102,8 @@ A list of integrated intensities is loaded with "Load a list of intensities…",
 is the place in the list, from 1. A list, times or energies give way to angles with "Load data…" or `load_data`.
 
 A PCR file with moments needs the table of magnetic form factors (see below): "Choose table…" in the window's form for a PCR file,
-`magnetic_form_factors` in `import_model`.
+`magnetic_form_factors` in `import_model`. The form also asks how the sample was held and for its temperature where the file leaves
+that open: `geometry` and `temperature` in `import_model`.
 
 `hrpd params` lists every parameter by name. In `[parameters]` each one is fixed, free or tied:
 

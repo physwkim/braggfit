@@ -33,6 +33,14 @@ pub enum Place {
     Behind,
 }
 
+/// What a control file leaves open and only the user can know, by the remarks on it. Each is empty
+/// where the answer would change nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Questions {
+    pub geometry: Vec<String>,
+    pub temperature: Vec<String>,
+}
+
 /// An input of hrpd made from a control file.
 #[derive(Clone, Debug)]
 pub struct Converted {
@@ -61,6 +69,93 @@ pub fn convert(
     Ok(Converted {
         files: done.files,
         notes: source.listed(&[reading.remarks, done.notes].concat()),
+    })
+}
+
+/// What is to be asked before the control file at `path` is converted, whatever `beside` says of
+/// it. As long as the conversion fails for other reasons, some of it is not known.
+pub fn questions(path: &Path, beside: Beside<'_>, options: &Options) -> Result<Questions, String> {
+    let beside = Beside {
+        geometry: None,
+        temperature: None,
+        ..beside
+    };
+    let source = Source {
+        path,
+        name: &path.file_name().unwrap_or_default().to_string_lossy(),
+        beside,
+    };
+    let (reading, inputs) = source.read(options)?;
+    let converted = |drop_unsupported, geometry, temperature| {
+        let options = Options {
+            drop_unsupported,
+            ..*options
+        };
+        let inputs = inputs.iter().map(|input| Input {
+            geometry,
+            temperature,
+            ..input.clone()
+        });
+        convert_with(&reading.pcr, &inputs.collect::<Vec<_>>(), &options)
+    };
+    let notes = |geometry| converted(true, geometry, None).map_or_else(|_| Vec::new(), |d| d.notes);
+    let refused = |temperature| {
+        converted(false, None, temperature)
+            .err()
+            .unwrap_or_default()
+    };
+
+    let mut geometry = notes(None);
+    for known in [Geometry::Plate, Geometry::Capillary] {
+        if !geometry.is_empty() {
+            let left = notes(Some(known));
+            geometry.retain(|issue| !left.contains(issue));
+        }
+    }
+    let mut temperature = refused(None);
+    if !temperature.is_empty() {
+        // Any will do: whether a restraint acts at it is no question.
+        let left = refused(Some(300.0));
+        temperature.retain(|issue| !left.contains(issue));
+    }
+    let geometry = grouped(&geometry)
+        .map(|(items, reason, lines)| sentence(&format!("{reason} ({items}, {lines})")));
+    let temperature = grouped(&temperature)
+        .map(|(items, reason, lines)| sentence(&format!("{items}: {reason} ({lines})")));
+    Ok(Questions {
+        geometry: geometry.collect(),
+        temperature: temperature.collect(),
+    })
+}
+
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
+/// The items, the reason and the lines of those with the same reason.
+fn grouped(issues: &[Issue]) -> impl Iterator<Item = (String, &str, String)> {
+    let mut groups: Vec<(&str, Vec<&str>, Vec<String>)> = Vec::new();
+    for issue in issues {
+        let place = groups.iter().position(|group| group.0 == issue.reason);
+        let place = place.unwrap_or_else(|| {
+            groups.push((&issue.reason, Vec::new(), Vec::new()));
+            groups.len() - 1
+        });
+        let (_, items, lines) = &mut groups[place];
+        if !items.contains(&&*issue.item) {
+            items.push(&issue.item);
+        }
+        lines.push(issue.line.to_string());
+    }
+    groups.into_iter().map(|(reason, items, lines)| {
+        let word = if lines.len() > 1 { "lines" } else { "line" };
+        (
+            items.join(", "),
+            reason,
+            format!("{word} {}", lines.join(", ")),
+        )
     })
 }
 

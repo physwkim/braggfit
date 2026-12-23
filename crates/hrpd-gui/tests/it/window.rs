@@ -1192,6 +1192,52 @@ fn a_pcr_file_with_moments_takes_the_table_of_form_factors() {
 }
 
 #[test]
+fn a_pcr_file_that_leaves_something_open_is_asked_about() {
+    let folder = folder("open");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = source.join("../hrpd-project/tests/data/open.pcr");
+    std::fs::copy(source, folder.join("model.pcr")).unwrap();
+    let mut screen = Screen::new("pcr-open", None);
+    screen.pick(&folder.join("model.pcr"));
+    screen.click("Import");
+    screen.click("FullProf PCR…");
+    screen.until("questions", |s| s.sees("How the sample was held"));
+    screen.harness.run_steps(4);
+    assert!(screen.sees("The file does not say how the specimen was held"));
+    assert!(screen.sees("Linear restraint Cold, linear restraint Warm: "));
+    screen.picture("import-questions");
+    screen.click("Import file");
+    screen.until("refusal", |s| s.sees("linear restraint Cold: "));
+    assert!(!screen.sees("model.pcr: line"));
+    screen.harness.run_steps(4);
+    screen.click("capillary");
+    let field = egui::accesskit::Role::TextInput;
+    let field = screen
+        .harness
+        .get_by_role_and_label(field, "Sample temperature (K)");
+    field.click();
+    field.type_text("8");
+    screen.harness.run_steps(4);
+    screen.picture("import-answered");
+    screen.click("Import file");
+    screen.until("import", |s| !s.session().view().rows.is_empty());
+    screen.settle();
+    assert!(screen.sees("does not act at 8 K"));
+    assert!(!screen.sees("does not say how"));
+    screen.picture("import-asked-notes");
+    let window = format!("{:?}", screen.session().view().snapshot.experiment);
+
+    let session = Session::start(folder, Arc::new(hrpd_cli::read), || {}).unwrap();
+    session.send(Action::Serve(0), 0, Subject::Window);
+    let serving = until("server", || session.place().server.clone());
+    let client = Client::new(&serving);
+    let asked = |geometry: &str| json!({ "path": "model.pcr", "geometry": geometry, "temperature": 8, "base_revision": 0 });
+    client.call("import_model", asked("capillary")).unwrap();
+    until("import", || (!session.view().rows.is_empty()).then_some(()));
+    assert_eq!(format!("{:?}", session.view().snapshot.experiment), window);
+}
+
+#[test]
 fn a_command_with_a_calculation_does_not_hold_the_window() {
     let folder = folder("fluid");
     let path = folder.join("p.json");
