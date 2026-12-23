@@ -1711,6 +1711,12 @@ fn data_formats() {
     let data = Data::parse(xy, 10).unwrap();
     assert_eq!(data.intensity, [50.0, 60.0]);
     assert_eq!(data.sigma, Some(vec![5.0, 6.0]));
+    assert!(data.remarks.is_empty());
+    let stepped = Data::parse(&xy.replace("10.0 0", "10.0 1 0.05"), 10).unwrap();
+    assert_eq!(stepped.intensity, data.intensity);
+    assert!(stepped.remarks[0].contains("as measured"));
+    let same = Data::parse(&xy.replace("10.0 0", "10.0 2 0.1"), 10).unwrap();
+    assert!(same.remarks.is_empty());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "0.9 6.0 0.6"), 10).is_err());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "1.1 6.0"), 10).is_err());
     assert!(Data::parse(xy, 9).unwrap_err().to_string().contains("Ins"));
@@ -1757,6 +1763,27 @@ fn scans_with_a_number_of_detectors() {
         assert_eq!([x, y], expected[..2]);
         assert_eq!(variance, [100.0, 100.0, 2.0, 100.0, 2000.0]);
     }
+}
+
+#[test]
+fn forty_lines_of_ten_points() {
+    let mut text = String::from("a\nb\n1 1234\nc\nd\n");
+    for i in 0..40 {
+        text += &format!("{:7.3}", 5.25 + f64::from(i));
+        for j in 0..10 {
+            text += &format!("{:6}", 100 + 10 * i + j);
+        }
+        text.push('\n');
+    }
+    let [x, y, variance] = scan(&text, 2);
+    assert_eq!((x.len(), y.len(), variance.len()), (400, 400, 0));
+    assert_eq!([x[0], x[1], x[399]], [10.5, 10.7, 90.3]);
+    assert_eq!([y[0], y[1], y[2], y[10]], [101.0, 101.0, 102.0, 110.0]);
+    assert_eq!([y[398], y[399]], [498.0, 498.0]);
+    let short = text.rsplit_once("\n ").unwrap().0;
+    assert!(Data::parse(short, 2).is_err());
+    let error = Data::parse(&text.replace("  6.250", "  7.250"), 2).unwrap_err();
+    assert_eq!(error.line, 7);
 }
 
 #[test]
@@ -2219,7 +2246,10 @@ fn banks_of_constant_steps() {
     assert!(refused(&esd.replace("ESD", "FXYE")).contains("FXYE"));
     assert!(refused(&esd.replace("CONST", "RALF")).contains("RALF"));
     assert!(refused(&esd.replace("500.0", "18000.0")).contains("beyond 180"));
-    assert!(refused(&format!("{esd}{esd}")).contains("several banks"));
+    let both = format!("{esd}{}", esd.replace("     100 ", "     700 "));
+    let data = Data::parse(&both, 12).unwrap();
+    assert_eq!(data.intensity[0], 100.0);
+    assert!(data.remarks[0].contains("of the 2 banks"));
 }
 
 #[test]
@@ -2267,7 +2297,9 @@ fn a_bank_of_channels_is_divided_by_their_widths() {
 
     let refused = |text: &str| Data::parse(text, 14).unwrap_err().to_string();
     assert!(refused("title\n100 4 2\n").contains("BANK"));
-    assert!(refused(&format!("{text}BANK 2 4 4\n1 2 3\n")).contains("several banks"));
+    let two = Data::parse(&format!("{text}BANK 2 4 4\n1 2 3\n"), 14).unwrap();
+    assert_eq!(two.two_theta, [100.0, 102.0, 106.0]);
+    assert!(two.remarks[0].contains("number 1 (BANK 1"));
     assert!(refused(&text.replace("made up", "fac_y none")).contains("fac_y"));
     assert!(refused(&text.replace("106", "102")).contains("twice"));
 }

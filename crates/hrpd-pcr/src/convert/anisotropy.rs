@@ -604,6 +604,7 @@ impl Crystal {
         owner: &str,
         strain: &Covariance,
         params: &[Param],
+        gain: f64,
         links: &mut Links,
         log: &mut Log,
     ) -> Option<String> {
@@ -633,7 +634,11 @@ impl Crystal {
             }
         };
         for i in 0..forms.len() {
-            set(format!("{owner}/strain{}", i + 1), By::Param(i), sign(i));
+            set(
+                format!("{owner}/strain{}", i + 1),
+                By::Param(i),
+                gain.sqrt() * sign(i),
+            );
         }
         for &(i, j, by) in correlations {
             let name = format!("{owner}/strain{}_{}", i + 1, j + 1);
@@ -658,6 +663,7 @@ impl Crystal {
         owner: &str,
         terms: &[Product],
         params: &[Param],
+        gain: f64,
         links: &mut Links,
         log: &mut Log,
     ) -> Result<(), &'static str> {
@@ -669,7 +675,7 @@ impl Crystal {
             let mut sum = Form::new();
             for term in terms {
                 for (powers, x) in &term.form {
-                    *sum.entry(*powers).or_default() += x * weight(term);
+                    *sum.entry(*powers).or_default() += gain * x * weight(term);
                 }
             }
             sum
@@ -697,7 +703,7 @@ impl Crystal {
             let name = format!("{owner}{}", label(powers));
             let ours = sum.get(&powers).copied().unwrap_or(0.0);
             links.set(&name, ours);
-            let mut gain = 0.0;
+            let mut slope = 0.0;
             let mut found: Option<(usize, i32)> = None;
             let mut is_mixed = false;
             let mut last = 0;
@@ -705,7 +711,7 @@ impl Crystal {
                 let (moving, fixed): (Vec<usize>, Vec<usize>) =
                     term.params.iter().partition(|&&i| moves[i]);
                 let rest: f64 = fixed.iter().map(|&i| given[i]).product();
-                let weight = term.form.get(&powers).copied().unwrap_or(0.0) * rest;
+                let weight = gain * term.form.get(&powers).copied().unwrap_or(0.0) * rest;
                 let (Some(&first), true) = (moving.first(), weight != 0.0) else {
                     continue;
                 };
@@ -718,13 +724,13 @@ impl Crystal {
                     together(i, first) && (given[i] - expected).abs() <= 1.0e-6 * expected.abs()
                 };
                 is_mixed |= n != power || !moving.iter().all(|&i| follows(i));
-                gain += weight * moving.iter().map(|&i| ratio(i)).product::<f64>();
+                slope += weight * moving.iter().map(|&i| ratio(i)).product::<f64>();
                 last = moving.into_iter().fold(last, usize::max);
             }
             match found {
                 Some(_) if is_mixed => links.refine_alone(name, params[last], ours, log),
-                Some((first, n)) if gain != 0.0 => {
-                    links.refine_power(name, params[first], (gain, n), ours, log);
+                Some((first, n)) if slope != 0.0 => {
+                    links.refine_power(name, params[first], (slope, n), ours, log);
                 }
                 _ => {}
             }
@@ -738,6 +744,7 @@ impl Crystal {
         owner: &str,
         list: List,
         params: &[Param],
+        gain: f64,
         links: &mut Links,
         log: &mut Log,
     ) -> Result<(), &'static str> {
@@ -746,7 +753,7 @@ impl Crystal {
             let mut sum = Form::new();
             for (i, form) in list.iter().enumerate() {
                 for &(p, x) in *form {
-                    *sum.entry(powers(p)).or_default() += x * weight(i);
+                    *sum.entry(powers(p)).or_default() += gain * x * weight(i);
                 }
             }
             self.symmetric(&sum)?;
@@ -867,7 +874,7 @@ fn shifts(
                     continue;
                 }
                 let owner = format!("{owner}/shift_");
-                if let Err(reason) = crystal.forms(&owner, list, &values, links, log) {
+                if let Err(reason) = crystal.forms(&owner, list, &values, 1.0, links, log) {
                     return refuse(reason, log);
                 }
                 keys.push(format!("{{ form = {degree} }}"));
@@ -1043,7 +1050,7 @@ fn general_size(
     } else if model != 0 {
         "a generalised size beside a size model"
     } else {
-        match crystal.forms(&format!("{owner}/size_"), SIZES, &params, links, log) {
+        match crystal.forms(&format!("{owner}/size_"), SIZES, &params, 1.0, links, log) {
             Ok(()) => {
                 links.set(format!("{owner}/size_mixing"), 1.0);
                 return Some(
@@ -1085,6 +1092,7 @@ fn strain(
     reader: &mut Reader,
     crystal: &Crystal,
     member: &Member,
+    gain: f64,
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
@@ -1100,7 +1108,7 @@ fn strain(
     };
     let entry = Some("strain = { start = 1e-3, mixing = 0 }".to_owned());
     let forms = |list, params: &[Param], links: &mut Links, log: &mut Log| {
-        crystal.forms(&format!("{owner}/s"), list, params, links, log)
+        crystal.forms(&format!("{owner}/s"), list, params, gain, links, log)
     };
     if kind == 2 && model != 0 {
         active(&three)?;
@@ -1143,13 +1151,15 @@ fn strain(
         let Some(correlated) = covariance(model, crystal.lengths) else {
             return refuse(&format!("strain model {model}"), log);
         };
-        let own = crystal.correlated(owner, &correlated, &params, links, log);
+        let own = crystal.correlated(owner, &correlated, &params, gain, links, log);
         if own.is_some() {
             share(reader, owner, links, log);
             return own;
         }
         let terms = correlated.products();
-        if let Err(reason) = crystal.products(&format!("{owner}/s"), &terms, &params, links, log) {
+        if let Err(reason) =
+            crystal.products(&format!("{owner}/s"), &terms, &params, gain, links, log)
+        {
             return refuse(reason, log);
         }
         share(reader, owner, links, log);
@@ -1164,6 +1174,8 @@ pub enum Axis {
     /// With the wavelength (Å).
     Degrees(f64),
     Time,
+    /// With what a variance of 1/d² is times here.
+    Energy(f64),
 }
 
 /// Widths and shifts of single reflections. Without an axis they do not count.
@@ -1194,6 +1206,8 @@ fn single(
             Some("its indices are not three integers")
         } else if axis.is_none() {
             Some("counts with Npr = 7 only")
+        } else if matches!(axis, Some(Axis::Energy(_))) {
+            Some("in a pattern of energies, where its units are not known")
         } else if given[3] != 0.0 {
             Some("is a satellite")
         } else if group.is_systematically_absent(hkl).unwrap_or(true) {
@@ -1312,11 +1326,15 @@ pub fn anisotropy(
     let mut reader = Reader {
         blocks: member.contribution.anisotropic.iter(),
     };
+    let by_strain = match axis {
+        Some(Axis::Energy(gain)) => gain,
+        _ => 1.0,
+    };
     let mut lines = Vec::new();
     lines.extend(shifts(&mut reader, crystal, &member.name, links, log));
     lines.extend(size(&mut reader, crystal, member, links, log));
     lines.extend(general_size(&mut reader, crystal, member, links, log));
-    lines.extend(strain(&mut reader, crystal, member, links, log));
+    lines.extend(strain(&mut reader, crystal, member, by_strain, links, log));
     lines.extend(single(
         &mut reader,
         axis,

@@ -5,7 +5,7 @@
 //! `FIX`, and after all phases the commands that share and list by name.
 
 use super::links::LAST;
-use super::{Log, Setting};
+use super::{Log, Setting, energy, flight};
 use crate::model::{Amplitudes, Atom, Background, Coded, Contribution, Param, Pcr, Phase};
 use crate::text::{At, Number};
 
@@ -146,9 +146,11 @@ pub fn smallest_spacing(phase: &Phase, pattern: usize) -> Option<f64> {
 pub fn spacing_of_cell(setting: &Setting, limit: f64) -> Option<f64> {
     let value = |param: Param| param.item.value.get();
     let of_place: Box<dyn Fn(f64) -> f64> = if let Some(flight) = &setting.pattern.flight {
-        let law = flight.law;
-        let [zero, c, a, b] = [law.zero, law.dtt1, law.dtt2, law.dtt_1overd].map(value);
-        Box::new(move |d| limit - (zero + a * d * d + b / d) / c)
+        let c = value(flight.law.dtt1);
+        Box::new(move |d| d + limit - flight::time(flight, d) / c)
+    } else if setting.pattern.energy.is_some() {
+        let law = energy::law(setting, &mut Log::default())?;
+        Box::new(move |d| law.spacing(limit, d))
     } else {
         let shifts = setting.pattern.shifts;
         let [zero, cosine, sine] = [shifts.zero, shifts.sycos, shifts.sysin].map(value);
@@ -517,14 +519,42 @@ impl Table<'_> {
                         .drop(line, "command", format!("{word:?}: {reason}"));
                 }
             } else if let Some(flight) = &mut pattern.flight {
-                let law = &mut flight.law;
+                let (law, thermal) = (&mut flight.law, flight.thermal.as_mut());
                 match () {
                     () if has("zero") => set(&mut law.zero, is_vary),
-                    () if has("dtt1t") || has("dtt2t") || has("Zt") => {
-                        self.nothing(line, word, "there are no thermal neutrons of their own");
+                    () if has("dtt1") || has("dtt2") => {
+                        let is_first = has("dtt1");
+                        let [of_all, of_thermal] = if is_first {
+                            [Some(&mut law.dtt1), thermal.map(|t| &mut t.dtt1)]
+                        } else if thermal.is_some() {
+                            [None, thermal.map(|t| &mut t.dtt2)]
+                        } else {
+                            [Some(&mut law.dtt2), None]
+                        };
+                        let is_thermal = has("dtt1t") || has("dtt2t");
+                        for param in of_all.into_iter().chain(of_thermal.filter(|_| is_thermal)) {
+                            set(param, is_vary);
+                        }
                     }
-                    () if has("dtt1") => set(&mut law.dtt1, is_vary),
-                    () if has("dtt2") => set(&mut law.dtt2, is_vary),
+                    () => {
+                        let param = thermal.and_then(|t| match () {
+                            () if has("Zt") => Some(&mut t.zero),
+                            () if has("xcross") => Some(&mut t.x_cross),
+                            () if has("width") => Some(&mut t.width),
+                            () => None,
+                        });
+                        match param {
+                            Some(param) => set(param, is_vary),
+                            None => self.unknown_or_idle(line, word),
+                        }
+                    }
+                }
+            } else if let Some(energy) = &mut pattern.energy {
+                let law = &mut energy.law;
+                match () {
+                    () if has("zero") => set(&mut law.zero, is_vary),
+                    () if has("dtt1") || has("sycos") => set(&mut law.ste1, is_vary),
+                    () if has("dtt2") || has("sysin") => set(&mut law.ste2, is_vary),
                     () => self.unknown_or_idle(line, word),
                 }
             } else {
@@ -976,6 +1006,14 @@ fn named<'a>(pcr: &'a mut Pcr, name: &str) -> Result<&'a mut Param, Miss> {
                 Background::File(_) | Background::Filter(_) => None,
             };
             return value.ok_or_else(unknown);
+        }
+        if let Some(energy) = &mut own.energy {
+            return match rest {
+                "Zero" => Ok(&mut energy.law.zero),
+                "Dtt1" => Ok(&mut energy.law.ste1),
+                "Dtt2" => Ok(&mut energy.law.ste2),
+                _ => Err(unknown()),
+            };
         }
         let law = own.flight.as_mut().map(|flight| &mut flight.law);
         return match (rest, law) {

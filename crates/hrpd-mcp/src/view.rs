@@ -144,8 +144,10 @@ pub fn one<T>(
     match (found.next(), found.next()) {
         (Some(item), None) => Ok(item),
         (None, _) => Err(match asked {
-            Some(asked) => format!("there is no {what} {asked}; there are: {names}"),
-            None => format!("there is no {what}"),
+            Some(asked) if !names.is_empty() => {
+                format!("there is no {what} {asked}; there are: {names}")
+            }
+            _ => format!("there is no {what}"),
         }),
         (Some(_), Some(_)) => Err(format!("say which {what}: {names}")),
     }

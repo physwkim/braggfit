@@ -9,6 +9,7 @@ license.workspace = true
 hrpd-engine.workspace = true
 hrpd-io.workspace = true
 hrpd-magnetic.workspace = true
+libm = "0.2"
 num-complex = "0.4"
 phasesmith-crystallography.workspace = true
 phasesmith-io.workspace = true

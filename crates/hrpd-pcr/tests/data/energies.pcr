@@ -1,0 +1,58 @@
+COMM Two made-up phases in a white beam
+!Job Npr Nph Nba Nex Nsc Nor Dum Iwg Ilo Ias Res Ste Nre Cry Uni Cor Opt Aut
+   0   7   2   2   0   0   1   0   0   0   1   0   0   0   0   2   0   0   1
+!
+!Ipr Ppl Ioc Mat Pcr Ls1 Ls2 Ls3 NLI Prf Ins Rpa Sym Hkl Fou Sho Ana
+   0   0   1   0   1   0   4   0   0   3  10   0   0   0   0   0   0
+!
+!  Bkpos        Wdt    Iabscor for Pattern#  1
+      50.000   20.00     0
+!NCY  Eps  R_at  R_an  R_pr  R_gl      Emin       <Step>       Emax
+  5  0.10  1.00  1.00  1.00  1.00      20.0   0.05   110.0
+!
+!E(Kev)   Background  for Pattern#  1
+  20.0  10.0  0.0
+  110.0 12.0  0.0
+!
+      10    !Number of refined parameters
+!
+!    Zero    Code      StE1    Code      StE2    Code    2ThetaBank
+     0.0500   11.0   80.0000   21.0    0.1000   31.0    9.000
+First
+!
+!Nat Dis Ang Pr1 Pr2 Pr3 Jbt Irf Isy Str Furth       ATZ    Nvk Npr More
+   0   0   0 0.0 0.0 1.0   2   0   0   1   0        100.000   0   7   0
+!
+F m -3 m                 <--Space group symbol
+!  Scale          Shape1      Bov      Str1      Str2      Str3   Strain-Model
+  1.0 0.0 0.0 0.0 0.0 0.0 14
+  0.0 0.0 0.0 0.0 0.0 0.0
+!       U         V          W           X          Y        GauSiz   LorSiz Size-Model
+   0.00001  0.001  0.030  0.0004  0.0200  0.0100  0.0 0
+   0.0      41.0   51.0   61.0    0.0     0.0     0.0
+!     a          b         c        alpha      beta       gamma      #Cell Info
+   4.4 4.4 4.4  90.000000  90.000000  90.000000
+   71.0 71.0 71.0 0.0 0.0 0.0
+!  Pref1    Pref2      Asy1     Asy2     Asy3     Asy4      S_L      D_L
+  1.0  0.0  0.0 0.0 0.0 0.0  0.0  0.0
+  0.0  0.0  0.0 0.0 0.0 0.0  0.0  0.0
+!       S_400         S_220
+   0.3000   0.1000
+   81.0     0.0
+!  Lorentzian strain coeff.+ code
+   0.2500   0.0
+Second
+!
+   0   0   0 0.0 0.0 1.0   2   0   0   0   0        100.000   0   7   0
+!
+P m -3 m                 <--Space group symbol
+  1.0 0.0 0.0 0.0 0.0 0.0 0
+  0.0 0.0 0.0 0.0 0.0 0.0
+   0.00001  0.001  0.030  0.0004  0.0200  0.0100  0.0 0
+   0.0      41.0   51.0   61.0    0.0     0.0     0.0
+   3.9 3.9 3.9  90.000000  90.000000  90.000000
+   91.0 91.0 91.0 0.0 0.0 0.0
+  1.0  0.0  0.0 0.0 0.0 0.0  0.0  0.0
+  0.0  0.0  0.0 0.0 0.0 0.0  0.0  0.0
+!  2Th1/TOF1    2Th2/TOF2  Pattern to plot
+       20.0     110.0       1

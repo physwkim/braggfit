@@ -109,7 +109,7 @@ fn an_error_names_line_and_item() {
 fn what_the_reader_cannot_hold_is_refused() {
     let line_4 = "   0   7   2   4   1   1   1   0   0   0   0   0   0   1   0   0   0   0   1";
     let line = line_of(SINGLE, line_4);
-    for (index, value, item) in [(14, "4", "Cry"), (15, "2", "Uni"), (0, "9", "Job")] {
+    for (index, value, item) in [(14, "4", "Cry"), (15, "3", "Uni"), (0, "9", "Job")] {
         let mut items: Vec<&str> = line_4.split_whitespace().collect();
         items[index] = value;
         let text = with(SINGLE, line_4, &items.join(" "));

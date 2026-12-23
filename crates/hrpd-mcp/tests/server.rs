@@ -1608,6 +1608,76 @@ fn exports_stay_in_the_folders_and_can_be_read_again() {
 }
 
 #[test]
+fn every_tool_answers_for_a_pattern_without_a_phase() {
+    let mut setup = project(1500, 50).snapshot().experiment.patterns[0]
+        .setup
+        .clone();
+    setup.phases.clear();
+    let bare = Project::new(setup).unwrap();
+    let place = Place::new("bare", Some(bare.clone()));
+    let client = place.client();
+    let background = json!([{ "name": "pattern/background/*", "refine": true }]);
+    let base = client.set(bare.snapshot().revision, background).unwrap();
+    let (_, ended) = client.refine(base);
+    assert_eq!(ended["state"], "converged", "{ended}");
+    for tool in [
+        "get_result",
+        "list_models",
+        "list_parameters",
+        "list_snapshots",
+        "view_state",
+        "plot",
+        "geometry",
+    ] {
+        client.raw(tool, json!({})).unwrap();
+    }
+    for (kind, name) in [
+        ("xye", "bare.xye"),
+        ("curves", "bare.csv"),
+        ("report", "bare.txt"),
+        ("project", "bare.h5"),
+        ("plot", "bare.svg"),
+    ] {
+        client
+            .call("export", json!({ "kind": kind, "path": name }))
+            .unwrap();
+    }
+    for example in view::corrections() {
+        let terms = serde_json::from_value(json!([example])).unwrap();
+        let pattern = "pattern".into();
+        let done = bare.execute(Command::SetTerms { pattern, terms });
+        println!(
+            "{example}: {:?}",
+            done.as_ref().err().map(ToString::to_string)
+        );
+        match done {
+            Ok(_) => drop(bare.execute(Command::Undo).unwrap()),
+            Err(error) => assert!(!error.to_string().contains("panic"), "{error}"),
+        }
+    }
+    let base = bare.snapshot().revision;
+    let list = place.root.join("project/list");
+    std::fs::write(&list, "1 0 0 5 1\n1 1 0 7 1\n").unwrap();
+    for (tool, arguments) in [
+        ("export", json!({ "kind": "cif", "path": "bare.cif" })),
+        ("representations", json!({ "k": [0, 0, 0], "atom": "A" })),
+        ("search", json!({ "base_revision": base })),
+        (
+            "set_model",
+            json!({ "base_revision": base, "phase": "g", "lebail": true }),
+        ),
+        (
+            "load_data",
+            json!({ "base_revision": base, "path": "list",
+                    "intensity_list": { "format": "columns" } }),
+        ),
+    ] {
+        let refused = client.raw(tool, arguments).unwrap_err();
+        assert!(refused.contains("phase"), "{tool}: {refused}");
+    }
+}
+
+#[test]
 fn a_structure_follows_values_that_were_only_set() {
     let shared = project(500, 20);
     let place = Place::new("set-cif", Some(shared.clone()));
