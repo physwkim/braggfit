@@ -1730,6 +1730,9 @@ impl eframe::App for App {
                 self.messages(ui, &colors);
                 ui.add_space(2.0);
             });
+        } else {
+            // egui counts what it names, and a click whose release finds another name is lost.
+            ui.skip_ahead_auto_ids(1);
         }
         match self.drawer_open {
             false => {

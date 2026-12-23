@@ -348,6 +348,40 @@ fn a_message_that_goes_moves_nothing_away_from_the_pointer() {
 }
 
 #[test]
+fn what_comes_during_a_click_does_not_lose_it() {
+    let path = folder("click").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    screen.settle();
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let pos = screen.node("All parameters").rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    screen.harness.event(egui::Event::PointerMoved(pos));
+    screen.harness.event(button(true));
+    screen.harness.step();
+    let there = json!({ "parameter": "g/a", "words": "look here" });
+    client.call("point_at", there).unwrap();
+    // Not frame by frame: egui takes a button that is held for long for something else than a click.
+    let pointed = |s: &Screen| s.session().view().beside.pointed.is_some();
+    until("words", || pointed(&screen).then_some(()));
+    screen.harness.step();
+    assert!(screen.sees("look here"));
+    assert_eq!(screen.node("All parameters").rect().center(), pos);
+    screen.harness.event(button(false));
+    screen.harness.step();
+    screen.harness.step();
+    assert!(screen.sees("g/a value"));
+}
+
+#[test]
 fn the_curve_of_a_le_bail_fit_stays_during_the_next_refinement() {
     let path = folder("stays").join("p.json");
     save(&project(8000), &path);
