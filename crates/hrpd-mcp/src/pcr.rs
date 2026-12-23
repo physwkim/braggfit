@@ -2,6 +2,8 @@ use std::path::Path;
 
 use hrpd_pcr::{Data, Input, Issue, IssueKind, Options, Pcr, convert_with};
 
+use hrpd_project::guarded;
+
 use crate::{Folders, Opened, Reader};
 
 /// Files that a control file does not hold.
@@ -73,14 +75,14 @@ pub fn read_pcr<T>(
         .map_err(|issues| listed(&issues).join("\n"))?;
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let folder = folders.make(&format!("{stem}-converted"))?;
-    let placed = (|| {
+    let placed = guarded(|| {
         for (name, text) in &done.files {
             folders.write_text(&folder.join(name), text)?;
         }
         let opened = reader(&folder.join("project.toml"))?;
         let placed = place(&opened)?;
         Ok::<_, String>((opened, placed))
-    })();
+    });
     let (opened, placed) = placed.inspect_err(|_| {
         // It is new and holds only what was just written.
         let _ = std::fs::remove_dir_all(&folder);

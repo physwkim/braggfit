@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, State};
-use hrpd_mcp::search::positions;
+use hrpd_mcp::search::{positions, positions_of};
 use hrpd_project::search::Candidate;
 use hrpd_project::{Command, Origin, Search, Snapshot, Solved};
 use hrpd_search::{Contact, Options, Overlap};
@@ -274,8 +274,7 @@ impl Form {
             return Ok(Params::new());
         };
         let bodies = self.bodies(&snapshot.experiment);
-        let found = hrpd_search::positions(phase, &bodies);
-        let mut found = found.map_err(|error| error.to_string())?;
+        let mut found = positions_of(phase, &bodies)?;
         for (name, param) in &mut found {
             let own = snapshot.params.get(name).map(|own| &own.state);
             if let Some(

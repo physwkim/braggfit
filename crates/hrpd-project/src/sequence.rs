@@ -10,7 +10,8 @@ use hrpd_engine::{Control, EngineError, Experiment, Outcome, Params, State, Stat
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
 
-use crate::job::{End, caught};
+use crate::guard::guarded;
+use crate::job::End;
 use crate::{Method, ProjectError, Report, Snapshot, UNEXPLAINED, refined};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -122,7 +123,7 @@ impl Sequence {
                 (Some((position, from)), Start::Last) => (Some(*position), from),
                 _ => (None, snapshot),
             };
-            let result = caught(|| {
+            let result = guarded::<_, String>(|| {
                 let from = with_data(from, member, path)?;
                 let outcome = fit(&from).map_err(|error| error.to_string())?;
                 Ok((from, outcome))

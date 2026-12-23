@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{Body, Sampling, State};
 use hrpd_mcp::view::{self, Entry, Together};
-use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot};
+use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot, guarded};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,7 +156,11 @@ pub fn own_names(snapshot: &Snapshot, name: &str) -> Vec<String> {
 /// Whether `name` is the own value of a pattern of something the others share.
 pub fn is_own(snapshot: &Snapshot, name: &str) -> bool {
     snapshot.params.contains_key(name)
-        && hrpd_engine::shared(&*snapshot.experiment, name).is_ok_and(|shared| shared.is_some())
+        && guarded(|| {
+            let shared = hrpd_engine::shared(&*snapshot.experiment, name);
+            shared.map_err(|error| error.to_string())
+        })
+        .is_ok_and(|shared| shared.is_some())
 }
 
 #[derive(Clone, Debug)]

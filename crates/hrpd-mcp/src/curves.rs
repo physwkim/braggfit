@@ -5,7 +5,7 @@ use hrpd_engine::{
     rietveld,
 };
 use hrpd_io::Pattern;
-use hrpd_project::Snapshot;
+use hrpd_project::{Snapshot, guarded};
 use phasesmith_crystallography::{PreparedReflectionGenerator, ReflectionRange, UnitCell};
 use serde::Serialize;
 
@@ -215,12 +215,13 @@ pub fn structures(snapshot: &Snapshot) -> Result<Vec<(String, Vec<Phase>)>, Stri
     control.cancel();
     let phases = experiment.patterns.iter().flat_map(|m| &m.setup.phases);
     let atoms = phases.clone().all(|phase| !phase.sites().is_empty());
-    let outcome = if atoms {
-        rietveld(&experiment, &params, &control)
-    } else {
-        lebail(&experiment, &params, &control)
-    };
-    let outcome = outcome.map_err(|error| error.to_string())?;
+    let outcome = guarded(|| {
+        let outcome = match atoms {
+            true => rietveld(&experiment, &params, &control),
+            false => lebail(&experiment, &params, &control),
+        };
+        outcome.map_err(|error| error.to_string())
+    })?;
     let names = experiment.patterns.into_iter().map(|member| member.name);
     Ok(names
         .zip(outcome.patterns.into_iter().map(|fitted| fitted.phases))

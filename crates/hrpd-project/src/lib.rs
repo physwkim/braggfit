@@ -5,6 +5,7 @@
 mod cut;
 mod file;
 pub mod forms;
+mod guard;
 mod job;
 pub mod magnetic;
 pub mod moments;
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use cut::Cuts;
 
 pub use file::VERSION;
+pub use guard::{Panicked, guarded};
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
 pub use search::{Search, Solved};
@@ -510,6 +512,8 @@ pub enum ProjectError {
     File { path: String, reason: String },
     #[error("{0}")]
     Refused(String),
+    #[error(transparent)]
+    Panicked(#[from] Panicked),
 }
 
 impl ProjectError {
@@ -652,7 +656,14 @@ impl Project {
         experiment: impl Into<Experiment>,
         regions: BTreeMap<String, Vec<[f64; 2]>>,
     ) -> Result<Self, ProjectError> {
-        let mut experiment = experiment.into();
+        let experiment = experiment.into();
+        guarded(|| Self::of(experiment, regions))
+    }
+
+    fn of(
+        mut experiment: Experiment,
+        regions: BTreeMap<String, Vec<[f64; 2]>>,
+    ) -> Result<Self, ProjectError> {
         let mut cuts = Cuts::default();
         for (pattern, regions) in regions {
             let all = Arc::clone(cut::data(&mut experiment, &pattern)?);
@@ -671,7 +682,7 @@ impl Project {
     }
 
     pub fn open(path: &Path) -> Result<Self, ProjectError> {
-        Ok(Self::with(file::read(path)?))
+        guarded(|| Ok(Self::with(file::read(path)?)))
     }
 
     fn with(history: Vec<Arc<Snapshot>>) -> Self {
@@ -742,7 +753,12 @@ impl Project {
         self.execute_as(Caller::default(), command)
     }
 
+    /// A command that panics is an error like any other, and leaves the project as it was.
     pub fn execute_as(&self, caller: Caller, command: Command) -> Result<Reply, ProjectError> {
+        guarded(|| self.reply(caller, command))
+    }
+
+    fn reply(&self, caller: Caller, command: Command) -> Result<Reply, ProjectError> {
         match command {
             Command::Set { .. }
             | Command::SetState { .. }
@@ -883,6 +899,10 @@ impl Project {
         caller: Caller,
         commands: Vec<Command>,
     ) -> Result<Arc<Snapshot>, ProjectError> {
+        guarded(|| self.make(caller, commands))
+    }
+
+    fn make(&self, caller: Caller, commands: Vec<Command>) -> Result<Arc<Snapshot>, ProjectError> {
         let changes = commands.into_iter().map(Change::read);
         let changes = changes.collect::<Result<Vec<_>, _>>()?;
         let mut owned = self.owned_by(caller)?;

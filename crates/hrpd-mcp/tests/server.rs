@@ -8,11 +8,13 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use hrpd_engine::{
     Amount, BackgroundSpec, Body, Experiment, FormFactor, Interpolation, Line, Listed, Listing,
-    Member, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, TermSpec, Weighting,
+    Member, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, Term,
+    TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::view::{self, Added, Scattering};
@@ -255,6 +257,31 @@ impl Client {
     }
 }
 
+/// A defect in a calculation, once it is switched on.
+#[derive(Clone, Debug, Default)]
+struct Defect(Arc<AtomicBool>);
+
+impl Defect {
+    fn switch(&self, on: bool) {
+        self.0.store(on, Ordering::SeqCst);
+    }
+
+    /// The usual project with this defect in it.
+    fn within(&self) -> Project {
+        let snapshot = project(300, 50).snapshot();
+        let mut experiment = Experiment::clone(&snapshot.experiment);
+        experiment.patterns[0].setup.terms = vec![Arc::new(self.clone())];
+        Project::new(experiment).unwrap()
+    }
+}
+
+impl Term for Defect {
+    fn parameters(&self) -> Vec<Parameter> {
+        assert!(!self.0.load(Ordering::SeqCst), "a forced defect");
+        Vec::new()
+    }
+}
+
 #[test]
 fn the_tools_are_those_of_the_design() {
     let place = Place::new("tools", None);
@@ -323,6 +350,35 @@ fn the_server_ends_when_it_is_dropped() {
     let port = place.http.port();
     drop(place.http);
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[test]
+fn a_panic_ends_what_it_happened_in_and_nothing_else() {
+    let defect = Defect::default();
+    let place = Place::new("panic", Some(defect.within()));
+    let client = place.client();
+    let history = || client.raw("list_snapshots", json!({})).unwrap();
+    let before = history();
+    let change = json!({ "base_revision": 0, "max_iterations": 7, "weight": 3.0 });
+
+    defect.switch(true);
+    let reason = client.call("set_model", change.clone()).unwrap_err();
+    assert!(reason.contains("panicked: a forced defect"), "{reason}");
+    let reason = client.call("plot", json!({})).unwrap_err();
+    assert!(reason.contains("panicked: a forced defect"), "{reason}");
+    let (_, status) = client.refine(0);
+    assert!(
+        status.to_string().contains("panicked: a forced defect"),
+        "{status}"
+    );
+    assert_eq!(history(), before);
+
+    defect.switch(false);
+    let done = client.call("set_model", change).unwrap();
+    let base = done["revision"].as_u64().unwrap();
+    let free = json!([{ "name": "g/scale", "refine": true }]);
+    let (_, status) = client.refine(client.set(base, free).unwrap());
+    assert_ne!(status["state"], "failed", "{status}");
 }
 
 #[test]
