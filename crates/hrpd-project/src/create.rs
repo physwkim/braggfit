@@ -8,6 +8,8 @@ use hrpd_io::{Azint, Loaded};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::instrument::{Given, Second};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Geometry {
@@ -53,6 +55,35 @@ pub enum Sampling {
     },
 }
 
+/// Starting values of the peak widths: U V W of the Gaussian variance in deg², X / cos θ and Y tan θ
+/// of the Lorentzian FWHM in deg.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Widths {
+    pub u: f64,
+    pub v: f64,
+    pub w: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl From<[f64; 5]> for Widths {
+    fn from([u, v, w, x, y]: [f64; 5]) -> Self {
+        Self { u, v, w, x, y }
+    }
+}
+
+/// A resolution file of FullProf (`.irf`), whose widths are added.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resolution {
+    pub file: PathBuf,
+    /// The number that says how to read it.
+    pub res: i32,
+    /// From 0.
+    pub bank: usize,
+}
+
 /// What a file of an instrument holds: a value that is not known is `None`, and nothing stands in
 /// for it. The wavelength is not here, as it changes from one experiment to the next.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -69,6 +100,10 @@ pub struct Instrument {
     /// From the specimen to the detector.
     pub radius_mm: Option<f64>,
     pub capillary_radius_mm: Option<f64>,
+    pub widths: Option<Widths>,
+    /// Degrees.
+    pub zero: Option<f64>,
+    pub resolution: Option<Resolution>,
 }
 
 /// A value of an [`Instrument`] that is not known.
@@ -85,6 +120,15 @@ impl Instrument {
         let text = std::fs::read(path).map_err(|error| fail(&error))?;
         serde_json::from_slice(&text)
             .map_err(|error| fail(&format!("not the values of an instrument: {error}")))
+    }
+
+    /// The parameters that start from what is known, without the name of the pattern.
+    pub(crate) fn starts(&self) -> impl Iterator<Item = (&'static str, f64)> {
+        let widths = self
+            .widths
+            .map(|w| [("U", w.u), ("V", w.v), ("W", w.w), ("X", w.x), ("Y", w.y)]);
+        let zero = self.zero.map(|zero| ("zero", zero));
+        widths.into_iter().flatten().chain(zero)
     }
 
     /// The text of a file. What is not known is there as `null`.
@@ -146,6 +190,7 @@ pub struct New {
     pub structures: Vec<Structure>,
     pub instrument: Instrument,
     pub wavelength: Option<f64>,
+    pub second: Option<Second>,
     /// Of the patterns that have no σ.
     pub weighting: Option<Weighting>,
     /// Of the packed powder.
@@ -277,6 +322,33 @@ impl New {
         taken
     }
 
+    /// Takes the wavelength of the file of the instrument where neither a person nor the data gave
+    /// one. What was taken, in words.
+    pub fn propose(&mut self, given: &Given) -> Vec<String> {
+        let mut taken = Vec::new();
+        let Some(first) = given.wavelength else {
+            return taken;
+        };
+        let own = *self.wavelength.get_or_insert_with(|| {
+            taken.push(format!(
+                "the wavelength, {first} Å, is from the file of the instrument"
+            ));
+            first
+        });
+        if let (None, Some(second)) = (self.second, given.second) {
+            let text = format!("the second line, {} Å", second.wavelength);
+            if own == first {
+                self.second = given.second;
+                taken.push(format!("{text}, is from the file of the instrument"));
+            } else {
+                taken.push(format!(
+                    "{text}, is left out, as the wavelength is not that of its file"
+                ));
+            }
+        }
+        taken
+    }
+
     /// What has to be known first.
     #[must_use]
     pub fn needed(&self) -> Vec<&'static str> {
@@ -301,10 +373,17 @@ impl New {
             return Err(format!("missing: {}", needed.join(", ")));
         }
 
-        let mut read = json!({
-            "wavelength": self.wavelength,
-            "radiation": instrument.radiation,
-        });
+        let mut read = json!({ "radiation": instrument.radiation });
+        match &self.second {
+            None => read["wavelength"] = json!(self.wavelength),
+            Some(second) => {
+                read["line"] = json!([
+                    { "wavelength": self.wavelength, "weight": 1.0 },
+                    { "wavelength": second.wavelength, "weight": second.ratio },
+                ]);
+            }
+        }
+        read["resolution"] = json!(instrument.resolution);
         if instrument.radiation == Some(Beam::Xray) {
             read["polarization"] = json!(instrument.polarization);
         }
@@ -373,6 +452,9 @@ impl New {
             "*/scale": { "refine": true },
             "*/background/*": { "refine": true },
         });
+        for (name, value) in instrument.starts() {
+            input["parameters"][format!("*/{name}")] = json!(value);
+        }
         Ok(input)
     }
 
@@ -407,6 +489,13 @@ mod tests {
             axial: Some([0.001, 0.002]),
             radius_mm: Some(700.0),
             capillary_radius_mm: Some(0.2),
+            widths: Some(Widths::from([0.1, -0.1, 0.05, 0.01, 0.02])),
+            zero: Some(0.01),
+            resolution: Some(Resolution {
+                file: "made-up.irf".into(),
+                res: 1,
+                bank: 0,
+            }),
         }
     }
 

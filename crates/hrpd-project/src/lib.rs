@@ -12,6 +12,7 @@ mod file;
 pub mod forms;
 pub mod groups;
 mod guard;
+pub mod instrument;
 mod job;
 pub mod magnetic;
 pub mod moments;

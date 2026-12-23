@@ -34,6 +34,8 @@ MCP tools list and free them by the same steps (`group`).
 files are one joint refinement; a run of patterns against temperature or time belongs in Series. The values of the instrument
 are kept with "Save instrument…" in a named JSON file and chosen again next time. A value that is not known stays empty (`null`
 in the file): the form names it, and does not create the refinement as long as the calculation needs it.
+"From file…" also reads the instrument parameters of GSAS-II (`.instprm`) and a resolution file of FullProf (`.irf`), and says
+what it converted and what it left out; "Import" (`import_model`) puts such a file onto a pattern of the open project.
 
 A project saved as `.h5` is also its result, a NeXus-style HDF5 file that silx, h5py and any other HDF5 reader open: an entry for
 each pattern with the axis, observed, σ, calculated, background, difference and one curve per phase (`data`), the reflections

@@ -8,8 +8,9 @@ use hrpd_engine::{
     Sampling, ScatteringLength, State, TermSpec, Weighting,
 };
 use hrpd_project::control::{Beside, Options};
-use hrpd_project::create::{Instrument, New, Structure};
+use hrpd_project::create::{New, Structure};
 use hrpd_project::groups::{self, Group, group};
+use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::units::NOTE;
 use hrpd_project::{
     Author, Caller, Command, Frames, Method, Project, ProjectError, RWP_FACTOR, Reply, Sequence,
@@ -51,8 +52,16 @@ struct NewProject {
     wavelength: Option<f64>,
     /// The values of the instrument, unless they come from `instrument_file`.
     instrument: Option<InstrumentValues>,
-    /// A file that the window or `save_instrument` wrote.
+    /// A file that the window or `save_instrument` wrote (.json), instrument parameters of GSAS-II
+    /// (.instprm) or a resolution file of FullProf (.irf). The notes say what was converted and
+    /// what was left out. Its wavelength is taken where nobody gave one.
     instrument_file: Option<PathBuf>,
+    /// Res, the number in the control file that says how to read a resolution file (.irf).
+    resolution_function: Option<i32>,
+    /// Of an instrument file with several, from 1.
+    bank: Option<usize>,
+    /// A second line such as K-alpha2: its wavelength, and its intensity over that of the first.
+    second_line: Option<[f64; 2]>,
     /// Keeps the values of the instrument in this new file, with those that are not known empty.
     save_instrument: Option<PathBuf>,
     /// Needed for data without sigma, and only used for them. Square root is for raw counts;
@@ -95,6 +104,22 @@ struct InstrumentValues {
     /// From the specimen to the detector.
     radius_mm: Option<f64>,
     capillary_radius_mm: Option<f64>,
+    /// Starting values of the peak widths.
+    widths: Option<WidthValues>,
+    /// Degrees.
+    zero: Option<f64>,
+}
+
+/// U V W are Gaussian variances in deg^2 and x (1/cos theta) and y (tan theta) Lorentzian FWHM in
+/// deg.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WidthValues {
+    u: f64,
+    v: f64,
+    w: f64,
+    x: f64,
+    y: f64,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -259,8 +284,10 @@ enum KindName {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImportModel {
-    /// A CIF, whose structure is added as a phase, or a control file of FullProf (.pcr), which
-    /// replaces the whole model and the data.
+    /// A CIF, whose structure is added as a phase; a control file of FullProf (.pcr), which
+    /// replaces the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
+    /// resolution file of FullProf (.irf), whose wavelength, polarization, zero, widths and axial
+    /// divergence take the place of those of a pattern.
     path: PathBuf,
     /// The current revision; not needed for a PCR when no project is open.
     base_revision: Option<u64>,
@@ -278,6 +305,12 @@ struct ImportModel {
     /// PCR: leave out, with a note, what a project cannot hold, instead of refusing the file.
     #[serde(default)]
     drop_unsupported: bool,
+    /// Instrument: the name of the pattern; needed when there are several.
+    to_pattern: Option<String>,
+    /// Instrument: of a file with several, from 1.
+    bank: Option<usize>,
+    /// Resolution file: Res, the number in its control file that says how to read it.
+    resolution_function: Option<i32>,
 }
 
 /// The steps in which a refinement is usually built up. Every parameter is in one of them.
@@ -1114,6 +1147,28 @@ impl Server {
         })
     }
 
+    fn import_instrument(&self, asked: &ImportModel, path: &Path, base: u64) -> Answer {
+        let project = self.project()?;
+        let choice = Choice {
+            res: asked.resolution_function,
+            bank: asked.bank,
+        };
+        let given = Given::read(path, choice)?;
+        let snapshot = project.snapshot();
+        let pattern = one(
+            snapshot.experiment.patterns.iter().collect(),
+            asked.to_pattern.as_deref(),
+            "pattern",
+            |own| &own.name,
+        )?;
+        let commands = given.commands(&snapshot, &pattern.name)?;
+        let snapshot = project.change(caller(base), commands).map_err(words)?;
+        answer(&Changed {
+            notes: given.notes,
+            ..Changed::of(&snapshot)
+        })
+    }
+
     fn picture(&self, asked: &Plot) -> Answer {
         let project = self.project()?;
         let (snapshot, params, all, title) = match (asked.job, asked.revision) {
@@ -1259,31 +1314,41 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let folders = &server.folders;
-            let instrument = match (asked.instrument, &asked.instrument_file) {
+            let choice = Choice {
+                res: asked.resolution_function,
+                bank: asked.bank,
+            };
+            if asked.instrument_file.is_none() && choice != Choice::default() {
+                return Err("`resolution_function` and `bank` are for an `instrument_file`".into());
+            }
+            let given = match (asked.instrument, &asked.instrument_file) {
                 (Some(_), Some(_)) => {
                     return Err("give `instrument` or `instrument_file`, not both".into());
                 }
-                (None, None) => Instrument::default(),
-                (None, Some(path)) => Instrument::read(&folders.input(path))?,
-                (Some(values), None) => {
-                    serde_json::from_value(json!(values)).map_err(|e| e.to_string())?
-                }
+                (None, None) => Given::default(),
+                (None, Some(path)) => Given::read(&folders.input(path), choice)?,
+                (Some(values), None) => Given {
+                    instrument: serde_json::from_value(json!(values)).map_err(|e| e.to_string())?,
+                    ..Given::default()
+                },
             };
             let structures = asked.structures.into_iter().map(|own| Structure {
                 path: folders.input(&own.path),
                 name: own.name,
             });
-            let own = instrument.clone();
             let mut new = New {
                 patterns: asked.patterns.iter().map(|p| folders.input(p)).collect(),
                 frame: asked.frame,
                 structures: structures.collect(),
-                instrument,
+                instrument: given.instrument.clone(),
                 wavelength: asked.wavelength,
+                second: (asked.second_line).map(|[wavelength, ratio]| Second { wavelength, ratio }),
                 weighting: asked.weighting.map(Weighting::from),
                 mu_per_cm: asked.mu_per_cm,
             };
             let mut notes = new.fill();
+            notes.extend(new.propose(&given));
+            notes.extend(given.notes);
             let Created {
                 opened,
                 notes: more,
@@ -1299,7 +1364,7 @@ impl Server {
                 None => place()?,
                 Some(path) => {
                     let (path, snapshot) = folders.write(path, |path| {
-                        std::fs::write(path, own.text())
+                        std::fs::write(path, given.instrument.text())
                             .map_err(|e| format!("{}: {e}", path.display()))?;
                         place()
                     })?;
@@ -1405,7 +1470,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Add the structure of a CIF as a phase, or bring in the model of a FullProf control file (PCR). Read the notes of a PCR: they name, by line, what was changed or left out."
+        description = "Add the structure of a CIF as a phase, bring in the model of a FullProf control file (PCR), or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
     )]
     async fn import_model(
         &self,
@@ -1423,8 +1488,24 @@ impl Server {
                 }
                 return server.import_pcr(&asked, &path);
             }
-            if !is("cif") {
-                return Err(format!("{}: neither .cif nor .pcr", path.display()));
+            let for_instrument = [
+                asked.to_pattern.is_some(),
+                asked.bank.is_some(),
+                asked.resolution_function.is_some(),
+            ];
+            let is_instrument = is("instprm") || is("instparm") || is("irf");
+            if !is_instrument {
+                if !is("cif") {
+                    let path = path.display();
+                    return Err(format!("{path}: neither .cif, .pcr, .instprm nor .irf"));
+                }
+                if for_instrument.contains(&true) {
+                    return Err(
+                        "`to_pattern`, `bank` and `resolution_function` are for the file \
+                                of an instrument"
+                            .into(),
+                    );
+                }
             }
             let pcr = [
                 asked.data.is_some(),
@@ -1441,6 +1522,12 @@ impl Server {
                 );
             }
             let base = asked.base_revision.ok_or("give base_revision")?;
+            if is_instrument {
+                if asked.name.is_some() {
+                    return Err("`name` is for a CIF".into());
+                }
+                return server.import_instrument(&asked, &path, base);
+            }
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let name = asked.name.unwrap_or_else(|| stem.into_owned());
             server.change(base, Command::AddPhase { name, path })

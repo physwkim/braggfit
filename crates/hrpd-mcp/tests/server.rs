@@ -3286,3 +3286,85 @@ fn parameters_are_listed_and_freed_by_the_steps_of_a_refinement() {
         .unwrap();
     assert_eq!(tied["parameters"][0]["tie"], "g/a");
 }
+
+#[test]
+fn an_instrument_of_another_program_starts_a_project_or_goes_onto_a_pattern() {
+    let place = example("instprm");
+    let folder = place.root.join("project");
+    let text = "Type:PXC\nLam:1.5\nZero:0.01\nPolariz.:0.9\nU:20\nV:-10\nW:30\nX:1\nY:2\n\
+                SH/L:0.004\n";
+    std::fs::write(folder.join("made.instprm"), text).unwrap();
+    let irf = "Made up\n0.002 0 0.001 0.01 0.02 0\n0.002 0 0.001 0.01 0.02 0\n";
+    std::fs::write(folder.join("made.irf"), irf).unwrap();
+    let client = place.client();
+    let current = || client.call("list_snapshots", json!({})).unwrap()["current"].clone();
+    let value = |name: &str| {
+        let asked = json!({ "name": name });
+        let listed = client.call("list_parameters", asked).unwrap();
+        (listed["parameters"][0]["value"].as_f64()).unwrap_or_else(|| panic!("{name}: {listed}"))
+    };
+    let asked = |more: Value| {
+        let mut asked = json!({
+            "patterns": ["search.xy"],
+            "structures": [{ "path": "search.cif", "name": "sulfate" }],
+            "weighting": "sqrt",
+        });
+        for (name, value) in more.as_object().unwrap() {
+            asked[name] = value.clone();
+        }
+        client.raw("new_project", asked)
+    };
+    // The sampling is in no such file.
+    let refused = asked(json!({ "instrument_file": "made.instprm" })).unwrap_err();
+    assert!(refused.contains("missing: sampling"), "{refused}");
+
+    let kept = json!({
+        "name": "kept", "radiation": "xray", "polarization": 0.9, "sampling": "point",
+        "widths": { "u": 0.0, "v": 0.0, "w": 0.0, "x": 0.0, "y": 0.0 },
+        "resolution": { "file": folder.join("made.irf"), "res": 1, "bank": 0 },
+        "geometry": null, "axial": null, "radius_mm": null, "capillary_radius_mm": null,
+    });
+    std::fs::write(folder.join("kept.json"), kept.to_string()).unwrap();
+    asked(json!({ "instrument_file": "kept.json", "wavelength": 1.5 })).unwrap();
+    let job = client
+        .call("refine", json!({ "base_revision": current() }))
+        .unwrap()["job"]
+        .clone();
+    let ended = client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    assert_eq!(
+        ended["state"], "converged",
+        "widths of the file alone: {ended}"
+    );
+
+    let import = |more: Value| {
+        let mut asked = json!({ "base_revision": current(), "path": "made.instprm" });
+        for (name, value) in more.as_object().unwrap() {
+            asked[name] = value.clone();
+        }
+        client.call("import_model", asked)
+    };
+    let done = import(json!({})).unwrap();
+    assert!(
+        done["notes"].to_string().contains("ten thousandth"),
+        "{done}"
+    );
+    for (name, expected) in [
+        ("*/U", 0.002),
+        ("*/V", -0.001),
+        ("*/W", 0.003),
+        ("*/X", 0.01),
+        ("*/Y", 0.02),
+        ("*/zero", 0.01),
+    ] {
+        assert!((value(name) - expected).abs() < 1e-12, "{name}");
+    }
+    let refused = import(json!({ "path": "made.irf" }))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("Res"), "{refused}");
+    import(json!({ "path": "made.irf", "resolution_function": 1 })).unwrap();
+    let refused = import(json!({ "to_pattern": "other" }))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("other"), "{refused}");
+}

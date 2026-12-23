@@ -5,10 +5,12 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 mod azint;
+mod instprm;
 mod intensities;
 mod irf;
 
 pub use azint::{Azint, Loaded, Quantity, frames, is_hdf5, quantities};
+pub use instprm::{InstprmBank, read_instprm};
 pub use intensities::{Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TimeOfFlight};
 

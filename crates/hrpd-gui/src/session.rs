@@ -14,6 +14,7 @@ use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
 use hrpd_project::control::{Beside, Options};
 use hrpd_project::create::New;
+use hrpd_project::instrument::Given;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search, Sequence,
@@ -56,6 +57,12 @@ pub enum Action {
     New(Box<New>),
     Save(PathBuf),
     Pcr(Pcr),
+    /// The values from a file onto a pattern.
+    Instrument {
+        given: Box<Given>,
+        path: PathBuf,
+        pattern: String,
+    },
     Export(Export, PathBuf),
     Serve(u16),
     StopServing,
@@ -712,6 +719,18 @@ impl Worker {
                 return Ok(said(format!("saved {}", path.display())));
             }
             Action::Pcr(pcr) => return self.pcr(pcr, base),
+            Action::Instrument {
+                given,
+                path,
+                pattern,
+            } => {
+                let commands = given.commands(&self.project.snapshot(), &pattern)?;
+                self.change(commands, self.caller(base))?;
+                return Ok(Done {
+                    notes: given.notes,
+                    ..said(format!("took the instrument of {}", path.display()))
+                });
+            }
             Action::Export(export, path) => {
                 let text = self.exported(&export)?;
                 std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;

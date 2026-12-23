@@ -6,6 +6,7 @@ mod create;
 pub mod desk;
 pub mod find;
 pub mod history;
+mod instrument;
 mod magnetic;
 pub mod model;
 mod modulated;
@@ -65,6 +66,8 @@ pub enum Purpose {
     KeepInstrument {
         name: String,
     },
+    /// Onto the pattern that is shown.
+    InstrumentOnto,
     Pcr,
     PcrData,
     PcrIons,
@@ -205,6 +208,7 @@ pub struct App {
     /// Why the settings could not be read, for the notes of the project of the command line.
     unread: Option<String>,
     pcr: Option<PcrForm>,
+    onto: Option<instrument::Onto>,
     new: Option<create::Form>,
     /// Waits until what was sent is done, as that may change the project.
     wish: Option<Leaving>,
@@ -284,6 +288,7 @@ impl App {
             notes: unread.iter().cloned().collect(),
             unread,
             pcr: None,
+            onto: None,
             new: None,
             wish: None,
             asking: None,
@@ -389,6 +394,18 @@ impl App {
             Purpose::KeepInstrument { .. } => {
                 if let Some(form) = &mut self.new {
                     form.keep_instrument(path, self.home.as_deref());
+                }
+                return;
+            }
+            Purpose::InstrumentOnto => {
+                let view = self.session.view();
+                let patterns = &view.snapshot.experiment.patterns;
+                let shown = patterns.get(self.plot.pattern).or(patterns.first());
+                let pattern = shown.map(|own| own.name.clone()).unwrap_or_default();
+                self.onto = instrument::Onto::new(&path, pattern);
+                if self.onto.is_none() {
+                    let text = "A saved instrument (.json) is for a new refinement";
+                    self.notice = Some((true, text.into()));
                 }
                 return;
             }
@@ -518,6 +535,9 @@ impl App {
                     if let Some(form) = &mut self.pcr {
                         form.reason = Some(reason);
                         form.sent = false;
+                    } else if let Some(form) = &mut self.onto {
+                        form.reason = Some(reason);
+                        form.sent = false;
                     } else if let Some(form) = &mut self.new {
                         form.reason = Some(reason);
                         form.sent = false;
@@ -535,6 +555,7 @@ impl App {
                         self.notes = done.notes;
                     }
                     self.pcr = self.pcr.take().filter(|form| !form.sent);
+                    self.onto = self.onto.take().filter(|form| !form.sent);
                     self.new = self.new.take().filter(|form| !form.sent);
                     self.notice = done.words.map(|words| (false, words));
                 }
@@ -710,6 +731,12 @@ impl App {
             ui.menu_button("Import", |ui| {
                 if ui.button("FullProf PCR…").clicked() {
                     self.ask(&ctx, Purpose::Pcr);
+                }
+                if ui
+                    .add_enabled(some, Button::new("Instrument (.instprm, .irf)…"))
+                    .clicked()
+                {
+                    self.ask(&ctx, Purpose::InstrumentOnto);
                 }
                 if ui
                     .add_enabled(some, Button::new("CIF as a phase…"))
@@ -903,6 +930,7 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context, view: &View) -> bool {
         let asked = self.asking.is_some()
             || self.pcr.is_some()
+            || self.onto.is_some()
             || self.new.is_some()
             || self.find.is_some();
         if asked || egui::Popup::is_any_open(ctx) {
@@ -1357,6 +1385,31 @@ impl App {
         }
     }
 
+    fn onto(&mut self, ctx: &egui::Context, colors: &Colors) {
+        let Some(form) = &mut self.onto else {
+            return;
+        };
+        let snapshot = &self.session.view().snapshot;
+        let patterns = snapshot.experiment.patterns.iter();
+        let patterns: Vec<String> = patterns.map(|own| own.name.clone()).collect();
+        match form.show(ctx, colors, &patterns) {
+            None => {}
+            Some(instrument::Wanted::Close) => self.onto = None,
+            Some(instrument::Wanted::Import {
+                given,
+                path,
+                pattern,
+            }) => {
+                let action = Action::Instrument {
+                    given,
+                    path,
+                    pattern,
+                };
+                self.session.send(action, snapshot.revision, Subject::Form);
+            }
+        }
+    }
+
     fn create(&mut self, ctx: &egui::Context, colors: &Colors) {
         let Some(form) = &mut self.new else {
             return;
@@ -1509,8 +1562,18 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Choose the structures", None)
         },
         Purpose::Instrument => Question {
-            kinds: vec![("instrument", &["json"])],
+            kinds: vec![
+                ("instrument", &["json", "instprm", "instparm", "irf"]),
+                ("any file", &["*"]),
+            ],
             ..ask("Open an instrument", None)
+        },
+        Purpose::InstrumentOnto => Question {
+            kinds: vec![
+                ("instrument", &["instprm", "instparm", "irf"]),
+                ("any file", &["*"]),
+            ],
+            ..ask("Import the values of an instrument", None)
         },
         Purpose::KeepInstrument { name } => {
             let name = match &**name {
@@ -1639,6 +1702,7 @@ impl eframe::App for App {
         });
         self.import(&ctx, &colors);
         self.create(&ctx, &colors);
+        self.onto(&ctx, &colors);
         self.question(&ctx);
         self.finding(&ctx, &view, &colors);
 
