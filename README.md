@@ -649,6 +649,19 @@ only about one data point wide is not told from scatter. The list belongs to the
 `--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
 Tools, Peaks of the pattern. A new search replaces the list, and none of this changes the model or its refinement.
 
+An unknown sample needs no `[[phase]]` for either command; this is a complete `data.toml`:
+
+```toml
+[data]
+file = "unknown.xy"      # 2theta and counts, from the folder of this file
+sampling = "point"
+weighting = "sqrt"       # only without a column of uncertainties
+
+[instrument]
+wavelength = 0.8265      # Å
+polarization = 0.95      # 0.5 for an unpolarized tube without monochromator
+```
+
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
 Up to two of them may belong to another phase (`--impurities`), and the places may have a zero shift. Two methods look for
 themselves, trial of small indices and dichotomy of the cell edges; the second then only confirms a good cell of the first.

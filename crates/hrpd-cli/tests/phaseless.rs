@@ -30,6 +30,9 @@ fn a_pattern_without_a_phase_is_calculated_and_refined() {
         )
         .replace("background_terms = 2", "background_terms = 0");
     std::fs::write(folder.join("list.toml"), list).unwrap();
+    let least = "[data]\nfile = \"data.xy\"\nsampling = \"point\"\nweighting = \"sqrt\"\n\
+                 [instrument]\nwavelength = 1.2\npolarization = 0.5\n";
+    std::fs::write(folder.join("least.toml"), least).unwrap();
 
     let same = ["--calc", "c", "--data", "d", "--save", "a.h5"];
     for args in [
@@ -40,17 +43,28 @@ fn a_pattern_without_a_phase_is_calculated_and_refined() {
         &["params", "a.h5"],
         &[&["lebail", "a.toml"][..], &same].concat(),
         &["sequence", "a.toml", "data.xy"],
+        &["params", "least.toml"],
+        &["calc", "least.toml", "--out", "o"],
+        &["geometry", "least.toml"],
     ] {
         let done = hrpd(&folder, args);
         let said = String::from_utf8_lossy(&done.stderr);
         assert!(done.status.success(), "{args:?}: {said}");
+        let told = String::from_utf8_lossy(&done.stdout).contains("note: there is no phase");
+        let needs = ["geometry", "rietveld", "lebail", "sequence"].contains(&args[0]);
+        assert_eq!(told, needs, "{args:?}");
     }
-    for args in [&["search", "a.toml"][..], &["params", "list.toml"]] {
+    for args in [
+        &["search", "a.toml"][..],
+        &["search", "least.toml"],
+        &["params", "list.toml"],
+    ] {
         let done = hrpd(&folder, args);
         let said = String::from_utf8_lossy(&done.stderr);
         assert_eq!(done.status.code(), Some(1), "{args:?}: {said}");
         assert!(
-            said.contains("phase") && !said.contains("panicked"),
+            (said.contains("a phase") || said.contains("there is no phase"))
+                && !said.contains("panicked"),
             "{args:?}: {said}"
         );
     }

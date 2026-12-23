@@ -34,7 +34,7 @@ fn the_peaks_are_found_changed_and_kept_in_the_project() {
         format!("{at:.2} {count:.0}\n")
     });
     std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
-    let text = "phase = []\n[data]\nfile = \"data.xy\"\nsampling = \"point\"\n\
+    let text = "[data]\nfile = \"data.xy\"\nsampling = \"point\"\n\
                 weighting = \"sqrt\"\n[instrument]\nwavelength = 1.2\npolarization = 0.5\n\
                 [model]\nbackground_terms = 2\n";
     std::fs::write(folder.join("a.toml"), text).unwrap();

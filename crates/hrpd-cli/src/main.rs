@@ -516,6 +516,14 @@ fn note_missing_anomalous(project: &Project) {
     }
 }
 
+fn note_no_phase(project: &Project, consequence: &str) {
+    let snapshot = project.snapshot();
+    let mut setups = snapshot.experiment.patterns.iter().map(|m| &m.setup);
+    if setups.all(|setup| setup.phases.is_empty()) {
+        println!("note: there is no phase; {consequence}");
+    }
+}
+
 /// Every stage in turn; whether they ended in a solution. `last` gets the outcome of the
 /// last one tried.
 fn stages(
@@ -567,6 +575,7 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
             println!("note: {note}");
         }
     }
+    note_no_phase(&project, "only the background is fitted");
     if method == Method::Rietveld {
         note_missing_anomalous(&project);
     }
@@ -602,6 +611,7 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         _ => None,
     };
     let (input, project) = open(&args.input)?;
+    note_no_phase(&project, "only the background is fitted");
     let method = if args.lebail {
         Method::LeBail
     } else {
@@ -775,7 +785,9 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 revision: None,
                 reach: *reach,
             };
-            let Reply::Geometry { found, .. } = open(input)?.1.execute(request)? else {
+            let (_, project) = open(input)?;
+            note_no_phase(&project, "distances and angles are of its atoms");
+            let Reply::Geometry { found, .. } = project.execute(request)? else {
                 unreachable!("the reply to this request");
             };
             for Found {
