@@ -320,6 +320,8 @@ pub struct Pattern {
     pub points: Option<At<String>>,
     /// With time of flight and with energies there are only `Bkpos` and `Wdt`.
     pub optics: At<Optics>,
+    /// `Ratio` again, with the codeword that only a line of commands gives it.
+    pub ratio: Param,
     /// There when `Uni` is 1; `shifts` are then zero.
     pub flight: Option<Flight>,
     /// There when `Uni` is 2; `shifts` are then zero.

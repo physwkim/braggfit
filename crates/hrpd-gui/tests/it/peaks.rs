@@ -45,7 +45,10 @@ fn by_client(input: &Path) -> Vec<Listed> {
     let revision = opened.unwrap()["revision"].clone();
     let find = json!({ "base_revision": revision, "significance": 8.0 });
     client.call("find_peaks", find).unwrap();
-    session.view().snapshot.peaks("pattern").to_vec()
+    until("the list", || {
+        let peaks = session.view().snapshot.peaks("pattern").to_vec();
+        (!peaks.is_empty()).then_some(peaks)
+    })
 }
 
 /// Clicks between the top and the bottom of the curves at a place on their axis.

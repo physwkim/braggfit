@@ -7,6 +7,7 @@ mod create;
 pub mod desk;
 pub mod find;
 pub mod history;
+pub mod index;
 mod instrument;
 mod magnetic;
 pub mod model;
@@ -35,7 +36,7 @@ use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
 use hrpd_project::control::{self, Beside, Geometry, Options, Questions};
 use hrpd_project::groups::Group;
-use hrpd_project::{Command, Method, Snapshot};
+use hrpd_project::{Command, Kind, Method, Snapshot};
 
 use crate::edits::Edits;
 use crate::files::{self, Chooser, Question};
@@ -133,6 +134,7 @@ pub enum Side {
     All,
     Search,
     Peaks,
+    Index,
     Ai,
     /// What a step does not show until it is used.
     Part(Part),
@@ -143,6 +145,7 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
     let parts = Part::TOOLS.map(|part| (Side::Part(part), part.title(), part.title()));
     let first = [
         (Side::Peaks, "Peaks of the pattern", "Peaks"),
+        (Side::Index, "Cell from the peaks", "Cell from the peaks"),
         (Side::Search, "Search for a structure", "Search"),
     ];
     let last = (Side::Ai, "AI client", "AI");
@@ -302,6 +305,7 @@ pub struct App {
     sequence: sequence::Sequence,
     search: search::Search,
     peaks: peaks::Peaks,
+    index: index::Cells,
     server: server::Server,
     method: Method,
     /// What the last action came to: whether it failed, and the words.
@@ -389,6 +393,7 @@ impl App {
             sequence: sequence::Sequence::new(render),
             search: search::Search::default(),
             peaks: peaks::Peaks::default(),
+            index: index::Cells::default(),
             server: server::Server::default(),
             method: Method::Rietveld,
             notice: None,
@@ -1425,11 +1430,11 @@ impl App {
             self.plot.set_points(points.unwrap_or_default());
         }
         let peaks = view.snapshot.peaks(pattern);
-        let listed = self.side == Side::Peaks && !self.folded;
-        let listed = listed && shown.wanted.source == Source::Current;
-        self.plot.peaks = match listed {
-            true => self.peaks.marks(pattern, peaks),
-            false => Vec::new(),
+        let marked = !self.folded && shown.wanted.source == Source::Current;
+        self.plot.peaks = match self.side {
+            Side::Peaks if marked => self.peaks.marks(pattern, peaks),
+            Side::Index if marked => self.index.marks(view.indexed(), pattern, peaks),
+            _ => Vec::new(),
         };
         self.plot.show(ui, shown);
         if let Some(pick) = self.plot.peak.take()
@@ -1486,7 +1491,7 @@ impl App {
         match self.side {
             Side::Step(step) => crate::steps::words(step).1,
             Side::All => "Every parameter",
-            Side::Search | Side::Peaks | Side::Ai | Side::Part(_) => {
+            Side::Search | Side::Peaks | Side::Index | Side::Ai | Side::Part(_) => {
                 tool.map_or("", |(.., text)| text)
             }
         }
@@ -1523,6 +1528,11 @@ impl App {
             Side::Peaks => {
                 let pattern = self.plot.pattern;
                 self.peaks.show(ui, &mut desk, pattern, &mut requests);
+            }
+            Side::Index => {
+                if self.index.show(ui, &desk, self.plot.pattern) {
+                    self.side = Side::Peaks;
+                }
             }
             Side::Ai => self.server.show(ui, &desk, place),
             Side::Part(part) => {
@@ -1750,9 +1760,9 @@ impl App {
                 Leaving::New => "Start a new refinement?",
             });
             if let Some(job) = self.session.view().running() {
-                let what = match job.run_count {
-                    0 => "refinement",
-                    _ => "search",
+                let what = match job.kind {
+                    Kind::Refinement | Kind::Sequence => "refinement",
+                    Kind::Search | Kind::Index => "search",
                 };
                 ui.label(format!(
                     "A {what} is running. It is cancelled and its result is lost."

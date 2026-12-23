@@ -9,6 +9,7 @@ use hrpd_gui::forms::kind;
 use hrpd_gui::model::{example_name, shape_name};
 use hrpd_gui::session::Session;
 use hrpd_mcp::view;
+use hrpd_project::index::System;
 use hrpd_project::{Command, End, Origin};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -313,9 +314,25 @@ fn every_command_has_a_widget() {
     loads(&mut screen, "Load resolution file…", &resolution);
     loads(&mut screen, "Load measured background…", &data);
     loads(&mut screen, "Load data…", &data);
+    let sharp = data.with_file_name("sharp.xy");
+    let two_theta: Vec<f64> = (0..9000).map(|i| 15.0 + 0.005 * f64::from(i)).collect();
+    let cell = [4.2, 4.2, 4.2, 90.0, 90.0, 90.0];
+    let counts = crate::cell::counts(&two_theta, cell, |_| true, 0.0, &[]);
+    let points = two_theta.iter().zip(counts);
+    let points: String = points.map(|(at, y)| format!("{at:.3} {y}\n")).collect();
+    std::fs::write(&sharp, points).unwrap();
+    loads(&mut screen, "Load data…", &sharp);
     screen.tool("Peaks of the pattern");
     changes(&mut screen, "peaks", |s| s.click("Find the peaks"));
     changes(&mut screen, "unused", |s| s.click("Use peak 1"));
+    screen.tool("Cell from the peaks");
+    screen.settle();
+    for system in System::ALL.into_iter().skip(1) {
+        screen.click(hrpd_mcp::cells::system(system));
+    }
+    screen.click("Look for the cell");
+    screen.until("cells", |s| s.session().view().indexed().is_some());
+    reached.insert("index".into());
     screen.click("1 Data");
 
     changes(&mut screen, "intensities", |s| {

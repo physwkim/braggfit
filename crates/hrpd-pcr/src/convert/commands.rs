@@ -539,10 +539,8 @@ impl Table<'_> {
                     || optics.lambda1.get() == optics.lambda2.get()
                 {
                     self.nothing(line, word, "there is one wavelength only");
-                } else if is_vary {
-                    let reason = "the ratio of the two wavelengths, which a project keeps fixed";
-                    self.log
-                        .drop(line, "command", format!("{word:?}: {reason}"));
+                } else {
+                    set(&mut pattern.ratio, is_vary);
                 }
             } else if let Some(flight) = &mut pattern.flight {
                 let (law, thermal) = (&mut flight.law, flight.thermal.as_mut());

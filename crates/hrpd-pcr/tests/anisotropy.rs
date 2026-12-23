@@ -409,6 +409,16 @@ fn strained_phase(
     codes: &str,
     lines: &str,
 ) -> (toml::Table, toml::Table, String) {
+    strained_cell(group, &format!("4 {b} 5 90 90 90"), strain, codes, lines)
+}
+
+fn strained_cell(
+    group: &str,
+    cell: &str,
+    strain: &str,
+    codes: &str,
+    lines: &str,
+) -> (toml::Table, toml::Table, String) {
     let at = TEXT.find("P 63 m c").unwrap();
     let (cubic, own) = TEXT.split_at(at);
     let cubic = with(
@@ -425,7 +435,7 @@ fn strained_phase(
     let own = with(
         &own,
         "3.250000   3.250000   5.207000  90.000000  90.000000 120.000000\n  141.00000  141.00000  151.00000    0.00000    0.00000  141.00000",
-        &format!("4 {b} 5 90 90 90\n0 0 0 0 0 0"),
+        &format!("{cell}\n0 0 0 0 0 0"),
     );
     let own = with(&own, LAST, &format!("{LAST}{lines}"));
     let pcr = Pcr::parse(&format!("{cubic}{own}")).unwrap();
@@ -475,6 +485,51 @@ fn strain_with_one_parameter() {
     check(&p, "strain1", 8.0);
     check(&p, "strain_mixing", 0.0);
     assert!(is_free(&p, "strain1") && !p.contains_key("Hexagonal/s400"));
+}
+
+const MONOCLINIC: &str = "P 1 1 2/m";
+
+#[track_caller]
+fn has_forms(phase: &toml::Table, expected: &[[f64; 6]]) {
+    let found = forms(phase);
+    assert_eq!(found.len(), expected.len());
+    let pairs = found.iter().flatten().zip(expected.iter().flatten());
+    for (x, y) in pairs {
+        assert!((x - y).abs() < 1.0e-9, "{found:?}");
+    }
+}
+
+#[test]
+fn strain_along_the_diagonals() {
+    let along = |strain| strained_cell(MONOCLINIC, "4 5 6 90 90 120", strain, "191 0 0", "0 0\n");
+    let (phase, p, _) = along("8 0 0 3");
+    // (h + k)² / (2 a² cos² γ/2)
+    has_forms(&phase, &[[0.125, 0.125, 0.0, 0.0, 0.0, 0.25]]);
+    check(&p, "strain1", 8.0);
+    assert!(is_free(&p, "strain1"));
+    let (phase, p, _) = along("8 6 0 4");
+    // Half of it, and (h − k)² / (4 b² sin² γ/2)
+    let x = 0.25 / 18.75;
+    let other = [x, x, 0.0, 0.0, 0.0, -2.0 * x];
+    has_forms(&phase, &[[0.0625, 0.0625, 0.0, 0.0, 0.0, 0.125], other]);
+    check(&p, "strain2", 6.0);
+    assert!(!is_free(&p, "strain2"));
+    let (phase, ..) = strained_phase(TETRAGONAL, 4.0, "8 8 0 4", "191 191 0", "0 0\n");
+    assert!(phase.contains_key("strain"));
+}
+
+#[test]
+fn strain_about_an_axis() {
+    let (phase, p, _) = strained_phase(ORTHORHOMBIC, 5.0, "8 0 0 7", "191 0 0", "0 0 2\n0 0\n");
+    has_forms(&phase, &[[0.0, 0.0, 0.04, 0.0, 0.0, 0.0]]);
+    check(&p, "strain1", 8.0);
+    // (h/16 + k/25)² / (1/16 + 1/25)
+    let (phase, ..) = strained_phase(MONOCLINIC, 5.0, "8 0 0 7", "0 0 0", "1 1 0\n0 0\n");
+    let (x, y, whole) = (0.0625, 0.04, 0.1025);
+    let form = [x * x, y * y, 0.0, 0.0, 0.0, 2.0 * x * y].map(|v| v / whole);
+    has_forms(&phase, &[form]);
+    let (_, notes) = strained(ORTHORHOMBIC, 5.0, "8 0 0 7", "0 0 0", "0 0 0\n0 0\n");
+    assert!(notes.contains("strain model 7"), "{notes}");
 }
 
 #[test]

@@ -536,6 +536,13 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             output,
             points: file,
             optics,
+            ratio: At {
+                line: optics.line,
+                item: Coded {
+                    value: optics.item.ratio,
+                    code: Number::default(),
+                },
+            },
             flight,
             energy,
             range,
