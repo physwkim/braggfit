@@ -175,15 +175,25 @@ pub enum Source {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
     pub source: Source,
+    /// The snapshot whose curves are laid over them.
+    pub against: Option<u64>,
     pub revision: u64,
     /// The last refinement, once it ended.
     pub ended: Option<u64>,
+}
+
+/// The curves of another snapshot.
+pub struct Overlay {
+    pub snapshot: Arc<Snapshot>,
+    pub curves: Vec<view::Curves>,
 }
 
 pub struct Shown {
     pub wanted: Wanted,
     pub snapshot: Arc<Snapshot>,
     pub curves: Result<Vec<view::Curves>, String>,
+    /// Of `wanted.against`.
+    pub overlay: Option<Result<Overlay, String>>,
     /// By pattern.
     pub marks: Vec<(String, Result<Rows, String>)>,
     /// The last refinement; `None` before the first.
@@ -402,7 +412,15 @@ impl Session {
     }
 
     pub fn show(&self, source: Source) {
-        self.shared.want(|wanted| wanted.source = source);
+        self.shared.want(|wanted| {
+            wanted.source = source;
+            wanted.against = None;
+        });
+    }
+
+    /// Lays the curves of snapshot `against` over those that are shown.
+    pub fn overlay(&self, against: Option<u64>) {
+        self.shared.want(|wanted| wanted.against = against);
     }
 
     /// `base` is the revision that the person saw when they decided this.
@@ -598,6 +616,7 @@ fn calculate(project: &Project, shared: &Shared) {
         let shown = shown.unwrap_or_else(|reason: String| Shown {
             wanted,
             curves: Err(reason),
+            overlay: None,
             marks: Vec::new(),
             judged: None,
             lacks_length: false,
@@ -614,6 +633,11 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         Err(_) if wanted.ended.is_none() && !refined(project) => None,
         found => Some(found),
     };
+    let overlay = wanted.against.map(|revision| {
+        let snapshot = view::shown(project, Some(revision))?;
+        let curves = view::curves(project, &snapshot)?;
+        Ok(Overlay { snapshot, curves })
+    });
     if wanted.source == Source::Fit
         && let Some(Ok(found)) = found
     {
@@ -622,6 +646,7 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
             marks: marks(&found.snapshot, &found.params),
             snapshot: found.snapshot,
             curves: Ok(found.curves),
+            overlay,
             judged: Some(Ok(found.judged)),
             lacks_length: false,
         };
@@ -634,6 +659,7 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
     Shown {
         wanted,
         curves: view::curves(project, &snapshot),
+        overlay,
         lacks_length: lacks_length(&snapshot.experiment),
         marks: marks(&snapshot, &snapshot.params),
         judged: found.map(|found| found.map(|found| found.judged)),

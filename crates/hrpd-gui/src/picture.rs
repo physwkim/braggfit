@@ -148,6 +148,29 @@ impl Observed {
         self
     }
 
+    /// Of the curves as they are drawn, so that it is their distance on either scale.
+    pub fn differences(&self, scale: Scale) -> Vec<f64> {
+        let Some(curves) = &self.calculated else {
+            return vec![0.0; self.observed.len()];
+        };
+        if scale == Scale::Linear {
+            return curves.difference.clone();
+        }
+        let pairs = self.observed.iter().zip(&curves.calculated);
+        let distance = pairs.map(|(o, c)| scale.apply(*o) - scale.apply(*c));
+        distance.collect()
+    }
+
+    /// At the nearest point that is not excluded.
+    pub fn calculated_at(&self, two_theta: f64) -> Option<f64> {
+        let curves = self.calculated.as_ref()?;
+        if self.excluded.holds(two_theta) {
+            return None;
+        }
+        let index = closest(&self.two_theta, two_theta);
+        curves.calculated.get(index).copied()
+    }
+
     pub fn is_against(&self) -> bool {
         self.list.as_ref().is_some_and(|list| list.against)
     }
@@ -266,6 +289,15 @@ pub fn span<'a>(values: impl IntoIterator<Item = &'a f64>) -> Option<(f64, f64)>
     Some((low - margin, high + margin))
 }
 
+fn closest(angles: &[f64], angle: f64) -> usize {
+    match angles.partition_point(|other| *other < angle) {
+        0 => 0,
+        i if i == angles.len() => i - 1,
+        i if angle - angles[i - 1] < angles[i] - angle => i - 1,
+        i => i,
+    }
+}
+
 /// The points between two angles.
 pub fn window(two_theta: &[f64], from: f64, to: f64) -> std::ops::Range<usize> {
     let start = two_theta.partition_point(|angle| *angle < from);
@@ -314,13 +346,7 @@ pub fn read(data: &Observed, rows: &Rows, d: Option<f64>, two_theta: f64) -> Str
         true => (&data.excluded.two_theta, &data.excluded.observed),
         false => (&data.two_theta, &data.observed),
     };
-    let after = angles.partition_point(|angle| *angle < two_theta);
-    let index = match after {
-        0 => 0,
-        i if i == angles.len() => i - 1,
-        i if two_theta - angles[i - 1] < angles[i] - two_theta => i - 1,
-        i => i,
-    };
+    let index = closest(angles, two_theta);
     if let Some(observed) = observed.get(index) {
         text += &format!("   observed {observed:.1}");
         if excluded {

@@ -1054,6 +1054,25 @@ impl App {
         }
     }
 
+    /// Whether another snapshot was asked for beside the one that is shown.
+    fn overlay(&self, ui: &mut Ui, shown: &Shown) -> bool {
+        let Some(revision) = shown.wanted.against else {
+            return false;
+        };
+        let refused = match &shown.overlay {
+            Some(Err(reason)) => Some(reason),
+            _ => self.plot.no_other.as_ref(),
+        };
+        ui.label(match refused {
+            Some(reason) => format!("Snapshot {revision} is not drawn: {reason}"),
+            None => format!("Overlaid with snapshot {revision}"),
+        });
+        if ui.button("End the overlay").clicked() {
+            self.session.overlay(None);
+        }
+        true
+    }
+
     fn curves(&mut self, ui: &mut Ui, view: &View, shown: Option<&Arc<Shown>>, colors: &Colors) {
         let Some(shown) = shown else {
             ui.centered_and_justified(|ui| ui.spinner());
@@ -1084,6 +1103,10 @@ impl App {
                 ("calculated", colors.calculated),
                 ("background", colors.background),
             ];
+            let series = series.map(|(word, color)| (word.to_owned(), color));
+            let other = self.plot.other.as_ref();
+            let other = other.map(|(revision, _)| (format!("snapshot {revision}"), colors.other));
+            let series = series.into_iter().chain(other);
             for (visible, (word, color)) in self.plot.visible.iter_mut().zip(series) {
                 if is_list && word == "background" {
                     continue;
@@ -1091,8 +1114,8 @@ impl App {
                 let size = egui::vec2(12.0, ui.spacing().interact_size.y);
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 let painter = ui.painter();
-                match word {
-                    "observed" => {
+                match &*word {
+                    _ if word == "observed" || is_list && color == colors.other => {
                         painter.circle_filled(rect.center(), 3.0, color);
                     }
                     _ => {
@@ -1182,6 +1205,8 @@ impl App {
                 if ui.button("Show the present model").clicked() {
                     self.session.show(Source::Current);
                 }
+                self.overlay(ui, shown);
+            } else if self.overlay(ui, shown) {
             } else if view.refinement.as_ref().is_some_and(rejected) {
                 let text = "Show the refinement that was not kept";
                 if ui.button(text).clicked() {

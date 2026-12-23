@@ -1194,6 +1194,32 @@ fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
 }
 
 #[test]
+fn a_plot_lays_a_second_snapshot_over_the_first() {
+    let shared = project(1500, 50);
+    let place = Place::new("overlay", Some(shared.clone()));
+    let client = place.client();
+    let first = shared.snapshot().revision;
+    let free = json!([{ "name": "g/scale", "value": 1.5 }]);
+    let second = client.set(first, free).unwrap();
+    let write = |path: &str, plot: Value| {
+        let asked = json!({ "kind": "plot", "path": path, "plot": plot });
+        client.call("export", asked)
+    };
+    let done = write("a.svg", json!({ "revision": second, "against": first })).unwrap();
+    let title = format!("snapshot {second} against snapshot {first}");
+    assert!(done["shows"].as_str().unwrap().contains(&title), "{done}");
+    write("b.svg", json!({ "revision": second })).unwrap();
+    let lines = |file: &str| {
+        let svg = std::fs::read_to_string(place.root.join("project").join(file)).unwrap();
+        svg.matches("<polyline").count()
+    };
+    // Its curve, its difference and its line in the legend.
+    assert_eq!(lines("a.svg"), lines("b.svg") + 3);
+    let refused = write("c.svg", json!({ "against": 999 })).unwrap_err();
+    assert!(refused.contains("999"), "{refused}");
+}
+
+#[test]
 fn exports_stay_in_the_folders_and_can_be_read_again() {
     let shared = project(1500, 50);
     let place = Place::new("export", Some(shared.clone()));
