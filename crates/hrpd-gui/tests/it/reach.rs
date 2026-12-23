@@ -644,7 +644,7 @@ fn a_body_a_curve_and_distances_are_shown() {
                 .bodies
                 .is_empty()
         );
-        screen.tool("Distances and angles");
+        screen.tool("Distances, angles and bond valences");
         assert!(screen.sees("the project has changed since"));
         changes(&mut screen, "removal", |s| {
             s.reach("Remove curve of O1 in g");
