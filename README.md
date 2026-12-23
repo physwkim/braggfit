@@ -525,6 +525,10 @@ sigma = 0.001
 With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
 each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
+`hrpd restraints lab6.h5 --reach 2.1 --distances 0.02 --angles 2` writes the same as `[[restraint]]` entries, each to its present
+value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
+from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distances` and `sigma_angles`; in the window "Restrain
+to the present values" adds them to the model.
 `hrpd valences lab6.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
 the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index. `--charges` is for atoms
 whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table

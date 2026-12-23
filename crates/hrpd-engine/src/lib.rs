@@ -73,7 +73,7 @@ pub use harmonics::{Distribution, Harmonics};
 pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
-pub use known::{Found, geometry, placed, resolve, restrained, valences};
+pub use known::{Found, geometry, placed, resolve, restrained, restraints, valences};
 pub use likelihood::{Counts, Maximum};
 pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
 pub use magnetic::{
@@ -95,7 +95,7 @@ pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,
     lebail, parameters, rietveld, shared, sigma_of,
 };
-pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint};
+pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint, Soft};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
 pub use shapes::{Asymmetry, Numerical, PeakShape, Split, Symmetric, Triple};
 pub use shell::Shell;

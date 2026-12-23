@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::experiment::Patterns;
 use crate::model::{Params, Phase, State};
-use crate::restraints::{Covariance, Estimate, Quantity, Restrained, Restraint, around};
+use crate::restraints::{Covariance, Estimate, Quantity, Restrained, Restraint, Soft, around};
 use crate::rigid::Body;
 use crate::terms::Parameter;
 use crate::tie::Resolved;
@@ -245,6 +245,15 @@ pub struct Found {
     pub esd: Option<f64>,
 }
 
+fn check_reach(reach: f64) -> Result<(), EngineError> {
+    if reach > 0.0 && reach <= 5.0 {
+        return Ok(());
+    }
+    Err(unsupported(format!(
+        "distances up to {reach} Å: above 0 and up to 5 can be listed"
+    )))
+}
+
 /// The distances up to `reach` (Å) from every atom of every phase, and the angles between them.
 /// With the covariance of the fit that ended at `params` they have esds.
 pub fn geometry<'a>(
@@ -253,11 +262,7 @@ pub fn geometry<'a>(
     covariance: Option<&Covariance>,
     reach: f64,
 ) -> Result<Vec<Found>, EngineError> {
-    if !(reach > 0.0 && reach <= 5.0) {
-        return Err(unsupported(format!(
-            "distances up to {reach} Å: above 0 and up to 5 can be listed"
-        )));
-    }
+    check_reach(reach)?;
     let patterns = patterns.into();
     let mut known = Known::new(&patterns)?;
     let now = known.resolve(params)?;
@@ -277,6 +282,25 @@ pub fn geometry<'a>(
         }
     }
     Ok(found)
+}
+
+/// Restraints made of the distances and angles that [`geometry`] lists, each to its present value.
+pub fn restraints<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    soft: &Soft,
+) -> Result<Vec<Restraint>, EngineError> {
+    check_reach(soft.reach)?;
+    let patterns = patterns.into();
+    let mut known = Known::new(&patterns)?;
+    let now = known.resolve(params)?;
+    known.include_phases(&patterns);
+    let shared = known.shared(&now.params);
+    let mut all = Vec::new();
+    for phase in (known.phases.iter()).filter(|phase| !phase.atoms().is_empty()) {
+        all.extend(soft.of(phase, &shared.params)?);
+    }
+    Ok(all)
 }
 
 /// The bond valence sums of the atoms of a phase, with esds as [`geometry`] has them.

@@ -1,6 +1,7 @@
 //! Restraints as one line of text.
 
-use hrpd_engine::{Image, Quantity, Restraint};
+use hrpd_engine::{Image, Quantity, Restraint, Soft};
+use hrpd_project::{Command, Project, Reply};
 
 use crate::result::parse_value;
 
@@ -56,6 +57,35 @@ pub fn parse(text: &str) -> Result<Restraint, String> {
         target: parse_value(target)?,
         sigma: parse_value(sigma)?,
     })
+}
+
+/// The σ of a distance (Å) when nobody says another.
+pub const DISTANCES: f64 = 0.02;
+/// The σ of an angle (degrees) when nobody says another.
+pub const ANGLES: f64 = 2.0;
+
+/// Restraints to the distances and angles of the atoms, whatever the project has of them already.
+pub fn made(
+    project: &Project,
+    revision: Option<u64>,
+    soft: Soft,
+) -> Result<Vec<Restraint>, String> {
+    let request = Command::Restraints { revision, soft };
+    match project
+        .execute(request)
+        .map_err(|error| error.to_string())?
+    {
+        Reply::Restraints { found, .. } => Ok(found),
+        _ => unreachable!("the reply to this request"),
+    }
+}
+
+/// `own` and those of `more` that are of something else.
+#[must_use]
+pub fn joined(own: &[Restraint], more: Vec<Restraint>) -> Vec<Restraint> {
+    let new = |one: &Restraint| own.iter().all(|own| own.quantity != one.quantity);
+    let more: Vec<Restraint> = more.into_iter().filter(new).collect();
+    own.iter().cloned().chain(more).collect()
 }
 
 #[cfg(test)]

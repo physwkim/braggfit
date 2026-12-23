@@ -5,7 +5,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, MapKind, Params, PeakShape,
-    Radiation, Sampling, ScatteringLength, Shell, State, Synthesis, TermSpec, Valences, Weighting,
+    Radiation, Sampling, ScatteringLength, Shell, Soft, State, Synthesis, TermSpec, Valences,
+    Weighting,
 };
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
@@ -716,6 +717,11 @@ struct Geometry {
     revision: Option<u64>,
     /// The longest distance in Å, at most 5; 2.5 if left out.
     reach: Option<f64>,
+    /// Å. With one, `restraints` in the answer has the distances as set_model takes them, each
+    /// held to its present value.
+    sigma_distances: Option<f64>,
+    /// Degrees, the same for the angles.
+    sigma_angles: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2466,7 +2472,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Distances and angles between the atoms of a snapshot, with uncertainties where a refinement ended. Each is written as set_model takes it for a restraint. Those of a modulated phase are between the average positions.",
+        description = "Distances and angles between the atoms of a snapshot, with uncertainties where a refinement ended. Each is written as set_model takes it for a restraint; with a σ the answer has whole restraints to the present values, one for those that symmetry makes the same and none for what no position changes. A restraint should say what is known from elsewhere: put the known value in place of the present one where there is one, and leave out what is not known. Those of a modulated phase are between the average positions.",
         annotations(read_only_hint = true)
     )]
     async fn geometry(
@@ -2475,13 +2481,21 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let reach = asked.reach.unwrap_or(REACH);
-            let (snapshot, found) = geometry(&server.project()?, asked.revision, reach)?;
+            let project = server.project()?;
+            let (snapshot, found) = geometry(&project, asked.revision, reach)?;
+            let soft = Soft {
+                reach,
+                distances: asked.sigma_distances,
+                angles: asked.sigma_angles,
+            };
+            let made = restraints::made(&project, Some(snapshot.revision), soft)?;
             let found = found.iter().map(
                 |one| json!({ "of": one.quantity.to_string(), "value": one.value, "esd": one.esd }),
             );
             answer(&json!({
                 "revision": snapshot.revision,
                 "found": found.collect::<Vec<_>>(),
+                "restraints": made.iter().map(restraints::text).collect::<Vec<_>>(),
                 "average_positions_of": modulated::phases(&snapshot),
             }))
         })

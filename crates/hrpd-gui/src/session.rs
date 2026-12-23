@@ -9,14 +9,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hrpd_engine::{Experiment, Found, MapKind, Member, Params, State, Synthesis, Valences};
+use hrpd_engine::{Experiment, Found, MapKind, Member, Params, Soft, State, Synthesis, Valences};
 use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{Drawn, density};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
-use hrpd_mcp::valence;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
+use hrpd_mcp::{restraints, valence};
 use hrpd_project::beside::{self, Seen};
 use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
@@ -53,6 +53,8 @@ pub enum Action {
     Geometry {
         reach: f64,
     },
+    /// Adds restraints to the present distances and angles.
+    Restrain(Soft),
     /// Of a phase, the charges and the pairs as [`hrpd_mcp::valence`] reads them.
     Valences {
         phase: Option<String>,
@@ -924,6 +926,17 @@ impl Worker {
                 let revision = snapshot.revision;
                 let geometry = Some(Arc::new(Geometry { revision, found }));
                 self.place(|place| place.geometry = geometry);
+            }
+            Action::Restrain(soft) => {
+                let snapshot = self.project.snapshot();
+                let made = restraints::made(&self.project, Some(snapshot.revision), soft)?;
+                let own = &snapshot.experiment.restraints;
+                let all = restraints::joined(own, made);
+                if all.len() == own.len() {
+                    return Err("there is no distance or angle to restrain anew".into());
+                }
+                let commands = vec![Command::SetRestraints(all)];
+                self.change(commands, self.caller_until(base, snapshot.revision))?;
             }
             Action::Valences {
                 phase,

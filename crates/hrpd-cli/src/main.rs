@@ -9,15 +9,15 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
     Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind, Outcome,
-    Pair, Phase, RFactors, Radiation, Setup, State, Status, Synthesis, Texture, TimeOfFlight,
+    Pair, Phase, RFactors, Radiation, Setup, Soft, State, Status, Synthesis, Texture, TimeOfFlight,
     Valences,
 };
 use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::density;
 use hrpd_mcp::reflections::{file_text, reflections, text};
-use hrpd_mcp::valence;
-use hrpd_mcp::view::{carriers, of_fit, parse_list};
+use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
+use hrpd_mcp::{restraints, valence};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
 use hrpd_project::{
@@ -25,7 +25,7 @@ use hrpd_project::{
     Sequence, Start, UNEXPLAINED, XAxis,
 };
 
-use hrpd_cli::input::{Error, Input};
+use hrpd_cli::input::{self, Error, Input};
 use hrpd_cli::{eprintln, folder, open, print, println};
 
 #[derive(Parser)]
@@ -63,6 +63,19 @@ enum Action {
         /// Å, up to 5
         #[arg(long, default_value_t = 2.5)]
         reach: f64,
+    },
+    /// Write the distances and angles as restraints to their present values, for the input file.
+    Restraints {
+        input: PathBuf,
+        /// Å, up to 5
+        #[arg(long, default_value_t = REACH)]
+        reach: f64,
+        /// σ of the distances (Å), 0 for none of them
+        #[arg(long, default_value_t = restraints::DISTANCES)]
+        distances: f64,
+        /// σ of the angles (degrees), 0 for none of them
+        #[arg(long, default_value_t = restraints::ANGLES)]
+        angles: f64,
     },
     /// List bond valence sums, with esds when a saved project ends in a fit.
     Valences {
@@ -826,6 +839,21 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             {
                 let esd = esd.map_or_else(|| "-".to_owned(), |e| format!("{e:.4}"));
                 println!("{value:>10.4}  esd {esd:<8} {quantity}");
+            }
+        }
+        Action::Restraints {
+            input,
+            reach,
+            distances,
+            angles,
+        } => {
+            let soft = Soft {
+                reach: *reach,
+                distances: Some(*distances).filter(|sigma| *sigma != 0.0),
+                angles: Some(*angles).filter(|sigma| *sigma != 0.0),
+            };
+            for restraint in restraints::made(&open(input)?.1, None, soft)? {
+                print!("{}", input::restraint(&restraint));
             }
         }
         Action::Valences {

@@ -539,6 +539,81 @@ pub(crate) fn around(
     Ok([distances, angles])
 }
 
+/// What [`restraints`](crate::restraints) makes of the distances and angles up to `reach` (Å).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Soft {
+    pub reach: f64,
+    /// Å; without one the distances are left out.
+    pub distances: Option<f64>,
+    /// Degrees; without one the angles are left out.
+    pub angles: Option<f64>,
+}
+
+impl Soft {
+    /// Restraints of `phase` to its present distances and angles, `params` with the tied ones
+    /// calculated. Those that no position of an atom changes are left out, and of those that
+    /// symmetry makes the same, atoms, value and slopes alike, one stays.
+    pub(crate) fn of(&self, phase: &Phase, params: &Params) -> Result<Vec<Restraint>, EngineError> {
+        let own = format!("{}/", phase.name);
+        let moved = |name: &String| name.strip_prefix(&own).is_some_and(|own| own.contains('/'));
+        let mut all = Vec::new();
+        let sigmas = [(self.distances, 1.0e4), (self.angles, 1.0e2)];
+        for (list, (sigma, places)) in around(phase, params, self.reach)?.into_iter().zip(sigmas) {
+            let Some(sigma) = sigma else {
+                continue;
+            };
+            let mut kept: BTreeMap<Vec<String>, Vec<Estimate>> = BTreeMap::new();
+            for (quantity, estimate) in list {
+                let slopes = || estimate.by.iter().filter(|(name, _)| moved(name));
+                if slopes().all(|(_, slope)| slope.abs() < SAME) {
+                    continue;
+                }
+                let kept = kept.entry(quantity.labels()).or_default();
+                if kept.iter().any(|other| other.is_near(&estimate)) {
+                    continue;
+                }
+                let value = estimate.value;
+                kept.push(estimate);
+                let restraint = Restraint {
+                    quantity,
+                    target: (value * places).round() / places,
+                    sigma,
+                };
+                restraint.check()?;
+                all.push(restraint);
+            }
+        }
+        Ok(all)
+    }
+}
+
+/// Values and slopes no further apart are taken as equal.
+const SAME: f64 = 1.0e-6;
+
+impl Estimate {
+    fn is_near(&self, other: &Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < SAME * a.abs().max(1.0);
+        near(self.value, other.value)
+            && self.by.len() == other.by.len()
+            && (self.by.iter().zip(&other.by)).all(|((a, x), (b, y))| a == b && near(*x, *y))
+    }
+}
+
+impl Quantity {
+    /// Of its atoms, the same for one read backwards.
+    fn labels(&self) -> Vec<String> {
+        let of = |atoms: &[Image]| atoms.iter().map(|image| image.label.clone()).collect();
+        let labels: Vec<String> = match self {
+            Self::Distance { atoms, .. } => of(atoms),
+            Self::Angle { atoms, .. } => of(atoms),
+            Self::Sum(_) => Vec::new(),
+        };
+        let backwards = labels.iter().rev().cloned().collect();
+        labels.min(backwards)
+    }
+}
+
 /// Variances and covariances of the free parameters, scaled as their esds are.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Covariance {
@@ -629,6 +704,57 @@ impl Restrained {
 pub(crate) mod tests {
     use super::*;
     use crate::{Formula, Param, State};
+
+    #[test]
+    fn restraints_are_of_what_symmetry_leaves_different_and_free() {
+        let soft = Soft {
+            reach: 2.1,
+            distances: Some(0.02),
+            angles: Some(2.0),
+        };
+        let phase = phase("corundum");
+        let params = params(&phase);
+        let made = soft.of(&phase, &params).unwrap();
+        // Al has 3 + 3 O around its axis, O has 2 + 2 Al around its own.
+        let angles = |one: &&Restraint| matches!(one.quantity, Quantity::Angle { .. });
+        assert_eq!(made.iter().filter(angles).count(), 5 + 4);
+        assert_eq!(made.len(), 2 + 9);
+        for (one, target) in made.iter().zip([1.855, 1.972]) {
+            assert!((one.target - target).abs() < 0.005, "{}", one.target);
+            assert_eq!(one.sigma, 0.02);
+        }
+        let [distances, angles] = around(&phase, &params, 2.1).unwrap();
+        for (one, sigma) in distances
+            .iter()
+            .zip([0.02; 99])
+            .chain(angles.iter().zip([2.0; 99]))
+        {
+            let near =
+                |own: &&Restraint| own.sigma == sigma && (own.target - one.1.value).abs() < 0.0051;
+            assert!(made.iter().any(|own| near(&own)), "{}", one.0);
+        }
+        let only = Soft {
+            distances: None,
+            ..soft
+        };
+        assert_eq!(only.of(&phase, &params).unwrap(), made[2..]);
+        let none = Soft {
+            angles: Some(0.0),
+            ..soft
+        };
+        assert!(none.of(&phase, &params).is_err());
+    }
+
+    #[test]
+    fn a_structure_without_a_free_position_has_nothing_to_restrain() {
+        let soft = Soft {
+            reach: 3.0,
+            distances: Some(0.02),
+            angles: Some(2.0),
+        };
+        let phase = phase("fluorite");
+        assert_eq!(soft.of(&phase, &params(&phase)).unwrap(), []);
+    }
 
     #[test]
     fn correlations_are_covariances_over_both_spreads() {

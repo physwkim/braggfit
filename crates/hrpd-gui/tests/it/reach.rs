@@ -384,6 +384,19 @@ fn every_command_has_a_widget() {
     screen.click("Calculate distances and angles");
     screen.until("distances", |s| s.session().place().geometry.is_some());
     reached.insert("geometry".into());
+    screen.reach("longest distance");
+    screen.typed("longest distance", "4.5");
+    let before = screen.session().view().snapshot.experiment.restraints.len();
+    screen.reach("Restrain to the present values");
+    screen.click("Restrain to the present values");
+    screen.until("restraints", |s| {
+        s.session().view().snapshot.experiment.restraints.len() > before
+    });
+    reached.insert("restraints".into());
+    screen.click("Undo");
+    screen.until("undone", |s| {
+        s.session().view().snapshot.experiment.restraints.len() == before
+    });
     let table = write("valences.cif", VALENCES);
     screen.pick(&table);
     screen.reach("Table of bond valences…");

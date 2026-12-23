@@ -43,8 +43,8 @@ use hrpd_engine::{
     Debye, Density, EnergyDispersive, EngineError, Experiment, Extracted, FormFactor, Found,
     Fraction, IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated,
     Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
-    ScatteringLength, Setup, Shell, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight,
-    Valences, Value, Weighting,
+    ScatteringLength, Setup, Shell, Soft, State, Status, Synthesis, TermSpec, Texture,
+    TimeOfFlight, Valences, Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -591,6 +591,11 @@ pub enum Command {
         revision: Option<u64>,
         reach: f64,
     },
+    /// Restraints to the present distances and angles, which the project does not take.
+    Restraints {
+        revision: Option<u64>,
+        soft: Soft,
+    },
     /// The bond valence sums of a phase; with esds where a fit ended.
     Valences {
         revision: Option<u64>,
@@ -658,6 +663,10 @@ pub enum Reply {
     Geometry {
         snapshot: Arc<Snapshot>,
         found: Vec<Found>,
+    },
+    Restraints {
+        snapshot: Arc<Snapshot>,
+        found: Vec<Restraint>,
     },
     Valences {
         snapshot: Arc<Snapshot>,
@@ -1153,6 +1162,12 @@ impl Project {
                     reach,
                 )?;
                 Ok(Reply::Geometry { snapshot, found })
+            }
+            Command::Restraints { revision, soft } => {
+                let snapshot = self.owned().at(revision)?;
+                let experiment = &*snapshot.experiment;
+                let found = hrpd_engine::restraints(experiment, &snapshot.params, &soft)?;
+                Ok(Reply::Restraints { snapshot, found })
             }
             Command::Valences {
                 revision,

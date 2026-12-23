@@ -1777,6 +1777,13 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
         .iter()
         .find(|one| one["of"].as_str().unwrap().matches('–').count() == 1);
     let distance = format!("{} = 3 ± 0.1", near.unwrap()["of"].as_str().unwrap());
+    let asked = json!({ "reach": 4.5, "sigma_distances": 0.02 });
+    let made = client.call("geometry", asked).unwrap()["restraints"].clone();
+    assert!(!made.as_array().unwrap().is_empty());
+    assert_eq!(
+        ask(json!({ "restraints": made })).unwrap()["restraints"],
+        made
+    );
     let sum = "sum: 1 g/Pb1/x + 1 g/S1/x = 0.55 ± 0.01";
     let curve = json!({ "gaussians": { "terms": [[7.0, 10.0]], "constant": 1.0 } });
     let p1 = json!(["x,y,z", "-x,y+1/2,-z"]);
@@ -4102,6 +4109,7 @@ fn every_command_has_a_tool() {
         ("show", "list_parameters", json!({ "revision": 0 })),
         ("history", "list_snapshots", json!({})),
         ("geometry", "geometry", json!({})),
+        ("restraints", "geometry", json!({ "sigma_distances": 0.02 })),
         (
             "valences",
             "bond_valences",

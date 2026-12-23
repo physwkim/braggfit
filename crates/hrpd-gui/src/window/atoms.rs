@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use egui::{TextEdit, Ui};
-use hrpd_engine::{Anomalous, Body, Member, Phase, Radiation};
-use hrpd_mcp::valence;
+use hrpd_engine::{Anomalous, Body, Member, Phase, Radiation, Soft};
 use hrpd_mcp::view::{self, Form};
+use hrpd_mcp::{restraints, valence};
 use hrpd_project::Command;
 use serde_json::{Value, json};
 
@@ -25,6 +25,8 @@ const FORMS: [(Form, &str); 3] = [
 pub struct Atoms {
     new_body: NewBody,
     reach: String,
+    /// σ of the restraints to be made: of distances (Å) and of angles (degrees).
+    sigmas: [String; 2],
     /// Bond valence parameters.
     pub table: Option<PathBuf>,
     phase: String,
@@ -37,6 +39,7 @@ impl Default for Atoms {
         Self {
             new_body: NewBody::default(),
             reach: cells::number(view::REACH),
+            sigmas: [restraints::DISTANCES, restraints::ANGLES].map(cells::number),
             table: None,
             phase: String::new(),
             charges: String::new(),
@@ -153,7 +156,45 @@ impl Atoms {
         if let Some(geometry) = &place.geometry {
             distances(ui, desk, geometry);
         }
+        self.restrain(ui, desk, requests);
         self.valences(ui, desk, requests);
+    }
+
+    /// Restraints to what is there now.
+    fn restrain(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        let labels = ["σ of distances (Å)", "σ of angles (degrees)"];
+        for (label, text) in labels.into_iter().zip(&mut self.sigmas) {
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, label);
+                let field = TextEdit::singleline(text).hint_text("none");
+                let response = ui.add(field.desired_width(60.0));
+                name(ui.ctx(), response.id, label);
+            });
+        }
+        if ui.button("Restrain to the present values").clicked() {
+            let sigma = |text: &String| match text.trim() {
+                "" => Ok(None),
+                text => cells::parse_value(text).map(Some),
+            };
+            let soft = (|| {
+                Ok::<_, String>(Soft {
+                    reach: cells::parse_value(&self.reach)?,
+                    distances: sigma(&self.sigmas[0])?,
+                    angles: sigma(&self.sigmas[1])?,
+                })
+            })();
+            match soft {
+                Ok(soft) => {
+                    let of = desk.view.snapshot.revision;
+                    let action = Action::Restrain(soft);
+                    desk.session.send(action, of, Subject::Window);
+                }
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
+        let count = desk.view.snapshot.experiment.restraints.len();
+        let text = format!("{count} restraints in the model; edit them in Restraints");
+        ui.label(colored(text, desk.colors.muted));
     }
 
     fn valences(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
