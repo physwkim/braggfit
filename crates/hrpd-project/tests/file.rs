@@ -327,6 +327,7 @@ fn everything() -> Project {
         Command::LoadData {
             pattern: "two".into(),
             path: "../hrpd-cli/tests/data/tiny.xye".into(),
+            frame: Some(1),
             min: Some(20.0),
             max: None,
             time_of_flight: None,
@@ -354,6 +355,7 @@ fn everything() -> Project {
         .execute(Command::LoadData {
             pattern: "two".into(),
             path: "tests/data/times.xy".into(),
+            frame: None,
             min: None,
             max: None,
             time_of_flight: Some(bank),
@@ -849,6 +851,7 @@ versions! {
     version_21 21
     version_22 22
     version_23 23
+    version_24 24
 }
 
 #[test]

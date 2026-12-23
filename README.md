@@ -30,10 +30,21 @@ parameters of the chosen one on the right, and Result, History and Series open b
 refines those of its parameters that a first refinement takes, or fixes them; every parameter is in exactly one step, and the
 MCP tools list and free them by the same steps (`group`).
 
+While the server is on, a line below the menus says what the AI does, with "Stop" for a job of its own, and a click on it lists
+its last calls. What it changed since the last action of the person is counted there and marked "AI" in the lists; "Undo AI
+changes" goes back to how the person left it. With "Read only" every tool that changes or writes something is refused. An AI
+sees what is on the screen by `view_state`, and `point_at` marks a parameter or a range of a pattern with a few words, without
+moving the view: "Go there" does that.
+
 "New…" (Ctrl+N; over MCP `new_project`) starts a refinement from data files and CIF files, without an input file. Several data
 files are one joint refinement; a run of patterns against temperature or time belongs in Series. The values of the instrument
 are kept with "Save instrument…" in a named JSON file and chosen again next time. A value that is not known stays empty (`null`
 in the file): the form names it, and does not create the refinement as long as the calculation needs it.
+"From file…" also reads the instrument parameters of GSAS-II (`.instprm`) and a resolution file of FullProf (`.irf`), and says
+what it converted and what it left out; "Import" (`import_model`) puts such a file onto a pattern of the open project.
+
+Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
+name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 
 A project saved as `.h5` is also its result, a NeXus-style HDF5 file that silx, h5py and any other HDF5 reader open: an entry for
 each pattern with the axis, observed, σ, calculated, background, difference and one curve per phase (`data`), the reflections
@@ -45,6 +56,13 @@ and reflections of a Le Bail fit are there only if the file is saved before the 
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
+
+`file` may be an HDF5 file with an NXazint1d entry, as MAX IV's azint writes it, on its own or beside the 2D data.
+`frame = 3` picks one of several. The axis may be 2θ or q. The wavelength is taken from the monochromator and can be left out
+under `[instrument]`; the rounded energy is not used. Bins without a value are left out. Without `I_errors` the
+`weighting` has to be given: normalised intensities are not counts. What else the file says, such as a monitor
+that was not applied, is printed. Every number in the entry with one value for each frame,
+such as the temperature of the sample, goes with the frame into the results of `hrpd sequence`.
 
 `weighting` under `[data]` is `"sqrt"` for raw counts without a third column, or `"unit"`. `"likelihood"` takes the weights
 from the calculated pattern and repeats the fit until they agree, which finds the maximum of the likelihood of counts:
@@ -481,8 +499,15 @@ positions and displacements fixed, then fix it; refined with those of the only p
 
 `hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
-read, is recorded and the next one starts from the one before. The files are cut to the range of the input's
-data. The table is CSV and is written file by file.
+read, is recorded and the next one starts from the one before. Every frame of an NXazint1d file counts as a file;
+`--frames 3`, `--frames "2 to 9"` or `--frames "1 to 500 by 10"` picks some. The files are cut to the range of the input's
+data. The table is CSV and is written file by file. What an NXazint1d file says of each frame, such as `sample/temperature (K)`,
+is a column of it, and Series in the window can plot against it.
+
+Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
+gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.
+The table has both, `starts here` marks where the Rwp begins to be too high, and the last line of the output counts the
+files with a warning. The exit code does not change.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not

@@ -1,11 +1,14 @@
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+
 use egui::{CollapsingHeader, Ui};
 use hrpd_engine::{
-    Amount, EnergyDispersive, IntensityFormat, Line, ListFile, ListKind, Member, PulseShape,
-    Radiation, Restraint, Sampling, TimeOfFlight, Weighting,
+    Amount, EnergyDispersive, Experiment, IntensityFormat, Line, ListFile, ListKind, Member, Phase,
+    PulseShape, Radiation, Restraint, Sampling, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
-use hrpd_project::Command;
 use hrpd_project::groups::Group;
+use hrpd_project::{Command, Snapshot};
 use serde_json::{Value, json};
 
 use super::atoms::{Atoms, scattering};
@@ -19,6 +22,8 @@ use crate::model::{self, Background};
 pub struct Model {
     /// Range that new data are cut to.
     pub range: String,
+    /// Of a file with more than one, for new data.
+    frame: String,
     loads: Option<Loads>,
     bank: BankForm,
     /// The scattering angle of the detector of the energies to load.
@@ -29,6 +34,55 @@ pub struct Model {
     atoms: Atoms,
     pub magnetic: Structures,
     waves: Waves,
+    structures: Now,
+}
+
+type Phases = Result<Vec<view::PhaseNow>, String>;
+
+/// The structures where the parameters have them. Working them out builds the model, so it is done
+/// once for a revision and not while a frame waits.
+#[derive(Default)]
+struct Now {
+    of: Option<Arc<Snapshot>>,
+    coming: Option<Receiver<Phases>>,
+    found: Option<Phases>,
+}
+
+impl Now {
+    fn follow(&mut self, ctx: &egui::Context, snapshot: &Arc<Snapshot>) {
+        let same = |of: &Arc<Snapshot>| Arc::ptr_eq(of, snapshot);
+        if !self.of.as_ref().is_some_and(same) {
+            let (sender, receiver) = channel();
+            let (ctx, snapshot) = (ctx.clone(), Arc::clone(snapshot));
+            self.of = Some(Arc::clone(&snapshot));
+            self.coming = Some(receiver);
+            std::thread::spawn(move || {
+                // Nobody waits for it once there is a newer revision.
+                let _ = sender.send(view::phases(&snapshot));
+                ctx.request_repaint();
+            });
+        }
+        if let Some(found) = self
+            .coming
+            .as_ref()
+            .and_then(|coming| coming.try_recv().ok())
+        {
+            self.found = Some(found);
+            self.coming = None;
+        }
+    }
+
+    /// Nothing while it is worked out for the first time.
+    fn of(&self, pattern: &str, phase: &str) -> Result<Option<&view::PhaseNow>, &str> {
+        match &self.found {
+            None => Ok(None),
+            Some(Err(reason)) => Err(reason),
+            Some(Ok(all)) => {
+                let mut all = all.iter();
+                Ok(all.find(|one| one.pattern == pattern && one.name == phase))
+            }
+        }
+    }
 }
 
 pub struct Resolution {
@@ -58,7 +112,7 @@ const PULSES: [(PulseShape, &str); 3] = [
     (PulseShape::Crossover, "epithermal and thermal"),
 ];
 
-const MOMENTS: &str = "A phase with waves has its moments among them, below; for a magnetic structure \
+const MOMENTS: &str = "A phase with waves has its moments among them, under Modulated structures; for a magnetic structure \
                        remove the modulation first";
 
 impl BankForm {
@@ -278,8 +332,15 @@ impl ListForm {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Data,
+    /// Forms for data that are not angles.
+    OtherData,
     Corrections,
     Phases,
+    /// What a phase has of its own in place of that of the pattern or of its CIF.
+    Own,
+    Scattering,
+    Magnetic,
+    Modulated,
     Restraints,
     Bodies,
     Geometry,
@@ -288,21 +349,84 @@ pub enum Part {
 }
 
 impl Part {
-    pub const fn of(step: Group) -> &'static [Self] {
+    /// Not every refinement needs them, so they open from Tools, and are in their step once used.
+    pub const TOOLS: [Self; 9] = [
+        Self::OtherData,
+        Self::Corrections,
+        Self::Own,
+        Self::Scattering,
+        Self::Magnetic,
+        Self::Modulated,
+        Self::Restraints,
+        Self::Bodies,
+        Self::Geometry,
+    ];
+
+    const fn all_of(step: Group) -> &'static [Self] {
         match step {
-            Group::Data => &[Self::Data, Self::Corrections],
-            Group::Phases => &[Self::Phases, Self::Restraints, Self::Bodies, Self::Geometry],
+            Group::Data => &[Self::Data, Self::OtherData, Self::Corrections],
+            Group::Phases => &[
+                Self::Phases,
+                Self::Own,
+                Self::Scattering,
+                Self::Magnetic,
+                Self::Modulated,
+                Self::Restraints,
+                Self::Bodies,
+            ],
             Group::Scale => &[Self::Background],
             Group::Widths => &[Self::Shape],
             Group::Zero | Group::Cell | Group::Atoms | Group::More => &[],
         }
     }
 
-    const fn title(self) -> &'static str {
+    pub fn of(step: Group, member: &Member, experiment: &Experiment) -> Vec<Self> {
+        let all = Self::all_of(step).iter().copied();
+        all.filter(|part| part.used(member, experiment)).collect()
+    }
+
+    /// Whether the data or the model have to do with it.
+    fn used(self, member: &Member, experiment: &Experiment) -> bool {
+        let setup = &member.setup;
+        let axis = Axis::of(setup);
+        let any = |has: fn(&Phase) -> bool| setup.phases.iter().any(has);
+        match self {
+            Self::Data | Self::Phases | Self::Background | Self::Shape => true,
+            Self::OtherData => axis == Axis::Number,
+            Self::Corrections => {
+                matches!(axis, Axis::Time | Axis::Energy) || !model::corrections(member).is_empty()
+            }
+            Self::Own => any(|phase| {
+                phase.shape.is_some()
+                    || phase.own_widths
+                    || phase.intensities.is_some()
+                    || phase.particle_um.is_some()
+                    || !phase.symmetry().is_empty()
+            }),
+            Self::Scattering => any(|phase| {
+                phase.anomalous.table
+                    || !phase.anomalous.sites.is_empty()
+                    || !phase.form_factors.is_empty()
+                    || !phase.lengths.is_empty()
+            }),
+            Self::Magnetic => setup.radiation == Radiation::Neutron,
+            Self::Modulated => any(|phase| phase.modulated.is_some()),
+            Self::Restraints => !experiment.restraints.is_empty(),
+            Self::Bodies => !experiment.bodies.is_empty(),
+            Self::Geometry => false,
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
         match self {
             Self::Data => "Data and radiation",
+            Self::OtherData => "Times, energies and lists",
             Self::Corrections => "Corrections",
             Self::Phases => "Phases",
+            Self::Own => "Special settings of a phase",
+            Self::Scattering => "Scattering of single atoms",
+            Self::Magnetic => "Magnetic structures",
+            Self::Modulated => "Modulated structures",
             Self::Restraints => "Restraints",
             Self::Bodies => "Rigid bodies",
             Self::Geometry => "Distances and angles",
@@ -316,6 +440,7 @@ impl Default for Model {
     fn default() -> Self {
         Self {
             range: String::new(),
+            frame: String::new(),
             loads: None,
             energies: String::new(),
             list: ListForm::default(),
@@ -333,12 +458,13 @@ impl Default for Model {
             atoms: Atoms::default(),
             magnetic: Structures::default(),
             waves: Waves::default(),
+            structures: Now::default(),
         }
     }
 }
 
 impl Model {
-    /// Files that are asked for go to `requests`.
+    /// The parts of a step, the first without a title. Files that are asked for go to `requests`.
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -347,21 +473,29 @@ impl Model {
         parts: &[Part],
         requests: &mut Vec<Request>,
     ) {
-        for part in parts {
+        for (index, part) in parts.iter().enumerate() {
+            // These have a title for each phase.
+            if index == 0 || matches!(part, Part::Magnetic | Part::Modulated) {
+                self.part(ui, desk, member, *part, false, requests);
+                continue;
+            }
             let header = CollapsingHeader::new(part.title()).default_open(true);
-            header.show(ui, |ui| self.part(ui, desk, member, *part, requests));
+            header.show(ui, |ui| self.part(ui, desk, member, *part, false, requests));
         }
     }
 
-    fn part(
+    /// `unfold`s what has a title of its own, for someone who asked for this part.
+    pub fn part(
         &mut self,
         ui: &mut Ui,
         desk: &mut Desk<'_>,
         member: &Member,
         part: Part,
+        unfold: bool,
         requests: &mut Vec<Request>,
     ) {
         let axis = Axis::of(&member.setup);
+        let phases = &member.setup.phases;
         let none = match (part, axis) {
             (Part::Shape, Axis::Time) => "that of the pulse, under Corrections of the step Data",
             (Part::Shape, Axis::Energy) => "that of the detector: sigma0 to gamma1 above",
@@ -369,6 +503,11 @@ impl Model {
                 "none: the reflections of a list have an intensity and no width"
             }
             (Part::Background, Axis::Number) => "none",
+            (Part::OtherData, Axis::Time) => "the times in use are replaced in the step Data",
+            (Part::OtherData, Axis::Energy) => "the energies in use are replaced in the step Data",
+            (Part::Magnetic, _) if member.setup.radiation != Radiation::Neutron => {
+                "for neutrons only: the radiation is in the step Data"
+            }
             _ => "",
         };
         if !none.is_empty() {
@@ -377,6 +516,7 @@ impl Model {
         }
         match part {
             Part::Data => self.data(ui, desk, member, requests),
+            Part::OtherData => self.other_data(ui, desk, member, requests),
             Part::Shape => {
                 self.shape(ui, desk, member, None);
                 self.resolution(ui, member, requests);
@@ -384,8 +524,30 @@ impl Model {
             Part::Background => self.background(ui, desk, member, requests),
             Part::Corrections => self.corrections(ui, desk, member),
             Part::Phases => self.phases(ui, desk, member, requests),
+            Part::Own => self.own(ui, desk, member, requests),
+            Part::Scattering => scattering_of(ui, desk, member),
+            Part::Magnetic => {
+                for phase in phases {
+                    match phase.modulated {
+                        None => self.magnetic.show(ui, desk, phase, unfold, requests),
+                        Some(_) => drop(ui.label(colored(MOMENTS, desk.colors.muted))),
+                    }
+                }
+            }
+            Part::Modulated => {
+                for phase in phases {
+                    if phase.magnetic.is_some() {
+                        let words =
+                            format!("{} has a magnetic structure: remove that first", phase.name);
+                        ui.label(colored(words, desk.colors.muted));
+                        continue;
+                    }
+                    let table = self.magnetic.table.as_ref();
+                    (self.waves).show(ui, desk, (member, phase), unfold, table, requests);
+                }
+            }
             Part::Restraints => {
-                let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+                let snapshot = Arc::clone(&desk.view.snapshot);
                 restraints(ui, desk, &snapshot.experiment.restraints);
             }
             Part::Bodies => self.atoms.bodies(ui, desk, requests),
@@ -416,66 +578,114 @@ impl Model {
                 if ui.button("Load data…").clicked() {
                     load = Some(Ok(None));
                 }
-                let edit = egui::TextEdit::singleline(&mut self.range);
-                let edit = edit.hint_text(hint).desired_width(150.0);
-                let response = ui.add(edit);
-                name(ui.ctx(), response.id, "range of new data");
+                self.range(ui, hint);
+                if axis == Axis::Angle {
+                    let edit = egui::TextEdit::singleline(&mut self.frame);
+                    let response = ui.add(edit.hint_text("frame").desired_width(50.0));
+                    let about = "Which pattern of an NXazint1d file with more than one, from 1";
+                    let response = response.on_hover_text(about);
+                    name(ui.ctx(), response.id, "frame of new data");
+                }
             })
         });
-        if matches!(axis, Axis::Angle | Axis::Number) {
-            for forms in [
-                &[
-                    (Loads::Times, "Load times of flight…"),
-                    (Loads::Energies, "Load energies…"),
-                ][..],
-                &[(Loads::List, "Load a list of intensities…")],
-            ] {
-                ui.horizontal(|ui| {
-                    super::desk::caption(ui, desk.colors, "");
-                    for (form, text) in forms {
-                        let mut open = self.loads == Some(*form);
-                        if ui.toggle_value(&mut open, *text).clicked() {
-                            self.loads = open.then_some(*form);
-                        }
-                    }
-                });
-            }
-            let chosen = match self.loads {
-                Some(Loads::Times) => {
-                    let bank = self.bank.show(ui, desk);
-                    bank.map(|bank| bank.map(|bank| Other::Times(Box::new(bank))))
-                }
-                Some(Loads::Energies) => {
-                    let detector = energies(ui, desk, &mut self.energies);
-                    detector.map(|detector| detector.map(Other::Energies))
-                }
-                Some(Loads::List) => {
-                    let phases: Vec<_> = setup.phases.iter().map(|p| p.name.clone()).collect();
-                    self.list.show(ui, desk, &phases)
-                }
-                None => None,
-            };
-            if let Some(other) = chosen {
-                load = Some(other.map(Some));
-            }
-        }
         if let Some(other) = load {
-            let wanted = other.and_then(|other| {
-                // It is loaded whole, and with a list in use no range can be typed.
-                let whole = axis == Axis::Number || matches!(other, Some(Other::List { .. }));
-                let range = if whole { "" } else { &self.range };
-                Ok((other, model::range(range)?))
-            });
-            requests.push(match wanted {
-                Ok((other, [min, max])) => Request::Files(Purpose::Data {
-                    pattern: member.name.clone(),
-                    min,
-                    max,
-                    other,
-                }),
-                Err(reason) => Request::Refuse(reason),
+            self.load(member, other, requests);
+        }
+    }
+
+    fn range(&mut self, ui: &mut Ui, hint: &str) {
+        let edit = egui::TextEdit::singleline(&mut self.range);
+        let response = ui.add(edit.hint_text(hint).desired_width(150.0));
+        name(ui.ctx(), response.id, "range of new data");
+    }
+
+    fn other_data(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        member: &Member,
+        requests: &mut Vec<Request>,
+    ) {
+        let setup = &member.setup;
+        for forms in [
+            &[
+                (Loads::Times, "Load times of flight…"),
+                (Loads::Energies, "Load energies…"),
+            ][..],
+            &[(Loads::List, "Load a list of intensities…")],
+        ] {
+            ui.horizontal(|ui| {
+                super::desk::caption(ui, desk.colors, "");
+                for (form, text) in forms {
+                    let mut open = self.loads == Some(*form);
+                    if ui.toggle_value(&mut open, *text).clicked() {
+                        self.loads = open.then_some(*form);
+                    }
+                }
             });
         }
+        let hint = match self.loads {
+            Some(Loads::Times) => Some("all, or 5000 to 20000"),
+            Some(Loads::Energies) => Some("all, or 20 to 80"),
+            Some(Loads::List) | None => None,
+        };
+        if let Some(hint) = hint {
+            ui.horizontal(|ui| {
+                super::desk::caption(ui, desk.colors, "range");
+                self.range(ui, hint);
+            });
+        }
+        let chosen = match self.loads {
+            Some(Loads::Times) => {
+                let bank = self.bank.show(ui, desk);
+                bank.map(|bank| bank.map(|bank| Other::Times(Box::new(bank))))
+            }
+            Some(Loads::Energies) => {
+                let detector = energies(ui, desk, &mut self.energies);
+                detector.map(|detector| detector.map(Other::Energies))
+            }
+            Some(Loads::List) => {
+                let phases: Vec<_> = setup.phases.iter().map(|p| p.name.clone()).collect();
+                self.list.show(ui, desk, &phases)
+            }
+            None => None,
+        };
+        if let Some(other) = chosen {
+            self.load(member, other.map(Some), requests);
+        }
+    }
+
+    fn load(
+        &self,
+        member: &Member,
+        other: Result<Option<Other>, String>,
+        requests: &mut Vec<Request>,
+    ) {
+        let axis = Axis::of(&member.setup);
+        let wanted = other.and_then(|other| {
+            // It is loaded whole, and with a list in use no range can be typed.
+            let whole = axis == Axis::Number || matches!(other, Some(Other::List { .. }));
+            let range = if whole { "" } else { &self.range };
+            let frame = match self.frame.trim() {
+                "" => None,
+                _ if axis != Axis::Angle || other.is_some() => None,
+                text => Some(
+                    text.parse()
+                        .map_err(|_| format!("frame: {text} is no number"))?,
+                ),
+            };
+            Ok((other, frame, model::range(range)?))
+        });
+        requests.push(match wanted {
+            Ok((other, frame, [min, max])) => Request::Files(Purpose::Data {
+                pattern: member.name.clone(),
+                frame,
+                min,
+                max,
+                other,
+            }),
+            Err(reason) => Request::Refuse(reason),
+        });
     }
 
     fn data(
@@ -498,12 +708,24 @@ impl Model {
             fact(ui, desk.colors, "data in use", &text);
         }
         if has_data {
-            self.loading(ui, desk, member, requests);
+            if axis != Axis::Number {
+                self.loading(ui, desk, member, requests);
+            }
             excluded(ui, desk, member);
         }
         let key = |what: &str| format!("{}: {what}", member.name);
         match axis {
-            Axis::Angle => lines(ui, desk, member),
+            Axis::Angle => {
+                ui.horizontal(|ui| {
+                    super::desk::caption(ui, desk.colors, "instrument");
+                    let button = ui.button("Load instrument…");
+                    let about = "Wavelengths, polarization and widths of an .instprm or .irf file";
+                    if button.on_hover_text(about).clicked() {
+                        requests.push(Request::Files(Purpose::InstrumentOnto));
+                    }
+                });
+                lines(ui, desk, member);
+            }
             Axis::Number => {
                 let key = key("wavelength");
                 let shown = setup
@@ -798,7 +1020,7 @@ impl Model {
         if now.is_empty() {
             ui.label(colored("none", desk.colors.muted));
         }
-        let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+        let snapshot = Arc::clone(&desk.view.snapshot);
         let fitted = |example: &Value| model::fitted(example, &snapshot, member);
         let mut offered = view::corrections();
         let parted = offered.iter().filter(|example| {
@@ -818,16 +1040,40 @@ impl Model {
         member: &Member,
         requests: &mut Vec<Request>,
     ) {
-        for (index, phase) in member.setup.phases.iter().enumerate() {
+        let snapshot = Arc::clone(&desk.view.snapshot);
+        self.structures.follow(ui.ctx(), &snapshot);
+        for phase in &member.setup.phases {
             heading(ui, &phase.name);
-            let [a, b, c, alpha, beta, gamma] = phase.cell().map(cells::number);
-            let text = format!("{a} {b} {c} Å   {alpha} {beta} {gamma} degrees");
-            fact(ui, desk.colors, "cell", &text);
-            let atoms: Vec<String> = phase.sites().into_iter().map(|site| site.label).collect();
-            fact(ui, desk.colors, "atoms", &atoms.join(", "));
+            match self.structures.of(&member.name, &phase.name) {
+                Ok(found) => structure(ui, desk, phase, found),
+                Err(reason) => drop(ui.label(colored(reason, desk.colors.critical))),
+            }
             if ui.button(format!("Parameters of {}", phase.name)).clicked() {
                 requests.push(Request::Parameters(format!("{}/*", phase.name)));
             }
+        }
+        heading(ui, "Another phase");
+        ui.horizontal(|ui| {
+            ui.label("name");
+            let edit = egui::TextEdit::singleline(&mut self.phase_name).desired_width(110.0);
+            let response = ui.add(edit);
+            name(ui.ctx(), response.id, "name of the new phase");
+            if ui.button("Add from CIF…").clicked() {
+                let name = self.phase_name.trim().to_owned();
+                requests.push(Request::Files(Purpose::Phase { name }));
+            }
+        });
+    }
+
+    fn own(
+        &mut self,
+        ui: &mut Ui,
+        desk: &mut Desk<'_>,
+        member: &Member,
+        requests: &mut Vec<Request>,
+    ) {
+        for (index, phase) in member.setup.phases.iter().enumerate() {
+            heading(ui, &phase.name);
             let of_angles = Axis::of(&member.setup) == Axis::Angle;
             if of_angles {
                 self.shape(ui, desk, member, Some(index));
@@ -855,27 +1101,6 @@ impl Model {
                 });
             }
             self.intensities(ui, desk, member, index, requests);
-            scattering(ui, desk, member, phase);
-            if member.setup.radiation == Radiation::Neutron {
-                if index == 0 {
-                    ui.label(colored(crate::curves::LENGTH, desk.colors.muted));
-                }
-                match phase.modulated {
-                    None => self.magnetic.show(ui, desk, phase, requests),
-                    Some(_) => drop(ui.label(colored(MOMENTS, desk.colors.muted))),
-                }
-            } else if index == 0 {
-                ui.label(colored(crate::curves::EXAMPLE, desk.colors.muted));
-                let anomalous = match Axis::of(&member.setup) {
-                    Axis::Energy => crate::curves::ANOMALOUS_OF_ENERGIES,
-                    _ => crate::curves::ANOMALOUS,
-                };
-                ui.label(colored(anomalous, desk.colors.muted));
-            }
-            if phase.magnetic.is_none() {
-                let table = self.magnetic.table.as_ref();
-                self.waves.show(ui, desk, member, phase, table, requests);
-            }
         }
         let phases = &member.setup.phases;
         let x_rays = member.setup.radiation != Radiation::Neutron;
@@ -892,17 +1117,6 @@ impl Model {
                          correct the weight fractions and change no fit";
             ui.label(colored(words, desk.colors.muted));
         }
-        heading(ui, "Another phase");
-        ui.horizontal(|ui| {
-            ui.label("name");
-            let edit = egui::TextEdit::singleline(&mut self.phase_name).desired_width(110.0);
-            let response = ui.add(edit);
-            name(ui.ctx(), response.id, "name of the new phase");
-            if ui.button("Add from CIF…").clicked() {
-                let name = self.phase_name.trim().to_owned();
-                requests.push(Request::Files(Purpose::Phase { name }));
-            }
-        });
     }
 
     fn intensities(
@@ -974,6 +1188,59 @@ fn fields(
     }
 }
 
+/// Values as they are now; they are changed among the parameters.
+/// Takes the same height before the values are `found`, so that nothing moves under the pointer.
+fn structure(ui: &mut Ui, desk: &Desk<'_>, phase: &Phase, found: Option<&view::PhaseNow>) {
+    let waiting = || "…".to_owned();
+    let cell = found.map_or_else(waiting, |found| {
+        let [a, b, c, alpha, beta, gamma] = found.cell.map(cells::number);
+        format!("{a} {b} {c} Å   {alpha} {beta} {gamma} degrees")
+    });
+    let group = found.map_or_else(waiting, |found| found.space_group.clone());
+    fact(ui, desk.colors, "cell", &cell);
+    fact(ui, desk.colors, "space group", &group);
+    let sites = phase.sites();
+    if sites.is_empty() {
+        fact(ui, desk.colors, "atoms", "none");
+        return;
+    }
+    let id = ("atoms of", &phase.name);
+    let grid = egui::Grid::new(id).num_columns(6).striped(true);
+    grid.spacing([14.0, 4.0]).show(ui, |ui| {
+        for title in ["atom", "element", "x", "y", "z", "occupancy"] {
+            ui.label(colored(title, desk.colors.muted));
+        }
+        ui.end_row();
+        for (index, site) in sites.iter().enumerate() {
+            ui.label(&site.label);
+            ui.label(&site.element);
+            let now = found.and_then(|found| found.sites.get(index));
+            let now = now.map(|site| [site.xyz[0], site.xyz[1], site.xyz[2], site.occupancy]);
+            for i in 0..4 {
+                ui.label(now.map_or_else(waiting, |now| cells::number(now[i])));
+            }
+            ui.end_row();
+        }
+    });
+}
+
+fn scattering_of(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
+    for phase in &member.setup.phases {
+        heading(ui, &phase.name);
+        scattering(ui, desk, member, phase);
+    }
+    if member.setup.radiation == Radiation::Neutron {
+        ui.label(colored(crate::curves::LENGTH, desk.colors.muted));
+        return;
+    }
+    ui.label(colored(crate::curves::EXAMPLE, desk.colors.muted));
+    let anomalous = match Axis::of(&member.setup) {
+        Axis::Energy => crate::curves::ANOMALOUS_OF_ENERGIES,
+        _ => crate::curves::ANOMALOUS,
+    };
+    ui.label(colored(anomalous, desk.colors.muted));
+}
+
 fn lines(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
     let lines = &member.setup.lines;
     let set = |lines| {
@@ -1006,7 +1273,7 @@ fn lines(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
 }
 
 fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
-    let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+    let snapshot = Arc::clone(&desk.view.snapshot);
     let regions = snapshot.excluded(&member.name);
     let set = |regions| {
         vec![Command::SetExcluded {

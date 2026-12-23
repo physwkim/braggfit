@@ -10,6 +10,7 @@ use hrpd_project::groups::Group;
 use serde_json::json;
 
 use crate::common::{Client, cif, folder, many_phases, project, save, two_patterns};
+use crate::reach::{changes, enters};
 use crate::screen::{SIZES, Screen};
 
 pub fn press(screen: &mut Screen, key: Key) {
@@ -193,4 +194,54 @@ fn the_curves_keep_their_height_above_the_open_lower_part() {
     screen.harness.run_steps(20);
     let button = screen.node("Refine all files").rect();
     assert!(button.bottom() < 600.0, "{button}");
+}
+
+/// Steps 1 and 2 have what every refinement needs. The rest is under Tools, and in its step from
+/// when it is used.
+#[test]
+fn a_step_shows_what_is_used() {
+    let folder = folder("used-start");
+    let path = folder.join("start.json");
+    save(&two_patterns(600), &path);
+    let mut screen = Screen::opened("used", &path, SIZES[0]);
+    screen.click("1 Data");
+    screen.harness.run_steps(3);
+    for text in [
+        "Load data…",
+        "Load instrument…",
+        "wavelengths (Å)",
+        "weighting",
+    ] {
+        assert!(screen.sees(text), "{text}:\n{}", screen.names());
+    }
+    for text in ["times of flight", "energies", "list of", "Add correction"] {
+        assert!(!screen.sees(text), "{text}:\n{}", screen.names());
+    }
+    screen.click("2 Phases");
+    screen.until("the structure", |s| s.sees(" operation"));
+    screen.picture("step-phases");
+    for text in ["space group", "Pb1", "occupancy", "Add from CIF…"] {
+        assert!(screen.sees(text), "{text}:\n{}", screen.names());
+    }
+    for text in [
+        "scattering curve",
+        "Make body",
+        "Modulation of",
+        "Magnetic",
+        "µm",
+    ] {
+        assert!(!screen.sees(text), "{text}:\n{}", screen.names());
+    }
+
+    screen.tool("Corrections");
+    changes(&mut screen, "correction", |s| {
+        s.click("Add correction");
+        s.click("march");
+    });
+    screen.click("1 Data");
+    screen.until("in its step", |s| s.sees("Remove march"));
+    screen.tool("Restraints");
+    enters(&mut screen, "add restraint", "g: Pb1 - O1 = 2.5 +- 0.02");
+    screen.click("2 Phases");
+    screen.until("in its step", |s| s.sees("Remove restraint 1"));
 }

@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 
 use hrpd_engine::{Background, BackgroundSpec, Debye, Line, Radiation, State, Status, TermSpec};
+use hrpd_project::beside::{Seen, Target, model_set_since};
 use hrpd_project::{
-    Author, Caller, Command, End, Method, Origin, Project, ProjectError, Reply, Sequence, Start,
+    Author, Caller, Command, End, Method, Origin, Project, ProjectError, RWP_FACTOR, Reply,
+    Sequence, Start,
 };
 
 use common::{project, refine, setup, sqrt};
@@ -54,7 +56,9 @@ fn nothing_happens_on_a_base_that_is_not_current() {
         method: Method::Rietveld,
         pattern: None,
         files: vec![path.clone()],
+        frames: None,
         start: Start::Last,
+        rwp_factor: RWP_FACTOR,
         table: None,
     };
     for base in [now - 1, now + 1] {
@@ -208,6 +212,7 @@ fn data_are_replaced_and_a_phase_is_added_with_the_rest_kept() {
     let load = |pattern: &str, min| Command::LoadData {
         pattern: pattern.into(),
         path: path.clone(),
+        frame: None,
         min,
         max: Some(35.0),
         time_of_flight: None,
@@ -446,4 +451,102 @@ fn an_ai_opens_another_project_only_when_nothing_is_lost() {
     headless.execute(scale(2.0)).unwrap();
     let base = headless.snapshot().revision;
     headless.take_over(ai(base), &other, true).unwrap();
+}
+
+#[test]
+fn what_changed_since_a_person_last_did_something_is_known() {
+    let project = project(50);
+    let since = || {
+        let touched = project.beside().touched;
+        let revision = Some(touched);
+        let Reply::Snapshot(before) = project.execute(Command::Show { revision }).unwrap() else {
+            panic!("no snapshot");
+        };
+        let now = project.snapshot();
+        let names: Vec<String> = now.parameters_since(&before).into_iter().collect();
+        let Reply::History(history) = project.execute(Command::History).unwrap() else {
+            panic!("no history");
+        };
+        (names, model_set_since(&history, touched))
+    };
+    project.execute(sqrt()).unwrap();
+    let base = || project.snapshot().revision;
+    assert_eq!(since(), (vec![], false));
+    let free = |name: &str| Command::SetState {
+        name: name.into(),
+        state: State::Free {
+            min: None,
+            max: None,
+        },
+    };
+    project
+        .change(ai(base()), vec![scale(7.0), free("g/scale")])
+        .unwrap();
+    assert_eq!(since(), (vec!["g/scale".into()], false));
+    let request = Command::Refine {
+        method: Method::Rietveld,
+    };
+    let started = project.execute_as(ai(base()), request).unwrap();
+    let job = started.job().unwrap();
+    assert_eq!(job.author(), Author::Ai);
+    let end = job.wait().end;
+    assert!(
+        matches!(
+            end,
+            Some(End::Refined {
+                committed: Some(_),
+                ..
+            })
+        ),
+        "{end:?}"
+    );
+    let both = || vec!["g/scale".into(), "pattern/background/0".into()];
+    assert_eq!(since(), (both(), false));
+    project
+        .change(
+            ai(base()),
+            vec![Command::SetWeighting {
+                pattern: "pattern".into(),
+                weighting: hrpd_engine::Weighting::Unit,
+            }],
+        )
+        .unwrap();
+    assert_eq!(since(), (both(), true));
+
+    let revision = project.beside().touched;
+    project.execute(Command::Restore { revision }).unwrap();
+    assert_eq!(project.beside().touched, base());
+    assert_eq!(since(), (vec![], false));
+}
+
+#[test]
+fn an_ai_that_may_only_read_changes_nothing_and_points() {
+    let project = project(50);
+    let base = project.snapshot().revision;
+    project.set_read_only(true);
+    let save = Command::Save {
+        path: file("never.json"),
+    };
+    for command in [scale(2.0), Command::Undo, Command::Cancel { id: 1 }, save] {
+        let refused = project.execute_as(ai(base), command);
+        assert!(matches!(refused, Err(ProjectError::ReadOnly)));
+    }
+    assert!(!file("never.json").exists());
+    let point = || Command::Point {
+        target: Target::Parameter("g/scale".into()),
+        words: "too low".into(),
+    };
+    assert!(project.execute_as(ai(base), point()).is_err());
+    let seen = Seen {
+        step: "Data".into(),
+        pattern: None,
+        range: None,
+        parameter: None,
+        notation: "names".into(),
+    };
+    project.execute(Command::Focus(seen)).unwrap();
+    project.execute_as(ai(base), point()).unwrap();
+    assert_eq!(project.beside().pointed.unwrap().words, "too low");
+    assert_eq!(project.snapshot().revision, base);
+    project.execute(scale(2.0)).unwrap();
 }

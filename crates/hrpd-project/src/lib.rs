@@ -3,6 +3,8 @@
 //! history.
 
 pub mod axis;
+pub mod azint;
+pub mod beside;
 mod container;
 pub mod control;
 pub mod create;
@@ -11,6 +13,7 @@ mod file;
 pub mod forms;
 pub mod groups;
 mod guard;
+pub mod instrument;
 mod job;
 pub mod magnetic;
 pub mod moments;
@@ -20,6 +23,7 @@ mod results;
 pub mod search;
 mod sequence;
 pub mod steps;
+mod tally;
 pub mod units;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,17 +38,20 @@ use hrpd_engine::{
     Phase, RFactors, Radiation, Restrained, Restraint, Sampling, ScatteringLength, Setup, State,
     Status, TermSpec, Texture, TimeOfFlight, Value, Weighting,
 };
-use hrpd_io::{Intensities, Pattern, PatternError};
+use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
 
+use beside::{Beside, Seen, Target};
 use cut::Cuts;
 
+pub use azint::Frames;
 pub use file::{VERSION, is_project};
 pub use guard::{Panicked, guarded};
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
 pub use search::{Search, Solved};
-pub use sequence::{FileEnd, FileFit, FileResult, Sequence, Start};
+pub use sequence::{FileEnd, FileFit, FileResult, RWP_FACTOR, Rise, Sequence, Start};
+pub use tally::Tally;
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
 /// or a wrong structure.
@@ -99,6 +106,14 @@ impl Snapshot {
             return None;
         }
         self.cuts.all(&self.experiment, pattern)
+    }
+
+    /// The parameters that have another value or state than in `before`, or are in only one.
+    #[must_use]
+    pub fn parameters_since(&self, before: &Self) -> BTreeSet<String> {
+        let names = before.params.keys().chain(self.params.keys());
+        let other = names.filter(|name| before.params.get(*name) != self.params.get(*name));
+        other.cloned().collect()
     }
 
     /// What was tied in `before` and is not any more, with its formula. A magnetic or modulated
@@ -347,6 +362,9 @@ pub enum Command {
     LoadData {
         pattern: String,
         path: PathBuf,
+        /// Of an area detector's file (NXazint1d), from 1. It may be left out if there is only one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<usize>,
         min: Option<f64>,
         max: Option<f64>,
         /// Makes the pattern that of this neutron bank. Of what it had, only the phases, its weight
@@ -506,6 +524,13 @@ pub enum Command {
     Cancel {
         id: u64,
     },
+    /// Says what the window shows, see [`Project::beside`].
+    Focus(Seen),
+    /// Shows the person at the window something, with a few words. Leaves the project as it is.
+    Point {
+        target: Target,
+        words: String,
+    },
     /// Writes the whole history.
     Save {
         path: PathBuf,
@@ -533,6 +558,8 @@ pub enum Reply {
     Job(JobStatus),
     /// Holds the history up to this snapshot.
     Saved(Arc<Snapshot>),
+    /// To [`Command::Focus`] and [`Command::Point`].
+    Told,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -560,6 +587,11 @@ pub enum ProjectError {
     Attended(u64),
     #[error("revision {base} is out of date: the current one is {current}")]
     Stale { base: u64, current: u64 },
+    #[error(
+        "the person at the window has switched on \"Read only\": reading, plot and point_at are \
+         allowed, changes, jobs and files are not"
+    )]
+    ReadOnly,
     #[error("{path}: {source}")]
     Io {
         path: String,
@@ -591,7 +623,11 @@ struct Change {
 
 enum Content {
     None,
-    Data(Arc<Pattern>),
+    Data {
+        data: Arc<Pattern>,
+        /// The file is of angles, whatever they are.
+        angles: bool,
+    },
     List(Box<Intensities>),
     Text(String),
     Phase(Box<Phase>),
@@ -610,7 +646,17 @@ impl Change {
         let content = match &command {
             Command::LoadData { path, min, max, .. }
             | Command::LoadEnergies { path, min, max, .. } => {
-                let data = pattern(path)?;
+                let (data, angles) = match &command {
+                    Command::LoadData {
+                        frame,
+                        time_of_flight: None,
+                        ..
+                    } => {
+                        let loaded = Loaded::read(path, *frame).map_err(|e| failed(path, e))?;
+                        (loaded.pattern, loaded.azint.is_some())
+                    }
+                    _ => (pattern(path)?, false),
+                };
                 let (min, max) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
                 let data = data.window(min, max);
                 if data.two_theta.len() < 2 {
@@ -619,13 +665,19 @@ impl Change {
                         reason: "no data in this range".into(),
                     });
                 }
-                Content::Data(Arc::new(data))
+                Content::Data {
+                    data: Arc::new(data),
+                    angles,
+                }
             }
             Command::LoadIntensityList { path, list, .. } => {
                 let found = Intensities::read(path, list.format);
                 Content::List(Box::new(found.map_err(|error| failed(path, error))?))
             }
-            Command::LoadBackground { path, .. } => Content::Data(Arc::new(pattern(path)?)),
+            Command::LoadBackground { path, .. } => Content::Data {
+                data: Arc::new(pattern(path)?),
+                angles: false,
+            },
             Command::LoadResolution { path, .. } => {
                 Content::Text(std::fs::read_to_string(path).map_err(ProjectError::io(path))?)
             }
@@ -659,6 +711,7 @@ struct Owned {
     attended: bool,
     /// Not in the file of the project.
     jobs: job::Jobs,
+    beside: Beside,
     listeners: Vec<Sender<()>>,
 }
 
@@ -686,6 +739,9 @@ impl Owned {
             next.same_step = index > 0;
             self.history.push(Arc::new(next));
         }
+        if self.current().author == Author::Human {
+            self.beside.touched = self.current().revision;
+        }
         self.tell();
         Arc::clone(self.current())
     }
@@ -712,6 +768,8 @@ impl Owned {
     fn replace(&mut self, history: Vec<Arc<Snapshot>>, filed: bool) -> Arc<Snapshot> {
         self.history = file::numbered(history, self.current().revision + 1);
         self.saved = filed.then(|| self.current().revision);
+        self.beside.touched = self.current().revision;
+        self.beside.pointed = None;
         self.tell();
         Arc::clone(self.current())
     }
@@ -769,12 +827,14 @@ impl Project {
     }
 
     fn with(history: Vec<Arc<Snapshot>>) -> Self {
+        let revision = history.last().expect("never empty").revision;
         Self {
             state: Arc::new(Mutex::new(Owned {
-                saved: Some(history.last().expect("never empty").revision),
+                saved: Some(revision),
                 attended: false,
                 history,
                 jobs: job::Jobs::default(),
+                beside: Beside::new(revision),
                 listeners: Vec::new(),
             })),
             saving: Arc::default(),
@@ -791,6 +851,9 @@ impl Project {
     fn owned_by(&self, caller: Caller) -> Result<MutexGuard<'_, Owned>, ProjectError> {
         let owned = self.owned();
         let current = owned.current().revision;
+        if caller.author == Author::Ai && owned.beside.read_only {
+            return Err(ProjectError::ReadOnly);
+        }
         match caller.base {
             Some(base) if base != current => Err(ProjectError::Stale { base, current }),
             _ => Ok(owned),
@@ -811,6 +874,45 @@ impl Project {
     /// From now on no AI can discard changes that are not saved, whatever it says.
     pub fn attend(&self) {
         self.owned().attended = true;
+    }
+
+    /// Refuses a caller who may only read. For what is written without a command.
+    pub fn may_change(&self, caller: Caller) -> Result<(), ProjectError> {
+        self.owned_by(caller).map(|_| ())
+    }
+
+    #[must_use]
+    pub fn beside(&self) -> Beside {
+        self.owned().beside.clone()
+    }
+
+    /// Whether an AI may only look and point.
+    pub fn set_read_only(&self, read_only: bool) {
+        let mut owned = self.owned();
+        owned.beside.read_only = read_only;
+        owned.tell();
+    }
+
+    /// Takes away what [`Command::Point`] showed.
+    pub fn point_at_nothing(&self) {
+        let mut owned = self.owned();
+        owned.beside.pointed = None;
+        owned.tell();
+    }
+
+    /// An AI client called a tool. Gives the number for [`Self::call_ended`].
+    pub fn called(&self, tool: impl Into<String>, about: impl Into<String>) -> u64 {
+        let mut owned = self.owned();
+        let number = owned.beside.called(tool.into(), about.into());
+        owned.tell();
+        number
+    }
+
+    /// With the reason if the call was refused.
+    pub fn call_ended(&self, number: u64, end: Result<(), String>) {
+        let mut owned = self.owned();
+        owned.beside.call_ended(number, end);
+        owned.tell();
     }
 
     /// The last one started, by whomever.
@@ -915,20 +1017,30 @@ impl Project {
                 )?;
                 Ok(Reply::Geometry { snapshot, found })
             }
-            Command::Refine { method } => {
-                self.start(caller, job::Task::Refine(method, caller.author))
-            }
-            Command::Sequence(sequence) => self.start(caller, job::Task::Sequence(sequence)),
+            Command::Refine { method } => self.start(caller, job::Task::Refine(method)),
+            Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),
             Command::Search(search) => self.start(caller, job::Task::Search(search)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
-                let job = Arc::clone(self.owned().job(id)?);
+                let job = Arc::clone(self.owned_by(caller)?.job(id)?);
                 job.cancel();
                 Ok(Reply::Job(job.status()))
             }
+            // Nobody waits for news of what the window itself says.
+            Command::Focus(seen) => {
+                self.owned().beside.seen = Some(seen);
+                Ok(Reply::Told)
+            }
+            Command::Point { target, words } => {
+                let mut owned = self.owned();
+                let current = Arc::clone(owned.current());
+                owned.beside.point(target, words, &current)?;
+                owned.tell();
+                Ok(Reply::Told)
+            }
             Command::Save { path } => {
                 let _alone = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
-                let history = self.owned().history.clone();
+                let history = self.owned_by(caller)?.history.clone();
                 let current = &history[history.len() - 1];
                 current.need_data("a project file")?;
                 let fit = self
@@ -1027,10 +1139,10 @@ impl Project {
             return Err(ProjectError::Refused(reason.into()));
         }
         match &task {
-            job::Task::Refine(..) => owned.current().need_data("a refinement")?,
-            job::Task::Sequence(sequence) => {
+            job::Task::Refine(_) => owned.current().need_data("a refinement")?,
+            job::Task::Sequence(sequence, items) => {
                 owned.current().need_data("a sequence")?;
-                sequence.check(owned.current())?;
+                sequence.check(items, owned.current())?;
             }
             job::Task::Search(search) => search.check(owned.current())?,
         }
@@ -1038,7 +1150,12 @@ impl Project {
             return Err(ProjectError::Busy(job.id()));
         }
         let id = owned.jobs.last().map_or(1, |job| job.id() + 1);
-        let job = Job::start(id, task, Arc::clone(owned.current()), self.clone())?;
+        let job = Job::start(
+            (id, caller.author),
+            task,
+            Arc::clone(owned.current()),
+            self.clone(),
+        )?;
         owned.jobs.add(Arc::clone(&job));
         owned.tell();
         Ok(Reply::Started(job))
@@ -1275,7 +1392,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             set_background(&mut next, current, pattern, *terms, built, *filter)?;
         }
         Command::LoadBackground { pattern, .. } => {
-            let Content::Data(data) = &change.content else {
+            let Content::Data { data, .. } = &change.content else {
                 unreachable!("read before");
             };
             let setup = &member(&mut next, pattern)?.setup;
@@ -1293,7 +1410,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             time_of_flight: Some(bank),
             ..
         } => {
-            let Content::Data(data) = &change.content else {
+            let Content::Data { data, .. } = &change.content else {
                 unreachable!("read before");
             };
             let bank = TermSpec::TimeOfFlight(bank.clone());
@@ -1302,7 +1419,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         Command::LoadEnergies {
             pattern, detector, ..
         } => {
-            let Content::Data(data) = &change.content else {
+            let Content::Data { data, .. } = &change.content else {
                 unreachable!("read before");
             };
             let detector = TermSpec::EnergyDispersive(detector.clone());
@@ -1340,7 +1457,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::LoadData { pattern, .. } => {
-            let Content::Data(data) = &change.content else {
+            let Content::Data { data, angles } = &change.content else {
                 unreachable!("read before");
             };
             let setup = &member(&mut next, pattern)?.setup;
@@ -1349,6 +1466,11 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                     "this pattern is a list of intensities, whose place only another list or the \
                      data of a detector bank can take"
                         .into(),
+                ));
+            }
+            if *angles && is_of_bank(setup) {
+                return Err(EngineError::Unsupported(
+                    "the file is of angles, and this pattern is that of a detector bank".into(),
                 ));
             }
             let no_angles = data.two_theta.last().is_some_and(|last| *last > 180.0);

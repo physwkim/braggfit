@@ -2,10 +2,12 @@
 //! work out is in the modules next to this one.
 
 mod atoms;
+mod beside;
 mod create;
 pub mod desk;
 pub mod find;
 pub mod history;
+mod instrument;
 mod magnetic;
 pub mod model;
 mod modulated;
@@ -26,6 +28,7 @@ use egui::{
 use hrpd_engine::{Amount, EnergyDispersive, ListFile, State, TimeOfFlight};
 use hrpd_mcp::Reader;
 use hrpd_mcp::view::{Axis, Grade};
+use hrpd_project::beside::{Pointed, Seen, Target};
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Method, Snapshot};
 
@@ -40,6 +43,7 @@ use crate::words::{self, Language};
 use crate::{cells, summary, table};
 use desk::{Desk, colored, name};
 use find::{Find, Go};
+pub use model::Part;
 
 /// Data that are not angles.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +69,8 @@ pub enum Purpose {
     KeepInstrument {
         name: String,
     },
+    /// Onto the pattern that is shown.
+    InstrumentOnto,
     Pcr,
     PcrData,
     PcrIons,
@@ -73,6 +79,7 @@ pub enum Purpose {
     SearchList,
     Data {
         pattern: String,
+        frame: Option<usize>,
         min: Option<f64>,
         max: Option<f64>,
         other: Option<Other>,
@@ -121,13 +128,17 @@ pub enum Side {
     All,
     Search,
     Ai,
+    /// What a step does not show until it is used.
+    Part(Part),
 }
 
 /// What not every refinement needs: the word in the menu, and the one above the panel.
-const TOOLS: [(Side, &str, &str); 2] = [
-    (Side::Search, "Search for a structure", "Search"),
-    (Side::Ai, "AI client", "AI"),
-];
+fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
+    let parts = Part::TOOLS.map(|part| (Side::Part(part), part.title(), part.title()));
+    let first = (Side::Search, "Search for a structure", "Search");
+    let last = (Side::Ai, "AI client", "AI");
+    [first].into_iter().chain(parts).chain([last])
+}
 
 const KEYS: [Key; 7] = [
     Key::Num1,
@@ -204,6 +215,7 @@ pub struct App {
     /// Why the settings could not be read, for the notes of the project of the command line.
     unread: Option<String>,
     pcr: Option<PcrForm>,
+    onto: Option<instrument::Onto>,
     new: Option<create::Form>,
     /// Waits until what was sent is done, as that may change the project.
     wish: Option<Leaving>,
@@ -220,6 +232,8 @@ pub struct App {
     find: Option<Find>,
     /// The parameter that was found, and whether it still has to come into sight.
     found: Option<(String, bool)>,
+    /// What the project was last told is in sight.
+    seen: Option<Seen>,
 }
 
 pub fn method_choice(ui: &mut Ui, id: &str, method: &mut Method) {
@@ -283,6 +297,7 @@ impl App {
             notes: unread.iter().cloned().collect(),
             unread,
             pcr: None,
+            onto: None,
             new: None,
             wish: None,
             asking: None,
@@ -293,6 +308,7 @@ impl App {
             home,
             find: None,
             found: None,
+            seen: None,
         })
     }
 
@@ -391,6 +407,18 @@ impl App {
                 }
                 return;
             }
+            Purpose::InstrumentOnto => {
+                let view = self.session.view();
+                let patterns = &view.snapshot.experiment.patterns;
+                let shown = patterns.get(self.plot.pattern).or(patterns.first());
+                let pattern = shown.map(|own| own.name.clone()).unwrap_or_default();
+                self.onto = instrument::Onto::new(&path, pattern);
+                if self.onto.is_none() {
+                    let text = "A saved instrument (.json) is for a new refinement";
+                    self.notice = Some((true, text.into()));
+                }
+                return;
+            }
             Purpose::Pcr => {
                 self.pcr = Some(PcrForm {
                     path,
@@ -411,7 +439,7 @@ impl App {
                 return;
             }
             Purpose::SequenceFiles => {
-                self.sequence.files = paths;
+                self.sequence.set_files(paths);
                 return;
             }
             Purpose::SequenceTable => {
@@ -424,6 +452,7 @@ impl App {
             }
             Purpose::Data {
                 pattern,
+                frame,
                 min,
                 max,
                 other,
@@ -444,6 +473,7 @@ impl App {
                 Some(Other::Times(bank)) => Command::LoadData {
                     pattern,
                     path,
+                    frame,
                     min,
                     max,
                     time_of_flight: Some(*bank),
@@ -451,6 +481,7 @@ impl App {
                 None => Command::LoadData {
                     pattern,
                     path,
+                    frame,
                     min,
                     max,
                     time_of_flight: None,
@@ -514,6 +545,9 @@ impl App {
                     if let Some(form) = &mut self.pcr {
                         form.reason = Some(reason);
                         form.sent = false;
+                    } else if let Some(form) = &mut self.onto {
+                        form.reason = Some(reason);
+                        form.sent = false;
                     } else if let Some(form) = &mut self.new {
                         form.reason = Some(reason);
                         form.sent = false;
@@ -531,6 +565,7 @@ impl App {
                         self.notes = done.notes;
                     }
                     self.pcr = self.pcr.take().filter(|form| !form.sent);
+                    self.onto = self.onto.take().filter(|form| !form.sent);
                     self.new = self.new.take().filter(|form| !form.sent);
                     self.notice = done.words.map(|words| (false, words));
                 }
@@ -708,6 +743,12 @@ impl App {
                     self.ask(&ctx, Purpose::Pcr);
                 }
                 if ui
+                    .add_enabled(some, Button::new("Instrument (.instprm, .irf)…"))
+                    .clicked()
+                {
+                    self.ask(&ctx, Purpose::InstrumentOnto);
+                }
+                if ui
                     .add_enabled(some, Button::new("CIF as a phase…"))
                     .clicked()
                 {
@@ -723,6 +764,16 @@ impl App {
                 ui.menu_button("Export", |ui| {
                     if ui.button("Report…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Report));
+                    }
+                    let shown = self.session.shown();
+                    let seen = shown.as_ref().and_then(|shown| self.plot.seen(shown));
+                    let button = ui.add_enabled(seen.is_some(), egui::Button::new("Plot image…"));
+                    let about =
+                        "The pattern, range and scale that the plot shows now, as PNG or SVG";
+                    if button.on_hover_text(about).clicked()
+                        && let Some(seen) = seen
+                    {
+                        self.ask(&ctx, Purpose::Export(Export::Plot(seen)));
                     }
                     for member in patterns {
                         let pattern = &member.name;
@@ -806,7 +857,7 @@ impl App {
             }
             self.notation(ui);
             ui.menu_button("Tools", |ui| {
-                for (tool, text, _) in TOOLS {
+                for (tool, text, _) in tools() {
                     if ui.button(text).clicked() {
                         self.look_into(tool);
                     }
@@ -899,6 +950,7 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context, view: &View) -> bool {
         let asked = self.asking.is_some()
             || self.pcr.is_some()
+            || self.onto.is_some()
             || self.new.is_some()
             || self.find.is_some();
         if asked || egui::Popup::is_any_open(ctx) {
@@ -1148,6 +1200,14 @@ impl App {
             };
             ui.add(egui::Label::new(text).truncate());
         });
+        self.plot.pointed = match &view.beside.pointed {
+            Some(Pointed {
+                target: Target::Range { pattern, range },
+                words,
+                ..
+            }) if *pattern == patterns[self.plot.pattern].name => Some((*range, words.clone())),
+            _ => None,
+        };
         self.plot.show(ui, shown);
         if let Some(region) = self.plot.marked.take() {
             let snapshot = &view.snapshot;
@@ -1179,14 +1239,18 @@ impl App {
         self.requests(&ui.ctx().clone(), requests);
     }
 
+    fn title(&self) -> &'static str {
+        let tool = tools().find(|(tool, ..)| *tool == self.side);
+        match self.side {
+            Side::Step(step) => crate::steps::words(step).1,
+            Side::All => "Every parameter",
+            Side::Search | Side::Ai | Side::Part(_) => tool.map_or("", |(.., text)| text),
+        }
+    }
+
     fn side(&mut self, ui: &mut Ui, view: &View, place: &Place, colors: &Colors) {
         ui.horizontal(|ui| {
-            let tool = TOOLS.iter().find(|(tool, ..)| *tool == self.side);
-            ui.strong(match self.side {
-                Side::Step(step) => crate::steps::words(step).1,
-                Side::All => "Every parameter",
-                Side::Search | Side::Ai => tool.map_or("", |(.., text)| text),
-            });
+            ui.strong(self.title());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let fold = ui.button("⏵");
                 name(ui.ctx(), fold.id, "Close the side");
@@ -1213,6 +1277,10 @@ impl App {
             Side::All => self.parameters.show(ui, &mut desk, place, &mut requests),
             Side::Search => self.search.show(ui, &desk, &mut requests),
             Side::Ai => self.server.show(ui, &desk, place),
+            Side::Part(part) => {
+                let (pattern, model) = (self.plot.pattern, &mut self.model);
+                steps::part(ui, &mut desk, part, model, pattern, &mut requests);
+            }
         }
         if let Some((_, new)) = &mut self.found {
             *new = false;
@@ -1350,6 +1418,31 @@ impl App {
         }
         if let Some(purpose) = wanted {
             self.ask(ctx, purpose);
+        }
+    }
+
+    fn onto(&mut self, ctx: &egui::Context, colors: &Colors) {
+        let Some(form) = &mut self.onto else {
+            return;
+        };
+        let snapshot = &self.session.view().snapshot;
+        let patterns = snapshot.experiment.patterns.iter();
+        let patterns: Vec<String> = patterns.map(|own| own.name.clone()).collect();
+        match form.show(ctx, colors, &patterns) {
+            None => {}
+            Some(instrument::Wanted::Close) => self.onto = None,
+            Some(instrument::Wanted::Import {
+                given,
+                path,
+                pattern,
+            }) => {
+                let action = Action::Instrument {
+                    given,
+                    path,
+                    pattern,
+                };
+                self.session.send(action, snapshot.revision, Subject::Form);
+            }
         }
     }
 
@@ -1495,6 +1588,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Structure { phase, .. }) => {
             ask("Export the structure", new(&format!("-{phase}.cif")))
         }
+        Purpose::Export(Export::Plot(_)) => Question {
+            kinds: vec![("PNG picture", &["png"]), ("SVG drawing", &["svg"])],
+            ..ask("Export the plot", new("-plot.png"))
+        },
         Purpose::NewData => Question {
             many: true,
             ..ask("Choose the data", None)
@@ -1505,8 +1602,18 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Choose the structures", None)
         },
         Purpose::Instrument => Question {
-            kinds: vec![("instrument", &["json"])],
+            kinds: vec![
+                ("instrument", &["json", "instprm", "instparm", "irf"]),
+                ("any file", &["*"]),
+            ],
             ..ask("Open an instrument", None)
+        },
+        Purpose::InstrumentOnto => Question {
+            kinds: vec![
+                ("instrument", &["instprm", "instparm", "irf"]),
+                ("any file", &["*"]),
+            ],
+            ..ask("Import the values of an instrument", None)
         },
         Purpose::KeepInstrument { name } => {
             let name = match &**name {
@@ -1567,13 +1674,18 @@ impl eframe::App for App {
         egui::Panel::top("bar").show(ui, |ui| {
             ui.add_space(4.0);
             self.bar(ui, &view, &place, &colors);
+            self.ai(ui, &view, &place, &colors);
             self.state(ui, &view, shown.as_deref(), &colors);
             ui.add_space(2.0);
         });
-        if self.notice.is_some() || !self.notes.is_empty() {
+        let pointed = view.beside.pointed.is_some();
+        if pointed || self.notice.is_some() || !self.notes.is_empty() {
             let foot = egui::Panel::bottom("messages").resizable(false);
             foot.show(ui, |ui| {
                 ui.add_space(2.0);
+                if let Some(pointed) = &view.beside.pointed {
+                    self.pointed(ui, &view, pointed, &colors);
+                }
                 self.messages(ui, &colors);
                 ui.add_space(2.0);
             });
@@ -1635,6 +1747,7 @@ impl eframe::App for App {
         });
         self.import(&ctx, &colors);
         self.create(&ctx, &colors);
+        self.onto(&ctx, &colors);
         self.question(&ctx);
         self.finding(&ctx, &view, &colors);
 
@@ -1645,6 +1758,7 @@ impl eframe::App for App {
             self.edits.leave();
         }
         self.edits.settle();
+        self.tell(&view, shown.is_some());
         if refine {
             self.send(Action::Refine(self.method));
         }

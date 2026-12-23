@@ -448,6 +448,114 @@ fn polarization_and_wavelengths_in_the_scale() {
 }
 
 /// The fixture with this kind of background and these rows of it.
+/// The program passes over such a point, except from the one before it to the one after.
+#[test]
+fn a_point_of_the_background_out_of_order_is_left_out() {
+    let last = "      100.0000        75.0000";
+    let text = with(
+        SINGLE,
+        last,
+        &format!("       30.0000        50.0000\n{last}"),
+    );
+    let text = with(&text, "2   4   1   1   1", "2   5   1   1   1");
+    assert!(refusal(&text).contains("is not beyond the one before it"));
+    assert_eq!(dropping(&text).points(), project(SINGLE).points());
+}
+
+/// The phase of zinc oxide in a group with free positions, and with modes.
+fn of_modes(amplitudes: &str) -> String {
+    let changes = [
+        ("P 63 m c", "P 3".to_owned()),
+        (
+            "   2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 3",
+            {
+                let count = amplitudes.lines().count();
+                format!(
+                    "   2   0   0 0.0 0.0 1.0   6   0   0   0   {count}        0.000   0   7   0\nP 3"
+                )
+            },
+        ),
+        (
+            "0.00     0.00   131.00     0.00     0.00",
+            "0 0 0 0 0".to_owned(),
+        ),
+        (
+            "  13    0.3000     0.4500     0.0000    0  Z_O",
+            "  13   -1.0000     1.0000     0.0000    0  A1".to_owned(),
+        ),
+        (
+            " 0.3000000E-03 ",
+            format!(
+                "V_MODES 5
+ 1 O  G1 0.0 0.0 0.1 0.5
+ 2 O  G2 0.0 0.0 0.2 1.0
+ 2 O  G2 0.1 0.3 0.0 1.0
+ 1 Zn G1 0.0 0.0 0.1 1.0
+ 1 X  G1 0.0 0.0 0.1 1.0
+A_MODES {} 1
+{amplitudes} 0.3000000E-03 ",
+                amplitudes.lines().count()
+            ),
+        ),
+    ];
+    let start = SINGLE.find("\nHexagonal\n").unwrap();
+    let (before, phase) = SINGLE.split_at(start);
+    let phase = changes
+        .iter()
+        .fold(phase.to_owned(), |text, (old, new)| with(&text, old, new));
+    format!("{before}{phase}")
+}
+
+fn place(p: &Project, label: &str) -> [f64; 3] {
+    let line = p
+        .file("Hexagonal.cif")
+        .lines()
+        .find(|l| l.starts_with(&format!("{label} ")));
+    let mut numbers = line.unwrap().split(' ').skip(2).map(|x| x.parse().unwrap());
+    std::array::from_fn(|_| numbers.next().unwrap())
+}
+
+#[test]
+fn positions_by_amplitudes_of_modes() {
+    let text = of_modes("A1 0.6 0.0\nA2 -0.2 0.0\n");
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+    let p = project(&text);
+    let expected = [0.33333 - 0.02, 0.66667 - 0.06, 0.382 + 0.03 - 0.04];
+    let oxygen = place(&p, "O").into_iter().zip(expected);
+    for (a, b) in oxygen.chain([(place(&p, "Zn")[2], 0.06)]) {
+        assert!((a - b).abs() < 1.0e-9, "{a} for {b}");
+    }
+    assert!(p.notes().contains("no atom is called X"), "{}", p.notes());
+    assert!(!p.has("Hexagonal/O/z"));
+}
+
+#[test]
+fn refined_amplitudes_become_coordinates() {
+    let zinc = " 1 Zn G1 0.0 0.0 0.1 1.0\n";
+    let modes = of_modes("A1 0.6 131.0\nA2 -0.2 191.0\n");
+    let p = project(&with(&modes, zinc, &zinc.replace("0.1", "0.0")));
+    // The third coordinate moves with both amplitudes and is the only one with the first.
+    assert!(p.is_free("Hexagonal/O/y") && p.is_free("Hexagonal/O/z"));
+    let (master, factor) = p.tie("Hexagonal/O/x");
+    assert_eq!(master, "Hexagonal/O/y");
+    assert!((factor - 1.0 / 3.0).abs() < 1.0e-5, "{factor}");
+    assert!(p.entry("Hexagonal/O/z").get("max").is_none());
+
+    // With the zinc it is a sum of two others.
+    let reason = refusal(&modes);
+    assert!(reason.contains("add in a value"), "{reason}");
+    let p = dropping(&modes);
+    assert!(p.is_free("Hexagonal/Zn/z") && !p.has("Hexagonal/O/z"));
+}
+
+#[test]
+fn a_codeword_that_an_amplitude_and_another_value_share_is_dropped() {
+    let modes = of_modes("A1 0.6 41.0\nA2 -0.2 0.0\n");
+    let reason = refusal(&modes);
+    assert!(reason.contains("of an amplitude"), "{reason}");
+}
+
 fn background(kind: &str, rows: &str) -> Project {
     project(&with_background(kind, rows))
 }
@@ -812,9 +920,17 @@ fn lengths_of_our_table_are_noted_and_the_disputed_ones_named() {
     let neutrons = with(&neutrons, "-0.03000   31.0", " 0.00000    0.0");
     let notes = project(&neutrons).notes();
     assert!(notes.contains("may differ from those of the program that wrote the control file"));
-    assert!(!notes.contains("measured as"));
-    let holmium = project(&with(&neutrons, "Zn      ZN  ", "Zn      HO  ")).notes();
-    assert!(holmium.contains("Ho: measured as 8.44(3) fm"));
+    assert!(!notes.contains("the engine takes"));
+    for (kind, own) in [
+        ("HO  ", "Ho: the engine takes 8.44 ± 0.03 fm"),
+        ("AU  ", "Au: the engine takes 7.9 ± 0.07 fm"),
+    ] {
+        let named = project(&with(&neutrons, "Zn      ZN  ", &format!("Zn      {kind}"))).notes();
+        assert!(named.contains(own), "{named}");
+        assert!(!named.contains("wavelength and has"));
+    }
+    let samarium = project(&with(&neutrons, "Zn      ZN  ", "Zn      SM  ")).notes();
+    assert!(samarium.contains("varies with the wavelength"));
 }
 
 /// Polarization factor at 2θ = 0 with the monochromator of the fixture.
@@ -1425,6 +1541,78 @@ fn two_readings_at_one_angle() {
     let bare = twice.replace(" 1\n", "\n").replace(" 2\n", "\n");
     assert!(of(SINGLE, &bare).err().unwrap().contains("twice"));
     assert!(Data::parse_background("title\n20 5\n21 6\n21 7\n").is_err());
+}
+
+#[test]
+fn points_beyond_the_range_of_the_control_file_stay() {
+    let data = "10.0 5 1\n50.0 6 1\n100.0 7 1\n170.0 8 1\n";
+    let given = Input {
+        data: Some(Data::parse(&format!("a\nb\nc\nd\ne\nf\n{data}"), 10).unwrap()),
+        ..Input::default()
+    };
+    let project = supplied(SINGLE, &given, &Options::default()).unwrap();
+    let written = &project
+        .conversion
+        .files
+        .iter()
+        .find(|f| f.0.ends_with(".xye"))
+        .unwrap()
+        .1;
+    for line in ["10.000000 ", "170.000000 "] {
+        assert!(written.lines().any(|l| l.starts_with(line)), "{line}");
+    }
+}
+
+#[test]
+fn banks_of_constant_steps() {
+    let x = vec![5.0, 5.1, 5.2];
+    let bank = |rest: &str| format!("title\nBANK 1 3 1 CONST 500.0 10.0 0 0 {rest}\n");
+    let esd = format!("{}     100      10     -20     4.5      30\n", bank("ESD"));
+    let expected = [x.clone(), vec![100.0, -20.0, 30.0], vec![100.0, 20.25, 0.0]];
+    assert_eq!(scan(&esd, 12), expected);
+    let std = " 2   100     200 4     0\n";
+    let expected = [x, vec![100.0, 200.0, 1.0], vec![50.0, 200.0, 0.25]];
+    assert_eq!(scan(&format!("{}{std}", bank("STD")), 12), expected);
+    assert_eq!(scan(&format!("{}{std}", bank("")), 12), expected);
+
+    let refused = |text: &str| Data::parse(text, 12).unwrap_err().to_string();
+    assert!(refused(&esd.replace("BANK", "bank")).contains("BANK"));
+    assert!(refused(&esd.replace(" 3 1 ", " 4 1 ")).contains("announces 4"));
+    assert!(refused(&esd.replace("ESD", "FXYE")).contains("FXYE"));
+    assert!(refused(&esd.replace("CONST", "RALF")).contains("RALF"));
+    assert!(refused(&esd.replace("500.0", "18000.0")).contains("beyond 180"));
+    assert!(refused(&format!("{esd}{esd}")).contains("several banks"));
+}
+
+#[test]
+fn banks_with_their_times() {
+    let line = "   32000    4.0  2.0   32064    8.0  4.0   32192    6.0  2.0\n";
+    let text = format!("title\nBANK 1 3 1 RALF 32000 64 32192 0.002 ALT\n{line}");
+    let [x, y, variance] = scan(&text, 12);
+    assert_eq!(x, [1000.0, 1002.0]);
+    assert_eq!(y, [2000.0, 2000.0]);
+    assert_eq!(variance, [1.0e6, 1.0e6]);
+    let same = text.replace("RALF", "CONST");
+    assert_eq!(scan(&same, 12)[1], [4.0, 8.0, 6.0]);
+    let no_points = "   32000  40000  200   32064  80000  400   32192  60000  200\n";
+    let [_, y, variance] = scan(&same.replace(line, no_points), 12);
+    assert_eq!(y, [4.0, 8.0, 6.0]);
+    assert_eq!(variance, [4.0, 16.0, 4.0]);
+    let refused = |text: &str| Data::parse(text, 12).unwrap_err().to_string();
+    assert!(refused(&text.replace("32064", "32000")).contains("do not increase"));
+    assert!(refused(&text.replace("RALF", "SLOG")).contains("SLOG"));
+
+    let given = Input {
+        data: Some(Data::parse(&same, 12).unwrap()),
+        ..Input::default()
+    };
+    let gsas = with(
+        SINGLE,
+        "   0   0   0   1   0   0   0   0   0   1   0",
+        "   0   0   0   1   0   0   0   0   0   1  12",
+    );
+    let error = supplied(&gsas, &given, &Options::default()).err().unwrap();
+    assert!(error.contains("times of flight"), "{error}");
 }
 
 #[test]

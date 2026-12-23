@@ -10,14 +10,17 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use hrpd_engine::{Experiment, Found, Member, Params, State};
+use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
+use hrpd_project::beside::{self, Seen};
 use hrpd_project::control::{Beside, Options};
 use hrpd_project::create::New;
+use hrpd_project::instrument::Given;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
-    Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search, Sequence,
-    Snapshot, guarded,
+    Author, Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search,
+    Sequence, Snapshot, azint, guarded,
 };
 use serde_json::Value;
 
@@ -47,6 +50,8 @@ pub enum Action {
     },
     Undo,
     Redo,
+    /// Back to the last thing that a person did. A job of an AI that runs is cancelled.
+    UndoAi,
     Refine(Method),
     /// Frees parameters and refines.
     Stage(Vec<(String, State)>, Method),
@@ -56,6 +61,12 @@ pub enum Action {
     New(Box<New>),
     Save(PathBuf),
     Pcr(Pcr),
+    /// The values from a file onto a pattern.
+    Instrument {
+        given: Box<Given>,
+        path: PathBuf,
+        pattern: String,
+    },
     Export(Export, PathBuf),
     Serve(u16),
     StopServing,
@@ -71,9 +82,18 @@ pub struct Pcr {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Export {
     Report,
-    Curves { pattern: String },
-    Data { pattern: String },
-    Structure { pattern: String, phase: String },
+    Curves {
+        pattern: String,
+    },
+    Data {
+        pattern: String,
+    },
+    Structure {
+        pattern: String,
+        phase: String,
+    },
+    /// PNG or SVG, by the name of the file.
+    Plot(Plot),
 }
 
 /// Where an answer is shown.
@@ -112,7 +132,19 @@ pub struct View {
     pub sequence: Option<JobStatus>,
     pub search: Option<JobStatus>,
     pub unsaved: bool,
+    pub beside: beside::Beside,
+    /// `None` if a person had the last word.
+    pub theirs: Option<Arc<Theirs>>,
     handle: Option<Arc<Job>>,
+}
+
+/// What an AI changed since a person last did something.
+pub struct Theirs {
+    /// How the person left it.
+    pub before: Arc<Snapshot>,
+    pub names: BTreeSet<String>,
+    /// Whether anything beside the parameters changed.
+    pub model: bool,
 }
 
 impl View {
@@ -240,6 +272,8 @@ impl Shared {
 
 enum Wake {
     Changed,
+    /// For what the window tells, as it must not wait for the project itself.
+    Do(Box<dyn FnOnce(&Project) + Send>),
     Stop,
 }
 
@@ -382,6 +416,25 @@ impl Session {
         }
     }
 
+    fn tell(&self, act: impl FnOnce(&Project) + Send + 'static) {
+        // The watcher only ends with this session.
+        let _ = self.wake.send(Wake::Do(Box::new(act)));
+    }
+
+    pub fn look(&self, seen: Seen) {
+        self.tell(move |project| {
+            let _ = project.execute(Command::Focus(seen));
+        });
+    }
+
+    pub fn read_only(&self, on: bool) {
+        self.tell(move |project| project.set_read_only(on));
+    }
+
+    pub fn point_at_nothing(&self) {
+        self.tell(Project::point_at_nothing);
+    }
+
     pub fn cancel(&self) {
         if let Some(job) = &self.view().handle {
             job.cancel();
@@ -445,10 +498,18 @@ fn look(project: &Project, before: Option<&View>) -> View {
     let same = before.filter(|before| {
         before.history.len() == history.len() && Arc::ptr_eq(&before.snapshot, &snapshot)
     });
-    let (lines, rows) = match same {
+    let (lines, mut rows) = match same {
         Some(before) => (before.lines.clone(), before.rows.clone()),
         None => (table::lines(&history), table::rows(&history)),
     };
+    let beside = project.beside();
+    let theirs = match same.filter(|before| before.beside.touched == beside.touched) {
+        Some(before) => before.theirs.clone(),
+        None => theirs(&history, beside.touched).map(Arc::new),
+    };
+    for row in &mut rows {
+        row.by_ai = (theirs.as_ref()).is_some_and(|theirs| theirs.names.contains(&row.name));
+    }
     let unsaved = project.unsaved();
     let handle = project.job();
     let last = |kind| project.last(kind).map(|job| job.status());
@@ -462,13 +523,28 @@ fn look(project: &Project, before: Option<&View>) -> View {
         sequence: last(Kind::Sequence),
         search: last(Kind::Search),
         unsaved,
+        beside,
+        theirs,
         handle,
     }
 }
 
+fn theirs(history: &[Arc<Snapshot>], touched: u64) -> Option<Theirs> {
+    let before = history.iter().find(|s| s.revision == touched)?;
+    let current = history.last()?;
+    let names = current.parameters_since(before);
+    let model = beside::model_set_since(history, touched);
+    (model || !names.is_empty()).then(|| Theirs {
+        before: Arc::clone(before),
+        names,
+        model,
+    })
+}
+
 fn watch(project: &Project, shared: &Shared, woken: &Receiver<Wake>) {
+    let mut running = shared.refresh(project);
     loop {
-        let next = match shared.refresh(project) {
+        let next = match running {
             true => woken.recv_timeout(POLL),
             false => woken.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
@@ -476,14 +552,24 @@ fn watch(project: &Project, shared: &Shared, woken: &Receiver<Wake>) {
             Ok(Wake::Changed) => {
                 // One look is enough for all that has come meanwhile.
                 while let Ok(more) = woken.try_recv() {
-                    if let Wake::Stop = more {
-                        return;
+                    match more {
+                        Wake::Changed => {}
+                        Wake::Do(act) => act(project),
+                        Wake::Stop => return,
                     }
+                }
+            }
+            Ok(Wake::Do(act)) => {
+                act(project);
+                // What it changes for the window comes as a change.
+                if !running {
+                    continue;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => return,
         }
+        running = shared.refresh(project);
     }
 }
 
@@ -629,6 +715,16 @@ impl Worker {
     fn change(&mut self, commands: Vec<Command>, caller: Caller) -> Result<Done, String> {
         let count = commands.len() as u64;
         let anew = commands.iter().any(view::makes_parameters_anew);
+        let loaded = commands.iter().filter_map(|command| match command {
+            Command::LoadData {
+                pattern,
+                path,
+                frame,
+                ..
+            } => Some((pattern.clone(), path.clone(), *frame)),
+            _ => None,
+        });
+        let loaded: Vec<_> = loaded.collect();
         let changed = self.project.change(caller, commands).map_err(words)?;
         let last = changed.revision;
         self.own.extend(last + 1 - count..=last);
@@ -637,11 +733,39 @@ impl Worker {
             let before = view::shown(&self.project, Some(last - count))?;
             done.notes = changed.lost_ties(&before);
         }
+        for (pattern, path, frame) in loaded {
+            let mut patterns = changed.experiment.patterns.iter();
+            if let Some(own) = patterns.find(|own| own.name == pattern) {
+                done.notes.extend(azint::notes(&path, frame, &own.setup));
+            }
+        }
         Ok(done)
     }
 
     fn step(&mut self, command: Command, base: u64) -> Result<(), String> {
         let made = self.project.execute_as(self.caller(base), command);
+        if let Reply::Snapshot(snapshot) = made.map_err(words)? {
+            self.own.insert(snapshot.revision);
+        }
+        Ok(())
+    }
+
+    fn undo_ai(&mut self) -> Result<(), String> {
+        let job = self.project.job();
+        let theirs = job.filter(|job| job.author() == Author::Ai && job.status().end.is_none());
+        if let Some(job) = theirs {
+            job.cancel();
+            let _ = job.wait();
+        }
+        let revision = self.project.beside().touched;
+        if revision == self.project.snapshot().revision {
+            return Err("there is nothing of an AI to undo".into());
+        }
+        // Whatever the AI did meanwhile goes as well.
+        let caller = Caller::default();
+        let made = self
+            .project
+            .execute_as(caller, Command::Restore { revision });
         if let Reply::Snapshot(snapshot) = made.map_err(words)? {
             self.own.insert(snapshot.revision);
         }
@@ -675,6 +799,7 @@ impl Worker {
             }
             Action::Undo => self.step(Command::Undo, base)?,
             Action::Redo => self.step(Command::Redo, base)?,
+            Action::UndoAi => self.undo_ai()?,
             Action::Refine(method) => return self.start(Command::Refine { method }, base),
             Action::Stage(states, method) => {
                 let states = states.into_iter();
@@ -696,9 +821,21 @@ impl Worker {
                 return Ok(said(format!("saved {}", path.display())));
             }
             Action::Pcr(pcr) => return self.pcr(pcr, base),
+            Action::Instrument {
+                given,
+                path,
+                pattern,
+            } => {
+                let commands = given.commands(&self.project.snapshot(), &pattern)?;
+                self.change(commands, self.caller(base))?;
+                return Ok(Done {
+                    notes: given.notes,
+                    ..said(format!("took the instrument of {}", path.display()))
+                });
+            }
             Action::Export(export, path) => {
-                let text = self.exported(&export)?;
-                std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+                let file = self.exported(&export, &path)?;
+                std::fs::write(&path, file).map_err(|e| format!("{}: {e}", path.display()))?;
                 return Ok(said(format!("wrote {}", path.display())));
             }
             Action::Serve(port) => {
@@ -751,7 +888,8 @@ impl Worker {
         is_project: bool,
     ) -> Result<Done, String> {
         let search = opened.search.unwrap_or_default();
-        let (form, notes) = Form::of(search, &opened.project.snapshot());
+        let (form, mut notes) = Form::of(search, &opened.project.snapshot());
+        notes.extend(opened.notes);
         let taken = (self.project).take_over(self.caller(base), &opened.project, true);
         let revision = taken.map_err(words)?.revision;
         self.own.clear();
@@ -811,9 +949,13 @@ impl Worker {
         })
     }
 
-    fn exported(&self, export: &Export) -> Result<String, String> {
+    fn exported(&self, export: &Export, path: &Path) -> Result<Vec<u8>, String> {
         let snapshot = self.project.snapshot();
-        match export {
+        let text = match export {
+            Export::Plot(plot) => {
+                let picture = picture(&self.project, plot, Format::of(path)?)?;
+                return Ok(picture.file);
+            }
             Export::Report => view::report_text(&self.project, None),
             Export::Curves { pattern } => {
                 view::curves_text(&self.project, &snapshot, Some(pattern))
@@ -822,7 +964,8 @@ impl Worker {
             Export::Structure { pattern, phase } => {
                 view::structure(&snapshot, Some(pattern), Some(phase))
             }
-        }
+        };
+        text.map(String::into_bytes)
     }
 
     fn serve(&mut self, port: u16, token: String) -> Result<(), String> {

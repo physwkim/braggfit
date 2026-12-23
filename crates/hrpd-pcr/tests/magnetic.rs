@@ -1054,22 +1054,127 @@ fn nuclei_and_moments_in_one_phase() {
     assert_eq!(listed.sites().len(), 1);
 }
 
-/// The sign of each operator of the symbol: the order of more than two is the program's own.
+/// The signs go to the operators in the order in which the program lists those of the symbol, the
+/// last to the inversion.
 #[test]
 fn signs_of_time_reversal() {
-    let project = project(&mixed("1 -1", ""));
-    let modes = project.sites()[0]["modes"].as_array().unwrap();
-    let last = |mode: &toml::Value| {
-        let amplitudes = mode["amplitudes"][1].as_array().unwrap();
-        amplitudes.iter().map(|v| number(&v[0])).collect::<Vec<_>>()
+    let text = |symbol: &str, signs: &str, b: &str, angles: &str| {
+        let text = mixed(signs, "").replace("P 1 21 1  ", &format!("{symbol:<10}"));
+        let text = text
+            .replace("Moments", "Others")
+            .replace("Nuclei", "Moments");
+        let text = text.replace(" 2.0 0.0 1.0 0.0", " 2.0 1.5 1.0 0.0");
+        text.replacen("7.400000", b, 1).replacen(CELL, angles, 1)
     };
-    let along: Vec<Vec<f64>> = modes.iter().map(last).collect();
-    // −1 times the turn of an axial vector by the twofold axis along b.
-    assert!(along.contains(&vec![1.0, 0.0, 0.0]), "{along:?}");
-    assert!(along.contains(&vec![0.0, 0.0, 1.0]), "{along:?}");
-    let many = mixed("1 1 1 -1", "").replace("P 1 21 1  ", "P 21 21 21");
-    let many = many.replace(CELL, "90.000000  90.000000  90.000000");
-    let reason = refusal(&many);
+    let check = |symbol, signs, b, angles, operators: &[Operator]| {
+        let project = project(&text(symbol, signs, b, angles));
+        for q in NODES {
+            same(
+                project.sum(0, q),
+                program(operators, [[2.0, 1.5, 1.0], [0.0; 3]], 0.0, q),
+            );
+        }
+    };
+    let turned = |position, moment| Operator {
+        position,
+        moment,
+        phase: 0.0,
+    };
+    let square = "90.000000  90.000000  90.000000";
+    let hexagonal = "90.000000  90.000000 120.000000";
+    let same_moment = || diagonal("x,y,z", [1.0; 3], 0.0);
+    check(
+        "P 1 21 1",
+        "1 -1",
+        "7.400000",
+        CELL,
+        &[
+            same_moment(),
+            diagonal("-x,y+1/2,-z", [1.0, -1.0, 1.0], 0.0),
+        ],
+    );
+    // Axes along z, y and x.
+    check(
+        "P 21 21 21",
+        "1 1 -1 -1",
+        "7.400000",
+        square,
+        &[
+            same_moment(),
+            diagonal("-x+1/2,-y,z+1/2", [-1.0, -1.0, 1.0], 0.0),
+            diagonal("-x,y+1/2,-z+1/2", [1.0, -1.0, 1.0], 0.0),
+            diagonal("x+1/2,-y+1/2,-z", [-1.0, 1.0, 1.0], 0.0),
+        ],
+    );
+    // Another setting: along z, x and y; the inversion turns the moment round.
+    check(
+        "P b n m",
+        "1 -1 1 -1 -1",
+        "7.400000",
+        square,
+        &[
+            same_moment(),
+            diagonal("-x,-y,z+1/2", [1.0, 1.0, -1.0], 0.0),
+            diagonal("x+1/2,-y+1/2,-z", [1.0, -1.0, -1.0], 0.0),
+            diagonal("-x+1/2,y+1/2,-z+1/2", [1.0, -1.0, 1.0], 0.0),
+            diagonal("-x,-y,-z", [-1.0; 3], 0.0),
+            diagonal("x,y,-z+1/2", [-1.0, -1.0, 1.0], 0.0),
+            diagonal("-x+1/2,y+1/2,z", [-1.0, 1.0, 1.0], 0.0),
+            diagonal("x+1/2,-y+1/2,z+1/2", [-1.0, 1.0, -1.0], 0.0),
+        ],
+    );
+    check(
+        "P 41",
+        "1 1 -1 -1",
+        "5.200000",
+        square,
+        &[
+            same_moment(),
+            diagonal("-x,-y,z+1/2", [-1.0, -1.0, 1.0], 0.0),
+            turned(
+                "-y,x,z+1/4",
+                [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            ),
+            turned(
+                "y,-x,z+3/4",
+                [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            ),
+        ],
+    );
+    // Without the inversion the turns come before the rest.
+    check(
+        "P -6",
+        "1 1 1 -1 -1 -1",
+        "5.200000",
+        hexagonal,
+        &[
+            same_moment(),
+            turned(
+                "-y,x-y,z",
+                [[0.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 0.0, 1.0]],
+            ),
+            turned(
+                "-x+y,-x,z",
+                [[-1.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            ),
+            diagonal("x,y,-z", [1.0, 1.0, -1.0], 0.0),
+            turned(
+                "-y,x-y,-z",
+                [[0.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
+            ),
+            turned(
+                "-x+y,-x,-z",
+                [[-1.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            ),
+        ],
+    );
+
+    let refused = |symbol, signs, b| refusal(&text(symbol, signs, b, square));
+    let reason = refused("P 21 21 21", "1 1 1 -1", "7.400000");
+    assert!(reason.contains("do not form a group"), "{reason}");
+    let reason = refused("P 21 21 21", "1 1 -1", "7.400000");
+    assert!(reason.contains("3 signs for 4"), "{reason}");
+    let reason = refused("F 4/m m m", "1 1 1 1 -1 -1 -1 -1 1", "5.200000");
     assert!(reason.contains("order"), "{reason}");
 }
 
@@ -1162,7 +1267,7 @@ fn what_has_no_counterpart_is_refused() {
         let error = Pcr::parse(&with(MOMENTS, changes)).unwrap_err();
         error.to_string()
     };
-    for jbt in [-5, 6, -6, 15] {
+    for jbt in [-5, 15] {
         let reason = reasons(&[(HEADER, &control(jbt, -1, 1, 1))]);
         assert!(reason.contains("Jbt"), "{reason}");
     }
@@ -1268,12 +1373,159 @@ fn spherical_components_beside_nuclei() {
 }
 
 #[test]
-fn a_magnetic_space_group_without_its_operators_is_refused() {
-    let (head, _) = GROUP.split_once("! Nsym").unwrap();
-    let reason = Pcr::parse(&of_group(head)).unwrap_err().to_string();
-    assert!(reason.contains("without its operators"), "{reason}");
+fn an_operator_of_a_magnetic_space_group_needs_its_sign() {
     let reason = refusal(&of_group(&GROUP.replace("-x,-y,-z,-1", "-x,-y,-z")));
     assert!(reason.contains("1 or -1"), "{reason}");
+}
+
+fn by_symbol(symbol: &str, to_standard: &str) -> String {
+    of_group(&format!(
+        "{symbol}  number: 0.0     <--Magnetic Space group symbol\n\
+         Transform to standard: {to_standard}  <--Basis transformation\n"
+    ))
+}
+
+/// Written out by hand from the general positions of P 1 21/c 1.
+#[test]
+fn a_magnetic_space_group_by_its_symbol() {
+    let listed = |counts: &str, more: &str| {
+        let lines = format!("P1  number: 1.1  <--Magnetic Space group symbol\n{counts}\n{more}");
+        project(&of_group(&lines))
+    };
+    let cases = [
+        (
+            by_symbol("P2_1'/c'", "a,b,c;0,0,0"),
+            listed(
+                "4 1 0 0",
+                " 1 x,y,z,+1\n 2 -x,y+1/2,-z+1/2,-1\n 3 -x,-y,-z,+1\n 4 x,-y+1/2,z+1/2,-1\n",
+            ),
+        ),
+        (
+            by_symbol("P2_1'/c'", "c,-b,a;0,1/4,0"),
+            listed(
+                "4 1 0 0",
+                " 1 x,y,z,+1\n 2 -x+1/2,y+1/2,-z,-1\n 3 -x,-y+1/2,-z,+1\n 4 x+1/2,-y,z,-1\n",
+            ),
+        ),
+        (
+            by_symbol("P_a2_1/c", "a,b,c;0,0,0"),
+            listed(
+                "4 1 0 1",
+                " 0.5 0.0 0.0\n 1 x,y,z,+1\n 2 -x,y+1/2,-z+1/2,+1\n 3 -x,-y,-z,+1\n \
+                 4 x,-y+1/2,z+1/2,+1\n",
+            ),
+        ),
+    ];
+    for (symbol, listed) in cases {
+        let pcr = Pcr::parse(&symbol).unwrap().pcr;
+        assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+        let symbol = project(&symbol);
+        for h in NODES.into_iter().chain([[1.0, 1.0, 1.0], [1.0, 2.0, 0.0]]) {
+            same(symbol.sum(0, h), listed.sum(0, h));
+        }
+        let scale = "Nuclei/scale";
+        assert!((symbol.value(scale) / listed.value(scale) - 1.0).abs() < 1.0e-12);
+    }
+}
+
+#[test]
+fn a_magnetic_space_group_that_the_file_does_not_settle_is_refused() {
+    let reason = refusal(&by_symbol("P2_1'/q'", "a,b,c;0,0,0"));
+    assert!(reason.contains("not a symbol"), "{reason}");
+    let reason = refusal(&of_group("P2_1'/c'  <--Magnetic Space group symbol\n"));
+    assert!(reason.contains("Transform to standard"), "{reason}");
+    let reason = refusal(&by_symbol("P2_1'/c'", "a,b,2c;0,0,0"));
+    assert!(reason.contains("not a translation"), "{reason}");
+}
+
+const MODE_LINES: &str = "M_MODES 3
+ 1 Fe mG1+ 0.2 0.0 0.1 0.5
+ 2 Fe mG1+ 0.0 0.1 0.0 2.0
+ 2 Co mG1+ 0.0 0.1 0.0 2.0
+MA_MODES 2
+Max_Amplitude 9.0
+";
+
+/// The phase with moments by amplitudes of two modes beside a moment of the atom's own.
+fn of_modes(amplitudes: &str, commands: &str) -> String {
+    let text = of_group(GROUP);
+    let text = with(
+        &text,
+        &[
+            (" 10   0  2   0", " -6   0  2   0"),
+            (" 2.0 0.0 1.0 0.0", " 0.3 0.0 0.0 0.0"),
+        ],
+    );
+    let end = text.find("!  Scale  ").unwrap();
+    let text = [&text[..end], MODE_LINES, amplitudes, &text[end..]].concat();
+    if commands.is_empty() {
+        return text;
+    }
+    let commands = format!("\nNuclei\nCOMMANDS\n{commands}END COMMANDS\n");
+    with(&text, &[("\nNuclei\n", &commands)])
+}
+
+fn moments(project: &Project) -> [f64; 3] {
+    [1, 2, 3].map(|i| {
+        let name = format!("Nuclei/Fe/c{i}");
+        project
+            .parameters()
+            .get(&name)
+            .map_or(0.0, |entry| number(&entry["value"]))
+    })
+}
+
+fn close(a: [f64; 3], b: [f64; 3]) {
+    for (a, b) in a.into_iter().zip(b) {
+        assert!((a - b).abs() < 1.0e-9, "{a} for {b}");
+    }
+}
+
+#[test]
+fn moments_by_amplitudes_of_modes() {
+    let text = of_modes(" A1 3.0 0.0\n A2 -0.4 0.0\n", "");
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+
+    let along = [
+        0.3 + 3.0 * 0.2 * 0.5 * 5.2,
+        -0.4 * 0.1 * 2.0 * 7.4,
+        3.0 * 0.1 * 0.5 * 6.1,
+    ];
+    let modes = project(&text);
+    let record = format!(" {:?} {:?} {:?} 0.0", along[0], along[1], along[2]);
+    let plain = project(&with(&of_group(GROUP), &[(" 2.0 0.0 1.0 0.0", &record)]));
+    for h in NODES {
+        same(modes.sum(0, h), plain.sum(0, h));
+    }
+    close(moments(&modes), along);
+}
+
+/// The vector has a length of one in the reference cell, whatever its coefficient.
+#[test]
+fn a_reference_cell_sets_the_length_of_magnetic_modes() {
+    let cell = "reference_cell 5.0 8.0 6.0 90.0 100.0 90.0\n";
+    let project = project(&of_modes(" A1 3.0 0.0\n A2 -0.4 0.0\n", cell));
+    let long = (1.0 + 0.36 + 2.0 * 0.6 * 100.0_f64.to_radians().cos()).sqrt();
+    let expected = [
+        0.3 + 3.0 * 0.2 / long * 5.2,
+        -0.4 * 0.1 / 0.8 * 7.4,
+        3.0 * 0.1 / long * 6.1,
+    ];
+    close(moments(&project), expected);
+}
+
+#[test]
+fn a_refined_magnetic_amplitude_moves_the_components_together() {
+    let project = project(&of_modes(" A1 3.0 91.0\n A2 -0.4 0.0\n", ""));
+    let is_free = |name: &str| project.entry(name).get("refine").is_some();
+    assert!(is_free("Nuclei/Fe/c1") && !is_free("Nuclei/Fe/c2"));
+    let (master, factor, offset) = project.tie("Nuclei/Fe/c3");
+    assert_eq!(master, "{Nuclei/Fe/c1}");
+    let ratio = 0.1 * 6.1 / (0.2 * 5.2);
+    assert!((factor - ratio).abs() < 1.0e-5, "{factor}");
+    let [first, _, third] = moments(&project);
+    assert!((ratio * first + offset - third).abs() < 1.0e-5, "{offset}");
 }
 
 /// Without propagation vector and with `restraints` of moments.

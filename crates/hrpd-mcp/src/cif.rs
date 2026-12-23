@@ -145,16 +145,34 @@ fn orbits(phase: &Phase) -> Result<Vec<usize>, String> {
         .collect()
 }
 
+/// The Hermann-Mauguin symbol in the CIF, which says nothing of a symmetry given instead.
+fn symbol(phase: &Phase) -> Result<Option<String>, String> {
+    if !phase.symmetry().is_empty() {
+        return Ok(None);
+    }
+    let mut read = read_cif(phase)?;
+    Ok(read.metadata.remove("space_group_hm"))
+}
+
+/// Such as `P m -3 m, 48 operations`.
+pub fn space_group(phase: &Phase) -> String {
+    let count = match phase.space_group().operations().len() {
+        1 => "1 operation".to_owned(),
+        count => format!("{count} operations"),
+    };
+    match symbol(phase) {
+        Ok(Some(symbol)) => format!("{symbol}, {count}"),
+        _ => count,
+    }
+}
+
 /// `esd` takes the name of a parameter within the phase, such as `a` or `La/uiso`. Rounding may
 /// move an atom at x, 2x off its special position; all digits are written then.
 pub fn write(phase: &Phase, esd: impl Fn(&str) -> Option<f64>) -> Result<String, String> {
-    let (read, before) = (read_cif(phase)?, orbits(phase)?);
-    let symbol = read.metadata.get("space_group_hm");
-    // It names the group of the CIF that was read.
-    let symbol = symbol.filter(|_| phase.symmetry().is_empty());
+    let (symbol, before) = (symbol(phase)?, orbits(phase)?);
     let mut problem = "atoms leave their special positions".to_owned();
     for least in [0, 12] {
-        let text = block(phase, symbol.map(|symbol| &**symbol), &esd, least);
+        let text = block(phase, symbol.as_deref(), &esd, least);
         match Phase::from_cif_text(&phase.name, Arc::from(text.as_str())) {
             Ok(written) if orbits(&written)? == before => return Ok(text),
             Ok(_) => {}

@@ -15,7 +15,7 @@ use hrpd_engine::{
     SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec,
     TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
-use hrpd_io::{Intensities, Pattern};
+use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_project::magnetic::form_factor;
 use hrpd_project::{Caller, Command, Project, Reply, Search};
 use serde::de::value::MapAccessDeserializer;
@@ -356,6 +356,8 @@ struct Own<'a> {
 #[serde(deny_unknown_fields)]
 struct Data {
     file: PathBuf,
+    /// Of a file with more than one, from 1.
+    frame: Option<usize>,
     /// Needed for a pattern.
     sampling: Option<SamplingEntry>,
     /// Makes the file a list of integrated intensities; `min`, `max` and `excluded` are then
@@ -374,16 +376,23 @@ struct Data {
 }
 
 impl Data {
-    fn read(&self, directory: &Path) -> Result<Pattern, Error> {
+    fn read(&self, directory: &Path) -> Result<Loaded, Error> {
         if self.absent {
             let two_theta: Vec<f64> = (10..170).map(f64::from).collect();
-            return Ok(Pattern {
-                intensity: vec![1.0; two_theta.len()],
-                two_theta,
-                sigma: None,
+            return Ok(Loaded {
+                pattern: Pattern {
+                    intensity: vec![1.0; two_theta.len()],
+                    two_theta,
+                    sigma: None,
+                },
+                azint: None,
             });
         }
-        Ok(self.cut(Pattern::read(&directory.join(&self.file))?))
+        let read = Loaded::read(&directory.join(&self.file), self.frame)?;
+        Ok(Loaded {
+            pattern: self.cut(read.pattern),
+            ..read
+        })
     }
 
     fn cut(&self, data: Pattern) -> Pattern {
@@ -804,6 +813,10 @@ impl Instrument {
                 Err("polarization is for X-rays, not for neutrons".into())
             }
         }
+    }
+
+    fn is_bank(&self) -> bool {
+        self.time_of_flight.is_some() || self.energy_dispersive.is_some()
     }
 
     fn has_wavelength(&self) -> bool {
@@ -1300,6 +1313,7 @@ impl Input {
         }
         self.data = Some(Data {
             file: PathBuf::new(),
+            frame: None,
             sampling: Some(SamplingEntry::Point),
             intensities: None,
             min: None,
@@ -1488,8 +1502,15 @@ impl Input {
             terms.push(TermSpec::Intensities(list).build(&phases)?);
             (data, lines, radiation)
         } else {
-            let data = own.data.read(directory)?;
-            (data, instrument.lines()?, instrument.radiation()?)
+            let Loaded { pattern, azint } = own.data.read(directory)?;
+            if azint.is_some() && instrument.is_bank() {
+                return Err("the file has a pattern over angles, and the instrument is one of times or energies".into());
+            }
+            let lines = match azint.and_then(|azint| azint.wavelength) {
+                Some(wavelength) if !instrument.has_wavelength() => vec![Line::sharp(wavelength)],
+                _ => instrument.lines()?,
+            };
+            (pattern, lines, instrument.radiation()?)
         };
         let weighting = own.data.weighting;
         let ignored = weighting.is_some_and(|w| !w.takes_sigma());
@@ -1608,13 +1629,36 @@ impl Input {
         Ok(())
     }
 
+    fn every_data(&self) -> impl Iterator<Item = &Data> {
+        self.data
+            .iter()
+            .chain(self.patterns.iter().map(|p| &p.data))
+    }
+
+    /// What a person has to know about the data `project` was made of.
+    #[must_use]
+    pub fn notes(&self, directory: &Path, project: &Project) -> Vec<String> {
+        let snapshot = project.snapshot();
+        let patterns = &snapshot.experiment.patterns;
+        let mut notes = Vec::new();
+        for (member, data) in patterns.iter().zip(self.every_data()) {
+            if data.absent || data.intensities.is_some() {
+                continue;
+            }
+            let path = directory.join(&data.file);
+            for note in hrpd_project::azint::notes(&path, data.frame, &member.setup) {
+                notes.push(match patterns.len() {
+                    1 => note,
+                    _ => format!("{}: {note}", member.name),
+                });
+            }
+        }
+        notes
+    }
+
     pub fn project(&self, directory: &Path) -> Result<Project, Error> {
         let experiment = self.experiment(directory)?;
-        let own = self
-            .data
-            .iter()
-            .chain(self.patterns.iter().map(|p| &p.data));
-        let excluded = (experiment.patterns.iter().zip(own))
+        let excluded = (experiment.patterns.iter().zip(self.every_data()))
             .map(|(member, data)| (member.name.clone(), data.excluded.clone()));
         let excluded = excluded.collect();
         let project = match &self.data {

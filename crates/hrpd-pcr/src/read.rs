@@ -851,7 +851,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         Vec::new()
     };
 
-    let is_group = control.isy == 2 && control.jbt.abs() == 10;
+    let is_group = control.isy == 2 && matches!(control.jbt, 10 | -10 | -6);
     let space_group = if control.jbt.abs() == 7 {
         let (line, words) = lines.mixed("superspace group", 1)?;
         line.at(words[0].to_owned())
@@ -903,8 +903,14 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         repeat(nat, || rigid_atom(lines, &mut bodies))?
     } else {
         repeat(nat, || {
-            atom(lines, control.jbt.abs() == 10, control.jbt < 0)
+            let magnetic = matches!(control.jbt, 10 | -10 | -6);
+            atom(lines, magnetic, control.jbt == -10)
         })?
+    };
+    let modes = if control.jbt.abs() == 6 {
+        Some(modes(lines)?)
+    } else {
+        None
     };
 
     let mut contributions = Vec::new();
@@ -922,6 +928,8 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         });
     }
 
+    // With modes `Furth` is the number of their amplitudes.
+    let furth = if modes.is_some() { 0 } else { furth };
     let user = repeat(furth, || {
         let (line, words) = lines.mixed("user's parameter", 3)?;
         let numbers = split(&words[1..]);
@@ -955,6 +963,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         time_reversal,
         superspace,
         atoms,
+        modes,
         user,
         waves,
         restraints,
@@ -964,9 +973,8 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
 
 fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
     let kind = match control.jbt {
-        0 | 2 | 3 | -3 | 4 | 5 | 1 | -1 | 7 | -7 | 10 | -10 => None,
+        0 | 2 | 3 | -3 | 4 | 5 | 1 | -1 | 6 | -6 | 7 | -7 | 10 | -10 => None,
         -2 => Some("profile matching with structure factors is"),
-        6 | -6 => Some("this kind of phase, which the manual does not describe, is"),
         15 | -15 => Some("commensurate modulated structures are"),
         _ => Some("this kind of phase is"),
     };
@@ -982,7 +990,16 @@ fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
             ),
         ));
     }
-    let moments = matches!(control.jbt.abs(), 1 | 5 | 7 | 10);
+    let of_modes = match control.jbt {
+        6 => Some(0),
+        -6 => Some(2),
+        _ => None,
+    };
+    if let Some(isy) = of_modes.filter(|isy| control.isy != *isy) {
+        let reason = format!("{}: with these modes only {isy} is supported", control.isy);
+        return Err(row.issue("Isy", reason));
+    }
+    let moments = matches!(control.jbt, 1 | -1 | 5 | -6 | 7 | -7 | 10 | -10);
     if control.isy.abs() == 2 && !moments {
         let reason = format!(
             "{}: this group without moments is not supported",
@@ -1050,12 +1067,14 @@ fn magnetic_group(lines: &mut Lines) -> Result<MagneticGroup> {
     while (lines.peek()).is_some_and(|l| ["TRANSFORM", "PARENT"].contains(&&*l.first_word())) {
         settings.push(text(lines, "setting of the magnetic space group")?);
     }
-    if let Some(line) = lines.peek()
-        && line.first_word().parse::<f64>().is_err()
-    {
-        let reason = "a magnetic space group without its operators, which the program takes from a \
-                      table of its own; a file that it has written has them";
-        return Err(Issue::new(line.number, "Isy", reason));
+    if (lines.peek()).is_some_and(|line| line.first_word().parse::<f64>().is_err()) {
+        return Ok(MagneticGroup {
+            settings,
+            cen: None,
+            centring: Vec::new(),
+            reversing: Vec::new(),
+            operators: Vec::new(),
+        });
     }
     let names = ["Nsym", "Cen", "N_Clat", "N_Ant"];
     let header = integers(lines, "line of Nsym", &names)?;
@@ -1078,14 +1097,71 @@ fn magnetic_group(lines: &mut Lines) -> Result<MagneticGroup> {
     let (centring, reversing) = (vectors(centring)?, vectors(reversing)?);
     Ok(MagneticGroup {
         settings,
-        cen: At {
+        cen: Some(At {
             line,
             item: header.item[1],
-        },
+        }),
         centring,
         reversing,
         operators: repeat(operators, || text(lines, "symmetry operator"))?,
     })
+}
+
+fn modes(lines: &mut Lines) -> Result<Modes> {
+    let mut modes = Modes::default();
+    loop {
+        let word = lines.peek().map(|line| line.first_word());
+        let (of, is_vector) = match word.as_deref() {
+            Some("V_MODES") => (&mut modes.displacive, true),
+            Some("M_MODES") => (&mut modes.magnetic, true),
+            Some("A_MODES") => (&mut modes.displacive, false),
+            Some("MA_MODES") => (&mut modes.magnetic, false),
+            _ => return Ok(modes),
+        };
+        let (line, words) = lines.mixed("number of modes", 2)?;
+        let count = parse_number(line, "number of modes", words[1])?;
+        let count = whole(line.number, "number of modes", count)?;
+        let count = usize::try_from(count).map_err(|_| {
+            let reason = format!("{count} is not a number of lines");
+            Issue::new(line.number, "number of modes", reason)
+        })?;
+        if is_vector {
+            of.modes = repeat(count, || mode(lines))?;
+            continue;
+        }
+        if (lines.peek()).is_some_and(|line| line.first_word() == "MAX_AMPLITUDE") {
+            let (line, words) = lines.mixed("Max_Amplitude", 2)?;
+            of.limit = Some(line.at(parse_number(line, "Max_Amplitude", words[1])?));
+        }
+        of.values = repeat(count, || {
+            let (line, words) = lines.mixed("amplitude", 3)?;
+            let value = parse_number(line, "amplitude", words[1])?;
+            let code = parse_number(line, "code", words[2])?;
+            Ok((words[0].to_owned(), line.at(Coded { value, code })))
+        })?;
+    }
+}
+
+fn mode(lines: &mut Lines) -> Result<At<Mode>> {
+    let (line, words) = lines.mixed("mode", 4)?;
+    let numbers = split(&words[3..]);
+    let names = ["Vx", "Vy", "Vz", "Coeff"];
+    if let Some(missing) = names.get(numbers.len()) {
+        return Err(Issue::new(
+            line.number,
+            "mode",
+            format!("{missing} is missing"),
+        ));
+    }
+    let read = |index: usize| parse_number(line, names[index], numbers[index]);
+    let number = parse_number(line, "number of the mode", words[0])?;
+    Ok(line.at(Mode {
+        number: whole(line.number, "number of the mode", number)?,
+        atom: words[1].to_owned(),
+        representation: words[2].to_owned(),
+        vector: [read(0)?, read(1)?, read(2)?],
+        factor: read(3)?,
+    }))
 }
 
 fn symmetry(lines: &mut Lines, control: &PhaseControl) -> Result<Symmetry> {
@@ -1626,15 +1702,11 @@ fn contribution(
     phase: &PhaseControl,
     sol: i32,
 ) -> Result<Contribution> {
-    if let Some(line) = lines.peek() {
-        let word = line.first_word();
-        if word.contains("MODES") {
-            return Err(Issue::new(
-                line.number,
-                word,
-                "symmetry modes are not supported",
-            ));
-        }
+    if let Some(line) = lines.peek()
+        && line.first_word().contains("MODES")
+    {
+        let reason = "symmetry modes in a phase that is not of Jbt 6 or -6";
+        return Err(Issue::new(line.number, line.first_word(), reason));
     }
     let npr = match control.item.npr {
         0 => pattern.control.item.npr,

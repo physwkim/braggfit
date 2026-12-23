@@ -142,6 +142,154 @@ fn a_change_by_a_client_appears_without_input() {
 }
 
 #[test]
+fn a_person_sees_what_an_ai_does_and_takes_it_back() {
+    let path = folder("side-by-side").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    screen.click("7 Atoms");
+    screen.settle();
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    assert!(screen.sees("has not called yet"));
+    let left = screen.session().view().snapshot.params["g/a"].value;
+
+    let seen = client.call("view_state", json!({})).unwrap();
+    assert_eq!(seen["window"]["step"], "Atoms");
+    assert_eq!(seen["window"]["pattern"], "pattern");
+    screen.click("All parameters");
+    screen.typed("g/a value", "7.5");
+    until("the field", || {
+        let seen = client.call("view_state", json!({})).unwrap();
+        (seen["window"]["parameter"] == "g/a").then_some(())
+    });
+    screen.harness.key_press(egui::Key::Escape);
+    screen.harness.run_steps(2);
+
+    let height = |s: &Screen| s.harness.state().plot.areas[0].height();
+    let before = height(&screen);
+    let base = screen.session().view().snapshot.revision;
+    let changes = json!([{ "name": "g/a", "value": 7.25 }, { "name": "g/scale", "value": 1.5 }]);
+    let change = json!({ "base_revision": base, "changes": changes });
+    client.call("set_parameters", change).unwrap();
+    screen.until("banner", |s| {
+        s.sees("AI changed 2 parameters since your last action")
+    });
+    screen.settle();
+    assert_eq!(height(&screen), before);
+    screen.click("Show");
+    screen.settle();
+    screen.picture("ai-changed");
+    assert!(screen.sees("2 of "));
+    assert_eq!(screen.harness.query_all_by_label("AI").count(), 2);
+    screen.click("What the AI did");
+    assert!(screen.sees("set_parameters"));
+
+    let changed = screen.session().view().snapshot.revision;
+    screen.click("Undo AI changes");
+    screen.until("undone", |s| s.session().view().theirs.is_none());
+    let view = screen.session().view();
+    assert_eq!(view.snapshot.params["g/a"].value, left);
+    assert_eq!(view.snapshot.revision, changed + 1);
+    assert_eq!(view.snapshot.author, Author::Human);
+    screen.settle();
+    assert!(!screen.sees("Undo AI changes"));
+}
+
+#[test]
+fn undoing_an_ai_stops_its_job_first() {
+    let path = folder("ai-job").join("p.json");
+    save(&project(8000), &path);
+    let mut screen = open(&path);
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let base = screen.session().view().snapshot.revision;
+    let changes = json!([{ "name": "g/a", "value": 4.158, "refine": true }]);
+    let change = json!({ "base_revision": base, "changes": changes });
+    let base = client.call("set_parameters", change).unwrap()["revision"].clone();
+    client
+        .call("refine", json!({ "base_revision": base }))
+        .unwrap();
+    screen.session().send(Action::UndoAi, 0, Subject::Window);
+    screen.until("undone", |s| {
+        !s.session().pending() && s.session().view().theirs.is_none()
+    });
+    let view = screen.session().view();
+    assert!(view.running().is_none());
+    assert_eq!(view.snapshot.author, Author::Human);
+}
+
+#[test]
+fn an_ai_points_and_a_person_decides_to_look() {
+    let path = folder("points").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    screen.settle();
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let revision = screen.session().view().snapshot.revision;
+    let (from, to) = screen.harness.state().range();
+    let (low, high) = (from + 0.4 * (to - from), from + 0.45 * (to - from));
+    let point = json!({
+        "pattern": "pattern", "min": low, "max": high, "words": "this peak is wider",
+    });
+    client.call("point_at", point).unwrap();
+    screen.until("words", |s| s.sees("AI: this peak is wider"));
+    screen.settle();
+    screen.picture("ai-range");
+    assert_eq!(screen.harness.state().range(), (from, to));
+    screen.click("Go there");
+    screen.settle();
+    let now = screen.harness.state().range();
+    assert!(now.0 <= low && now.1 >= high && now.1 - now.0 < 0.3 * (to - from));
+
+    let point = json!({ "parameter": "g/a", "words": "try 7.2 here" });
+    client.call("point_at", point).unwrap();
+    screen.until("words", |s| s.sees("AI: try 7.2 here"));
+    assert_eq!(screen.harness.state().side, hrpd_gui::window::Side::Ai);
+    screen.click("Go there");
+    screen.settle();
+    assert!(screen.harness.query_by_label("g/a value").is_some());
+    screen.picture("ai-parameter");
+    screen.click("Dismiss what the AI pointed at");
+    screen.until("nothing", |s| !s.sees("try 7.2 here"));
+    assert_eq!(screen.session().view().snapshot.revision, revision);
+}
+
+#[test]
+fn a_person_lets_an_ai_only_read() {
+    let path = folder("only-read").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.tool("AI client");
+    screen.click("Read only");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    assert!(screen.session().view().beside.read_only);
+    let base = screen.session().view().snapshot.revision;
+    let change = |value: f64| {
+        let changes = json!([{ "name": "g/a", "value": value }]);
+        client.call(
+            "set_parameters",
+            json!({ "base_revision": base, "changes": changes }),
+        )
+    };
+    assert!(change(7.2).unwrap_err().contains("Read only"));
+    screen.until("the refusal", |s| s.sees("refused"));
+    screen.settle();
+    screen.picture("ai-read-only");
+    screen.click("Read only");
+    screen.until("the switch", |s| !s.session().view().beside.read_only);
+    change(7.2).unwrap();
+}
+
+#[test]
 fn of_two_changes_on_one_base_the_later_is_told() {
     let path = folder("later").join("p.json");
     save(&project(800), &path);
@@ -484,7 +632,7 @@ fn a_sequence_gives_a_table_and_a_trend() {
             Some(End::Sequence { .. })
         )
     });
-    assert!(screen.sees("4 of 4 files, 3 accepted"));
+    assert!(screen.sees("4 of 4 files done, 3 accepted, none with a warning"));
     screen.click("parameter to plot");
     let shown = screen
         .harness
@@ -496,6 +644,56 @@ fn a_sequence_gives_a_table_and_a_trend() {
     assert_eq!(screen.session().view().snapshot.revision, before);
     let lines = std::fs::read_to_string(table).unwrap();
     assert!(lines.contains("c.xye"), "{lines}");
+}
+
+#[test]
+fn a_rise_of_rwp_is_marked_in_the_series() {
+    let folder = folder("rise");
+    let mut screen = open(&input(&folder));
+    steps(&mut screen);
+    let text = std::fs::read_to_string(folder.join("data.xye")).unwrap();
+    let lines: Vec<Vec<f64>> = text
+        .lines()
+        .map(|line| line.split(' ').map(|v| v.parse().unwrap()).collect())
+        .collect();
+    let middle = lines[lines.len() / 2][0];
+    let top = lines.iter().fold(0.0, |top: f64, v| top.max(v[1]));
+    let files: Vec<_> = (0..8)
+        .map(|i| {
+            let line = |v: &Vec<f64>| {
+                let foreign = (-((v[0] - middle) / 0.1).powi(2)).exp();
+                let y = v[1] + 0.02 * 1.3_f64.powi(i) * top * foreign;
+                format!("{} {y} {}\n", v[0], v[2])
+            };
+            let path = folder.join(format!("{i}.xye"));
+            std::fs::write(&path, lines.iter().map(line).collect::<String>()).unwrap();
+            path
+        })
+        .collect();
+    screen.drawer("Series");
+    screen.picks.lock().unwrap().push(files);
+    screen.click("Choose files…");
+    screen.until("files", |s| s.sees("8 chosen"));
+    screen.click("Refine all files");
+    screen.until("sequence", |s| {
+        let view = s.session().view();
+        let end = view.job.as_ref().and_then(|job| job.end.as_ref());
+        matches!(end, Some(End::Sequence { .. }))
+    });
+    let tally = screen.session().view().job.as_ref().unwrap().tally();
+    assert!(tally.risen.first().is_some_and(|first| *first > 2));
+    assert!(screen.sees(&tally.verdict(8)), "{}", tally.verdict(8));
+    assert!(screen.sees("starts here: "));
+    screen.harness.get_by_value("Rwp (%)");
+    screen.picture("rise");
+    screen.click("parameter to plot");
+    let shown = screen
+        .harness
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "g/scale");
+    shown.last().unwrap().click();
+    screen.harness.run_steps(3);
+    screen.settle();
+    screen.picture("rise-values");
 }
 
 #[test]
@@ -528,6 +726,49 @@ fn files_come_in_and_go_out() {
         let snapshot = &s.session().view().snapshot;
         snapshot.experiment.patterns[0].setup.phases.len() == 2
     });
+}
+
+#[test]
+fn the_plot_goes_out_as_it_is_seen_and_as_the_tool_draws_it() {
+    let folder = folder("plot-image");
+    let mut screen = open(&input(&folder));
+    steps(&mut screen);
+    screen.click("√ scale");
+    screen.harness.state_mut().plot.zoom(30.0, 45.0);
+    screen.harness.run_steps(3);
+    screen.settle();
+    let export = |screen: &mut Screen, file: &str| {
+        screen.pick(&folder.join(file));
+        screen.click("Export");
+        screen.click("Plot image…");
+        screen.until(file, |s| {
+            s.sees(&format!("wrote {}", folder.join(file).display()))
+        });
+        std::fs::read(folder.join(file)).unwrap()
+    };
+    screen.click("Export");
+    screen.picture("export-menu");
+    screen.click("Export");
+    let png = export(&mut screen, "window.png");
+    let svg = export(&mut screen, "window.svg");
+
+    let plot = &screen.harness.state().plot;
+    let (min, max) = plot.range();
+    let (low, high) = plot.heights().unwrap();
+    let square = |height: f64| height * height.abs();
+    let same = json!({
+        "min": min, "max": max, "square_root": true, "intensities": [square(low), square(high)],
+    });
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    for (file, own) in [("tool.png", &png), ("tool.svg", &svg)] {
+        let _ = std::fs::remove_file(folder.join(file));
+        let asked = json!({ "kind": "plot", "path": file, "plot": same });
+        client.call("export", asked).unwrap();
+        assert!(&std::fs::read(folder.join(file)).unwrap() == own, "{file}");
+    }
 }
 
 #[test]
@@ -959,7 +1200,6 @@ fn type_waves(size: [f32; 2]) {
     let mut screen = Screen::opened("", &path, size);
     screen.click("1 Data");
     screen.reach("Modulation of g");
-    screen.click("Modulation of g");
     let k = "wave vector k of the waves of g";
     screen.reach(k);
     screen.typed(k, "0 0 0.31");

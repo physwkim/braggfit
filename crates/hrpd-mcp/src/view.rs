@@ -1,9 +1,9 @@
 //! What a project shows, in the form that every front end gives it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation};
+use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
     Report, Snapshot, moments,
@@ -208,7 +208,12 @@ pub fn model(snapshot: &Snapshot) -> Value {
         let two_theta = &setup.data.two_theta;
         let phases = setup.phases.iter().map(|phase| {
             let atoms = phase.sites().len();
-            let mut shown = json!({ "name": phase.name, "atoms": atoms, "own_shape": phase.shape });
+            let mut shown = json!({
+                "name": phase.name,
+                "space_group": cif::space_group(phase),
+                "atoms": atoms,
+                "own_shape": phase.shape,
+            });
             if !phase.symmetry().is_empty() {
                 shown["symmetry"] = json!(phase.symmetry());
             }
@@ -550,6 +555,29 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
     Err("nothing was refined yet".into())
 }
 
+/// A phase of a pattern where the parameters have it.
+pub struct PhaseNow {
+    pub pattern: String,
+    pub name: String,
+    pub space_group: String,
+    pub cell: [f64; 6],
+    pub sites: Vec<Site>,
+}
+
+pub fn phases(snapshot: &Snapshot) -> Result<Vec<PhaseNow>, String> {
+    let all = structures(snapshot)?.into_iter();
+    let all = all.flat_map(|(pattern, phases)| {
+        phases.into_iter().map(move |phase| PhaseNow {
+            pattern: pattern.clone(),
+            space_group: cif::space_group(&phase),
+            cell: phase.cell(),
+            sites: phase.sites(),
+            name: phase.name,
+        })
+    });
+    Ok(all.collect())
+}
+
 /// The CIF of a phase, of `pattern` where the patterns do not agree on it.
 pub fn structure(
     snapshot: &Snapshot,
@@ -600,18 +628,24 @@ pub fn structure(
     one(found, phase, "phase", |(name, _)| name).map(|(_, text)| text)
 }
 
-pub fn progress(status: &JobStatus) -> Value {
-    let files = status.files.iter().map(|file| {
+/// The most files of a sequence in one answer.
+const FILES: usize = 20;
+
+/// Of a sequence at most [`FILES`] files in full, from the one numbered `first`, else the last ones.
+pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
+    let done = status.files.len();
+    let first = first.unwrap_or((done + 1).saturating_sub(FILES)).max(1);
+    let files = status.files.iter().skip(first - 1).take(FILES).map(|file| {
         let (end, fit) = match &file.end {
             FileEnd::Accepted(fit) => ("accepted", Ok(fit)),
             FileEnd::Rejected(fit) => ("rejected", Ok(fit)),
             FileEnd::Failed(reason) => ("failed", Err(reason)),
         };
-        match fit {
+        let mut own = match fit {
             Ok(fit) => {
                 let judged = Judged::new(&fit.report, &status.snapshot.experiment, Vec::new());
                 json!({
-                    "file": file.path,
+                    "file": file.item.path,
                     "end": end,
                     "verdict": judged.verdict,
                     "problems": judged.problems,
@@ -619,8 +653,24 @@ pub fn progress(status: &JobStatus) -> Value {
                     "values": judged.values,
                 })
             }
-            Err(reason) => json!({ "file": file.path, "end": end, "problems": [reason] }),
+            Err(reason) => json!({ "file": file.item.path, "end": end, "problems": [reason] }),
+        };
+        if let Some(frame) = file.item.frame {
+            own["frame"] = json!(frame);
         }
+        if !file.values.is_empty() {
+            let values = file.values.iter();
+            let values = values.map(|(quantity, value)| (quantity.to_string(), json!(value)));
+            own["from_file"] = Value::Object(values.collect());
+        }
+        let warnings = file.warnings();
+        if !warnings.is_empty() {
+            own["warnings"] = json!(warnings);
+        }
+        if !file.notes.is_empty() {
+            own["notes"] = json!(file.notes);
+        }
+        own
     });
     let files: Vec<Value> = files.collect();
     let (state, detail) = match &status.end {
@@ -657,7 +707,13 @@ pub fn progress(status: &JobStatus) -> Value {
         "chi2": status.step.as_ref().map(|step| step.chi2),
     });
     if status.file_count > 0 {
-        value["files_done"] = json!(files.len());
+        let tally = status.tally();
+        value["verdict"] = json!(tally.verdict(status.file_count));
+        value["files_done"] = json!(done);
+        value["first_file"] = json!(first);
+        value["not_accepted"] = json!(tally.not_accepted);
+        value["warned"] = json!(tally.warned);
+        value["rwp_risen"] = json!(tally.risen);
         value["file_count"] = json!(status.file_count);
         value["files"] = json!(files);
     }
@@ -669,14 +725,11 @@ pub fn progress(status: &JobStatus) -> Value {
 
 /// What differs between two snapshots.
 pub fn compare(from: &Snapshot, to: &Snapshot) -> Value {
-    let names: BTreeSet<&String> = from.params.keys().chain(to.params.keys()).collect();
     let side = |params: &Params, name: &str| {
         let param = params.get(name);
         param.map(|p| json!({ "value": p.value, "state": state(&p.state) }))
     };
-    let changes: Vec<Value> = names
-        .into_iter()
-        .filter(|name| from.params.get(*name) != to.params.get(*name))
+    let changes: Vec<Value> = (to.parameters_since(from).iter())
         .map(|name| {
             let (a, b) = (side(&from.params, name), side(&to.params, name));
             json!({ "name": name, "from": a, "to": b })

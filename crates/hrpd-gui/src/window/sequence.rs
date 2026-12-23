@@ -2,42 +2,73 @@ use std::path::PathBuf;
 
 use egui::{ComboBox, Grid, ScrollArea, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
-use hrpd_project::{End, Method, Sequence as Order, Start};
+use hrpd_project::{End, Frames, Method, RWP_FACTOR, Sequence as Order, Start};
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
 use super::desk::{Desk, colored, long_name, name};
 use super::{Purpose, Request, method_choice};
+use crate::cells;
 use crate::notation::Notation;
+use crate::picture::span;
 use crate::plot;
 use crate::runs;
 use crate::session::{Action, Subject};
 use crate::table;
 
+/// Drawn against the place in the series.
+const NUMBER: &str = "file number";
+
 pub struct Sequence {
-    pub files: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    /// In the files together.
+    patterns: usize,
+    /// Of each file with more than one, as [`Frames`] reads them.
+    frames: String,
     pub pattern: Option<String>,
     pub method: Method,
     pub start: Start,
+    /// As it is typed.
+    rwp_factor: String,
     pub table: Option<PathBuf>,
     /// Drawn against the number of the file.
     pub parameter: Option<String>,
+    /// What the files say, in place of that number.
+    pub against: Option<String>,
     trend: Plot1D,
-    drawn: Option<(u64, usize, String, Notation, bool)>,
+    drawn: Option<(u64, usize, [String; 2], Notation, bool)>,
 }
 
 impl Sequence {
     pub fn new(render: &egui_wgpu::RenderState) -> Self {
-        let mut trend = plot::new_plot(render, 3);
-        trend.set_graph_x_label("file");
+        let trend = plot::new_plot(render, 3);
         Self {
             files: Vec::new(),
+            patterns: 0,
+            frames: String::new(),
             pattern: None,
             method: Method::Rietveld,
             start: Start::Last,
+            rwp_factor: RWP_FACTOR.to_string(),
             table: None,
             parameter: None,
+            against: None,
             trend,
             drawn: None,
+        }
+    }
+
+    pub fn set_files(&mut self, files: Vec<PathBuf>) {
+        // One that cannot be read fails in its turn.
+        let counts = files.iter().map(|path| hrpd_io::frames(path).unwrap_or(1));
+        self.patterns = counts.sum();
+        self.files = files;
+    }
+
+    fn chosen_frames(&self) -> Result<Option<Frames>, String> {
+        match self.frames.trim() {
+            _ if self.patterns == self.files.len() => Ok(None),
+            "" => Ok(None),
+            text => text.parse().map(Some),
         }
     }
 
@@ -73,6 +104,18 @@ impl Sequence {
                         .on_hover_text(list.join("\n"));
                 });
                 ui.end_row();
+                if self.patterns > self.files.len() {
+                    ui.label("Frames");
+                    ui.horizontal(|ui| {
+                        let edit = egui::TextEdit::singleline(&mut self.frames);
+                        let edit = edit.hint_text("all, or 1 to 500 by 10");
+                        let response = ui.add(edit.desired_width(150.0));
+                        name(ui.ctx(), response.id, "frames of the series");
+                        let count = format!("of {}", self.patterns);
+                        ui.label(colored(count, desk.colors.muted));
+                    });
+                    ui.end_row();
+                }
                 if patterns.len() > 1 {
                     ui.label("In place of");
                     let chosen = self.pattern.clone().unwrap_or_default();
@@ -94,6 +137,14 @@ impl Sequence {
                     let last = "the last good result";
                     ui.radio_value(&mut self.start, Start::Last, last);
                     ui.radio_value(&mut self.start, Start::Initial, "the present model");
+                });
+                ui.end_row();
+                ui.label("Warn above");
+                ui.horizontal(|ui| {
+                    let edit = egui::TextEdit::singleline(&mut self.rwp_factor);
+                    let response = ui.add(edit.desired_width(40.0));
+                    name(ui.ctx(), response.id, "factor of Rwp for a warning");
+                    ui.label("times the lowest Rwp so far");
                 });
                 ui.end_row();
                 ui.label("Table");
@@ -118,16 +169,27 @@ impl Sequence {
                 });
                 ui.end_row();
             });
-        let ready = desk.view.running().is_none() && !self.files.is_empty();
-        if ui
-            .add_enabled(ready, egui::Button::new("Refine all files"))
-            .clicked()
-        {
+        let frames = self.chosen_frames();
+        let rwp_factor = cells::parse_value(&self.rwp_factor);
+        let faults = [frames.as_ref().err(), rwp_factor.as_ref().err()];
+        for reason in faults.into_iter().flatten() {
+            ui.label(colored(format!("⚠ {reason}"), desk.colors.critical));
+        }
+        let ready = desk.view.running().is_none() && !self.files.is_empty() && frames.is_ok();
+        let ready = ready && rwp_factor.is_ok();
+        if let (true, Ok(frames), Ok(rwp_factor)) = (
+            ui.add_enabled(ready, egui::Button::new("Refine all files"))
+                .clicked(),
+            frames,
+            rwp_factor,
+        ) {
             let order = Order {
                 method: self.method,
                 pattern: self.pattern.clone(),
                 files: self.files.clone(),
+                frames,
                 start: self.start,
+                rwp_factor,
                 table: self.table.clone(),
             };
             let base = desk.view.snapshot.revision;
@@ -142,12 +204,8 @@ impl Sequence {
             return;
         };
         let rows = runs::rows(job);
-        let accepted = rows.iter().filter(|row| row.accepted).count();
-        let done = format!(
-            "{} of {} files, {accepted} accepted",
-            rows.len(),
-            job.file_count
-        );
+        let tally = job.tally();
+        let done = tally.verdict(job.file_count);
         match &job.end {
             Some(End::Sequence {
                 cancelled: true, ..
@@ -165,6 +223,9 @@ impl Sequence {
                 let text = format!("⚠ {done}; the table was not written: {reason}");
                 ui.label(colored(text, desk.colors.critical));
             }
+            _ if !tally.warned.is_empty() => {
+                ui.label(colored(format!("⚠ {done}"), desk.colors.warning));
+            }
             _ => {
                 ui.label(done);
             }
@@ -174,22 +235,27 @@ impl Sequence {
         self.parameter = self.parameter.take().filter(known);
         let chosen = self.parameter.clone().or_else(|| names.first().cloned());
         let height = ui.available_height() - 28.0;
-        TableBuilder::new(ui)
-            .id_salt("files")
+        // The Rwp has a column of its own.
+        let beside = chosen.as_deref().filter(|name| *name != runs::RWP);
+        let mut table = TableBuilder::new(ui)
+            .id_salt(("files", beside.is_some()))
             .striped(true)
             .max_scroll_height(height)
             .min_scrolled_height(height)
             .auto_shrink(false)
-            .column(Column::exact(30.0))
-            .column(Column::initial(100.0).clip(true).resizable(true))
-            .column(Column::exact(58.0))
-            .column(Column::exact(58.0))
-            .column(Column::exact(90.0))
+            .column(Column::exact(24.0))
+            .column(Column::initial(88.0).clip(true).resizable(true))
+            .column(Column::exact(44.0))
+            .column(Column::exact(52.0));
+        if beside.is_some() {
+            table = table.column(Column::exact(78.0));
+        }
+        table
             .column(Column::remainder().clip(true))
             .header(20.0, |mut header| {
-                let parameter = chosen.as_deref().map(|name| desk.shown(name).name);
-                let parameter = parameter.as_deref().unwrap_or("");
-                for text in ["", "file", "Rwp %", "Chi2", parameter, ""] {
+                let fixed = ["", "file", "Rwp %", "Chi2"].map(String::from);
+                let parameter = beside.map(|name| desk.shown(name).name);
+                for text in fixed.into_iter().chain(parameter).chain([String::new()]) {
                     header.col(|ui| {
                         let text = colored(text, desk.colors.muted);
                         ui.add(egui::Label::new(text).truncate());
@@ -203,24 +269,28 @@ impl Sequence {
                     let number = |value: Option<f64>| {
                         value.map_or_else(String::new, |value| format!("{value:.2}"))
                     };
-                    let value = chosen
-                        .as_deref()
-                        .and_then(|c| runs::value(&job.files[index], c));
                     line.col(|ui| {
                         ui.label((index + 1).to_string());
                     });
                     line.col(|ui| {
                         long_name(ui, &row.name, egui::Sense::hover());
                     });
-                    let texts = [
-                        number(row.rwp_percent),
-                        number(row.chi2),
+                    line.col(|ui| {
+                        let text = egui::RichText::new(number(row.rwp_percent));
+                        let text = match row.risen {
+                            true => text.color(desk.colors.warning).strong(),
+                            false => text,
+                        };
+                        ui.add(egui::Label::new(text).truncate());
+                    });
+                    let value = beside.map(|name| {
+                        let value = runs::value(&job.files[index], name);
                         value.map_or_else(String::new, |(value, esd)| {
-                            let shown = desk.shown(chosen.as_deref().unwrap_or(""));
-                            crate::cells::value(shown.value(value), shown.esd(esd))
-                        }),
-                    ];
-                    for text in texts {
+                            let shown = desk.shown(name);
+                            cells::value(shown.value(value), shown.esd(esd))
+                        })
+                    });
+                    for text in [number(row.chi2)].into_iter().chain(value) {
                         line.col(|ui| {
                             ui.add(egui::Label::new(text).truncate());
                         });
@@ -230,6 +300,17 @@ impl Sequence {
                             let text = colored(format!("⚠ {reason}"), desk.colors.critical);
                             ui.add(egui::Label::new(text).truncate())
                                 .on_hover_text(reason);
+                        } else if !row.warnings.is_empty() {
+                            let text = format!("⚠ {}", row.warnings.join("; "));
+                            ui.add(
+                                egui::Label::new(colored(&text, desk.colors.warning)).truncate(),
+                            )
+                            .on_hover_text(row.warnings.join("\n"));
+                        } else if !row.notes.is_empty() {
+                            let notes = row.notes.join("\n");
+                            let text = colored(notes.replace('\n', "; "), desk.colors.notice);
+                            ui.add(egui::Label::new(text).truncate())
+                                .on_hover_text(notes);
                         }
                     });
                 });
@@ -255,30 +336,58 @@ impl Sequence {
                 });
             });
             name(ui.ctx(), response.response.id, "parameter to plot");
-            ui.label("against the file, with its esd");
+            ui.label("against");
+            let given = runs::given(job);
+            self.against = self.against.take().filter(|name| given.contains(name));
+            let shown = self.against.as_deref().unwrap_or(NUMBER);
+            let combo = ComboBox::from_id_salt("trend against").width(130.0);
+            let response = combo.selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.against, None, NUMBER);
+                for name in given {
+                    ui.selectable_value(&mut self.against, Some(name.clone()), name);
+                }
+            });
+            name(ui.ctx(), response.response.id, "what to plot against");
         });
-        let mut series = runs::series(job, &chosen);
+        let against = self.against.as_deref();
+        let mut series = runs::series(job, &chosen, against);
         for value in series.value.iter_mut().chain(&mut series.esd) {
             *value = shown.value(*value);
         }
         let dark = ui.visuals().dark_mode;
-        let wanted = (job.id, job.files.len(), shown.name, desk.notation, dark);
+        let names = [shown.name, against.unwrap_or(NUMBER).to_owned()];
+        let wanted = (job.id, job.files.len(), names, desk.notation, dark);
         if self.drawn.as_ref() != Some(&wanted) {
             plot::paint(&mut self.trend, desk.colors);
             self.trend.clear();
-            let color = desk.colors.observed;
-            let mut spec = CurveSpec::new(&series.file, &series.value, color);
-            spec.line_style = LineStyle::None;
-            spec.symbol = Some(Symbol::Circle);
-            spec.symbol_size = 7.0;
-            spec.y_error = Some(ErrorBars::PerPoint(series.esd.clone()));
-            self.trend.add_curve_spec(spec);
-            self.trend
-                .set_graph_x_limits(0.5, job.file_count as f64 + 0.5);
+            for (warned, color) in [(false, desk.colors.observed), (true, desk.colors.warning)] {
+                let own = series.of(warned);
+                let mut spec = CurveSpec::new(&own.at, &own.value, color);
+                spec.line_style = LineStyle::None;
+                spec.symbol = Some(match warned {
+                    true => Symbol::Triangle,
+                    false => Symbol::Circle,
+                });
+                spec.symbol_size = 7.0;
+                spec.y_error = Some(ErrorBars::PerPoint(own.esd.clone()));
+                self.trend.add_curve_spec(spec);
+            }
+            for start in &series.starts {
+                self.trend.add_x_marker(*start, desk.colors.warning);
+            }
+            let count = job.file_count as f64;
+            let width = match against {
+                None => Some((0.5, count + 0.5)),
+                Some(_) => span(&series.at),
+            };
+            if let Some((low, high)) = width {
+                self.trend.set_graph_x_limits(low, high);
+            }
             if let Some((low, high)) = runs::height(&series) {
                 self.trend.set_graph_y_limits(low, high, YAxis::Left);
             }
-            self.trend.set_graph_y_label(&wanted.2, YAxis::Left);
+            self.trend.set_graph_y_label(&wanted.2[0], YAxis::Left);
+            self.trend.set_graph_x_label(&wanted.2[1]);
             self.drawn = Some(wanted);
         }
         let size = vec2(ui.available_width(), ui.available_height().max(120.0));

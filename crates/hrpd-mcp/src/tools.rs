@@ -7,48 +7,65 @@ use hrpd_engine::{
     Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation,
     Sampling, ScatteringLength, State, TermSpec, Weighting,
 };
+use hrpd_project::beside::Target;
 use hrpd_project::control::{Beside, Options};
-use hrpd_project::create::{Instrument, New, Structure};
+use hrpd_project::create::{New, Structure};
 use hrpd_project::groups::{self, Group, group};
+use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::units::NOTE;
 use hrpd_project::{
-    Author, Caller, Command, Method, Project, ProjectError, Reply, Sequence, Snapshot, Start,
-    forms, guarded,
+    Author, Caller, Command, Frames, Method, Project, ProjectError, RWP_FACTOR, Reply, Sequence,
+    Snapshot, Start, azint, forms, guarded,
 };
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock};
-use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, schemars, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::magnetic;
 use crate::modulated;
-use crate::plot::{Figure, draw};
+use crate::plot::{Format, Plot, picture};
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::view::{
-    Entry, REACH, Together, background_parts, bodies, compare, corrections, curves, curves_text,
-    data_text, example_bodies, example_form_factors, example_restraints,
-    example_scattering_lengths, found, geometry, history, job_status, makes_parameters_anew,
-    mark_rows, matches, model, of_job, one, parts, pattern_name, progress, report_text, shapes,
-    shown, structure, terms, words,
+    Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
+    example_bodies, example_form_factors, example_restraints, example_scattering_lengths, found,
+    geometry, history, job_status, makes_parameters_anew, matches, model, one, parts, pattern_name,
+    progress, report_text, shapes, shown, structure, terms, words,
 };
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewProject {
-    /// Files of 2theta, intensity and optional sigma. Several are refined together; a series of
-    /// measurements that are fitted one by one is for run_sequence.
+    /// Files of 2theta, intensity and optional sigma, or of an area detector (NXazint1d, HDF5).
+    /// Several are refined together; a series of measurements that are fitted one by one is for
+    /// run_sequence.
     patterns: Vec<PathBuf>,
+    /// The frame of the NXazint1d files with more than one, from 1; run_sequence does the others.
+    frame: Option<usize>,
     structures: Vec<CifFile>,
-    /// Angstrom.
+    /// Angstrom. An NXazint1d file has its own; it, the radiation, the bin width and whether the
+    /// data are corrected for polarization are then taken from the file where nobody gave them.
     wavelength: Option<f64>,
     /// The values of the instrument, unless they come from `instrument_file`.
     instrument: Option<InstrumentValues>,
-    /// A file that the window or `save_instrument` wrote.
+    /// A file that the window or `save_instrument` wrote (.json), instrument parameters of GSAS-II
+    /// (.instprm) or a resolution file of FullProf (.irf). The notes say what was converted and
+    /// what was left out. Its wavelength is taken where nobody gave one.
     instrument_file: Option<PathBuf>,
+    /// Res, the number in the control file that says how to read a resolution file (.irf).
+    resolution_function: Option<i32>,
+    /// Of an instrument file with several, from 1.
+    bank: Option<usize>,
+    /// A second line such as K-alpha2: its wavelength, and its intensity over that of the first.
+    second_line: Option<[f64; 2]>,
     /// Keeps the values of the instrument in this new file, with those that are not known empty.
     save_instrument: Option<PathBuf>,
     /// Needed for data without sigma, and only used for them. Square root is for raw counts;
@@ -91,6 +108,22 @@ struct InstrumentValues {
     /// From the specimen to the detector.
     radius_mm: Option<f64>,
     capillary_radius_mm: Option<f64>,
+    /// Starting values of the peak widths.
+    widths: Option<WidthValues>,
+    /// Degrees.
+    zero: Option<f64>,
+}
+
+/// U V W are Gaussian variances in deg^2 and x (1/cos theta) and y (tan theta) Lorentzian FWHM in
+/// deg.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WidthValues {
+    u: f64,
+    v: f64,
+    w: f64,
+    x: f64,
+    y: f64,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -170,8 +203,11 @@ struct LoadData {
     base_revision: u64,
     /// Text with the columns 2θ in degrees (for a time-of-flight pattern the time in µs, for an
     /// energy-dispersive one the energy in keV), intensity and, if known, its standard
-    /// uncertainty; or a list of intensities as `intensity_list` says.
+    /// uncertainty; or an NXazint1d file (HDF5) of an area detector, whose q is converted into 2θ
+    /// with its own wavelength; or a list of intensities as `intensity_list` says.
     path: PathBuf,
+    /// Of an NXazint1d file with more than one, from 1.
+    frame: Option<usize>,
     /// The pattern whose data these replace; not needed when there is only one.
     pattern: Option<String>,
     /// Leaves out the points below this 2θ, time or energy.
@@ -252,8 +288,10 @@ enum KindName {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImportModel {
-    /// A CIF, whose structure is added as a phase, or a control file of FullProf (.pcr), which
-    /// replaces the whole model and the data.
+    /// A CIF, whose structure is added as a phase; a control file of FullProf (.pcr), which
+    /// replaces the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
+    /// resolution file of FullProf (.irf), whose wavelength, polarization, zero, widths and axial
+    /// divergence take the place of those of a pattern.
     path: PathBuf,
     /// The current revision; not needed for a PCR when no project is open.
     base_revision: Option<u64>,
@@ -271,6 +309,12 @@ struct ImportModel {
     /// PCR: leave out, with a note, what a project cannot hold, instead of refusing the file.
     #[serde(default)]
     drop_unsupported: bool,
+    /// Instrument: the name of the pattern; needed when there are several.
+    to_pattern: Option<String>,
+    /// Instrument: of a file with several, from 1.
+    bank: Option<usize>,
+    /// Resolution file: Res, the number in its control file that says how to read it.
+    resolution_function: Option<i32>,
 }
 
 /// The steps in which a refinement is usually built up. Every parameter is in one of them.
@@ -695,6 +739,14 @@ struct JobId {
     job: u64,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Progress {
+    job: u64,
+    /// Number of the first file of a sequence to show, from 1.
+    first_file: Option<usize>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Which {
@@ -707,24 +759,17 @@ struct Which {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Plot {
+struct PointAt {
+    /// Its full name, as in list_parameters.
+    parameter: Option<String>,
     /// Not needed when there is only one.
     pattern: Option<String>,
-    /// Lowest 2θ in degrees, time of flight in µs, energy in keV or number of a reflection.
+    /// Lower end of the range: 2θ in degrees, time of flight in µs, energy in keV or number of a
+    /// reflection.
     min: Option<f64>,
-    /// Highest 2θ in degrees, time of flight in µs, energy in keV or number of a reflection.
     max: Option<f64>,
-    /// Square roots of the intensities, to see weak peaks beside strong ones.
-    #[serde(default)]
-    square_root: bool,
-    /// The result of this refinement, also when it did not converge.
-    job: Option<u64>,
-    /// This snapshot. Without `job` and `revision` it is the current one.
-    revision: Option<u64>,
-    /// In pixels, 480 to 3000.
-    width: Option<u32>,
-    /// In pixels, 400 to 3000, to which the rows of the reflection marks are added.
-    height: Option<u32>,
+    /// One line, at most 200 characters.
+    words: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -756,11 +801,17 @@ struct RunSequence {
     method: MethodName,
     /// The data files, in order.
     files: Vec<PathBuf>,
+    /// Of each NXazint1d file with more than one frame: "all" (the default), "3", "2 to 9" or
+    /// "1 to 500 by 10". Each frame is fitted like a file.
+    frames: Option<String>,
     /// The pattern whose data they replace; not needed when there is only one.
     pattern: Option<String>,
     /// Where each file starts: at the result of the last accepted one, or at the current values.
     #[serde(default)]
     start: StartName,
+    /// An accepted file gets a warning if its Rwp is above the lowest before it times this; 1.5 if
+    /// left out.
+    rwp_factor: Option<f64>,
     /// Also write a CSV file with a line for each file. At the end the same values go into an
     /// HDF5 (NeXus) file beside it, whose name is in the answer.
     table: Option<PathBuf>,
@@ -797,6 +848,8 @@ struct Export {
     phase: Option<String>,
     /// For cif, xye and curves; not needed when there is only one.
     pattern: Option<String>,
+    /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
+    plot: Option<Plot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -809,6 +862,9 @@ enum Kind {
     Xye,
     /// 2θ, time, energy or number, observed, calculated, background, difference.
     Curves,
+    /// The picture that the tool plot shows; the path ends in .png, or in .svg for a drawing made of
+    /// lines and text.
+    Plot,
     /// The result, all parameters and the history as text.
     Report,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
@@ -847,6 +903,56 @@ fn caller(base: u64) -> Caller {
         author: Author::Ai,
         base: Some(base),
     }
+}
+
+/// For what does not depend on the revision.
+const ANY: Caller = Caller {
+    author: Author::Ai,
+    base: None,
+};
+
+/// What a call is about, in a few words from its arguments.
+fn about(arguments: Option<&JsonObject>) -> String {
+    fn say(value: &Value) -> Option<String> {
+        match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            Value::Array(all) => {
+                let first = say(all.first()?)?;
+                Some(match all.len() {
+                    1 => first,
+                    count => format!("{first} and {} more", count - 1),
+                })
+            }
+            Value::Object(fields) => say(fields.get("name").or(fields.get("group"))?),
+            Value::Null | Value::Bool(_) => None,
+        }
+    }
+    let Some(arguments) = arguments else {
+        return String::new();
+    };
+    let named = [
+        ("changes", ""),
+        ("parameter", ""),
+        ("name", ""),
+        ("path", ""),
+        ("files", ""),
+        ("patterns", ""),
+        ("pattern", ""),
+        ("phase", ""),
+        ("kind", ""),
+        ("method", ""),
+        ("job", "job "),
+        ("revision", "revision "),
+        ("from", "from revision "),
+        ("to", "to revision "),
+    ];
+    let said = named.iter().filter_map(|(key, before)| {
+        let text = say(arguments.get(*key)?)?;
+        Some(format!("{before}{text}"))
+    });
+    let said: Vec<String> = said.collect();
+    said.join(", ").chars().take(120).collect()
 }
 
 impl Change {
@@ -1093,88 +1199,43 @@ impl Server {
         })
     }
 
-    fn picture(&self, asked: &Plot) -> Answer {
+    fn import_instrument(&self, asked: &ImportModel, path: &Path, base: u64) -> Answer {
         let project = self.project()?;
-        let (snapshot, params, all, title) = match (asked.job, asked.revision) {
-            (Some(_), Some(_)) => return Err("give `job` or `revision`, not both".into()),
-            (Some(id), None) => {
-                let found = of_job(&job_status(&project, id)?)?;
-                let title = match found.judged.converged {
-                    true => format!("job {id}"),
-                    false => format!("job {id}, NOT CONVERGED"),
-                };
-                (found.snapshot, found.params, found.curves, title)
-            }
-            (None, revision) => {
-                let snapshot = shown(&project, revision)?;
-                let curves = curves(&project, &snapshot)?;
-                let title = format!("snapshot {}", snapshot.revision);
-                (
-                    Arc::clone(&snapshot),
-                    snapshot.params.clone(),
-                    curves,
-                    title,
-                )
-            }
+        let choice = Choice {
+            res: asked.resolution_function,
+            bank: asked.bank,
         };
-        let curves = one(all, asked.pattern.as_deref(), "pattern", |c| &c.pattern)?;
-        let ends = [
-            curves.two_theta.first().copied().unwrap_or_default(),
-            curves.two_theta.last().copied().unwrap_or_default(),
-        ];
-        let range = [
-            asked.min.unwrap_or(ends[0]).max(ends[0]),
-            asked.max.unwrap_or(ends[1]).min(ends[1]),
-        ];
-        let start = curves.two_theta.partition_point(|t| *t < range[0]);
-        let end = curves.two_theta.partition_point(|t| *t <= range[1]);
-        if range[0] >= range[1] || end < start + 2 {
-            return Err(format!(
-                "fewer than two points in this range: the pattern goes from {}",
-                curves.axis.range(ends)
-            ));
-        }
-        let size = |asked: Option<u32>, least: u32, usual: u32| {
-            let size = asked.unwrap_or(usual);
-            match (least..=3000).contains(&size) {
-                true => Ok(size),
-                false => Err(format!("{size} pixels are not within {least} to 3000")),
-            }
-        };
-        let (width, height) = (size(asked.width, 480, 1200)?, size(asked.height, 400, 760)?);
-        let members = &snapshot.experiment.patterns;
-        let rows = mark_rows(&snapshot, &params, &curves.pattern, range)?;
-        let title = match members.len() {
-            1 => title,
-            _ => format!("{}, {title}", curves.pattern),
-        };
-        let png = draw(&Figure {
-            title: &title,
-            range,
-            axis: curves.axis,
-            two_theta: &curves.two_theta[start..end],
-            observed: &curves.observed[start..end],
-            calculated: &curves.calculated[start..end],
-            background: &curves.background[start..end],
-            marks: &rows,
-            square_root: asked.square_root,
-            width,
-            height,
-        })?;
-        let words = format!(
-            "{title}: {}, {} points",
-            curves.axis.named_range(range),
-            end - start
-        );
-        let png = base64::engine::general_purpose::STANDARD.encode(png);
+        let given = Given::read(path, choice)?;
+        let snapshot = project.snapshot();
+        let pattern = one(
+            snapshot.experiment.patterns.iter().collect(),
+            asked.to_pattern.as_deref(),
+            "pattern",
+            |own| &own.name,
+        )?;
+        let commands = given.commands(&snapshot, &pattern.name)?;
+        let snapshot = project.change(caller(base), commands).map_err(words)?;
+        answer(&Changed {
+            notes: given.notes,
+            ..Changed::of(&snapshot)
+        })
+    }
+
+    fn picture(&self, asked: &Plot) -> Answer {
+        let picture = picture(&self.project()?, asked, Format::Png)?;
+        let png = base64::engine::general_purpose::STANDARD.encode(picture.file);
         Ok(CallToolResult::success(vec![
-            ContentBlock::text(words),
+            ContentBlock::text(picture.words),
             ContentBlock::image(png, "image/png"),
         ]))
     }
 
     fn write_out(&self, asked: &Export) -> Answer {
         let project = self.project()?;
+        project.may_change(ANY).map_err(words)?;
+        if asked.plot.is_some() && asked.kind != Kind::Plot {
+            return Err("`plot` is for the kind plot".into());
+        }
         if asked.kind == Kind::Project {
             if asked.revision.is_some() {
                 return Err("a project is written with its whole history, not one revision".into());
@@ -1183,17 +1244,30 @@ impl Server {
                 let request = Command::Save {
                     path: path.to_owned(),
                 };
-                match project.execute(request).map_err(words)? {
+                match project.execute_as(ANY, request).map_err(words)? {
                     Reply::Saved(snapshot) => Ok(snapshot.revision),
                     _ => unreachable!("the reply to this request"),
                 }
             })?;
             return answer(&json!({ "path": path, "revision": revision }));
         }
+        if asked.kind == Kind::Plot {
+            if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
+                return Err("say what is in a picture in `plot`".into());
+            }
+            let look = asked.plot.clone().unwrap_or_default();
+            let made = picture(&project, &look, Format::of(&asked.path)?)?;
+            let (path, ()) = self.folders.write(&asked.path, |path| {
+                std::fs::write(path, &made.file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            return answer(
+                &json!({ "path": path, "shows": made.words, "revision": made.revision }),
+            );
+        }
         let snapshot = shown(&project, asked.revision)?;
         let pattern = asked.pattern.as_deref();
         let text = match asked.kind {
-            Kind::Project => unreachable!("handled above"),
+            Kind::Plot | Kind::Project => unreachable!("handled above"),
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
@@ -1221,6 +1295,7 @@ impl Server {
             })?;
             answer(&Changed {
                 stages: open_stages(&opened),
+                notes: opened.notes,
                 search: opened.search.map(search::arguments),
                 ..Changed::of(&snapshot)
             })
@@ -1237,29 +1312,47 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let folders = &server.folders;
-            let instrument = match (asked.instrument, &asked.instrument_file) {
+            let choice = Choice {
+                res: asked.resolution_function,
+                bank: asked.bank,
+            };
+            if asked.instrument_file.is_none() && choice != Choice::default() {
+                return Err("`resolution_function` and `bank` are for an `instrument_file`".into());
+            }
+            let given = match (asked.instrument, &asked.instrument_file) {
                 (Some(_), Some(_)) => {
                     return Err("give `instrument` or `instrument_file`, not both".into());
                 }
-                (None, None) => Instrument::default(),
-                (None, Some(path)) => Instrument::read(&folders.input(path))?,
-                (Some(values), None) => {
-                    serde_json::from_value(json!(values)).map_err(|e| e.to_string())?
-                }
+                (None, None) => Given::default(),
+                (None, Some(path)) => Given::read(&folders.input(path), choice)?,
+                (Some(values), None) => Given {
+                    instrument: serde_json::from_value(json!(values)).map_err(|e| e.to_string())?,
+                    ..Given::default()
+                },
             };
             let structures = asked.structures.into_iter().map(|own| Structure {
                 path: folders.input(&own.path),
                 name: own.name,
             });
-            let new = New {
+            let mut new = New {
                 patterns: asked.patterns.iter().map(|p| folders.input(p)).collect(),
+                frame: asked.frame,
                 structures: structures.collect(),
-                instrument,
+                instrument: given.instrument.clone(),
                 wavelength: asked.wavelength,
+                second: (asked.second_line).map(|[wavelength, ratio]| Second { wavelength, ratio }),
                 weighting: asked.weighting.map(Weighting::from),
                 mu_per_cm: asked.mu_per_cm,
             };
-            let Created { opened, mut notes } = create(&new, &server.reader)?;
+            let mut notes = new.fill();
+            notes.extend(new.propose(&given));
+            notes.extend(given.notes);
+            let Created {
+                opened,
+                notes: more,
+            } = create(&new, &server.reader)?;
+            notes.extend(more);
+            notes.extend(opened.notes.iter().cloned());
             let place = || {
                 server.put(&opened, asked.base_revision, |project, caller| {
                     project.take_over(caller, &opened.project, asked.discard_unsaved)
@@ -1269,7 +1362,7 @@ impl Server {
                 None => place()?,
                 Some(path) => {
                     let (path, snapshot) = folders.write(path, |path| {
-                        std::fs::write(path, new.instrument.text())
+                        std::fs::write(path, given.instrument.text())
                             .map_err(|e| format!("{}: {e}", path.display()))?;
                         place()
                     })?;
@@ -1297,6 +1390,9 @@ impl Server {
             if let Some(list) = asked.intensity_list {
                 if asked.time_of_flight.is_some() || asked.energy_dispersive.is_some() {
                     return Err("a list of intensities has no detector".into());
+                }
+                if asked.frame.is_some() {
+                    return Err("a list of intensities has no frames".into());
                 }
                 if asked.min.is_some() || asked.max.is_some() {
                     return Err(
@@ -1328,8 +1424,12 @@ impl Server {
                 .and_then(|read| read.into_iter().next());
             let pattern = pattern_name(&snapshot, asked.pattern.as_deref())?;
             let path = server.folders.input(&asked.path);
+            let (at, read) = (pattern.clone(), path.clone());
             let (min, max) = (asked.min, asked.max);
             let command = match detector {
+                Some(TermSpec::EnergyDispersive(_)) if asked.frame.is_some() => {
+                    return Err("`frame` is for an NXazint1d file, which has angles".into());
+                }
                 Some(TermSpec::EnergyDispersive(detector)) => Command::LoadEnergies {
                     pattern,
                     path,
@@ -1340,6 +1440,7 @@ impl Server {
                 detector => Command::LoadData {
                     pattern,
                     path,
+                    frame: asked.frame,
                     min,
                     max,
                     time_of_flight: match detector {
@@ -1348,13 +1449,26 @@ impl Server {
                     },
                 },
             };
-            server.change(asked.base_revision, command)
+            let angles = matches!(command, Command::LoadData { .. });
+            let project = server.project()?;
+            let made = project.change(caller(asked.base_revision), vec![command]);
+            let snapshot = made.map_err(words)?;
+            let mut patterns = snapshot.experiment.patterns.iter();
+            let own = patterns.find(|own| own.name == at);
+            let notes = match own {
+                Some(own) if angles => azint::notes(&read, asked.frame, &own.setup),
+                _ => Vec::new(),
+            };
+            answer(&Changed {
+                notes,
+                ..Changed::of(&snapshot)
+            })
         })
         .await
     }
 
     #[tool(
-        description = "Add the structure of a CIF as a phase, or bring in the model of a FullProf control file (PCR). Read the notes of a PCR: they name, by line, what was changed or left out."
+        description = "Add the structure of a CIF as a phase, bring in the model of a FullProf control file (PCR), or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
     )]
     async fn import_model(
         &self,
@@ -1372,8 +1486,24 @@ impl Server {
                 }
                 return server.import_pcr(&asked, &path);
             }
-            if !is("cif") {
-                return Err(format!("{}: neither .cif nor .pcr", path.display()));
+            let for_instrument = [
+                asked.to_pattern.is_some(),
+                asked.bank.is_some(),
+                asked.resolution_function.is_some(),
+            ];
+            let is_instrument = is("instprm") || is("instparm") || is("irf");
+            if !is_instrument {
+                if !is("cif") {
+                    let path = path.display();
+                    return Err(format!("{path}: neither .cif, .pcr, .instprm nor .irf"));
+                }
+                if for_instrument.contains(&true) {
+                    return Err(
+                        "`to_pattern`, `bank` and `resolution_function` are for the file \
+                                of an instrument"
+                            .into(),
+                    );
+                }
             }
             let pcr = [
                 asked.data.is_some(),
@@ -1390,6 +1520,12 @@ impl Server {
                 );
             }
             let base = asked.base_revision.ok_or("give base_revision")?;
+            if is_instrument {
+                if asked.name.is_some() {
+                    return Err("`name` is for a CIF".into());
+                }
+                return server.import_instrument(&asked, &path, base);
+            }
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let name = asked.name.unwrap_or_else(|| stem.into_owned());
             server.change(base, Command::AddPhase { name, path })
@@ -1398,7 +1534,8 @@ impl Server {
     }
 
     #[tool(
-        description = "The parameters with their values and states: fixed, refined within bounds, or tied by a formula. `groups` counts those of each step of a refinement: data, scale, zero, cell, widths, atoms, more."
+        description = "The parameters with their values and states: fixed, refined within bounds, or tied by a formula. `groups` counts those of each step of a refinement: data, scale, zero, cell, widths, atoms, more.",
+        annotations(read_only_hint = true)
     )]
     async fn list_parameters(
         &self,
@@ -1457,7 +1594,8 @@ impl Server {
     }
 
     #[tool(
-        description = "The models that set_model can choose from and those in use. Places and widths on the axis of a time-of-flight pattern, such as the nodes of a background, are times in µs, and those of an energy-dispersive pattern energies in keV; those of a list of intensities are the numbers of its reflections from 1."
+        description = "The models that set_model can choose from and those in use. Places and widths on the axis of a time-of-flight pattern, such as the nodes of a background, are times in µs, and those of an energy-dispersive pattern energies in keV; those of a list of intensities are the numbers of its reflections from 1.",
+        annotations(read_only_hint = true)
     )]
     async fn list_models(&self) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
@@ -1853,14 +1991,18 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search."
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature. A note on the data comes only with the first file it is true of, so look at file 1 too.",
+        annotations(read_only_hint = true)
     )]
     async fn job_status(
         &self,
-        Parameters(asked): Parameters<JobId>,
+        Parameters(asked): Parameters<Progress>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.run(move |server| answer(&progress(&job_status(&server.project()?, asked.job)?)))
-            .await
+        self.run(move |server| {
+            let status = job_status(&server.project()?, asked.job)?;
+            answer(&progress(&status, asked.first_file))
+        })
+        .await
     }
 
     #[tool(description = "Stop a job at its next iteration. The project stays as it was.")]
@@ -1870,14 +2012,15 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let request = Command::Cancel { id: asked.job };
-            server.project()?.execute(request).map_err(words)?;
+            (server.project()?.execute_as(ANY, request)).map_err(words)?;
             answer(&json!({ "job": asked.job, "cancel_requested": true }))
         })
         .await
     }
 
     #[tool(
-        description = "The result of a refinement. First a verdict in one sentence and what speaks against the result (not converged, iteration limit, parameters at bounds, negative displacements, large correlations, warnings), then R values, values with standard uncertainties, and the regions with the largest misfit. A low R value does not make up for a problem, and converged alone only means that the calculation ended. If it did not converge, last_freed names the parameters to fix again first."
+        description = "The result of a refinement. First a verdict in one sentence and what speaks against the result (not converged, iteration limit, parameters at bounds, negative displacements, large correlations, warnings), then R values, values with standard uncertainties, and the regions with the largest misfit. A low R value does not make up for a problem, and converged alone only means that the calculation ended. If it did not converge, last_freed names the parameters to fix again first.",
+        annotations(read_only_hint = true)
     )]
     async fn get_result(
         &self,
@@ -1890,14 +2033,16 @@ impl Server {
     }
 
     #[tool(
-        description = "A picture (PNG) of the observed and calculated patterns, their difference and the reflection marks of each phase, in a range of 2theta, time of flight or energy. Of a list of intensities it shows the observed against the calculated ones, for a range of reflection numbers."
+        description = "A picture (PNG) of the observed and calculated patterns, their difference and the reflection marks of each phase, in a range of 2theta, time of flight or energy. Of a list of intensities it shows the observed against the calculated ones, for a range of reflection numbers.",
+        annotations(read_only_hint = true)
     )]
     async fn plot(&self, Parameters(asked): Parameters<Plot>) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| server.picture(&asked)).await
     }
 
     #[tool(
-        description = "The history: every snapshot with who made it (human or ai) and by which command. Those marked same_step were made by the same call as the one before."
+        description = "The history: every snapshot with who made it (human or ai) and by which command. Those marked same_step were made by the same call as the one before.",
+        annotations(read_only_hint = true)
     )]
     async fn list_snapshots(&self) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
@@ -1914,7 +2059,10 @@ impl Server {
         .await
     }
 
-    #[tool(description = "What differs between two snapshots: parameters, models and R values.")]
+    #[tool(
+        description = "What differs between two snapshots: parameters, models and R values.",
+        annotations(read_only_hint = true)
+    )]
     async fn compare(
         &self,
         Parameters(asked): Parameters<Compare>,
@@ -1931,7 +2079,8 @@ impl Server {
     }
 
     #[tool(
-        description = "Distances and angles between the atoms of a snapshot, with uncertainties where a refinement ended. Each is written as set_model takes it for a restraint. Those of a modulated phase are between the average positions."
+        description = "Distances and angles between the atoms of a snapshot, with uncertainties where a refinement ended. Each is written as set_model takes it for a restraint. Those of a modulated phase are between the average positions.",
+        annotations(read_only_hint = true)
     )]
     async fn geometry(
         &self,
@@ -1953,7 +2102,8 @@ impl Server {
     }
 
     #[tool(
-        description = "What a propagation vector allows the magnetic moments of an atom to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`."
+        description = "What a propagation vector allows the magnetic moments of an atom to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`.",
+        annotations(read_only_hint = true)
     )]
     async fn representations(
         &self,
@@ -1998,7 +2148,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Refine the current model against one data file after another and return the job number at once. The project stays as it is; job_status has the results."
+        description = "Refine the current model against one data file after another, or the frames of an NXazint1d file, and return the job number at once. The project stays as it is; job_status has the results."
     )]
     async fn run_sequence(
         &self,
@@ -2006,15 +2156,18 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let files = asked.files.iter().map(|path| server.folders.input(path));
+            let frames: Option<Frames> = asked.frames.as_deref().map(str::parse).transpose()?;
             let sequence = |table: Option<PathBuf>| {
                 Command::Sequence(Sequence {
                     method: asked.method.into(),
                     pattern: asked.pattern.clone(),
                     files: files.clone().collect(),
+                    frames,
                     start: match asked.start {
                         StartName::Last => Start::Last,
                         StartName::Initial => Start::Initial,
                     },
+                    rwp_factor: asked.rwp_factor.unwrap_or(RWP_FACTOR),
                     table,
                 })
             };
@@ -2070,7 +2223,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,
@@ -2078,13 +2231,103 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| server.write_out(&asked)).await
     }
+
+    #[tool(
+        description = "What the person at the window sees now: the chosen step, the pattern and its range in the plot, the parameter being edited, how names are written, and whether \"Read only\" is on. `window` is null where there is none. Look here first when the person says \"this peak\" or \"this value\".",
+        annotations(read_only_hint = true)
+    )]
+    async fn view_state(&self) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let beside = project.beside();
+            let job = project.job().filter(|job| job.running());
+            answer(&json!({
+                "window": beside.seen,
+                "revision": project.snapshot().revision,
+                "running_job": job.map(|job| job.id()),
+                "read_only": beside.read_only,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Show the person at the window a parameter, or a range of a pattern, with a few words. It is highlighted there; the person decides whether to go to it. The project stays as it is. A new one takes the place of the last.",
+        annotations(read_only_hint = true)
+    )]
+    async fn point_at(
+        &self,
+        Parameters(asked): Parameters<PointAt>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let target = match (asked.parameter, asked.pattern, asked.min, asked.max) {
+                (Some(name), None, None, None) => Target::Parameter(name),
+                (None, pattern, Some(min), Some(max)) => Target::Range {
+                    pattern: pattern_name(&project.snapshot(), pattern.as_deref())?,
+                    range: [min, max],
+                },
+                _ => {
+                    let reason = "give either `parameter`, or `min` and `max` with the `pattern`";
+                    return Err(reason.into());
+                }
+            };
+            let request = Command::Point {
+                target,
+                words: asked.words,
+            };
+            project.execute_as(ANY, request).map_err(words)?;
+            answer(&json!({ "shown": true }))
+        })
+        .await
+    }
 }
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
 )]
-impl ServerHandler for Server {}
+impl ServerHandler for Server {
+    /// Tells the project of the call, so that a window can show what the client does.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let tool = request.name.to_string();
+        let about = about(request.arguments.as_ref());
+        let before = self.slot().clone();
+        let number = before
+            .as_ref()
+            .map(|project| project.called(&*tool, &*about));
+        let router = Self::tool_router();
+        let hints = router.get(&tool).and_then(|tool| tool.annotations.as_ref());
+        let reads = hints.is_some_and(|hints| hints.read_only_hint == Some(true));
+        let allowed = match &before {
+            Some(project) if !reads => project.may_change(ANY).map_err(words),
+            _ => Ok(()),
+        };
+        let answer = match allowed {
+            Ok(()) => {
+                let context = ToolCallContext::new(self, request, context);
+                router.call(context).await
+            }
+            Err(reason) => Ok(CallToolResult::error(vec![ContentBlock::text(reason)]).into()),
+        };
+        let end = match &answer {
+            Ok(CallToolResponse::Complete(result)) if result.is_error == Some(true) => {
+                let said = result.content.iter().find_map(|part| part.as_text());
+                Err(said.map_or_else(String::new, |text| text.text.clone()))
+            }
+            Ok(_) => Ok(()),
+            Err(error) => Err(error.message.to_string()),
+        };
+        if let (Some(project), Some(number)) = (before, number) {
+            project.call_ended(number, end);
+        }
+        answer
+    }
+}
 
 #[cfg(test)]
 mod tests {

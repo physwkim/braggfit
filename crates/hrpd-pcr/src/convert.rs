@@ -2,12 +2,15 @@
 
 mod anisotropy;
 mod background;
+mod bns;
 mod cone;
 mod flight;
 mod images;
 mod links;
 mod list;
 mod magnetic;
+mod modes;
+mod order;
 mod peaks;
 mod restraints;
 mod rigid;
@@ -20,7 +23,9 @@ use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
 use hrpd_engine::centring_vectors;
-use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
+use phasesmith_crystallography::{
+    SpaceGroup, UnitCell, neutron_species_metadata, xray_species_metadata,
+};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
 use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinateModel};
 
@@ -147,15 +152,28 @@ const TOLERANCE: f64 = 1.0e-4;
 /// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
 const DEUTERIUM: f64 = 6.671;
 
-/// Elements known to have published lengths more than 1 % apart; not a complete list.
-fn differing_length(element: &str) -> Option<&'static str> {
-    match element {
-        // Knopf & Waschkowski, Z. Phys. A 357 (1997) 297; Boucherle et al., Acta Cryst. A 41 (1985).
-        "Ho" => Some("Ho: measured as 8.44(3) fm, in the engine, and as 8.01(8) fm"),
-        // The second value is that of Sears, Neutron News 3 (1992) 26.
-        "Nd" => Some("Nd: compiled as 7.87(11) fm, in the engine, and as 7.69(5) fm"),
-        _ => None,
+/// Elements whose compiled lengths are more than 1 % apart: Sears, Neutron News 3 (1992) 26,
+/// against Rauch & Waschkowski, ILL Neutron Data Booklet (2003), with later measurements.
+const DIFFERING_LENGTHS: [&str; 16] = [
+    "He", "Li", "Sc", "Ti", "V", "Te", "Xe", "Pr", "Nd", "Sm", "Eu", "Gd", "Ho", "W", "Au", "Pu",
+];
+
+fn differing_length(element: &str) -> Option<String> {
+    if !DIFFERING_LENGTHS.contains(&element) {
+        return None;
     }
+    let ours = neutron_species_metadata(element)?;
+    let error = ours.uncertainty_fm.map(|e| format!(" ± {e}"));
+    let resonant = match ours.energy_dependent {
+        true => ", varies with the wavelength and has an absorbing part the engine leaves out",
+        false => "",
+    };
+    Some(format!(
+        "{element}: the engine takes {}{} fm; published tables differ by more than 1 % for this \
+         element{resonant}; set `lengths` of the phase to use another value",
+        ours.b_c_fm,
+        error.unwrap_or_default(),
+    ))
 }
 const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";
@@ -323,6 +341,8 @@ fn files(
         };
         log.note(pcr.control.line, "NPATT", reason);
     }
+    let (without_modes, amplitudes) = modes::applied(pcr, log).unzip();
+    let pcr = without_modes.as_ref().unwrap_or(pcr);
     let listed = shubnikov::listed(pcr, log);
     let pcr = listed.as_ref().unwrap_or(pcr);
     let apart = images::apart(pcr, log);
@@ -374,7 +394,8 @@ fn files(
         return None;
     }
 
-    let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item);
+    let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item)
+        .with_amplitudes(amplitudes.unwrap_or_default());
     if !links.is_active() {
         let reason = "the number of refined parameters is 0, so all stay fixed";
         log.note(pcr.refined.line, "codewords", reason);
@@ -804,9 +825,18 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
             blank
         }
     };
+    let has_times = data.two_theta.last().is_some_and(|last| *last > 180.0);
+    if setting.pattern.output.item.ins == 12 && has_times != setting.pattern.flight.is_some() {
+        let reason = if has_times {
+            "the file has times of flight and the pattern angles"
+        } else {
+            "the file has angles and the pattern times of flight"
+        };
+        log.fatal(setting.pattern.output.line, "Ins", reason);
+        return None;
+    }
     let every = setting.pattern.control.item.ste.max(1) as usize;
-    let within = |x: f64| max <= min || (min - 1.0e-6..=max + 1.0e-6).contains(&x);
-    let scan = data.only(|i, x| within(x) && i % every == 0);
+    let scan = data.only(|i, _| i % every == 0);
     let ends = |data: &Data| Some([*data.two_theta.first()?, *data.two_theta.last()?]);
     let scan_ends = ends(&scan);
     let whole = weighted(setting, scan, log)?;
@@ -1269,16 +1299,21 @@ fn through_points(
     log: &mut Log,
 ) -> String {
     let line = given.line();
-    let ordered = |w: &[Point]| w[0].two_theta.get() < w[1].two_theta.get();
-    if points.len() < 2 || !points.windows(2).all(ordered) {
-        log.fatal(line, "background", "its points are not in order");
+    let mut knots: Vec<(f64, Param)> = Vec::new();
+    for point in points {
+        let at = point.two_theta.get();
+        if knots.last().is_some_and(|last| last.0 >= at) {
+            let reason = format!("the point at {at} is not beyond the one before it");
+            log.drop(line, "background", reason);
+        } else {
+            knots.push((at, point.value));
+        }
+    }
+    if knots.len() < 2 {
+        log.fatal(line, "background", "it needs two points in order");
         return String::new();
     }
     let is_spline = matches!(given, Background::Spline(_));
-    let mut knots: Vec<(f64, Param)> = points
-        .iter()
-        .map(|p| (p.two_theta.get(), p.value))
-        .collect();
     let (first, last) = (knots[0], knots[knots.len() - 1]);
     let (before, after) = (range[0] < first.0, range[1] > last.0);
     if is_spline && (before || after) {

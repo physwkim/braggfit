@@ -39,13 +39,14 @@ impl Waves {
         &mut self,
         ui: &mut Ui,
         desk: &mut Desk<'_>,
-        member: &Member,
-        phase: &Phase,
+        (member, phase): (&Member, &Phase),
+        unfold: bool,
         table: Option<&(String, String)>,
         requests: &mut Vec<Request>,
     ) {
         let title = format!("Modulation of {}", phase.name);
-        let section = CollapsingHeader::new(title).default_open(phase.modulated.is_some());
+        let open = unfold || phase.modulated.is_some();
+        let section = CollapsingHeader::new(title).default_open(open);
         let state = self.phases.entry(phase.name.clone()).or_default();
         section.show(ui, |ui| match state.now(&desk.view.snapshot, phase) {
             Err(reason) => {

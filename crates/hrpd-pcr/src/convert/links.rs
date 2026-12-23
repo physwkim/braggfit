@@ -75,6 +75,10 @@ impl Unit {
     }
 }
 
+/// The last number that a control file can use; those above are of the converter's own, for what
+/// stands for the amplitudes of modes.
+pub const LAST: u32 = 1_000_000;
+
 pub struct Links {
     /// Whether `Aut` lets a bare 1.00 stand for a parameter of its own.
     automatic: bool,
@@ -82,6 +86,8 @@ pub struct Links {
     last: u32,
     /// Parameters with a codeword after the last one.
     beyond: BTreeSet<u32>,
+    /// Parameters that amplitudes of modes have, for which others stand here.
+    amplitudes: BTreeSet<u32>,
     values: BTreeMap<String, f64>,
     owned: BTreeMap<Owner, Vec<Link>>,
     count: usize,
@@ -103,12 +109,21 @@ impl Links {
                 count.unsigned_abs()
             },
             beyond: BTreeSet::new(),
+            amplitudes: BTreeSet::new(),
             values: BTreeMap::new(),
             owned: BTreeMap::new(),
             count: 0,
             scope: None,
             known: None,
         }
+    }
+
+    pub fn with_amplitudes(self, amplitudes: BTreeSet<u32>) -> Self {
+        Self { amplitudes, ..self }
+    }
+
+    fn counts(&self, number: u32) -> bool {
+        number <= self.last || number > LAST
     }
 
     /// The names from here on are of this pattern: `pattern/x` and what a phase has in each
@@ -181,7 +196,7 @@ impl Links {
     /// Whether the codeword of a value moves it.
     pub fn refines(&mut self, param: Param) -> bool {
         let number = param.item.parameter();
-        if number > self.last && self.is_active() {
+        if !self.counts(number) && self.is_active() {
             self.beyond.insert(number);
         }
         self.can_move(param)
@@ -189,7 +204,7 @@ impl Links {
 
     /// [`Links::refines`] without a record of a codeword beyond the last.
     pub fn can_move(&self, param: Param) -> bool {
-        param.item.is_refined() && self.is_active() && param.item.parameter() <= self.last
+        param.item.is_refined() && self.is_active() && self.counts(param.item.parameter())
     }
 
     pub fn set(&mut self, name: impl Into<String>, value: f64) {
@@ -281,6 +296,11 @@ impl Links {
             return;
         }
         let owner = match coded.parameter() {
+            number if self.amplitudes.contains(&number) => {
+                let reason = format!("{first} has the number {number} of an amplitude of a mode");
+                log.drop(param.line, "codeword", reason);
+                return;
+            }
             0 if self.automatic => {
                 self.count += 1;
                 Owner::Own(self.count)

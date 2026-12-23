@@ -12,6 +12,9 @@ use super::{Purpose, Request, Side};
 use crate::session::Place;
 use crate::steps::{Check, NUMBERED, Step, Turn, words};
 
+const NO_MODEL: &str =
+    "There is no model yet: start a new refinement, open a project or import a PCR file.";
+
 /// True if something was chosen.
 pub fn list(
     ui: &mut Ui,
@@ -117,11 +120,11 @@ pub fn show(
 ) {
     let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
     let Some(member) = snapshot.experiment.patterns.get(pattern) else {
-        ui.label("There is no model yet: open a project or import a PCR file.");
+        ui.label(NO_MODEL);
         return;
     };
     let step = Step::of(&desk.view.rows, group);
-    let parts = Part::of(group);
+    let parts = Part::of(group, member, &snapshot.experiment);
     if step.rows.is_empty() {
         if parts.is_empty() {
             ui.label(colored(
@@ -151,7 +154,27 @@ pub fn show(
         ui.add_space(4.0);
         let scroll = egui::ScrollArea::vertical().id_salt(("model", words(group).0));
         scroll.auto_shrink(false).show(ui, |ui| {
-            model.show(ui, desk, member, parts, requests);
+            model.show(ui, desk, member, &parts, requests);
         });
     }
+}
+
+/// What opens from Tools, whether its step shows it or not.
+pub fn part(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    part: Part,
+    model: &mut Model,
+    pattern: usize,
+    requests: &mut Vec<Request>,
+) {
+    let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+    let Some(member) = snapshot.experiment.patterns.get(pattern) else {
+        ui.label(NO_MODEL);
+        return;
+    };
+    let scroll = egui::ScrollArea::vertical().id_salt(("part", part.title()));
+    scroll.auto_shrink(false).show(ui, |ui| {
+        model.part(ui, desk, member, part, true, requests);
+    });
 }

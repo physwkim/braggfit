@@ -13,11 +13,19 @@ pub struct FileRow {
     pub chi2: Option<f64>,
     /// Why it was not accepted.
     pub reason: Option<String>,
+    /// Whether the Rwp is far above the lowest before.
+    pub risen: bool,
+    /// What speaks against one that was.
+    pub warnings: Vec<String>,
+    /// What the files before it did not say already.
+    pub notes: Vec<String>,
 }
+
+/// Stands among the names of the parameters.
+pub const RWP: &str = "Rwp (%)";
 
 pub fn rows(status: &JobStatus) -> Vec<FileRow> {
     let row = |file: &FileResult| {
-        let name = file.path.file_name().unwrap_or(file.path.as_os_str());
         let (accepted, fit, reason) = match &file.end {
             FileEnd::Accepted(fit) => (true, Some(fit), None),
             FileEnd::Rejected(fit) => {
@@ -28,17 +36,20 @@ pub fn rows(status: &JobStatus) -> Vec<FileRow> {
             FileEnd::Failed(reason) => (false, None, Some(reason.clone())),
         };
         FileRow {
-            name: name.to_string_lossy().into_owned(),
+            name: file.item.short().replace(" frame ", " #"),
             accepted,
             rwp_percent: fit.map(|fit| 100.0 * fit.report.factors.rwp),
             chi2: fit.map(|fit| fit.report.factors.chi2),
             reason,
+            risen: file.rise.is_some_and(|rise| rise.warned()),
+            warnings: file.warnings(),
+            notes: file.notes.clone(),
         }
     };
     status.files.iter().map(|file| row(file)).collect()
 }
 
-/// Names that the fits have a value for.
+/// [`RWP`] and then the names that the fits have a value for.
 pub fn names(status: &JobStatus) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for file in &status.files {
@@ -51,28 +62,81 @@ pub fn names(status: &JobStatus) -> Vec<String> {
             }
         }
     }
+    if !names.is_empty() {
+        names.insert(0, RWP.into());
+    }
+    names
+}
+
+/// What the files say of themselves, as the axis to plot against.
+pub fn given(status: &JobStatus) -> Vec<String> {
+    let mut names = Vec::new();
+    for (quantity, _) in status.files.iter().flat_map(|file| &file.values) {
+        let name = quantity.to_string();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
     names
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Series {
-    /// Number of the file, from 1.
-    pub file: Vec<f64>,
+    /// Number of the file, from 1, or what it says of itself.
+    pub at: Vec<f64>,
     pub value: Vec<f64>,
     pub esd: Vec<f64>,
+    /// Whether the file has a warning.
+    pub warned: Vec<bool>,
+    /// Where the Rwp begins to be far above the lowest.
+    pub starts: Vec<f64>,
 }
 
-/// A parameter in the files that were accepted.
-pub fn series(status: &JobStatus, name: &str) -> Series {
+impl Series {
+    /// Those with a warning, or those without.
+    pub fn of(&self, warned: bool) -> Self {
+        let chosen = |values: &[f64]| {
+            let pairs = values.iter().zip(&self.warned);
+            pairs
+                .filter(|(_, w)| **w == warned)
+                .map(|(v, _)| *v)
+                .collect()
+        };
+        Self {
+            at: chosen(&self.at),
+            value: chosen(&self.value),
+            esd: chosen(&self.esd),
+            ..Self::default()
+        }
+    }
+}
+
+/// A parameter in the files that were accepted, against one of [`given`] or the number of the file.
+pub fn series(status: &JobStatus, name: &str, against: Option<&str>) -> Series {
     let mut series = Series::default();
     for (index, file) in status.files.iter().enumerate() {
-        let FileEnd::Accepted(fit) = &file.end else {
+        if !matches!(file.end, FileEnd::Accepted(_)) {
+            continue;
+        }
+        let at = match against {
+            None => Some(index as f64 + 1.0),
+            Some(name) => {
+                let mut values = file.values.iter();
+                let own = values.find(|(quantity, _)| quantity.to_string() == name);
+                own.map(|(_, value)| *value)
+            }
+        };
+        let Some(at) = at else {
             continue;
         };
-        if let Some(value) = fit.report.values.iter().find(|value| value.name == name) {
-            series.file.push(index as f64 + 1.0);
-            series.value.push(value.value);
-            series.esd.push(value.esd.unwrap_or_default());
+        if file.rise.is_some_and(|rise| rise.warned() && rise.starts) {
+            series.starts.push(at);
+        }
+        if let Some((value, esd)) = value(file, name) {
+            series.at.push(at);
+            series.value.push(value);
+            series.esd.push(esd.unwrap_or_default());
+            series.warned.push(!file.warnings().is_empty());
         }
     }
     series
@@ -83,6 +147,9 @@ pub fn value(file: &FileResult, name: &str) -> Option<(f64, Option<f64>)> {
     let (FileEnd::Accepted(fit) | FileEnd::Rejected(fit)) = &file.end else {
         return None;
     };
+    if name == RWP {
+        return Some((100.0 * fit.report.factors.rwp, None));
+    }
     let mut values = fit.report.values.iter();
     let value = values.find(|value| value.name == name)?;
     Some((value.value, value.esd))
@@ -102,9 +169,10 @@ mod tests {
     #[test]
     fn the_axis_holds_the_values_with_their_esds() {
         let series = Series {
-            file: vec![1.0, 2.0],
+            at: vec![1.0, 2.0],
             value: vec![5.0, 6.0],
             esd: vec![0.5, 0.25],
+            ..Series::default()
         };
         let (low, high) = height(&series).unwrap();
         assert!(low <= 4.5 && high >= 6.25);

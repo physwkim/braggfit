@@ -130,18 +130,28 @@ impl Screen {
     #[track_caller]
     fn wait_for(&mut self, name: &str, part: bool) {
         let start = Instant::now();
+        let mut before = None;
         loop {
-            let count = match part {
-                true => self.harness.query_all_by_label_contains(name).count(),
-                false => self.harness.query_all_by_label(name).count(),
+            let places: Vec<_> = match part {
+                true => (self.harness.query_all_by_label_contains(name))
+                    .map(|node| node.rect())
+                    .collect(),
+                false => (self.harness.query_all_by_label(name))
+                    .map(|node| node.rect())
+                    .collect(),
             };
-            if count == 1 {
+            let count = places.len();
+            // A form that has just got another line is not where it was, and a click would miss.
+            if count == 1 && before.as_ref() == Some(&places) {
                 return;
             }
+            before = Some(places);
             if start.elapsed() > Duration::from_secs(10) {
                 self.fail(&format!("{count} of \"{name}\""));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            if count != 1 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             self.harness.step();
         }
     }
@@ -220,13 +230,17 @@ impl Screen {
         self.harness.run_steps(2);
     }
 
-    /// Scrolls to something on the right, and goes through the steps if it is in another one.
+    /// Scrolls to something on the right, and goes through the steps and then the tools if it is in
+    /// another one.
     #[track_caller]
     pub fn reach(&mut self, label: &str) {
         let start = Instant::now();
         let here = self.harness.state().side;
         let steps = hrpd_gui::steps::NUMBERED.map(Side::Step);
-        let mut sides = [here].into_iter().chain(steps).chain([Side::All]).cycle();
+        let sides = [here].into_iter().chain(steps).chain([Side::All]);
+        let mut sides = sides
+            .chain(hrpd_gui::window::Part::TOOLS.map(Side::Part))
+            .cycle();
         while self.harness.query_all_by_label(label).next().is_none()
             && start.elapsed() < Duration::from_secs(10)
         {

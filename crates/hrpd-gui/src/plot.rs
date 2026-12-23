@@ -5,6 +5,7 @@ use std::sync::Arc;
 use egui::{
     Align2, Color32, FontId, Key, PointerButton, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
+use hrpd_mcp::plot::Plot;
 use hrpd_mcp::view::{Axis, MarkRow, Places, Scattering};
 use rsplot::widget::chrome::axis_text;
 use rsplot::{
@@ -13,7 +14,7 @@ use rsplot::{
 };
 
 use crate::picture::{self, Observed, Scale};
-use crate::session::Shown;
+use crate::session::{Shown, Source};
 use crate::table::shortened;
 
 pub struct Colors {
@@ -168,6 +169,8 @@ pub struct PatternPlot {
     from: Option<f64>,
     /// A region of [`Self::pattern`] that was marked, until it is taken.
     pub marked: Option<[f64; 2]>,
+    /// A range that an AI points at, and its words.
+    pub pointed: Option<([f64; 2], String)>,
     cursor: Option<f64>,
     pub readout: String,
     /// Where the curves and the difference are, within their axes.
@@ -201,6 +204,7 @@ impl PatternPlot {
             drag: Drag::default(),
             from: None,
             marked: None,
+            pointed: None,
             cursor: None,
             readout: String::new(),
             areas: [Rect::NOTHING; 2],
@@ -214,6 +218,32 @@ impl PatternPlot {
     /// From where to where the intensities are drawn, on their scale.
     pub fn heights(&self) -> Option<(f64, f64)> {
         self.main.y_limits(YAxis::Left)
+    }
+
+    /// What asks for the picture of what is seen.
+    pub fn seen(&self, shown: &Shown) -> Option<Plot> {
+        shown.curves.as_ref().ok()?;
+        let member = shown.snapshot.experiment.patterns.get(self.pattern)?;
+        let judged = shown
+            .judged
+            .as_ref()
+            .and_then(|judged| judged.as_ref().ok());
+        let job = judged.and_then(|judged| judged.job);
+        let job = job.filter(|_| shown.wanted.source == Source::Fit);
+        let mut plot = Plot {
+            pattern: Some(member.name.clone()),
+            square_root: self.scale == Scale::SquareRoot,
+            job,
+            revision: job.is_none().then_some(shown.snapshot.revision),
+            ..Plot::default()
+        };
+        // The axes of a list are other quantities than its picture is asked by.
+        if self.data.list.is_none() {
+            (plot.min, plot.max) = (Some(self.x.0), Some(self.x.1));
+            plot.intensities =
+                (self.heights()).map(|(low, high)| [self.scale.undo(low), self.scale.undo(high)]);
+        }
+        Some(plot)
     }
 
     pub fn whole(&mut self) {
@@ -498,6 +528,21 @@ impl PatternPlot {
         }
         if let Some([low, high]) = self.mark(ui, &[&main, &below]) {
             shade(low, high, colors.shade);
+        }
+        if let Some(([low, high], words)) = &self.pointed {
+            shade(*low, *high, colors.notice.gamma_multiply(0.18));
+            let (from, to) = (to_x(*low), to_x(*high));
+            if to >= area.left() && from <= area.right() {
+                let text = format!("AI: {words}");
+                let font = egui::FontId::proportional(13.0);
+                let wide = area.width() / 2.0;
+                let text = ui.painter().layout(text, font, colors.notice, wide);
+                let left = from.clamp(area.left(), area.right() - text.size().x - 8.0);
+                let at = egui::pos2(left + 4.0, area.top() + 4.0);
+                let back = Rect::from_min_size(at, text.size()).expand(3.0);
+                ui.painter().rect_filled(back, 2.0, colors.surface);
+                ui.painter().galley(at, text, colors.notice);
+            }
         }
         draw_marks(ui, strip, marks, self.x, to_x, &colors);
 

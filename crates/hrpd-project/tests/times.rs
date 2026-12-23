@@ -24,6 +24,7 @@ fn load(pattern: &str, path: &Path, bank: Option<TimeOfFlight>) -> Command {
     Command::LoadData {
         pattern: pattern.into(),
         path: path.to_owned(),
+        frame: None,
         min: None,
         max: None,
         time_of_flight: bank,

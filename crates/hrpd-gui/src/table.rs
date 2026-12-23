@@ -29,6 +29,8 @@ pub struct Row {
     pub held_by: Vec<String>,
     /// The parameters that the last refinement could not tell from this one.
     pub correlated: Vec<String>,
+    /// Changed by an AI since a person last did something.
+    pub by_ai: bool,
 }
 
 impl Row {
@@ -102,6 +104,7 @@ pub fn rows(history: &[Arc<Snapshot>]) -> Vec<Row> {
                     true => correlated.remove(name.as_str()).unwrap_or_default(),
                     false => Vec::new(),
                 },
+                by_ai: false,
             }
         })
         .collect()
@@ -113,6 +116,7 @@ pub enum Only {
     All,
     Free,
     Remarked,
+    Ai,
 }
 
 /// Positions of the rows whose name, in hrpd or in `notation`, has `text` in it, or fits it where
@@ -133,6 +137,7 @@ pub fn filter(
         Only::All => true,
         Only::Free => matches!(row.state, State::Free { .. }),
         Only::Remarked => row.at_bound || !row.held_by.is_empty() || !row.correlated.is_empty(),
+        Only::Ai => row.by_ai,
     };
     let found = rows.iter().enumerate();
     let found = found.filter(|(_, row)| {
@@ -283,6 +288,7 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
         Command::LoadData {
             pattern,
             path,
+            frame,
             time_of_flight,
             ..
         } => {
@@ -290,7 +296,8 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
                 Some(_) => "times of flight",
                 None => "data",
             };
-            format!("{what} of {pattern} from {}", path.display())
+            let frame = frame.map_or_else(String::new, |frame| format!(" frame {frame}"));
+            format!("{what} of {pattern} from {}{frame}", path.display())
         }
         Command::LoadEnergies { pattern, path, .. } => {
             format!("energies of {pattern} from {}", path.display())
@@ -575,6 +582,7 @@ mod tests {
             at_bound,
             held_by: Vec::new(),
             correlated: Vec::new(),
+            by_ai: false,
         }
     }
 

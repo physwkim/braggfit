@@ -214,3 +214,100 @@ fn the_form_fits_a_small_window() {
         assert!(screen.sees("Do not create"));
     }
 }
+
+const INSTPRM: &str = "#GSAS-II instrument parameter file\nType:PXC\nBank:1.0\nLam:1.2\n\
+    Zero:0.01\nPolariz.:0.5\nU:20.0\nV:-10.0\nW:30.0\nX:1.0\nY:2.0\nZ:0.5\nSH/L:0.004\n\
+    Azimuth:0.0\n";
+const IRF: &str = "Made up\n0.002 0 0.001 0.01 0.02 0\n0.002 0 0.001 0.01 0.02 0\n";
+
+fn value(screen: &Screen, name: &str) -> f64 {
+    let view = screen.session().view();
+    let mut own = (view.snapshot.params.iter()).filter(|(own, _)| own.ends_with(name));
+    let found = own.next().unwrap().1.value;
+    assert!(own.all(|(_, param)| param.value == found), "{name}");
+    found
+}
+
+#[test]
+fn an_instrument_of_another_program_fills_the_form() {
+    let there = folder("instprm");
+    input(&there);
+    let file = there.join("made up.instprm");
+    std::fs::write(&file, INSTPRM).unwrap();
+    let irf = there.join("made.irf");
+    std::fs::write(&irf, IRF).unwrap();
+    let mut screen = Screen::new("instprm-window", None);
+    by_key(&mut screen);
+    files(&mut screen, &there);
+    screen.pick(&irf);
+    screen.click("From file…");
+    screen.until("what the file does not say", |s| {
+        s.sees("Missing: wavelength, radiation, polarization, sampling, Res")
+    });
+    screen.picture("new-irf");
+    no_clash(&screen);
+
+    screen.pick(&file);
+    screen.click("From file…");
+    screen.until("read", |s| s.sees("Missing: sampling"));
+    assert!(screen.sees("from the file of the instrument"));
+    assert!(screen.sees("U 0.002   V -0.001   W 0.003   X 0.01   Y 0.02"));
+    screen.click("the intensity at its 2θ");
+    screen.until("nothing needed", |s| !s.sees("Missing:"));
+    screen.picture("new-instprm");
+    no_clash(&screen);
+    screen.click("Remove the zero");
+    screen.click("Create");
+    screen.until("project", |s| !s.session().view().rows.is_empty());
+    screen.settle();
+    let setup = &experiment(&screen).patterns[0].setup;
+    assert_eq!(setup.lines[0].wavelength, 1.2);
+    for (name, expected) in [("/U", 0.002), ("/W", 0.003), ("/Y", 0.02), ("/zero", 0.0)] {
+        assert_eq!(value(&screen, name), expected, "{name}");
+    }
+}
+
+#[test]
+fn an_instrument_goes_onto_the_pattern_that_is_shown() {
+    let there = folder("onto");
+    let path = input(&there);
+    let file = there.join("made.instprm");
+    std::fs::write(&file, INSTPRM).unwrap();
+    let irf = there.join("made.irf");
+    std::fs::write(&irf, IRF).unwrap();
+    let mut screen = Screen::new("onto-window", Some(&path)).ready();
+    let now = |screen: &Screen| {
+        let setup = &experiment(screen).patterns[0].setup;
+        let params = &screen.session().view().snapshot.params;
+        format!("{:?} {params:?}", (&setup.lines, &setup.radiation))
+    };
+    let before = now(&screen);
+    let import = |screen: &mut Screen, file: &Path| {
+        screen.pick(file);
+        screen.click("Import");
+        screen.click("Instrument (.instprm, .irf)…");
+        screen.until("question", |s| s.sees("Import the values of an instrument"));
+    };
+    import(&mut screen, &file);
+    screen.until("notes", |s| s.sees("Z = 0.5"));
+    screen.picture("onto-instprm");
+    no_clash(&screen);
+    screen.click("Import values");
+    screen.until("values", |s| !s.sees("Do not import"));
+    assert_eq!(value(&screen, "/U"), 0.002);
+    assert_eq!(value(&screen, "/zero"), 0.01);
+    screen.click("Undo");
+    screen.until("before", |s| value(s, "/zero") == 0.0);
+    assert!(now(&screen) == before, "one undo");
+
+    import(&mut screen, &irf);
+    screen.click("Import values");
+    assert!(screen.sees("Do not import"), "Res is not chosen");
+    screen.click("Res of the file");
+    screen.click("1: U V W, and X tan θ + Y / cos θ");
+    screen.click("Import values");
+    screen.until("resolution", |s| {
+        format!("{:?}", experiment(s).patterns[0].setup).contains("ResolutionFile")
+    });
+    assert_eq!(value(&screen, "/U"), 0.0);
+}

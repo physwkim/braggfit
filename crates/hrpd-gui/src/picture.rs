@@ -240,6 +240,14 @@ impl Scale {
             Self::SquareRoot => value.signum() * value.abs().sqrt(),
         }
     }
+
+    /// The value that is drawn at `height`.
+    pub fn undo(self, height: f64) -> f64 {
+        match self {
+            Self::Linear => height,
+            Self::SquareRoot => height.signum() * height * height,
+        }
+    }
 }
 
 /// The smallest and largest finite value with a twentieth of the span around them.

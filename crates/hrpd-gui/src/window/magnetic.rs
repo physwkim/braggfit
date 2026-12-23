@@ -91,10 +91,12 @@ impl Structures {
         ui: &mut Ui,
         desk: &mut Desk<'_>,
         phase: &Phase,
+        unfold: bool,
         requests: &mut Vec<Request>,
     ) {
         let title = format!("Magnetic structure of {}", phase.name);
-        let section = CollapsingHeader::new(title).default_open(phase.magnetic.is_some());
+        let open = unfold || phase.magnetic.is_some();
+        let section = CollapsingHeader::new(title).default_open(open);
         let table = &self.table;
         let state = self.phases.entry(phase.name.clone()).or_default();
         section.show(ui, |ui| match state.now(&desk.view.snapshot, phase) {

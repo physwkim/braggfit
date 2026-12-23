@@ -5,16 +5,25 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use hrpd_engine::{Control, EngineError, Outcome, Params, Status, Step};
 use hrpd_search::Run;
 
+use crate::azint::{self, Item};
 use crate::guard::guarded;
 use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Sequence};
-use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, refined};
+use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, Tally, refined};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Task {
-    Refine(Method, Author),
-    Sequence(Sequence),
+    Refine(Method),
+    Sequence(Sequence, Vec<Item>),
     Search(Box<Search>),
+}
+
+impl Task {
+    /// Looks into the files.
+    pub fn sequence(sequence: Sequence) -> Self {
+        let items = azint::items(&sequence.files, sequence.frames);
+        Self::Sequence(sequence, items)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +69,7 @@ impl Jobs {
 #[derive(Debug)]
 pub struct Job {
     id: u64,
+    author: Author,
     task: Task,
     /// What it works on.
     snapshot: Arc<Snapshot>,
@@ -102,6 +112,8 @@ pub enum End {
 #[derive(Clone, Debug)]
 pub struct JobStatus {
     pub id: u64,
+    /// Who started it.
+    pub author: Author,
     pub method: Method,
     /// What the job works on; its results belong to it.
     pub snapshot: Arc<Snapshot>,
@@ -109,7 +121,7 @@ pub struct JobStatus {
     pub step: Option<Step>,
     /// Of a sequence, those done so far.
     pub files: Vec<Arc<FileResult>>,
-    /// How many files the sequence has; 0 for any other job.
+    /// How many patterns the sequence has, each a file or a frame of one; 0 for any other job.
     pub file_count: usize,
     /// Of a search, those done so far, as they ended.
     pub runs: Vec<Run>,
@@ -121,13 +133,14 @@ pub struct JobStatus {
 
 impl Job {
     pub(crate) fn start(
-        id: u64,
+        (id, author): (u64, Author),
         task: Task,
         snapshot: Arc<Snapshot>,
         project: Project,
     ) -> Result<Arc<Self>, ProjectError> {
         let job = Arc::new(Self {
             id,
+            author,
             task,
             snapshot,
             control: Control::default(),
@@ -156,14 +169,14 @@ impl Job {
     /// How it ended and, of a refinement that converged, the snapshot to commit.
     fn run(&self, project: &Project) -> (End, Option<Snapshot>) {
         let end = match &self.task {
-            Task::Refine(method, author) => {
+            Task::Refine(method) => {
                 let outcome = match self.fit(*method, &self.snapshot) {
                     Ok(outcome) => outcome,
                     Err(error) => return (End::Failed(error.to_string()), None),
                 };
                 let next = (outcome.status == Status::Converged).then(|| {
                     let mut next = refined(&self.snapshot, *method, &outcome);
-                    next.author = *author;
+                    next.author = self.author;
                     next
                 });
                 let end = End::Refined {
@@ -172,7 +185,8 @@ impl Job {
                 };
                 return (end, next);
             }
-            Task::Sequence(sequence) => sequence.run(
+            Task::Sequence(sequence, items) => sequence.run(
+                items,
                 &self.snapshot,
                 &self.control,
                 |snapshot| self.fit(sequence.method, snapshot),
@@ -223,10 +237,15 @@ impl Job {
     }
 
     #[must_use]
+    pub fn author(&self) -> Author {
+        self.author
+    }
+
+    #[must_use]
     pub fn kind(&self) -> Kind {
         match self.task {
-            Task::Refine(..) => Kind::Refinement,
-            Task::Sequence(_) => Kind::Sequence,
+            Task::Refine(_) => Kind::Refinement,
+            Task::Sequence(..) => Kind::Sequence,
             Task::Search(_) => Kind::Search,
         }
     }
@@ -274,25 +293,34 @@ impl Job {
     fn report(&self, done: &Done) -> JobStatus {
         JobStatus {
             id: self.id,
+            author: self.author,
             method: match &self.task {
-                Task::Refine(method, _) => *method,
-                Task::Sequence(sequence) => sequence.method,
+                Task::Refine(method) => *method,
+                Task::Sequence(sequence, _) => sequence.method,
                 Task::Search(_) => Method::LeBail,
             },
             snapshot: Arc::clone(&self.snapshot),
             step: self.control.step(),
             files: done.files.clone(),
             file_count: match &self.task {
-                Task::Sequence(sequence) => sequence.files.len(),
-                Task::Refine(..) | Task::Search(_) => 0,
+                Task::Sequence(_, items) => items.len(),
+                Task::Refine(_) | Task::Search(_) => 0,
             },
             runs: done.runs.clone(),
             run_count: match &self.task {
                 Task::Search(search) => search.options.runs,
-                Task::Refine(..) | Task::Sequence(_) => 0,
+                Task::Refine(_) | Task::Sequence(..) => 0,
             },
             end: done.end.clone(),
         }
+    }
+}
+
+impl JobStatus {
+    /// Of a sequence.
+    #[must_use]
+    pub fn tally(&self) -> Tally {
+        Tally::of(self.files.iter().map(|file| &**file))
     }
 }
 

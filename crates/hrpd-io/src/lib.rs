@@ -1,12 +1,16 @@
-//! Merged powder patterns: 2θ (degrees) or time of flight (µs), intensity and optional standard uncertainty; and
-//! instrument resolution files.
+//! Merged powder patterns: 2θ (degrees) or time of flight (µs), intensity and optional standard
+//! uncertainty, from text or from NXazint1d files; and instrument resolution files.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
+mod azint;
+mod instprm;
 mod intensities;
 mod irf;
 
+pub use azint::{Azint, Loaded, Quantity, frames, is_hdf5, quantities};
+pub use instprm::{InstprmBank, read_instprm};
 pub use intensities::{Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TimeOfFlight};
 
@@ -28,6 +32,8 @@ pub enum PatternError {
     Line { line: usize, reason: &'static str },
     #[error("pattern has fewer than two points")]
     TooShort,
+    #[error("{0}")]
+    Content(String),
 }
 
 impl Pattern {
@@ -96,7 +102,12 @@ impl Pattern {
         })
     }
 
+    /// Text alone; [`Loaded::read`] also reads the pattern of an area detector from HDF5.
     pub fn read(path: &Path) -> Result<Self, PatternError> {
+        if azint::hdf5(path)? {
+            let reason = "an HDF5 file cannot be read here, only columns of text";
+            return Err(PatternError::Content(reason.into()));
+        }
         let text = std::fs::read_to_string(path).map_err(|source| PatternError::Read {
             path: path.display().to_string(),
             source,
