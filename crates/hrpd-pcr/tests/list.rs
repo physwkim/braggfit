@@ -184,3 +184,23 @@ fn multipole_atoms_are_refused() {
     let issue = Pcr::parse(&text).err().unwrap();
     assert!(issue.to_string().contains("MULT"), "{issue}");
 }
+
+#[test]
+fn an_uncertainty_of_zero_is_two() {
+    let list = with(TWINNED, "    90.0     3.0   2", "    90.0     0.0   2");
+    let list = with(&list, "   -90.0     3.0", "   -90.0     0.0");
+    let done = convert(CRYSTAL, Some(&list), false).unwrap();
+    let written = &done
+        .files
+        .iter()
+        .find(|file| file.0 == "list.int")
+        .unwrap()
+        .1;
+    assert!(written.contains("    90.0     2.0   2"), "{written}");
+    assert!(written.contains("   -90.0     0.0   1"), "{written}");
+    assert!(
+        done.notes
+            .iter()
+            .any(|n| n.to_string().contains("1 with an uncertainty of zero"))
+    );
+}
