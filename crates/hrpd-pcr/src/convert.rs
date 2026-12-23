@@ -51,6 +51,7 @@ use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
 use spline::{Corners, Spline};
 use superspace::superspace;
+pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
 #[derive(Clone, Copy, Debug, Default)]
