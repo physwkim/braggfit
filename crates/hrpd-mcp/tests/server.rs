@@ -4063,6 +4063,8 @@ fn every_command_has_a_tool() {
         ("show", "list_parameters", json!({ "revision": 0 })),
         ("history", "list_snapshots", json!({})),
         ("geometry", "geometry", json!({})),
+        ("reflections", "reflections", json!({})),
+        ("density", "density", json!({})),
         ("calculate", "plot", json!({ "pattern": "second" })),
         ("save", "export", saved),
     ] {
@@ -4246,6 +4248,8 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
     }
     let reading = [
         "compare",
+        "correlations",
+        "density",
         "geometry",
         "get_result",
         "job_status",
@@ -4254,6 +4258,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "list_snapshots",
         "plot",
         "point_at",
+        "reflections",
         "representations",
         "view_state",
     ];
