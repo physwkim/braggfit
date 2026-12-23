@@ -113,7 +113,10 @@ impl App {
             };
             ui.label(colored(text, color));
             let theirs = job(view).is_some();
-            if theirs && ui.button("Stop").clicked() {
+            if !theirs {
+                // The buttons on the right keep their names, and so a click that has begun.
+                ui.skip_ahead_auto_ids(1);
+            } else if ui.button("Stop").clicked() {
                 self.session.cancel();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
