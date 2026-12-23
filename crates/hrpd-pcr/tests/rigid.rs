@@ -428,3 +428,20 @@ fn a_cartesian_coordinate_in_a_body_with_satellites_is_refined() {
     near(length(gap), moved.distance("Ma2", "Ma3"));
     near(length(of("Ma3")), moved.distance("Ma1", "Ma3"));
 }
+
+#[test]
+fn x_and_y_with_one_number_are_one_distance() {
+    let place = |x: f64| {
+        let y = -2.0 * x;
+        let new = format!(
+            "{x:7.5} {y:8.5}  0.80000  0.00000  0.00000  0.00000 25.00000  2.00000    0    1
+       220.50  -221.00     0.00"
+        );
+        attempt(&with(&coded(), SATELLITE, &new)).unwrap()
+    };
+    let (p, moved) = (place(-0.3), place(-0.5));
+    has_the_shape(&drawn(&p, &[]), &p);
+    assert!(p.entry("Ma/Hc1/distance").get("refine").is_some());
+    let value = moved.entry("Ma/Hc1/distance")["value"].as_float().unwrap();
+    has_the_shape(&drawn(&p, &[("Hc1/distance", value)]), &moved);
+}
