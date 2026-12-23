@@ -652,6 +652,27 @@ fn a_value_with_the_codeword_of_an_amplitude_moves_with_it() {
     assert!((moved - p.value("Cubic/Zr/uiso") - 1.0 / biso).abs() < 1.0e-6);
 }
 
+#[test]
+fn a_gaussian_size_is_refined_with_the_widths_it_adds_to() {
+    let widths = |codes: &str| {
+        let old = "        71.00         0.00        61.00        81.00         0.00         0.00         0.00\n";
+        assert_eq!(SINGLE.matches(old).count(), 2);
+        project(&SINGLE.replace(old, codes))
+    };
+    // As many values as numbers can move apart.
+    let p = widths(" 71.0 0.0 61.0 81.0 0.0 401.0 0.0\n");
+    assert!(p.is_free("pattern/U") && p.is_free("pattern/W"));
+    let p = widths(" 71.0 0.0 0.0 81.0 0.0 401.0 0.0\n");
+    assert!(p.is_free("pattern/U") && p.is_free("pattern/W"));
+    // V has the number of U, so that all three hang on two numbers.
+    let p = widths(" 71.0 70.5 0.0 81.0 0.0 401.0 0.0\n");
+    let (u, v, w) = ("pattern/U", "pattern/V", "pattern/W");
+    assert!(p.is_free(u) && p.is_free(v));
+    let (from_u, from_v) = (p.value(u) + 0.3, p.value(v) + 0.1);
+    near(tied(&p, w, &[]), p.value(w));
+    near(tied(&p, w, &[(u, from_u), (v, from_v)]), p.value(w) + 0.1);
+}
+
 fn background(kind: &str, rows: &str) -> Project {
     project(&with_background(kind, rows))
 }

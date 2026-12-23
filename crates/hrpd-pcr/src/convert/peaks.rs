@@ -532,13 +532,7 @@ pub fn widths(
             ));
         }
     }
-    let [u, w] = [contribution.widths.u, contribution.widths.w];
-    if links.is_coded(size) && (links.is_coded(u) || links.is_coded(w)) {
-        let reason = "refined together with U or W, of which it is a part";
-        log.drop(size.line, "GauSiz", reason);
-    } else {
-        links.refine_together(parts, size, log);
-    }
+    links.refine_together(parts, size, log);
 }
 
 /// The widths of the second wavelength, as what they are wider by than those of the first in every
