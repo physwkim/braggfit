@@ -267,7 +267,7 @@ impl Sequence {
             let result = guarded::<_, String>(|| {
                 let read = Loaded::read(&item.path, item.frame).map_err(|e| e.to_string())?;
                 values = (read.azint.as_ref()).map_or_else(Vec::new, |azint| azint.values.clone());
-                let (from, own) = with_data(from, member, read)?;
+                let (from, own) = with_data(from, snapshot, member, read)?;
                 notes = own;
                 let outcome = fit(&from).map_err(|error| error.to_string())?;
                 notes.extend(sorted(&outcome.warnings, &from.experiment).1);
@@ -325,8 +325,11 @@ impl Sequence {
     }
 }
 
+/// `from` with the file in place of its data, cut to the range that the pattern has in `whole`: the
+/// files before this one may be shorter.
 fn with_data(
     from: &Snapshot,
+    whole: &Snapshot,
     member: usize,
     read: Loaded,
 ) -> Result<(Snapshot, Vec<String>), String> {
@@ -336,7 +339,7 @@ fn with_data(
     }
     let mut next = from.clone();
     let pattern = &from.experiment.patterns[member].name;
-    let x = &from.measured(pattern).expect("a pattern of it").two_theta;
+    let x = &whole.measured(pattern).expect("a pattern of it").two_theta;
     // Half a step more, so that a grid moved by less than that keeps its number of points.
     let (first, last) = (0.5 * (x[1] - x[0]), 0.5 * (x[x.len() - 1] - x[x.len() - 2]));
     let data = read.pattern.window(x[0] - first, x[x.len() - 1] + last);
