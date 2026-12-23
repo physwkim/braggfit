@@ -179,7 +179,11 @@ impl IntensityList {
                 | TermSpec::Extinction { .. },
             ) => true,
             Some(
-                TermSpec::Capillary { .. } | TermSpec::March { .. } | TermSpec::Harmonics { .. },
+                TermSpec::Capillary { .. }
+                | TermSpec::March { .. }
+                | TermSpec::TextureMixture { .. }
+                | TermSpec::Oriented { .. }
+                | TermSpec::Harmonics { .. },
             ) => powder,
             _ => false,
         };

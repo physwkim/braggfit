@@ -609,15 +609,19 @@ impl Harmonics {
     }
 }
 
-/// P_l(cos α) for even l.
-fn along(axis: TextureAxis, l: usize) -> f64 {
-    match axis {
-        TextureAxis::ScatteringVector => 1.0,
-        TextureAxis::Spindle => (2..=l)
-            .step_by(2)
-            .map(|k| -((k - 1) as f64) / k as f64)
-            .product(),
+/// P_l(cos δ) for even l by its recurrence, δ from the scattering vector to the axis, and its slope
+/// by 2θ.
+fn along(l: usize, [[cos, _], [slope, _]]: [[f64; 2]; 2]) -> [f64; 2] {
+    let (mut last, mut now) = ([0.0; 2], [1.0, 0.0]);
+    for k in 1..=l {
+        let (a, b) = ((2 * k - 1) as f64 / k as f64, (k - 1) as f64 / k as f64);
+        let next = [
+            a * cos * now[0] - b * last[0],
+            a * (now[0] + cos * now[1]) - b * last[1],
+        ];
+        (last, now) = (now, next);
     }
+    [now[0], now[1] * slope]
 }
 
 impl Term for Harmonics {
@@ -643,10 +647,13 @@ impl Term for Harmonics {
         }
         let functions = self.basis.at(ray.hkl, ray.cell);
         let mut value = 1.0;
+        let mut by_two_theta = 0.0;
         let mut by_cell = [0.0; 6];
         let mut by_parameters = Vec::with_capacity(values.len());
+        let tilt = self.axis.tilt(ray.two_theta);
         for ((component, c), function) in functions.iter().zip(values).zip(&self.basis.functions) {
-            let reach = along(self.axis, function.l);
+            let [reach, by_angle] = along(function.l, tilt);
+            by_two_theta += c * by_angle * component.value;
             value += c * reach * component.value;
             by_parameters.push(reach * component.value);
             for (total, slope) in by_cell.iter_mut().zip(component.by_cell) {
@@ -656,7 +663,7 @@ impl Term for Harmonics {
         Some(Effect {
             by_wavelength: 0.0,
             value,
-            by_two_theta: 0.0,
+            by_two_theta,
             by_cell,
             by_parameters,
         })

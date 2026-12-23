@@ -486,7 +486,14 @@ struct SetModel {
     /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
     /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
     /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ. `phase_shift` moves the lines of one
-    /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees. `smallest_spacing` leaves the reflections of a phase
+    /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees.
+    /// `texture_mixture` has several directions of preferred orientation side by side, with a
+    /// `density` that is `march` (`coefficient` r) or `exponential` (exp(G α²), G < 0 for platelets
+    /// on a plate): `<phase>/pole1`, …, and the shares `<phase>/pole_share1`, …; what the shares leave
+    /// is `rest` or, where that is null, lies at random. Its `axis` and that of `march` and
+    /// `harmonics` is `scattering_vector`, `spindle` or `beam`, for an anvil cell pressed along the
+    /// beam. `oriented` leaves of a phase only the reflections parallel to `direction`.
+    /// `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and

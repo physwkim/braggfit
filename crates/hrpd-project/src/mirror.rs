@@ -147,6 +147,25 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
             slots(pattern, [("roughness_c", c), ("roughness_tau", tau)])
         }
         TermSpec::March { phase, r, .. } => slots(owner(*phase), [("march", r)]),
+        TermSpec::TextureMixture {
+            phase, parts, rest, ..
+        } => {
+            let owner = owner(*phase);
+            let (mut all, mut shares) = (Vec::new(), Vec::new());
+            let of = |name: &str, i: usize| format!("{owner}/{name}{}", i + 1);
+            for (i, part) in parts.iter_mut().enumerate() {
+                let share = Slot(of("pole_share", i), &mut part.share, Unit::Times(1.0));
+                shares.push(share);
+                let coefficient = &mut part.poles.coefficient;
+                all.push(Slot(of("pole", i), coefficient, Unit::Times(1.0)));
+            }
+            if let Some(rest) = rest {
+                let name = of("pole", all.len());
+                all.push(Slot(name, &mut rest.coefficient, Unit::Times(1.0)));
+            }
+            all.extend(shares);
+            all
+        }
         TermSpec::OverallDisplacement { phase, b } => slots(owner(*phase), [("b_overall", b)]),
         TermSpec::Extinction {
             phase,
@@ -226,6 +245,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         | TermSpec::Lorentz { .. }
         | TermSpec::IntensityCurve { .. }
         | TermSpec::PhaseShift { .. }
+        | TermSpec::Oriented { .. }
         | TermSpec::Wavelength
         | TermSpec::LineWavelength { .. }
         | TermSpec::SmallestSpacing { .. }

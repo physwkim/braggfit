@@ -11,12 +11,13 @@ use hrpd_engine::{
     FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum, IntensityCurve,
     IntensityList, Internal, Interpolation, Line, LineAbsorption, LineRatio, LineWavelength,
     LineWidths, Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticLines,
-    March, Measured, Member, Modulated, Offset, OverallDisplacement, Overflow, PeakShape, Phase,
-    PhaseShift, Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile,
-    Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Shell, Single, Size,
-    SizeShape, SmallestSpacing, SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State,
-    Strain, StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Transmission,
-    VariableSlit, Wavelength, Weighting,
+    March, Measured, Member, Modulated, Offset, Oriented, OverallDisplacement, Overflow, PeakShape,
+    Phase, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles, PulseShape,
+    Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
+    ScatteringLength, Setup, Shell, Single, Size, SizeShape, SmallestSpacing, SpecimenShape,
+    SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec,
+    TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, VariableSlit, Wavelength,
+    Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_project::magnetic::{form_factor, multipoles};
@@ -1006,6 +1007,9 @@ struct PhaseFile {
     /// those of the built-in table.
     lengths: Option<BTreeMap<String, ScatteringLength>>,
     march: Option<MarchEntry>,
+    texture: Option<TextureEntry>,
+    /// Miller indices of the only planes that lie flat: other reflections are left out.
+    oriented: Option<[i32; 3]>,
     /// Even degree up to which harmonics describe the preferred orientation.
     texture_order: Option<usize>,
     strain: Option<StrainEntry>,
@@ -1122,6 +1126,19 @@ struct MarchEntry {
     /// Miller indices of the planes whose normals gather at the texture axis if r < 1.
     direction: [i32; 3],
     r: f64,
+    /// That of the specimen if it is left out.
+    axis: Option<TextureAxis>,
+}
+
+/// Several preferred orientations, `parts = [{ direction, coefficient, share }, …]`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextureEntry {
+    /// `"march"` with r or `"exponential"` with G as the coefficients.
+    density: PoleDensity,
+    parts: Vec<PoleShare>,
+    /// What the shares leave, `{ direction, coefficient }`; without it that lies at random.
+    rest: Option<Poles>,
     /// That of the specimen if it is left out.
     axis: Option<TextureAxis>,
 }
@@ -1634,6 +1651,15 @@ impl Input {
             {
                 let axis = given.map_or_else(|| axis("march"), Ok)?;
                 terms.push(Arc::new(March::new(index, phase, direction, axis, r)?));
+            }
+            if let Some(given) = entry.texture.as_ref().filter(|_| has_texture) {
+                let axis = given.axis.map_or_else(|| axis("texture"), Ok)?;
+                let (density, parts) = (given.density, &given.parts);
+                let texture = TextureMixture::new(index, phase, axis, density, parts, given.rest)?;
+                terms.push(Arc::new(texture));
+            }
+            if let Some(direction) = entry.oriented.filter(|_| has_texture) {
+                terms.push(Arc::new(Oriented::new(index, phase, direction)?));
             }
             let shape = own.shapes.and_then(|given| given.get(&entry.name));
             if let Some(shape) = shape {
@@ -2870,6 +2896,31 @@ mod tests {
             mixing: 0.0,
         };
         assert_eq!(found.unwrap(), [expected]);
+        let found = of(
+            "texture = { density = \"exponential\", axis = \"beam\", parts = \
+             [{ direction = [0, 0, 1], coefficient = -2, share = 0.6 }] }\noriented = [0, 0, 1]",
+        );
+        let direction = [0, 0, 1];
+        let expected = [
+            TermSpec::TextureMixture {
+                phase: 0,
+                axis: TextureAxis::Beam,
+                density: PoleDensity::Exponential,
+                parts: vec![PoleShare {
+                    poles: Poles {
+                        direction,
+                        coefficient: -2.0,
+                    },
+                    share: 0.6,
+                }],
+                rest: None,
+            },
+            TermSpec::Oriented {
+                phase: 0,
+                direction,
+            },
+        ];
+        assert_eq!(found.unwrap(), expected);
         let error = of("texture_order = 4").unwrap_err().to_string();
         assert!(
             error.starts_with("g: texture_order needs [specimen"),

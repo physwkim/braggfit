@@ -164,7 +164,8 @@ pub fn part_after(now: &Value, next: &Value) -> Value {
 /// The words that a field takes, where they are few.
 pub fn choices(label: &str) -> &'static [&'static str] {
     match label {
-        "axis" => &["scattering_vector", "spindle"],
+        "axis" => &["scattering_vector", "spindle", "beam"],
+        "density" => &["march", "exponential"],
         "factor" => &["corrected", "in_plane"],
         "kind" => &["crystal", "powder"],
         "model" => &["sabine", "empirical", "anisotropic"],

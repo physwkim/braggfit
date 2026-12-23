@@ -119,7 +119,7 @@ pub use terms::{
     Condition, Depth, Effect, LineRatio, LineWavelength, LineWidths, Parameter, Ray, RayKind,
     SmallestSpacing, Tails, Term, TermSpec, Wavelength, Widths,
 };
-pub use texture::{March, TextureAxis};
+pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, check_ties};
 pub use tof::{Bank, BeamAbsorption, IncidentSpectrum, PulseShape, TimeOfFlight};
 

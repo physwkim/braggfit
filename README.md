@@ -227,6 +227,17 @@ exactly 1: `axial` and `asymmetry_1` describe nearly the same tail, so refine bo
 about the surface normal with `[specimen.plate]`, about the capillary axis with `[specimen.capillary]`. So r < 1
 means platelets lying flat on a plate, while platelets along a capillary wall have r > 1. `axis = "scattering_vector"`
 or `"spindle"` in `march` chooses the axis itself, whatever the specimen: FullProf always takes the scattering vector.
+`axis = "beam"` is for a powder pressed along the beam, as in an anvil cell.
+
+```toml
+# several directions side by side: PbSO4/pole1, PbSO4/pole2, … and PbSO4/pole_share1, …
+texture = { density = "march", parts = [{ direction = [0, 0, 1], coefficient = 0.8, share = 0.6 }], rest = { direction = [1, 0, 0], coefficient = 1.0 } }
+oriented = [0, 0, 1]       # leaves only the reflections of these planes
+```
+
+What the shares leave belongs to `rest`, and without it lies at random. `density = "exponential"` takes G of exp(G α²) as
+the coefficient, α in radians from the axis and G < 0 for platelets on a plate; it is divided by its mean over all
+directions, so that it does not change the scale.
 
 These keys of `[[phase]]` broaden, shift and weigh reflections by their direction:
 

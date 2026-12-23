@@ -280,6 +280,14 @@ pub fn example_name(example: &Value) -> String {
     if let Some(curve) = example["intensity_curve"].get("curve") {
         return format!("{kind}, {}", crate::forms::kind(curve));
     }
+    if let Some(mixture) = example.get("texture_mixture") {
+        let rest = if mixture["rest"].is_null() {
+            "and untextured"
+        } else {
+            "several directions"
+        };
+        return format!("{kind}, {rest}");
+    }
     match &example["size"]["shape"] {
         Value::Null => kind,
         Value::String(shape) => format!("{kind}, {shape}"),

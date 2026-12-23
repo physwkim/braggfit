@@ -38,6 +38,20 @@ pub fn corrections() -> Vec<Value> {
         json!({ "march": {
             "phase": 0, "direction": [0, 0, 1], "axis": "scattering_vector", "r": 0.8,
         } }),
+        json!({ "texture_mixture": {
+            "phase": 0, "axis": "spindle", "density": "march",
+            "parts": [{ "direction": [0, 0, 1], "coefficient": 0.8, "share": 0.5 }],
+            "rest": null,
+        } }),
+        json!({ "texture_mixture": {
+            "phase": 0, "axis": "beam", "density": "march",
+            "parts": [
+                { "direction": [0, 0, 1], "coefficient": 0.8, "share": 0.5 },
+                { "direction": [1, 0, 0], "coefficient": 1.0, "share": 0.0 },
+            ],
+            "rest": { "direction": [1, 1, 0], "coefficient": 1.0 },
+        } }),
+        json!({ "oriented": { "phase": 0, "direction": [0, 0, 1] } }),
         json!({ "harmonics": { "phase": 0, "order": 4, "axis": "spindle" } }),
         json!({ "strain": { "phase": 0, "strain": 0.001, "mixing": 0.5 } }),
         json!({ "correlated_strain": {

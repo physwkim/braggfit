@@ -150,6 +150,23 @@ fn a_term_gives_back_what_it_was_made_from() {
             axis: TextureAxis::ScatteringVector,
             r: 0.8,
         },
+        TermSpec::TextureMixture {
+            phase: 0,
+            axis: TextureAxis::Beam,
+            density: PoleDensity::Exponential,
+            parts: vec![PoleShare {
+                poles: Poles {
+                    direction: [1, 0, 2],
+                    coefficient: -1.5,
+                },
+                share: 0.3,
+            }],
+            rest: None,
+        },
+        TermSpec::Oriented {
+            phase: 0,
+            direction: [1, 0, 2],
+        },
         TermSpec::Harmonics {
             phase: 0,
             order: 4,

@@ -13,9 +13,9 @@ use hrpd_engine::{
     IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing, LorentzLaw,
     Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated, ModulatedAtom,
     ModulatedMoment, Moments, Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period,
-    Phase, PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, SizeShape,
-    SlaterDensity, SlaterMultipole, SpecimenShape, SpectrumCurve, State, StrainComponent,
-    StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint,
+    SOrbital, Sampling, SizeShape, SlaterDensity, SlaterMultipole, SpecimenShape, SpectrumCurve,
+    State, StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -95,6 +95,26 @@ fn everything() -> Project {
             direction: [0, 0, 1],
             axis: TextureAxis::Spindle,
             r: 0.9,
+        },
+        TermSpec::TextureMixture {
+            phase: 0,
+            axis: TextureAxis::Beam,
+            density: PoleDensity::Exponential,
+            parts: vec![PoleShare {
+                poles: Poles {
+                    direction: [0, 0, 1],
+                    coefficient: -1.5,
+                },
+                share: 0.3,
+            }],
+            rest: Some(Poles {
+                direction: [1, 0, 0],
+                coefficient: 0.25,
+            }),
+        },
+        TermSpec::Oriented {
+            phase: 0,
+            direction: [0, 0, 1],
         },
         TermSpec::Harmonics {
             phase: 0,

@@ -47,7 +47,11 @@ impl Axis {
                 ..
             } => list == Some(ListKind::Crystal),
             TermSpec::OverallDisplacement { .. } | TermSpec::Extinction { .. } => true,
-            TermSpec::Capillary { .. } | TermSpec::March { .. } | TermSpec::Harmonics { .. }
+            TermSpec::Capillary { .. }
+            | TermSpec::March { .. }
+            | TermSpec::TextureMixture { .. }
+            | TermSpec::Oriented { .. }
+            | TermSpec::Harmonics { .. }
                 if axis == Self::Number =>
             {
                 list == Some(ListKind::Powder)

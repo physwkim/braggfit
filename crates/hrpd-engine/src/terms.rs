@@ -22,10 +22,11 @@ use crate::{
     AngleCurve, Capillary, Component, CorrelatedStrain, DirectedPart, DirectedStrain, Distribution,
     EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize, Film,
     FilmLayer, FixedIncidence, Harmonics, HklShift, HklShifts, Integrated, IntensityCurve,
-    IntensityList, LineAbsorption, Lorentz, LorentzLaw, MagneticLines, March, Offset,
-    OverallDisplacement, Overflow, PhaseShift, Pitschke, Plate, PulseShape, Radiation,
-    ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent,
-    TextureAxis, TimeOfFlight, Transmission, VariableSlit, upstream,
+    IntensityList, LineAbsorption, Lorentz, LorentzLaw, MagneticLines, March, Offset, Oriented,
+    OverallDisplacement, Overflow, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles,
+    PulseShape, Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape,
+    Strain, StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, VariableSlit,
+    upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -255,6 +256,19 @@ pub enum TermSpec {
         axis: TextureAxis,
         r: f64,
     },
+    /// [`TextureMixture::new`]
+    TextureMixture {
+        phase: usize,
+        axis: TextureAxis,
+        density: PoleDensity,
+        parts: Vec<PoleShare>,
+        rest: Option<Poles>,
+    },
+    /// [`Oriented`]
+    Oriented {
+        phase: usize,
+        direction: [i32; 3],
+    },
     Harmonics {
         phase: usize,
         order: usize,
@@ -381,6 +395,22 @@ impl TermSpec {
                 let march = March::new(index, phase(index)?, direction, axis, r)?;
                 Arc::new(march)
             }
+            Self::TextureMixture {
+                phase: index,
+                axis,
+                density,
+                ref parts,
+                rest,
+            } => {
+                let phase = phase(index)?;
+                Arc::new(TextureMixture::new(
+                    index, phase, axis, density, parts, rest,
+                )?)
+            }
+            Self::Oriented {
+                phase: index,
+                direction,
+            } => Arc::new(Oriented::new(index, phase(index)?, direction)?),
             Self::Harmonics {
                 phase: index,
                 order,

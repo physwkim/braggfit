@@ -10,10 +10,10 @@ use hrpd_engine::{
     MagneticAtom, MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
     ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
     OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, Pitschke, Plate,
-    PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, SatelliteSize,
-    Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status, StrainComponent, StrainLaw,
-    Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple, Wavelength, Weighting,
-    initial_parameters, lebail, rietveld,
+    PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint,
+    Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State,
+    Status, StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
+    Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -629,6 +629,42 @@ const TEXTURED_PLATE: Case = Case {
 const TEXTURED_CAPILLARY: Case = Case {
     prepare: |setup| textured(setup, TextureAxis::Spindle),
     ..TEXTURED_PLATE
+};
+
+/// Two preferred orientations in an anvil cell, among crystallites at random.
+const PRESSED: Case = Case {
+    prepare: |setup| {
+        let part = |direction, coefficient| PoleShare {
+            poles: Poles {
+                direction,
+                coefficient,
+            },
+            share: 0.4,
+        };
+        let texture = TermSpec::TextureMixture {
+            phase: 0,
+            axis: TextureAxis::Beam,
+            density: PoleDensity::Exponential,
+            parts: vec![part([0, 1, 1], -1.0), part([1, 0, 0], -1.0)],
+            rest: None,
+        };
+        setup.terms = vec![texture.build(&setup.phases).unwrap()];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/x", 0.15),
+        ("g/pole1", -2.5),
+        ("g/pole2", -1.5),
+        ("g/pole_share1", 0.5),
+        ("g/pole_share2", 0.3),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
 };
 
 /// Thin, so that both the thickness and the transparency show.
@@ -1655,6 +1691,11 @@ fn plate_recovers_the_truth() {
 #[test]
 fn plate_pulls_are_standard_normal() {
     pulls_are_standard_normal(&PLATE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn two_textures_about_the_beam_recover_the_truth() {
+    recovers_the_truth(&PRESSED);
 }
 
 #[test]
