@@ -1079,23 +1079,52 @@ fn a_pcr_file_with_moments_takes_the_table_of_form_factors() {
 
 #[test]
 fn a_command_with_a_calculation_does_not_hold_the_window() {
-    let path = folder("fluid").join("p.json");
-    save(&project(30_000), &path);
+    let folder = folder("fluid");
+    let path = folder.join("p.json");
+    let project = project(300);
+    save(&project, &path);
+    let data = hrpd_mcp::view::data_text(&project.snapshot(), None).unwrap();
+    let file = folder.join("one.xye");
+    std::fs::write(&file, &data).unwrap();
+    // The calculation waits until the other end of this is opened.
+    let held = folder.join("held.csv");
+    let made = std::process::Command::new("mkfifo").arg(&held).status();
+    assert!(made.unwrap().success());
     let mut screen = open(&path);
     screen.click("All parameters");
     screen.click("Refine shown");
-    screen.click("Refine");
-    screen.until("fit", |s| s.session().view().running().is_some());
-    let mut longest = Duration::ZERO;
-    let end = Instant::now() + Duration::from_secs(5);
-    while screen.session().view().running().is_some() && Instant::now() < end {
-        let start = Instant::now();
-        screen.harness.step();
-        longest = longest.max(start.elapsed());
+    screen.settle();
+    let base = screen.session().view().snapshot.revision;
+    let sequence = hrpd_project::Sequence {
+        method: hrpd_project::Method::Rietveld,
+        pattern: None,
+        files: vec![file],
+        frames: None,
+        start: hrpd_project::Start::Last,
+        rwp_factor: 1.5,
+        table: Some(held.clone()),
+    };
+    let session = screen.session();
+    session.send(Action::Sequence(sequence), base, Subject::Window);
+    let job = |s: &Screen| s.session().view().sequence.clone();
+    screen.until("start", |s| job(s).is_some());
+
+    // Were the window to wait for it, this would give it an end.
+    let (answered, waiting) = std::sync::mpsc::channel();
+    let release = std::thread::spawn(move || {
+        let answered = waiting.recv_timeout(Duration::from_secs(60)).is_ok();
+        std::fs::read(&held).unwrap();
+        answered
+    });
+    for part in ["1 Data", "All parameters"] {
+        screen.click(part);
     }
+    screen.typed("g/a value", "7.1");
+    assert!(job(&screen).unwrap().end.is_none());
     screen.click("Cancel");
+    answered.send(()).unwrap();
+    assert!(release.join().unwrap(), "the window waited");
     screen.until("end", |s| s.session().view().running().is_none());
-    assert!(longest < Duration::from_secs(1), "{longest:?}");
 }
 
 /// Every frame shows another range, which is the most that zooming and moving ask for.
