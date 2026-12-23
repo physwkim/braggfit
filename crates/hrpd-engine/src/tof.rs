@@ -34,8 +34,9 @@ pub enum PulseShape {
     /// Ikeda & Carpenter, Nucl. Instrum. Methods A 239 (1985) 536: 1/α = alpha0 + alpha1 λ,
     /// 1/β = beta0 (µs), slow share R = exp(-81.799/(kappa λ²)).
     IkedaCarpenter,
-    /// Epithermal and thermal neutrons with their own times, Huq et al., J. Appl. Cryst. 52 (2019)
-    /// 1189, eqs. (5)-(9): t = n (zero_e + difC_e d) + (1 - n) (zero + difC d + difA d² + difB/d),
+    /// Epithermal and thermal neutrons with their own times, as in the Mantid documentation of
+    /// ThermalNeutronDtoTOFFunction and ThermalNeutronBk2BkExpConvPVoigt:
+    /// t = n (zero_e + difC_e d) + (1 - n) (zero + difC d + difA d² + difB/d),
     /// n = ½ erfc(crossover_width (crossover - 1/d)), and back-to-back exponentials with
     /// 1/α = n (alpha0_e + alpha1_e d) + (1 - n) (alpha0_t - alpha1_t/d) µs; the same for β.
     Crossover,
