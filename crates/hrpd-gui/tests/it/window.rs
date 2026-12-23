@@ -536,12 +536,16 @@ fn a_rise_of_rwp_is_marked_in_the_series() {
     assert!(tally.risen.first().is_some_and(|first| *first > 2));
     assert!(screen.sees(&tally.verdict(8)), "{}", tally.verdict(8));
     assert!(screen.sees("starts here: "));
-    screen.picture("rise-values");
+    screen.harness.get_by_value("Rwp (%)");
+    screen.picture("rise");
     screen.click("parameter to plot");
-    screen.click("Rwp (%)");
+    let shown = screen
+        .harness
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "g/scale");
+    shown.last().unwrap().click();
     screen.harness.run_steps(3);
     screen.settle();
-    screen.picture("rise");
+    screen.picture("rise-values");
 }
 
 #[test]

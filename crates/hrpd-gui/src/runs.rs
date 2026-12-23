@@ -49,7 +49,7 @@ pub fn rows(status: &JobStatus) -> Vec<FileRow> {
     status.files.iter().map(|file| row(file)).collect()
 }
 
-/// Names that the fits have a value for, and [`RWP`].
+/// [`RWP`] and then the names that the fits have a value for.
 pub fn names(status: &JobStatus) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for file in &status.files {
@@ -63,7 +63,7 @@ pub fn names(status: &JobStatus) -> Vec<String> {
         }
     }
     if !names.is_empty() {
-        names.push(RWP.into());
+        names.insert(0, RWP.into());
     }
     names
 }
