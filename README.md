@@ -685,7 +685,7 @@ Known limits:
   allowed. Another published sample has the refined `a` within 0.03 %. The size ratio of the CeO2 round robin is
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
-- Lists of intensities know no white beam and no symmetry-adapted harmonics. Flipping ratios
+- Lists of intensities know no white beam. Flipping ratios
   are of a crystal without twins, with one magnetic phase of k = 0; powder patterns know no polarized beam. Of the
   extinction models they have that of SHELXL and its anisotropic form, not those of Becker and Coppens.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up

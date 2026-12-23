@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel,
     IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, Param, Params,
-    Phase, Radiation, Sampling, Setup, State, Status, TermSpec, Weighting, calculate_all,
+    Phase, Radiation, Sampling, Setup, Shell, State, Status, TermSpec, Weighting, calculate_all,
     initial_parameters, lebail, rietveld, sigma_of,
 };
 use hrpd_io::{Intensities, Pattern};
@@ -341,6 +341,41 @@ fn a_mixed_list_recovers_both_phases_and_their_domains() {
             ("h/Pb1/uiso", 0.013, -0.003),
             ("h/S1/y", 0.104, -0.004),
             ("h/O1/z", 0.117, 0.004),
+        ],
+    );
+}
+
+/// A turning molecule of 60 atoms at the corner of a cube (Press & Hüller 1973; the harmonics of
+/// Kara & Kurki-Suonio, Acta Cryst. A37 (1981) 201).
+#[test]
+fn a_crystal_list_recovers_the_harmonics_of_a_shell() {
+    let indices = hkls(12).filter(|[h, k, l]| {
+        let is_unique = h >= k && k >= l;
+        is_unique && (h + k) % 2 == 0 && (k + l) % 2 == 0
+    });
+    let mut own = list(
+        ListKind::Crystal,
+        indices.map(|hkl| vec![single(hkl)]).collect(),
+    );
+    own.terms.truncate(1);
+    let mut phase = with_edges("g", "oxide.cif", [" 4.2", " 14.2"]);
+    phase.shells.insert(
+        "O1".into(),
+        Shell {
+            radius: 3.5,
+            order: 10,
+        },
+    );
+    own.phases = vec![phase];
+    recovers_from_a_file(
+        own,
+        &[
+            ("g/scale", 0.4, 0.05),
+            ("g/O1/radius", 3.54, 0.03),
+            ("g/O1/shell_4_0", 0.12, -0.12),
+            ("g/O1/shell_6_0", -0.3, 0.3),
+            ("g/O1/shell_8_0", 0.08, -0.08),
+            ("g/O1/shell_10_0", 0.4, -0.4),
         ],
     );
 }
