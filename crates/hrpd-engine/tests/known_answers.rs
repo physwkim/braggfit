@@ -624,7 +624,7 @@ fn superspace_pulls_are_standard_normal() {
 }
 
 #[test]
-#[ignore = "slow, and fails: the fit of seed 35 stops 2 esd short of the minimum"]
+#[ignore = "slow: 64 refinements"]
 fn absorbed_pulls_are_standard_normal() {
     pulls_are_standard_normal(&absorbed());
 }

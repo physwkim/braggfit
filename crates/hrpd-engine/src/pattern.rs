@@ -54,6 +54,9 @@ const EIGHT_PI_SQUARED: f64 = 8.0 * std::f64::consts::PI * std::f64::consts::PI;
 /// U_ij (Å²) of a CIF are taken to be rounded to this.
 const TENSOR_ROUNDING: f64 = 1.0e-4;
 const HIGHEST: f64 = 179.0;
+/// Towards 180° the area and the width of a line go to infinity, and there it ends. A refined cell
+/// can take a line across, so it fades out over these degrees before [`HIGHEST`].
+const FADING: f64 = 1.0;
 /// A reflection outside the data belongs to the model when its tail reaches this fraction of the
 /// highest calculated point inside them.
 const TAIL: f64 = 1.0e-4;
@@ -1690,14 +1693,14 @@ impl<'a> Model<'a> {
             // Area and arc of a line.
             let draw = |r: usize, l: usize, ray: &Ray| -> Result<Option<(f64, Arc)>, EngineError> {
                 let weight = scale * ray.line.weight / reference.weight * strength(l)[r];
-                let area = weight
-                    * match areas {
-                        true => 1.0,
-                        false => {
-                            let factor = self.terms.intensity(ray, &at.terms);
-                            self.extinguish(factor, ray, strength(l)[r], r, &at).0.value
-                        }
-                    };
+                let factor = match areas {
+                    true => self.terms.unit(),
+                    false => {
+                        let factor = self.terms.intensity(ray, &at.terms);
+                        self.extinguish(factor, ray, strength(l)[r], r, &at).0
+                    }
+                };
+                let area = weight * self.faded(factor, ray).value;
                 let Some(placed) = self.place(ray.clone(), &at) else {
                     return Ok(None);
                 };
@@ -1864,6 +1867,21 @@ impl<'a> Model<'a> {
             source,
             two_theta: (2.0 * sine.asin()).to_degrees(),
         })
+    }
+
+    /// `factor` of a line that ends at [`HIGHEST`].
+    fn faded(&self, mut factor: Effect, ray: &Ray) -> Effect {
+        let x = &self.setup.data.two_theta;
+        let left = (HIGHEST - ray.two_theta) / FADING;
+        if self.terms.bank().is_some() || left >= 1.0 || x[x.len() - 1] > HIGHEST - FADING {
+            return factor;
+        }
+        let left = left.max(0.0);
+        let share = left * left * (3.0 - 2.0 * left);
+        let slope = -6.0 * left * (1.0 - left) / FADING * factor.value;
+        factor = factor.scaled(share);
+        factor.by_two_theta += slope;
+        factor
     }
 
     /// `None` where the profile shape is not defined.
@@ -2456,6 +2474,7 @@ impl<'a> Model<'a> {
                         }
                     }
                     .scaled(weight);
+                    let factor = self.faded(factor, &ray);
                     let strength = match intensities {
                         Intensities::Structure => structures[p][self.phases[p].set[l]].intensity[r],
                         Intensities::Extracted(values) => values[self.phases[p].first + r],
@@ -4314,6 +4333,59 @@ mod tests {
         let [have, of] = [&some, &all].map(Model::reflection_count);
         println!("{have} of {of} reflections, {worst:.1e} off");
         (of - have, worst)
+    }
+
+    /// A cell that takes a line across 180° must not make a step in the pattern.
+    #[test]
+    fn a_line_fades_out_before_it_ends() {
+        let setup = shaped(Sampling::Point, None, &[None]);
+        let params = started(&setup);
+        let model = Model::new(&setup).unwrap();
+        let mut model = model.with_reflections(&params).unwrap();
+        let line = setup.lines[0];
+        model.generate(&params, (&[line], HIGHEST)).unwrap();
+        let y = |factor: f64, wanted: &[String]| {
+            let mut params = params.clone();
+            for axis in ["g/a", "g/b", "g/c"] {
+                params.get_mut(axis).unwrap().value *= factor;
+            }
+            let made = model.evaluate(&params, &Intensities::Structure, wanted);
+            made.unwrap()
+        };
+        let indices = model.indices(0, &params).unwrap();
+        let lattice = model.lattice_values(0, &params).unwrap();
+        let (d, _) = spacing(&model.phases[0], &lattice, &indices).unwrap();
+        let shortest = d.into_iter().fold(f64::INFINITY, f64::min);
+        let apart = |a: &[f64], b: &[f64]| {
+            let pairs = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+            pairs.fold(0.0, f64::max)
+        };
+        let at = |two_theta: f64| {
+            0.5 * line.wavelength / (0.5 * two_theta).to_radians().sin() / shortest
+        };
+        let (before, after) = (
+            y(at(180.0) * (1.0 + 1e-9), &[]),
+            y(at(180.0) * (1.0 - 1e-9), &[]),
+        );
+        let top = before.y.iter().copied().fold(0.0, f64::max);
+        assert!(apart(&before.y, &after.y) < 1.0e-6 * top);
+
+        // The slope while it fades, by the three axes together.
+        let names = ["g/a", "g/b", "g/c"].map(String::from);
+        let (here, step) = (at(HIGHEST - 0.6 * FADING), 1.0e-7);
+        let columns = y(here, &names).columns;
+        let mut slope = vec![0.0; setup.data.two_theta.len()];
+        for (column, name) in columns.iter().zip(&names) {
+            for (y, v) in slope[column.start..].iter_mut().zip(&column.values) {
+                *y += v * params[name].value;
+            }
+        }
+        let (above, below) = (y(here + step, &[]).y, y(here - step, &[]).y);
+        let measured: Vec<f64> = (above.iter().zip(&below))
+            .map(|(a, b)| (a - b) / (2.0 * step))
+            .collect();
+        let largest = apart(&measured, &vec![0.0; measured.len()]);
+        assert!(apart(&slope, &measured) < 1.0e-4 * largest);
     }
 
     /// Which reflections beside the data count must not follow from where the numbers start.
