@@ -308,9 +308,11 @@ fn the_tools_are_those_of_the_design() {
     assert_eq!(
         names,
         [
+            "add_cell",
             "bond_valences",
             "cancel",
             "compare",
+            "compare_cells",
             "correlations",
             "density",
             "edit_peaks",
@@ -4296,6 +4298,15 @@ fn every_command_has_a_tool() {
     });
     asked("index", "index", index);
     let _ = shared.job().unwrap().wait();
+    let given = json!([{ "constants": [5.0, 5.0, 5.0, 90.0, 90.0, 90.0], "system": "cubic", "lattice": "P" }]);
+    let compare = json!({ "base_revision": base, "pattern": "first", "cells": given.clone() });
+    asked("compare", "compare_cells", compare);
+    let _ = shared.job().unwrap().wait();
+    let add = json!({
+        "base_revision": base, "pattern": "first", "name": "added", "given": given[0].clone(),
+    });
+    asked("add_cell", "add_cell", add);
+    shared.execute(Command::Undo).unwrap();
     let saved = json!({ "kind": "project", "path": "saved.json" });
     for (command, tool, arguments) in [
         ("show", "list_parameters", json!({ "revision": 0 })),
@@ -4481,6 +4492,8 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         ("export", json!({ "kind": "report", "path": "report.txt" })),
         ("find_peaks", json!({})),
         ("index", json!({})),
+        ("compare_cells", json!({})),
+        ("add_cell", json!({ "name": "added" })),
         (
             "edit_peaks",
             json!({ "change": { "add": { "places": [20.0] } } }),
@@ -4821,6 +4834,28 @@ fn a_cell_is_found_from_the_peaks() {
     assert_eq!(own.snapshot().revision, base);
     let missing = client.call("job_status", json!({ "job": job, "cell": 900 }));
     assert!(missing.unwrap_err().contains("no cell 900"));
+
+    let compare = json!({ "base_revision": base, "count": 1, "threads": 2 });
+    let ran = client.call("compare_cells", compare).unwrap()["job"].clone();
+    let _ = own.job().unwrap().wait();
+    let status = client.call("job_status", json!({ "job": ran })).unwrap();
+    let first = &status["candidates"][0];
+    assert_eq!(first["cell"], json!(1), "{status}");
+    let groups = first["groups"].as_array().unwrap();
+    let known = |group: &Value| group["symbol"] == "I 4/m m m";
+    assert!(groups.iter().any(known), "{status}");
+    assert_eq!(own.snapshot().revision, base);
+
+    let bad = json!({ "base_revision": base, "name": "new", "group": "F m -3 m" });
+    let refused = client.call("add_cell", bad).unwrap_err();
+    assert!(refused.contains("F m -3 m"), "{refused}");
+    let add = json!({ "base_revision": base, "name": "new" });
+    client.call("add_cell", add.clone()).unwrap();
+    let snapshot = own.snapshot();
+    let a = snapshot.params["new/a"].value;
+    assert!((a - edges[0]).abs() < 0.01, "{a}");
+    let stale = client.call("add_cell", add).unwrap_err();
+    assert!(stale.contains("revision"), "{stale}");
 }
 
 #[test]

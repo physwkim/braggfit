@@ -29,7 +29,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::cells::{self, Index};
+use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::correlation::{self, Correlations};
 use crate::density;
 use crate::magnetic;
@@ -305,7 +305,7 @@ enum KindName {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImportModel {
-    /// A CIF, whose structure is added as a phase; a control file of FullProf (.pcr), which
+    /// A CIF or a structure file of SHELX (.ins, .res), whose structure is added as a phase; a control file of FullProf (.pcr), which
     /// replaces the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
     /// resolution file of FullProf (.irf), whose wavelength, polarization, zero, widths and axial
     /// divergence take the place of those of a pattern.
@@ -1783,7 +1783,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Add the structure of a CIF as a phase, bring in the model of a FullProf control file (PCR), or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
+        description = "Add the structure of a CIF or of a SHELX file (.ins, .res) as a phase, bring in the model of a FullProf control file (PCR), or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
     )]
     async fn import_model(
         &self,
@@ -1808,9 +1808,11 @@ impl Server {
             ];
             let is_instrument = is("instprm") || is("instparm") || is("irf");
             if !is_instrument {
-                if !is("cif") {
+                if !["cif", "ins", "res"].iter().any(|end| is(end)) {
                     let path = path.display();
-                    return Err(format!("{path}: neither .cif, .pcr, .instprm nor .irf"));
+                    return Err(format!(
+                        "{path}: neither .cif, .ins, .res, .pcr, .instprm nor .irf"
+                    ));
                 }
                 if for_instrument.contains(&true) {
                     return Err(
@@ -2337,7 +2339,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, and the cells that index found. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, the cells that index found, and the candidates of compare_cells: `behind` is ln of the odds of the first one against each, and below 5 nothing is decided. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
         annotations(read_only_hint = true)
     )]
     async fn job_status(
@@ -2723,7 +2725,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Look for the cell of an unknown phase from the list of peaks of a pattern, in all crystal systems by two independent methods, and return the job number at once. Find the peaks first with find_peaks, and look at them: the first 20 in use count most, a missing one does no harm, a false one may. A zero shift of the pattern is found with the cell. The project stays as it is: job_status has the cells, the best first by the figures of merit M(N) and F(N), with the indices of the peaks. Above M(20) = 10 with at most two peaks left over a cell is mostly right; still compare the first few."
+        description = "Look for the cell of an unknown phase from the list of peaks of a pattern, in all crystal systems by two independent methods, and return the job number at once. Find the peaks first with find_peaks, and look at them: the first 20 in use count most, a missing one does no harm, a false one may. A zero shift of the pattern is found with the cell. The project stays as it is: job_status has the cells, the best first by the figures of merit M(N) and F(N), with the indices of the peaks. Above M(20) = 10 with at most two peaks left over a cell is mostly right; compare_cells then tells the first few apart by the whole pattern."
     )]
     async fn index(
         &self,
@@ -2732,6 +2734,36 @@ impl Server {
         self.run(move |server| {
             let base = asked.base_revision;
             answer(&server.start(base, Command::Index(Box::new(asked.into())))?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Compare cells, and the space groups that each may have, by the whole pattern: a wrong cell leaves peaks unexplained or predicts reflections that are not there, and a group is ruled out by a reflection that it forbids and the pattern shows. Takes the first cells of index unless `cells` are given, and returns the job number at once. The project stays as it is: job_status has the candidates, the best first. Groups in one candidate forbid the same reflections, so only the structure tells them apart."
+    )]
+    async fn compare_cells(
+        &self,
+        Parameters(asked): Parameters<CompareCells>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            let compare = asked.of(&server.project()?)?;
+            answer(&server.start(base, Command::Compare(Box::new(compare)))?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Add a phase that is a cell and a space group without atoms, by default the best of compare_cells or index, so that refine with the method le_bail can follow at once. If the pattern has no other phase, its zero shift, widths and background start from the list of peaks and are free, as are the cell constants. One step of the history."
+    )]
+    async fn add_cell(
+        &self,
+        Parameters(asked): Parameters<AddCell>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            let add = asked.of(&server.project()?)?;
+            server.change(base, Command::AddCell(Box::new(add)))
         })
         .await
     }
@@ -2820,7 +2852,7 @@ impl Server {
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Of an unknown phase, find_peaks, index and job_status give the cell. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Of an unknown phase, find_peaks, index and compare_cells give the cell and the space groups, and add_cell takes them to a Le Bail refinement. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
 )]
 impl ServerHandler for Server {
     /// Tells the project of the call, so that a window can show what the client does.

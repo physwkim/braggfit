@@ -293,6 +293,13 @@ fn a_file_of_magnetic_structure_factors_is_not_missed() {
 }
 
 #[test]
+fn a_word_of_the_title_that_only_writes_a_file_is_named() {
+    assert!(!project(SINGLE).notes().contains("print_pcr"));
+    let notes = project(&with(SINGLE, "COMM ", "COMM print_pcr ")).notes();
+    assert!(notes.contains("print_pcr"), "{notes}");
+}
+
+#[test]
 fn a_smallest_spacing_belongs_to_a_phase_in_a_pattern() {
     let named = |name: &str, commands: &str| {
         let block = format!("\nNickel{name}\nCOMMANDS\nVARY scale\n{commands}\nEND_COMMANDS\n");
@@ -417,4 +424,82 @@ fn an_element_is_fixed_or_given_one_displacement() {
 
     let notes = project(&both("FIX_SPC Zn\nCONTENT Zn 2 O 2\nMULTCELL 2 2 2")).notes();
     assert!(notes.contains("no atom") && notes.contains("another program"));
+}
+
+/// The fixture with a third atom of the hexagonal phase, written after its oxygen.
+fn beside_oxygen(oxygen: &str, place: &str, codes: &str) -> String {
+    let text = with(
+        SINGLE,
+        "   2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c",
+        "   3   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 63 m c",
+    );
+    let from = "0.38200  0.70000   0.16667   0   0   0    0\n                  0.00     0.00        0     0.00     0.00\n";
+    let to = format!(
+        "0.38200  0.70000   0.10000   0   0   0    0\n{oxygen}\nS       S       {place}  1.50000   0.06667   0   0   0    0\n{codes}\n"
+    );
+    with(&text, from, &to)
+}
+
+#[test]
+fn atoms_of_one_place_take_the_codewords_of_the_first() {
+    let place = "0.33333  0.66667  0.38290";
+    let text = beside_oxygen("0 0 31.0 41.0 0", place, "0 0 51.0 0 0");
+    let p = project(&text);
+    assert_eq!(p.free("Hexagonal/"), ["Hexagonal/O/uiso", "Hexagonal/O/z"]);
+    assert_eq!(p.tie("Hexagonal/S/z"), ("Hexagonal/O/z", 1.0));
+    assert_eq!(p.tie("Hexagonal/S/uiso").0, "Hexagonal/O/uiso");
+    assert!(
+        p.notes().contains("S is at the place of O"),
+        "{}",
+        p.notes()
+    );
+
+    let fixed = project(&beside_oxygen("0 0 0 0 0", place, "0 0 51.0 61.0 0"));
+    assert!(fixed.free("Hexagonal/").is_empty());
+}
+
+#[test]
+fn atoms_a_thousandth_apart_stay_apart() {
+    let place = "0.33333  0.66667  0.38300";
+    let p = project(&beside_oxygen("0 0 31.0 0 0", place, "0 0 51.0 0 0"));
+    assert_eq!(p.free("Hexagonal/"), ["Hexagonal/O/z", "Hexagonal/S/z"]);
+}
+
+#[test]
+fn atoms_of_one_place_stay_apart_without_automatic_codewords() {
+    let place = "0.33333  0.66667  0.38200";
+    let text = beside_oxygen("0 0 31.0 0 0", place, "0 0 51.0 0 0");
+    let text = with(
+        &text,
+        "0   0   0   0   0   0   0   0   0   0   0   1\n!Ipr",
+        "0   0   0   0   0   0   0   0   0   0   0   0\n!Ipr",
+    );
+    let text = with(&text, "      0    !Number", "      5    !Number");
+    let p = project(&text);
+    assert_eq!(p.free("Hexagonal/"), ["Hexagonal/O/z", "Hexagonal/S/z"]);
+}
+
+#[test]
+fn a_free_word_of_the_first_atom_holds_for_the_place() {
+    let place = "0.33333  0.66667  0.38200";
+    let text = beside_oxygen("0 0 0 0 0", place, "0 0 0 0 0");
+    let block = "\nHexagonal\nCOMMANDS\nVARY z_O b_S\nEND COMMANDS\n";
+    let p = project(&with(&text, "\nHexagonal\n", block));
+    assert_eq!(p.free("Hexagonal/"), ["Hexagonal/O/z"]);
+    assert_eq!(p.tie("Hexagonal/S/z"), ("Hexagonal/O/z", 1.0));
+}
+
+#[test]
+fn a_tensor_with_one_free_component_is_free_in_all() {
+    let text = with(
+        SINGLE,
+        "0.38200  0.70000   0.16667   0   0   0    0\n                  0.00     0.00        0     0.00     0.00\n",
+        "0.38200  0.00000   0.16667   0   0   2    0\n 0 0 0 0 0\n 0.02 0.02 0.006 0.01 0 0\n 0 0 31.0 0 0 0\n",
+    );
+    let p = project(&text);
+    assert!(
+        p.free("Hexagonal/O/").len() > 1,
+        "{:?}",
+        p.free("Hexagonal/O/")
+    );
 }

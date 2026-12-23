@@ -1904,13 +1904,9 @@ fn contribution(
         Vec::new()
     };
     let cell = coded(lines, "cell", Cell::LABELS)?;
-    // Older files have no S_L and D_L with Npr = 7 either.
-    let (labels, optional) = if npr == 7 {
-        (Shape::LABELS, 2)
-    } else {
-        (&Shape::LABELS[..6], 0)
-    };
-    let values = lines.numbers("preferred orientation", labels, optional)?;
+    // Older files have no S_L and D_L with Npr = 7 either. With another function they are read for
+    // the resolution file, which can make it 7.
+    let values = lines.numbers("preferred orientation", Shape::LABELS, 2)?;
     let count = values.item.len();
     if count == 7 {
         return Err(Issue::new(values.line, "D_L", "missing after S_L"));
@@ -1919,7 +1915,7 @@ fn contribution(
         lines,
         values.line,
         "preferred orientation",
-        &labels[..count],
+        &Shape::LABELS[..count],
     )?;
     let shape = join(values, codes, lines);
     let axial = count == 8;
@@ -1936,6 +1932,9 @@ fn contribution(
     let mut anisotropic = Vec::new();
     if sol != 0 {
         shift_blocks(lines, &mut anisotropic)?;
+    }
+    if pattern.control.item.nor == SERIES {
+        anisotropic.push(texture(lines)?);
     }
     size_blocks(lines, size_model, &mut anisotropic)?;
     strain_blocks(lines, phase.str, strain_model, npr, &mut anisotropic)?;
@@ -2003,6 +2002,26 @@ fn list_contribution(
             half_wavelength: join(values, codes, lines),
         }),
     })
+}
+
+fn texture(lines: &mut Lines) -> Result<Block> {
+    let head = integers(lines, "texture", &["Lmax", "Nterms"])?;
+    let mut terms = Vec::new();
+    for _ in 0..head.item[1] {
+        let names = ["l", "n", "coefficient", "code"];
+        let read = lines.numbers("term of the texture", &names, 0)?;
+        let l = whole(read.line, "l", read.item[0])?;
+        let n = whole(read.line, "n", read.item[1])?;
+        let own = Coded {
+            value: read.item[2],
+            code: read.item[3],
+        };
+        terms.push(HarmonicTerm {
+            degree: read.at([l, n]),
+            coefficient: lines.coded(read.at(own)),
+        });
+    }
+    Ok(Block::Texture(head.at(head.item[0]), terms))
 }
 
 fn special(lines: &mut Lines, count: i32) -> Result<Vec<Block>> {

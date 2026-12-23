@@ -2,6 +2,8 @@
 
 use std::fmt::Write;
 
+use hrpd_io::Uxd;
+
 use crate::model::{Pattern, Pcr};
 use crate::text::Issue;
 
@@ -63,6 +65,18 @@ pub(crate) fn numbers(text: &str) -> Vec<f64> {
         .collect()
 }
 
+fn uxd(text: &str) -> Result<Data, Issue> {
+    let Uxd { pattern, remark } =
+        Uxd::parse(text).map_err(|error| Issue::new(error.line, error.item, error.reason))?;
+    Ok(Data {
+        two_theta: pattern.two_theta,
+        intensity: pattern.intensity,
+        sigma: pattern.sigma,
+        remarks: remark.into_iter().collect(),
+        ..Data::default()
+    })
+}
+
 /// First angle, step and number of points of `Ti step Tf`.
 fn grid(text: &str) -> Option<(f64, f64, usize)> {
     let &[first, step, last, ..] = numbers(text).as_slice() else {
@@ -93,11 +107,12 @@ impl Data {
             6 => detectors(&lines),
             7 => triples(&lines),
             8 => apart(&lines),
-            9 => crate::uxd::parse(text),
+            9 => uxd(text),
             10 => headed_columns(&lines),
             11 => timed(&lines),
             // The program goes to the next bank with times only.
             12 => gsas(&lines, if by_time { index } else { 0 }, by_time),
+            13 => crate::panalytical::parse(text),
             14 => bank(&lines, index),
             _ => Err(Issue::new(
                 1,
@@ -189,7 +204,7 @@ impl Pcr {
     }
 }
 
-fn angles(first: f64, step: f64, count: usize) -> Vec<f64> {
+pub(crate) fn angles(first: f64, step: f64, count: usize) -> Vec<f64> {
     (0..count).map(|i| first + step * i as f64).collect()
 }
 
@@ -506,11 +521,15 @@ fn headed_columns(lines: &[Numbered]) -> Result<Data, Issue> {
     let (header, body) = lines.split_at(COLUMNS_HEADER.min(lines.len()));
     let mut factors = [1.0, 1.0];
     let mut step = None;
+    let mut temperature = None;
     if header
         .first()
         .is_some_and(|(_, t)| t.trim_start().starts_with("XYDATA"))
     {
         for (_, text) in header {
+            if let Some(rest) = text.trim_start().strip_prefix("TEMP") {
+                temperature = numbers(rest).first().copied();
+            }
             let Some(rest) = text.trim_start().strip_prefix("INTER") else {
                 continue;
             };
@@ -522,6 +541,7 @@ fn headed_columns(lines: &[Numbered]) -> Result<Data, Issue> {
         }
     }
     let mut data = columns(body, factors)?;
+    data.temperature = temperature.filter(|kelvin| *kelvin > 0.0);
     let is_off = |step: f64| {
         let first = data.two_theta.first().copied().unwrap_or_default();
         let places = (0..).map(|i| first + step * f64::from(i));

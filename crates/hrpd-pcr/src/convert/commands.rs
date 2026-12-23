@@ -6,21 +6,24 @@
 
 use super::links::LAST;
 use super::{Log, Setting, energy, flight};
-use crate::model::{Amplitudes, Atom, Background, Coded, Contribution, Param, Pcr, Phase};
+use crate::model::{Amplitudes, Atom, Background, Beta, Coded, Contribution, Param, Pcr, Phase};
 use crate::text::{At, Number};
 
 const FREE: f64 = 1.0;
 const FIXED: f64 = 0.0;
 
-/// The file with the commands carried out, or none without any.
+/// The file with the commands carried out and, with `Aut` = 1, the atoms of one place held together;
+/// none where the file stays as it is.
 pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
     let is_named = |phase: &Phase| NameLine::read(&phase.name.item).is_some();
     let has = |phase: &Phase| !phase.commands.is_empty() || is_named(phase);
-    if pcr.commands.is_empty() && !pcr.phases.iter().any(has) {
+    let automatic = pcr.control.item.aut != 0;
+    let is_automatic =
+        |phase: &Phase| automatic && (shares_a_place(phase) || has_half_tensor(phase));
+    if pcr.commands.is_empty() && !pcr.phases.iter().any(|p| has(p) || is_automatic(p)) {
         return None;
     }
     let mut pcr = pcr.clone();
-    let automatic = pcr.control.item.aut != 0;
     let mut table = Table {
         next: pcr.numbered.range(..=LAST).next_back().map_or(0, |n| *n.0) + 1,
         pcr: &mut pcr,
@@ -84,6 +87,9 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
     for (index, _, command) in species.iter().filter(|s| s.1 == Verb::FixSpecies) {
         table.fix_species(*index, command);
     }
+    for index in 0..table.pcr.phases.len() {
+        table.hold_together(index);
+    }
     for (index, verb, command) in &late {
         match verb {
             Verb::ShareInPatterns => table.share_in_patterns(*index, command),
@@ -95,6 +101,47 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
         }
     }
     Some(pcr)
+}
+
+/// The first atom at the place of each atom, by runs of the program: every coordinate within 0.001
+/// as written, both atoms with a tensor or both without, and neither with a moment.
+fn first_at(atoms: &[Atom], index: usize) -> Option<usize> {
+    let is_plain = |atom: &Atom| {
+        let of_a_body = atom.rigid.is_some() || atom.object.is_some() || atom.density.is_some();
+        atom.moment.is_none() && !of_a_body
+    };
+    let place = |atom: &Atom| [atom.site.x, atom.site.y, atom.site.z].map(|p| p.item.value.get());
+    let own = &atoms[index];
+    let is_same = |other: &Atom| {
+        let near = |(a, b): (f64, f64)| (a - b).abs() < 0.001 - 1e-9;
+        is_plain(other)
+            && other.beta.is_some() == own.beta.is_some()
+            && place(other).into_iter().zip(place(own)).all(near)
+    };
+    atoms[..index]
+        .iter()
+        .position(|other| is_plain(own) && is_same(other))
+}
+
+/// Whether a phase is one in which the program looks for atoms at one place.
+fn has_common_places(phase: &Phase) -> bool {
+    [0, 10, -10].contains(&phase.control.item.jbt)
+}
+
+fn shares_a_place(phase: &Phase) -> bool {
+    let mut atoms = 0..phase.atoms.len();
+    has_common_places(phase) && atoms.any(|index| first_at(&phase.atoms, index).is_some())
+}
+
+fn has_half_tensor(phase: &Phase) -> bool {
+    let is_half = |beta: &Beta| {
+        let free = beta.values().iter().filter(|p| is_free(p)).count();
+        (1..6).contains(&free)
+    };
+    phase
+        .atoms
+        .iter()
+        .any(|atom| atom.beta.as_ref().is_some_and(is_half))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -174,7 +221,7 @@ pub fn spacing_of_cell(setting: &Setting, limit: f64) -> Option<f64> {
         let shifts = setting.pattern.shifts;
         let [zero, cosine, sine] = [shifts.zero, shifts.sycos, shifts.sysin].map(value);
         let wavelength = setting.wavelength()?;
-        let is_about_axis = setting.shifts_about_an_axis();
+        let is_about_axis = setting.shifts_about_an_axis;
         let angle = move |d: f64| 2.0 * (wavelength / (2.0 * d)).min(1.0).asin();
         Box::new(move |d| {
             let own = angle(d);
@@ -401,18 +448,33 @@ fn set(param: &mut Param, is_vary: bool) {
     }
 }
 
+fn components(beta: &mut Beta) -> [&mut Param; 6] {
+    [
+        &mut beta.b11,
+        &mut beta.b22,
+        &mut beta.b33,
+        &mut beta.b12,
+        &mut beta.b13,
+        &mut beta.b23,
+    ]
+}
+
+/// Gives the codeword of one value to another, and says whether that changes it.
+fn share(from: &mut Param, to: &mut Param, next: &mut u32) -> bool {
+    if from.item.code.get() == FREE {
+        put(from, 10.0 * f64::from(*next) + 1.0);
+        *next += 1;
+    }
+    let is_changed = from.item.code != to.item.code;
+    to.item.code = from.item.code;
+    is_changed
+}
+
 fn displacement(atom: &mut Atom, is_vary: bool) {
     match &mut atom.beta {
         Some(beta) => {
-            let own = [
-                &mut beta.b11,
-                &mut beta.b22,
-                &mut beta.b33,
-                &mut beta.b12,
-                &mut beta.b13,
-                &mut beta.b23,
-            ];
-            own.into_iter().for_each(|param| set(param, is_vary));
+            let own = components(beta).into_iter();
+            own.for_each(|param| set(param, is_vary));
         }
         None => set(&mut atom.site.biso, is_vary),
     }
@@ -735,6 +797,54 @@ impl Table<'_> {
                     let reason = format!("{}: its moment stays free", atom.label);
                     self.log.note(command.line, "command", reason);
                 }
+            }
+        }
+    }
+
+    /// What the program does by itself with `Aut` = 1: a tensor with one free component is free in
+    /// all of them, and an atom takes the place and the codewords of the first atom there.
+    fn hold_together(&mut self, index: usize) {
+        for atom in &mut self.pcr.phases[index].atoms {
+            let is_open = |beta: &Beta| beta.values().iter().any(is_free);
+            if atom.beta.as_ref().is_some_and(is_open) {
+                displacement(atom, true);
+            }
+        }
+        if !has_common_places(&self.pcr.phases[index]) {
+            return;
+        }
+        for later in 1..self.pcr.phases[index].atoms.len() {
+            let Some(first) = first_at(&self.pcr.phases[index].atoms, later) else {
+                continue;
+            };
+            let next = &mut self.next;
+            let (before, after) = self.pcr.phases[index].atoms.split_at_mut(later);
+            let (from, to) = (&mut before[first], &mut after[0]);
+            let places = [
+                (&mut from.site.x, &mut to.site.x),
+                (&mut from.site.y, &mut to.site.y),
+                (&mut from.site.z, &mut to.site.z),
+            ];
+            let mut is_changed = false;
+            for (from, to) in places {
+                is_changed |= from.item.value != to.item.value;
+                to.item.value = from.item.value;
+                is_changed |= share(from, to, next);
+            }
+            is_changed |= match (&mut from.beta, &mut to.beta) {
+                (Some(from), Some(to)) => {
+                    let pairs = components(from).into_iter().zip(components(to));
+                    pairs.fold(false, |is, (from, to)| share(from, to, next) || is)
+                }
+                _ => share(&mut from.site.biso, &mut to.site.biso, next),
+            };
+            if is_changed {
+                let reason = format!(
+                    "{} is at the place of {} and takes its coordinates and codewords, as the \
+                     program does with Aut = 1",
+                    to.label, from.label
+                );
+                self.log.note(to.site.x.line, "atoms", reason);
             }
         }
     }

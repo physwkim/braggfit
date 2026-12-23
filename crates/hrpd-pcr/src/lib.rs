@@ -4,12 +4,14 @@
 mod convert;
 mod data;
 mod model;
+mod panalytical;
 mod read;
+mod shelx;
 mod text;
-mod uxd;
 mod write;
 
 pub use convert::{Conversion, Geometry, Input, Options, convert, convert_with};
 pub use data::Data;
 pub use model::*;
+pub use shelx::phase;
 pub use text::{At, Issue, IssueKind, Number};

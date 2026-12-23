@@ -41,7 +41,7 @@ impl System {
     }
 
     /// Of a general reflection.
-    pub(crate) fn multiplicity(self) -> f64 {
+    pub fn multiplicity(self) -> f64 {
         match self {
             Self::Cubic => 48.0,
             Self::Hexagonal => 24.0,

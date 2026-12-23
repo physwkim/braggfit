@@ -86,44 +86,46 @@ impl Found {
     }
 }
 
+/// The pattern of that name, or the only one.
+pub(crate) fn pattern<'a>(
+    name: Option<&'a str>,
+    snapshot: &'a Snapshot,
+) -> Result<&'a str, String> {
+    match (name, &snapshot.experiment.patterns[..]) {
+        (Some(name), all) if all.iter().any(|own| own.name == *name) => Ok(name),
+        (Some(name), _) => Err(format!("there is no pattern {name}")),
+        (None, [only]) => Ok(&only.name),
+        (None, _) => Err("say of which pattern the peaks are".into()),
+    }
+}
+
+/// The peaks in use, for the search.
+pub(crate) fn lines(snapshot: &Snapshot, pattern: &str) -> Result<Vec<Line>, String> {
+    let mut patterns = snapshot.experiment.patterns.iter();
+    let member = patterns.find(|own| own.name == pattern);
+    let angles = member.is_some_and(|own| Axis::of(&own.setup) == Axis::Angle);
+    let places = peaks::places(snapshot, pattern)?;
+    let used = snapshot.peaks(pattern).iter().filter(|own| own.used);
+    let line = |own: &peaks::Listed| {
+        let at = own.peak.at;
+        let q = |at: f64| Some(places.spacing(places.unshifted(at))?.powi(-2));
+        let step = 0.1 * own.peak.fwhm;
+        let line = || {
+            Some(Line {
+                place: at,
+                q: q(at)?,
+                slope: (q(at + step)? - q(at - step)?) / (2.0 * step),
+                tolerance: own.peak.tolerance(angles),
+            })
+        };
+        line().ok_or_else(|| format!("{pattern}: the peak at {at} has no spacing"))
+    };
+    used.map(line).collect()
+}
+
 impl Index {
     /// Of a search that says nothing about its time.
     pub const MINUTES: f64 = 5.0;
-
-    fn pattern<'a>(&'a self, snapshot: &'a Snapshot) -> Result<&'a str, String> {
-        let patterns = &snapshot.experiment.patterns;
-        match (&self.pattern, &patterns[..]) {
-            (Some(name), all) if all.iter().any(|own| own.name == *name) => Ok(name),
-            (Some(name), _) => Err(format!("there is no pattern {name}")),
-            (None, [only]) => Ok(&only.name),
-            (None, _) => Err("say of which pattern the peaks are".into()),
-        }
-    }
-
-    /// The peaks in use, for the search.
-    fn lines(&self, snapshot: &Snapshot) -> Result<Vec<Line>, String> {
-        let pattern = self.pattern(snapshot)?;
-        let mut patterns = snapshot.experiment.patterns.iter();
-        let member = patterns.find(|own| own.name == pattern);
-        let angles = member.is_some_and(|own| Axis::of(&own.setup) == Axis::Angle);
-        let places = peaks::places(snapshot, pattern)?;
-        let used = snapshot.peaks(pattern).iter().filter(|own| own.used);
-        let line = |own: &peaks::Listed| {
-            let at = own.peak.at;
-            let q = |at: f64| Some(places.spacing(places.unshifted(at))?.powi(-2));
-            let step = 0.1 * own.peak.fwhm;
-            let line = || {
-                Some(Line {
-                    place: at,
-                    q: q(at)?,
-                    slope: (q(at + step)? - q(at - step)?) / (2.0 * step),
-                    tolerance: own.peak.tolerance(angles),
-                })
-            };
-            line().ok_or_else(|| format!("{pattern}: the peak at {at} has no spacing"))
-        };
-        used.map(line).collect()
-    }
 
     pub(crate) fn check(&self, snapshot: &Snapshot) -> Result<(), ProjectError> {
         let check = || {
@@ -132,7 +134,7 @@ impl Index {
             if (self.minutes).is_some_and(|own| !(own >= 0.0 && own.is_finite())) {
                 return Err("the minutes are a number from 0, which is no limit".into());
             }
-            let count = self.lines(snapshot)?.len();
+            let count = lines(snapshot, pattern(self.pattern.as_deref(), snapshot)?)?.len();
             if count < Options::LEAST_LINES {
                 return Err(format!(
                     "a cell needs {} peaks at least, and the list has {count} in use: find or add \
@@ -152,7 +154,7 @@ impl Index {
         control: &Control,
         told: &mut dyn FnMut(Stage),
     ) -> Result<(bool, Arc<Found>), String> {
-        let lines = self.lines(snapshot)?;
+        let lines = lines(snapshot, pattern(self.pattern.as_deref(), snapshot)?)?;
         let threads = match self.threads {
             0 => std::thread::available_parallelism().map_or(1, usize::from),
             threads => threads,
@@ -170,7 +172,7 @@ impl Index {
         let cells = hrpd_index::index(&lines, &self.options, threads, told, &stop)
             .map_err(|error| error.to_string())?;
         let found = Found {
-            pattern: self.pattern(snapshot)?.to_owned(),
+            pattern: pattern(self.pattern.as_deref(), snapshot)?.to_owned(),
             cells,
             lines: lines.len().min(self.options.lines),
             ended_after: ended.into_inner().then_some(minutes),

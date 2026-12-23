@@ -380,10 +380,16 @@ fn an_overall_displacement_leaves_a_tensor_alone() {
 #[test]
 fn a_code_against_the_site_symmetry_is_noted() {
     let codes = " 271.00     0.00     0.00     0.00     0.00     0.00";
-    let p = project(&anisotropic(
-        "0.02 0.02 0.006 0.01 0.0 0.0",
-        codes,
-        "0.00000",
+    let text = anisotropic("0.02 0.02 0.006 0.01 0.0 0.0", codes, "0.00000");
+    let text = with(
+        &text,
+        "   0   7   2   4   1   1   1   0   0   0   0   0   0   1   0   0   0   0   1",
+        "   0   7   2   4   1   1   1   0   0   0   0   0   0   1   0   0   0   0   0",
+    );
+    let p = project(&with(
+        &text,
+        "16    !Number of refined parameters",
+        "27    !Number of refined parameters",
     ));
     assert!(p.is_free("Hexagonal/Zn/u11"));
     assert!(p.notes().contains("u22 does not go with the symmetry"));
@@ -995,6 +1001,57 @@ fn a_resolution_file_goes_along() {
     assert_eq!(resolution["wavelengths"].as_array().unwrap().len(), 2);
     let file = resolution["file"].as_str().unwrap();
     assert_eq!(Some(p.file(file)), input.resolution.as_deref());
+}
+
+fn resolved(head: &str, change: impl Fn(&str) -> String) -> Result<Project, String> {
+    let old = "   0   7   2   4   1   1   1   0   0   0   0   0";
+    let new = "   0   7   2   4   1   1   1   0   0   0   0   1";
+    let text = with(&with(SINGLE, old, new), "!Ipr", "instrument.irf\n!Ipr");
+    let input = Input {
+        resolution: Some(format!("own\n{head}UVWXYZ 0.1 -0.1 0.1 0 0 0\nCTHM 0.1\n")),
+        ..Input::default()
+    };
+    supplied(&change(&text), &input, &Options::default())
+}
+
+#[test]
+fn a_resolution_file_takes_the_place_of_the_optics() {
+    let same = |text: &str| text.to_owned();
+    let p = resolved("WAVE 1.6 1.6 0\nCTHM 0.5\n", same).ok().unwrap();
+    let instrument = &p.toml["instrument"];
+    near(instrument["wavelength"].as_float().unwrap(), 1.6);
+    near(instrument["polarization"].as_float().unwrap(), 1.0 / 1.5);
+    assert!(p.notes().contains("WAVE, CTHM"));
+    let p = resolved("JOBT NEUT\n", same).ok().unwrap();
+    assert_eq!(p.toml["instrument"]["radiation"].as_str(), Some("neutron"));
+    assert!(resolved("PROF 4\n", same).is_err());
+    assert!(resolved("WAVE 1.6 a\n", same).is_err());
+}
+
+#[test]
+fn the_geometry_of_a_resolution_file_polarizes() {
+    let same = |text: &str| text.to_owned();
+    let p = resolved("GEOM Debye\nRKK 0.2\n", same).ok().unwrap();
+    near(
+        p.toml["instrument"]["polarization"].as_float().unwrap(),
+        0.8,
+    );
+    // The program goes on shifting the peaks by the geometry of the control file.
+    assert!(p.value("pattern/displacement") > 0.0);
+    let file = p.file("resolution.irf");
+    assert!(!file.contains("GEOM") && !file.contains("RKK") && file.contains("UVWXYZ"));
+    assert!(resolved("GEOM PSD\n", same).is_err());
+}
+
+#[test]
+fn the_axial_divergence_of_a_resolution_file_is_added() {
+    let before = resolved("", |text| text.to_owned()).ok().unwrap();
+    let after = resolved("ASYM 0.02 0.01\n", |text| text.to_owned())
+        .ok()
+        .unwrap();
+    for (name, more) in [("pattern/S_L", 0.02), ("pattern/H_L", 0.01)] {
+        near(after.value(name), before.value(name) + more);
+    }
 }
 
 /// The program refines the first wavelength alone.
@@ -1772,6 +1829,9 @@ fn data_formats() {
     assert_eq!(data.intensity, [50.0, 60.0]);
     assert_eq!(data.sigma, Some(vec![5.0, 6.0]));
     assert!(data.remarks.is_empty());
+    assert_eq!(data.temperature, None);
+    let cold = xy.replace(" 0\n\n", " 0\nTEMP 4.9 5.1 5.0\n");
+    assert_eq!(Data::parse(&cold, 10).unwrap().temperature, Some(4.9));
     let stepped = Data::parse(&xy.replace("10.0 0", "10.0 1 0.05"), 10).unwrap();
     assert_eq!(stepped.intensity, data.intensity);
     assert!(stepped.remarks[0].contains("as measured"));
@@ -1779,7 +1839,7 @@ fn data_formats() {
     assert!(same.remarks.is_empty());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "0.9 6.0 0.6"), 10).is_err());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "1.1 6.0"), 10).is_err());
-    assert!(Data::parse(xy, 13).unwrap_err().to_string().contains("Ins"));
+    assert!(Data::parse(xy, 15).unwrap_err().to_string().contains("Ins"));
 }
 
 /// Angles, intensities and variances.

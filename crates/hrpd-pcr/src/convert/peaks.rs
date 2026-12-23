@@ -409,7 +409,9 @@ fn beyond(
         2 => Some(bell(2.0, limit)),
         3 => Some(bell(1.5, limit)),
         PSEUDO_VOIGT => Some(largest(&|x| mixed(eta + value(widths.x) * x))),
-        TCH if setting.pattern.control.item.res == 0 && contribution.anisotropic.is_empty() => {
+        TCH if setting.pattern.control.item.res == 0
+            && contribution.broadening_blocks().next().is_none() =>
+        {
             Some(largest(&|x| {
                 let (sin, cos) = (x / 2.0).to_radians().sin_cos();
                 let tan = sin / cos;

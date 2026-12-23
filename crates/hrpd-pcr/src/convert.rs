@@ -17,6 +17,7 @@ mod modes;
 mod objects;
 mod order;
 mod peaks;
+mod resolution;
 mod restraints;
 mod rigid;
 mod shubnikov;
@@ -24,6 +25,7 @@ mod spline;
 mod sums;
 mod superspace;
 mod symmetry;
+mod texture;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{LN_2, PI};
@@ -37,7 +39,7 @@ use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinate
 use crate::data::Data;
 use crate::model::{
     Atom, Background, Beta, Coded, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase,
-    Point, Symmetry,
+    Point, SERIES, Symmetry,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
@@ -49,6 +51,7 @@ use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
 use spline::{Corners, Spline};
 use superspace::superspace;
+pub(crate) use symmetry::written;
 use symmetry::{centred_triclinic, closure, own_group};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -228,6 +231,9 @@ struct Setting<'a> {
     absent: Vec<String>,
     /// Name of the pattern in the project, when it has several.
     scope: Option<String>,
+    /// Whether the program moves the peaks with cos 2θ for `SyCos`, as beside an axis, and not with
+    /// cos θ. The control file alone says so, whatever is in the resolution file.
+    shifts_about_an_axis: bool,
 }
 
 struct Member<'a> {
@@ -266,12 +272,6 @@ impl Setting<'_> {
         self.pattern.optics.item.ratio.get() < 0.0
     }
 
-    /// Whether the program moves the peaks with cos 2θ for `SyCos`, as beside an axis, and not with
-    /// cos θ. `Ilo` 3 and −2 say so whatever the specimen is.
-    fn shifts_about_an_axis(&self) -> bool {
-        self.is_neutron() || matches!(self.pattern.control.item.ilo, 3 | -2)
-    }
-
     /// The roughness of a plate or the absorption of a cylinder tells; if neither is there, the
     /// user, or else the shifts of the program.
     fn geometry(&self) -> Geometry {
@@ -281,8 +281,20 @@ impl Setting<'_> {
             (None, true, false) => Geometry::Plate,
             (None, _, true) => Geometry::Capillary,
             (Some(given), ..) => given,
-            (None, false, false) if self.shifts_about_an_axis() => Geometry::Capillary,
-            (None, false, false) => Geometry::Plate,
+            (None, false, false) => {
+                let shifts = self.pattern.shifts;
+                let is_shifted = is_active(shifts.sycos) || is_active(shifts.sysin);
+                let is_round = if is_shifted {
+                    self.shifts_about_an_axis
+                } else {
+                    is_about_an_axis(self.pattern)
+                };
+                if is_round {
+                    Geometry::Capillary
+                } else {
+                    Geometry::Plate
+                }
+            }
         }
     }
 
@@ -298,8 +310,17 @@ impl Setting<'_> {
     }
 
     fn is_neutron(&self) -> bool {
-        [1, 3].contains(&self.pattern.control.item.job.abs())
+        is_of_neutrons(self.pattern)
     }
+}
+
+fn is_of_neutrons(pattern: &Pattern) -> bool {
+    [1, 3].contains(&pattern.control.item.job.abs())
+}
+
+/// `Ilo` 3 and −2 say so whatever the specimen is.
+fn is_about_an_axis(pattern: &Pattern) -> bool {
+    is_of_neutrons(pattern) || matches!(pattern.control.item.ilo, 3 | -2)
 }
 
 /// [`convert_with`] the data alone.
@@ -370,6 +391,13 @@ fn files(
         };
         log.note(pcr.control.line, "NPATT", reason);
     }
+    if pcr.title.item.contains("print_pcr") {
+        let reason = "\"print_pcr\" only writes the lines of the file as they are read";
+        log.note(pcr.title.line, "COMM", reason);
+    }
+    let as_given = pcr;
+    let resolved = resolution::applied(pcr, &chosen, inputs, log);
+    let pcr = resolved.as_ref().unwrap_or(pcr);
     let commanded = commands::applied(pcr, log);
     let pcr = commanded.as_ref().unwrap_or(pcr);
     let emptied = without_scattering(pcr, log);
@@ -417,6 +445,7 @@ fn files(
             absent: absent.cloned().collect(),
             phases,
             scope: scopes.get(place).cloned(),
+            shifts_about_an_axis: is_about_an_axis(&as_given.patterns[index]),
         };
         if setting.phases.is_empty() {
             log.fatal(setting.line(), "phases", "none contributes to this pattern");
@@ -533,6 +562,12 @@ impl Entry {
                 Some(before) if meaning(before) == meaning(&key) => {}
                 // The terms of a reflection are zero in the patterns that do not name it.
                 Some(before) if label == "single" => *before = united(before, &key),
+                Some(before) if label == "texture_order" => {
+                    let order = |key: &str| key.rsplit(' ').next()?.parse::<u32>().ok();
+                    if order(before) < order(&key) {
+                        *before = key;
+                    }
+                }
                 Some(_) => log.fatal(
                     line,
                     &label,
@@ -788,7 +823,7 @@ fn curve(
         && setting.pattern.control.item.res != 0
         && law.is_none()
     {
-        files.push((setting.file(RESOLUTION), text.clone()));
+        files.push((setting.file(RESOLUTION), resolution::text(text)));
     }
     if let Background::File(_) | Background::Filter(_) = setting.pattern.background
         && let Some(measured) = &setting.input.background
@@ -1091,7 +1126,7 @@ fn optics(
     let is_shifted = is_active(shifts.sycos) || is_active(shifts.sysin);
     let [offset, depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !round);
     let beside_axis = round && is_shifted;
-    if is_shifted && !setting.is_neutron() {
+    if is_shifted && !(setting.is_neutron() && setting.shifts_about_an_axis) {
         shifted(setting, round, rough.is_some() || mu_r > 0.0, log);
     }
     if options.radius_mm.is_some() || is_shifted {
@@ -1151,7 +1186,8 @@ fn optics(
             "an absorption of its own for the second wavelength",
         );
     }
-    if mu_r > 0.0 || beside_axis {
+    let textured = texture::is_there(setting);
+    if mu_r > 0.0 || beside_axis || round && textured {
         let table = setting.table("specimen.capillary");
         writeln!(toml, "\n[{table}]").ok()?;
     }
@@ -1173,7 +1209,7 @@ fn optics(
                  cylinder here, a polynomial there"
             },
         );
-    } else if depth || rough.is_some() {
+    } else if depth || rough.is_some() || textured && !round {
         writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
     }
     if let Some(rough) = rough {
@@ -1228,7 +1264,7 @@ fn shifted(setting: &Setting, round: bool, is_seen: bool, log: &mut Log) {
         log.note(shifts.sycos.line, "SyCos SySin", reason);
     }
     let value = shifts.sycos.item.value.get();
-    if round != setting.shifts_about_an_axis() && value != 0.0 {
+    if round != setting.shifts_about_an_axis && value != 0.0 {
         let end = setting.pattern.range.item.max.get();
         let cos = |angle: f64| angle.to_radians().cos();
         let apart = (value * (cos(end) - cos(end / 2.0))).abs();
@@ -2120,7 +2156,7 @@ fn structure(
         toml.push_str("lebail = true\n");
     }
     let nor = setting.pattern.control.item.nor;
-    if let Some((axis, first)) = march(contribution, nor).filter(|_| !lebail) {
+    if let Some((axis, first)) = march(contribution, nor).filter(|_| !lebail && nor != SERIES) {
         let direction = axis.map(Number::get);
         let whole = direction
             .iter()
@@ -2203,6 +2239,13 @@ fn structure(
         info.hall_symbol
     )
     .ok()?;
+    if let Some(given) = contribution.texture().filter(|_| !lebail) {
+        let entries = own.as_ref().map_or(&[][..], |own| &own.entries);
+        let cell = std::array::from_fn(|i| value(cell.values()[i]));
+        let phase = (name.as_str(), cif.as_str(), entries);
+        let key = texture::series(setting, given, phase, (&crystal, cell), links, log);
+        toml.extend(key);
+    }
     let mut intensity = 1.0;
     let mut labels = Vec::new();
     let mut tables = Vec::new();

@@ -6,10 +6,14 @@ use std::sync::Arc;
 
 use hrpd_cli::input::Error;
 use hrpd_cli::{open, println};
-use hrpd_mcp::cells::{constants, method, stage, system};
+use hrpd_engine::State;
+use hrpd_mcp::cells::{FIRST, constants, method, rows, stage, system};
+use hrpd_project::compare::{Compared, Tried};
 use hrpd_project::index::{Cell, Found, Index, Method, Options, System};
 use hrpd_project::peaks::Search;
-use hrpd_project::{Command as Request, End, Project, Reply};
+use hrpd_project::{
+    AddCell, Command as Request, Compare, End, JobStatus, Method as Fit, Project, Reply,
+};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -47,9 +51,25 @@ pub struct Args {
     /// The search ends after so many minutes with what it has; 0 for no limit.
     #[arg(long, default_value_t = Index::MINUTES)]
     minutes: f64,
-    /// Number of the cell whose lines are shown.
-    #[arg(long, default_value_t = 1)]
-    cell: usize,
+    /// How many of the first cells are compared by the whole pattern, with their space groups; 0
+    /// for none.
+    #[arg(long, default_value_t = FIRST)]
+    compare: usize,
+    /// Number of the cell whose lines are shown and which --lebail takes. Without it, the best of
+    /// the comparison, or else the first.
+    #[arg(long)]
+    cell: Option<usize>,
+    /// Fit the pattern by Le Bail with this cell and write the project with it. Fails when the
+    /// file exists.
+    #[arg(long, value_name = "PROJECT")]
+    lebail: Option<PathBuf>,
+    /// Hermann-Mauguin or Hall symbol for --lebail. Without it, the first group of the best row
+    /// for this cell.
+    #[arg(long, requires = "lebail")]
+    group: Option<String>,
+    /// Name of the phase that --lebail adds.
+    #[arg(long, default_value = "phase", requires = "lebail")]
+    name: String,
 }
 
 fn named<T: Copy + Send + Sync + 'static, const N: usize>(
@@ -84,6 +104,98 @@ fn searched(project: &Project, index: Index) -> Result<Arc<Found>, Error> {
             Some(_) => unreachable!("the end of a search for a cell"),
         }
     }
+}
+
+fn compared(project: &Project, compare: Compare) -> Result<JobStatus, Error> {
+    let Reply::Started(job) = project.execute(Request::Compare(Box::new(compare)))? else {
+        unreachable!("this request starts a job");
+    };
+    let status = job.wait();
+    match &status.end {
+        Some(End::Failed(reason)) => Err(reason.clone().into()),
+        _ => Ok(status),
+    }
+}
+
+fn table_of(compared: &Compared) {
+    let [from, to] = compared.range;
+    println!("== the first cells by the whole pattern, {from:.3} to {to:.3}");
+    println!("cell   Rwp %  reflections  peaks left  a, b, c Å, α, β, γ °");
+    for (index, tried) in compared.cells.iter().enumerate() {
+        match tried {
+            Ok(Tried {
+                trial,
+                rwp,
+                reflections,
+                foreign,
+            }) => {
+                let cell = trial.cell.map(|own| format!("{own:.4}"));
+                println!(
+                    "{:>4} {:>7.2} {reflections:>12} {:>11}  {}",
+                    index + 1,
+                    100.0 * rwp,
+                    foreign.len(),
+                    cell.join(" ")
+                );
+            }
+            Err(reason) => println!("{:>4}  not compared: {reason}", index + 1),
+        }
+    }
+    println!("cell  behind   Rwp %  reflections  space groups  (forbidden, but seen)");
+    let (shown, left) = rows(compared);
+    for own in shown {
+        let groups = own.groups.iter().map(|own| &*own.symbol);
+        let seen = (own.seen.first()).map(|own| {
+            let [h, k, l] = own.hkl;
+            format!("  ({h} {k} {l} by {:.0} esd)", own.signal)
+        });
+        println!(
+            "{:>4} {:>7.1} {:>7.2} {:>12}  {}{}",
+            own.cell + 1,
+            own.behind,
+            100.0 * own.rwp,
+            own.reflections,
+            groups.collect::<Vec<_>>().join(", "),
+            seen.unwrap_or_default()
+        );
+    }
+    if left > 0 {
+        println!("and {left} rows that are farther behind");
+    }
+    for doubt in compared.doubts() {
+        println!("NOTE: {doubt}");
+    }
+}
+
+/// Whether the fit converged.
+fn fitted(project: &Project, add: AddCell) -> Result<bool, Error> {
+    let name = add.name.clone();
+    project.execute(Request::AddCell(Box::new(add)))?;
+    let refine = Request::Refine {
+        method: Fit::LeBail,
+    };
+    let Reply::Started(job) = project.execute(refine)? else {
+        unreachable!("this request starts a job");
+    };
+    let (outcome, committed) = match job.wait().end {
+        Some(End::Refined { outcome, committed }) => (outcome, committed),
+        Some(End::Failed(reason)) => return Err(reason.into()),
+        _ => unreachable!("the end of a refinement"),
+    };
+    println!("== Le Bail fit of {name}");
+    println!("Rwp {:.2} %", 100.0 * outcome.factors.rwp);
+    let snapshot = project.snapshot();
+    let own = snapshot
+        .params
+        .iter()
+        .filter(|(_, own)| matches!(own.state, State::Free { .. }));
+    for (parameter, own) in own.filter(|(parameter, _)| !parameter.contains("/background/")) {
+        println!("  {parameter:<18} {:.6}", own.value);
+    }
+    if committed.is_none() {
+        println!("NOT CONVERGED: the project keeps the values from before the fit");
+    }
+    Ok(committed.is_some())
 }
 
 fn lines_of(cell: &Cell) {
@@ -130,7 +242,7 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         merit: args.merit,
     };
     let index = Index {
-        pattern: Some(pattern),
+        pattern: Some(pattern.clone()),
         options,
         threads: args.threads,
         minutes: Some(args.minutes),
@@ -169,9 +281,47 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
     if found.cells.is_empty() {
         return Ok(ExitCode::from(2));
     }
-    let chosen = args.cell.checked_sub(1).and_then(|n| found.cells.get(n));
-    let chosen = chosen.ok_or_else(|| format!("there is no cell {}", args.cell))?;
-    println!("== lines of cell {}", args.cell);
-    lines_of(chosen);
-    Ok(ExitCode::SUCCESS)
+    let comparison = match args.compare {
+        0 => None,
+        count => {
+            let cells = found.cells.iter().take(count);
+            let compare = Compare {
+                pattern: Some(pattern.clone()),
+                cells: cells.map(Into::into).collect(),
+                threads: args.threads,
+            };
+            Some(compared(&project, compare)?)
+        }
+    };
+    let mut best = 1;
+    if let Some(End::Compare { compared, .. }) =
+        comparison.as_ref().and_then(|own| own.end.as_ref())
+    {
+        table_of(compared);
+        best = compared.best().map_or(1, |own| own.cell + 1);
+    }
+    let number = args.cell.unwrap_or(best);
+    let index = number.checked_sub(1).filter(|n| *n < found.cells.len());
+    let index = index.ok_or_else(|| format!("there is no cell {number}"))?;
+    println!("== lines of cell {number}");
+    lines_of(&found.cells[index]);
+    let Some(path) = args.lebail.clone() else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let known = comparison.and_then(|own| own.cells().into_iter().nth(index).flatten());
+    let (cell, group) = known.unwrap_or_else(|| ((&found.cells[index]).into(), None));
+    let converged = fitted(
+        &project,
+        AddCell {
+            name: args.name.clone(),
+            cell,
+            group: args.group.clone().or(group),
+            pattern: Some(pattern),
+        },
+    )?;
+    project.execute(Request::Save { path })?;
+    Ok(match converged {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::from(2),
+    })
 }
