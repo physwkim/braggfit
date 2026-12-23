@@ -75,7 +75,7 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
             links.set(name, axial);
         }
         links.refine_together(names.map(|n| (n.into(), half)).into(), given, log);
-        if none.item.is_refined() {
+        if links.is_coded(none) {
             let reason = "refined from zero, where the program's profile is another; stays half \
                           of the sum";
             log.drop(none.line, "S_L D_L", reason);
@@ -317,7 +317,7 @@ fn asymmetry(contribution: &Contribution, name: &str, links: &mut Links, log: &m
         };
         links.set(&a, sum.of(value(first)));
         links.set(&b, -value(second));
-        if first.item.is_refined() {
+        if links.is_coded(first) {
             links.refine(a, first, sum, log);
             links.refine(b, second, Unit::scale(-1.0), log);
         } else {
@@ -425,7 +425,7 @@ pub fn widths(
         }
     }
     let [u, w] = [contribution.widths.u, contribution.widths.w];
-    if size.item.is_refined() && (u.item.is_refined() || w.item.is_refined()) {
+    if links.is_coded(size) && (links.is_coded(u) || links.is_coded(w)) {
         let reason = "refined together with U or W, of which it is a part";
         log.drop(size.line, "GauSiz", reason);
     } else {
@@ -466,7 +466,7 @@ pub fn second_widths(setting: &Setting, links: &mut Links, log: &mut Log) {
         }
         let name = format!("pattern/{label}");
         links.set(&name, wider(first));
-        let follows = |pair| !is_apart(pair);
+        let follows = |pair| !is_apart(pair, links);
         if all().all(|pair| codes(pair) == codes(first)) {
             difference(name, first, links, log);
         } else if !all().all(follows) {
@@ -478,16 +478,16 @@ pub fn second_widths(setting: &Setting, links: &mut Links, log: &mut Log) {
 }
 
 /// Whether the difference of the pair changes in a refinement.
-fn is_apart([first, second]: [Param; 2]) -> bool {
+fn is_apart([first, second]: [Param; 2], links: &Links) -> bool {
     let [a, b] = [first.item, second.item];
     let is_same = a.parameter() == b.parameter() && a.parameter() != 0;
-    let is_fixed = !a.is_refined() && !b.is_refined();
+    let is_fixed = !links.is_coded(first) && !links.is_coded(second);
     !is_fixed && !(is_same && a.multiplier() == b.multiplier())
 }
 
 /// Refine `name`, the variance of the second width less that of the first.
 fn difference(name: String, pair: [Param; 2], links: &mut Links, log: &mut Log) {
-    if !is_apart(pair) {
+    if !is_apart(pair, links) {
         return;
     }
     let [first, second] = pair;
@@ -497,9 +497,9 @@ fn difference(name: String, pair: [Param; 2], links: &mut Links, log: &mut Log) 
         shift: wider - gain * value(param),
     };
     let [a, b] = [first.item, second.item];
-    if !a.is_refined() {
+    if !links.is_coded(first) {
         links.refine(name, second, of(second, VARIANCE), log);
-    } else if !b.is_refined() {
+    } else if !links.is_coded(second) {
         links.refine(name, first, of(first, -VARIANCE), log);
     } else if a.parameter() == b.parameter() && a.parameter() != 0 && a.multiplier() != 0.0 {
         let gain = VARIANCE * (b.multiplier() / a.multiplier() - 1.0);

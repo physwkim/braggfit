@@ -204,7 +204,12 @@ impl Links {
 
     /// [`Links::refines`] without a record of a codeword beyond the last.
     pub fn can_move(&self, param: Param) -> bool {
-        param.item.is_refined() && self.is_active() && self.counts(param.item.parameter())
+        self.is_coded(param) && self.is_active() && self.counts(param.item.parameter())
+    }
+
+    /// Whether the codeword of a value names a parameter: a multiplier alone does with `Aut` only.
+    pub fn is_coded(&self, param: Param) -> bool {
+        param.item.is_refined() && (self.automatic || param.item.parameter() != 0)
     }
 
     pub fn set(&mut self, name: impl Into<String>, value: f64) {
@@ -292,6 +297,10 @@ impl Links {
         let Some((first, _)) = names.first() else {
             return;
         };
+        if coded.is_refined() && !self.is_coded(param) && self.is_active() {
+            let reason = format!("{first} has a multiplier but no parameter; it stays fixed");
+            log.note(param.line, "codeword", reason);
+        }
         if !self.refines(param) || coded.multiplier() == 0.0 {
             return;
         }
@@ -301,14 +310,9 @@ impl Links {
                 log.drop(param.line, "codeword", reason);
                 return;
             }
-            0 if self.automatic => {
+            0 => {
                 self.count += 1;
                 Owner::Own(self.count)
-            }
-            0 => {
-                let reason = format!("{first} has a multiplier but no parameter; it stays fixed");
-                log.note(param.line, "codeword", reason);
-                return;
             }
             number => Owner::Number(number),
         };

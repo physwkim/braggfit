@@ -66,6 +66,25 @@ fn accepted(status: &JobStatus, index: usize) -> &FileFit {
 }
 
 #[test]
+fn a_short_file_does_not_cut_those_after_it() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let directory = directory("short");
+    let files = [directory.join("short.xye"), directory.join("whole.xye")];
+    for (seed, path) in (7..).zip(&files) {
+        data(&project, path, 1.0, seed);
+    }
+    let text = std::fs::read_to_string(&files[0]).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    std::fs::write(&files[0], lines[..lines.len() * 9 / 10].join("\n")).unwrap();
+    let after = run(&project, sequence(&files, Start::Last));
+    let alone = run(&project, sequence(&files[1..], Start::Initial));
+    let expected = |fit: &FileFit| fit.report.factors.rexp;
+    let (after, alone) = (expected(accepted(&after, 1)), expected(accepted(&alone, 0)));
+    assert!((after / alone - 1.0).abs() < 1e-3, "{after} {alone}");
+}
+
+#[test]
 fn a_sequence_continues_after_a_failure_and_agrees_with_single_fits() {
     let project = project(50);
     project.execute(sqrt()).unwrap();

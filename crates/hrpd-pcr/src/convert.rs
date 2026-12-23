@@ -498,7 +498,7 @@ fn pattern_tables(
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
-    check_pattern(setting, log);
+    check_pattern(setting, links, log);
     let extracted = |member: &&Member| is_extracted(member.phase);
     if let Some(first) = setting.phases.iter().find(extracted) {
         let line = first.phase.control.line;
@@ -704,7 +704,7 @@ fn is_extracted(phase: &Phase) -> bool {
     phase.control.item.jbt == 2
 }
 
-fn check_pattern(setting: &Setting, log: &mut Log) {
+fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
     let (pcr, pattern) = (setting.pcr, setting.pattern);
     let At {
         line,
@@ -747,7 +747,7 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
         log.drop(command.line, "command", format!("{:?}", command.item));
     }
     let shifts = pattern.shifts;
-    if pattern.flight.is_some() && shifts.lambda.item.is_refined() {
+    if pattern.flight.is_some() && links.is_coded(shifts.lambda) {
         let reason = "a time of flight has no wavelength to refine";
         log.drop(shifts.lambda.line, "Lambda", reason);
     }
@@ -905,7 +905,7 @@ fn optics(
     let [mut first, second, ratio] =
         [optics.lambda1, optics.lambda2, optics.ratio].map(Number::get);
     let lambda = pattern.shifts.lambda;
-    if lambda.item.is_refined() && lambda.item.value.get() > 0.0 {
+    if links.is_coded(lambda) && lambda.item.value.get() > 0.0 {
         first = lambda.item.value.get();
     }
     let res = pattern.control.item.res;
@@ -1103,7 +1103,7 @@ fn roughness(
         log.fatal(line, "P0", "leaves no intensity");
         return None;
     }
-    if rough.p0.item.is_refined() {
+    if links.is_coded(rough.p0) {
         let reason = "is a factor of the scales here, with which it is refined";
         log.note(line, "P0", reason);
     }
@@ -1436,9 +1436,10 @@ fn march(contribution: &Contribution, nor: i32) -> Option<([Number; 3], Param)> 
     }
     let first = contribution.shape.pref1;
     let axis = contribution.orientation.item;
-    let none = if nor == 0 { 0.0 } else { 1.0 };
-    (first.item.value.get() != none || first.item.is_refined())
-        .then_some(([axis.pr1, axis.pr2, axis.pr3], first))
+    let own = first.item.value.get();
+    // The program takes 0 for 1 in the March function.
+    let is_none = own == 0.0 || nor != 0 && own == 1.0;
+    (!is_none || first.item.is_refined()).then_some(([axis.pr1, axis.pr2, axis.pr3], first))
 }
 
 fn nonnegative(value: f64, line: usize, item: &str, log: &mut Log) -> f64 {
@@ -1716,18 +1717,22 @@ fn structure(
                 "Pr1 Pr2 Pr3",
                 "a direction of preferred orientation not of whole numbers",
             );
-        } else if !(0.1..=10.0).contains(&value(first)) {
+        } else if value(first) != 0.0 && !(0.1..=10.0).contains(&value(first)) {
             log.drop(first.line, "Pref1", "a coefficient outside 0.1 to 10");
         } else {
             let [h, k, l] = direction;
+            let r = if value(first) == 0.0 {
+                1.0
+            } else {
+                value(first)
+            };
             writeln!(
                 toml,
-                "march = {{ direction = [{h}, {k}, {l}], axis = \"scattering_vector\", r = {:?} }}",
-                value(first)
+                "march = {{ direction = [{h}, {k}, {l}], axis = \"scattering_vector\", r = {r:?} }}"
             )
             .ok()?;
             let name = format!("{name}/march");
-            links.set(&name, value(first));
+            links.set(&name, r);
             links.refine(&name, first, Unit::scale(1.0), log);
             let second = contribution.shape.pref2;
             if is_active(second) {
