@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 use egui::{
-    Align2, Color32, FontId, Key, PointerButton, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
+    Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2,
+    vec2,
 };
 use hrpd_mcp::plot::Plot;
 use hrpd_mcp::view::{Axis, MarkRow, Places, Scattering};
+use hrpd_project::background::Pick;
 use rsplot::widget::chrome::axis_text;
 use rsplot::{
     CurveSpec, ItemHandle, LineStyle, Margins, Plot1D, PlotInteractionMode, PlotResponse, Symbol,
@@ -126,7 +128,13 @@ pub enum Drag {
     Move,
     /// Marks a region to leave out.
     Exclude,
+    /// Places points of the background.
+    Points,
 }
+
+/// A handle is taken from this near, and has moved from this far (points on the screen).
+const NEAR: f32 = 8.0;
+const FAR: f32 = 3.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Series {
@@ -169,6 +177,14 @@ pub struct PatternPlot {
     from: Option<f64>,
     /// A region of [`Self::pattern`] that was marked, until it is taken.
     pub marked: Option<[f64; 2]>,
+    /// The points of the background of a pattern, by its index, that can be taken hold of.
+    points: (usize, Vec<[f64; 2]>),
+    /// The first point of a background that has none yet, at its intensity: a curve needs two.
+    pub first: Option<[f64; 2]>,
+    /// The point that is being dragged, and where the button went down.
+    held: Option<(Option<usize>, Pos2)>,
+    /// What a click or a drag asks for, until it is taken.
+    pub picked: Option<Pick>,
     /// A range that an AI points at, and its words.
     pub pointed: Option<([f64; 2], String)>,
     cursor: Option<f64>,
@@ -204,6 +220,10 @@ impl PatternPlot {
             drag: Drag::default(),
             from: None,
             marked: None,
+            points: (0, Vec::new()),
+            first: None,
+            held: None,
+            picked: None,
             pointed: None,
             cursor: None,
             readout: String::new(),
@@ -466,7 +486,7 @@ impl PatternPlot {
         let mode = match self.drag {
             Drag::Zoom => PlotInteractionMode::Zoom,
             Drag::Move => PlotInteractionMode::Pan,
-            Drag::Exclude => PlotInteractionMode::Draw,
+            Drag::Exclude | Drag::Points => PlotInteractionMode::Draw,
         };
         self.main.set_interaction_mode(mode);
         self.lower.set_interaction_mode(mode);
@@ -529,6 +549,7 @@ impl PatternPlot {
         if let Some([low, high]) = self.mark(ui, &[&main, &below]) {
             shade(low, high, colors.shade);
         }
+        self.place(ui, &main, &colors);
         if let Some(([low, high], words)) = &self.pointed {
             shade(*low, *high, colors.notice.gamma_multiply(0.18));
             let (from, to) = (to_x(*low), to_x(*high));
@@ -634,6 +655,86 @@ impl PatternPlot {
             self.marked = region;
         }
         region
+    }
+
+    /// The points of the background as they are now. A drag that began with others is over.
+    pub fn set_points(&mut self, points: Vec<[f64; 2]>) {
+        let points = (self.pattern, points);
+        if self.points != points {
+            (self.points, self.first, self.held) = (points, None, None);
+        }
+    }
+
+    /// Draws the points of the background and takes what the pointer does with them.
+    fn place(&mut self, ui: &Ui, main: &PlotResponse, colors: &Colors) {
+        if self.drag != Drag::Points || ui.input(|input| input.key_pressed(Key::Escape)) {
+            (self.first, self.held) = (None, None);
+        }
+        if self.drag != Drag::Points {
+            return;
+        }
+        let points = &self.points.1;
+        let (scale, area) = (self.scale, main.transform.area);
+        let pixel = |[at, height]: [f64; 2]| main.transform.data_to_pixel(at, scale.apply(height));
+        let value = |at: Pos2| {
+            let (at, height) = main.transform.pixel_to_data(at);
+            [at, scale.undo(height)]
+        };
+        let handles: Vec<Pos2> = points
+            .iter()
+            .chain(&self.first)
+            .map(|p| pixel(*p))
+            .collect();
+        let near = |at: Pos2| {
+            let far = |i: &usize| handles[*i].distance(at);
+            let nearest = (0..points.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+            nearest.filter(|i| far(i) <= NEAR)
+        };
+        let (pointer, remove) = ui.input(|input| (input.pointer.clone(), input.modifiers.shift));
+        let over = main.response.hover_pos().filter(|at| area.contains(*at));
+        if let Some(at) = over.filter(|_| pointer.primary_pressed()) {
+            self.held = Some((near(at), at));
+        }
+        let now = pointer.interact_pos();
+        let moved = |from: Pos2| now.filter(|to| from.distance(*to) > FAR);
+        let mut dragged = None;
+        if let Some((handle, from)) = self.held {
+            dragged = handle.zip(moved(from));
+            if !pointer.primary_down() {
+                self.held = None;
+                self.picked = match (handle, moved(from)) {
+                    (Some(index), Some(to)) if area.contains(to) => {
+                        Some(Pick::Move(index, value(to)))
+                    }
+                    (Some(index), None) if remove => Some(Pick::Remove(index)),
+                    (None, None) if !points.is_empty() => Some(Pick::Add(vec![value(from)])),
+                    (None, None) => match self.first.take() {
+                        Some(first) => Some(Pick::Add(vec![first, value(from)])),
+                        None => {
+                            self.first = Some(value(from));
+                            None
+                        }
+                    },
+                    _ => None,
+                };
+            }
+        }
+        let painter = ui.painter().with_clip_rect(area);
+        let hovered = over.and_then(near);
+        for (index, handle) in handles.iter().enumerate() {
+            let held = dragged.filter(|(held, _)| *held == index);
+            let at = held.map_or(*handle, |(_, to)| to);
+            let radius = match held.is_some() || hovered == Some(index) {
+                true => 6.0,
+                false => 4.5,
+            };
+            painter.circle(
+                at,
+                radius,
+                colors.surface,
+                Stroke::new(2.0, colors.background),
+            );
+        }
     }
 
     /// Both plots show the same angles: those of the one that was moved.

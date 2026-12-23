@@ -4,6 +4,7 @@
 
 pub mod axis;
 pub mod azint;
+pub mod background;
 pub mod beside;
 mod container;
 pub mod control;

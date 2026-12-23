@@ -43,6 +43,11 @@ in the file): the form names it, and does not create the refinement as long as t
 "From file…" also reads the instrument parameters of GSAS-II (`.instprm`) and a resolution file of FullProf (`.irf`), and says
 what it converted and what it left out; "Import" (`import_model`) puts such a file onto a pattern of the open project.
 
+"background points" above the curves places points of the background: a click makes one, dragging moves it, Shift+click removes
+it. The first two take the place of the polynomial. New points are fixed; their heights are the parameters
+`pattern/background/point1`, …, which step 3 refines, and a point placed later leaves the refined heights of the others alone.
+Over MCP they are the part `points` of the background in `set_model`.
+
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 
