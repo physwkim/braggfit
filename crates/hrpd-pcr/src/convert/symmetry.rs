@@ -139,7 +139,7 @@ pub fn shub(text: &str) -> Option<[&str; 2]> {
     Some([rest[..start].trim(), rest[start..].trim()])
 }
 
-fn written(operation: SymmetryOperation) -> String {
+pub fn written(operation: SymmetryOperation) -> String {
     let rows = operation
         .rotation()
         .into_iter()
