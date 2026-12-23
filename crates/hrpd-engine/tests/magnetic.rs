@@ -5,10 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, BasisVector, Experiment, FourierMoment, Line, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticFormFactor, MagneticSite, Member, Moments, Params, Phase, RadialTerm, Radiation,
-    Sampling, Setup, Single, SmallestSpacing, Weighting, calculate, initial_parameters,
-    observed_intensities,
+    Amount, BasisVector, Control, Experiment, FourierMoment, Line, Listed, Listing, Magnetic,
+    MagneticAtom, MagneticFormFactor, MagneticSite, Member, Moments, Params, Phase, RadialTerm,
+    Radiation, Sampling, Setup, Single, SmallestSpacing, State, Status, Weighting, calculate,
+    initial_parameters, observed_intensities, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -586,5 +586,48 @@ fn a_smallest_spacing_is_for_one_pattern_and_for_satellites_too() {
 
     for d in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert!(SmallestSpacing::new(0, &phase, d).is_err(), "{d}");
+    }
+}
+
+/// The intensity goes with the square of the moment and has no slope where there is none.
+#[test]
+fn a_moment_that_starts_at_nothing_is_found() {
+    let own = ["-x+1/2,-y,z+1/2,-1", "-x,y+1/2,-z+1/2,1"];
+    let mut setup = setup(with_magnetic_axes([0.0; 3], &own));
+    setup.max_iterations = 100;
+    let mut params = initial_parameters(&setup).unwrap();
+    params.get_mut("pattern/W").unwrap().value = 0.02;
+    let names: Vec<String> = params
+        .iter()
+        .filter(|(name, param)| name.starts_with("g/one/") && param.value != 0.0)
+        .map(|(name, _)| name.clone())
+        .collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    let y = calculate(&setup, &params).unwrap().calculated;
+    let highest = y.iter().copied().fold(0.0, f64::max);
+    let data = Arc::make_mut(&mut setup.data);
+    data.sigma = Some(y.iter().map(|y| (y + 0.01 * highest).sqrt()).collect());
+    data.intensity = y;
+    let mut free = |name: &str, value: f64| -> f64 {
+        let param = params.get_mut(name).unwrap();
+        param.state = State::Free {
+            min: None,
+            max: None,
+        };
+        std::mem::replace(&mut param.value, value)
+    };
+    let scale = free("g/scale", 1.1);
+    let moments: Vec<f64> = names.iter().map(|name| free(name, 0.0)).collect();
+    let outcome = rietveld(&setup, &params, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    // Which of two opposite signs is not to be told.
+    for (name, truth) in names
+        .iter()
+        .zip(moments)
+        .chain([(&"g/scale".into(), scale)])
+    {
+        let own = outcome.values.iter().find(|own| own.name == *name).unwrap();
+        let off = (own.value.abs() - truth.abs()).abs() / own.esd.unwrap();
+        assert!(off < 0.01, "{name}: {} for {truth}, {off} esd", own.value);
     }
 }
