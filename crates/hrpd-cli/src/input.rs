@@ -17,7 +17,7 @@ use hrpd_engine::{
 };
 use hrpd_io::{Intensities, Pattern};
 use hrpd_project::magnetic::form_factor;
-use hrpd_project::{Command, Project, Reply, Search};
+use hrpd_project::{Caller, Command, Project, Reply, Search};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -1696,18 +1696,22 @@ impl Input {
         Ok(found.first().map(|(_, entry)| *entry))
     }
 
+    /// All that the stage frees is one step to undo.
     pub fn free_stage(&self, project: &Project, stage: &Stage) -> Result<(), Error> {
+        let snapshot = project.snapshot();
+        let placed = hrpd_engine::placed(&*snapshot.experiment, &snapshot.params)?;
+        let mut commands = Vec::new();
+        // Shared parameters that a pattern of the stage gets its own one of.
+        let mut separate: Vec<&String> = Vec::new();
         for pattern in &stage.free {
-            let snapshot = project.snapshot();
-            let placed = hrpd_engine::placed(&*snapshot.experiment, &snapshot.params)?;
-            let mut names: Vec<&String> = snapshot
-                .params
-                .keys()
+            let mut names: Vec<&String> = (snapshot.params.keys())
+                .chain(separate.iter().copied())
                 .filter(|name| matches(pattern, name))
                 .filter(|name| *name == pattern || !placed.contains_key(*name))
                 .collect();
             if names.is_empty() && hrpd_engine::shared(&*snapshot.experiment, pattern)?.is_some() {
                 names.push(pattern);
+                separate.push(pattern);
             }
             if names.is_empty() {
                 return Err(missing(&snapshot.experiment, pattern));
@@ -1717,15 +1721,16 @@ impl Input {
                 if entry.is_some_and(|e| e.tie.is_some()) {
                     continue;
                 }
-                project.execute(Command::SetState {
+                commands.push(Command::SetState {
                     name: name.clone(),
                     state: State::Free {
                         min: entry.and_then(|e| e.min),
                         max: entry.and_then(|e| e.max),
                     },
-                })?;
+                });
             }
         }
+        project.change(Caller::default(), commands)?;
         Ok(())
     }
 }
