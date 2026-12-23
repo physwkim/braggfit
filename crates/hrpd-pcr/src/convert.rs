@@ -558,7 +558,9 @@ fn pattern_tables(
             return None;
         }
         if setting.phases.iter().all(|member| extracted(&member)) {
-            log.note(line, "Jbt", "profile matching: run it as hrpd lebail");
+            let reason = "the intensities are drawn from the data: run this project as hrpd \
+                          lebail; hrpd calc cannot draw its curve";
+            log.note(line, "Jbt", reason);
         }
     }
     let (tables, list, intensity, terms) = match &setting.pattern.list {
@@ -797,7 +799,7 @@ fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
         log.note(
             pcr.cycles.line,
             "relaxation factors",
-            "have no counterpart; steps are damped as needed",
+            "the result does not depend on them: a refinement here chooses its own steps",
         );
     }
     let shifts = pattern.shifts;
@@ -1024,9 +1026,10 @@ fn optics(
     if let Some(ignored) = rough
         && round
     {
-        let reason = "this is the roughness of a flat plate, but the specimen is a capillary by \
-                      its absorption muR or by the choice of the user; without it the \
-                      intensities at low angles are too high";
+        let reason = "without it the intensities at low angles are too high: this is the roughness \
+                      of a flat plate, but the specimen is a capillary by its absorption muR or \
+                      by the choice of the user; if it is a flat plate, convert with the \
+                      geometry plate";
         log.drop(ignored.p0.line, "P0 Cp Tau", reason);
         rough = None;
     }
@@ -1106,11 +1109,13 @@ fn optics(
             line,
             "muR",
             if optics.mu_r.get() < 0.0 {
-                "is negative: this is the absorption of a cylinder by another formula, here the \
-                 integral over the cylinder"
+                "its size is used, and the intensities may differ from those of the program: the \
+                 negative sign chooses another formula there, here it is always the integral over \
+                 the cylinder"
             } else {
-                "absorption is integrated over the cylinder, not taken from a polynomial; above 1 \
-                 the two give different intensities"
+                "below 1 the intensities are close to those of the program; above 1 they \
+                 differ and B refines to another value: absorption is integrated over the \
+                 cylinder here, a polynomial there"
             },
         );
     } else if depth || rough.is_some() {
@@ -2059,7 +2064,8 @@ fn structure(
         log.drop(first.line, "restraints", reason);
     } else if !lebail {
         if let Some(first) = first {
-            let reason = "the program multiplies their weight by its χ²; sigma is as written";
+            let reason = "hold less tightly here than in the program when χ² is above 1, since \
+                          it multiplies their weight by χ²; to hold as there, divide sigma by √χ²";
             log.note(first.line, "restraints", reason);
         }
         let own = restraints(phase, name, group, &structure, log);
@@ -2579,15 +2585,17 @@ fn atoms(
     if let Some((z, element)) = from_table {
         let line = setting.pattern.optics.line;
         let reason = format!(
-            "f′ and f″ come from the table of the engine, not of the program, whose f′ has the \
-             older relativistic term, 5/3 of E_tot/mc²: that alone makes it lower by {:.3} for \
-             {element}, the heaviest such element of {name}",
+            "the intensities differ from those of the program, most for the heaviest atoms, and B \
+             and the scale refine to other values, because f′ and f″ come from a newer table; to \
+             keep those of the program, give them as anomalous of the phase. The older \
+             relativistic term of the program alone makes its f′ lower by {:.3} for {element}, \
+             the heaviest such element of {name}",
             2.0 / 3.0 * binding(z)
         );
         log.note(line, "scattering factors", reason);
         if setting.wavelength().is_some_and(is_cobalt) {
-            let reason = "the program takes f′ and f″ of Cu Kα for Co Kα, the engine those of \
-                          the wavelength itself";
+            let reason = "the intensities differ from those of the program with Co Kα, for which it \
+                          takes f′ and f″ of Cu Kα; those here belong to the wavelength itself";
             log.note(line, "scattering factors", reason);
         }
     }

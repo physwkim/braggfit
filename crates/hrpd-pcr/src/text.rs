@@ -231,11 +231,17 @@ impl<'a> Lines<'a> {
         if found.len() > names.len() {
             let extra = found.split_off(names.len());
             // Words are a comment.
-            if Number::parse(extra[0]).is_some() {
+            let is_number = Number::parse(extra[0]).is_some();
+            let is_zero = |word: &&str| Number::parse(word).is_none_or(|n| n.get() == 0.0);
+            if is_number && !extra.iter().all(is_zero) {
                 self.remarks.push(Issue::new(
                     line.number,
                     what,
-                    format!("not read beyond {} items: {}", names.len(), extra.join(" ")),
+                    format!(
+                        "{} is left out: the line has {} items",
+                        extra.join(" "),
+                        names.len()
+                    ),
                 ));
             }
         }

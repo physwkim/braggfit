@@ -116,8 +116,8 @@ fn absorption(
             .ok()?;
             links.set("pattern/muR", 0.0);
             same("muR_per_A", first, links, log);
-            let reason = "absorption is integrated over the cylinder; where μR = ABS1·λ is above 1 \
-                          the program's intensities differ";
+            let reason = "where μR = ABS1·λ is above 1 the intensities differ from those of the \
+                          program: absorption is integrated over the cylinder here";
             log.note(first.line, "ABS1", reason);
         }
         2 => {}

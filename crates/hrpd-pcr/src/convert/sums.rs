@@ -31,7 +31,8 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
         log.drop(first.line, WHAT, "a Le Bail fit has no restraints");
         return tables;
     }
-    let reason = "the program multiplies their weight by its χ²; sigma is as written";
+    let reason = "hold less tightly here than in the program when χ² is above 1, since it \
+                  multiplies their weight by χ²; to hold as there, divide sigma by √χ²";
     log.note(first.line, WHAT, reason);
 
     let temperature = match settings {

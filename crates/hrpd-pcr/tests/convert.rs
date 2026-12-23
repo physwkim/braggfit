@@ -901,14 +901,14 @@ fn excluded_regions_leave_the_data_whole() {
 #[test]
 fn dispersion_of_the_program_is_told_apart() {
     let notes = project(SINGLE).notes();
-    let size = "5/3 of E_tot/mc²: that alone makes it lower by 0.064 for Zn, the heaviest";
+    let size = "makes its f′ lower by 0.064 for Zn, the heaviest";
     assert!(notes.contains(size), "{notes}");
     assert!(!notes.contains("Co Kα"));
 
     let cobalt = with(SINGLE, " 1.540600 1.544400 ", " 1.789000 1.792900 ");
     let notes = project(&cobalt).notes();
     assert!(
-        notes.contains("takes f′ and f″ of Cu Kα for Co Kα"),
+        notes.contains("with Co Kα, for which it takes f′ and f″ of Cu Kα"),
         "{notes}"
     );
 
@@ -922,7 +922,7 @@ fn dispersion_of_the_program_is_told_apart() {
     );
     let notes = project(&cobalt).notes();
     assert!(
-        !notes.contains("E_tot") && !notes.contains("Co Kα"),
+        !notes.contains("newer table") && !notes.contains("Co Kα"),
         "{notes}"
     );
 }
@@ -1086,7 +1086,7 @@ fn the_specimen_is_what_the_file_shows_whatever_the_polarization() {
         assert_eq!(p.notes().contains("refined again"), ilo == "0");
 
         let reason = refusal(&seen("0.0", ilo, "0.5", true));
-        assert!(reason.contains("P0 Cp Tau: this is the roughness"));
+        assert!(reason.contains("this is the roughness of a flat plate"));
     }
 }
 
@@ -1517,7 +1517,7 @@ fn profile_matching_needs_no_atoms_and_has_no_scale() {
     assert!(!p.has("Cubic/scale") && !p.has("Hexagonal/scale"));
     assert!(!p.has("Cubic/Zr/uiso") && !p.has("Hexagonal/march"));
     assert!(p.is_free("Cubic/a"));
-    assert!(p.notes().contains("run it as hrpd lebail"));
+    assert!(p.notes().contains("run this project as hrpd lebail"));
     assert!(p.notes().contains("atoms: are not used"));
 }
 
@@ -1559,7 +1559,7 @@ fn profile_matching_beside_a_structure() {
     assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
     assert!(p.is_free("Cubic/scale") && p.has("Cubic/Zr/uiso"));
     assert!(!p.has("Hexagonal/scale") && p.is_free("Hexagonal/a"));
-    assert!(!p.notes().contains("run it as hrpd lebail"));
+    assert!(!p.notes().contains("hrpd lebail"));
 }
 
 #[test]
@@ -1742,7 +1742,7 @@ fn linear_restraints_in_the_units_of_a_project() {
     let biso = &restraint(&p, 1)["sum"][1];
     assert_eq!(biso[1].as_str(), Some("Hexagonal/Zn/uiso"));
     near(biso[0].as_float().unwrap(), 2.0 / B_TO_U);
-    assert!(p.notes().contains("by its χ²"), "{}", p.notes());
+    assert!(p.notes().contains("divide sigma by √χ²"), "{}", p.notes());
 
     let halved = project(&with(&text, "131.00", "130.50"));
     assert!(halved.notes().contains("the multiplier 0.5"));
