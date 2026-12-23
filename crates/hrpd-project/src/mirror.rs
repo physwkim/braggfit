@@ -1,0 +1,531 @@
+//! Numbers of the model that are parameters. The parameters own them: after every change and every
+//! fit [`settle`] writes them into the model, so that whoever reads it finds the present ones, and
+//! what is given back as it was read changes nothing.
+//!
+//! A start from which several parameters are made, such as one strain for all directions, is none of
+//! them and stays as it was given.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use hrpd_engine::{
+    BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Internal, Line, Link,
+    PeakShape, Phase, SizeShape, SpecimenShape, State, Symmetric, TermSpec,
+};
+
+use crate::Snapshot;
+
+/// How a parameter follows from its number in the model.
+#[derive(Clone, Copy, PartialEq)]
+enum Unit {
+    Same,
+    Times(f64),
+    Over(f64),
+}
+
+impl Unit {
+    fn parameter(self, number: f64) -> f64 {
+        match self {
+            Self::Same => number,
+            Self::Times(factor) => number * factor,
+            Self::Over(factor) => factor / number,
+        }
+    }
+
+    fn number(self, parameter: f64) -> f64 {
+        match self {
+            Self::Same => parameter,
+            Self::Times(factor) => parameter / factor,
+            Self::Over(factor) => factor / parameter,
+        }
+    }
+}
+
+/// The name of a parameter in its pattern, and its number in the model.
+struct Slot<'a>(String, &'a mut f64, Unit);
+
+fn slots<'a>(
+    owner: &str,
+    own: impl IntoIterator<Item = (&'static str, &'a mut f64)>,
+) -> Vec<Slot<'a>> {
+    let own = own.into_iter();
+    own.map(|(name, number)| Slot(format!("{owner}/{name}"), number, Unit::Same))
+        .collect()
+}
+
+fn of_shape<'a>(owner: &str, shape: &'a mut PeakShape) -> Vec<Slot<'a>> {
+    match shape {
+        PeakShape::Symmetric(symmetric, asymmetry) => {
+            let mut all = match symmetric {
+                Symmetric::PseudoVoigt { eta } => {
+                    slots(owner, ["eta", "eta_slope"].into_iter().zip(eta))
+                }
+                Symmetric::PearsonVii { m } => slots(owner, ["m", "m_1", "m_2"].into_iter().zip(m)),
+                _ => Vec::new(),
+            };
+            if let Some(asymmetry) = asymmetry {
+                let names = ["asymmetry_1", "asymmetry_2", "asymmetry_3", "asymmetry_4"];
+                all.extend(slots(owner, names.into_iter().zip(&mut asymmetry.p)));
+            }
+            all
+        }
+        PeakShape::Split(split) => {
+            let names = [
+                "eta",
+                "eta_slope",
+                "eta_right",
+                "eta_right_slope",
+                "wider_U",
+                "wider_V",
+                "wider_W",
+            ];
+            let eta = split.eta.iter_mut().chain(&mut split.eta_right);
+            slots(owner, names.into_iter().zip(eta.chain(&mut split.wider)))
+        }
+        PeakShape::Triple(triple) => {
+            let names = [
+                "eta",
+                "eta_slope",
+                "satellite_above",
+                "satellite_below",
+                "satellite_offset",
+            ];
+            let numbers = triple.eta.iter_mut().chain(&mut triple.satellites);
+            slots(
+                owner,
+                names.into_iter().zip(numbers.chain([&mut triple.offset])),
+            )
+        }
+        PeakShape::Numerical(_) => Vec::new(),
+    }
+}
+
+fn of_axial(axial: &mut [f64; 2]) -> Vec<Slot<'_>> {
+    slots("pattern", ["S_L", "H_L"].into_iter().zip(axial))
+}
+
+fn of_background(part: &mut BackgroundSpec) -> Vec<Slot<'_>> {
+    let numbered = |what: &str, index: usize, number| {
+        let name = format!("pattern/background/{what}{}", index + 1);
+        Slot(name, number, Unit::Same)
+    };
+    match part {
+        BackgroundSpec::Points { points, .. } => (points.iter_mut().enumerate())
+            .map(|(index, [_, height])| numbered("point", index, height))
+            .collect(),
+        BackgroundSpec::Debye { distances, .. } => (distances.iter_mut().enumerate())
+            .map(|(index, distance)| numbered("distance", index, distance))
+            .collect(),
+        BackgroundSpec::Measured { .. } => Vec::new(),
+    }
+}
+
+/// `phases` are the names of those that the term counts.
+fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
+    let pattern = "pattern";
+    let owner = |phase: usize| phases.get(phase).map_or("", String::as_str);
+    match term {
+        TermSpec::Capillary { mu_r } => slots(pattern, [("muR", mu_r)]),
+        TermSpec::Plate {
+            mu_per_cm,
+            thickness_mm,
+            ..
+        } => {
+            let thickness = thickness_mm.iter_mut().map(|own| ("thickness", own));
+            slots(pattern, [("mu", mu_per_cm)].into_iter().chain(thickness))
+        }
+        TermSpec::Roughness { p, q } => slots(pattern, [("roughness_p", p), ("roughness_q", q)]),
+        TermSpec::Pitschke { c, tau } => {
+            slots(pattern, [("roughness_c", c), ("roughness_tau", tau)])
+        }
+        TermSpec::March { phase, r, .. } => slots(owner(*phase), [("march", r)]),
+        TermSpec::Extinction {
+            phase,
+            model: ExtinctionModel::Sabine | ExtinctionModel::Empirical,
+            start,
+        } => slots(owner(*phase), [("extinction", start)]),
+        TermSpec::Strain { phase, mixing, .. } => slots(owner(*phase), [("strain_mixing", mixing)]),
+        TermSpec::CorrelatedStrain {
+            phase,
+            components,
+            mixing,
+        } => {
+            let owner = owner(*phase);
+            let mut all = slots(owner, [("strain_mixing", mixing)]);
+            all.extend(components.iter_mut().enumerate().map(|(index, component)| {
+                let name = format!("{owner}/strain{}", index + 1);
+                Slot(name, &mut component.start, Unit::Times(1.0e4))
+            }));
+            all
+        }
+        TermSpec::Size {
+            phase,
+            diameter,
+            mixing,
+            shape,
+            ..
+        } => {
+            let owner = owner(*phase);
+            let mut all = slots(owner, [("size_mixing", mixing)]);
+            if *shape == SizeShape::Harmonics(0) {
+                let name = format!("{owner}/size_0_0");
+                all.push(Slot(name, diameter, Unit::Over(1000.0)));
+            }
+            all
+        }
+        TermSpec::TimeOfFlight(bank) => {
+            let absorption = match &mut bank.absorption {
+                Some(BeamAbsorption::Cylinder { mu_r, per_angstrom }) => {
+                    vec![("muR", mu_r), ("muR_per_A", per_angstrom)]
+                }
+                Some(BeamAbsorption::Plate { mu_t, per_angstrom }) => {
+                    vec![("muT", mu_t), ("muT_per_A", per_angstrom)]
+                }
+                Some(BeamAbsorption::Exponential { coefficient }) => {
+                    vec![("absorption", coefficient)]
+                }
+                None => Vec::new(),
+            };
+            let own = std::iter::once(("difC", &mut bank.dif_c));
+            slots(pattern, own.chain(absorption))
+        }
+        TermSpec::EnergyDispersive(detector) => {
+            let size = detector.absorption.as_mut().map(|absorption| {
+                let name = match absorption.shape {
+                    SpecimenShape::Cylinder => "radius",
+                    SpecimenShape::Plate => "thickness",
+                };
+                (name, &mut absorption.size_mm)
+            });
+            slots(pattern, size)
+        }
+        TermSpec::Extinction { .. }
+        | TermSpec::Wavelength
+        | TermSpec::LineWidths { .. }
+        | TermSpec::Offset { .. }
+        | TermSpec::Harmonics { .. }
+        | TermSpec::HklShifts { .. }
+        | TermSpec::Single { .. }
+        | TermSpec::MagneticLines { .. }
+        | TermSpec::SatelliteSize { .. }
+        | TermSpec::ResolutionFile { .. }
+        | TermSpec::Intensities(_) => Vec::new(),
+    }
+}
+
+fn of_body(body: &mut Body) -> Vec<Slot<'_>> {
+    let own = format!("{}/{}", body.phase, body.name);
+    let places = ["x", "y", "z"].into_iter().zip(&mut body.centre);
+    let angles = ["theta", "phi", "chi"].into_iter().zip(&mut body.angles);
+    let mut all = slots(&own, places.chain(angles));
+    let lines: Vec<Vec<(&'static str, &mut f64)>> = match &mut body.internal {
+        Internal::Cartesian(atoms) => (atoms.iter_mut())
+            .map(|atom| ["x", "y", "z"].into_iter().zip(atom).collect())
+            .collect(),
+        Internal::Spherical(atoms) => (atoms.iter_mut())
+            .map(|atom| ["distance", "theta", "phi"].into_iter().zip(atom).collect())
+            .collect(),
+        Internal::ZMatrix(links) => (links.iter_mut())
+            .map(|link| match link {
+                Link::First => Vec::new(),
+                Link::Second { distance } => vec![("distance", distance)],
+                Link::Third {
+                    distance, angle, ..
+                } => vec![("distance", distance), ("angle", angle)],
+                Link::Further {
+                    distance,
+                    angle,
+                    torsion,
+                    ..
+                } => vec![
+                    ("distance", distance),
+                    ("angle", angle),
+                    ("torsion", torsion),
+                ],
+            })
+            .collect(),
+    };
+    for (index, (atom, line)) in body.atoms.iter().zip(lines).enumerate() {
+        let atom = match atom {
+            Some(label) => label.replace('/', "_"),
+            None => index.to_string(),
+        };
+        all.extend(slots(&format!("{own}/{atom}"), line));
+    }
+    if let Some(tls) = &mut body.tls {
+        let t = ["t11", "t22", "t33", "t23", "t13", "t12"];
+        let l = ["l11", "l22", "l33", "l23", "l13", "l12"];
+        let s = [
+            "s11", "s12", "s13", "s21", "s22", "s23", "s31", "s32", "s33",
+        ];
+        let tensors = t
+            .into_iter()
+            .zip(&mut tls.t)
+            .chain(l.into_iter().zip(&mut tls.l));
+        all.extend(slots(&own, tensors.chain(s.into_iter().zip(&mut tls.s))));
+    }
+    all
+}
+
+/// The same with every such number 0: whether two differ in more than those.
+pub(crate) trait Form: Clone {
+    fn form(&self) -> Self;
+}
+
+fn cleared(slots: Vec<Slot<'_>>) {
+    for Slot(_, number, _) in slots {
+        *number = 0.0;
+    }
+}
+
+macro_rules! form {
+    ($of:ty, $slots:expr) => {
+        impl Form for $of {
+            fn form(&self) -> Self {
+                let mut own = self.clone();
+                cleared($slots(&mut own));
+                own
+            }
+        }
+    };
+}
+
+form!(PeakShape, |own| of_shape("", own));
+form!([f64; 2], of_axial);
+form!(BackgroundSpec, of_background);
+form!(TermSpec, |own| of_term(own, &[]));
+form!(Body, of_body);
+
+/// Shows `see` every such number of the patterns under the name that its parameter has in the whole experiment. What
+/// `see` changes takes effect as far as the engine takes it.
+fn each(experiment: &mut Experiment, see: &mut dyn FnMut(&str, &mut f64, Unit)) {
+    let alone = experiment.patterns.len() == 1;
+    let mut see_all = |pattern: Option<&str>, slots: Vec<Slot<'_>>| {
+        let mut changed = false;
+        for Slot(name, number, unit) in slots {
+            let name = match pattern {
+                Some(pattern) => {
+                    format!(
+                        "{pattern}/{}",
+                        name.strip_prefix("pattern/").unwrap_or(&name)
+                    )
+                }
+                None => name,
+            };
+            let before = *number;
+            see(&name, number, unit);
+            changed |= before != *number;
+        }
+        changed
+    };
+    for member in &mut experiment.patterns {
+        let pattern = (!alone).then_some(member.name.as_str());
+        let setup = &mut member.setup;
+        if let Some(shape) = &mut setup.shape {
+            see_all(pattern, of_shape("pattern", shape));
+        }
+        if let Some(axial) = &mut setup.axial {
+            see_all(pattern, of_axial(axial));
+        }
+        for phase in &mut setup.phases {
+            if let Some(shape) = &mut phase.shape {
+                see_all(pattern, of_shape(&phase.name, shape));
+            }
+        }
+        for part in &mut setup.background_parts {
+            if let Some(mut spec) = part.spec()
+                && see_all(pattern, of_background(&mut spec))
+                && let Ok(built) = spec.build()
+            {
+                *part = built;
+            }
+        }
+        let phases: Vec<String> = setup
+            .phases
+            .iter()
+            .map(|phase| phase.name.clone())
+            .collect();
+        for term in &mut setup.terms {
+            if let Some(mut spec) = term.spec()
+                && see_all(pattern, of_term(&mut spec, &phases))
+                && let Ok(built) = spec.build(&setup.phases)
+            {
+                *term = built;
+            }
+        }
+    }
+}
+
+/// Writes the parameters into the model.
+pub(crate) fn settle(next: &mut Snapshot) {
+    if next.experiment.patterns.is_empty() {
+        return;
+    }
+    let Ok(now) = hrpd_engine::resolve(&*next.experiment, &next.params) else {
+        return;
+    };
+    let mut settled = (*next.experiment).clone();
+    let mut changed = false;
+    each(&mut settled, &mut |name, number, unit| {
+        let Some(param) = now.get(name) else {
+            return;
+        };
+        let present = unit.number(param.value);
+        if unit.parameter(*number) != param.value && present.is_finite() && present != *number {
+            *number = present;
+            changed = true;
+        }
+    });
+    let phases: Vec<Phase> = (settled.patterns.iter())
+        .flat_map(|member| member.setup.phases.iter().cloned())
+        .collect();
+    for body in &mut settled.bodies {
+        let Ok(moved) = body.with_values(&phases, &now) else {
+            continue;
+        };
+        // A centre that comes to lie at a place of higher symmetry would have other parameters.
+        let names = |body: &Body| {
+            let own = body.parameters(&phases).ok()?;
+            Some(own.into_iter().map(|own| own.name).collect::<Vec<_>>())
+        };
+        if moved != *body && names(&moved) == names(body) {
+            *body = moved;
+            changed = true;
+        }
+    }
+    if changed {
+        next.experiment = Arc::new(settled);
+    }
+}
+
+/// The model of `of` as it would be with the values that `other` has.
+#[must_use]
+pub fn with_values_of(of: &Snapshot, other: &Snapshot) -> Snapshot {
+    let mut next = of.clone();
+    if let Ok(values) = hrpd_engine::resolve(&*other.experiment, &other.params) {
+        for (name, param) in &mut next.params {
+            param.state = State::Fixed;
+            if let Some(given) = values.get(name) {
+                param.value = given.value;
+            }
+        }
+    }
+    settle(&mut next);
+    next
+}
+
+/// Every such number of the model, as the parameter it stands for.
+fn numbers(experiment: &Experiment) -> BTreeMap<String, f64> {
+    let mut all = BTreeMap::new();
+    each(&mut experiment.clone(), &mut |name, number, unit| {
+        all.insert(name.to_owned(), unit.parameter(*number));
+    });
+    for body in &mut experiment.bodies.clone() {
+        for Slot(name, number, unit) in of_body(body) {
+            all.insert(name, unit.parameter(*number));
+        }
+    }
+    all
+}
+
+/// Gives the parameters the numbers that the model of `next` has and that of `current` had not. One
+/// that was tied is fixed then, and so is one that would be out of its bounds.
+pub(crate) fn take(next: &mut Snapshot, current: &Snapshot) {
+    let before = numbers(&current.experiment);
+    for (name, number) in numbers(&next.experiment) {
+        if before.get(&name) == Some(&number) {
+            continue;
+        }
+        if let Some(param) = next.params.get_mut(&name) {
+            param.value = number;
+            if !allows(&param.state, number) {
+                param.state = State::Fixed;
+            }
+        }
+    }
+}
+
+/// Whether a free parameter may start there.
+pub(crate) fn allows(state: &State, value: f64) -> bool {
+    match state {
+        State::Free { min, max } => {
+            min.is_none_or(|min| min <= value) && max.is_none_or(|max| value <= max)
+        }
+        State::Fixed => true,
+        State::Tied(_) => false,
+    }
+}
+
+/// Points of the background keep their states by their places: their numbers change with those that
+/// come and go.
+pub(crate) fn keep_points(next: &mut Snapshot, current: &Snapshot, pattern: &str) {
+    let prefix = match current.experiment.patterns.len() {
+        1 => "pattern",
+        _ => pattern,
+    };
+    let own = format!("{prefix}/background/point");
+    let places = |of: &Snapshot| -> Vec<(u64, f64, String)> {
+        let patterns = of.experiment.patterns.iter();
+        let members = patterns.filter(|member| member.name == pattern);
+        let parts = members.flat_map(|member| &member.setup.background_parts);
+        let points = parts.filter_map(|part| match part.spec() {
+            Some(BackgroundSpec::Points { points, .. }) => Some(points),
+            _ => None,
+        });
+        let points = points.flatten().enumerate();
+        let named = points
+            .map(|(index, [at, height])| (at.to_bits(), height, format!("{own}{}", index + 1)));
+        named.collect()
+    };
+    let before = places(current);
+    for (at, height, name) in places(next) {
+        let was = before.iter().find(|(was, ..)| *was == at);
+        let Some((_, before, was)) = was else {
+            continue;
+        };
+        let (Some(was), Some(param)) = (current.params.get(was), next.params.get_mut(&name)) else {
+            continue;
+        };
+        let stays = match &was.state {
+            State::Tied(formula) => height == *before && !formula.to_string().contains(&own),
+            state => allows(state, param.value),
+        };
+        if stays {
+            param.state = was.state.clone();
+        }
+    }
+}
+
+/// The lines of a pattern at its present wavelength. In the model they stay as they were given: f′
+/// and f″ are those of the given ones.
+#[must_use]
+pub fn lines(snapshot: &Snapshot, pattern: &str) -> Vec<Line> {
+    let patterns = &snapshot.experiment.patterns;
+    let Some(member) = patterns.iter().find(|member| member.name == pattern) else {
+        return Vec::new();
+    };
+    let mut lines = member.setup.lines.clone();
+    let name = match patterns.len() {
+        1 => "pattern/wavelength".to_owned(),
+        _ => format!("{pattern}/wavelength"),
+    };
+    let present = match snapshot.params.get(&name) {
+        Some(own) if matches!(own.state, State::Tied(_)) => {
+            let now = hrpd_engine::resolve(&*snapshot.experiment, &snapshot.params).ok();
+            now.and_then(|now| Some(now.get(&name)?.value))
+        }
+        own => own.map(|own| own.value),
+    };
+    let given = member.setup.wavelength();
+    if let Some(present) = present.filter(|present| *present != given) {
+        let factor = present / given;
+        for (index, line) in lines.iter_mut().enumerate() {
+            line.wavelength = match index {
+                0 => present,
+                _ => line.wavelength * factor,
+            };
+            line.width *= factor;
+        }
+    }
+    lines
+}

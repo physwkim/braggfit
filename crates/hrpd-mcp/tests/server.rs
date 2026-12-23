@@ -640,6 +640,57 @@ fn the_same_commands_make_the_same_snapshots() {
 }
 
 #[test]
+fn what_list_models_shows_after_a_refinement_can_be_given_back() {
+    let served = project(500, 50);
+    let place = Place::new("given-back", Some(served.clone()));
+    let client = place.client();
+    let base = || served.snapshot().revision;
+    let points = json!({ "points": {
+        "points": [[10.0, 45.0], [40.0, 48.0], [79.0, 52.0]], "interpolation": "linear",
+    } });
+    let asked = json!({
+        "base_revision": base(),
+        "background": { "terms": 0, "parts": [points] },
+        "corrections": [{ "capillary": { "mu_r": 0.3 } }],
+    });
+    client.call("set_model", asked).unwrap();
+    let free = json!([
+        { "name": "pattern/background/*", "refine": true },
+        { "name": "pattern/muR", "value": 0.4 },
+    ]);
+    let before = client.set(base(), free).unwrap();
+    client.refine(before);
+    let fitted = served.snapshot();
+    let own = &client.call("list_models", json!({})).unwrap()["in_use"][0];
+    let shown = own["background_parts"][0]["points"]["points"]
+        .as_array()
+        .unwrap();
+    for (index, point) in shown.iter().enumerate() {
+        let name = format!("pattern/background/point{}", index + 1);
+        assert_eq!(point[1].as_f64(), Some(fitted.params[&name].value));
+    }
+    assert_eq!(own["corrections"][0]["capillary"]["mu_r"], 0.4);
+    let compared = |from: u64| {
+        let arguments = json!({ "from": from, "to": base() });
+        client.call("compare", arguments).unwrap()
+    };
+    let refined = compared(before);
+    assert!(refined["model"].is_null(), "{refined}");
+    assert!(!refined["parameters"].as_array().unwrap().is_empty());
+
+    let asked = json!({
+        "base_revision": base(),
+        "background": { "terms": own["background_terms"], "parts": own["background_parts"] },
+        "corrections": own["corrections"],
+    });
+    client.call("set_model", asked).unwrap();
+    assert_eq!(served.snapshot().params, fitted.params);
+    let given = compared(fitted.revision);
+    assert_eq!(given["parameters"], json!([]));
+    assert!(given["model"].is_null(), "{given}");
+}
+
+#[test]
 fn corrections_and_backgrounds_are_those_of_the_project() {
     let (direct, served) = (project(500, 20), project(500, 20));
     let place = Place::new("models", Some(served.clone()));

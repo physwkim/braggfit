@@ -776,6 +776,7 @@ fn terms_keep_the_parameters_that_stay() {
     set("g/s400", 7.0);
 
     // One goes, the other stays as it is.
+    let capillary = TermSpec::Capillary { mu_r: 0.4 };
     terms(vec![capillary.clone()]).unwrap();
     assert_eq!(values(&project, "pattern/muR")[0].1, 0.4);
     assert!(values(&project, "g/s400").is_empty());

@@ -8,7 +8,7 @@ use hrpd_engine::{Body, Experiment, Sampling, State};
 use hrpd_mcp::view::{self, Entry, Together};
 use hrpd_project::groups::{self, Group};
 use hrpd_project::steps::grouped;
-use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot, guarded};
+use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot, guarded, mirror};
 use serde_json::Value;
 
 use crate::cells;
@@ -487,8 +487,14 @@ pub fn differences(from: &Snapshot, to: &Snapshot, notation: Notation) -> Vec<Di
             after: "other data".into(),
         });
     }
+    let present = mirror::with_values_of(to, from);
     if let Some(model) = compared.get("model") {
-        fields("", &model["from"], &model["to"], &mut all);
+        // Numbers that are parameters are listed as those.
+        let (mut own, mut every) = (Vec::new(), Vec::new());
+        fields("", &model["from"], &view::model(&present), &mut own);
+        fields("", &model["from"], &model["to"], &mut every);
+        every.retain(|field| own.iter().any(|own| own.name == field.name));
+        all.extend(every);
     }
     let some = |text: String| if text.is_empty() { "none".into() } else { text };
     let (before, after) = (Together::of(from), Together::of(to));
@@ -499,7 +505,7 @@ pub fn differences(from: &Snapshot, to: &Snapshot, notation: Notation) -> Vec<Di
             after: some(after.restraints.join("; ")),
         });
     }
-    if before.bodies != after.bodies {
+    if before.bodies != Together::of(&present).bodies {
         let (old, new) = (names(&before.bodies), names(&after.bodies));
         let changed = if old == new { " (changed)" } else { "" };
         all.push(Difference {

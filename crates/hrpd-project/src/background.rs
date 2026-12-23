@@ -16,7 +16,6 @@ pub enum Pick {
 
 struct Point {
     at: f64,
-    /// Its parameter, which a refinement moves away from the height in the model.
     height: f64,
     state: State,
 }
@@ -146,6 +145,7 @@ pub fn points(snapshot: &Snapshot, pattern: &str) -> Result<Vec<[f64; 2]>, Strin
 pub fn pick(snapshot: &Snapshot, pattern: &str, pick: Pick) -> Result<Vec<Command>, String> {
     let mut found = Points::of(snapshot, pattern)?;
     found.check(snapshot)?;
+    let mut moved = None;
     let axis = Axis::of(&found.member.setup);
     let placed = |found: &Points<'_>, [at, height]: [f64; 2], state| {
         let at = axis.round(at);
@@ -168,7 +168,9 @@ pub fn pick(snapshot: &Snapshot, pattern: &str, pick: Pick) -> Result<Vec<Comman
                     "{name} is tied to other parameters: untie it first"
                 ));
             }
-            found.points[index] = placed(&found, place, old.state.clone())?;
+            let point = placed(&found, place, old.state.clone())?;
+            moved = (point.state != State::Fixed).then_some(point.at);
+            found.points[index] = point;
         }
         Pick::Remove(index) => {
             found.points.get(index).ok_or_else(|| missing(index))?;
@@ -195,23 +197,9 @@ pub fn pick(snapshot: &Snapshot, pattern: &str, pick: Pick) -> Result<Vec<Comman
             .ok_or("a part of the background has no text form")
     });
     let mut parts = parts.collect::<Result<Vec<_>, _>>()?;
-    let kept = match found.part {
-        Some(index) => std::mem::replace(&mut parts[index], spec.clone()) == spec,
-        None => {
-            parts.push(spec);
-            false
-        }
-    };
-    let points = found.points.iter().enumerate();
-    let named = points.map(|(index, point)| (found.name(index), point));
-    // A part that is given as it was keeps its parameters, so the heights go into them.
-    if kept {
-        let moved = named.filter(|(name, point)| snapshot.params[name].value != point.height);
-        let set = moved.map(|(name, point)| Command::Set {
-            name,
-            value: point.height,
-        });
-        return Ok(set.collect());
+    match found.part {
+        Some(index) => parts[index] = spec,
+        None => parts.push(spec),
     }
     let mut commands = vec![Command::SetBackground {
         pattern: pattern.to_owned(),
@@ -219,10 +207,10 @@ pub fn pick(snapshot: &Snapshot, pattern: &str, pick: Pick) -> Result<Vec<Comman
         parts,
         filter: None,
     }];
-    let states = named.filter(|(_, point)| point.state != State::Fixed);
-    commands.extend(states.map(|(name, point)| Command::SetState {
-        name,
-        state: point.state.clone(),
+    let moved = (found.points.iter()).position(|point| Some(point.at) == moved);
+    commands.extend(moved.map(|index| Command::SetState {
+        name: found.name(index),
+        state: found.points[index].state.clone(),
     }));
     Ok(commands)
 }

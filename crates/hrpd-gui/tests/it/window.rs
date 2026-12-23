@@ -485,6 +485,54 @@ fn a_model_is_changed_by_its_fields() {
     });
 }
 
+#[test]
+fn an_unchanged_form_after_a_refinement_changes_nothing() {
+    let project = project(300);
+    let points = hrpd_engine::BackgroundSpec::Points {
+        points: vec![[15.0, 45.0], [35.0, 48.0], [60.0, 52.0]],
+        interpolation: hrpd_engine::Interpolation::Linear,
+    };
+    let background = hrpd_project::Command::SetBackground {
+        pattern: "pattern".into(),
+        terms: 0,
+        parts: vec![points],
+        filter: None,
+    };
+    project.execute(background).unwrap();
+    for index in 1..=3 {
+        let free = hrpd_project::Command::SetState {
+            name: format!("pattern/background/point{index}"),
+            state: hrpd_engine::State::Free {
+                min: None,
+                max: None,
+            },
+        };
+        project.execute(free).unwrap();
+    }
+    let path = folder("unchanged-form").join("p.json");
+    save(&project, &path);
+    let mut screen = open(&path);
+    takes(&mut screen, |s| s.click("Refine"));
+    screen.click("1 Data");
+    let field = "points pattern: background 1/points/points";
+    screen.reach(field);
+    let snapshot = std::sync::Arc::clone(&screen.session().view().snapshot);
+    let shown = screen.node(field).value().unwrap();
+    let heights: Vec<f64> = (shown.split(';'))
+        .map(|node| node.split_whitespace().last().unwrap().parse().unwrap())
+        .collect();
+    let own = |index: usize| snapshot.params[&format!("pattern/background/point{index}")].value;
+    assert_eq!(heights, [1, 2, 3].map(own));
+    assert!((heights[0] - 45.0).abs() > 1.0, "{heights:?}");
+    let plotted = background::points(&snapshot, "pattern").unwrap();
+    assert_eq!(plotted.iter().map(|[_, y]| *y).collect::<Vec<_>>(), heights);
+    // The blank makes it another text, so that it is sent.
+    takes(&mut screen, |s| s.enter(field, &format!("{shown} ")));
+    let after = std::sync::Arc::clone(&screen.session().view().snapshot);
+    assert_eq!(after.params, snapshot.params);
+    assert_eq!(background::points(&after, "pattern").unwrap(), plotted);
+}
+
 /// Presses at one place in the curves and lets go at another, after `during`.
 fn drag(screen: &mut Screen, [from, to]: [egui::Pos2; 2], during: impl FnOnce(&mut Screen)) {
     screen.harness.hover_at(from);

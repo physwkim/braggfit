@@ -13,7 +13,7 @@ use hrpd_io::Pattern;
 use crate::axis::Axis;
 use crate::guard::guarded;
 use crate::nexus::{Data, Group};
-use crate::{Method, Origin, PatternReport, Report, Snapshot, units};
+use crate::{Method, Origin, PatternReport, Report, Snapshot, mirror, units};
 
 const DERIVED: &str = "Made from the project when it was saved. hrpd does not read this group \
                        back: a change here changes nothing in the project.";
@@ -91,7 +91,7 @@ pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Grou
         entry.attribute("default", "data");
         entry.attribute("description", DERIVED);
         entry.field("title", Data::Text(member.name.clone()));
-        entry.add(instrument(&member.setup));
+        entry.add(instrument(snapshot, member));
         let curves = curves.as_ref().map(|curves| &curves[index]);
         entry.add(data(snapshot, member, curves));
         let own = report.and_then(|report| report.patterns.get(index));
@@ -234,7 +234,8 @@ fn listed(reflection: &Extracted) -> Result<Listed, String> {
     })
 }
 
-fn instrument(setup: &Setup) -> Group {
+fn instrument(snapshot: &Snapshot, member: &Member) -> Group {
+    let setup = &member.setup;
     let mut instrument = Group::new("instrument", "NXinstrument");
     let mut source = Group::new("source", "NXsource");
     let probe = match setup.radiation {
@@ -251,7 +252,8 @@ fn instrument(setup: &Setup) -> Group {
         instrument.add(detector);
         return instrument;
     }
-    let lines = |of: fn(&hrpd_engine::Line) -> f64| match &setup.lines[..] {
+    let present = mirror::lines(snapshot, &member.name);
+    let lines = |of: fn(&hrpd_engine::Line) -> f64| match &present[..] {
         [line] => Data::Number(of(line)),
         lines => Data::Numbers(lines.iter().map(of).collect()),
     };
@@ -263,7 +265,7 @@ fn instrument(setup: &Setup) -> Group {
     );
     beam.field("incident_wavelength_weights", lines(|line| line.weight));
     instrument.add(beam);
-    if let Some(line) = setup.lines.first() {
+    if let Some(line) = present.first() {
         let mut monochromator = Group::new("monochromator", "NXmonochromator");
         monochromator.with_units("wavelength", Data::Number(line.wavelength), "angstrom");
         instrument.add(monochromator);

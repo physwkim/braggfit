@@ -452,7 +452,7 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
         hrpd_engine::check_ties(&saved.params)
             .and_then(|()| hrpd_engine::restrained(&**experiment, &saved.params))
             .map_err(|error| error.to_string())?;
-        history.push(Arc::new(Snapshot {
+        let mut snapshot = Snapshot {
             revision: revision as u64,
             author: saved.author,
             origin: saved.origin,
@@ -462,7 +462,9 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
             params: saved.params,
             fit: saved.fit.map(Arc::new),
             no_data: false,
-        }));
+        };
+        crate::mirror::settle(&mut snapshot);
+        history.push(Arc::new(snapshot));
     }
     if history.is_empty() {
         return Err("the history is empty".into());

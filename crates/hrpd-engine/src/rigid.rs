@@ -535,6 +535,25 @@ fn allowed<const N: usize>(basis: &[(usize, [f64; N])], values: &[f64; N], round
     })
 }
 
+/// `start`, where the components that are parameters take their values from `next` and the others
+/// follow.
+fn followed<const N: usize>(
+    basis: &[(usize, [f64; N])],
+    start: [f64; N],
+    next: &mut impl FnMut() -> f64,
+) -> [f64; N] {
+    let mut all = start;
+    for (own, direction) in basis {
+        let value = next();
+        let step = value - start[*own];
+        for (component, d) in all.iter_mut().zip(direction) {
+            *component += step * d;
+        }
+        all[*own] = value;
+    }
+    all
+}
+
 impl Body {
     /// A body in the axes given by three points of the present structure: `centre`, the atom
     /// `along` in the direction z from it, and the atom `beside` at x > 0 in the xz plane.
@@ -719,6 +738,48 @@ impl Body {
             }
         }
         Ok(list)
+    }
+
+    /// The same body with the values that `params` hold for [`Self::parameters`], and with what the
+    /// symmetry of its centre makes from them.
+    pub fn with_values(&self, phases: &[Phase], params: &Params) -> Result<Self, EngineError> {
+        let centre = self.at_centre(self.own(phases)?)?;
+        let values: Vec<f64> = (self.parameters(phases)?.iter())
+            .map(|own| value(params, &own.name))
+            .collect::<Result<_, _>>()?;
+        let mut values = values.into_iter();
+        let mut next = || values.next().expect("one for every parameter");
+        let mut moved = self.clone();
+        moved.centre = followed(&centre.coordinates, self.centre, &mut next);
+        moved.angles = [next(), next(), next()];
+        match &mut moved.internal {
+            Internal::Cartesian(atoms) | Internal::Spherical(atoms) => {
+                atoms.as_flattened_mut().fill_with(&mut next);
+            }
+            Internal::ZMatrix(links) => {
+                for link in links {
+                    match link {
+                        Link::First => {}
+                        Link::Second { distance } => *distance = next(),
+                        Link::Third {
+                            distance, angle, ..
+                        } => (*distance, *angle) = (next(), next()),
+                        Link::Further {
+                            distance,
+                            angle,
+                            torsion,
+                            ..
+                        } => (*distance, *angle, *torsion) = (next(), next(), next()),
+                    }
+                }
+            }
+        }
+        if let Some(tls) = &mut moved.tls {
+            tls.t = followed(&centre.t, tls.t, &mut next);
+            tls.l = followed(&centre.t, tls.l, &mut next);
+            tls.s = followed(&centre.s, tls.s, &mut next);
+        }
+        Ok(moved)
     }
 
     /// The atoms at `params`, which hold those of [`Self::parameters`] and of the cell, tied ones
@@ -1338,6 +1399,25 @@ mod tests {
         let u33 = 0.02 + 20.0 * (0.2573f64 * 4.99).to_radians().powi(2);
         assert!((placed.atoms["p/O1/u33"].value - u33).abs() < 1.0e-12);
         check_derivatives(&phase, &body);
+
+        let phases = std::slice::from_ref(&phase);
+        let mut moved = params(&phase, &body);
+        assert_eq!(body.with_values(phases, &moved).unwrap(), body);
+        for (name, value) in [("t11", 0.03), ("s11", 0.2), ("O1/distance", 1.3)] {
+            moved.get_mut(&format!("p/co3/{name}")).unwrap().value = value;
+        }
+        let there = body.with_values(phases, &moved).unwrap();
+        let tls = there.tls.unwrap();
+        let near = |own: &[f64], wanted: &[f64]| {
+            let off = own.iter().zip(wanted).map(|(a, b)| (a - b).abs());
+            assert!(off.fold(0.0, f64::max) < 1.0e-12, "{own:?}");
+        };
+        near(&tls.t, &[0.03, 0.03, 0.02, 0.0, 0.0, 0.0]);
+        near(&tls.s, &[0.2, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, -0.4]);
+        assert_eq!(there.internal.lines()[1].values[0], 1.3);
+        for own in there.parameters(phases).unwrap() {
+            assert_eq!(own.default, moved[&own.name].value, "{}", own.name);
+        }
 
         let (phase, body) = carbonate(None, 80.0);
         let error = place(&phase, &body, &params(&phase, &body)).unwrap_err();

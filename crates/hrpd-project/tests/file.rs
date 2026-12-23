@@ -568,6 +568,7 @@ fn a_rigid_body_and_its_fit_survive() {
     assert_eq!(opened.fit, fitted.fit);
 
     // One body as it was keeps its values, the atoms of the other stay, its parameters go.
+    bodies.clone_from(&fitted.experiment.bodies);
     bodies.pop();
     let lead = value("g/Pb1/x");
     project.execute(Command::SetBodies(bodies)).unwrap();
@@ -809,7 +810,13 @@ fn can_still_be_read(version: u32) {
     let numbered = |number| format!("\"format_version\":{number},");
     let old = old
         .trim_end()
-        .replacen(&numbered(version), &numbered(VERSION), 1);
+        .replacen(&numbered(version), &numbered(VERSION), 1)
+        // The body of version 21 was written with the numbers that its solution started from.
+        .replacen(
+            r#""centre":[0.3,0.2,0.4],"angles":[137.0680332350591,"#,
+            r#""centre":[0.375,0.2,0.4],"angles":[40.5,"#,
+            1,
+        );
     assert!(old == new, "the format has changed since version {version}");
 }
 

@@ -8,7 +8,7 @@ use hrpd_engine::{
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::groups::Group;
-use hrpd_project::{Command, Snapshot};
+use hrpd_project::{Command, Snapshot, mirror};
 use serde_json::{Value, json};
 
 use super::atoms::{Atoms, scattering};
@@ -728,10 +728,8 @@ impl Model {
             }
             Axis::Number => {
                 let key = key("wavelength");
-                let shown = setup
-                    .lines
-                    .first()
-                    .map(|line| cells::number(line.wavelength));
+                let lines = mirror::lines(&desk.view.snapshot, &member.name);
+                let shown = lines.first().map(|line| line.wavelength.to_string());
                 let shown = shown.unwrap_or_default();
                 desk.line(ui, &key, "wavelength (Å)", &shown, |text| {
                     let wavelength = cells::parse_value(text)?;
@@ -905,7 +903,10 @@ impl Model {
             desk.json(ui, &key, &shape, set);
         }
         if phase.is_none() {
-            let axial = member.setup.axial.map(|axial| axial.map(cells::number));
+            let axial = member
+                .setup
+                .axial
+                .map(|axial| axial.map(|own| own.to_string()));
             let shown = axial.map_or_else(String::new, |axial| axial.join(" "));
             let key = format!("{}: axial", member.name);
             desk.line(ui, &key, "axial divergence", &shown, |text| {
@@ -1242,7 +1243,7 @@ fn scattering_of(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
 }
 
 fn lines(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
-    let lines = &member.setup.lines;
+    let lines = &mirror::lines(&desk.view.snapshot, &member.name);
     let set = |lines| {
         vec![Command::SetLines {
             pattern: member.name.clone(),
