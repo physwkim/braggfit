@@ -1937,6 +1937,9 @@ fn contribution(
     if sol != 0 {
         shift_blocks(lines, &mut anisotropic)?;
     }
+    if pattern.control.item.nor == SERIES {
+        anisotropic.push(texture(lines)?);
+    }
     size_blocks(lines, size_model, &mut anisotropic)?;
     strain_blocks(lines, phase.str, strain_model, npr, &mut anisotropic)?;
     anisotropic.extend(special(lines, control.item.nsp_ref)?);
@@ -2003,6 +2006,26 @@ fn list_contribution(
             half_wavelength: join(values, codes, lines),
         }),
     })
+}
+
+fn texture(lines: &mut Lines) -> Result<Block> {
+    let head = integers(lines, "texture", &["Lmax", "Nterms"])?;
+    let mut terms = Vec::new();
+    for _ in 0..head.item[1] {
+        let names = ["l", "n", "coefficient", "code"];
+        let read = lines.numbers("term of the texture", &names, 0)?;
+        let l = whole(read.line, "l", read.item[0])?;
+        let n = whole(read.line, "n", read.item[1])?;
+        let own = Coded {
+            value: read.item[2],
+            code: read.item[3],
+        };
+        terms.push(HarmonicTerm {
+            degree: read.at([l, n]),
+            coefficient: lines.coded(read.at(own)),
+        });
+    }
+    Ok(Block::Texture(head.at(head.item[0]), terms))
 }
 
 fn special(lines: &mut Lines, count: i32) -> Result<Vec<Block>> {

@@ -816,7 +816,7 @@ fn axis(rotation: &Rotation, order: i32) -> [i32; 3] {
 
 /// The spherical harmonic of `l` and `m`, with cos mφ for m ≥ 0 and sin |m|φ below, and a mean
 /// square of 1 over the sphere.
-fn harmonic(l: usize, m: i32, [x, y, z]: [f64; 3]) -> f64 {
+pub(super) fn harmonic(l: usize, m: i32, [x, y, z]: [f64; 3]) -> f64 {
     let order = m.unsigned_abs() as usize;
     let mut p = (1..=order).map(|k| (2 * k - 1) as f64).product::<f64>();
     let mut previous = 0.0;
@@ -848,7 +848,7 @@ fn mean_size(l: usize, m: i32) -> f64 {
 }
 
 /// Directions and weights that give the mean of a polynomial of degree 2l over the sphere.
-fn sphere(l: usize) -> Vec<([f64; 3], f64)> {
+pub(super) fn sphere(l: usize) -> Vec<([f64; 3], f64)> {
     let count = l + 1;
     let turns = 2 * l + 2;
     let legendre = |z: f64| {
@@ -877,7 +877,7 @@ fn sphere(l: usize) -> Vec<([f64; 3], f64)> {
 }
 
 /// The orders m of the project: 0, 1, −1, 2, −2 …
-fn orders(l: usize) -> impl Iterator<Item = i32> {
+pub(super) fn orders(l: usize) -> impl Iterator<Item = i32> {
     let l = l as i32;
     std::iter::once(0).chain((1..=l).flat_map(|m| [m, -m]))
 }

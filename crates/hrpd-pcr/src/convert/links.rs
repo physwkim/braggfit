@@ -204,6 +204,7 @@ impl Links {
             ["march", "strain_mixing", "extinction", "b_overall"].contains(&label)
                 || [
                     "size_",
+                    "texture_",
                     "shift_",
                     "variance_",
                     "lorentzian_",

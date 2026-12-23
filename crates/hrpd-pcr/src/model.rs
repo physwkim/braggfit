@@ -686,6 +686,21 @@ pub struct Contribution {
     pub list: Option<ListScale>,
 }
 
+impl Contribution {
+    /// The blocks that move or widen reflections.
+    pub(crate) fn broadening_blocks(&self) -> impl Iterator<Item = &Block> {
+        let blocks = self.anisotropic.iter();
+        blocks.filter(|block| !matches!(block, Block::Texture(..)))
+    }
+
+    pub(crate) fn texture(&self) -> Option<(usize, &[HarmonicTerm])> {
+        self.anisotropic.iter().find_map(|block| match block {
+            Block::Texture(highest, terms) => Some((highest.line, &terms[..])),
+            _ => None,
+        })
+    }
+}
+
 /// What takes the place of the profile when the pattern is a list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListScale {
@@ -707,6 +722,18 @@ pub enum Block {
     Pairs(Vec<Param>),
     /// `h k l nvk` of a reflection and what it has of its own, in pairs.
     Special(At<Vec<Number>>, Vec<Param>),
+    /// Preferred orientation in harmonics: `Lmax`, and the terms.
+    Texture(At<i32>, Vec<HarmonicTerm>),
+}
+
+/// `Nor` with preferred orientation in harmonics.
+pub const SERIES: i32 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HarmonicTerm {
+    /// l and n.
+    pub degree: At<[i32; 2]>,
+    pub coefficient: Param,
 }
 
 impl Block {
@@ -714,6 +741,7 @@ impl Block {
     pub fn line(&self) -> usize {
         match self {
             Self::Plain(values) | Self::Special(values, _) => values.line,
+            Self::Texture(highest, _) => highest.line,
             Self::Coded(values) | Self::Shifts(values, _) | Self::Pairs(values) => {
                 values.first().map_or(0, |v| v.line)
             }
