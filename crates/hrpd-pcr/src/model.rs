@@ -527,8 +527,6 @@ pub struct Superspace {
     pub orders: At<i32>,
     /// `sintl_lim`: the largest sinθ/λ of a satellite.
     pub limit: At<Number>,
-    /// Lorentzian size of the harmonics after the first, with size model 8 only.
-    pub broadening: Vec<Param>,
 }
 
 /// What the operators do with the moments, by lines for each operator.
@@ -631,6 +629,8 @@ pub struct Contribution {
     pub strain_model: At<i32>,
     pub widths: Widths,
     pub size_model: At<i32>,
+    /// `LorSiz` of the harmonics of a superspace phase after the first, there with size model 8.
+    pub broadening: Vec<Param>,
     /// Ur, Vr, Wr, Eta0r, Xr of the split pseudo-Voigt function, `Npr` = 11.
     pub right: Vec<Param>,
     pub cell: Cell,

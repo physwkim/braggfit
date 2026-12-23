@@ -974,7 +974,7 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     })?;
     let waves = repeat(control.nvk.unsigned_abs() as usize, || {
         if let Some(superspace) = &mut superspace {
-            return superspace_wave(lines, superspace, &contributions);
+            return superspace_wave(lines, superspace, &mut contributions);
         }
         let read = coded(lines, "propagation vector", &["kx", "ky", "kz"])?;
         Ok([read[0], read[1], read[2]])
@@ -1387,7 +1387,6 @@ fn superspace(lines: &mut Lines) -> Result<Superspace> {
                     harmonics,
                     orders: line.at(0),
                     limit: line.at(Number::default()),
-                    broadening: Vec::new(),
                 });
             }
             "TRANSFORM" | "PARENT" if generators.is_empty() => {}
@@ -1403,7 +1402,7 @@ fn superspace(lines: &mut Lines) -> Result<Superspace> {
 fn superspace_wave(
     lines: &mut Lines,
     superspace: &mut Superspace,
-    contributions: &[Option<Contribution>],
+    contributions: &mut [Option<Contribution>],
 ) -> Result<[Param; 3]> {
     const NAMES: [&str; 5] = ["kx", "ky", "kz", "nharm", "sintl_lim"];
     let mut read = lines.numbers("propagation vector", &NAMES, 0)?;
@@ -1420,17 +1419,18 @@ fn superspace_wave(
     let codes = codes(lines, read.line, "the propagation vector", &NAMES[..3])?;
     let wave = join(read, codes, lines);
     let more = superspace.harmonics.len() - 1;
-    let sized = contributions
-        .iter()
-        .flatten()
-        .find(|c| c.size_model.item == 8);
-    if let Some(own) = sized.filter(|_| more > 0) {
-        if contributions.len() > 1 {
-            let reason = "8: with several harmonics and patterns this is not supported";
-            return Err(Issue::new(own.size_model.line, "Size-Model", reason));
-        }
+    if more == 0 {
+        return Ok([wave[0], wave[1], wave[2]]);
+    }
+    let own = contributions.iter_mut().flatten();
+    let (sized, others): (Vec<_>, Vec<_>) = own.partition(|c| c.size_model.item == 8);
+    if let (Some(first), false) = (sized.first(), others.is_empty()) {
+        let reason = "8 in some patterns only of a phase with several harmonics is not supported";
+        return Err(Issue::new(first.size_model.line, "Size-Model", reason));
+    }
+    for contribution in sized {
         let names = vec!["LorSiz"; more];
-        superspace.broadening = coded(lines, "LorSiz of the harmonics", &names)?;
+        contribution.broadening = coded(lines, "LorSiz of the harmonics", &names)?;
     }
     Ok([wave[0], wave[1], wave[2]])
 }
@@ -1869,6 +1869,7 @@ fn contribution(
         strain_model,
         widths: Widths::find(lookup(Widths::LABELS, widths)),
         size_model,
+        broadening: Vec::new(),
         right,
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape: Shape::find(lookup(Shape::LABELS, shape)),
@@ -1906,6 +1907,7 @@ fn list_contribution(
         strain_model: control.at(0),
         widths: Widths::default(),
         size_model: control.at(0),
+        broadening: Vec::new(),
         right: Vec::new(),
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape: Shape::default(),
@@ -2000,6 +2002,7 @@ fn flight_contribution(
         strain_model,
         widths: Widths::default(),
         size_model,
+        broadening: Vec::new(),
         right: Vec::new(),
         cell: Cell::find(lookup(Cell::LABELS, cell)),
         shape,

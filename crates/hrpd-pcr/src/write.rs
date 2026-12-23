@@ -514,8 +514,8 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         }
         writeln!(f, " {} {}", superspace.orders.item, superspace.limit.item)?;
         line(f, wave.iter().map(|v| v.item.code))?;
-        if !superspace.broadening.is_empty() {
-            coded(f, &superspace.broadening)?;
+        for c in contributions().filter(|c| !c.broadening.is_empty()) {
+            coded(f, &c.broadening)?;
         }
     }
     for restraint in phase.restraints.iter().chain(&phase.sizes) {
