@@ -84,6 +84,22 @@ fn a_list_of_intensities_needs_no_pattern() {
     assert!(code == 1 && said.contains("no project to save"), "{said}");
     let (code, said) = hrpd(&["lebail".as_ref(), &input]);
     assert!(code == 1 && said.contains("needs [data]"), "{said}");
+
+    // The same list as the data, whose stages are no Le Bail fits.
+    let list: String = intensities().split_inclusive('\n').skip(3).collect();
+    std::fs::write(folder.join("made.hkl"), list).unwrap();
+    let text = std::fs::read_to_string(&input).unwrap();
+    let text = text.replace("intensities = \"made.int\"\n", "").replace(
+        "[parameters]",
+        "[parameters]\n\"g/scale\" = { refine = true }",
+    ) + "[data]\nfile = \"made.hkl\"\nintensities = { format = \"columns\" }\n\
+           [[stage]]\nfree = [\"g/scale\"]\n";
+    let own = folder.join("own.toml");
+    std::fs::write(&own, text).unwrap();
+    let (code, said) = hrpd(&["search".as_ref(), &own, "--save".as_ref(), &saved]);
+    assert!(code == 0 && !said.contains("Le Bail"), "{said}");
+    let (code, said) = hrpd(&["rietveld".as_ref(), &saved]);
+    assert!(code == 0 && said.contains("wR(F²)"), "{said}");
 }
 
 #[test]

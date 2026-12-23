@@ -8,6 +8,7 @@ use crate::common::{folder, project, save};
 use crate::list;
 use crate::reach::{changes, chooses, enters, load_list};
 use crate::screen::{SIZES, Screen};
+use crate::search::search;
 
 fn setup(screen: &Screen) -> Setup {
     let snapshot = &screen.session().view().snapshot;
@@ -75,6 +76,20 @@ fn a_list_is_plotted_against_what_is_calculated() {
         for text in ["Load data…", "Remove intensities"] {
             assert!(!screen.sees(text), "{text}");
         }
+
+        screen.click("Search");
+        screen.settle();
+        screen.click("More about the search");
+        screen.until("the rest of the form", |s| {
+            s.sees("the list that the pattern is")
+        });
+        for (field, text) in [("runs", "1"), ("moves", "1"), ("temperatures", "2")] {
+            let field = format!("{field} of the search");
+            screen.reach(&field);
+            screen.typed(&field, text);
+        }
+        search(&mut screen);
+        screen.until("solution", |s| s.sees("120 intensities of the list"));
     }
 }
 

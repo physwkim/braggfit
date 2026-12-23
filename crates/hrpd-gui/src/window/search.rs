@@ -142,7 +142,8 @@ impl Search {
         let experiment = &desk.view.snapshot.experiment;
         let about = "Looks for the positions of the atoms of a phase that explain its integrated \
                      intensities. They come from a Le Bail fit of the pattern, so first refine \
-                     background, cell and peak shape by Le Bail until the curve fits.";
+                     background, cell and peak shape by Le Bail until the curve fits. A list \
+                     of a crystal is taken as it is.";
         ui.label(colored(about, colors.muted));
         ui.horizontal(|ui| {
             caption(ui, colors, "phase");
@@ -316,11 +317,14 @@ impl Search {
             }
             match &form.list {
                 None => {
-                    ui.label("the Le Bail fit of the pattern");
+                    ui.label(match form.of_list(&snapshot.experiment) {
+                        true => "the list that the pattern is",
+                        false => "the Le Bail fit of the pattern",
+                    });
                 }
                 Some(path) => {
                     let remove = ui.button("×");
-                    name(ui.ctx(), remove.id, "Use the Le Bail fit");
+                    name(ui.ctx(), remove.id, "Use those of the pattern");
                     let file = path.file_name().unwrap_or_default().to_string_lossy();
                     ui.add(egui::Label::new(file.as_ref()).truncate())
                         .on_hover_text(path.display().to_string());

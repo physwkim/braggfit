@@ -2119,6 +2119,11 @@ fn a_list_of_intensities_is_one_everywhere() {
             .unwrap()
             .is_empty()
     );
+    let few = json!({ "runs": 2, "cycles": 1, "temperatures": 2 });
+    let job = call("search", few).unwrap()["job"].as_u64().unwrap();
+    let found = client.until(job, |status| status["state"] != "running");
+    assert_eq!(found["intensities"], 118, "{found}");
+    assert_eq!(found["le_bail"], Value::Null);
 }
 
 #[test]

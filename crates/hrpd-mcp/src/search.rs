@@ -20,9 +20,10 @@ pub struct Search {
     pub base_revision: u64,
     /// Not needed when there is only one.
     phase: Option<String>,
-    /// The pattern whose Le Bail fit gives the intensities; not needed when there is only one.
+    /// The pattern whose Le Bail fit gives the intensities, or one that is itself a list of a
+    /// crystal and gives its own; not needed when there is only one.
     pattern: Option<String>,
-    /// A list of intensities in place of the Le Bail fit: a title, a Fortran format of h, k, l,
+    /// A list of intensities in place of those of the pattern: a title, a Fortran format of h, k, l,
     /// value and σ, a line with the wavelength, 0 for F² or 1 for F, and 0 for a crystal or 2 for
     /// a powder, then one reflection on each line. A relative path starts from the project folder.
     intensities: Option<PathBuf>,

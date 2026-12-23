@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use hrpd_engine::{Body, Experiment, Params, Phase, State};
+use hrpd_engine::{Body, Experiment, IntensityList, Params, Phase, State};
 use hrpd_mcp::search::positions;
 use hrpd_project::search::Candidate;
 use hrpd_project::{Command, Origin, Search, Snapshot, Solved};
@@ -100,7 +100,7 @@ impl Near {
 pub struct Form {
     pub phase: String,
     pub pattern: String,
-    /// In place of the Le Bail fit.
+    /// In place of the intensities of the pattern.
     pub list: Option<PathBuf>,
     pub runs: String,
     pub cycles: String,
@@ -166,6 +166,13 @@ impl Form {
         let member = patterns.find(|member| member.name == self.pattern)?;
         let mut phases = member.setup.phases.iter();
         phases.find(|phase| phase.name == self.phase)
+    }
+
+    /// Whether the pattern is itself a list of intensities.
+    pub fn of_list(&self, experiment: &Experiment) -> bool {
+        let mut patterns = experiment.patterns.iter();
+        let member = patterns.find(|member| member.name == self.pattern);
+        member.is_some_and(|member| IntensityList::of(&member.setup).is_some())
     }
 
     fn bodies(&self, experiment: &Experiment) -> Vec<Body> {

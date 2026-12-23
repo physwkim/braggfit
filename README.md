@@ -480,16 +480,20 @@ fixed = ["A/Pb/y"]                            # stay where they are
 limits = { "A/so4/theta" = [0, 90] }
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, contact_weight, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
-intensities = "list.int"                      # in place of the Le Bail fit
+intensities = "list.int"                      # in place of those of the pattern
 [[search.contacts]]
 nearest = { atom = "S", to = ["O1", "O2"], number = 4, distance = 1.47, sigma = 0.05 }
 [[search.contacts]]
 apart = { atoms = ["Pb", "Pb"], least = 3.5, sigma = 0.1 }
 ```
 
-With several phases or patterns, `phase` and `pattern` name the one meant. A list has a title, the Fortran format of h, k,
-l, value and σ, and a line with the wavelength, 0 for |F|² or 1 for |F|, and 0 for a crystal or 2 for a powder. An input
-with a list needs no `[data]`, but then there is nothing to save. A saved project has no `[search]`; `--settings FILE`
+A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins and λ/2
+but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
+`intensities`.
+
+With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the
+Fortran format of h, k, l, value and σ, and a line with the wavelength, 0 for |F|² or 1 for |F|, and 0 for a crystal or 2
+for a powder. An input with such a file needs no `[data]`, but then there is nothing to save. A saved project has no `[search]`; `--settings FILE`
 gives its fields.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is

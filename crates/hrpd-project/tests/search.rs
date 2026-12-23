@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Experiment, Formula, Image, Member, Quantity, Restraint, State};
+use hrpd_engine::{
+    Body, Experiment, Formula, Image, IntensityFormat, ListFile, ListKind, Member, Quantity,
+    Restraint, State,
+};
 use hrpd_project::search::Found;
 use hrpd_project::{
     Caller, Command, End, Job, Kind, Method, Project, ProjectError, Reply, Search, Solved,
@@ -513,4 +516,115 @@ fn what_cannot_be_searched_or_taken_is_refused() {
         assert!(error.to_string().contains(reason), "{error}");
     }
     assert!(Arc::ptr_eq(&project.snapshot(), &before));
+}
+
+/// Loads a list of a twinned crystal into the pattern, with the intensities of the true structure
+/// and `half` of λ/2, and puts the atoms elsewhere. `own` is before the names of the pattern.
+fn list_of_a_crystal(project: &Project, pattern: &str, own: &str, half: f64) -> usize {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("search-{pattern}-{half}.hkl"));
+    let load = |text: String| {
+        std::fs::write(&path, text).unwrap();
+        let list = Command::LoadIntensityList {
+            pattern: pattern.into(),
+            path: path.clone(),
+            list: ListFile {
+                twins: vec![[[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]],
+                half_wavelength: half > 0.0,
+                ..ListFile::new(IntensityFormat::Columns)
+            },
+            wavelength: None,
+        };
+        project.execute(list).unwrap();
+        set(project, &format!("{own}g/twin2"), 0.2);
+        if half > 0.0 {
+            let own = if own.is_empty() { "pattern/" } else { own };
+            set(project, &format!("{own}half_wavelength"), half);
+        }
+    };
+    let indices = (0..64).map(|i| format!("{} {} {}", i / 16, i / 4 % 4, i % 4 + 1));
+    let lines: Vec<String> = indices.collect();
+    load(lines.iter().map(|hkl| format!("{hkl} 1 1\n")).collect());
+    let now = project.snapshot();
+    let values = hrpd_engine::calculate_all(&*now.experiment, &now.params).unwrap();
+    let member = now
+        .experiment
+        .patterns
+        .iter()
+        .position(|m| m.name == pattern);
+    let values = values[member.unwrap()].calculated.iter().zip(&lines);
+    load(
+        values
+            .map(|(value, hkl)| format!("{hkl} {value:.6} 1\n"))
+            .collect(),
+    );
+    for (label, _) in TRUTH {
+        for axis in ["x", "y", "z"] {
+            set(project, &format!("g/{label}/{axis}"), 0.07);
+        }
+    }
+    lines.len()
+}
+
+fn explained(project: &Project, search: Search, count: usize) -> Arc<Found> {
+    let options = options(4);
+    let found = found(project, Search { options, ..search });
+    assert_eq!((found.observed, found.factors.is_none()), (count, true));
+    let cost = found.candidates[0].cost;
+    assert!(cost < 1.0e-2, "{cost}");
+    found
+}
+
+#[test]
+fn a_project_with_a_list_of_a_crystal_is_searched_from_it() {
+    let project = project(50);
+    let count = list_of_a_crystal(&project, "pattern", "", 0.3);
+    let needs = Search::default().needs_fit(&project.snapshot()).unwrap();
+    assert!(!needs);
+    let found = explained(&project, Search::default(), count);
+    let solved = found.candidates[0].solved.clone();
+    project.execute(Command::TakeSolution(solved)).unwrap();
+    let left = unexplained(&project);
+    assert!(left < 1.0e-3, "{left}");
+}
+
+#[test]
+fn a_list_beside_a_pattern_is_searched_and_the_pattern_is_not() {
+    let member = |name: &str| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup: setup(1),
+    };
+    let project = Project::new(Experiment {
+        patterns: vec![member("angles"), member("crystal")],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    })
+    .unwrap();
+    let count = list_of_a_crystal(&project, "crystal", "crystal/", 0.0);
+    let of = |pattern: &str| Search {
+        pattern: Some(pattern.into()),
+        ..Search::default()
+    };
+    explained(&project, of("crystal"), count);
+    let error = start(&project, of("angles")).unwrap_err().to_string();
+    assert!(error.contains("search with that as the pattern"), "{error}");
+}
+
+#[test]
+fn a_list_of_a_powder_is_refused_with_what_to_do() {
+    let project = project(1);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-powder.hkl");
+    std::fs::write(&path, "1 0 1 25 1\n0 2 1 36 2\n").unwrap();
+    let list = Command::LoadIntensityList {
+        pattern: "pattern".into(),
+        path,
+        list: ListFile {
+            kind: Some(ListKind::Powder),
+            ..ListFile::new(IntensityFormat::Columns)
+        },
+        wavelength: None,
+    };
+    project.execute(list).unwrap();
+    let error = start(&project, Search::default()).unwrap_err().to_string();
+    assert!(error.contains("name a file in `intensities`"), "{error}");
 }

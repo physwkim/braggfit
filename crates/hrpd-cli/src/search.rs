@@ -101,7 +101,7 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
     }
     note_missing_anomalous(&project);
     let staged = input.as_ref().filter(|input| !input.stages.is_empty());
-    let fitted = search.intensities.is_some() || staged.is_none();
+    let fitted = staged.is_none() || !search.needs_fit(&project.snapshot())?;
     if !fitted && !stages(staged, &project, Method::LeBail, |_| Ok(()))? {
         return Ok(ExitCode::from(2));
     }

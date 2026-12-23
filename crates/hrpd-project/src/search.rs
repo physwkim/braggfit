@@ -5,11 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Body, Control, EngineError, Image, Outcome, Params, Phase, Quantity, RFactors, Restraint,
-    Setup, State, Status,
+    Body, Control, EngineError, Image, IntensityList, ListKind, Member, Outcome, Params, Phase,
+    Quantity, RFactors, Restraint, Setup, State, Status,
 };
 use hrpd_search::{
-    Contact, Observed, Options, Overlap, Problem, Run, group, positions, read_intensities,
+    Contact, Observed, Options, Overlap, Problem, Reflection, Run, group, positions,
+    read_intensities,
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,9 +40,10 @@ const CELL: [&str; 6] = ["a", "b", "c", "alpha", "beta", "gamma"];
 pub struct Search {
     /// May be left out if there is only one, as the pattern.
     pub phase: Option<String>,
-    /// Whose Le Bail fit gives the intensities, and whose radiation the listed ones have.
+    /// Whose Le Bail fit gives the intensities, and whose radiation the listed ones have. One that
+    /// is itself a list of a crystal gives its own, without a fit and without its extinction.
     pub pattern: Option<String>,
-    /// A list in place of the Le Bail fit, see [`hrpd_search::read_intensities`].
+    /// A list in place of those, see [`hrpd_search::read_intensities`].
     pub intensities: Option<PathBuf>,
     /// In place of the rigid bodies of the project.
     pub bodies: Option<Vec<Body>>,
@@ -204,6 +206,77 @@ fn refuse<T>(reason: String) -> Result<T, String> {
     Err(reason)
 }
 
+/// The intensities that a list of a crystal has of the phase alone.
+fn listed(
+    list: &IntensityList,
+    snapshot: &Snapshot,
+    member: usize,
+    name: &str,
+    error: f64,
+) -> Result<Vec<Observed>, String> {
+    if !(error >= 0.0 && error.is_finite()) {
+        return refuse("the error of the intensities must be a number from zero on".into());
+    }
+    let patterns = &snapshot.experiment.patterns;
+    let Member {
+        name: pattern,
+        setup,
+        ..
+    } = &patterns[member];
+    let Some(sigma) = &setup.data.sigma else {
+        return refuse("the intensities of the list have no σ".into());
+    };
+    let value = |own: String| snapshot.params.get(&own).map(|param| param.value);
+    let (of_phase, of_pattern) = match patterns.len() {
+        1 => (name.to_owned(), "pattern"),
+        _ => (format!("{pattern}/{name}"), pattern.as_str()),
+    };
+    let twins: Vec<f64> = (2..)
+        .map_while(|n| value(format!("{of_phase}/twin{n}")))
+        .collect();
+    let half = match list.half_wavelength {
+        true => value(format!("{of_pattern}/half_wavelength")),
+        false => None,
+    };
+    let mut observed = Vec::new();
+    let points = setup.data.two_theta.iter().zip(&setup.data.intensity);
+    for ((number, value), sigma) in points.zip(sigma) {
+        let components = &list.observations[*number as usize - 1];
+        if components
+            .iter()
+            .any(|own| setup.phases[own.phase].name != name)
+        {
+            continue;
+        }
+        if components.iter().any(|own| own.partial != [0.0; 2]) {
+            return refuse(
+                "the list has partial structure factors, which the search does not add; load it \
+                 without them, or name a file in `intensities`"
+                    .into(),
+            );
+        }
+        let reflections = components.iter().flat_map(|own| {
+            let share = match own.domain {
+                0 => 1.0 - twins.iter().sum::<f64>(),
+                domain => twins[domain - 1],
+            };
+            let factor = share * f64::from(own.multiplicity.unwrap_or(1));
+            let of = |hkl, factor| Reflection { hkl, factor };
+            let second = half.map(|half| of(own.hkl.map(|h| 2 * h), half * factor));
+            [Some(of(own.hkl, factor)), second].into_iter().flatten()
+        });
+        observed.push(Observed {
+            reflections: reflections.collect(),
+            value: *value,
+            sigma: sigma.hypot(error * value),
+        });
+    }
+    match observed[..] {
+        [] => refuse(format!("the list has no intensity that is of {name} alone")),
+        _ => Ok(observed),
+    }
+}
+
 fn words(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
@@ -230,6 +303,41 @@ impl Search {
                 None => refuse(format!("no phase is named {name}")),
             },
         }
+    }
+
+    /// The list that the pattern of the search is, where that gives the intensities.
+    fn own_list(&self, snapshot: &Snapshot) -> Result<Option<IntensityList>, String> {
+        if self.intensities.is_some() {
+            return Ok(None);
+        }
+        let patterns = &snapshot.experiment.patterns;
+        let own = self.member(snapshot)?;
+        let list = IntensityList::of(&patterns[own].setup);
+        if list
+            .as_ref()
+            .is_some_and(|list| list.kind == ListKind::Powder)
+        {
+            return refuse(format!(
+                "{} is a list of a powder; the search takes only one of a crystal over: name a \
+                 file in `intensities`",
+                patterns[own].name
+            ));
+        }
+        let other = (patterns.iter()).find(|member| IntensityList::of(&member.setup).is_some());
+        match (&list, other) {
+            (None, Some(other)) => refuse(format!(
+                "a Le Bail fit cannot have {} beside it, which is a list of intensities: search \
+                 with that as the pattern, or name a file in `intensities`",
+                other.name
+            )),
+            _ => Ok(list),
+        }
+    }
+
+    /// Whether the intensities come from a Le Bail fit, which has to fit first.
+    pub fn needs_fit(&self, snapshot: &Snapshot) -> Result<bool, ProjectError> {
+        let list = self.own_list(snapshot).map_err(ProjectError::Refused)?;
+        Ok(self.intensities.is_none() && list.is_none())
     }
 
     /// The snapshot with the bodies of the search.
@@ -288,6 +396,7 @@ impl Search {
 
     pub(crate) fn check(&self, snapshot: &Snapshot) -> Result<(), ProjectError> {
         let check = || {
+            self.own_list(snapshot)?;
             let start = self.start(snapshot)?;
             let member = &start.experiment.patterns[self.member(&start)?];
             self.params(&start, self.phase(&member.setup)?).map(|_| ())
@@ -315,6 +424,8 @@ impl Search {
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             read_intensities(&text, self.phase(&setup)?)
                 .map_err(|error| format!("{}: {error}", path.display()))?
+        } else if let Some(list) = self.own_list(&start)? {
+            listed(&list, &start, member, &name, self.overlap.error)?
         } else {
             // They have no say in a Le Bail fit, which refuses to refine them.
             for name in params.keys() {
