@@ -1671,3 +1671,24 @@ fn restraints_of_moments_by_size_and_along_one_axis() {
     let other = along([0.0, 0.0, 2.0]).replace("Fe 2.5 0.02", "FE 2.5 0.02");
     assert!(refusal(&other).contains("no atom is called FE"));
 }
+
+#[test]
+fn a_width_where_only_the_moments_scatter_is_not_passed_over() {
+    let header = control(1, -1, 0, 1).replace("7   0", "7   1");
+    let more = "0 0 0 0 0 0 1.0 0 0 0 0 1 0 0\nP 21/c                     <--Space group";
+    let text = with(
+        MOMENTS,
+        &[
+            (HEADER, &header),
+            ("P -1                     <--Space group", more),
+            (
+                "! Propagation vectors\n",
+                "0 1 0 0 0.02 0 0 0 0 0 0 0 0 0\n",
+            ),
+            (VECTOR, ""),
+            (ATOM, &atom("Fe", 0, [2.0, 1.0, 0.0], [0.0; 3], 0.0)),
+        ],
+    );
+    let reason = refusal(&text);
+    assert!(reason.contains("the engine has no width"), "{reason}");
+}

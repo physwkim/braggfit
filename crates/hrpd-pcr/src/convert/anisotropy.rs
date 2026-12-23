@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use phasesmith_crystallography::SpaceGroup;
 
 use super::links::{Links, Unit};
+use super::magnetic::is_magnetic;
 use super::{Log, Member, VARIANCE, is_active};
 use crate::model::{Block, Coded, Param};
 use crate::text::{At, Number};
@@ -1171,10 +1172,14 @@ fn single(
     axis: Option<Axis>,
     group: &SpaceGroup,
     crystal: &Crystal,
-    owner: &str,
+    member: &Member,
     links: &mut Links,
     log: &mut Log,
 ) -> Option<String> {
+    let owner = &member.name;
+    let phase = member.phase;
+    let may_stand =
+        is_magnetic(phase) || phase.superspace.is_some() || member.contribution.list.is_some();
     let mut chosen: Vec<[i32; 3]> = Vec::new();
     while let Some(Block::Special(indices, own)) = reader.blocks.clone().next() {
         reader.blocks.next();
@@ -1192,7 +1197,17 @@ fn single(
         } else if given[3] != 0.0 {
             Some("is a satellite")
         } else if group.is_systematically_absent(hkl).unwrap_or(true) {
-            Some("is absent in the space group")
+            // By calculations with the program the line counts where the magnetic structure gives
+            // the reflection intensity, and nowhere else.
+            if !may_stand {
+                log.note(
+                    line,
+                    item,
+                    "without effect: it is absent in the space group",
+                );
+                continue;
+            }
+            Some("is absent in the space group, and the engine has no width for what stands there")
         } else if (crystal.rotations.iter()).any(|r| chosen.contains(&image(hkl, r))) {
             Some("is equivalent to an earlier one")
         } else {
@@ -1295,7 +1310,7 @@ pub fn anisotropy(
         axis,
         group,
         crystal,
-        &member.name,
+        member,
         links,
         log,
     ));
