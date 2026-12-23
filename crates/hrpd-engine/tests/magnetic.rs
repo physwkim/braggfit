@@ -459,8 +459,24 @@ fn a_magnetic_structure_is_for_neutrons() {
     let (magnetic, _) = in_oblique([0.0; 3], true, true);
     let mut setup = setup(oblique(Some(magnetic)));
     setup.radiation = Radiation::XRay { polarization: 0.5 };
-    let error = initial_parameters(&setup).unwrap_err().to_string();
-    assert!(error.contains("not for X-rays"), "{error}");
+    let mut bare = setup.phases[0].clone();
+    bare.magnetic.as_mut().unwrap().moments = Moments::Atoms(Vec::new());
+    for (mut phase, lebail, refused) in [
+        (setup.phases[0].clone(), false, true),
+        (setup.phases[0].clone(), true, true),
+        (bare.clone(), false, true),
+        (bare, true, false),
+    ] {
+        phase.lebail = lebail;
+        setup.phases[0] = phase;
+        match initial_parameters(&setup) {
+            Ok(_) => assert!(!refused),
+            Err(error) => assert!(
+                refused && error.to_string().contains("not for X-rays"),
+                "{error}"
+            ),
+        }
+    }
 }
 
 #[test]

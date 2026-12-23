@@ -1441,6 +1441,23 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
 }
 
 #[test]
+fn satellites_of_x_rays_are_extracted_in_one_call() {
+    let served = project(300, 5);
+    let place = Place::new("satellites", Some(served.clone()));
+    let client = place.client();
+    let asked = json!({
+        "base_revision": served.snapshot().revision,
+        "phase": "g",
+        "lebail": true,
+        "magnetic": { "nuclear": false, "waves": [[0.5, 0, 0]], "moments": { "atoms": [] } },
+    });
+    client.call("set_model", asked).unwrap();
+    let snapshot = served.snapshot();
+    let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+    assert!(phase.lebail && phase.magnetic.is_some());
+}
+
+#[test]
 fn scattering_lengths_are_those_of_the_project() {
     let (direct, served) = (project(300, 5), project(300, 5));
     let place = Place::new("lengths", Some(served.clone()));

@@ -1779,6 +1779,7 @@ impl Server {
             // Widths of magnetic lines need the structure: a new one goes before the corrections,
             // the old one after them.
             let mut without = None;
+            let has_magnetic = asked.magnetic.is_some();
             if let (Some(given), Some(phase)) = (asked.magnetic, &phase) {
                 let own = magnetic::phase(&snapshot, Some(phase))?;
                 let wanted = magnetic::read(given, &own, |path| table(server, path))?;
@@ -1947,11 +1948,18 @@ impl Server {
                     });
                 }
                 if let Some(lebail) = asked.lebail {
-                    commands.push(Command::SetLeBail {
+                    // Waves without moments ask for it.
+                    let at = if lebail && has_magnetic {
+                        0
+                    } else {
+                        commands.len()
+                    };
+                    let own = Command::SetLeBail {
                         pattern: pattern.clone(),
                         phase,
                         lebail,
-                    });
+                    };
+                    commands.insert(at, own);
                 }
             }
             if let Some(particle_um) = asked.particle_um {

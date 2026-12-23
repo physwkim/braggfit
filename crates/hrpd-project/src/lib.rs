@@ -1982,21 +1982,30 @@ fn set_magnetic(
 ) -> Result<(), EngineError> {
     let refuse = |reason: String| Err(EngineError::Unsupported(reason));
     let alone = magnetic.is_some_and(|magnetic| !magnetic.nuclear);
-    let (mut known, mut found) = (false, false);
+    // Extracted satellites go into X-ray patterns when no neutrons share the phase.
+    let bare = magnetic.is_none_or(|magnetic| !magnetic.has_moments());
+    let mut members = next.experiment.patterns.iter();
+    let shared = members.any(|member| {
+        member.setup.radiation == Radiation::Neutron
+            && member.setup.phases.iter().any(|own| own.name == name)
+    });
+    let takes = |setup: &Setup, phase: &Phase| {
+        setup.radiation == Radiation::Neutron || (!shared && bare && phase.lebail)
+    };
+    let (mut known, mut found, mut without) = (false, false, None);
     for member in &mut Arc::make_mut(&mut next.experiment).patterns {
-        let Ok(phase) = phase_mut(&mut member.setup, name) else {
+        let Some(phase) = member.setup.phases.iter().find(|own| own.name == name) else {
             continue;
         };
         known = true;
+        let taken = takes(&member.setup, phase);
+        let phase = phase_mut(&mut member.setup, name)?;
         // What is not as it was is no part of what the two experiments share.
         phase.magnetic = phase.magnetic.take().filter(|own| Some(own) == magnetic);
-        if member.setup.radiation == Radiation::Neutron {
+        if taken {
             found = true;
-        } else if alone {
-            return refuse(format!(
-                "{name}: magnetic reflections alone are for neutrons, and {} has X-rays",
-                member.name
-            ));
+        } else {
+            without.get_or_insert_with(|| member.name.clone());
         }
     }
     if !known {
@@ -2004,13 +2013,20 @@ fn set_magnetic(
     }
     if !found {
         return refuse(format!(
-            "{name}: a magnetic structure is for neutrons, not for X-rays"
+            "{name}: a magnetic structure is for neutrons, not for X-rays, but without moments in \
+             a phase whose intensities are extracted"
+        ));
+    }
+    if let Some(without) = without.filter(|_| alone) {
+        return refuse(format!(
+            "{name}: magnetic reflections alone are for neutrons, and {without} has X-rays"
         ));
     }
     let common = Arc::clone(&next.experiment);
     for member in &mut Arc::make_mut(&mut next.experiment).patterns {
         let setup = &mut member.setup;
-        if setup.radiation != Radiation::Neutron {
+        let own = setup.phases.iter().find(|own| own.name == name);
+        if !own.is_some_and(|own| takes(setup, own)) {
             continue;
         }
         if let Ok(phase) = phase_mut(setup, name) {

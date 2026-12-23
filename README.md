@@ -251,7 +251,7 @@ file lacks; a mixture with such a phase has no weight fractions.
 `lebail = true` under `[[phase]]` lets `hrpd rietveld` take the intensities of this phase from the data and those of the
 other phases from their structure: for an impurity whose cell is known and whose atoms are not. Its scale, atoms and
 moments cannot be refined then, and the mixture has no weight fractions. The phase may have satellites or a magnetic
-group; `moments = { atoms = [] }` gives a wave vector without moments.
+group; `moments = { atoms = [] }` gives a wave vector without moments, in this case for X-rays as well.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
 cell, positions, occupancies and displacements:

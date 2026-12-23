@@ -900,8 +900,11 @@ fn waves(phase: &Phase, setup: &Setup) -> Result<Option<Waves>, EngineError> {
         (Some(_), Some(_)) => {
             return refuse("a modulated structure has its moments itself, not beside it");
         }
-        (Some(_), _) if !neutrons => {
-            return refuse("a magnetic structure is for neutrons, not for X-rays");
+        (Some(own), _) if !neutrons && (own.has_moments() || !phase.lebail) => {
+            return refuse(
+                "a magnetic structure is for neutrons, not for X-rays, but without moments in a \
+                 phase whose intensities are extracted",
+            );
         }
         _ => {}
     }
@@ -910,11 +913,11 @@ fn waves(phase: &Phase, setup: &Setup) -> Result<Option<Waves>, EngineError> {
             "a magnetic or modulated structure needs the atoms, not a list of intensities",
         );
     }
-    let atoms = phase.magnetic.as_ref().map(|spec| match &spec.moments {
-        crate::Moments::Atoms(atoms) => atoms.len(),
-        crate::Moments::Modes(sites) => sites.len(),
-    });
-    if atoms == Some(0) && !phase.lebail {
+    let bare = phase
+        .magnetic
+        .as_ref()
+        .is_some_and(|own| !own.has_moments());
+    if bare && !phase.lebail {
         return refuse(
             "a magnetic structure needs an atom, but in a phase whose intensities are extracted",
         );

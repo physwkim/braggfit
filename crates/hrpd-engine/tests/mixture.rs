@@ -229,9 +229,14 @@ fn an_extracted_phase_has_satellites_without_atoms() {
         atoms: Vec::new(),
     };
     let (mut setup, _) = made(None);
-    setup.radiation = Radiation::Neutron;
     setup.lines = vec![Line::sharp(1.8)];
-    for of_moments in [true, false] {
+    let xray = Radiation::XRay { polarization: 0.5 };
+    for (radiation, scale, of_moments) in [
+        (Radiation::Neutron, 0.02, true),
+        (Radiation::Neutron, 0.02, false),
+        (xray, 2.0e-3, true),
+    ] {
+        setup.radiation = radiation;
         let mut other = bare("P 1");
         other.lebail = true;
         match of_moments {
@@ -240,7 +245,7 @@ fn an_extracted_phase_has_satellites_without_atoms() {
         }
         setup.phases[1] = other;
         let mut params = initial_parameters(&setup).unwrap();
-        params.get_mut("main/scale").unwrap().value = 0.02;
+        params.get_mut("main/scale").unwrap().value = scale;
         params.get_mut("pattern/W").unwrap().value = 6.0e-3;
         params.get_mut("pattern/background/0").unwrap().value = 200.0;
         // Peaks where the satellites of (0 0 1) and (1 0 0) are.
@@ -277,7 +282,7 @@ fn an_extracted_phase_has_satellites_without_atoms() {
 }
 
 /// The areas of a Le Bail fit of satellites alone.
-fn satellites(phase: &Phase, change: impl Fn(&mut Params)) -> Vec<Extracted> {
+fn satellites(radiation: Radiation, phase: &Phase, change: impl Fn(&mut Params)) -> Vec<Extracted> {
     let two_theta: Vec<f64> = (0..2500).map(|i| 5.0 + 0.03 * f64::from(i)).collect();
     let (mut setup, _) = made(None);
     setup.data = Arc::new(Pattern {
@@ -285,7 +290,7 @@ fn satellites(phase: &Phase, change: impl Fn(&mut Params)) -> Vec<Extracted> {
         two_theta,
         sigma: None,
     });
-    setup.radiation = Radiation::Neutron;
+    setup.radiation = radiation;
     setup.lines = vec![Line::sharp(1.8)];
     setup.max_iterations = 2;
     setup.phases = vec![phase.clone()];
@@ -333,18 +338,22 @@ fn equivalent_satellites_share_an_area_unless_a_refined_wave_parts_them() {
 
     let mut hexagonal = bare(&cell(5.0, 8.0, 120.0), "P 6 2 2");
     wave(&mut hexagonal, [0.0, 0.0, 0.31]);
-    let areas = satellites(&hexagonal, |params| free(params, "o/kz"));
+    let areas = satellites(Radiation::Neutron, &hexagonal, |params| {
+        free(params, "o/kz")
+    });
     assert_eq!((areas.len(), places(&areas)), (50, 50));
 
     let mut tetragonal = bare(&cell(5.0, 8.0, 90.0), "P 4 2 2");
     wave(&mut tetragonal, [0.31, 0.31, 0.0]);
-    let still = satellites(&tetragonal, |_| {}).len();
-    let tied = satellites(&tetragonal, |params| {
+    let still = satellites(Radiation::Neutron, &tetragonal, |_| {}).len();
+    let tied = satellites(Radiation::Neutron, &tetragonal, |params| {
         free(params, "o/kx");
         params.get_mut("o/ky").unwrap().state = State::Tied(Formula::parse("o/kx").unwrap());
     });
     assert_eq!(tied.len(), still);
-    let apart = satellites(&tetragonal, |params| free(params, "o/kx"));
+    let apart = satellites(Radiation::Neutron, &tetragonal, |params| {
+        free(params, "o/kx")
+    });
     assert!(apart.len() > still, "{} and {still}", apart.len());
 
     // Orders 1 and −1 of a wave that is its own opposite.
@@ -357,6 +366,56 @@ fn equivalent_satellites_share_an_area_unless_a_refined_wave_parts_them() {
         period: Period::Incommensurate { order: 1 },
         atoms: Vec::new(),
     });
-    let areas = satellites(&own, |_| {});
+    let areas = satellites(Radiation::Neutron, &own, |_| {});
     assert_eq!(areas.len(), places(&areas));
+}
+
+/// To X-rays a wave without moments is that of a modulation: the same corrections, and nothing of
+/// a magnetic form factor or of neutrons.
+#[test]
+fn x_rays_extract_the_satellites_of_a_wave_without_moments() {
+    let text = "data_o\n_cell_length_a 5\n_cell_length_b 5.5\n_cell_length_c 8\n\
+                _cell_angle_alpha 88\n_cell_angle_beta 93\n_cell_angle_gamma 97\n\
+                _symmetry_space_group_name_H-M 'P 1'\n";
+    let mut phase = Phase::from_cif_text("o", text.into()).unwrap();
+    phase.lebail = true;
+    let wave = [0.0, 0.0, 0.31];
+    let (mut magnetic, mut modulated) = (phase.clone(), phase);
+    let of_waves = |nuclear: bool| Magnetic {
+        nuclear,
+        waves: vec![wave],
+        operations: Vec::new(),
+        moments: Moments::Atoms(Vec::new()),
+    };
+    magnetic.magnetic = Some(of_waves(true));
+    modulated.modulated = Some(Modulated {
+        operations: Vec::new(),
+        wave,
+        period: Period::Incommensurate { order: 1 },
+        atoms: Vec::new(),
+    });
+    let xray = Radiation::XRay { polarization: 0.5 };
+    let extract = |phase: &Phase| {
+        let mut areas = satellites(xray, phase, |_| {});
+        areas.sort_by(|a, b| a.position.total_cmp(&b.position));
+        areas
+    };
+    let (own, other) = (extract(&magnetic), extract(&modulated));
+    assert_eq!(own.len(), other.len());
+    for (own, other) in own.iter().zip(&other) {
+        assert_eq!(own.multiplicity, other.multiplicity);
+        for (a, b) in [
+            (own.position, other.position),
+            (own.width, other.width),
+            (own.factor, other.factor),
+            (own.area, other.area),
+        ] {
+            assert!((a - b).abs() <= 1.0e-6 * a.abs(), "{own:?} {other:?}");
+        }
+    }
+    magnetic.magnetic = Some(of_waves(false));
+    let alone = extract(&magnetic);
+    assert!(alone.iter().all(|own| own.hkl[2].fract() != 0.0));
+    let satellites = own.iter().filter(|own| own.hkl[2].fract() != 0.0);
+    assert_eq!(alone.len(), satellites.count());
 }

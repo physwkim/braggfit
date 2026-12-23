@@ -1365,7 +1365,9 @@ impl Input {
         let seen = |phase: &Phase| {
             let magnetic = phase.magnetic.as_ref();
             listed.is_none_or(|name| phase.name == *name)
-                && (!xray || magnetic.is_none_or(|magnetic| magnetic.nuclear))
+                && (!xray
+                    || self.has_waves_alone(phase)
+                    || magnetic.is_none_or(|magnetic| magnetic.nuclear))
         };
         let (entries, mut phases): (Vec<_>, Vec<_>) = (self.phases.iter().zip(phases.to_vec()))
             .filter(|(_, phase)| seen(phase))
@@ -1456,7 +1458,9 @@ impl Input {
                     let given = given.or(entry.anomalous.as_ref());
                     phase.anomalous = given.map(AnomalousEntry::read).unwrap_or_default();
                     phase.form_factors = entry.form_factors.clone().unwrap_or_default();
-                    phase.magnetic = None;
+                    if !self.has_waves_alone(phase) {
+                        phase.magnetic = None;
+                    }
                 }
                 RadiationEntry::Neutron => {
                     if has_lines && entry.magnetic_widths {
@@ -1566,7 +1570,7 @@ impl Input {
             let (Some(data), Some(instrument)) = (&self.data, &self.instrument) else {
                 return Err("needs [data] and [instrument], or one or more [[pattern]]".into());
             };
-            self.used_somewhere(&[instrument])?;
+            self.used_somewhere(&[instrument], &phases)?;
             let own = Own {
                 data,
                 instrument,
@@ -1591,7 +1595,7 @@ impl Input {
             );
         }
         let instruments: Vec<&Instrument> = self.patterns.iter().map(|p| &p.instrument).collect();
-        self.used_somewhere(&instruments)?;
+        self.used_somewhere(&instruments, &phases)?;
         let members = self.patterns.iter().map(|pattern| {
             let own = Own {
                 data: &pattern.data,
@@ -1616,13 +1620,26 @@ impl Input {
         })
     }
 
+    /// Whether X-rays take the satellites of `phase`: they are extracted, and no neutrons share
+    /// the phase, whose magnetic structure they would be.
+    fn has_waves_alone(&self, phase: &Phase) -> bool {
+        let own = self.instrument.iter();
+        let mut all = own.chain(self.patterns.iter().map(|p| &p.instrument));
+        phase.lebail
+            && (phase.magnetic.as_ref()).is_some_and(|magnetic| !magnetic.has_moments())
+            && all.all(|instrument| instrument.radiation == RadiationEntry::Xray)
+    }
+
     /// Refuses values of a phase for a radiation that no pattern has.
-    fn used_somewhere(&self, instruments: &[&Instrument]) -> Result<(), Error> {
+    fn used_somewhere(&self, instruments: &[&Instrument], phases: &[Phase]) -> Result<(), Error> {
         let has = |radiation| instruments.iter().any(|i| i.radiation == radiation);
-        for phase in &self.phases {
+        for (phase, made) in self.phases.iter().zip(phases) {
             let (field, meant) = if phase.lengths.is_some() && !has(RadiationEntry::Neutron) {
                 ("lengths", "neutrons")
-            } else if phase.magnetic.is_some() && !has(RadiationEntry::Neutron) {
+            } else if phase.magnetic.is_some()
+                && !has(RadiationEntry::Neutron)
+                && !self.has_waves_alone(made)
+            {
                 ("magnetic", "neutrons")
             } else if phase.has_wave_moments() && !has(RadiationEntry::Neutron) {
                 ("the moment of modulated", "neutrons")
@@ -2348,9 +2365,26 @@ mod tests {
         let given = project(neutron, &modes).unwrap();
         assert_eq!(given.snapshot().params["g/m/c1"].value, 2.0);
 
+        let bare =
+            "[phase.magnetic]\nnuclear = false\nwaves = [[0.5, 0, 0]]\nmoments = { atoms = [] }";
+        let given = project(
+            polarization,
+            &format!("lebail = true\nsatellite_widths = true\n{bare}"),
+        );
+        let snapshot = given.unwrap().snapshot();
+        let phase = &snapshot.experiment.patterns[0].setup.phases[0];
+        assert!(!phase.magnetic.as_ref().unwrap().nuclear);
+        assert!(snapshot.params.contains_key("g/satellite_size1"));
+
         let unknown = from_table.replace("MX2", "QQ9");
         for (instrument, phase, message) in [
             (polarization, atoms(one), "g: magnetic is for neutrons"),
+            (
+                polarization,
+                format!("lebail = true\n{}", atoms(one)),
+                "g: magnetic is for neutrons",
+            ),
+            (polarization, bare.into(), "g: magnetic is for neutrons"),
             (
                 polarization,
                 "magnetic_widths = true".into(),

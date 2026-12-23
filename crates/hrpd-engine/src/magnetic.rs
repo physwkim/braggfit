@@ -37,6 +37,15 @@ pub struct Magnetic {
 }
 
 impl Magnetic {
+    /// Without, it says where satellites lie and nothing of their strengths.
+    #[must_use]
+    pub fn has_moments(&self) -> bool {
+        match &self.moments {
+            Moments::Atoms(atoms) => !atoms.is_empty(),
+            Moments::Modes(sites) => !sites.is_empty(),
+        }
+    }
+
     /// The same but for the values that a refinement moves.
     pub(crate) fn same_structure(&self, other: &Self) -> bool {
         let still = |magnetic: &Self| {
