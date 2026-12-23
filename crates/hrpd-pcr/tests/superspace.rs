@@ -2,7 +2,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use hrpd_pcr::{Conversion, Input, Options, Pcr, convert_with};
+use hrpd_pcr::{At, Conversion, Input, Layout, Number, Options, Pcr, convert_with};
 
 const MADE_UP: &str = include_str!("data/magnetic.pcr");
 const TABLE: &str = r#"{
@@ -170,7 +170,8 @@ fn printing_loses_nothing() {
     assert_eq!(again.to_string(), texts[0]);
     let superspace = again.phases[1].superspace.as_ref().unwrap();
     assert_eq!(superspace.generators.len(), 2);
-    assert_eq!(superspace.broadening[0].item.value.get(), 3.5);
+    let contribution = again.phases[1].contributions[0].as_ref().unwrap();
+    assert_eq!(contribution.broadening[0].item.value.get(), 3.5);
     let moment = |i: usize| again.phases[1].atoms[i].moment.as_ref().unwrap();
     assert_eq!([moment(0), moment(1)].map(|m| m.values.len()), [15, 0]);
 }
@@ -201,6 +202,37 @@ fn mean_and_wave_of_a_threefold_axis() {
         }
         assert_eq!(free(&project), expected);
     }
+}
+
+#[test]
+fn the_harmonics_have_widths_of_their_own_in_each_pattern() {
+    let phase = Phase {
+        harmonics: &[1, 3],
+        size_model: "8",
+        ..Phase::default()
+    };
+    let mut pcr = Pcr::parse(&phase.text()).unwrap().pcr;
+    pcr.layout = Layout::Multi;
+    pcr.patterns[0].data = Some(At {
+        line: 1,
+        item: "made-up.dat".into(),
+    });
+    pcr.patterns.push(pcr.patterns[0].clone());
+    for phase in &mut pcr.phases {
+        phase.contributions.push(phase.contributions[0].clone());
+    }
+    let second = pcr.phases[1].contributions[1].as_mut().unwrap();
+    second.broadening[0].item.value = Number::new(4.5).unwrap();
+    let again = Pcr::parse(&pcr.to_string()).unwrap().pcr;
+    let own = again.phases[1].contributions.iter().flatten();
+    let widths: Vec<f64> = own.map(|c| c.broadening[0].item.value.get()).collect();
+    assert_eq!(widths, [3.5, 4.5]);
+
+    let some = pcr.phases[1].contributions[1].as_mut().unwrap();
+    some.size_model.item = 0;
+    some.broadening.clear();
+    let refused = Pcr::parse(&pcr.to_string()).unwrap_err().to_string();
+    assert!(refused.contains("8 in some patterns only"), "{refused}");
 }
 
 #[test]

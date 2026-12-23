@@ -71,7 +71,7 @@ fn it_refines_as_an_input_of_the_same_content_does() {
     screen.picture("new-nothing-open");
     by_key(&mut screen);
     screen.until("what is missing", |s| {
-        s.sees("Missing: data, structure, wavelength, radiation, polarization, sampling")
+        s.sees("Missing: data, wavelength, radiation, polarization, sampling")
     });
     screen.picture("new-empty");
     no_clash(&screen);
@@ -147,9 +147,7 @@ fn a_saved_instrument_is_picked_again_with_its_gaps() {
     by_key(&mut screen);
     screen.click("Choose a saved one");
     screen.click("half known");
-    screen.until("read", |s| {
-        s.sees("Missing: data, structure, wavelength, sampling")
-    });
+    screen.until("read", |s| s.sees("Missing: data, wavelength, sampling"));
     screen.picture("new-instrument-picked");
 
     // A file that is something else says so and changes nothing.
@@ -158,7 +156,7 @@ fn a_saved_instrument_is_picked_again_with_its_gaps() {
     screen.pick(&other);
     screen.click("From file…");
     screen.until("reason", |s| s.sees("not the values of an instrument"));
-    assert!(screen.sees("Missing: data, structure, wavelength, sampling"));
+    assert!(screen.sees("Missing: data, wavelength, sampling"));
 }
 
 #[test]
@@ -171,9 +169,9 @@ fn the_last_wavelength_is_offered_and_not_filled_in() {
     let mut screen = Screen::new("last", Some(&path)).ready();
     screen.click("New…");
     screen.until("form", |s| s.sees("Use 1.2 of last time"));
-    assert!(screen.sees("Missing: data, structure, wavelength"));
+    assert!(screen.sees("Missing: data, wavelength"));
     screen.click("Use 1.2 of last time");
-    screen.until("filled", |s| s.sees("Missing: data, structure, radiation"));
+    screen.until("filled", |s| s.sees("Missing: data, radiation"));
 }
 
 #[test]

@@ -11,6 +11,7 @@ hrpd-engine.workspace = true
 hrpd-magnetic.workspace = true
 hrpd-pcr = { path = "../hrpd-pcr" }
 hrpd-search.workspace = true
+hrpd-index.workspace = true
 phasesmith-crystallography.workspace = true
 phasesmith-io.workspace = true
 rust-hdf5.workspace = true

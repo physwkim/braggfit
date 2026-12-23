@@ -544,9 +544,14 @@ impl Form {
             if let Some(index) = gone {
                 self.structures.remove(index);
             }
-            if ui.button("Choose CIF files…").clicked() {
-                *wanted = Some(Wanted::Files(Purpose::NewStructures));
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Choose CIF files…").clicked() {
+                    *wanted = Some(Wanted::Files(Purpose::NewStructures));
+                }
+                if self.structures.is_empty() {
+                    ui.label(colored("none yet is possible too", colors.muted));
+                }
+            });
         });
         ui.end_row();
     }

@@ -13,7 +13,7 @@ use crate::axis::Axis;
 use crate::bragg::partition;
 use crate::guard::guarded;
 use crate::nexus::{Data, Group};
-use crate::{Method, Origin, PatternReport, Report, Snapshot, mirror, units};
+use crate::{Method, PatternReport, Report, Snapshot, mirror, units};
 
 const DERIVED: &str = "Made from the project when it was saved. hrpd does not read this group \
                        back: a change here changes nothing in the project.";
@@ -49,17 +49,14 @@ pub(crate) fn groups(snapshot: &Snapshot) -> Vec<Group> {
             .map_err(|reason| notes.push(format!("No reflections: {reason}")))
             .ok();
     }
-    let report = match &snapshot.origin {
-        Origin::Refined { report, .. } => Some(report),
-        _ => {
-            notes.push(
-                "No R values and no esds: the model was changed after its last refinement, or \
-                 never refined."
-                    .to_owned(),
-            );
-            None
-        }
-    };
+    let report = snapshot.refined().map(|(_, report)| report);
+    if report.is_none() {
+        notes.push(
+            "No R values and no esds: the model was changed after its last refinement, or never \
+             refined."
+                .to_owned(),
+        );
+    }
     // Holds the names, so that none is given twice.
     let mut root = Group::new("", "NXroot");
     for name in [REFINEMENT, "project"] {
@@ -462,8 +459,8 @@ fn refinement(snapshot: &Snapshot, report: Option<&Report>, notes: Vec<String>) 
     entry.field("title", Data::Text("refinement".into()));
     let mut process = program();
     process.field("revision", Data::Count(snapshot.revision));
-    if let Origin::Refined { method, report } = &snapshot.origin {
-        process.field("method", Data::Text(called(*method).into()));
+    if let Some((method, report)) = snapshot.refined() {
+        process.field("method", Data::Text(called(method).into()));
         let converged = report.status == Status::Converged;
         process.field("converged", Data::Flag(converged));
         if let Status::NotConverged(reason) = &report.status {

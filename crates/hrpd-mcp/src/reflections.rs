@@ -5,7 +5,8 @@ use std::path::Path;
 
 use hrpd_project::axis::Axis;
 use hrpd_project::numbers::number;
-use hrpd_project::{Command, Listed, Project, Reflections, Reply};
+use hrpd_project::reflections::{Listed, Reflections};
+use hrpd_project::{Command, Project, Reply};
 use serde_json::{Map, Value, json};
 
 use crate::cif::quoted;

@@ -12,6 +12,7 @@ mod magnetic;
 pub mod model;
 mod modulated;
 pub mod parameters;
+pub mod peaks;
 pub mod result;
 pub mod search;
 pub mod sequence;
@@ -131,6 +132,7 @@ pub enum Side {
     /// All parameters.
     All,
     Search,
+    Peaks,
     Ai,
     /// What a step does not show until it is used.
     Part(Part),
@@ -139,9 +141,12 @@ pub enum Side {
 /// What not every refinement needs: the word in the menu, and the one above the panel.
 fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
     let parts = Part::TOOLS.map(|part| (Side::Part(part), part.title(), part.title()));
-    let first = (Side::Search, "Search for a structure", "Search");
+    let first = [
+        (Side::Peaks, "Peaks of the pattern", "Peaks"),
+        (Side::Search, "Search for a structure", "Search"),
+    ];
     let last = (Side::Ai, "AI client", "AI");
-    [first].into_iter().chain(parts).chain([last])
+    first.into_iter().chain(parts).chain([last])
 }
 
 const KEYS: [Key; 7] = [
@@ -296,6 +301,7 @@ pub struct App {
     history: history::History,
     sequence: sequence::Sequence,
     search: search::Search,
+    peaks: peaks::Peaks,
     server: server::Server,
     method: Method,
     /// What the last action came to: whether it failed, and the words.
@@ -382,6 +388,7 @@ impl App {
             history: history::History::default(),
             sequence: sequence::Sequence::new(render),
             search: search::Search::default(),
+            peaks: peaks::Peaks::default(),
             server: server::Server::default(),
             method: Method::Rietveld,
             notice: None,
@@ -915,6 +922,12 @@ impl App {
                         if ui.button(format!("Data of {pattern}…")).clicked() {
                             self.ask(&ctx, Purpose::Export(data));
                         }
+                        if !view.snapshot.peaks(pattern).is_empty()
+                            && ui.button(format!("Peaks of {pattern}…")).clicked()
+                        {
+                            let pattern = pattern.clone();
+                            self.ask(&ctx, Purpose::Export(Export::Peaks { pattern }));
+                        }
                         for phase in &member.setup.phases {
                             let average = match phase.modulated {
                                 Some(_) => ", average structure",
@@ -1294,8 +1307,10 @@ impl App {
             // What is marked has to be marked in what is changed.
             let present = shown.wanted.source == Source::Current;
             let regions = present && !is_list;
-            let marks = |drag| matches!(drag, Drag::Exclude | Drag::Points);
-            if !regions && marks(self.plot.drag) {
+            let marks = |drag| matches!(drag, Drag::Exclude | Drag::Points | Drag::Peaks);
+            let listed = self.side == Side::Peaks && !self.folded;
+            let hidden = self.plot.drag == Drag::Peaks && !listed;
+            if !regions && marks(self.plot.drag) || hidden {
                 self.plot.drag = Drag::Zoom;
             }
             for (drag, word, about) in [
@@ -1315,8 +1330,14 @@ impl App {
                     "A click places a point of the background, dragging moves it, Shift+click \
                      removes it. The first two take the place of the polynomial",
                 ),
+                (
+                    Drag::Peaks,
+                    "peaks",
+                    "A click adds a peak to the list or chooses the one that is there, \
+                     Shift+click removes it",
+                ),
             ] {
-                if is_list && drag == Drag::Points {
+                if is_list && drag == Drag::Points || drag == Drag::Peaks && !listed {
                     continue;
                 }
                 let mut on = self.plot.drag == drag;
@@ -1402,6 +1423,10 @@ impl App {
                     ui.label(colored(text, colors.muted));
                 }
             }
+            if self.plot.drag == Drag::Peaks && self.plot.readout.is_empty() {
+                let text = "Click: new peak, or choose it · Shift+click: remove";
+                ui.label(colored(text, colors.muted));
+            }
             if self.plot.left_view {
                 let text = "⚠ The calculated curve left the view";
                 ui.label(colored(text, colors.warning));
@@ -1428,7 +1453,21 @@ impl App {
             let points = background::points(&view.snapshot, pattern);
             self.plot.set_points(points.unwrap_or_default());
         }
+        let peaks = view.snapshot.peaks(pattern);
+        let listed = self.side == Side::Peaks && !self.folded;
+        let listed = listed && shown.wanted.source == Source::Current;
+        self.plot.peaks = match listed {
+            true => self.peaks.marks(pattern, peaks),
+            false => Vec::new(),
+        };
         self.plot.show(ui, shown);
+        if let Some(pick) = self.plot.peak.take()
+            && let Some(command) = self.peaks.picked(pattern, peaks, pick)
+        {
+            let action = Action::Change(vec![command]);
+            let base = view.snapshot.revision;
+            self.session.send(action, base, Subject::Window);
+        }
         if let Some(pick) = self.plot.picked.take() {
             let snapshot = &view.snapshot;
             match background::pick(snapshot, pattern, pick) {
@@ -1476,7 +1515,9 @@ impl App {
         match self.side {
             Side::Step(step) => crate::steps::words(step).1,
             Side::All => "Every parameter",
-            Side::Search | Side::Ai | Side::Part(_) => tool.map_or("", |(.., text)| text),
+            Side::Search | Side::Peaks | Side::Ai | Side::Part(_) => {
+                tool.map_or("", |(.., text)| text)
+            }
         }
     }
 
@@ -1508,6 +1549,10 @@ impl App {
             }
             Side::All => self.parameters.show(ui, &mut desk, place, &mut requests),
             Side::Search => self.search.show(ui, &desk, &mut requests),
+            Side::Peaks => {
+                let pattern = self.plot.pattern;
+                self.peaks.show(ui, &mut desk, pattern, &mut requests);
+            }
             Side::Ai => self.server.show(ui, &desk, place),
             Side::Part(part) => {
                 let (pattern, model) = (self.plot.pattern, &mut self.model);
@@ -1838,6 +1883,9 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         }
         Purpose::Export(Export::Data { pattern }) => {
             ask("Export the data", new(&format!("-{pattern}.xye")))
+        }
+        Purpose::Export(Export::Peaks { pattern }) => {
+            ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
         }
         Purpose::Export(Export::Structure { phase, .. }) => {
             ask("Export the structure", new(&format!("-{phase}.cif")))

@@ -23,7 +23,8 @@ pub mod moments;
 mod nexus;
 pub mod notes;
 pub mod numbers;
-mod reflections;
+pub mod peaks;
+pub mod reflections;
 mod results;
 pub mod search;
 mod sequence;
@@ -50,13 +51,14 @@ use serde::{Deserialize, Serialize};
 use beside::{Beside, Seen, Target};
 use cut::Cuts;
 use mirror::Form;
+use peaks::{Listed, PeakEdit};
 
 pub use azint::Frames;
 pub use file::{VERSION, is_project};
 pub use guard::{Panicked, guarded};
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
-pub use reflections::{Listed, Reflections};
+use reflections::Reflections;
 pub use search::{Search, Solved};
 pub use sequence::{
     FileEnd, FileFit, FileResult, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
@@ -83,6 +85,10 @@ pub struct Snapshot {
     pub params: Params,
     /// Of the fit that ended at these values. The next change drops it.
     pub fit: Option<Arc<Fit>>,
+    /// What the fit reported, for as long as the model stays what it left.
+    report: Option<Arc<(Method, Report)>>,
+    /// By pattern, by rising place; without those that have none.
+    peaks: Arc<BTreeMap<String, Vec<Listed>>>,
     /// The data are only a stand-in, see [`Project::without_data`].
     no_data: bool,
 }
@@ -97,6 +103,19 @@ impl Snapshot {
     #[must_use]
     pub fn has_data(&self) -> bool {
         !self.no_data
+    }
+
+    /// The refinement that left the model as it is.
+    #[must_use]
+    pub fn refined(&self) -> Option<(Method, &Report)> {
+        let (method, report) = self.report.as_deref()?;
+        Some((*method, report))
+    }
+
+    /// The peaks of a pattern as the last search and what was changed by hand left them.
+    #[must_use]
+    pub fn peaks(&self, pattern: &str) -> &[Listed] {
+        self.peaks.get(pattern).map_or(&[], Vec::as_slice)
     }
 
     /// Refuses `what` where there are no data.
@@ -513,6 +532,17 @@ pub enum Command {
     /// The cell and the zero of the Le Bail fit in the search come along. The states of the
     /// parameters stay.
     TakeSolution(Solved),
+    /// Looks for the peaks of a pattern and fits each, in place of those listed before in the
+    /// range that is searched.
+    FindPeaks {
+        pattern: String,
+        #[serde(default)]
+        search: hrpd_index::Search,
+    },
+    EditPeaks {
+        pattern: String,
+        edit: PeakEdit,
+    },
     /// Makes an earlier snapshot the current one again; those since then stay in the history.
     Restore {
         revision: u64,
@@ -878,6 +908,8 @@ impl Project {
             cuts: Arc::new(cuts),
             params,
             fit: None,
+            report: None,
+            peaks: Arc::default(),
             no_data,
         })]))
     }
@@ -1054,6 +1086,8 @@ impl Project {
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
             | Command::TakeSolution(_)
+            | Command::FindPeaks { .. }
+            | Command::EditPeaks { .. }
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
             Command::Undo => self.step(caller, false).map(Reply::Snapshot),
             Command::Redo => self.step(caller, true).map(Reply::Snapshot),
@@ -1302,7 +1336,18 @@ impl Project {
 
 fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError> {
     let mut next = current.clone();
-    next.fit = None;
+    // A list of peaks is no part of the model, so the fit stays with it.
+    match &change.command {
+        Command::FindPeaks { pattern, search } => {
+            peaks::find(&mut next, pattern, search)?;
+            return Ok(next);
+        }
+        Command::EditPeaks { pattern, edit } => {
+            peaks::edit(&mut next, pattern, edit)?;
+            return Ok(next);
+        }
+        _ => (next.fit, next.report) = (None, None),
+    }
     match &change.command {
         Command::Set { name, value } => {
             if !value.is_finite() {
@@ -1749,6 +1794,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
     // Any change can take away what a restraint is about.
     hrpd_engine::restrained(&*next.experiment, &next.params)?;
     mirror::settle(&mut next);
+    peaks::follow(&mut next, current);
     Ok(next)
 }
 
@@ -1836,10 +1882,9 @@ fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
 /// The snapshot with the values of a fit that started from it.
 fn refined(from: &Snapshot, method: Method, outcome: &Outcome) -> Snapshot {
     let mut next = from.clone();
-    next.origin = Origin::Refined {
-        method,
-        report: outcome.into(),
-    };
+    let report = Report::from(outcome);
+    next.report = Some(Arc::new((method, report.clone())));
+    next.origin = Origin::Refined { method, report };
     next.params.clone_from(&outcome.params);
     next.fit = Some(Arc::new(Fit {
         deviance: outcome.deviance,

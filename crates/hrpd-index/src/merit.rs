@@ -1,0 +1,364 @@
+//! What a cell explains of the lines: indices, refined constants and figures of merit.
+
+use serde::{Deserialize, Serialize};
+
+use crate::form::{self, Hkl, Lattice, System, at, reach, volume};
+use crate::index::Method;
+use crate::solve::{invert, times};
+
+/// An observed line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line {
+    /// In the unit of the pattern: an angle 2θ, a time of flight or an energy.
+    pub place: f64,
+    /// 1/d² in Å⁻².
+    pub q: f64,
+    /// dQ/d(place).
+    pub slope: f64,
+    /// How far the line may be from where a cell puts it, in the unit of the pattern.
+    pub tolerance: f64,
+}
+
+/// A line with the reflection that a cell gives it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assigned {
+    pub place: f64,
+    pub q: f64,
+    /// None if the cell does not explain the line.
+    pub hkl: Option<Hkl>,
+    /// Observed less calculated place, with the zero shift taken off.
+    pub difference: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cell {
+    pub system: System,
+    pub lattice: Lattice,
+    /// a, b, c in Å, then α, β, γ in degrees.
+    pub cell: [f64; 6],
+    pub cell_esd: [f64; 6],
+    pub volume: f64,
+    /// What to take off the places of the pattern.
+    pub zero: f64,
+    pub zero_esd: f64,
+    /// By which cells are ranked: M(N), less for chance agreement and lines left over.
+    pub rank: f64,
+    /// M(N) of de Wolff, over the lines that are explained.
+    pub m: f64,
+    /// F(N) of Smith and Snyder, over the lines that are explained.
+    pub f: f64,
+    /// The mean |ΔQ| and |Δplace| that these two figures are made of.
+    pub mean_dq: f64,
+    pub mean_difference: f64,
+    /// Different places that the cell allows up to the last line.
+    pub possible: usize,
+    pub explained: usize,
+    /// The methods that found it.
+    pub methods: Vec<Method>,
+    pub lines: Vec<Assigned>,
+}
+
+impl Cell {
+    /// The same cell in the same setting, but for the last digits.
+    pub(crate) fn is_near(&self, other: &Self) -> bool {
+        let mut pairs = self.cell.iter().zip(&other.cell);
+        self.system == other.system && pairs.all(|(a, b)| (a / b - 1.0).abs() < 1.0e-3)
+    }
+
+    pub fn form(&self) -> Option<[f64; 6]> {
+        form::inverse(self.cell)
+    }
+
+    pub fn primitive_volume(&self) -> f64 {
+        self.volume / self.lattice.points()
+    }
+}
+
+/// Smallest difference counted in M(N) and F(N), over the tolerance.
+const FLOOR: f64 = 0.01;
+/// Smallest difference counted in the rank: a chance agreement much better than the places are
+/// known says nothing for a cell.
+const KNOWN: f64 = 0.1;
+
+/// Places by rising Q, each with the reflection that names it.
+fn possible(
+    system: System,
+    lattice: Lattice,
+    full: &[f64; 6],
+    most: f64,
+) -> Option<Vec<(f64, Hkl)>> {
+    let reach = reach(*full, most)?;
+    let size = reach.iter().map(|h| *h as f64 + 1.0).product::<f64>();
+    if size > 60_000.0 {
+        return None;
+    }
+    let mut all: Vec<(f64, Hkl)> = system
+        .reflections(reach)
+        .into_iter()
+        .filter(|hkl| lattice.allows(*hkl))
+        .map(|hkl| (at(&System::Triclinic.row(hkl), full), hkl))
+        .filter(|(q, _)| *q <= most)
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    all.dedup_by(|b, a| b.0 - a.0 < 1.0e-9 * a.0);
+    Some(all)
+}
+
+struct Fit {
+    own: [f64; 6],
+    zero: f64,
+    /// Of the constants, then of the zero shift, without the scale of the scatter.
+    covariance: Vec<f64>,
+    chi2: f64,
+    free: usize,
+}
+
+/// The nearest reflection of every line.
+fn nearest(all: &[(f64, Hkl)], q: f64) -> Option<(f64, Hkl)> {
+    let after = all.partition_point(|r| r.0 < q);
+    let near = all[after.saturating_sub(1)..(after + 1).min(all.len())].iter();
+    near.min_by(|a, b| (a.0 - q).abs().total_cmp(&(b.0 - q).abs()))
+        .copied()
+}
+
+fn refine(system: System, lines: &[Line], hkls: &[Option<Hkl>], with_zero: bool) -> Option<Fit> {
+    let size = system.size();
+    let n = size + usize::from(with_zero);
+    let used = lines
+        .iter()
+        .zip(hkls)
+        .filter_map(|(l, h)| h.map(|h| (l, h)));
+    let (mut matrix, mut right) = (vec![0.0; n * n], vec![0.0; n]);
+    let rows: Vec<([f64; 7], f64)> = used
+        .map(|(line, hkl)| {
+            let weight = (line.slope * line.tolerance).abs().recip();
+            let mut row = [0.0; 7];
+            row[..6].copy_from_slice(&system.row(hkl));
+            if with_zero {
+                row[size] = line.slope;
+            }
+            (row.map(|v| v * weight), line.q * weight)
+        })
+        .collect();
+    for (row, value) in &rows {
+        for i in 0..n {
+            right[i] += row[i] * value;
+            for j in 0..n {
+                matrix[i * n + j] += row[i] * row[j];
+            }
+        }
+    }
+    let covariance = invert(&matrix, n)?;
+    let solved = times(&covariance, &right);
+    let chi2 = rows.iter().map(|(row, value)| {
+        let sum: f64 = row.iter().zip(&solved).map(|(r, s)| r * s).sum();
+        (value - sum).powi(2)
+    });
+    let chi2 = chi2.sum();
+    let mut own = [0.0; 6];
+    own[..size].copy_from_slice(&solved[..size]);
+    Some(Fit {
+        own,
+        zero: if with_zero { solved[size] } else { 0.0 },
+        covariance,
+        chi2,
+        free: rows.len().saturating_sub(n),
+    })
+}
+
+/// How a cell is made of a guess.
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    /// Lines that may be left over.
+    pub spare: usize,
+    /// Largest zero shift; 0 for none.
+    pub zero: f64,
+    pub least: f64,
+}
+
+/// Assigns, refines and judges the cell that `own` and `zero` are near to.
+pub fn polish(
+    system: System,
+    own: &[f64; 6],
+    zero: f64,
+    lines: &[Line],
+    rules: &Rules,
+    wide: f64,
+) -> Option<Cell> {
+    let last = lines.last()?;
+    let first = if system == System::Trigonal {
+        Lattice::R
+    } else {
+        Lattice::P
+    };
+    let (mut own, mut zero) = (*own, zero);
+    let most = |zero: f64| last.q - last.slope * zero + 3.0 * (last.slope * last.tolerance).abs();
+    let assign = |lattice: Lattice, own: &[f64; 6], zero: f64, wide: f64| {
+        let all = possible(system, lattice, &system.full(own), most(zero))?;
+        let hkls: Vec<Option<Hkl>> = lines
+            .iter()
+            .map(|line| {
+                let q = line.q - line.slope * zero;
+                let (found, hkl) = nearest(&all, q)?;
+                ((q - found).abs() <= wide * (line.slope * line.tolerance).abs()).then_some(hkl)
+            })
+            .collect();
+        Some((all, hkls))
+    };
+    let count = |hkls: &[Option<Hkl>]| hkls.iter().flatten().count();
+    let need = lines.len() - rules.spare;
+    let settle = |lattice: Lattice, own: &mut [f64; 6], zero: &mut f64| {
+        let mut before = Vec::new();
+        let mut fit = None;
+        for round in 0..8 {
+            let wide = [wide, 0.5 * (wide + 1.0)]
+                .get(round)
+                .copied()
+                .unwrap_or(1.0);
+            let (_, hkls) = assign(lattice, own, *zero, wide.max(1.0))?;
+            if count(&hkls) < need.max(system.size() + 1) {
+                return None;
+            }
+            if hkls == before {
+                break;
+            }
+            let free = rules.zero > 0.0;
+            let mut new = refine(system, lines, &hkls, free)?;
+            if new.zero.abs() > 1.1 * rules.zero {
+                // Taken as it is allowed at most, and the cell refined to it.
+                let limit = rules.zero.copysign(new.zero);
+                let moved: Vec<Line> = lines
+                    .iter()
+                    .map(|l| Line {
+                        q: l.q - l.slope * limit,
+                        ..*l
+                    })
+                    .collect();
+                new = refine(system, &moved, &hkls, false)?;
+                new.zero = limit;
+            }
+            (*own, *zero) = (new.own, new.zero);
+            fit = Some(new);
+            before = hkls;
+        }
+        fit
+    };
+    let mut fit = settle(first, &mut own, &mut zero)?;
+    let (all, mut hkls) = assign(first, &own, zero, 1.0)?;
+    let explained = count(&hkls);
+    if explained < need {
+        return None;
+    }
+    // The centring with the fewest places that explains as many lines.
+    let mut chosen = (first, all);
+    for &lattice in system.lattices() {
+        let (all, found) = assign(lattice, &own, zero, 1.0)?;
+        if count(&found) >= explained && all.len() < chosen.1.len() {
+            (chosen, hkls) = ((lattice, all), found);
+        }
+    }
+    let (lattice, _) = chosen;
+    if let Some(new) = settle(lattice, &mut own, &mut zero) {
+        let found = assign(lattice, &own, zero, 1.0)?;
+        fit = new;
+        (chosen.1, hkls) = found;
+    }
+    let explained = count(&hkls);
+    let full = system.full(&own);
+    let cell = form::cell(full)?;
+    if explained < need {
+        return None;
+    }
+    let mut sums = [0.0; 3];
+    let assigned: Vec<Assigned> = lines
+        .iter()
+        .zip(&hkls)
+        .map(|(line, hkl)| {
+            let q = line.q - line.slope * zero;
+            let difference = hkl.map(|hkl| q - at(&system.row(hkl), &own));
+            if let Some(d) = difference {
+                sums[0] += d.abs().max(FLOOR * (line.slope * line.tolerance).abs());
+                sums[1] += (d / line.slope).abs().max(FLOOR * line.tolerance);
+                sums[2] += d.abs().max(KNOWN * (line.slope * line.tolerance).abs());
+            }
+            Assigned {
+                place: line.place,
+                q,
+                hkl: hkl.map(|hkl| system.named(hkl)),
+                difference: difference.map(|d| d / line.slope),
+            }
+        })
+        .collect();
+    let [mean_dq, mean_difference, known] = sums.map(|s| s / explained as f64);
+    let end = assigned.iter().rev().find(|a| a.hkl.is_some())?.q;
+    let places = chosen
+        .1
+        .iter()
+        .filter(|r| r.0 <= end * (1.0 + 1.0e-9))
+        .count();
+    let places = places.max(explained);
+    let m = end / (2.0 * mean_dq * places as f64);
+    if m.is_nan() || m < rules.least {
+        return None;
+    }
+    // Less for every constant that was free, and for every line that is left over.
+    let free = explained.saturating_sub(system.size() + usize::from(rules.zero > 0.0)) as f64;
+    let share = explained as f64 / lines.len() as f64;
+    let rank = m * mean_dq / known * free / explained as f64 * share.powi(4);
+    let scale = (fit.chi2 / fit.free.max(1) as f64).max(FLOOR * FLOOR);
+    let size = system.size();
+    let n = size + usize::from(rules.zero > 0.0 && fit.covariance.len() > size * size);
+    let variance = |by: &[f64]| {
+        let mut sum = 0.0;
+        for i in 0..size {
+            for j in 0..size {
+                sum += by[i] * by[j] * fit.covariance[i * n + j];
+            }
+        }
+        (sum * scale).sqrt()
+    };
+    let mut by = vec![vec![0.0; size]; 6];
+    for i in 0..size {
+        let step = 1.0e-6 * own[0].abs().max(own[i].abs());
+        let ends = [step, -step].map(|step| {
+            let mut own = own;
+            own[i] += step;
+            form::cell(system.full(&own))
+        });
+        if let [Some(up), Some(down)] = ends {
+            for (k, by) in by.iter_mut().enumerate() {
+                by[i] = (up[k] - down[k]) / (2.0 * step);
+            }
+        }
+    }
+    let mut cell_esd = [0.0; 6];
+    for (esd, by) in cell_esd.iter_mut().zip(&by) {
+        let found = variance(by);
+        *esd = if found > 1.0e-12 { found } else { 0.0 };
+    }
+    let zero_esd = if n > size {
+        (fit.covariance[n * n - 1] * scale).sqrt()
+    } else {
+        0.0
+    };
+    Some(Cell {
+        system,
+        lattice,
+        cell,
+        cell_esd,
+        volume: volume(full),
+        zero,
+        zero_esd,
+        rank,
+        m,
+        f: explained as f64 / (mean_difference * places as f64),
+        mean_dq,
+        mean_difference,
+        possible: places,
+        explained,
+        methods: Vec::new(),
+        lines: assigned,
+    })
+}

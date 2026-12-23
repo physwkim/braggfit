@@ -85,7 +85,11 @@ pub fn model_set_since(history: &[Arc<Snapshot>], revision: u64) -> bool {
         while let Some(before) = index.checked_sub(1) {
             index = match &history[index].origin {
                 Origin::Changed(
-                    Command::Set { .. } | Command::SetState { .. } | Command::Share { .. },
+                    Command::Set { .. }
+                    | Command::SetState { .. }
+                    | Command::Share { .. }
+                    | Command::FindPeaks { .. }
+                    | Command::EditPeaks { .. },
                 ) => before,
                 Origin::Undone { revision }
                 | Origin::Redone { revision }

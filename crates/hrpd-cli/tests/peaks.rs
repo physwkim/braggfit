@@ -1,0 +1,71 @@
+//! `hrpd peaks` from a file of data to a saved list.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn hrpd(folder: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_hrpd"))
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap()
+}
+
+/// The place and whether it is used, of each line of a table.
+fn table(path: &Path) -> Vec<(f64, bool)> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let lines = text.lines().filter(|line| !line.starts_with('#'));
+    let read = |line: &str| {
+        let line: Vec<f64> = line.split(' ').map(|n| n.parse().unwrap()).collect();
+        (line[0], line[8] == 1.0)
+    };
+    lines.map(read).collect()
+}
+
+#[test]
+fn the_peaks_are_found_changed_and_kept_in_the_project() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("peaks-cli");
+    std::fs::create_dir_all(&folder).unwrap();
+    let truth = [15.02, 21.37, 30.555, 38.4];
+    let points = (0..1500).map(|i| {
+        let at = 10.0 + 0.02 * f64::from(i);
+        let top = |place: &f64| 4000.0 * (-((at - place) / 0.06f64).powi(2)).exp();
+        let count = 80.0 + f64::from(i * 37 % 7) + truth.iter().map(top).sum::<f64>();
+        format!("{at:.2} {count:.0}\n")
+    });
+    std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
+    let text = "phase = []\n[data]\nfile = \"data.xy\"\nsampling = \"point\"\n\
+                weighting = \"sqrt\"\n[instrument]\nwavelength = 1.2\npolarization = 0.5\n\
+                [model]\nbackground_terms = 2\n";
+    std::fs::write(folder.join("a.toml"), text).unwrap();
+
+    let ok = |args: &[&str]| {
+        let done = hrpd(&folder, args);
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{args:?}: {said}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    let to = ["--table", "found.txt", "--save", "found.h5"];
+    let said = ok(&[&["peaks", "a.toml"][..], &to].concat());
+    assert!(said.contains("4 peaks, 4 used"), "{said}");
+    let found = table(&folder.join("found.txt"));
+    assert_eq!(found.len(), 4, "{said}");
+    for ((at, used), place) in found.iter().zip(truth) {
+        assert!((at - place).abs() < 0.002 && *used, "{said}");
+    }
+
+    let change = ["--unused", "4", "--remove", "1,2", "--add", "21.4"];
+    let to = ["--table", "kept.txt", "--save", "kept.json"];
+    let said = ok(&[&["peaks", "found.h5", "--keep"][..], &change, &to].concat());
+    let kept = table(&folder.join("kept.txt"));
+    assert_eq!(kept.len(), 3, "{said}");
+    assert!((kept[0].0 - truth[1]).abs() < 0.002, "{said}");
+    let used: Vec<bool> = kept.iter().map(|(_, used)| *used).collect();
+    assert_eq!(used, [true, true, false], "{said}");
+    let again = ok(&["peaks", "kept.json", "--keep"]);
+    assert_eq!(again, said);
+
+    let refused = hrpd(&folder, &["peaks", "found.h5", "--keep", "--remove", "9"]);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("no peak 9"), "{said}");
+}

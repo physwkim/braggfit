@@ -1,0 +1,294 @@
+//! Known cells are found from the places of their reflections.
+
+use hrpd_index::{IndexError, Lattice, Line, Method, Options, System, index, same_lattice};
+
+const WAVELENGTH: f64 = 1.5406;
+const TOLERANCE: f64 = 0.025;
+
+/// Numbers without a pattern that are the same every time.
+struct Scatter(u64);
+
+impl Scatter {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn normal(&mut self) -> f64 {
+        (-2.0 * (1.0 - self.next()).ln()).sqrt() * (std::f64::consts::TAU * self.next()).cos()
+    }
+}
+
+type Cell = ([f64; 6], Lattice);
+
+/// 1/d² through the vectors of the reciprocal lattice.
+fn q([a, b, c, alpha, beta, gamma]: [f64; 6], [h, k, l]: [i32; 3]) -> f64 {
+    let [ca, cb, cg] = [alpha, beta, gamma].map(|v| v.to_radians().cos());
+    let sg = gamma.to_radians().sin();
+    let along = [
+        [a, 0.0, 0.0],
+        [b * cg, b * sg, 0.0],
+        [c * cb, c * (ca - cb * cg) / sg, 0.0],
+    ];
+    let height = (c * c - along[2][0].powi(2) - along[2][1].powi(2)).sqrt();
+    let x = f64::from(h) / a;
+    let y = (f64::from(k) - x * along[1][0]) / along[1][1];
+    let z = (f64::from(l) - x * along[2][0] - y * along[2][1]) / height;
+    x * x + y * y + z * z
+}
+
+fn line(place: f64, tolerance: f64) -> Line {
+    let (sine, cosine) = (0.5 * place).to_radians().sin_cos();
+    Line {
+        place,
+        q: (2.0 * sine / WAVELENGTH).powi(2),
+        slope: 8.0 * sine * cosine / WAVELENGTH.powi(2) * 0.5_f64.to_radians(),
+        tolerance,
+    }
+}
+
+/// Twenty lines with a scatter of 0.007°, one in ten of the reflections missing, and `foreign`
+/// lines of something else among them.
+fn lines((cell, lattice): Cell, zero: f64, foreign: usize, seed: u64) -> Vec<Line> {
+    let mut scatter = Scatter(seed);
+    let mut all = Vec::new();
+    for h in -9..=9 {
+        for k in -9..=9 {
+            for l in -9..=9 {
+                if [h, k, l] != [0, 0, 0] && lattice.allows([h, k, l]) {
+                    all.push(q(cell, [h, k, l]));
+                }
+            }
+        }
+    }
+    all.sort_by(f64::total_cmp);
+    all.dedup_by(|b, a| *b - *a < 1.0e-9);
+    let mut found: Vec<[f64; 2]> = Vec::new();
+    for q in all {
+        if scatter.next() < 0.1 {
+            continue;
+        }
+        let place = 2.0 * (0.5 * WAVELENGTH * q.sqrt()).asin().to_degrees();
+        let place = place + 0.007 * scatter.normal();
+        match found.last_mut() {
+            // Two that are not resolved are seen as one between them.
+            Some(last) if place - last[0] < 0.06 => {
+                *last = [0.5 * (last[0] + place), last[1].max(0.05)];
+            }
+            _ => found.push([place, TOLERANCE]),
+        }
+        if found.len() > 20 - foreign {
+            found.pop();
+            break;
+        }
+    }
+    let (first, last) = (found[0][0], found[found.len() - 1][0]);
+    for _ in 0..foreign {
+        found.push([first + (last - first) * scatter.next(), TOLERANCE]);
+    }
+    found.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let found = found.iter();
+    found
+        .map(|[place, tolerance]| line(place + zero, *tolerance))
+        .collect()
+}
+
+fn cells(system: System) -> [Cell; 2] {
+    match system {
+        System::Cubic => [
+            ([8.32, 8.32, 8.32, 90.0, 90.0, 90.0], Lattice::F),
+            ([11.46, 11.46, 11.46, 90.0, 90.0, 90.0], Lattice::I),
+        ],
+        System::Hexagonal => [
+            ([12.14, 12.14, 7.10, 90.0, 90.0, 120.0], Lattice::P),
+            ([6.30, 6.30, 8.84, 90.0, 90.0, 120.0], Lattice::P),
+        ],
+        System::Trigonal => [
+            ([13.61, 13.61, 6.30, 90.0, 90.0, 120.0], Lattice::R),
+            ([4.76, 4.76, 12.99, 90.0, 90.0, 120.0], Lattice::R),
+        ],
+        System::Tetragonal => [
+            ([11.33, 11.33, 7.72, 90.0, 90.0, 90.0], Lattice::P),
+            ([6.60, 6.60, 5.98, 90.0, 90.0, 90.0], Lattice::I),
+        ],
+        System::Orthorhombic => [
+            ([8.48, 5.40, 6.96, 90.0, 90.0, 90.0], Lattice::P),
+            ([7.03, 9.82, 10.97, 90.0, 90.0, 90.0], Lattice::C),
+        ],
+        System::Monoclinic => [
+            ([10.81, 8.66, 7.71, 90.0, 102.98, 90.0], Lattice::P),
+            ([12.10, 4.38, 9.09, 90.0, 113.43, 90.0], Lattice::C),
+        ],
+        System::Triclinic => [
+            ([6.54, 9.38, 4.40, 81.5, 104.13, 76.02], Lattice::P),
+            ([5.78, 9.31, 9.90, 104.74, 101.42, 103.43], Lattice::P),
+        ],
+    }
+}
+
+fn first(system: System, methods: &[Method], foreign: usize, zero: Option<f64>) {
+    let shift = if zero == Some(0.0) { 0.0 } else { 0.05 };
+    for (n, cell) in cells(system).into_iter().enumerate() {
+        let lines = lines(cell, shift, foreign, 20 + n as u64);
+        // Dichotomy alone takes minutes for all of the lower systems.
+        let low = methods == [Method::Dichotomy] && system.size() > 2;
+        let systems = if low {
+            vec![system]
+        } else {
+            System::ALL.to_vec()
+        };
+        let options = Options {
+            systems,
+            methods: methods.to_vec(),
+            impurities: foreign,
+            zero,
+            ..Options::default()
+        };
+        let found = index(&lines, &options, 2, &mut |_| {}, &|| false).unwrap();
+        let best = found
+            .first()
+            .unwrap_or_else(|| panic!("nothing for {cell:?}"));
+        assert!(
+            same_lattice((best.cell, best.lattice), cell, 3.0e-3),
+            "{cell:?}: {:?} {:?}, M {}",
+            best.cell,
+            best.lattice,
+            best.m
+        );
+        assert!(
+            (best.zero - shift).abs() < 0.02,
+            "{cell:?}: zero {}",
+            best.zero
+        );
+        assert!(best.explained + foreign >= lines.len());
+        for method in methods {
+            assert!(
+                best.methods.contains(method),
+                "{cell:?}: {:?}",
+                best.methods
+            );
+        }
+    }
+}
+
+macro_rules! systems {
+    ($($name:ident: $system:ident,)*) => { $(
+        mod $name {
+            use super::*;
+
+            #[test]
+            fn is_found_by_both_methods() {
+                first(System::$system, &Method::ALL, 2, Some(0.1));
+            }
+
+            #[test]
+            fn is_found_by_trial() {
+                first(System::$system, &[Method::Trial], 2, Some(0.1));
+            }
+        }
+    )* };
+}
+
+systems! {
+    cubic: Cubic,
+    hexagonal: Hexagonal,
+    trigonal: Trigonal,
+    tetragonal: Tetragonal,
+    orthorhombic: Orthorhombic,
+    monoclinic: Monoclinic,
+    triclinic: Triclinic,
+}
+
+#[test]
+fn dichotomy_alone_finds_the_higher_systems() {
+    for system in System::ALL.into_iter().filter(|s| s.size() <= 2) {
+        first(system, &[Method::Dichotomy], 2, Some(0.1));
+    }
+}
+
+#[test]
+fn dichotomy_alone_finds_an_orthorhombic_cell() {
+    first(System::Orthorhombic, &[Method::Dichotomy], 0, Some(0.1));
+}
+
+#[test]
+fn dichotomy_alone_finds_a_monoclinic_cell() {
+    first(System::Monoclinic, &[Method::Dichotomy], 0, Some(0.0));
+}
+
+#[test]
+fn dichotomy_alone_finds_a_triclinic_cell() {
+    first(System::Triclinic, &[Method::Dichotomy], 0, Some(0.0));
+}
+
+#[test]
+fn a_search_is_told_of_and_stops() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let lines = lines(cells(System::Triclinic)[1], 0.05, 2, 21);
+    let stop = AtomicBool::new(false);
+    let mut stages = Vec::new();
+    let begun = std::time::Instant::now();
+    let mut told = |stage: hrpd_index::Stage| {
+        stages.push(stage);
+        if stage.system == System::Orthorhombic {
+            stop.store(true, Ordering::Relaxed);
+        }
+    };
+    index(&lines, &Options::default(), 2, &mut told, &|| {
+        stop.load(Ordering::Relaxed)
+    })
+    .unwrap();
+    assert_eq!(stages.last().unwrap().system, System::Orthorhombic);
+    assert_eq!(stages[0].impurities, 0);
+    assert!(begun.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn what_makes_no_sense_is_refused_in_words() {
+    let lines = lines(cells(System::Cubic)[0], 0.0, 0, 1);
+    let refused = |lines: &[Line], options: Options| {
+        let answer = index(lines, &options, 1, &mut |_| {}, &|| false);
+        let IndexError(text) = answer.unwrap_err();
+        text
+    };
+    let usual = Options::default;
+    assert!(refused(&lines[..4], usual()).contains("five lines"));
+    for options in [
+        Options {
+            methods: vec![],
+            ..usual()
+        },
+        Options {
+            systems: vec![],
+            ..usual()
+        },
+        Options {
+            lines: 3,
+            ..usual()
+        },
+        Options {
+            impurities: 9,
+            ..usual()
+        },
+        Options {
+            zero: Some(-1.0),
+            ..usual()
+        },
+        Options {
+            volume: Some(0.0),
+            ..usual()
+        },
+        Options {
+            merit: f64::NAN,
+            ..usual()
+        },
+    ] {
+        assert!(refused(&lines, options).len() > 20);
+    }
+    let mut wrong = lines.clone();
+    wrong[3].tolerance = 0.0;
+    assert!(refused(&wrong, usual()).contains("tolerance"));
+}

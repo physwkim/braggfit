@@ -146,6 +146,25 @@ pub enum Drag {
     Exclude,
     /// Places points of the background.
     Points,
+    /// Adds peaks to the list, and takes them out.
+    Peaks,
+}
+
+/// A peak of the list, by its place and its height with the background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeakMark {
+    pub at: f64,
+    pub top: f64,
+    pub used: bool,
+    pub chosen: bool,
+}
+
+/// By the index in the marks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PeakPick {
+    Add(f64),
+    Choose(usize),
+    Remove(usize),
 }
 
 /// A handle is taken from this near, and has moved from this far (points on the screen).
@@ -208,6 +227,10 @@ pub struct PatternPlot {
     held: Option<(Option<usize>, Pos2)>,
     /// What a click or a drag asks for, until it is taken.
     pub picked: Option<Pick>,
+    /// The peaks that are marked above the curves.
+    pub peaks: Vec<PeakMark>,
+    /// What a click asks for, until it is taken.
+    pub peak: Option<PeakPick>,
     /// A range that an AI points at, and its words.
     pub pointed: Option<([f64; 2], String)>,
     cursor: Option<f64>,
@@ -250,6 +273,8 @@ impl PatternPlot {
             first: None,
             held: None,
             picked: None,
+            peaks: Vec::new(),
+            peak: None,
             pointed: None,
             cursor: None,
             readout: String::new(),
@@ -560,7 +585,7 @@ impl PatternPlot {
         let mode = match self.drag {
             Drag::Zoom => PlotInteractionMode::Zoom,
             Drag::Move => PlotInteractionMode::Pan,
-            Drag::Exclude | Drag::Points => PlotInteractionMode::Draw,
+            Drag::Exclude | Drag::Points | Drag::Peaks => PlotInteractionMode::Draw,
         };
         self.main.set_interaction_mode(mode);
         self.lower.set_interaction_mode(mode);
@@ -630,6 +655,7 @@ impl PatternPlot {
             shade(low, high, colors.shade);
         }
         self.place(ui, &main, &colors);
+        self.mark_peaks(ui, &main, &colors);
         if let Some(([low, high], words)) = &self.pointed {
             shade(*low, *high, colors.notice.gamma_multiply(0.18));
             let (from, to) = (to_x(*low), to_x(*high));
@@ -819,6 +845,49 @@ impl PatternPlot {
                 colors.surface,
                 Stroke::new(2.0, colors.background),
             );
+        }
+    }
+
+    /// Draws a triangle above every peak of the list and takes the clicks on them.
+    fn mark_peaks(&mut self, ui: &Ui, main: &PlotResponse, colors: &Colors) {
+        let area = main.transform.area;
+        let x = |at: f64| main.transform.data_to_pixel(at, 0.0).x;
+        let place = main.response.interact_pointer_pos();
+        if self.drag == Drag::Peaks
+            && main.response.clicked()
+            && let Some(at) = place.filter(|at| area.contains(*at))
+        {
+            let far = |i: &usize| (x(self.peaks[*i].at) - at.x).abs();
+            let nearest = (0..self.peaks.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+            let remove = ui.input(|input| input.modifiers.shift);
+            self.peak = match nearest.filter(|i| far(i) <= NEAR) {
+                Some(index) if remove => Some(PeakPick::Remove(index)),
+                Some(index) => Some(PeakPick::Choose(index)),
+                None if remove => None,
+                None => Some(PeakPick::Add(main.transform.pixel_to_data(at).0)),
+            };
+        }
+        let painter = ui.painter().with_clip_rect(area);
+        for peak in &self.peaks {
+            let top = self.scale.apply(peak.top);
+            let tip = main.transform.data_to_pixel(peak.at, top) - vec2(0.0, 5.0);
+            let tip = pos2(tip.x, tip.y.clamp(area.top() + 9.0, area.bottom()));
+            let size = if peak.chosen { 6.0 } else { 4.0 };
+            let corners = [
+                vec2(0.0, 0.0),
+                vec2(-size, -1.5 * size),
+                vec2(size, -1.5 * size),
+            ];
+            let color = if peak.used { colors.ink } else { colors.muted };
+            let fill = if peak.used { color } else { colors.surface };
+            painter.add(egui::Shape::convex_polygon(
+                corners.map(|corner| tip + corner).to_vec(),
+                fill,
+                Stroke::new(1.0, color),
+            ));
+            if peak.chosen {
+                painter.vline(tip.x, tip.y..=area.bottom(), Stroke::new(1.0, color));
+            }
         }
     }
 

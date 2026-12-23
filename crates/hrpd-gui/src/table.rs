@@ -7,6 +7,7 @@ use std::sync::Arc;
 use hrpd_engine::{Body, Experiment, Sampling, State};
 use hrpd_mcp::view::{self, Entry, Together};
 use hrpd_project::groups::{self, Group};
+use hrpd_project::peaks::PeakEdit;
 use hrpd_project::steps::grouped;
 use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot, guarded, mirror};
 use serde_json::Value;
@@ -420,6 +421,27 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
             format!("solution of a search: {} values", solved.values.len())
         }
         Command::Restore { revision } => format!("back to {revision}"),
+        Command::FindPeaks { pattern, .. } => format!("peaks of {pattern} searched"),
+        Command::EditPeaks { pattern, edit } => {
+            let numbers = |peaks: &[usize]| {
+                let peaks: Vec<String> = peaks.iter().map(usize::to_string).collect();
+                format!("{} of {pattern}", peaks.join(", "))
+            };
+            match edit {
+                PeakEdit::Add { places } => {
+                    let places: Vec<String> = places.iter().map(|at| format!("{at:.3}")).collect();
+                    format!("peaks of {pattern} added at {}", places.join(", "))
+                }
+                PeakEdit::Remove { peaks } => format!("without peak {}", numbers(peaks)),
+                PeakEdit::Use { peaks, used: true } => format!("peak {} used", numbers(peaks)),
+                PeakEdit::Use { peaks, used: false } => {
+                    format!("peak {} not used", numbers(peaks))
+                }
+                PeakEdit::Place { peak, at } => format!("peak {peak} of {pattern} at {at}"),
+                PeakEdit::Fit => format!("peaks of {pattern} fitted again"),
+                PeakEdit::Clear => format!("no peaks of {pattern}"),
+            }
+        }
         other => match view::brief_command(other) {
             Value::Object(named) => named
                 .iter()

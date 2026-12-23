@@ -1,0 +1,27 @@
+//! From a powder pattern to its lattice: peaks found and fitted one by one, and the cells that
+//! explain their places, by successive dichotomy (Boultif & Louër, J. Appl. Cryst. 37 (2004) 724)
+//! and by trial of the indices of base lines (Werner, Eriksson & Westdahl, J. Appl. Cryst. 18
+//! (1985) 367).
+
+mod dichotomy;
+pub mod form;
+mod index;
+mod merit;
+pub mod peaks;
+mod reduce;
+mod solve;
+mod trial;
+
+pub use form::{Lattice, System, inverse};
+pub use index::{Method, Options, Stage, index};
+pub use merit::{Assigned, Cell, Line};
+pub use peaks::{Data, Peak, Search, Wavelengths, find, fit, profile};
+pub use reduce::{niggli, same_lattice};
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct IndexError(pub String);
+
+pub(crate) fn refuse<T>(text: impl Into<String>) -> Result<T, IndexError> {
+    Err(IndexError(text.into()))
+}

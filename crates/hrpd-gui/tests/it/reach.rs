@@ -183,7 +183,11 @@ fn every_command_has_a_widget() {
         std::fs::write(&path, text).unwrap();
         path
     };
-    let lines = (0..600).map(|i| format!("{} 5.0 1.0\n", 10.0 + 0.1 * f64::from(i)));
+    let lines = (0..600).map(|i| {
+        let at = 10.0 + 0.1 * f64::from(i);
+        let peak = 500.0 * (-((at - 40.0) / 0.3).powi(2)).exp();
+        format!("{at} {} 1.0\n", 5.0 + peak)
+    });
     let data = write("data.xye", &lines.collect::<String>());
     let resolution = write("made.irf", RESOLUTION);
     let list = write("made.int", "title\ntitle\n1 1 1 8 120.5\n");
@@ -309,6 +313,10 @@ fn every_command_has_a_widget() {
     loads(&mut screen, "Load resolution file…", &resolution);
     loads(&mut screen, "Load measured background…", &data);
     loads(&mut screen, "Load data…", &data);
+    screen.tool("Peaks of the pattern");
+    changes(&mut screen, "peaks", |s| s.click("Find the peaks"));
+    changes(&mut screen, "unused", |s| s.click("Use peak 1"));
+    screen.click("1 Data");
 
     changes(&mut screen, "intensities", |s| {
         s.reach("Load intensities…");

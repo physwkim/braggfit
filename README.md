@@ -13,6 +13,7 @@ $hrpd rietveld examples/lab6.toml --calc fit.xy --data used.xy
 $hrpd lebail   examples/lab6-lebail.toml
 $hrpd rietveld examples/lab6.toml --save lab6.h5   # a saved project is an input like a .toml
 $hrpd sequence lab6.h5 run/*.xye --table run.csv   # one model against file after file
+$hrpd peaks    data.toml --table peaks.txt   # places, widths and heights of the peaks, no structure needed
 $hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
 $hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
@@ -596,6 +597,13 @@ Accepted does not mean that the model still fits: a refinement also converges on
 gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.
 The table has both, `starts here` marks where the Rwp begins to be too high, and the last line of the output counts the
 files with a warning. The exit code does not change.
+
+`hrpd peaks` lists the peaks of a pattern with their place, d, width, height and area, each with its uncertainty. A peak is
+listed if it stands out by `--significance` of its standard deviations, 5 unless told otherwise; data without uncertainties
+get them from their scatter. A peak
+only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
+`--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
+Tools, Peaks of the pattern. A new search replaces the list, and none of this changes the model or its refinement.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not

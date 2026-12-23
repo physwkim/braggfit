@@ -21,6 +21,7 @@ pub mod magnetic;
 mod models;
 pub mod modulated;
 mod pcr;
+pub mod peaks;
 pub mod plot;
 pub mod reflections;
 pub mod restraints;
