@@ -40,6 +40,7 @@ pub fn corrections() -> Vec<Value> {
                 { "law": "uniform", "start": 0.0 },
                 { "law": "l4", "start": 0.0 },
                 { "law": "h2k2_k2l2", "start": 0.0 },
+                { "law": "h2k2_plus_k2l2_over_n2", "start": 0.0 },
                 { "law": "h2k2", "start": 0.0 },
             ],
         } }),

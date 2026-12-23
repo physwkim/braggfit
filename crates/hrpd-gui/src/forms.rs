@@ -169,7 +169,13 @@ pub fn choices(label: &str) -> &'static [&'static str] {
         "model" => &["sabine", "empirical", "anisotropic"],
         "pulse" => &["back_to_back", "ikeda_carpenter", "crossover"],
         "interpolation" => &["linear", "spline"],
-        "law" => &["uniform", "l4", "h2k2_k2l2", "h2k2"],
+        "law" => &[
+            "uniform",
+            "l4",
+            "h2k2_k2l2",
+            "h2k2_plus_k2l2_over_n2",
+            "h2k2",
+        ],
         _ => &[],
     }
 }

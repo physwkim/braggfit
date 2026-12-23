@@ -483,7 +483,7 @@ struct SetModel {
     /// the component, with the symmetry of the phase. The parts of `directed_strain` add their
     /// variances of Δd/d, `strain_variance1`, …, by the angle φ to a lattice vector (`stretch`
     /// cos⁴ φ, `cosine` cos² φ), `uniform` or by the indices as in LaNi5 (`l4`, `h2k2_k2l2`,
-    /// `h2k2`); of `strain`, `correlated_strain` and `directed_strain` a phase takes one. `time_of_flight` makes the
+    /// `h2k2_plus_k2l2_over_n2`, `h2k2`); of `strain`, `correlated_strain` and `directed_strain` a phase takes one. `time_of_flight` makes the
     /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,
     /// excluded regions, bins, background points and plots are then times in µs. A pattern of
     /// angles gets one with its data, by load_data. `energy_dispersive` is the X-ray detector at the

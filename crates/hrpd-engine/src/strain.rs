@@ -567,15 +567,18 @@ pub enum StrainLaw {
     Stretch([i32; 3]),
     /// Δd/d goes with cos φ. FullProf Manual, strain model 7.
     Cosine([i32; 3]),
-    /// The variance goes with l⁴ / (h² + k² + l²). This one and the next two, with
-    /// [`Self::Uniform`], are strain model 9 as the FullProf Manual prints it, after Thompson,
-    /// Reilly & Hastings, J. Less-Common Met. 129 (1987) 105 for LaNi₅.
+    /// The variance goes with l⁴ / (h² + k² + l²)². After Thompson, Reilly & Hastings,
+    /// J. Less-Common Met. 129 (1987) 105 for LaNi₅, as the next three.
     #[serde(rename = "l4")]
     L4,
-    /// (h²k² + k²l²) / (h² + k² + l²)
+    /// (h²k² + k²l²) / (h² + k² + l²)²
     #[serde(rename = "h2k2_k2l2")]
     H2k2K2l2,
-    /// h²k² / (h² + k² + l²)
+    /// h²k² + k²l² / (h² + k² + l²)², which grows with the order of a reflection. FullProf has it
+    /// in strain model 9 in the place of [`Self::H2k2K2l2`].
+    #[serde(rename = "h2k2_plus_k2l2_over_n2")]
+    H2k2PlusK2l2OverN2,
+    /// h²k² / (h² + k² + l²)²
     #[serde(rename = "h2k2")]
     H2k2,
 }
@@ -584,7 +587,7 @@ impl StrainLaw {
     /// The variance of Δd/d for one unit of the parameter, with its slopes by the cell.
     fn value(self, hkl: [f64; 3], metric: &Metric) -> (f64, [f64; 6]) {
         let [h2, k2, l2] = hkl.map(|i| i * i);
-        let by_indices = |x: f64| (x / (h2 + k2 + l2), [0.0; 6]);
+        let by_indices = |x: f64| (x / (h2 + k2 + l2).powi(2), [0.0; 6]);
         match self {
             Self::Uniform => (1.0, [0.0; 6]),
             Self::Stretch(axis) => {
@@ -594,6 +597,7 @@ impl StrainLaw {
             Self::Cosine(axis) => metric.cosine_squared(axis, hkl),
             Self::L4 => by_indices(l2 * l2),
             Self::H2k2K2l2 => by_indices(h2 * k2 + k2 * l2),
+            Self::H2k2PlusK2l2OverN2 => (h2 * k2 + by_indices(k2 * l2).0, [0.0; 6]),
             Self::H2k2 => by_indices(h2 * k2),
         }
     }
@@ -1129,6 +1133,7 @@ pub(crate) mod tests {
             StrainLaw::Cosine([1, 0, 2]),
             StrainLaw::L4,
             StrainLaw::H2k2K2l2,
+            StrainLaw::H2k2PlusK2l2OverN2,
             StrainLaw::H2k2,
         ];
         let strain = directed(&phase("general.cif"), &laws);
@@ -1171,9 +1176,10 @@ pub(crate) mod tests {
         }
         let general = phase("general.cif");
         for (law, expected) in [
-            (StrainLaw::L4, 81.0 / 14.0),
-            (StrainLaw::H2k2K2l2, 40.0 / 14.0),
-            (StrainLaw::H2k2, 4.0 / 14.0),
+            (StrainLaw::L4, 81.0 / 196.0),
+            (StrainLaw::H2k2K2l2, 40.0 / 196.0),
+            (StrainLaw::H2k2PlusK2l2OverN2, 4.0 + 36.0 / 196.0),
+            (StrainLaw::H2k2, 4.0 / 196.0),
         ] {
             let found = at(&general, law, [1.0, 2.0, 3.0]);
             assert!((found - expected).abs() < 1e-12, "{law:?} {found}");

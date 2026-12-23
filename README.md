@@ -247,7 +247,8 @@ still give a reflection a negative variance; that is an error too, and a fit sta
 `directed_strain` adds up parts with a direction each. `<phase>/strain_variance1`, `strain_variance2`, … are variances of
 Δd/d in units of 10⁻⁸, not below 0, times the factor of the `law`: `{ stretch = [1, 1, 0] }`, a spread of the length
 along a lattice vector, has cos⁴ φ of the angle φ to it, `{ cosine = [0, 0, 1] }` cos² φ, `"uniform"` 1. `"l4"`,
-`"h2k2_k2l2"` and `"h2k2"` have l⁴, h²k² + k²l² and h²k² over h² + k² + l², as FullProf's strain model 9 for LaNi₅.
+`"h2k2_k2l2"` and `"h2k2"` have l⁴, h²k² + k²l² and h²k² over N² with N = h² + k² + l², meant for LaNi₅;
+`"h2k2_plus_k2l2_over_n2"` is h²k² + k²l²/N², the third part as FullProf's strain model 9 has it.
 Factors are means over the equivalent reflections, so that two diagonals the symmetry exchanges are one part. A phase
 takes one of `strain`, `correlated_strain` and `directed_strain`.
 
