@@ -1,6 +1,10 @@
 //! The calculated pattern and its derivatives, shared by Rietveld and Le Bail refinement.
 
+mod extracted;
 mod integrated;
+
+pub(crate) use extracted::Areas;
+pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 
 use std::collections::BTreeMap;
 use std::sync::{Arc as Shared, OnceLock};
@@ -2174,15 +2178,14 @@ impl<'a> Model<'a> {
             if self.setup.radiation == Radiation::Neutron {
                 self.setup.phases[p].check_magnetic_tables(&s)?;
             }
-            let lengths = phase.scattering.evaluate(&s)?;
             for (structure, set) in structures.iter_mut().zip(&phase.anomalous) {
+                let lengths = phase.amplitudes(&s, set)?;
                 let strengths = execution().map_ordered(satellites.len(), 16, |r| {
                     let strength = now.evaluate(&satellites[r], |site, _| {
                         let at = r * lengths.site_count + site;
-                        let [f1, f2] = set[site];
                         let by = Complex64::new(lengths.d_real_d_s[at], lengths.d_imag_d_s[at]);
                         (
-                            Complex64::new(lengths.real[at] + f1, lengths.imag[at] + f2),
+                            Complex64::new(lengths.real[at], lengths.imag[at]),
                             by / (2.0 * s[r]),
                         )
                     });
@@ -2211,7 +2214,10 @@ impl<'a> Model<'a> {
         let columns = 6 + 5 * phase.sites.len();
         let wider = |values: &[f64], columns: usize| {
             let mut all = vec![0.0; columns * count];
-            for (all, own) in all.chunks_mut(count).zip(values.chunks(nuclear.max(1))) {
+            for (all, own) in all
+                .chunks_mut(count.max(1))
+                .zip(values.chunks(nuclear.max(1)))
+            {
                 all[..own.len()].copy_from_slice(own);
             }
             all
@@ -2256,15 +2262,7 @@ impl<'a> Model<'a> {
         let s: Vec<f64> = d.iter().map(|d| 0.5 / d).collect();
         let mates_apart =
             (self.terms.list()).is_some_and(|list| list.kind == crate::ListKind::Crystal);
-        let mut scattering = phase.scattering.evaluate(&s)?;
-        let rows = (scattering.real.chunks_mut(anomalous.len()))
-            .zip(scattering.imag.chunks_mut(anomalous.len()));
-        for (real, imaginary) in rows {
-            for ((f, g), [f1, f2]) in real.iter_mut().zip(imaginary).zip(anomalous) {
-                *f += f1;
-                *g += f2;
-            }
-        }
+        let mut scattering = phase.amplitudes(&s, anomalous)?;
         let xyz = self.coordinates(p, params)?;
         let occupancy = self.site_values(p, params, "occ")?;
         let displacements = self.displacements(p, params)?;

@@ -11,7 +11,7 @@ use phasesmith_io::SpaceGroupInfo;
 use super::links::{Links, Unit};
 use super::magnetic::{Magnetic, form_factor};
 use super::symmetry::{Own, closure};
-use super::{Log, Member, Setting, TOLERANCE, directions, is_active, refine_site, space_group};
+use super::{Log, Member, Setting, TOLERANCE, directions, refine_site, space_group};
 use crate::model::{Coded, Param, Superspace, Symmetry};
 use crate::text::{At, Issue, Number};
 
@@ -310,10 +310,6 @@ pub fn superspace(
         .collect();
     let order = harmonics.iter().copied().max()?;
 
-    if let Some(own) = superspace.broadening.iter().find(|p| is_active(**p)) {
-        let reason = "a width of their own for the satellites of a higher harmonic";
-        log.drop(own.line, "LorSiz", reason);
-    }
     let limit = superspace.limit;
     if setting.pattern.flight.is_some() {
         let reason = "not used: satellites are taken as far as the pattern goes";
@@ -418,5 +414,6 @@ pub fn superspace(
         toml,
         per_occ: vec![None; phase.atoms.len()],
         mates: vec![false; phase.atoms.len()],
+        sizes: Vec::new(),
     })
 }

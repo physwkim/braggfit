@@ -307,6 +307,26 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         writeln!(f, "{}", bond.item)?;
     }
     writeln!(f, "{:<20} <--Space group symbol", phase.space_group.item)?;
+    if let Some(group) = &phase.group {
+        for setting in &group.settings {
+            writeln!(f, "{}", setting.item)?;
+        }
+        let MagneticGroup {
+            cen,
+            centring,
+            reversing,
+            operators,
+            ..
+        } = group;
+        let counts = [operators.len(), centring.len(), reversing.len()];
+        writeln!(f, "{} {} {} {}", counts[0], cen.item, counts[1], counts[2])?;
+        for vector in centring.iter().chain(reversing) {
+            line(f, vector.item)?;
+        }
+        for operator in operators {
+            writeln!(f, "{}", operator.item)?;
+        }
+    }
     if let Some(symmetry) = &phase.symmetry {
         let [nsym, cen, laue] = symmetry.header.item;
         let own = match &symmetry.moments {
@@ -377,9 +397,6 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
             if !moment.values.is_empty() {
                 n_t += 1;
             }
-            if moment.spherical {
-                n_t = -n_t;
-            }
             writeln!(f, " {n_t} {species}")?;
         } else {
             writeln!(f, " {first} {last} {n_t} {species}")?;
@@ -414,7 +431,7 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
             coded(f, &superspace.broadening)?;
         }
     }
-    for restraint in &phase.restraints {
+    for restraint in phase.restraints.iter().chain(&phase.sizes) {
         writeln!(f, "{}", restraint.item)?;
     }
     Ok(())

@@ -78,6 +78,7 @@ impl Data {
             8 => apart(&lines),
             10 => headed_columns(&lines),
             11 => timed(&lines),
+            14 => bank(&lines),
             _ => Err(Issue::new(
                 1,
                 "Ins",
@@ -429,6 +430,50 @@ fn headed_columns(lines: &[Numbered]) -> Result<Data, Issue> {
         }
     }
     columns(body, factors)
+}
+
+/// `Ins` = 14: a title, comments, and after a line `BANK` time, intensity and σ. With `RALF` in
+/// that line both are counts of a channel and are divided by its width, so the last point, whose
+/// channel has no end, is left out.
+fn bank(lines: &[Numbered]) -> Result<Data, Issue> {
+    let starts = |text: &str| text.trim_start().to_uppercase().starts_with("BANK");
+    let mut banks = (0..lines.len()).filter(|&i| i > 0 && starts(lines[i].1));
+    let Some(header) = banks.next() else {
+        return Err(Issue::new(1, "BANK", "no line begins with it"));
+    };
+    if let Some(second) = banks.next() {
+        let reason = "a file of several banks is not supported; give each bank a file of its own";
+        return Err(Issue::new(lines[second].0, "BANK", reason));
+    }
+    let mut factor = 1000.0;
+    for (number, text) in &lines[1..header] {
+        let mut words = text.split_whitespace();
+        if words.any(|word| word.trim_start_matches('#').eq_ignore_ascii_case("fac_y")) {
+            let given = words.next().and_then(|word| word.parse().ok());
+            factor = given
+                .filter(|f: &f64| f.is_finite() && *f > 0.0)
+                .ok_or_else(|| Issue::new(*number, "fac_y", "no positive number follows it"))?;
+        }
+    }
+    let mut data = columns(&lines[header + 1..], [1.0, factor])?;
+    if !lines[header].1.to_uppercase().contains("RALF") {
+        return Ok(data);
+    }
+    let widths: Vec<f64> = (data.two_theta.windows(2))
+        .map(|pair| pair[1] - pair[0])
+        .collect();
+    if let Some(at) = widths.iter().position(|width| *width <= 0.0) {
+        let reason = format!("{} comes twice", data.two_theta[at]);
+        return Err(Issue::new(lines[header].0, "time", reason));
+    }
+    data.two_theta.truncate(widths.len());
+    for values in std::iter::once(&mut data.intensity).chain(&mut data.sigma) {
+        values.truncate(widths.len());
+        for (value, width) in values.iter_mut().zip(&widths) {
+            *value /= width;
+        }
+    }
+    Ok(data)
 }
 
 fn columns(body: &[Numbered], factors: [f64; 2]) -> Result<Data, Issue> {

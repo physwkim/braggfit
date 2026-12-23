@@ -1,6 +1,8 @@
 //! Parts of the model as JSON, and the commands that put changed ones in their place.
 
-use hrpd_engine::{Body, Found, Line, Member, PeakShape, Quantity, Tls, Weighting};
+use hrpd_engine::{
+    Body, Found, Line, ListKind, Member, PeakShape, Quantity, TermSpec, Tls, Weighting,
+};
 use hrpd_mcp::view::{self, Axis, Centre, Form, Gathered};
 use hrpd_project::{Command, Snapshot};
 use serde_json::{Value, json};
@@ -155,8 +157,13 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
     {
         shifts.retain(|shift| shift.get("cosine").is_none() && shift.get("sine").is_none());
     }
-    if let Some(covered) = example.pointer_mut("/time_of_flight/spectrum/coefficients/range") {
-        *covered = json!(range);
+    for covered in [
+        "/time_of_flight/spectrum/coefficients/range",
+        "/energy_dispersive/curve/range",
+    ] {
+        if let Some(covered) = example.pointer_mut(covered) {
+            *covered = json!(range);
+        }
     }
     if let Some(form) = example.pointer_mut("/correlated_strain/components/0/form") {
         // Any symmetry allows 1/d² itself: the same relative change in all directions.
@@ -204,17 +211,48 @@ pub fn replaced(list: &[Value], index: usize, spec: Value) -> Vec<Value> {
     list
 }
 
+/// What of a correction can be typed: all but the reflections of a list, and what may be left out.
+pub fn fillable(spec: &Value) -> Value {
+    let mut shown = spec.clone();
+    if let Some(list) = shown.get_mut("intensities").and_then(Value::as_object_mut) {
+        list.remove("observations");
+        list.entry("half_wavelength").or_insert(json!(false));
+    }
+    if let Some(detector) = shown
+        .get_mut("energy_dispersive")
+        .and_then(Value::as_object_mut)
+    {
+        detector.entry("curve").or_insert(Value::Null);
+    }
+    shown
+}
+
+/// `typed`, which comes from [`fillable`], with what was left out of `whole`.
+pub fn filled(mut typed: Value, whole: &Value) -> Value {
+    if let Some(observations) = whole.pointer("/intensities/observations") {
+        typed["intensities"]["observations"] = observations.clone();
+    }
+    typed
+}
+
 /// Whether an example has a meaning in `member`.
 pub fn offered(example: &Value, member: &Member) -> bool {
     let axis = Axis::of(&member.setup);
     match crate::forms::kind(example) {
-        // A pattern of angles becomes one of times with its data.
-        "time_of_flight" => axis != Axis::Energy && !hrpd_project::are_angles(&member.setup.data),
-        "energy_dispersive" => false,
+        // What the data are is said when they are loaded.
+        "time_of_flight" | "energy_dispersive" | "intensities" => false,
         "debye" => axis == Axis::Angle,
         // Of which only some have none.
-        "hkl_shifts" => true,
-        _ => serde_json::from_value(example.clone()).map_or(true, |term| axis.takes(&term)),
+        "hkl_shifts" => axis != Axis::Number,
+        // It needs single reflections.
+        "extinction" if example["extinction"]["model"] == "anisotropic" => {
+            let mut specs = member.setup.terms.iter().filter_map(|term| term.spec());
+            specs.any(|spec| {
+                matches!(spec, TermSpec::Intensities(list) if list.kind == ListKind::Crystal)
+            })
+        }
+        _ => serde_json::from_value(example.clone())
+            .map_or(true, |term| Axis::takes(&member.setup, &term)),
     }
 }
 
@@ -223,6 +261,9 @@ pub fn example_name(example: &Value) -> String {
     let kind = crate::forms::kind(example).replace('_', " ");
     if let Some(pulse) = example["time_of_flight"]["pulse"].as_str() {
         return format!("{kind}, {}", pulse.replace('_', " "));
+    }
+    if example["extinction"]["model"] == "anisotropic" {
+        return format!("{kind}, anisotropic");
     }
     match &example["size"]["shape"] {
         Value::Null => kind,
@@ -246,6 +287,7 @@ pub fn composed(command: &Command) -> bool {
             | Command::SetParticles { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
+            | Command::TakeSolution(_)
     )
 }
 

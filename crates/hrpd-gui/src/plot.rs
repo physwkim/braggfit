@@ -144,7 +144,7 @@ pub struct PatternPlot {
     main: Plot1D,
     lower: Plot1D,
     shown: Option<Arc<Shown>>,
-    data: Observed,
+    pub data: Observed,
     places: Option<Places>,
     /// Points before which the lines are interrupted.
     breaks: Vec<usize>,
@@ -322,11 +322,20 @@ impl PatternPlot {
         self.data = match shown.curves.as_ref().ok().and_then(|c| c.get(self.pattern)) {
             Some(curves) => Observed::with(curves, &shown.snapshot, &member.name),
             None => Observed::of(&shown.snapshot, &member.name).unwrap_or_default(),
-        };
+        }
+        .against(self.scale);
         let params = &shown.snapshot.params;
         self.places = Places::of(&member.setup, params, &member.name).ok();
-        self.lower.set_graph_x_label(self.data.axis.title());
-        self.breaks = picture::breaks(&self.data.two_theta, &self.data.excluded.regions);
+        let against = self.data.is_against();
+        self.lower.set_graph_x_label(match (against, self.scale) {
+            (false, _) => self.data.axis.title(),
+            (true, Scale::Linear) => "calculated intensity",
+            (true, Scale::SquareRoot) => "√ calculated intensity",
+        });
+        self.breaks = match against {
+            true => Vec::new(),
+            false => picture::breaks(&self.data.two_theta, &self.data.excluded.regions),
+        };
         // Kept until here so that no later calculation gets its address.
         self.shown = Some(Arc::clone(shown));
         paint(&mut self.main, colors);
@@ -353,7 +362,7 @@ impl PatternPlot {
             let mut spec = CurveSpec::new(x, y, color);
             spec.line_style = LineStyle::None;
             spec.symbol = Some(Symbol::Circle);
-            spec.symbol_size = 3.0;
+            spec.symbol_size = if against { 5.0 } else { 3.0 };
             self.curves
                 .push((Series::Observed, self.main.add_curve_spec(spec)));
         }
@@ -372,6 +381,9 @@ impl PatternPlot {
                     1.5,
                 ),
             ] {
+                if against && series == Series::Background {
+                    continue;
+                }
                 let values = drawn(values);
                 let mut spec = CurveSpec::new(&x, &values, color);
                 spec.line_width = width;
@@ -380,6 +392,11 @@ impl PatternPlot {
             let difference = picture::broken(&self.difference(), &self.breaks);
             let mut spec = CurveSpec::new(&x, &difference, colors.difference);
             spec.line_width = 1.0;
+            if against {
+                spec.line_style = LineStyle::None;
+                spec.symbol = Some(Symbol::Circle);
+                spec.symbol_size = 4.0;
+            }
             self.lower.add_curve_spec(spec);
         }
         let label = match self.scale {
@@ -394,10 +411,11 @@ impl PatternPlot {
         self.lower.set_graph_y_label(label, YAxis::Left);
         let points = self.data.two_theta.len() + self.data.excluded.two_theta.len();
         let framed = Some((member.name.clone(), self.data.axis, points));
-        if self.framed != framed {
+        let rescaled = before.is_none_or(|before| before.scale != self.scale);
+        if self.framed != framed || against && rescaled {
             self.framed = framed;
             self.whole();
-        } else if before.is_none_or(|before| before.scale != self.scale) {
+        } else if rescaled {
             self.fit_height();
         }
     }
@@ -407,6 +425,7 @@ impl PatternPlot {
         let colors = colors(dark);
         self.upload(shown, &colors, dark);
         if let Some((from, to)) = self.next.take() {
+            let (from, to) = self.data.place_of(from, to);
             self.zoom(from, to);
         }
         if self.pattern >= shown.snapshot.experiment.patterns.len() {
@@ -487,26 +506,61 @@ impl PatternPlot {
                 .hline(below.transform.area.x_range(), zero, line);
         }
 
-        self.cursor = [&main, &below].iter().find_map(|plot| {
-            let at = plot.response.hover_pos()?;
-            let inside = plot.transform.area.contains(at);
-            inside.then(|| plot.transform.pixel_to_data(at).0)
-        });
-        if let Some(angle) = self.cursor {
-            let line = Stroke::new(1.0, colors.muted.gamma_multiply(0.7));
-            for part in parts {
-                ui.painter().vline(to_x(angle), part.y_range(), line);
-            }
-            let d = self.places.as_ref().and_then(|p| p.spacing(angle));
-            self.readout = picture::read(&self.data, marks, d, angle);
+        if self.data.list.is_some() {
+            self.point_at(ui, [&main, &below], &colors);
         } else {
-            self.readout.clear();
+            self.cursor = [&main, &below].iter().find_map(|plot| {
+                let at = plot.response.hover_pos()?;
+                let inside = plot.transform.area.contains(at);
+                inside.then(|| plot.transform.pixel_to_data(at).0)
+            });
+            if let Some(angle) = self.cursor {
+                let line = Stroke::new(1.0, colors.muted.gamma_multiply(0.7));
+                for part in parts {
+                    ui.painter().vline(to_x(angle), part.y_range(), line);
+                }
+                let d = self.places.as_ref().and_then(|p| p.spacing(angle));
+                self.readout = picture::read(&self.data, marks, d, angle);
+            } else {
+                self.readout.clear();
+            }
         }
         if let Err(reason) = &shown.curves {
             let text = RichText::new(reason).color(colors.critical);
             let at =
                 Rect::from_min_size(area.min + vec2(12.0, 8.0), vec2(area.width() - 24.0, 40.0));
             ui.put(at, egui::Label::new(text).wrap());
+        }
+    }
+
+    /// Names the reflection of a list that is nearest to the pointer.
+    fn point_at(&mut self, ui: &Ui, plots: [&PlotResponse; 2], colors: &Colors) {
+        self.readout.clear();
+        let hovered = plots.iter().enumerate().find_map(|(index, plot)| {
+            let at = plot.response.hover_pos()?;
+            plot.transform.area.contains(at).then_some((index, at))
+        });
+        let Some((part, pointer)) = hovered else {
+            return;
+        };
+        let differences = self.difference();
+        let place = |part: usize, index: usize| {
+            let value = match part {
+                0 => self.scale.apply(self.data.observed[index]),
+                _ => differences[index],
+            };
+            let at = self.data.two_theta[index];
+            (plots[part].transform).data_to_pixel(at, value)
+        };
+        let far = |index: &usize| place(part, *index).distance_sq(pointer);
+        let points = 0..self.data.two_theta.len();
+        let Some(index) = points.min_by(|a, b| far(a).total_cmp(&far(b))) else {
+            return;
+        };
+        self.readout = picture::read_reflection(&self.data, index);
+        for (part, plot) in plots.iter().enumerate() {
+            let painter = ui.painter().with_clip_rect(plot.transform.area);
+            painter.circle_stroke(place(part, index), 6.0, Stroke::new(1.5, colors.ink));
         }
     }
 

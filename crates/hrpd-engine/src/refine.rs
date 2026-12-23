@@ -8,7 +8,7 @@ use crate::fit::{Constraint, End, Hold, Point, Problem, Unknown};
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
 use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
-use crate::pattern::{Column, Intensities, Model};
+use crate::pattern::{Areas, Column, Intensities, Model};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
 use crate::terms::Condition;
@@ -751,8 +751,14 @@ fn refine(
     }
     let mut warnings = Vec::new();
     let mut patterns = Vec::new();
+    let mut first = named;
     for part in &stack.parts {
         let (model, local) = (&part.model, part.local(refined)?);
+        let areas = match &extracted {
+            None => Vec::new(),
+            Some(_) => model.extracted(&local, &Areas::new(&fit, first, &sigma, unit))?,
+        };
+        first += model.reflection_count();
         let mut found: Vec<String> = model.shape_warning(&local)?.into_iter().collect();
         found.extend(model.cautions(&local));
         found.extend(model.range_warnings());
@@ -825,6 +831,7 @@ fn refine(
             fractions,
             textures,
             phases: model.phases(&local)?,
+            extracted: areas,
             calculated: calculated.to_vec(),
             background: background.to_vec(),
         });

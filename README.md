@@ -13,6 +13,8 @@ $hrpd rietveld examples/lab6.toml --calc fit.xy --data used.xy
 $hrpd lebail   examples/lab6-lebail.toml
 $hrpd rietveld examples/lab6.toml --save lab6.json   # a saved project is an input like a .toml
 $hrpd sequence lab6.json run/*.xye --table run.csv   # one model against file after file
+$hrpd search   examples/search.toml --save solved.json   # positions of the atoms from the intensities
+$hrpd rietveld solved.json --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
 scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
 scripts/validate-reference.sh <dir>  # physics terms against independent tables (local data)
@@ -45,6 +47,9 @@ except their scales; the radiation, instrument, background and excluded regions 
 A pattern of an energy-dispersive X-ray detector is made the same way and has its axis in keV: "Load energies…", or `load_data`
 with `energy_dispersive`, which needs only the angle of the detector. The spectrum of the beam and the absorption of the
 specimen are then set in the correction `energy_dispersive`.
+
+A list of integrated intensities is loaded with "Load a list of intensities…", or `load_data` with `intensity_list`. Its axis
+is the place in the list, from 1. A list, times or energies give way to angles with "Load data…" or `load_data`.
 
 A PCR file with moments needs the table of magnetic form factors (see below): "Choose table…" in the window's form for a PCR file,
 `magnetic_form_factors` in `import_model`.
@@ -463,16 +468,64 @@ input with `--start initial`. A file is accepted if its fit converged on a solut
 read, is recorded and the next one starts from the one before. The files are cut to the range of the input's
 data. The table is CSV and is written file by file.
 
+`hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
+group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not
+count, except that an atom on a special position stays on it. The stages of the input come first, as Le Bail fits, and
+the intensities of the last one are what the structure has to explain. Rigid bodies move as a whole, and a distance or
+angle inside one is searched only if it has limits.
+
+```toml
+[search]
+fixed = ["A/Pb/y"]                            # stay where they are
+limits = { "A/so4/theta" = [0, 90] }
+options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, contact_weight, same_within
+overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
+intensities = "list.int"                      # in place of those of the pattern
+[[search.contacts]]
+nearest = { atom = "S", to = ["O1", "O2"], number = 4, distance = 1.47, sigma = 0.05 }
+[[search.contacts]]
+apart = { atoms = ["Pb", "Pb"], least = 3.5, sigma = 0.1 }
+```
+
+A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins and λ/2
+but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need
+`intensities`.
+
+With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the
+Fortran format of h, k, l, value and σ, and a line with the wavelength, 0 for |F|² or 1 for |F|, and 0 for a crystal or 2
+for a powder. An input with such a file needs no `[data]`, but then there is nothing to save. A saved project has no `[search]`; `--settings FILE`
+gives its fields.
+
+Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
+one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,
+as one step of the history, and the phase gets the scale that fits. `nearest` contacts become restraints, in place of those
+of a solution taken before; your own stay, unless they are of the same distance. What the Le Bail stages refined of the
+cell, the zero and the displacement comes along. The positions stay fixed until a stage frees them:
+`hrpd rietveld solved.json --stages FILE` takes a TOML file with only `[[stage]]`.
+
+Over MCP `search` starts it and `take_solution` takes a solution over. The stages are not run there: do that with `refine`
+first, else the intensities come from a profile that does not fit. `open_project` returns the `[search]` of an input as the
+arguments for the tool, and in the window it fills the form. Both need an input with `[data]`.
+
+The solutions of a search are kept until the next search, so the second can be taken after the first was refined. A saved
+project does not have them: take over what you want to keep, `list_snapshots` and the tab History lead back to it.
+
+The curves of a Le Bail fit are kept until a later refinement makes a snapshot. One that is cancelled or does not
+converge leaves them.
+
+In the window the tab Search does the same: choose phase and pattern and start it. It draws each solution and warns when
+one run alone found the best. The solution is one step in the tab History, and a button then frees its positions.
+
 A saved project is JSON with the data, the CIF texts and the whole history. It has a format version, and one from a
 newer version is refused. Saving replaces the old file only when the new one is complete.
 
-A program on top of `hrpd-project` sends `Command`s, which serde reads and writes, to `Project::execute`. `Refine`
-and `Sequence` start a job with progress and cancel, one at a time; every result names the snapshot it belongs to.
+A program on top of `hrpd-project` sends `Command`s, which serde reads and writes, to `Project::execute`. `Refine`,
+`Sequence` and `Search` start a job with progress and cancel, one at a time; every result names the snapshot it belongs to.
 
 Rebin mythen-reduce data to 0.010° before refining: at 0.003° neighbouring bins of a merged 4B pattern
 correlate by 0.4 and the esds are too small by a factor of about 1.3; at 0.010° the correlation is 0.07.
 
-Exit code 0 is converged (of a sequence: every file accepted), 2 is any other refinement status, 1 is an error. A converged fit also
+Exit code 0 is converged (of a sequence: every file accepted; of a search: the best solution found more than once), 2 is any other refinement status, 1 is an error. A converged fit also
 ends with 2 and `NOT A SOLUTION` when the peaks leave more than half of the misfit of the bare
 background: the cell, the zero or the structure is wrong. `unexplained` prints that share.
 

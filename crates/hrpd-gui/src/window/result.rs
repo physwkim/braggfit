@@ -37,21 +37,27 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
         );
         let snapshot = judged.revision.map_or("none".into(), |r| r.to_string());
         fact(ui, desk.colors, "snapshot", &snapshot);
+        let lists = judged
+            .patterns
+            .iter()
+            .filter(|p| p.r_of_f_percent.is_some());
+        let lists = lists.count();
         Grid::new("factors")
             .striped(true)
             .spacing([14.0, 4.0])
             .show(ui, |ui| {
-                for text in ["", "Rwp %", "Rp %", "Rexp %", "χ²", "points", "refined"] {
+                let common = ["", "Rwp %", "Rp %", "Rexp %", "χ²", "points", "refined"];
+                for text in common.into_iter().chain((lists > 0).then_some("R(F) %")) {
                     ui.label(colored(text, desk.colors.muted));
                 }
                 ui.end_row();
                 let one = judged.patterns.len() == 1;
-                let all = std::iter::once(("all", &judged.factors)).filter(|_| !one);
+                let all = std::iter::once(("all", &judged.factors, None)).filter(|_| !one);
                 let each = judged
                     .patterns
                     .iter()
-                    .map(|p| (p.name.as_str(), &p.factors));
-                for (name, factors) in all.chain(each) {
+                    .map(|p| (p.name.as_str(), &p.factors, p.r_of_f_percent));
+                for (name, factors, of_f) in all.chain(each) {
                     ui.label(name);
                     for value in [
                         factors.rwp_percent,
@@ -63,9 +69,16 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
                     }
                     ui.label(factors.points.to_string());
                     ui.label(factors.free.to_string());
+                    if let Some(of_f) = of_f {
+                        ui.label(format!("{of_f:.2}"));
+                    }
                     ui.end_row();
                 }
             });
+        if lists > 0 {
+            let text = "Rwp and Rp of a list are wR(F²) and R(F²).";
+            ui.label(colored(text, desk.colors.muted));
+        }
         let mixed = judged
             .patterns
             .iter()
@@ -96,6 +109,10 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
                         Some(_) => format!("± {}", cells::uncertainty(value.esd)),
                         None => String::new(),
                     });
+                    if !value.held_by.is_empty() {
+                        let held = format!("held by {}", value.held_by.join("; "));
+                        ui.label(super::desk::colored(held, desk.colors.warning));
+                    }
                     ui.end_row();
                 }
             });
@@ -117,7 +134,10 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
         for region in &judged.worst_regions {
             ui.horizontal(|ui| {
                 let ends = [region.from, region.to].map(|end| (end * 100.0).round() / 100.0);
-                let text = region.axis.range(ends);
+                let text = match &region.reflection {
+                    Some(name) => format!("{} {name}", region.axis.named(region.from)),
+                    None => region.axis.range(ends),
+                };
                 if ui.link(text).on_hover_text("Show it").clicked() {
                     wanted = Some((region.pattern.clone(), region.from, region.to));
                 }

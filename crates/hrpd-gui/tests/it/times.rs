@@ -69,7 +69,8 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
         screen.settle();
         of_times(&screen);
         screen.picture("times-model");
-        screen.reach("Remove time of flight");
+        assert!(!screen.sees("Remove time of flight"));
+        screen.reach("absorption pattern: correction 1/time_of_flight/absorption kind");
         screen.settle();
         of_times(&screen);
         screen.picture("times-bank");

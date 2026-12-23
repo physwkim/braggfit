@@ -12,12 +12,13 @@ use hrpd_project::{Command, Method};
 use crate::common::{folder, many_phases, project, save, two_patterns};
 use crate::screen::{SIZES, Screen};
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Parameters, "parameters"),
     (Tab::Model, "model"),
     (Tab::Result, "result"),
     (Tab::History, "history"),
     (Tab::Sequence, "sequence"),
+    (Tab::Search, "search"),
     (Tab::Ai, "ai"),
 ];
 

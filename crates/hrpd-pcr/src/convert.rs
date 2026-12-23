@@ -10,6 +10,7 @@ mod magnetic;
 mod peaks;
 mod restraints;
 mod rigid;
+mod shubnikov;
 mod superspace;
 mod symmetry;
 
@@ -31,7 +32,7 @@ use crate::text::{At, Issue, Number};
 use anisotropy::{Crystal, anisotropy};
 use links::{Links, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic};
-use restraints::restraints;
+use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
 use superspace::superspace;
 use symmetry::{centred_triclinic, closure, own_group};
@@ -312,6 +313,8 @@ fn files(
         };
         log.note(pcr.control.line, "NPATT", reason);
     }
+    let listed = shubnikov::listed(pcr, log);
+    let pcr = listed.as_ref().unwrap_or(pcr);
     let apart = images::apart(pcr, log);
     let pcr = apart.as_ref().unwrap_or(pcr);
     let scopes: Vec<String> = match chosen.len() {
@@ -700,8 +703,9 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
         log.drop(command.line, "command", format!("{:?}", command.item));
     }
     let shifts = pattern.shifts;
-    if shifts.lambda.item.is_refined() {
-        log.drop(shifts.lambda.line, "Lambda", "wavelengths are not refined");
+    if pattern.flight.is_some() && shifts.lambda.item.is_refined() {
+        let reason = "a time of flight has no wavelength to refine";
+        log.drop(shifts.lambda.line, "Lambda", reason);
     }
     let range = pattern.range;
     if range.item.sent0.get() > range.item.min.get().max(0.0) {
@@ -845,7 +849,12 @@ fn optics(
 ) -> Option<f64> {
     let pattern = setting.pattern;
     let At { line, item: optics } = pattern.optics;
-    let [first, second, ratio] = [optics.lambda1, optics.lambda2, optics.ratio].map(Number::get);
+    let [mut first, second, ratio] =
+        [optics.lambda1, optics.lambda2, optics.ratio].map(Number::get);
+    let lambda = pattern.shifts.lambda;
+    if lambda.item.is_refined() && lambda.item.value.get() > 0.0 {
+        first = lambda.item.value.get();
+    }
     let res = pattern.control.item.res;
     if setting.has_second_widths() && res != 0 {
         let reason = "a second wavelength with widths of its own besides a resolution file";
@@ -874,9 +883,20 @@ fn optics(
         }
         toml.push_str(" }\n");
     }
+    let shifts = pattern.shifts;
+    if links.refines(lambda) {
+        toml.push_str("refine_wavelength = true\n");
+        links.set("pattern/wavelength", first);
+        let unit = Unit::meeting(1.0, lambda.item.value.get(), first);
+        links.refine("pattern/wavelength", lambda, unit, log);
+        if split {
+            let reason = "the second wavelength moves with the first, at a constant ratio; the \
+                          program would keep it";
+            log.note(lambda.line, "Lambda", reason);
+        }
+    }
     peaks::axial(setting, toml, links, log);
 
-    let shifts = pattern.shifts;
     links.set("pattern/zero", shifts.zero.item.value.get());
     links.refine("pattern/zero", shifts.zero, Unit::scale(1.0), log);
     let radius = options.radius_mm.unwrap_or(DEFAULT_RADIUS);
@@ -890,7 +910,8 @@ fn optics(
         }
     };
     let [offset, depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !setting.is_round());
-    let mu_r = optics.mu_r.get();
+    // The sign chooses between two formulas for the same cylinder.
+    let mu_r = optics.mu_r.get().abs();
     let mut constant = 1.0;
     let given = pattern.microabsorption;
     let mut rough = given.filter(|m| [m.p0, m.cp].into_iter().any(is_active));
@@ -944,7 +965,7 @@ fn optics(
     }
 
     let other = optics.second_mu_r.get();
-    if split && other != 0.0 && other != mu_r {
+    if split && other != 0.0 && other.abs() != mu_r {
         log.drop(
             line,
             "2nd-muR",
@@ -963,8 +984,13 @@ fn optics(
         log.note(
             line,
             "muR",
-            "absorption is integrated over the cylinder, not taken from a polynomial; above 1 the \
-             two give different intensities",
+            if optics.mu_r.get() < 0.0 {
+                "is negative: this is the absorption of a cylinder by another formula, here the \
+                 integral over the cylinder"
+            } else {
+                "absorption is integrated over the cylinder, not taken from a polynomial; above 1 \
+                 the two give different intensities"
+            },
         );
         if depth {
             log.drop(
@@ -973,8 +999,6 @@ fn optics(
                 "transparency of a flat plate besides the absorption of a cylinder",
             );
         }
-    } else if mu_r < 0.0 {
-        log.fatal(line, "muR", "is negative");
     } else if depth || rough.is_some() {
         writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
     }
@@ -1298,9 +1322,9 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     }
     if let Some(extra) = phase.extra {
         let item = extra.item;
-        let labels = ["Hel", "Mom", "Ter", "N_Domains"];
-        for text in set(&labels, &[item.hel, item.mom, item.ter, item.domains]) {
-            log.drop(extra.line, "Hel Mom Ter N_Domains", text);
+        let labels = ["Hel", "Ter", "N_Domains"];
+        for text in set(&labels, &[item.hel, item.ter, item.domains]) {
+            log.drop(extra.line, "Hel Ter N_Domains", text);
         }
     }
     let orientation = contribution.orientation;
@@ -1466,6 +1490,7 @@ struct Structure {
     tables: Vec<String>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
+    sizes: Vec<Option<magnetic::Length>>,
 }
 
 fn structure(
@@ -1483,6 +1508,13 @@ fn structure(
         name,
         ..
     } = member;
+    let control = &phase.control;
+    let moments = matches!(control.item.jbt.abs(), 1 | 5 | 7 | 10);
+    if control.item.nvk != 0 && !moments {
+        let reason =
+            "the satellites of a phase without moments; only a magnetic structure has them";
+        log.drop(control.line, "Nvk", reason);
+    }
     let symbol = &phase.space_group;
     let wave = phase.superspace.as_ref();
     let average = match wave.map(|wave| superspace::average(wave, &symbol.item)) {
@@ -1653,6 +1685,7 @@ fn structure(
     let mut labels = Vec::new();
     let mut tables = Vec::new();
     let mut magnetic = String::new();
+    let mut sizes = Vec::new();
     if !phase.atoms.is_empty() && (lebail || listed(phase).is_some()) {
         let reason = "are not used in profile matching";
         log.note(phase.control.line, "atoms", reason);
@@ -1699,6 +1732,7 @@ fn structure(
             labels,
             tables,
             magnetic,
+            sizes,
         } = atoms(
             setting,
             member,
@@ -1716,17 +1750,21 @@ fn structure(
         labels,
         tables,
         magnetic,
+        sizes,
     };
     let is_unweighted = setting.pattern.control.item.iwg == 2;
-    if let Some(first) = phase.restraints.first().filter(|_| is_unweighted) {
+    let first = phase.restraints.first().or(phase.sizes.first());
+    if let Some(first) = first.filter(|_| is_unweighted) {
         let reason = "restraints with unit weights";
         log.drop(first.line, "restraints", reason);
     } else if !lebail {
-        if let Some(first) = phase.restraints.first() {
+        if let Some(first) = first {
             let reason = "the program multiplies their weight by its χ²; sigma is as written";
             log.note(first.line, "restraints", reason);
         }
         let own = restraints(phase, name, group, &structure, log);
+        structure.tables.extend(own);
+        let own = restraints_of_moments(phase, name, &structure.sizes, log);
         structure.tables.extend(own);
     }
     Some(structure)
@@ -1929,6 +1967,7 @@ struct Sites {
     tables: Vec<String>,
     /// `[phase.magnetic]`, or empty.
     magnetic: String,
+    sizes: Vec<Option<magnetic::Length>>,
 }
 
 /// The sites, into the CIF and as parameters.
@@ -2263,11 +2302,13 @@ fn atoms(
     }
     // On rhombohedral axes the program's |F|² is that of the hexagonal cell.
     let points = if rhombohedral { 3.0 } else { 1.0 };
+    let (magnetic, sizes) = moments.map_or_else(Default::default, |m| (m.toml, m.sizes));
     Some(Sites {
         intensity: (unit * points * centre).powi(2),
         labels,
         tables,
-        magnetic: moments.map_or_else(String::new, |moments| moments.toml),
+        magnetic,
+        sizes,
     })
 }
 

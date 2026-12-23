@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use hrpd_engine::Phase;
+use hrpd_engine::{Extracted, Phase, esd_of_sum};
 use serde::{Deserialize, Serialize};
 
 use crate::{SearchError, input, upstream};
@@ -22,31 +22,81 @@ pub struct Observed {
     pub sigma: f64,
 }
 
-/// A reflection as a Le Bail or Pawley fit leaves it.
+/// How the areas of a Le Bail fit become observations.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Peak {
-    pub reflection: Reflection,
-    /// 2θ or whatever the pattern is a function of, and the FWHM in the same unit.
-    pub position: f64,
-    pub width: f64,
-    pub area: f64,
-    pub sigma: f64,
+#[serde(default, deny_unknown_fields)]
+pub struct Overlap {
+    /// Reflections nearer to the next one than this times their mean width count as one.
+    pub within: f64,
+    /// Added to the esd, relative to the area: the model of the search has errors that the
+    /// counts do not know of, such as the displacements.
+    pub error: f64,
 }
 
-/// Adds up peaks that are nearer to the next one than `within` times their mean width: how much
-/// of the sum belongs to which, the pattern does not say.
-#[must_use]
-pub fn group(peaks: &[Peak], within: f64) -> Vec<Observed> {
-    let mut sorted = peaks.to_vec();
-    sorted.sort_by(|a, b| a.position.total_cmp(&b.position));
-    let near = |a: &Peak, b: &Peak| b.position - a.position <= within * 0.5 * (a.width + b.width);
-    (sorted.chunk_by(near))
-        .map(|chunk| Observed {
-            reflections: chunk.iter().map(|peak| peak.reflection).collect(),
-            value: chunk.iter().map(|peak| peak.area).sum(),
-            sigma: (chunk.iter().map(|peak| peak.sigma.powi(2)).sum::<f64>()).sqrt(),
+impl Default for Overlap {
+    fn default() -> Self {
+        Self {
+            within: 0.7,
+            error: 0.03,
+        }
+    }
+}
+
+/// The observations that a Le Bail fit gives of one of its phases. How much of the sum of
+/// reflections that overlap belongs to which, the pattern does not say; such a sum with a
+/// reflection of another phase is left out.
+pub fn group(
+    list: &[Extracted],
+    phase: &str,
+    overlap: Overlap,
+) -> Result<Vec<Observed>, SearchError> {
+    let Overlap { within, error } = overlap;
+    if !(within >= 0.0 && error >= 0.0 && within.is_finite() && error.is_finite()) {
+        return Err(input(
+            "the overlap and the error of the areas must be numbers from zero on",
+        ));
+    }
+    let mut sorted: Vec<usize> = (0..list.len()).collect();
+    sorted.sort_by(|&a, &b| list[a].position.total_cmp(&list[b].position));
+    let near = |&a: &usize, &b: &usize| {
+        let (a, b) = (&list[a], &list[b]);
+        b.position - a.position <= within * 0.5 * (a.width + b.width)
+    };
+    let own = |chunk: &&[usize]| chunk.iter().all(|&i| list[i].phase == phase);
+    let observed: Vec<Observed> = (sorted.chunk_by(near).filter(own))
+        .map(|chunk| {
+            let value: f64 = chunk.iter().map(|&i| list[i].area).sum();
+            let esd = esd_of_sum(list, chunk).ok_or_else(|| {
+                input(format!(
+                    "the fit gives no esd of the areas of {phase} at {:.3}",
+                    list[chunk[0]].position
+                ))
+            })?;
+            let reflections = chunk.iter().map(|&i| {
+                let hkl = list[i].hkl.map(f64::round);
+                if hkl != list[i].hkl {
+                    return Err(input(format!(
+                        "{phase} has satellites, which the search does not calculate"
+                    )));
+                }
+                Ok(Reflection {
+                    hkl: hkl.map(|h| h as i32),
+                    factor: list[i].factor,
+                })
+            });
+            Ok(Observed {
+                reflections: reflections.collect::<Result<_, _>>()?,
+                value,
+                sigma: esd.hypot(error * value),
+            })
         })
-        .collect()
+        .collect::<Result<_, SearchError>>()?;
+    match observed[..] {
+        [] => Err(input(format!(
+            "the fit has no reflection that is of {phase} alone"
+        ))),
+        _ => Ok(observed),
+    }
 }
 
 /// The widths of the integer and real fields of a Fortran format such as `(3i4,2f10.2,i4,3f8.4)`.

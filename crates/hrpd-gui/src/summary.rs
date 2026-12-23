@@ -41,6 +41,9 @@ pub fn summary(judged: Option<&Result<Judged, String>>) -> Summary {
 }
 
 pub fn progress(job: &JobStatus) -> String {
+    if job.run_count > 0 && !job.runs.is_empty() {
+        return format!("{} of {} runs done", job.runs.len(), job.run_count);
+    }
     let mut text = match job.file_count {
         0 => String::new(),
         count => format!("file {} of {count}, ", (job.files.len() + 1).min(count)),

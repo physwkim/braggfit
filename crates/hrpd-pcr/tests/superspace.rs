@@ -24,6 +24,8 @@ struct Phase {
     harmonics: &'static [i32],
     limit: f64,
     size_model: &'static str,
+    /// LorSiz.
+    long: f64,
     atoms: String,
 }
 
@@ -36,6 +38,7 @@ impl Default for Phase {
             harmonics: &[1],
             limit: 1.0,
             size_model: "0",
+            long: 0.0,
             atoms: atom([0.0; 3], "1.5 41.0", &[]),
         }
     }
@@ -67,10 +70,13 @@ impl Phase {
             .replace("90.000000 102.000000  90.000000", "90.0 90.0 120.0")
             .replace("5.200000   7.400000", "5.200000   5.200000");
         let mut lines: Vec<String> = profile.lines().map(String::from).collect();
-        lines[2] = format!("0.04 -0.03 0.05 0.05 0.04 0.0 0.0 {}", self.size_model);
+        lines[2] = format!(
+            "0.04 -0.03 0.05 0.05 0.04 0.0 {} {}",
+            self.long, self.size_model
+        );
         let harmonics: String = self.harmonics.iter().map(|n| format!(" {n}\n")).collect();
         let broadening = match self.size_model {
-            "8" if self.harmonics.len() > 1 => " 3.5\n 0.0\n",
+            "8" if self.harmonics.len() > 1 => " 3.5\n 51.0\n",
             _ => "",
         };
         let text = format!(
@@ -195,6 +201,39 @@ fn mean_and_wave_of_a_threefold_axis() {
         }
         assert_eq!(free(&project), expected);
     }
+}
+
+#[test]
+fn every_harmonic_has_its_width() {
+    let given = |harmonics, size_model, long| {
+        let project = Phase {
+            harmonics,
+            size_model,
+            long,
+            atoms: atom([0.0; 3], "1.5 0.0", &[TURNING[0]]),
+            ..Phase::default()
+        }
+        .project();
+        let phase = &project["phase"].as_array().unwrap()[1];
+        let on = phase.get("satellite_widths").and_then(|on| on.as_bool());
+        let parameter = |i: usize| {
+            let own = project["parameters"].get(format!("Moments/satellite_size{i}"))?;
+            let refined = own.get("refine").and_then(|r| r.as_bool()) == Some(true);
+            Some((own["value"].as_float().unwrap(), refined))
+        };
+        (on, [parameter(1), parameter(2), parameter(3)])
+    };
+    let third = Some((3.5, true));
+    assert_eq!(
+        given(&[1, 3], "8", 1.4),
+        (Some(true), [Some((1.4, false)), None, third])
+    );
+    assert_eq!(given(&[1, 3], "8", 0.0), (Some(true), [None, None, third]));
+    assert_eq!(
+        given(&[1], "8", 1.4),
+        (Some(true), [Some((1.4, false)), None, None])
+    );
+    assert_eq!(given(&[1], "8", 0.0), (None, [None; 3]));
 }
 
 /// A body centring that shifts the wave by half a turn as well, on a site it moves elsewhere.
@@ -365,14 +404,6 @@ fn what_has_no_counterpart_is_refused() {
             ..Phase::default()
         },
         "not a harmonic",
-    );
-    refused(
-        Phase {
-            harmonics: &[1, 3],
-            size_model: "8",
-            ..Phase::default()
-        },
-        "satellites of a higher harmonic",
     );
     let spoilt = |old: &str, new: &str| {
         let text = Phase::default().text();

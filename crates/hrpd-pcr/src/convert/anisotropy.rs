@@ -621,7 +621,6 @@ impl Crystal {
             let name = format!("{owner}/strain{}_{}", i + 1, j + 1);
             set(name, by, sign(i) * sign(j));
         }
-        links.set(format!("{owner}/strain_mixing"), 0.0);
         let component = |form: &Form| {
             let form = ["200", "020", "002", "011", "101", "110"]
                 .map(|p| form.get(&powers(p)).copied().unwrap_or(0.0));
@@ -794,6 +793,7 @@ fn shifts(
         1 | -1 => {
             let axis = reader.plain(1)[0];
             let param = first[0];
+            idle(&first[1..], SHIFTS, log);
             if !is_active(param) {
                 return None;
             }
@@ -836,6 +836,7 @@ fn shifts(
             Some(format!("shifts = [{{ {} }}]", rule.toml()))
         }
         _ => {
+            idle(first, SHIFTS, log);
             let class = model.signum() * (model.abs() - 100);
             let (Some(two), Some(four)) = (quadratic(class), quartic(class)) else {
                 return refuse(&format!("model {model}"), log);
@@ -859,6 +860,15 @@ fn shifts(
 }
 
 const SIZE: &str = "hkl-dependent size";
+const SHIFTS: &str = "Shift1 to Shift3";
+const STRAINS: &str = "Str1 to Str3";
+
+fn idle(params: &[Param], item: &'static str, log: &mut Log) {
+    if let Some(param) = active(params) {
+        let reason = "those that the model does not use have no effect and are left out";
+        log.note(param.line, item, reason);
+    }
+}
 
 /// The whole of a size is Lorentzian; the engine's value is the program's SZ then.
 fn size(
@@ -939,6 +949,7 @@ fn size(
             entry("", &format!(", extra = [{}]", rules.join(", ")), links)
         }
         15..=22 => {
+            idle(&[general], "LorSiz", log);
             let (order, labels) = harmonics(model)?;
             let params = reader.coded(match model {
                 22 => 6,
@@ -971,6 +982,20 @@ fn size(
                 links.refine(&name, param, Unit::scale(factor), log);
             }
             entry(&format!(", shape = {{ harmonics = {order} }}"), "", links)
+        }
+        8 if member.phase.superspace.is_some() => {
+            let superspace = member.phase.superspace.as_ref()?;
+            let own = superspace.harmonics.iter();
+            let widths = std::iter::once(general).chain(superspace.broadening.iter().copied());
+            let widths = own.zip(widths).filter(|(_, width)| is_active(*width));
+            let mut any = None;
+            for (harmonic, width) in widths {
+                let name = format!("{owner}/satellite_size{}", harmonic.item.unsigned_abs());
+                links.set(&name, value(width));
+                links.refine(&name, width, Unit::scale(1.0), log);
+                any = Some("satellite_widths = true".to_string());
+            }
+            any
         }
         _ => {
             is_active(general).then_some(())?;
@@ -1014,7 +1039,22 @@ fn general_size(
     None
 }
 
-/// The widths of a strain by the program are Gaussian but for a share in the quartic models.
+fn share(reader: &mut Reader, owner: &str, links: &mut Links, log: &mut Log) {
+    let name = format!("{owner}/strain_mixing");
+    links.set(&name, 0.0);
+    if let Some(Block::Pairs(share)) = reader.blocks.clone().next() {
+        reader.blocks.next();
+        let given = value(share[0]);
+        let held = given.clamp(0.0, 1.0);
+        if held != given {
+            let reason = format!("{given} is not a share; {held} takes its place");
+            log.drop(share[0].line, "Lorentzian strain", reason);
+        }
+        links.set(&name, held);
+        links.refine(&name, share[0], Unit::scale(1.0), log);
+    }
+}
+
 fn strain(
     reader: &mut Reader,
     crystal: &Crystal,
@@ -1036,33 +1076,31 @@ fn strain(
     let forms = |list, params: &[Param], links: &mut Links, log: &mut Log| {
         crystal.forms(&format!("{owner}/s"), list, params, links, log)
     };
+    if kind == 2 && model != 0 {
+        active(&three)?;
+        let reason = "Str 2 with a strain model: the manual does not give the law of the program";
+        return refuse(reason, log);
+    }
+    if kind != 0 {
+        idle(&three, STRAINS, log);
+    }
     if matches!(kind, 1 | -1) && model != 0 {
-        let list = quartic(model)?;
+        let Some(list) = quartic(model) else {
+            return refuse(&format!("strain model {model}"), log);
+        };
         let params = reader.coded(list.len());
         active(&params)?;
         if let Err(reason) = forms(list, &params, links, log) {
             return refuse(reason, log);
         }
-        let name = format!("{owner}/strain_mixing");
-        links.set(&name, 0.0);
-        if let Some(Block::Pairs(share)) = reader.blocks.clone().next() {
-            reader.blocks.next();
-            let given = value(share[0]);
-            let held = given.clamp(0.0, 1.0);
-            if held != given {
-                let reason = format!("{given} is not a share; {held} takes its place");
-                log.drop(share[0].line, "Lorentzian strain", reason);
-            }
-            links.set(&name, held);
-            links.refine(&name, share[0], Unit::scale(1.0), log);
-        }
+        share(reader, owner, links, log);
         return entry;
     }
     if kind == 0 {
         let param = active(&three)?;
         if model == 0 {
             let reason = "have no effect without a model and are left out";
-            log.note(param.line, "Str1 to Str3", reason);
+            log.note(param.line, STRAINS, reason);
             return None;
         }
         let mut params = three.to_vec();
@@ -1071,18 +1109,24 @@ fn strain(
         } else if model > 8 {
             params.extend(reader.coded(5));
         }
+        match model {
+            1 | 2 => idle(&three[1..], STRAINS, log),
+            10 => idle(&params[6..], "Str7 and Str8", log),
+            _ => {}
+        }
         let Some(correlated) = covariance(model, crystal.lengths) else {
             return refuse(&format!("strain model {model}"), log);
         };
         let own = crystal.correlated(owner, &correlated, &params, links, log);
         if own.is_some() {
+            share(reader, owner, links, log);
             return own;
         }
         let terms = correlated.products();
         if let Err(reason) = crystal.products(&format!("{owner}/s"), &terms, &params, links, log) {
             return refuse(reason, log);
         }
-        links.set(format!("{owner}/strain_mixing"), 0.0);
+        share(reader, owner, links, log);
         return entry;
     }
     None

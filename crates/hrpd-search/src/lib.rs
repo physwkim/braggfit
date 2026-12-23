@@ -12,7 +12,7 @@ mod scattering;
 
 pub use anneal::{Options, Report, Run, Solution, search};
 pub use contacts::Contact;
-pub use data::{Observed, Peak, Reflection, group, read_intensities};
+pub use data::{Observed, Overlap, Reflection, group, read_intensities};
 pub use problem::{Problem, positions};
 
 #[derive(Debug, thiserror::Error)]

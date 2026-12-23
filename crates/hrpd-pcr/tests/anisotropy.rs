@@ -432,6 +432,26 @@ fn strain_with_one_parameter() {
 }
 
 #[test]
+fn a_strain_model_has_its_lorentzian_share() {
+    let extra = "0 -1 0 0 0\n0 0 0 0 0\n0.3 201\n";
+    for (group, b, strain, lines, route) in [
+        (
+            ORTHORHOMBIC,
+            5.0,
+            "8 0 0 2",
+            "0.3 201\n",
+            "correlated_strain",
+        ),
+        (TETRAGONAL, 4.0, "1 1 0 11", extra, "strain"),
+    ] {
+        let (phase, p, _) = strained_phase(group, b, strain, "191 191 0", lines);
+        assert!(phase.contains_key(route), "{group}");
+        check(&p, "strain_mixing", 0.3);
+        assert!(is_free(&p, "strain_mixing"));
+    }
+}
+
+#[test]
 fn strain_by_deviations_without_the_symmetry_of_the_group() {
     // S/8 as a standard deviation of a*² and one of b*² opposite to it.
     let extra = "0 -1 0 0 0\n0 0 0 0 0\n0 0\n";
@@ -528,4 +548,185 @@ fn strain_of_a_monoclinic_reciprocal_metric() {
     ] {
         check(&p, name, value);
     }
+}
+
+/// Every kind of term, the values of its lines and the line that names its model.
+#[derive(Clone, Copy)]
+struct Models {
+    str: i32,
+    strain: i32,
+    size: i32,
+    shift: Option<i32>,
+}
+
+struct Written {
+    text: String,
+    /// For each value its line and the line of its model.
+    lines: Vec<[usize; 2]>,
+}
+
+fn written(models: Models, group: &str, cell: &str, changed: Option<usize>) -> Written {
+    let Models {
+        str,
+        strain,
+        size,
+        shift,
+    } = models;
+    let at = TEXT.find("P 63 m c").unwrap();
+    let (cubic, own) = TEXT.split_at(at);
+    let line = "0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\n";
+    let end = cubic.rfind(line).unwrap();
+    let sol = i32::from(shift.is_some());
+    let more = format!("0.0 0.0 1.0 0 0 0 {str} 0 0.000 0 7 1\n0 0 0 {sol} 0 0 1 0 0 0 0 0 0 0\n");
+    let mut text = format!("{}{more}", &cubic[..end]);
+    let atoms = own.split_inclusive('\n').skip(1).take(4);
+    text.push_str(group);
+    text.push('\n');
+    text.extend(atoms);
+    let mut lines = Vec::new();
+    let mut put = |text: &mut String, count: usize, model: Option<usize>| -> (String, usize) {
+        let line = text.lines().count() + 1;
+        let values: Vec<String> = (0..count)
+            .map(|_| {
+                let more = if changed == Some(lines.len()) {
+                    0.1
+                } else {
+                    0.0
+                };
+                lines.push([line, model.unwrap_or(line)]);
+                format!("{:.2}", 0.2 + 0.01 * lines.len() as f64 + more)
+            })
+            .collect();
+        (values.join(" "), line)
+    };
+    let zeros = |count: usize| format!("{}\n", vec!["0"; count].join(" "));
+    let (values, strain_line) = put(&mut text, 3, None);
+    text += &format!("3.0E-04 0 0 {values} {strain}\n{}", zeros(6));
+    let (values, size_line) = put(&mut text, 2, None);
+    text += &format!("0.012 -0.01 0.009 0.05 0.04 {values} {size}\n{}", zeros(7));
+    text += &format!("{cell}\n{}0.9 0 0 0 0 0 0.02 0.03\n{}", zeros(6), zeros(8));
+
+    let mut blocks = |text: &mut String, counts: &[usize], model: usize| {
+        for &count in counts {
+            let (values, _) = put(text, count, Some(model));
+            *text += &format!("{values}\n{}", zeros(count));
+        }
+    };
+    if let Some(shift) = shift {
+        let line = text.lines().count() + 1;
+        let at = text.len();
+        blocks(&mut text, &[3], line);
+        let end = at + text[at..].find('\n').unwrap();
+        text.insert_str(end, &format!(" {shift}"));
+        let counts: &[usize] = match shift {
+            101 => &[6, 5, 5, 5],
+            102 | -102 => &[4, 5, 4],
+            103 => &[3, 6],
+            104..=107 => &[2, 4],
+            108..=112 => &[2, 3],
+            113 | 114 => &[1, 2],
+            _ => &[],
+        };
+        if matches!(shift, 1 | -1) {
+            text += "0 0 1\n";
+        }
+        blocks(&mut text, counts, line);
+    }
+    if matches!(size, 1 | -1) {
+        text += "0 0 1\n";
+    }
+    let counts: &[usize] = match size {
+        15 => &[6, 3],
+        16 => &[6, 1],
+        17 | 20 => &[5],
+        18 | 19 | 22 => &[6],
+        21 => &[6, 2],
+        _ => &[],
+    };
+    blocks(&mut text, counts, size_line);
+    if str == 0 && strain == 7 {
+        text += "0 0 1\n";
+    } else if str == 0 && strain > 8 {
+        blocks(&mut text, &[5], strain_line);
+    }
+    if matches!(str, -1 | 2 | 3) {
+        blocks(&mut text, &[6], size_line);
+    }
+    if matches!(str, 1 | -1) && strain != 0 {
+        let counts: &[usize] = match strain {
+            1 => &[5, 5, 5],
+            2 | -2 => &[5, 4],
+            3 => &[6],
+            4..=7 => &[4],
+            8..=12 => &[3],
+            13 | 14 => &[2],
+            _ => &[],
+        };
+        blocks(&mut text, counts, strain_line);
+    } else if matches!(str, 1 | 3) {
+        blocks(&mut text, &[6, 6], strain_line);
+    }
+    if strain != 0 || matches!(str, 1 | -1 | 3) {
+        let (value, _) = put(&mut text, 1, Some(strain_line));
+        text += &format!("{value} 0\n");
+    }
+    text += "20 100 1\n";
+    let text = with(&text, "      16    !Number", "      10    !Number");
+    Written { text, lines }
+}
+
+#[test]
+fn no_term_is_left_out_in_silence() {
+    let run = |text: &str| {
+        let pcr = Pcr::parse(text).unwrap();
+        let options = Options {
+            drop_unsupported: true,
+            ..Options::default()
+        };
+        let result = convert(&pcr.pcr, None, &options).unwrap();
+        let lines: Vec<usize> = result.notes.iter().map(|n| n.line).collect();
+        (result.files, lines)
+    };
+    let triclinic = ("P -1", "4 5 6 80 95 103");
+    let hexagonal = ("P 6/m m m", "3.25 3.25 5.2 90 90 120");
+    let mut all = Vec::new();
+    for str in [-1, 0, 1, 2, 3] {
+        for strain in (-2..=2).chain([5, 6, 7, 9, 10, 11, 13, 15]) {
+            all.push((str, strain, 0, None, triclinic));
+        }
+    }
+    all.extend([(0, 8, 0, None, hexagonal), (1, 9, 0, None, hexagonal)]);
+    all.extend([2, 3].map(|str| (str, 0, 1, None, hexagonal)));
+    let sizes = [-1, 0, 1, 8, 14, 15, 16, 20, 21, 22, 23];
+    all.extend(sizes.map(|size| (0, 0, size, None, hexagonal)));
+    all.extend([15, 16].map(|size| (0, 0, size, None, triclinic)));
+    for shift in [-102, -1, 0, 1, 2, 50, 101, 103, 108, 113, 115] {
+        all.push((0, 0, 0, Some(shift), hexagonal));
+    }
+    all.push((0, 0, 0, Some(101), triclinic));
+    let silent = |&(str, strain, size, shift, (group, cell)): &_| {
+        let models = Models {
+            str,
+            strain,
+            size,
+            shift,
+        };
+        let base = written(models, group, cell, None);
+        let (files, notes) = run(&base.text);
+        let is_silent = |&i: &usize| {
+            !base.lines[i].iter().any(|line| notes.contains(line))
+                && run(&written(models, group, cell, Some(i)).text).0 == files
+        };
+        let found: Vec<usize> = (0..base.lines.len()).filter(is_silent).collect();
+        let what = format!("{group}: Str {str}, strain {strain}, size {size}, shift {shift:?}");
+        (!found.is_empty()).then(|| format!("{what}: values {found:?}"))
+    };
+    let silent: Vec<String> = std::thread::scope(|scope| {
+        let parts = all.chunks(all.len().div_ceil(8));
+        let parts = parts.map(|part| scope.spawn(|| part.iter().filter_map(silent).collect()));
+        let parts: Vec<_> = parts.collect();
+        let found = parts.into_iter().map(|part| part.join().unwrap());
+        found.collect::<Vec<Vec<String>>>().concat()
+    });
+    assert!(silent.is_empty(), "{}", silent.join("\n"));
 }

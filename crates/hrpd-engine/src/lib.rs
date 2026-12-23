@@ -68,12 +68,13 @@ pub use magnetic::{
     MagneticSite, Moments, RadialTerm,
 };
 pub use model::{
-    Control, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation, Sampling, Setup,
-    Site, State, Status, Step, Texture, Value, Weighting,
+    Control, DEFAULT_U_ISO, Fitted, Fraction, Line, Outcome, Param, Params, Phase, Radiation,
+    Sampling, Setup, Site, State, Status, Step, Texture, Value, Weighting,
 };
 pub use modulated::{Harmonic, Modulated, ModulatedAtom, ModulatedMoment, Period};
 pub use neutron::ScatteringLength;
 pub use offset::Offset;
+pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, explain, initial_parameters, lebail, rietveld, shared,

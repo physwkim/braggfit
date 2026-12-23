@@ -1,6 +1,6 @@
 //! What the plots draw, from the curves of a snapshot.
 
-use hrpd_mcp::view::{Axis, Curves, Mark, MarkRow, Scattering};
+use hrpd_mcp::view::{self, Axis, Curves, Mark, MarkRow, Scattering};
 use hrpd_project::Snapshot;
 
 /// The reflections of each phase, in the order of their places.
@@ -14,6 +14,17 @@ pub struct Observed {
     pub observed: Vec<f64>,
     pub calculated: Option<Calculated>,
     pub excluded: Excluded,
+    pub list: Option<List>,
+}
+
+/// What the points are when they are the reflections of a list of intensities.
+#[derive(Clone, Debug, Default)]
+pub struct List {
+    pub numbers: Vec<f64>,
+    pub names: Vec<String>,
+    /// Whether the points stand at their calculated intensity on the scale of the plot, in the
+    /// place of `two_theta`, and not at their number.
+    pub against: bool,
 }
 
 /// What is in the data and not in the fit.
@@ -86,6 +97,9 @@ impl Observed {
             observed: data.intensity.clone(),
             calculated: None,
             excluded: Excluded::of(snapshot, pattern),
+            list: List::of(Axis::of(setup), &data.two_theta, || {
+                view::reflections(setup)
+            }),
         })
     }
 
@@ -100,7 +114,68 @@ impl Observed {
                 calculated: curves.calculated.clone(),
                 background: curves.background.clone(),
             }),
+            list: List::of(curves.axis, &curves.two_theta, || {
+                curves.reflections.clone()
+            }),
         }
+    }
+
+    /// A list of intensities has its observed ones against the calculated ones, where there are
+    /// any.
+    #[must_use]
+    pub fn against(mut self, scale: Scale) -> Self {
+        let (Some(curves), Some(list)) = (&mut self.calculated, &mut self.list) else {
+            return self;
+        };
+        let mut order: Vec<usize> = (0..curves.calculated.len()).collect();
+        order.sort_by(|a, b| curves.calculated[*a].total_cmp(&curves.calculated[*b]));
+        for values in [
+            &mut self.observed,
+            &mut curves.calculated,
+            &mut curves.background,
+            &mut curves.difference,
+            &mut list.numbers,
+        ] {
+            *values = order.iter().map(|i| values[*i]).collect();
+        }
+        list.names = (order.iter())
+            .map(|i| list.names.get(*i).cloned().unwrap_or_default())
+            .collect();
+        list.against = true;
+        self.two_theta = curves.calculated.iter().map(|v| scale.apply(*v)).collect();
+        self.excluded = Excluded::default();
+        self
+    }
+
+    pub fn is_against(&self) -> bool {
+        self.list.as_ref().is_some_and(|list| list.against)
+    }
+
+    /// From where to where the reflections with these numbers stand.
+    pub fn place_of(&self, from: f64, to: f64) -> (f64, f64) {
+        let Some(list) = self.list.as_ref().filter(|list| list.against) else {
+            return (from, to);
+        };
+        let numbers = list.numbers.iter().zip(&self.two_theta);
+        let inside = numbers.filter(|(number, _)| (from..=to).contains(number));
+        let ends = |(low, high): (f64, f64), at: &f64| (low.min(*at), high.max(*at));
+        let (low, high) = (inside.map(|(_, at)| at)).fold((f64::INFINITY, f64::NEG_INFINITY), ends);
+        let whole = (self.two_theta.iter()).fold((f64::INFINITY, f64::NEG_INFINITY), ends);
+        if low > high {
+            return whole;
+        }
+        let around = 0.05 * (whole.1 - whole.0);
+        (low - around, high + around)
+    }
+}
+
+impl List {
+    fn of(axis: Axis, numbers: &[f64], names: impl FnOnce() -> Vec<String>) -> Option<Self> {
+        (axis == Axis::Number).then(|| Self {
+            numbers: numbers.to_vec(),
+            names: names(),
+            against: false,
+        })
     }
 }
 
@@ -186,6 +261,23 @@ pub fn span<'a>(values: impl IntoIterator<Item = &'a f64>) -> Option<(f64, f64)>
 pub fn window(two_theta: &[f64], from: f64, to: f64) -> std::ops::Range<usize> {
     let start = two_theta.partition_point(|angle| *angle < from);
     start..two_theta.partition_point(|angle| *angle <= to).max(start)
+}
+
+/// The reflection of a list of number `index` in the picture.
+pub fn read_reflection(data: &Observed, index: usize) -> String {
+    let Some(list) = &data.list else {
+        return String::new();
+    };
+    let mut text = Axis::Number.named(list.numbers[index]);
+    if let Some(name) = list.names.get(index) {
+        text += &format!(" {name}");
+    }
+    text += &format!("   observed {:.2}", data.observed[index]);
+    if let Some(curves) = &data.calculated {
+        let [calculated, difference] = [&curves.calculated, &curves.difference].map(|v| v[index]);
+        text += &format!("   calculated {calculated:.2}   difference {difference:+.2}");
+    }
+    text
 }
 
 pub fn nearest(rows: &Rows, two_theta: f64) -> Option<(&MarkRow, &Mark)> {
@@ -303,6 +395,7 @@ mod tests {
                 observed: vec![20.0, 30.0],
                 regions: vec![[1.5, 3.5]],
             },
+            list: None,
         };
         let read = |angle| read(&data, &Vec::new(), None, angle);
         assert!(
@@ -311,6 +404,34 @@ mod tests {
             read(2.9)
         );
         assert!(read(3.6).ends_with("observed 40.0   calculated 41.0"));
+    }
+
+    #[test]
+    fn a_list_stands_at_its_calculated_intensities() {
+        let data = Observed {
+            axis: Axis::Number,
+            two_theta: vec![1.0, 2.0, 5.0],
+            observed: vec![90.0, 12.0, 26.0],
+            calculated: Some(Calculated {
+                calculated: vec![100.0, 9.0, 25.0],
+                background: vec![0.0; 3],
+                difference: vec![-10.0, 3.0, 1.0],
+            }),
+            excluded: Excluded::default(),
+            list: List::of(Axis::Number, &[1.0, 2.0, 5.0], || {
+                ["(1 0 0)", "(1 1 0)", "(2 0 0)"].map(String::from).to_vec()
+            }),
+        };
+        assert_eq!(data.place_of(2.0, 2.0), (2.0, 2.0));
+        let data = data.against(Scale::SquareRoot);
+        assert_eq!(data.two_theta, [3.0, 5.0, 10.0]);
+        assert_eq!(data.observed, [12.0, 26.0, 90.0]);
+        assert_eq!(
+            read_reflection(&data, 1),
+            "reflection 5 (2 0 0)   observed 26.00   calculated 25.00   difference +1.00"
+        );
+        let (from, to) = data.place_of(5.0, 5.0);
+        assert!((from - 4.65).abs() < 1.0e-9 && (to - 5.35).abs() < 1.0e-9);
     }
 
     #[test]

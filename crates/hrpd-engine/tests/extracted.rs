@@ -1,0 +1,237 @@
+use std::f64::consts::{PI, TAU};
+use std::path::Path;
+use std::sync::Arc;
+
+use hrpd_engine::{
+    Control, Extracted, Line, Params, Phase, Radiation, Sampling, Setup, State, Status, amplitudes,
+    calculate, esd_of_sum, initial_parameters, lebail, rietveld,
+};
+use hrpd_io::Pattern;
+
+const U: [(&str, f64); 2] = [("La", 0.0049), ("B", 0.0119)];
+const X: f64 = 0.1977;
+
+fn made(radiation: Radiation) -> (Setup, Params) {
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/LaB6.cif");
+    let two_theta: Vec<f64> = (0..11_000).map(|i| 18.0 + 0.01 * f64::from(i)).collect();
+    let mut phase = Phase::from_cif("g", &cif).unwrap();
+    phase.anomalous.table = radiation != Radiation::Neutron;
+    let mut setup = Setup {
+        data: Arc::new(Pattern {
+            intensity: vec![1.0; two_theta.len()],
+            sigma: Some(vec![1.0; two_theta.len()]),
+            two_theta,
+        }),
+        sampling: Sampling::Point,
+        weighting: None,
+        lines: vec![Line::sharp(1.5406)],
+        radiation,
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![phase],
+        background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 100,
+        terms: Vec::new(),
+    };
+    let mut truth = initial_parameters(&setup).unwrap();
+    for (name, value) in [
+        ("g/B/x", X),
+        ("g/La/uiso", U[0].1),
+        ("g/B/uiso", U[1].1),
+        ("pattern/W", 4.0e-3),
+        ("pattern/X", 0.02),
+        ("pattern/background/0", 100.0),
+    ] {
+        truth.get_mut(name).unwrap().value = value;
+    }
+    let scale = |params: &mut Params, value| params.get_mut("g/scale").unwrap().value = value;
+    scale(&mut truth, 1.0);
+    let height = |y: &[f64]| y.iter().fold(0.0f64, |a, b| a.max(*b));
+    let unit = height(&calculate(&setup, &truth).unwrap().calculated) - 100.0;
+    scale(&mut truth, 1.0e5 / unit);
+    let y = calculate(&setup, &truth).unwrap().calculated;
+    let data = Arc::make_mut(&mut setup.data);
+    data.sigma = Some(y.iter().map(|y| y.sqrt()).collect());
+    data.intensity = y;
+    (setup, truth)
+}
+
+fn extracted(setup: &Setup, params: &Params) -> Vec<Extracted> {
+    let mut start = params.clone();
+    start.get_mut("g/a").unwrap().state = State::Free {
+        min: None,
+        max: None,
+    };
+    let outcome = lebail(setup, &start, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    outcome.patterns.into_iter().next().unwrap().extracted
+}
+
+/// Reflections of the same h² + k² + l² lie on each other whatever the fit does.
+fn lines(list: &[Extracted]) -> Vec<Vec<usize>> {
+    let sum = |one: &Extracted| one.hkl.iter().map(|h| h * h).sum::<f64>();
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    for i in 0..list.len() {
+        match (lines.iter_mut()).find(|line| (sum(&list[line[0]]) - sum(&list[i])).abs() < 0.5) {
+            Some(line) => line.push(i),
+            None => lines.push(vec![i]),
+        }
+    }
+    lines
+}
+
+/// Pm-3m with La at 0, 0, 0 and B at x, ½, ½.
+fn square(setup: &Setup, one: &Extracted, a: f64) -> f64 {
+    let [h, k, l] = one.hkl;
+    let s = 0.5 * (h * h + k * k + l * l).sqrt() / a;
+    let found = amplitudes(setup, "g", &[s]).unwrap();
+    let sites = setup.phases[0].sites();
+    let half = |a: f64, b: f64| (PI * (a + b)).cos();
+    let mut total = [0.0; 2];
+    for (site, amplitude) in sites.iter().zip(&found.values[0]) {
+        let geometry = match site.label.as_str() {
+            "La" => 1.0,
+            _ => {
+                2.0 * ((TAU * h * X).cos() * half(k, l)
+                    + (TAU * k * X).cos() * half(h, l)
+                    + (TAU * l * X).cos() * half(h, k))
+            }
+        };
+        let u = U.iter().find(|(label, _)| *label == site.label).unwrap().1;
+        let debye = (-8.0 * PI * PI * u * s * s).exp();
+        for (total, part) in total.iter_mut().zip(amplitude) {
+            *total += site.occupancy * debye * geometry * part;
+        }
+    }
+    total[0] * total[0] + total[1] * total[1]
+}
+
+/// The list of a Le Bail fit and the amplitudes say the same as the pattern they came from.
+fn returns_the_structure_factors(radiation: Radiation) {
+    let (setup, truth) = made(radiation);
+    let list = extracted(&setup, &truth);
+    let a = truth["g/a"].value;
+    let lines = lines(&list);
+    assert!(lines.iter().any(|line| line.len() > 1));
+    let ratios: Vec<f64> = (lines.iter())
+        .map(|line| {
+            let area: f64 = line.iter().map(|&i| list[i].area).sum();
+            let model = line
+                .iter()
+                .map(|&i| list[i].factor * square(&setup, &list[i], a));
+            area / model.sum::<f64>()
+        })
+        .collect();
+    let mean = ratios.iter().sum::<f64>() / ratios.len() as f64;
+    for (line, ratio) in lines.iter().zip(&ratios) {
+        assert!(
+            (ratio / mean - 1.0).abs() < 1e-3,
+            "{:?}: {ratio} {mean}",
+            list[line[0]]
+        );
+    }
+}
+
+#[test]
+fn x_ray_areas_return_the_structure_factors() {
+    returns_the_structure_factors(Radiation::XRay { polarization: 0.5 });
+}
+
+#[test]
+fn neutron_areas_return_the_structure_factors() {
+    returns_the_structure_factors(Radiation::Neutron);
+}
+
+#[test]
+fn a_reflection_is_described_as_the_pattern_shows_it() {
+    let (setup, truth) = made(Radiation::Neutron);
+    let list = extracted(&setup, &truth);
+    let one = list
+        .iter()
+        .find(|one| one.hkl.iter().sum::<f64>() == 1.0)
+        .unwrap();
+    assert_eq!((one.phase.as_str(), one.multiplicity), ("g", 6));
+    let bragg = 2.0 * (1.5406 / (2.0 * truth["g/a"].value)).asin().to_degrees();
+    assert!((one.position - bragg).abs() < 1e-4);
+    let (y, x) = (&setup.data.intensity, &setup.data.two_theta);
+    let near = |i: &usize| (x[*i] - bragg).abs() < 1.0;
+    let top = (0..x.len())
+        .filter(near)
+        .map(|i| y[i] - 100.0)
+        .fold(0.0, f64::max);
+    let above = (0..x.len())
+        .filter(near)
+        .filter(|&i| y[i] - 100.0 > 0.5 * top);
+    let width = 0.01 * above.count() as f64;
+    assert!((one.width - width).abs() < 0.015, "{} {width}", one.width);
+}
+
+/// The esd of a line against one from repeated counting, and that of its parts against it.
+#[test]
+fn overlapping_reflections_have_an_esd_together() {
+    let (setup, truth) = made(Radiation::Neutron);
+    let list = extracted(&setup, &truth);
+    let lines = lines(&list);
+    let shared = lines.iter().find(|line| line.len() > 1).unwrap();
+    let together = esd_of_sum(&list, shared).unwrap();
+    let area: f64 = shared.iter().map(|&i| list[i].area).sum();
+    for &i in shared {
+        assert!(
+            list[i].esd.unwrap() > 5.0 * together,
+            "{together} {:?}",
+            list[i]
+        );
+    }
+    let alone = lines.iter().find(|line| line.len() == 1).unwrap()[0];
+    let expected = list[alone].area.sqrt();
+    let found = 10.0 * esd_of_sum(&list, &[alone]).unwrap();
+    assert!(together < 0.05 * area);
+    // Counts in steps of 0.01° add up to 100 times the area; the background and the fit of the
+    // shape cost the rest.
+    assert!(
+        (1.0..2.0).contains(&(found / expected)),
+        "{found} {expected}"
+    );
+}
+
+#[test]
+fn a_reflection_held_at_zero_has_the_esd_it_would_have_alone() {
+    let (mut setup, truth) = made(Radiation::Neutron);
+    let whole = extracted(&setup, &truth);
+    let weakest = |one: &&Extracted| one.hkl.iter().sum::<f64>() == 1.0;
+    let one = whole.iter().find(weakest).unwrap().clone();
+    let data = Arc::make_mut(&mut setup.data);
+    for (x, y) in data.two_theta.iter().zip(&mut data.intensity) {
+        if (x - one.position).abs() < 2.0 {
+            *y = 99.0;
+        }
+    }
+    let list = extracted(&setup, &truth);
+    let gone = list.iter().find(weakest).unwrap();
+    assert_eq!(gone.area, 0.0);
+    assert!(gone.covariances.is_empty());
+    assert!(gone.esd.unwrap() > 0.0 && gone.esd.unwrap() < 1.01 * one.esd.unwrap());
+    let i = list.iter().position(|one| one == gone).unwrap();
+    assert_eq!(esd_of_sum(&list, &[i]), gone.esd);
+}
+
+#[test]
+fn a_rietveld_refinement_has_no_list() {
+    let (setup, mut truth) = made(Radiation::Neutron);
+    truth.get_mut("g/a").unwrap().state = State::Free {
+        min: None,
+        max: None,
+    };
+    let outcome = rietveld(&setup, &truth, &Control::default()).unwrap();
+    assert!(outcome.patterns[0].extracted.is_empty());
+}
+
+#[test]
+fn amplitudes_need_atoms_of_a_known_phase() {
+    let (setup, _) = made(Radiation::Neutron);
+    let error = amplitudes(&setup, "h", &[0.1]).unwrap_err().to_string();
+    assert!(error.contains("no phase is named h"), "{error}");
+}

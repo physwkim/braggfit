@@ -744,6 +744,18 @@ fn shifts_of_a_cylinder_are_offsets_from_the_axis() {
 }
 
 #[test]
+fn the_sign_of_mu_r_does_not_change_the_absorption() {
+    let absorbing = |mu_r: &str| {
+        let line = "0.8000  0.0000   60.00";
+        project(&with(SINGLE, line, &format!("0.8000  {mu_r}   60.00")))
+    };
+    let (above, below) = (absorbing("0.7"), absorbing("-0.7"));
+    assert_eq!(above.toml, below.toml);
+    assert_ne!(above.toml, project(SINGLE).toml);
+    assert!(below.notes().contains("another formula"));
+}
+
+#[test]
 fn microabsorption_is_the_roughness_of_a_plate() {
     let more = |line: &str| {
         let text = with(
@@ -1001,6 +1013,23 @@ fn several_patterns_share_the_structure() {
 }
 
 #[test]
+fn a_refined_wavelength_keeps_its_codeword() {
+    let still = "0.00000    0.0 0.000000    0.00   0\nCubic";
+    let text = joint("P m -3 m", "P m -3 m");
+    let text = with(&text, still, "0.00000    0.0 1.210000   51.00   0\nCubic");
+    let p = project(&text);
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    near(
+        patterns[1]["instrument"]["wavelength"].as_float().unwrap(),
+        1.21,
+    );
+    let refines = |i: usize| patterns[i]["instrument"].get("refine_wavelength").is_some();
+    assert!(!refines(0) && refines(1));
+    near(p.value("p2/wavelength"), 1.21);
+    assert!(p.is_free("p2/wavelength") && !p.has("p1/wavelength"));
+}
+
+#[test]
 fn patterns_have_to_agree_on_a_form_factor() {
     let text = joint("P m -3 m", "P m -3 m");
     let text = with(
@@ -1046,6 +1075,19 @@ fn a_term_of_one_pattern_has_no_effect_in_the_other() {
     for pattern in p.toml["pattern"].as_array().unwrap() {
         assert!(pattern.get("specimen").is_none());
     }
+}
+
+#[test]
+fn satellites_of_a_phase_without_moments_are_named() {
+    let end = "   161.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
+    let text = with(SINGLE, HEXAGONAL, "0.000   1   7   0\nP 63 m c");
+    let text = with(
+        &text,
+        end,
+        &format!("{end} 0.0 0.0 0.25\n 0.00 0.00 0.00\n"),
+    );
+    let refused = refusal(&text);
+    assert!(refused.contains("Nvk: the satellites"), "{refused}");
 }
 
 #[test]
@@ -1362,6 +1404,25 @@ fn two_readings_at_one_angle() {
     let bare = twice.replace(" 1\n", "\n").replace(" 2\n", "\n");
     assert!(of(SINGLE, &bare).err().unwrap().contains("twice"));
     assert!(Data::parse_background("title\n20 5\n21 6\n21 7\n").is_err());
+}
+
+#[test]
+fn a_bank_of_channels_is_divided_by_their_widths() {
+    let text = "title\n# made up\nBANK 1 4 4 RALF FXYE\n100 4 2\n102 8 4\n106 6 2\n107 1 1\n";
+    let data = Data::parse(text, 14).unwrap();
+    assert_eq!(data.two_theta, [100.0, 102.0, 106.0]);
+    assert_eq!(data.intensity, [2000.0, 2000.0, 6000.0]);
+    assert_eq!(data.sigma, Some(vec![1000.0, 1000.0, 2000.0]));
+
+    let plain = text.replace(" RALF", "").replace("made up", "fac_y 10");
+    let data = Data::parse(&plain, 14).unwrap();
+    assert_eq!(data.intensity, [40.0, 80.0, 60.0, 10.0]);
+
+    let refused = |text: &str| Data::parse(text, 14).unwrap_err().to_string();
+    assert!(refused("title\n100 4 2\n").contains("BANK"));
+    assert!(refused(&format!("{text}BANK 2 4 4\n1 2 3\n")).contains("several banks"));
+    assert!(refused(&text.replace("made up", "fac_y none")).contains("fac_y"));
+    assert!(refused(&text.replace("106", "102")).contains("twice"));
 }
 
 #[test]

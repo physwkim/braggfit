@@ -127,7 +127,7 @@ impl Sequence {
     }
 
     fn results(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
-        let Some(job) = desk.view.job.as_ref().filter(|job| job.file_count > 0) else {
+        let Some(job) = &desk.view.sequence else {
             ui.label(colored("No sequence was refined yet.", desk.colors.muted));
             return;
         };

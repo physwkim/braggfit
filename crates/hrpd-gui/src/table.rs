@@ -17,6 +17,7 @@ pub struct Row {
     /// Of the last refinement, if the value is still the one it gave.
     pub esd: Option<f64>,
     pub at_bound: bool,
+    pub held_by: Vec<String>,
     /// The parameters that the last refinement could not tell from this one.
     pub correlated: Vec<String>,
 }
@@ -24,8 +25,11 @@ pub struct Row {
 impl Row {
     pub fn remarks(&self) -> Vec<String> {
         let mut remarks = Vec::new();
-        if self.at_bound {
-            remarks.push("at its limit".to_owned());
+        if self.at_bound || !self.held_by.is_empty() {
+            remarks.push(match self.held_by.is_empty() {
+                true => "at its limit".to_owned(),
+                false => format!("held by {}", self.held_by.join("; ")),
+            });
         }
         let last = self.name.rsplit('/').next();
         if self.value < 0.0 && matches!(last, Some("uiso" | "u11" | "u22" | "u33")) {
@@ -80,6 +84,7 @@ pub fn rows(history: &[Arc<Snapshot>]) -> Vec<Row> {
                 state: param.state.clone(),
                 esd: given.and_then(|value| value.esd),
                 at_bound: on_limit || (free && given.is_some_and(|value| value.at_bound)),
+                held_by: given.map_or_else(Vec::new, |value| value.held_by.clone()),
                 correlated: match free {
                     true => correlated.remove(name.as_str()).unwrap_or_default(),
                     false => Vec::new(),
@@ -107,7 +112,7 @@ pub fn filter(rows: &[Row], text: &str, only: Only) -> Vec<usize> {
     let wanted = |row: &Row| match only {
         Only::All => true,
         Only::Free => matches!(row.state, State::Free { .. }),
-        Only::Remarked => row.at_bound || !row.correlated.is_empty(),
+        Only::Remarked => row.at_bound || !row.held_by.is_empty() || !row.correlated.is_empty(),
     };
     let found = rows.iter().enumerate();
     let found = found.filter(|(_, row)| named(&row.name) && wanted(row));
@@ -322,6 +327,9 @@ pub fn describe(origin: &Origin) -> String {
                 format!("waves of {phase} with k = {k}")
             }
         },
+        Command::TakeSolution(solved) => {
+            format!("solution of a search: {} values", solved.values.len())
+        }
         Command::Restore { revision } => format!("back to {revision}"),
         other => match view::brief_command(other) {
             Value::Object(named) => named
@@ -489,6 +497,7 @@ mod tests {
             state,
             esd: None,
             at_bound,
+            held_by: Vec::new(),
             correlated: Vec::new(),
         }
     }
@@ -510,6 +519,9 @@ mod tests {
         assert_eq!(filter(&rows, "LaB6", Only::Free), [1]);
         assert_eq!(filter(&rows, "", Only::Remarked), [1]);
         assert_eq!(rows[1].remarks(), ["at its limit"]);
+        let mut held = row("LaB6/B/Biso", State::Fixed, true);
+        held.held_by = vec!["its limit 0".into(), "u > 0".into()];
+        assert_eq!(held.remarks(), ["held by its limit 0; u > 0"]);
         let told = |name| {
             let mut row = row(name, State::Fixed, false);
             row.value = -0.01;

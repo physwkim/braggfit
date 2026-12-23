@@ -3,12 +3,13 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Body, Control, FormFactor, Formula, Internal, Link, Param, Params, Phase, Radiation,
-    ScatteringLength, State,
+    Body, Control, Extracted, FormFactor, Formula, Internal, Line, Link, Param, Params, Phase,
+    Radiation, Sampling, ScatteringLength, Setup, State,
 };
+use hrpd_io::Pattern;
 use hrpd_search::{
-    Contact, Observed, Options, Peak, Problem, Reflection, Report, group, positions,
-    read_intensities, search,
+    Contact, Observed, Options, Overlap, Problem, Reflection, Report, SearchError, group,
+    positions, read_intensities, search,
 };
 
 type Values = BTreeMap<String, f64>;
@@ -104,21 +105,61 @@ fn simulated(phase: &Phase, atoms: &BTreeMap<String, [f64; 3]>, d_min: f64) -> V
                 let factor = family.multiplicity as f64 / (2.0 * theta.sin().powi(2) * theta.cos());
                 let noise = 1.0 + 0.02 * ((peaks.len() * 7919 % 101) as f64 / 50.0 - 1.0);
                 let area = 0.37 * factor * square(phase, atoms, hkl) * noise;
-                peaks.push(Peak {
-                    reflection: Reflection { hkl, factor },
+                peaks.push(Extracted {
+                    phase: phase.name.clone(),
+                    hkl: hkl.map(f64::from),
+                    multiplicity: family.multiplicity,
+                    factor,
                     position: 2.0 * theta.to_degrees(),
                     width: 0.1 + 0.1 * theta.tan(),
                     area,
-                    sigma: 0.02 * area,
+                    esd: Some(0.02 * area),
+                    covariances: Vec::new(),
                 });
             }
         }
     }
     let largest = peaks.iter().map(|peak| peak.area).fold(0.0, f64::max);
     for peak in &mut peaks {
-        peak.sigma = peak.sigma.max(1.0e-3 * largest);
+        peak.esd = Some((0.02 * peak.area).max(1.0e-3 * largest));
     }
-    group(&peaks, 0.4)
+    let overlap = Overlap {
+        within: 0.4,
+        error: 0.0,
+    };
+    group(&peaks, &phase.name, overlap).unwrap()
+}
+
+/// Of a list, which has no pattern.
+fn problem_of(
+    phase: &Phase,
+    bodies: &[Body],
+    params: &Params,
+    radiation: Radiation,
+    observed: &[Observed],
+    contacts: &[Contact],
+) -> Result<Problem, SearchError> {
+    let setup = Setup {
+        data: Arc::new(Pattern {
+            two_theta: vec![10.0, 11.0, 12.0],
+            intensity: vec![1.0; 3],
+            sigma: Some(vec![1.0; 3]),
+        }),
+        sampling: Sampling::Point,
+        weighting: None,
+        lines: vec![Line::sharp(1.5)],
+        radiation,
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![phase.clone()],
+        background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 1,
+        terms: Vec::new(),
+    };
+    Problem::new(&setup, &phase.name, bodies, params, observed, contacts)
 }
 
 fn values(params: &Params) -> Values {
@@ -176,7 +217,7 @@ fn salt_problem(contacts: &[Contact]) -> (Problem, Values) {
     let phase = salt();
     let params = positions(&phase, &[]).unwrap();
     let observed = simulated(&phase, &atoms(&phase), 1.3);
-    let problem = Problem::new(
+    let problem = problem_of(
         &phase,
         &[],
         &params,
@@ -223,7 +264,7 @@ fn the_intensities_are_those_of_a_direct_sum() {
     let phase = salt();
     let params = kept_near(positions(&phase, &[]).unwrap(), 1.0e-3);
     let observed = simulated(&phase, &atoms(&phase), 1.3);
-    let problem = Problem::new(&phase, &[], &params, Radiation::Neutron, &observed, &[]).unwrap();
+    let problem = problem_of(&phase, &[], &params, Radiation::Neutron, &observed, &[]).unwrap();
     let options = Options {
         runs: 1,
         cycles: 20,
@@ -248,7 +289,7 @@ fn x_rays_take_the_form_factors_of_the_phase() {
     let params = kept_near(positions(&phase, &[]).unwrap(), 1.0e-3);
     let observed = simulated(&phase, &atoms(&phase), 1.3);
     let radiation = Radiation::XRay { polarization: 0.5 };
-    let problem = Problem::new(&phase, &[], &params, radiation, &observed, &[]).unwrap();
+    let problem = problem_of(&phase, &[], &params, radiation, &observed, &[]).unwrap();
     let options = Options {
         runs: 1,
         cycles: 20,
@@ -311,7 +352,7 @@ fn a_molecule_is_found_with_its_torsions() {
         params.insert(name, own);
     }
     let make = |observed: &[Observed]| {
-        Problem::new(
+        problem_of(
             &phase,
             std::slice::from_ref(&other),
             &params,
@@ -425,7 +466,7 @@ fn contacts_hold_and_become_restraints_between_the_nearest_images() {
     let mut params = kept_near(positions(&phase, &[]).unwrap(), 1.0e-6);
     let observed = simulated(&phase, &places, 1.3);
     let make = |params: &Params, contacts: &[Contact]| {
-        Problem::new(&phase, &[], params, Radiation::Neutron, &observed, contacts).unwrap()
+        problem_of(&phase, &[], params, Radiation::Neutron, &observed, contacts).unwrap()
     };
     let problem = make(&params, &contacts);
     let options = Options {
@@ -513,7 +554,7 @@ fn a_polar_group_leaves_the_origin_and_the_hand_open() {
     let phase = with_lengths(phase(SALT, "P 1 21 1", &list), &SALT_LENGTHS);
     let params = positions(&phase, &[]).unwrap();
     let observed = simulated(&phase, &atoms(&phase), 1.5);
-    let problem = Problem::new(&phase, &[], &params, Radiation::Neutron, &observed, &[]).unwrap();
+    let problem = problem_of(&phase, &[], &params, Radiation::Neutron, &observed, &[]).unwrap();
     let truth = values(&params);
     let mut other = truth.clone();
     for (name, value) in &mut other {
@@ -539,7 +580,7 @@ fn tied_atoms_move_together() {
     params.get_mut("A/O2/y").unwrap().state = tie("0.5 - 2 * {A/O1/y} + {A/P1/x}");
     let observed = simulated(&phase, &atoms(&phase), 1.3);
     let make =
-        |params: &Params| Problem::new(&phase, &[], params, Radiation::Neutron, &observed, &[]);
+        |params: &Params| problem_of(&phase, &[], params, Radiation::Neutron, &observed, &[]);
     let mut free = values(&params);
     assert_eq!(free.len(), 11);
     free.insert("A/O1/y".into(), 0.4);
@@ -565,7 +606,7 @@ fn an_atom_that_would_leave_its_special_position_is_refused() {
     let params = positions(&own, &[]).unwrap();
     assert!(!params.contains_key("A/Sr1/y"));
     let observed = simulated(&own, &atoms(&own), 1.5);
-    assert!(Problem::new(&own, &[], &params, Radiation::Neutron, &observed, &[]).is_ok());
+    assert!(problem_of(&own, &[], &params, Radiation::Neutron, &observed, &[]).is_ok());
     let body = Body {
         name: "pair".into(),
         phase: "A".into(),
@@ -577,7 +618,7 @@ fn an_atom_that_would_leave_its_special_position_is_refused() {
     };
     let bodies = [body];
     let params = positions(&own, &bodies).unwrap();
-    let made = Problem::new(&own, &bodies, &params, Radiation::Neutron, &observed, &[]);
+    let made = problem_of(&own, &bodies, &params, Radiation::Neutron, &observed, &[]);
     let refused = made.err().unwrap().to_string();
     assert!(refused.contains("A/Sr1"), "{refused}");
 }
@@ -599,7 +640,7 @@ fn a_distance_needs_limits_and_a_parameter_a_use() {
     let mut params = positions(&phase, &bodies).unwrap();
     let name = "A/bond/O1/distance";
     let make =
-        |params: &Params| Problem::new(&phase, &bodies, params, Radiation::Neutron, &observed, &[]);
+        |params: &Params| problem_of(&phase, &bodies, params, Radiation::Neutron, &observed, &[]);
     params.get_mut(name).unwrap().state = State::Free {
         min: Some(1.4),
         max: None,
@@ -620,33 +661,87 @@ fn a_distance_needs_limits_and_a_parameter_a_use() {
     }
 }
 
-#[test]
-fn peaks_that_overlap_are_one_observation() {
-    let peak = |h: i32, position: f64| Peak {
-        reflection: Reflection {
-            hkl: [h, 0, 0],
-            factor: f64::from(h),
-        },
+fn line(phase: &str, h: f64, position: f64) -> Extracted {
+    Extracted {
+        phase: phase.into(),
+        hkl: [h, 0.0, 0.0],
+        multiplicity: 2,
         position,
         width: 0.1,
-        area: 10.0 * f64::from(h),
-        sigma: 3.0,
+        area: 10.0 * h,
+        esd: Some(5.0),
+        factor: h,
+        covariances: Vec::new(),
+    }
+}
+
+#[test]
+fn peaks_that_overlap_are_one_observation() {
+    let mut list = [
+        line("A", 3.0, 20.30),
+        line("A", 1.0, 20.0),
+        line("A", 2.0, 20.04),
+        line("A", 4.0, 20.33),
+    ];
+    // What the one has more the other has less.
+    list[1].covariances = vec![(2, -20.5)];
+    list[2].covariances = vec![(1, -20.5)];
+    let overlap = Overlap {
+        within: 0.5,
+        error: 0.0,
     };
-    let list = group(
-        &[
-            peak(3, 20.30),
-            peak(1, 20.0),
-            peak(2, 20.04),
-            peak(4, 20.33),
-        ],
-        0.5,
-    );
-    let hkl: Vec<Vec<i32>> = (list.iter())
+    let found = group(&list, "A", overlap).unwrap();
+    let hkl: Vec<Vec<i32>> = (found.iter())
         .map(|own| own.reflections.iter().map(|r| r.hkl[0]).collect())
         .collect();
     assert_eq!(hkl, [vec![1, 2], vec![3, 4]]);
-    assert_eq!([list[0].value, list[1].value], [30.0, 70.0]);
-    assert!((list[0].sigma - 18.0_f64.sqrt()).abs() < 1.0e-12);
+    assert_eq!([found[0].value, found[1].value], [30.0, 70.0]);
+    assert!((found[0].sigma - 3.0).abs() < 1.0e-12);
+    assert!((found[1].sigma - 50.0_f64.sqrt()).abs() < 1.0e-12);
+
+    let overlap = Overlap {
+        within: 0.5,
+        error: 0.1,
+    };
+    let found = group(&list, "A", overlap).unwrap();
+    assert!((found[0].sigma - 18.0_f64.sqrt()).abs() < 1.0e-12);
+}
+
+#[test]
+fn what_another_phase_shares_is_left_out() {
+    let list = [
+        line("A", 1.0, 20.0),
+        line("B", 2.0, 20.04),
+        line("A", 3.0, 21.0),
+    ];
+    let found = group(&list, "A", Overlap::default()).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].reflections[0].hkl, [3, 0, 0]);
+    let error = group(&list, "C", Overlap::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("no reflection that is of C alone"),
+        "{error}"
+    );
+}
+
+#[test]
+fn satellites_and_areas_without_an_esd_are_refused() {
+    let refused = |one: Extracted| {
+        group(&[one], "A", Overlap::default())
+            .unwrap_err()
+            .to_string()
+    };
+    let own = line("A", 1.0, 20.0);
+    assert!(
+        refused(Extracted {
+            hkl: [0.5, 0.0, 0.0],
+            ..own.clone()
+        })
+        .contains("satellites")
+    );
+    assert!(refused(Extracted { esd: None, ..own }).contains("no esd"));
 }
 
 #[test]

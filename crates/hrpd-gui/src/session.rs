@@ -13,12 +13,14 @@ use hrpd_engine::{Experiment, Found, Member, Params, State};
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Beside, Folders, Http, Reader, Server};
 use hrpd_project::{
-    Caller, Command, Job, JobStatus, Method, Project, ProjectError, Reply, Sequence, Snapshot,
+    Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search, Sequence,
+    Snapshot,
 };
 use serde_json::Value;
 
 use crate::edits::Edit;
 use crate::picture::Rows;
+use crate::search::Form;
 use crate::table::{self, Line, Row};
 
 /// How often a running job is looked at.
@@ -44,6 +46,7 @@ pub enum Action {
     /// Frees parameters and refines.
     Stage(Vec<(String, State)>, Method),
     Sequence(Sequence),
+    Search(Box<Search>),
     Open(PathBuf),
     Save(PathBuf),
     Pcr(Pcr),
@@ -87,7 +90,8 @@ pub struct Done {
     pub words: Option<String>,
     /// Of an import, by line.
     pub notes: Vec<String>,
-    pub opened: bool,
+    /// The search that a file which was opened asks for.
+    pub opened: Option<Box<Form>>,
 }
 
 /// What the watcher last saw of the project.
@@ -96,7 +100,11 @@ pub struct View {
     pub history: Vec<Arc<Snapshot>>,
     pub lines: Vec<Line>,
     pub rows: Vec<Row>,
+    /// The last one, of whatever kind.
     pub job: Option<JobStatus>,
+    pub refinement: Option<JobStatus>,
+    pub sequence: Option<JobStatus>,
+    pub search: Option<JobStatus>,
     handle: Option<Arc<Job>>,
 }
 
@@ -124,7 +132,7 @@ pub enum Source {
 pub struct Wanted {
     pub source: Source,
     pub revision: u64,
-    /// The last job that ended.
+    /// The last refinement, once it ended.
     pub ended: Option<u64>,
 }
 
@@ -200,7 +208,7 @@ impl Shared {
         let view = look(project, Some(&before));
         let running = view.running().is_some();
         let revision = view.snapshot.revision;
-        let ended = view.job.as_ref().filter(|job| job.end.is_some());
+        let ended = view.refinement.as_ref().filter(|job| job.end.is_some());
         let ended = ended.map(|job| job.id);
         *locked(&self.view) = Arc::new(view);
         self.want(|wanted| {
@@ -428,12 +436,16 @@ fn look(project: &Project, before: Option<&View>) -> View {
         ),
     };
     let handle = project.job();
+    let last = |kind| project.last(kind).map(|job| job.status());
     View {
         snapshot,
         lines,
         rows,
         history,
         job: handle.as_ref().map(|job| job.status()),
+        refinement: last(Kind::Refinement),
+        sequence: last(Kind::Sequence),
+        search: last(Kind::Search),
         handle,
     }
 }
@@ -552,7 +564,7 @@ fn words(error: ProjectError) -> String {
              Look at the values it has now and enter this again"
         ),
         ProjectError::Busy(_) => {
-            "not applied: a refinement is running. Cancel it or wait for its end".into()
+            "not applied: a refinement or a search is running. Cancel it or wait for its end".into()
         }
         other => other.to_string(),
     }
@@ -637,6 +649,7 @@ impl Worker {
                 return self.start(Command::Refine { method }, base);
             }
             Action::Sequence(sequence) => return self.start(Command::Sequence(sequence), base),
+            Action::Search(search) => return self.start(Command::Search(search), base),
             Action::Open(path) => return self.open(&path, base),
             Action::Save(path) => {
                 let saved = self.project.execute(Command::Save { path: path.clone() });
@@ -701,8 +714,11 @@ impl Worker {
             self.place(|place| place.server = None);
             self.serve(port, token)?;
         }
+        let search = opened.search.unwrap_or_default();
+        let (form, notes) = Form::of(search, &opened.project.snapshot());
         Ok(Done {
-            opened: true,
+            opened: Some(Box::new(form)),
+            notes,
             ..said(format!("opened {}", path.display()))
         })
     }

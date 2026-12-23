@@ -10,6 +10,7 @@ hrpd-io.workspace = true
 hrpd-engine.workspace = true
 hrpd-magnetic.workspace = true
 hrpd-project.workspace = true
+hrpd-search.workspace = true
 hrpd-pcr = { path = "../hrpd-pcr" }
 phasesmith-crystallography.workspace = true
 phasesmith-io.workspace = true
@@ -27,3 +28,6 @@ subtle = "2"
 tiny-skia = "0.12"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 tokio-util = "0.7"
+
+[dev-dependencies]
+hrpd-cli = { path = "../hrpd-cli" }

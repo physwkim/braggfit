@@ -1,5 +1,6 @@
 //! The tools, called over HTTP as a client does.
 
+mod list;
 mod setup;
 
 use std::collections::BTreeSet;
@@ -73,10 +74,16 @@ impl Place {
         let folders = Folders::new(&root.join("project"), None).unwrap();
         let reader = |path: &Path| {
             let project = Project::open(path).map_err(|error| error.to_string())?;
-            let stages = Vec::new();
-            Ok(Opened { project, stages })
+            Ok(Opened {
+                project,
+                stages: Vec::new(),
+                search: None,
+            })
         };
-        let server = Server::new(project, folders, Arc::new(reader));
+        Self::serving(root, Server::new(project, folders, Arc::new(reader)))
+    }
+
+    fn serving(root: PathBuf, server: Server) -> Self {
         let http = Http::start(server, 0, TOKEN.into(), &[]).unwrap();
         Self { root, http }
     }
@@ -275,8 +282,10 @@ fn the_tools_are_those_of_the_design() {
             "representations",
             "revert",
             "run_sequence",
+            "search",
             "set_model",
             "set_parameters",
+            "take_solution",
         ]
     );
 }
@@ -416,6 +425,18 @@ fn malformed_input_is_an_error_and_the_server_goes_on() {
             json!({ "base_revision": 0, "path": "no.json" }),
         ),
         ("run_sequence", json!({ "base_revision": 0, "files": [] })),
+        ("search", json!({ "base_revision": 0, "phase": "none" })),
+        ("search", json!({ "base_revision": 0, "fixed": ["g/a"] })),
+        (
+            "search",
+            json!({ "base_revision": 0, "limits": { "none": [0, 1] } }),
+        ),
+        (
+            "search",
+            json!({ "base_revision": 0, "contacts": [{ "apart": { "atoms": ["a"] } }] }),
+        ),
+        ("search", json!({ "base_revision": 0, "bodies": [{}] })),
+        ("take_solution", json!({ "base_revision": 0, "job": 99 })),
         ("export", json!({ "kind": "cif", "path": "" })),
         ("export", json!({ "kind": "exe", "path": "x" })),
     ] {
@@ -448,6 +469,7 @@ fn a_change_of_an_old_revision_is_refused_with_the_current_one() {
         ("set_model", json!({ "weighting": "unit" })),
         ("refine", json!({})),
         ("run_sequence", json!({ "files": ["a"] })),
+        ("search", json!({})),
         ("revert", json!({ "revision": base })),
         ("load_data", json!({ "path": "a.xye" })),
         ("import_model", json!({ "path": "a.cif" })),
@@ -1277,13 +1299,13 @@ fn commands() -> BTreeSet<String> {
 }
 
 /// Refines the scale with `model` on an Mn3+, and expects this before the R values.
-fn a_result_says(model: &Value, expected: &str) {
+fn a_result_says(folder: &str, model: &Value, expected: &str) {
     let mut setup = (project(600, 5).snapshot().experiment.patterns[0].setup).clone();
     let cif = setup.phases[0].cif().replace("Pb1 Pb ", "Pb1 Mn3+ ");
     setup.phases = vec![Phase::from_cif_text("g", cif.into()).unwrap()];
     setup.radiation = Radiation::Neutron;
     let shared = Project::new(setup).unwrap();
-    let place = Place::new("moments", Some(shared.clone()));
+    let place = Place::new(folder, Some(shared.clone()));
     let client = place.client();
     std::fs::copy(ions(), place.root.join("project/ions.txt")).unwrap();
     let mut asked = model.clone();
@@ -1316,6 +1338,7 @@ fn a_fit_result_names_what_speaks_against_its_moments() {
     });
     let magnetic = json!({ "waves": [[0.0, 0.0, 0.5]], "moments": { "atoms": [atom] } });
     a_result_says(
+        "moments",
         &json!({ "magnetic": magnetic }),
         "moment above that of the free ion: g/Mn reaches 8 μB, Mn3+ has 4 μB",
     );
@@ -1329,15 +1352,21 @@ fn a_fit_result_names_what_speaks_against_moments_in_waves() {
     atom.retain(|key, _| key == "site" || key == "moment");
     atom["moment"]["waves"][0]["cosine"] = json!([5.5, 0.0, 0.0]);
     a_result_says(
+        "moments-waves",
         &json!({ "modulated": waves }),
         "moment above that of the free ion: g/Pb1 reaches 5.5 μB, Mn3+ has 4 μB",
     );
     waves["atoms"][0]["moment"]["waves"][0]["cosine"] = json!([0.0, 0.0, 0.0]);
-    a_result_says(&json!({ "modulated": waves }), "g/Pb1 has no moment");
+    a_result_says(
+        "moments-waves",
+        &json!({ "modulated": waves }),
+        "g/Pb1 has no moment",
+    );
     let moment = &mut waves["atoms"][0]["moment"];
     moment["form_factor"] = json!(hrpd_project::magnetic::constant());
     moment["waves"][0]["cosine"] = json!([3.0, 0.0, 0.0]);
     a_result_says(
+        "moments-waves",
         &json!({ "modulated": waves }),
         "no form factor given for g/Pb1",
     );
@@ -1759,6 +1788,8 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     };
     let (detectors, corrections): (Vec<Value>, _) =
         list("corrections").into_iter().partition(of_detector);
+    let of_crystal = |example: &Value| example["extinction"]["model"] == "anisotropic";
+    let (of_crystal, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_crystal);
     for example in corrections {
         let shown = set(json!({ "corrections": [example] }));
         assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
@@ -1814,6 +1845,22 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
         assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
         corrections.insert(kind(&example));
     }
+    let revision = shared.snapshot().revision;
+    let back = json!({ "base_revision": revision, "revision": 0 });
+    client.call("revert", back).unwrap();
+    std::fs::write(folder.join("list.txt"), "1 0 0 25 1\n0 1 0 36 2\n").unwrap();
+    let load = json!({
+        "base_revision": shared.snapshot().revision, "path": "list.txt",
+        "intensity_list": { "format": "columns" },
+    });
+    client.call("load_data", load).unwrap();
+    let shown = client.call("list_models", json!({})).unwrap();
+    let mut shown = shown["in_use"][0]["corrections"].clone();
+    corrections.insert(kind(&shown[0]));
+    shown[0]["intensities"]["half_wavelength"] = json!(true);
+    shown.as_array_mut().unwrap().extend(of_crystal);
+    let again = set(json!({ "corrections": shown }));
+    assert_eq!(again["in_use"][0]["corrections"], shown);
     assert_eq!(corrections, variants::<TermSpec>(json!("no such")));
 }
 
@@ -2023,6 +2070,419 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
 }
 
 #[test]
+fn a_list_of_intensities_is_one_everywhere() {
+    let shared = project(60, 20);
+    let place = Place::new("list", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    let file = folder.join("list.txt");
+    list::write(&shared, &file);
+    shared.execute(list::load(&file)).unwrap();
+    let call = |tool: &str, change: Value| {
+        let mut asked = json!({ "base_revision": shared.snapshot().revision });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        client.call(tool, asked)
+    };
+    let scale = json!([{ "name": "g/scale", "refine": true }]);
+    call("set_parameters", json!({ "changes": scale })).unwrap();
+    call("set_model", json!({ "excluded": [[3, 4]] })).unwrap();
+
+    let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
+    assert_eq!(now["number"], json!([1.0, 120.0]));
+    for name in ["two_theta", "shape", "axial", "radius_mm", "sampling"] {
+        assert!(now.get(name).is_none(), "{name}");
+    }
+    client.refine(shared.snapshot().revision);
+    let now = shared.snapshot();
+    assert!((now.params["g/scale"].value - 2.0).abs() < 0.05);
+    let result = client.call("get_result", json!({})).unwrap();
+    assert!(result["patterns"][0]["r_of_f_percent"].as_f64().unwrap() < 5.0);
+    let regions = result["worst_regions"].as_array().unwrap();
+    assert!(!regions.is_empty());
+    for region in regions {
+        assert_eq!(region["axis"], "number");
+        assert_eq!(region["from"], region["to"]);
+        assert!(region["reflection"].as_str().unwrap().starts_with('('));
+        assert!(![3.0, 4.0].contains(&region["from"].as_f64().unwrap()));
+    }
+    let shown = client.raw("plot", json!({ "min": 10, "max": 60 })).unwrap();
+    assert!(shown.contains("reflection 10 to 60"), "{shown}");
+    let refused = client.raw("plot", json!({ "min": 900 })).unwrap_err();
+    assert!(!refused.contains(['θ', '°']), "{refused}");
+    for kind in ["xye", "curves", "report"] {
+        let asked = json!({ "kind": kind, "path": format!("{kind}.txt") });
+        client.call("export", asked).unwrap();
+        let text = std::fs::read_to_string(folder.join(format!("{kind}.txt"))).unwrap();
+        assert!(!text.contains("two_theta"), "{kind}: {text}");
+        assert!(!text.contains(['θ', '°']), "{kind}: {text}");
+    }
+    assert!(
+        view::mark_rows(&now, &now.params, "pattern", [1.0, 120.0])
+            .unwrap()
+            .is_empty()
+    );
+    let few = json!({ "runs": 2, "cycles": 1, "temperatures": 2 });
+    let job = call("search", few).unwrap()["job"].as_u64().unwrap();
+    let found = client.until(job, |status| status["state"] != "running");
+    assert_eq!(found["intensities"], 118, "{found}");
+    assert_eq!(found["le_bail"], Value::Null);
+}
+
+#[test]
+fn a_list_is_loaded_refined_undone_and_reopened() {
+    let shared = project(60, 20);
+    let place = Place::new("loaded-list", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    list::write(&shared, &folder.join("list.txt"));
+    let call = |tool: &str, change: Value| {
+        let mut asked = json!({ "base_revision": shared.snapshot().revision });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        client.call(tool, asked)
+    };
+    let scale = |max: f64| {
+        let change = json!({ "name": "g/scale", "refine": true, "value": 1.0, "max": max });
+        call("set_parameters", json!({ "changes": [change] })).unwrap();
+    };
+    let load = |options: Value| {
+        let asked = json!({ "path": "list.txt", "intensity_list": options });
+        call("load_data", asked)
+    };
+    assert!(load(json!({ "format": "columns", "colour": 1 })).is_err());
+    let refused =
+        json!({ "path": "list.txt", "min": 10, "intensity_list": { "format": "columns" } });
+    assert!(call("load_data", refused).is_err());
+    let twin = [[-1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    load(json!({ "format": "columns", "twins": [twin], "wavelength": 0.71 })).unwrap();
+    let now = shared.snapshot();
+    assert!(now.params.contains_key("g/twin2"));
+    assert_eq!(now.experiment.patterns[0].setup.lines[0].wavelength, 0.71);
+    load(json!({ "format": "columns", "min_over_sigma": 3.0 })).unwrap();
+    assert!(!shared.snapshot().params.contains_key("g/twin2"));
+
+    let shown = client.call("list_models", json!({})).unwrap();
+    let mut corrections = shown["in_use"][0]["corrections"].clone();
+    let text = corrections.to_string();
+    assert!(text.contains("loaded, "), "{text}");
+    let extinction = json!({ "phase": 0, "model": "anisotropic", "start": 0.0 });
+    let all = corrections.as_array_mut().unwrap();
+    all.push(json!({ "extinction": extinction }));
+    let weights = json!({ "shelx": { "a": 0.02 } });
+    let model = json!({ "corrections": corrections, "weighting": weights });
+    call("set_model", model).unwrap();
+    let shown = client.call("list_models", json!({})).unwrap();
+    assert_eq!(shown["in_use"][0]["weighting"]["shelx"]["a"], 0.02);
+    assert!(shared.snapshot().params.contains_key("g/extinction11"));
+
+    scale(1.5);
+    client.refine(shared.snapshot().revision);
+    let result = client.call("get_result", json!({})).unwrap();
+    let values = result["values"].as_array().unwrap();
+    let held = values[0]["held_by"][0].as_str().unwrap();
+    assert!(held.contains("1.5"), "{held}");
+    assert!(result["problems"].to_string().contains(held), "{result}");
+    scale(9.0);
+    let before = shared.snapshot();
+    client.refine(before.revision);
+    let refined = shared.snapshot();
+    assert!((refined.params["g/scale"].value - 2.0).abs() < 0.05);
+    let result = client.call("get_result", json!({})).unwrap();
+    assert!(result["values"][0].get("held_by").is_none());
+
+    let saved = json!({ "kind": "project", "path": "saved.json" });
+    client.call("export", saved).unwrap();
+    call("revert", json!({ "revision": before.revision })).unwrap();
+    assert_eq!(shared.snapshot().params, before.params);
+    call("open_project", json!({ "path": "saved.json" })).unwrap();
+    let again = shared.snapshot();
+    assert_eq!(again.params, refined.params);
+    let setup = |snapshot: &hrpd_project::Snapshot| {
+        let setup = &snapshot.experiment.patterns[0].setup;
+        let terms = setup.terms.iter().map(|term| json!(term.spec()));
+        (terms.collect::<Vec<_>>(), setup.weighting)
+    };
+    assert_eq!(setup(&again), setup(&refined));
+}
+
+/// Of a crystal, made up.
+fn few() -> String {
+    let lines = (1..5).flat_map(|h| (0..5).map(move |k| (h, k)));
+    let lines = lines.map(|(h, k)| format!("{h:4}{k:4}{:4}{:8.2}{:8.2}\n", 1, 10 + 3 * h * k, 1.0));
+    format!(
+        "made up\n(3i4,2f8.2)\n1.0 0 0\n{}",
+        lines.collect::<String>()
+    )
+}
+
+/// The folder of a project with the example, and its server.
+fn example(name: &str) -> Place {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("hrpd-mcp")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for file in ["search.toml", "search.cif", "search.xy"] {
+        std::fs::copy(examples.join(file), folder.join(file)).unwrap();
+    }
+    let folders = Folders::new(&folder, None).unwrap();
+    let server = Server::new(None, folders, Arc::new(hrpd_cli::read));
+    Place::serving(root, server)
+}
+
+#[test]
+fn the_search_of_an_input_is_given_to_the_tool() {
+    let place = example("search-asked");
+    let folder = place.root.join("project");
+    std::fs::write(folder.join("few.int"), few()).unwrap();
+    let input = folder.join("search.toml");
+    let text = std::fs::read_to_string(&input).unwrap();
+    let asked = "intensities = \"few.int\"\nfixed = [\"sulfate/Pb/x\"]\n\
+                 limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\noverlap = { error = 0.05 }\n\
+                 options = { runs = 1, cycles = 1, temperatures = 2, seed = 4 }\n\
+                 [[search.bodies]]\nname = \"own\"\nphase = \"sulfate\"\natoms = [\"S\", \"O1\"]\n\
+                 internal = { cartesian = [[0, 0, 0], [0, 0, 1.48]] }\ncentre = [0.1, 0.2, 0.3]\n\
+                 angles = [0, 0, 0]\n";
+    std::fs::write(&input, text.replace("options = { runs = 10 }", asked)).unwrap();
+    let client = place.client();
+    let opened = json!({ "path": "search.toml" });
+    let opened = client.call("open_project", opened).unwrap();
+    let mut search = opened["search"].clone();
+    for (name, value) in [
+        ("fixed", json!(["sulfate/Pb/x"])),
+        ("limits", json!({ "sulfate/Pb/z": [0.1, 0.6] })),
+        ("overlap_error", json!(0.05)),
+        ("seed", json!(4)),
+    ] {
+        assert_eq!(search[name], value, "{search}");
+    }
+    search["base_revision"] = opened["revision"].clone();
+    let job = client.call("search", search).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let ended = client.until(job, |status| status["state"] != "running");
+    assert_eq!(ended["intensities"], 20, "{ended}");
+    assert_eq!(ended["run_count"], 1);
+}
+
+#[test]
+fn the_example_is_solved_and_refined_with_the_tools() {
+    let place = example("search");
+    let client = place.client();
+    let opened = json!({ "path": "search.toml" });
+    let opened = client.call("open_project", opened).unwrap();
+    let mut base = opened["revision"].as_u64().unwrap();
+    let refine = |base: u64, method: &str, changes: &Value| {
+        let base = client.set(base, changes.clone()).unwrap();
+        let asked = json!({ "base_revision": base, "method": method });
+        let job = client.call("refine", asked).unwrap()["job"]
+            .as_u64()
+            .unwrap();
+        let ended = client.until(job, |status| status["state"] != "running");
+        assert_eq!(ended["state"], "converged", "{ended}");
+        let shown = client.call("list_snapshots", json!({})).unwrap();
+        shown["current"].as_u64().unwrap()
+    };
+    for stage in opened["stages"].as_array().unwrap() {
+        base = refine(base, "le_bail", stage);
+    }
+
+    let begin = |search: Value| {
+        let started = client.call("search", search).unwrap();
+        started["job"].as_u64().unwrap()
+    };
+    let apart = json!([{ "apart": { "atoms": ["Pb", "Pb"], "least": 3.5, "sigma": 0.1 } }]);
+    assert_eq!(opened["search"], json!({ "contacts": apart }));
+    let mut search = opened["search"].clone();
+    search["base_revision"] = json!(base);
+    search["runs"] = json!(2);
+    let job = begin(search);
+    let early = json!({ "base_revision": base, "job": job });
+    let early = client.raw("take_solution", early).unwrap_err();
+    assert!(early.contains("still running"), "{early}");
+    let ended = client.until(job, |status| status["state"] != "running");
+    assert_eq!(
+        (&ended["state"], &ended["runs_done"], &ended["run_count"]),
+        (&json!("done"), &json!(2), &json!(2)),
+        "{ended}"
+    );
+    assert_eq!(ended["problems"], json!([]));
+    let best = &ended["solutions"][0];
+    assert_eq!((&best["solution"], &best["runs"]), (&json!(1), &json!(2)));
+    assert!(best["spread_angstrom"].as_f64().unwrap() < 0.3);
+    assert_eq!(best["atoms"].as_object().unwrap().len(), 6);
+    assert!(ended["le_bail"]["chi2"].as_f64().unwrap() < 1.5);
+
+    let parameters = || client.call("list_parameters", json!({})).unwrap()["parameters"].clone();
+    let before = parameters();
+    for solution in [0, 2] {
+        let none = json!({ "base_revision": base, "job": job, "solution": solution });
+        let refused = client.raw("take_solution", none).unwrap_err();
+        assert!(refused.contains("no solution"), "{refused}");
+    }
+    let take = |base: u64| {
+        let taken = json!({ "base_revision": base, "job": job, "solution": 1 });
+        client.call("take_solution", taken).unwrap()
+    };
+    let taken = take(base);
+    assert_ne!(parameters(), before);
+    let back = json!({ "base_revision": taken["revision"], "revision": base });
+    let back = client.call("revert", back).unwrap();
+    assert_eq!(parameters(), before);
+    let taken = take(back["revision"].as_u64().unwrap());
+    let fixed = taken["fixed"].as_array().unwrap();
+    assert_eq!(fixed.len(), 9, "{fixed:?}");
+
+    base = taken["revision"].as_u64().unwrap();
+    base = refine(
+        base,
+        "rietveld",
+        &json!([{ "name": "sulfate/scale", "refine": true }]),
+    );
+    let free = fixed
+        .iter()
+        .map(|name| json!({ "name": name, "refine": true }));
+    base = refine(base, "rietveld", &free.collect());
+    let uiso = json!([{ "name": "sulfate/Pb/uiso", "refine": true }]);
+    refine(base, "rietveld", &uiso);
+    let result = client.call("get_result", json!({})).unwrap();
+    assert!(
+        result["factors"]["chi2"].as_f64().unwrap() < 1.1,
+        "{result}"
+    );
+}
+
+#[test]
+fn a_search_that_is_cancelled_or_not_repeated_says_so() {
+    let shared = project(300, 5);
+    let place = Place::new("search-few", Some(shared.clone()));
+    let client = place.client();
+    std::fs::write(place.root.join("project/few.int"), few()).unwrap();
+    let search = |arguments: Value| {
+        let mut asked = json!({ "base_revision": 0, "intensities": "few.int" });
+        let more = arguments.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(more);
+        let started = client.call("search", asked).unwrap();
+        started["job"].as_u64().unwrap()
+    };
+    let ended = |job: u64| client.until(job, |status| status["state"] != "running");
+
+    let one = ended(search(json!({ "runs": 1, "cycles": 1, "temperatures": 2 })));
+    let problems = one["problems"].as_array().unwrap();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.as_str().unwrap().contains("a single run")),
+        "{one}"
+    );
+    assert_eq!(one["intensities"], 20);
+    assert_eq!(one["le_bail"], json!(null));
+
+    let job = search(json!({ "runs": 1_000_000, "cycles": 1, "temperatures": 2 }));
+    let seen = client.until(job, |status| status["runs_done"] != 0);
+    assert_eq!(
+        (&seen["state"], &seen["run_count"]),
+        (&json!("running"), &json!(1_000_000))
+    );
+    assert!(seen["lowest_cost"].as_f64().unwrap() > 0.0);
+    client.call("cancel", json!({ "job": job })).unwrap();
+    let cancelled = ended(job);
+    assert_eq!(cancelled["state"], "cancelled");
+    assert!(!cancelled["solutions"].as_array().unwrap().is_empty());
+
+    let missing = ended(search(json!({ "intensities": "no.int" })));
+    assert_eq!(missing["state"], "failed");
+    let folder = place.root.join("project/no.int");
+    assert!(
+        missing["detail"]
+            .as_str()
+            .unwrap()
+            .contains(folder.to_str().unwrap()),
+        "{missing}"
+    );
+    assert_eq!(shared.snapshot().revision, 0);
+}
+
+#[test]
+fn a_search_takes_nothing_away_and_its_solutions_stay() {
+    let shared = project(300, 5);
+    let place = Place::new("search-stays", Some(shared.clone()));
+    let client = place.client();
+    std::fs::write(place.root.join("project/few.int"), few()).unwrap();
+    let ended = |tool: &str, asked: Value| {
+        let job = client.call(tool, asked).unwrap()["job"].as_u64().unwrap();
+        let status = client.until(job, |status| status["state"] != "running");
+        (job, status)
+    };
+    let revision = || shared.snapshot().revision;
+    let fit = |method: &str| {
+        let asked = json!({ "base_revision": revision(), "method": method });
+        let (_, status) = ended("refine", asked);
+        assert_eq!(status["state"], "converged", "{status}");
+    };
+    let change = json!([{ "name": "g/scale", "refine": false }]);
+    client.set(revision(), change).unwrap();
+    fit("le_bail");
+    let plot = || client.raw("plot", json!({})).unwrap();
+    let result = || client.call("get_result", json!({})).unwrap();
+    let before = (plot(), result());
+
+    let asked = json!({ "base_revision": revision(), "intensities": "few.int", "runs": 4,
+        "cycles": 1, "temperatures": 2 });
+    let (job, status) = ended("search", asked);
+    let solutions = status["solutions"].as_array().unwrap();
+    assert!(solutions.len() > 1, "{status}");
+    assert_eq!((plot(), result()), before);
+
+    let take = |solution: u64| {
+        let asked = json!({ "base_revision": revision(), "job": job, "solution": solution });
+        client.call("take_solution", asked).unwrap();
+        shared.snapshot().params["g/Pb1/x"].value
+    };
+    let first = take(1);
+    let change = json!([{ "name": "g/scale", "refine": true }]);
+    client.set(revision(), change).unwrap();
+    fit("rietveld");
+    assert_ne!(take(2), first);
+}
+
+#[test]
+fn a_le_bail_fit_can_be_plotted_until_the_next_one_is_kept() {
+    let shared = project(300, 5);
+    let place = Place::new("fit-stays", Some(shared.clone()));
+    let client = place.client();
+    let revision = || shared.snapshot().revision;
+    let refine = |method: &str| {
+        let asked = json!({ "base_revision": revision(), "method": method });
+        client.call("refine", asked).unwrap()["job"]
+            .as_u64()
+            .unwrap()
+    };
+    let end = |job: u64| {
+        let status = client.until(job, |status| status["state"] != "running");
+        status["state"].as_str().unwrap().to_owned()
+    };
+    let change = json!([{ "name": "g/scale", "refine": false }]);
+    client.set(revision(), change).unwrap();
+    assert_eq!(end(refine("le_bail")), "converged");
+    let fit = revision();
+    let plot = || client.raw("plot", json!({ "revision": fit })).unwrap();
+    let before = plot();
+
+    let one = json!({ "base_revision": fit, "max_iterations": 1 });
+    client.call("set_model", one).unwrap();
+    let change = json!([{ "name": "g/scale", "refine": true, "value": 9.0 }]);
+    client.set(revision(), change).unwrap();
+    let job = refine("rietveld");
+    assert_eq!(plot(), before);
+    assert_ne!(end(job), "converged");
+    assert_eq!(plot(), before);
+}
+
+#[test]
 fn every_command_has_a_tool() {
     let shared = project(300, 5);
     let mut experiment = Experiment::clone(&shared.snapshot().experiment);
@@ -2212,6 +2672,16 @@ fn every_command_has_a_tool() {
     asked("job", "job_status", job);
     asked("refine", "refine", json!({ "base_revision": base }));
     let _ = shared.job().unwrap().wait();
+    write("few.int", &few());
+    let search = json!({
+        "base_revision": base, "pattern": "first", "intensities": "few.int",
+        "runs": 1, "cycles": 1, "temperatures": 2,
+    });
+    asked("search", "search", search);
+    let job = shared.job().unwrap();
+    let _ = job.wait();
+    let taken = json!({ "base_revision": base, "job": job.id() });
+    asked("take_solution", "take_solution", taken);
     let saved = json!({ "kind": "project", "path": "saved.json" });
     for (command, tool, arguments) in [
         ("show", "list_parameters", json!({ "revision": 0 })),
@@ -2225,5 +2695,11 @@ fn every_command_has_a_tool() {
     let base = shared.snapshot().revision;
     let saved = json!({ "base_revision": base, "path": "saved.json" });
     asked("open", "open_project", saved);
+    write("list.txt", "1 0 0 25 1\n0 1 0 36 2\n");
+    let load = json!({
+        "base_revision": shared.snapshot().revision, "pattern": "first", "path": "list.txt",
+        "intensity_list": { "format": "columns", "kind": "crystal" },
+    });
+    asked("load_intensity_list", "load_data", load);
     assert_eq!(reached, commands());
 }

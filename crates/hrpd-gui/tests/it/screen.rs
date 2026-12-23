@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::Key;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
 use egui_wgpu::{WgpuSetup, WgpuSetupCreateNew, wgpu};
 use hrpd_gui::session::Session;
@@ -94,19 +94,61 @@ impl Screen {
                 return;
             }
             if start.elapsed() > Duration::from_secs(60) {
-                self.picture("late");
-                panic!("no {what}, see the picture \"late\"");
+                self.fail(&format!("no {what}"));
             }
             std::thread::sleep(Duration::from_millis(5));
         }
     }
 
-    /// Nothing runs and the curves are those of the present model.
+    /// A picture and every name on the screen.
+    #[track_caller]
+    fn fail(&mut self, what: &str) -> ! {
+        self.picture("late");
+        panic!(
+            "{what}, see the picture \"late\"; on the screen:\n{}",
+            self.names()
+        );
+    }
+
+    fn names(&self) -> String {
+        let named = By::new().predicate(|node| node.label().is_some());
+        let nodes = self.harness.query_all(named);
+        let lines = nodes.map(|node| {
+            let node = node.accesskit_node();
+            let value = node.value().map(|value| format!(" = {value}"));
+            let (role, label) = (node.role(), node.label().unwrap_or_default());
+            format!("  {role:?} {label}{}\n", value.unwrap_or_default())
+        });
+        lines.collect()
+    }
+
+    /// Waits for the only one with this name, as an answer from another thread may bring it.
+    #[track_caller]
+    fn wait_for(&mut self, name: &str, part: bool) {
+        let start = Instant::now();
+        loop {
+            let count = match part {
+                true => self.harness.query_all_by_label_contains(name).count(),
+                false => self.harness.query_all_by_label(name).count(),
+            };
+            if count == 1 {
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                self.fail(&format!("{count} of \"{name}\""));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.harness.step();
+        }
+    }
+
+    /// Nothing runs, everything is answered and the curves are those of the present model.
     pub fn settle(&mut self) {
         self.until("rest", |screen| {
             let session = screen.session();
             let wanted = session.wanted();
-            session.view().running().is_none()
+            !session.pending()
+                && session.view().running().is_none()
                 && wanted.revision == session.view().snapshot.revision
                 && session.shown().is_some_and(|shown| shown.wanted == wanted)
         });
@@ -135,19 +177,32 @@ impl Screen {
 
     #[track_caller]
     pub fn click(&mut self, label: &str) {
+        self.wait_for(label, false);
         self.harness.get_by_label(label).click();
         self.harness.step();
         self.harness.step();
     }
 
+    /// The only button of that name, where other things have it too.
+    #[track_caller]
+    pub fn click_button(&mut self, label: &str) {
+        self.harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, label)
+            .click();
+        self.harness.run_steps(2);
+    }
+
     /// The only one whose name has `part` in it.
     #[track_caller]
     pub fn click_part(&mut self, part: &str) {
+        self.wait_for(part, true);
         self.harness.get_by_label_contains(part).click();
         self.harness.run_steps(2);
     }
 
+    #[track_caller]
     pub fn reach(&mut self, label: &str) {
+        self.wait_for(label, false);
         self.harness.get_by_label(label).scroll_to_me();
         self.harness.run_steps(20);
     }
@@ -173,11 +228,15 @@ impl Screen {
         self.harness.state().closing()
     }
 
+    #[track_caller]
     pub fn node<'a>(&'a self, label: &'a str) -> Node<'a> {
+        let count = self.harness.query_all_by_label(label).count();
+        assert_eq!(count, 1, "of \"{label}\" on the screen:\n{}", self.names());
         self.harness.get_by_label(label)
     }
 
     /// Types into a field in the place of what it has.
+    #[track_caller]
     pub fn enter(&mut self, field: &str, text: &str) {
         self.typed(field, text);
         self.harness.key_press(Key::Enter);
@@ -185,15 +244,14 @@ impl Screen {
         self.harness.step();
     }
 
+    #[track_caller]
     pub fn typed(&mut self, field: &str, text: &str) {
-        self.harness.get_by_label(field).click();
-        self.harness.step();
-        self.harness.step();
+        self.click(field);
         self.harness
             .key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
         match text {
             "" => self.harness.key_press(Key::Delete),
-            text => self.harness.get_by_label(field).type_text(text),
+            text => self.node(field).type_text(text),
         }
         self.harness.step();
         self.harness.step();

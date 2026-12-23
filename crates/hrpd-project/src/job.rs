@@ -4,7 +4,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{Control, EngineError, Outcome, Params, Status, Step};
+use hrpd_search::Run;
 
+use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Sequence};
 use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, refined};
 
@@ -12,6 +14,46 @@ use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, refined};
 pub(crate) enum Task {
     Refine(Method, Author),
     Sequence(Sequence),
+    Search(Box<Search>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Refinement,
+    Sequence,
+    Search,
+}
+
+/// The last job of each kind and the last refinement that made a snapshot, in the order of their
+/// start: one that leaves the project as it is takes nothing away from the results of the others.
+#[derive(Debug, Default)]
+pub(crate) struct Jobs(Vec<Arc<Job>>);
+
+impl Jobs {
+    pub fn last(&self) -> Option<&Arc<Job>> {
+        self.0.last()
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Arc<Job>> {
+        self.0.iter().find(|job| job.id == id)
+    }
+
+    pub fn of(&self, kind: Kind) -> Option<&Arc<Job>> {
+        self.0.iter().rfind(|job| job.kind() == kind)
+    }
+
+    /// The one that made the snapshot `revision`.
+    pub fn made(&self, revision: u64) -> Option<&Arc<Job>> {
+        self.0.iter().find(|job| job.made() == Some(revision))
+    }
+
+    pub fn add(&mut self, job: Arc<Job>) {
+        let made = self.0.iter().rfind(|job| job.made().is_some());
+        let made = made.map(|job| job.id);
+        self.0
+            .retain(|old| old.kind() != job.kind() || Some(old.id) == made);
+        self.0.push(job);
+    }
 }
 
 /// Clones of the [`Arc`] outlive the project's own reference to it.
@@ -29,6 +71,7 @@ pub struct Job {
 #[derive(Debug, Default)]
 struct Done {
     files: Vec<Arc<FileResult>>,
+    runs: Vec<Run>,
     end: Option<End>,
 }
 
@@ -47,6 +90,12 @@ pub enum End {
         /// Why the table ends early.
         table: Option<String>,
     },
+    /// Each candidate has what [`crate::Command::TakeSolution`] takes.
+    Search {
+        /// Then `found` has only the runs that were done.
+        cancelled: bool,
+        found: Arc<Found>,
+    },
     Failed(String),
 }
 
@@ -60,8 +109,12 @@ pub struct JobStatus {
     pub step: Option<Step>,
     /// Of a sequence, those done so far.
     pub files: Vec<Arc<FileResult>>,
-    /// How many files the sequence has; 0 for a refinement.
+    /// How many files the sequence has; 0 for any other job.
     pub file_count: usize,
+    /// Of a search, those done so far, as they ended.
+    pub runs: Vec<Run>,
+    /// How many runs the search has; 0 for any other job.
+    pub run_count: usize,
     /// `None` while it runs.
     pub end: Option<End>,
 }
@@ -84,32 +137,40 @@ impl Job {
         let own = Arc::clone(&job);
         let thread = std::thread::Builder::new().name(format!("job {id}"));
         let work = move || {
-            let end = caught(|| Ok(own.run(&project))).unwrap_or_else(End::Failed);
+            let ended = caught(|| Ok(own.run(&project)));
+            let (mut end, next) = ended.unwrap_or_else(|reason| (End::Failed(reason), None));
+            // Whoever sees the snapshot also finds the job that made it.
+            let mut owned = project.owned();
+            if let (End::Refined { committed, .. }, Some(next)) = (&mut end, next) {
+                *committed = Some(owned.commit(next));
+            }
             own.done().end = Some(end);
             own.changed.notify_all();
-            project.owned().tell();
+            owned.tell();
         };
         let started = thread.spawn(work);
         started.map_err(|error| ProjectError::Refused(format!("no thread for a job: {error}")))?;
         Ok(job)
     }
 
-    fn run(&self, project: &Project) -> End {
-        match &self.task {
+    /// How it ended and, of a refinement that converged, the snapshot to commit.
+    fn run(&self, project: &Project) -> (End, Option<Snapshot>) {
+        let end = match &self.task {
             Task::Refine(method, author) => {
                 let outcome = match self.fit(*method, &self.snapshot) {
                     Ok(outcome) => outcome,
-                    Err(error) => return End::Failed(error.to_string()),
+                    Err(error) => return (End::Failed(error.to_string()), None),
                 };
-                let committed = (outcome.status == Status::Converged).then(|| {
+                let next = (outcome.status == Status::Converged).then(|| {
                     let mut next = refined(&self.snapshot, *method, &outcome);
                     next.author = *author;
-                    project.owned().commit(next)
+                    next
                 });
-                End::Refined {
+                let end = End::Refined {
                     outcome: Arc::new(outcome),
-                    committed,
-                }
+                    committed: None,
+                };
+                return (end, next);
             }
             Task::Sequence(sequence) => sequence.run(
                 &self.snapshot,
@@ -121,7 +182,27 @@ impl Job {
                     project.owned().tell();
                 },
             ),
-        }
+            Task::Search(search) => {
+                let found = search.run(
+                    &self.snapshot,
+                    &self.control,
+                    |snapshot| self.fit(Method::LeBail, snapshot),
+                    &|run| {
+                        self.done().runs.push(run.clone());
+                        self.changed.notify_all();
+                        project.owned().tell();
+                    },
+                );
+                match found {
+                    Ok((cancelled, found)) => End::Search {
+                        cancelled,
+                        found: Arc::new(found),
+                    },
+                    Err(reason) => End::Failed(reason),
+                }
+            }
+        };
+        (end, None)
     }
 
     fn fit(&self, method: Method, snapshot: &Snapshot) -> Result<Outcome, EngineError> {
@@ -141,8 +222,24 @@ impl Job {
         self.id
     }
 
-    pub(crate) fn refines(&self) -> bool {
-        matches!(self.task, Task::Refine(..))
+    #[must_use]
+    pub fn kind(&self) -> Kind {
+        match self.task {
+            Task::Refine(..) => Kind::Refinement,
+            Task::Sequence(_) => Kind::Sequence,
+            Task::Search(_) => Kind::Search,
+        }
+    }
+
+    pub(crate) fn about(&self) -> &Arc<Snapshot> {
+        &self.snapshot
+    }
+
+    fn made(&self) -> Option<u64> {
+        match &self.done().end {
+            Some(End::Refined { committed, .. }) => committed.as_ref().map(|made| made.revision),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -159,10 +256,11 @@ impl Job {
         self.report(&self.done())
     }
 
-    /// Returns when more than `seen` files are done or the job has ended.
+    /// Returns when more than `seen` files or runs are done or the job has ended.
     #[must_use]
     pub fn wait_beyond(&self, seen: usize) -> JobStatus {
-        let news = |done: &mut Done| done.end.is_none() && done.files.len() <= seen;
+        let news =
+            |done: &mut Done| done.end.is_none() && done.files.len().max(done.runs.len()) <= seen;
         let done = self.changed.wait_while(self.done(), news);
         self.report(&done.unwrap_or_else(PoisonError::into_inner))
     }
@@ -179,13 +277,19 @@ impl Job {
             method: match &self.task {
                 Task::Refine(method, _) => *method,
                 Task::Sequence(sequence) => sequence.method,
+                Task::Search(_) => Method::LeBail,
             },
             snapshot: Arc::clone(&self.snapshot),
             step: self.control.step(),
             files: done.files.clone(),
             file_count: match &self.task {
-                Task::Refine(..) => 0,
                 Task::Sequence(sequence) => sequence.files.len(),
+                Task::Refine(..) | Task::Search(_) => 0,
+            },
+            runs: done.runs.clone(),
+            run_count: match &self.task {
+                Task::Search(search) => search.options.runs,
+                Task::Refine(..) | Task::Sequence(_) => 0,
             },
             end: done.end.clone(),
         }

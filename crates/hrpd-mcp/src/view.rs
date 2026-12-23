@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation};
 use hrpd_project::{
-    Author, Command, End, FileEnd, JobStatus, Method, Origin, Project, ProjectError, Reply, Report,
-    Snapshot, moments,
+    Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
+    Report, Snapshot, moments,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use crate::cif;
 pub use crate::cif::{operation_text, with_esd};
 use crate::curves::of_outcome;
 pub use crate::curves::{
-    Added, Curves, Mark, MarkRow, Region, Scattering, marks, structures, worst_regions,
+    Added, Curves, Mark, MarkRow, Region, Scattering, marks, reflections, structures,
 };
 use crate::magnetic;
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
@@ -27,6 +27,7 @@ use crate::result::text;
 pub use crate::result::{
     Factors, Judged, PatternResult, Refined, number, parse_value, problems, state,
 };
+use crate::search;
 
 pub fn words(error: ProjectError) -> String {
     match error {
@@ -166,6 +167,15 @@ pub fn makes_parameters_anew(command: &Command) -> bool {
 pub fn model(snapshot: &Snapshot) -> Value {
     /// What a pattern of times of flight or energies does not have or use.
     const OF_ANGLES: [&str; 4] = ["lines", "shape", "axial", "radius_mm"];
+    const OF_PEAKS: [&str; 7] = [
+        "shape",
+        "axial",
+        "radius_mm",
+        "sampling",
+        "background_terms",
+        "background_parts",
+        "background_filter",
+    ];
 
     let all = snapshot.experiment.patterns.iter();
     let own = all.flat_map(|member| &member.setup.phases);
@@ -244,8 +254,13 @@ pub fn model(snapshot: &Snapshot) -> Value {
         if axis == Axis::Energy {
             shown["radiation"] = json!("x_ray");
         }
-        if let (Axis::Time | Axis::Energy, Some(shown)) = (axis, shown.as_object_mut()) {
-            shown.retain(|name, _| !OF_ANGLES.contains(&name.as_str()));
+        let idle: &[&str] = match axis {
+            Axis::Angle => &[],
+            Axis::Time | Axis::Energy => &OF_ANGLES,
+            Axis::Number => &OF_PEAKS,
+        };
+        if let Some(shown) = shown.as_object_mut() {
+            shown.retain(|name, _| !idle.contains(&name.as_str()));
         }
         shown
     });
@@ -351,16 +366,13 @@ pub struct Found {
     pub curves: Vec<Curves>,
 }
 
-pub fn regions(curves: &[Curves]) -> Vec<Region> {
-    curves.iter().flat_map(worst_regions).collect()
-}
-
 pub fn of_job(status: &JobStatus) -> Result<Found, String> {
     let id = status.id;
     match &status.end {
         None => Err(format!("job {id} is still running: see job_status")),
         Some(End::Failed(reason)) => Err(format!("job {id} failed: {reason}")),
         Some(End::Sequence { .. }) => Err(format!("job {id} is a sequence: see job_status")),
+        Some(End::Search { .. }) => Err(format!("job {id} is a search: see job_status")),
         Some(End::Refined { outcome, committed }) => {
             let curves = of_outcome(&status.snapshot.experiment, outcome);
             let mut judged = Judged::new(&Report::from(&**outcome));
@@ -370,7 +382,7 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
             judged.job = Some(id);
             judged.revision = committed.as_ref().map(|snapshot| snapshot.revision);
             judged.method = Some(status.method);
-            judged.worst_regions = regions(&curves);
+            judged.look_at(&curves);
             Ok(Found {
                 judged,
                 snapshot: Arc::clone(committed.as_ref().unwrap_or(&status.snapshot)),
@@ -381,17 +393,18 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
     }
 }
 
+fn refinement(project: &Project) -> Option<JobStatus> {
+    project.last(Kind::Refinement).map(|job| job.status())
+}
+
 /// The curves of a snapshot: those of the refinement that made it, or calculated from its
 /// structure.
 pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, String> {
-    if let Some(status) = project.job().map(|job| job.status())
-        && let Some(End::Refined {
-            outcome,
-            committed: Some(made),
-        }) = &status.end
-        && made.revision == snapshot.revision
-    {
-        return Ok(of_outcome(&status.snapshot.experiment, outcome));
+    if let Some(job) = project.refinement_of(snapshot.revision) {
+        let status = job.status();
+        if let Some(End::Refined { outcome, .. }) = &status.end {
+            return Ok(of_outcome(&status.snapshot.experiment, outcome));
+        }
     }
     if let Origin::Refined {
         method: Method::LeBail,
@@ -399,8 +412,8 @@ pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, Str
     } = snapshot.origin
     {
         return Err(format!(
-            "snapshot {} is a Le Bail fit, whose intensities are only kept with its job: \
-             refine again to see it",
+            "snapshot {} is a Le Bail fit, whose intensities are only kept until \
+             a later refinement makes a snapshot: refine again to see it",
             snapshot.revision
         ));
     }
@@ -434,10 +447,8 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
     let current = shown(project, revision)?;
     if revision.is_none() {
         // One that made no snapshot is the last word on the snapshot it started from.
-        if let Some(status) = project.job().map(|job| job.status())
+        if let Some(status) = refinement(project)
             && status.snapshot.revision == current.revision
-            && !matches!(status.end, Some(End::Sequence { .. }))
-            && status.file_count == 0
         {
             return of_job(&status);
         }
@@ -489,7 +500,7 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
             });
         }
         let curves = curves.unwrap_or_default();
-        judged.worst_regions = regions(&curves);
+        judged.look_at(&curves);
         return Ok(Found {
             judged,
             snapshot: Arc::clone(snapshot),
@@ -585,6 +596,9 @@ pub fn progress(status: &JobStatus) -> Value {
                 json!("no snapshot was made: see get_result"),
             ),
         },
+        Some(End::Search { cancelled, .. }) => {
+            (if *cancelled { "cancelled" } else { "done" }, Value::Null)
+        }
         Some(End::Sequence { cancelled, table }) => (
             if *cancelled { "cancelled" } else { "done" },
             json!(
@@ -606,6 +620,9 @@ pub fn progress(status: &JobStatus) -> Value {
         value["files_done"] = json!(files.len());
         value["file_count"] = json!(status.file_count);
         value["files"] = json!(files);
+    }
+    if status.run_count > 0 {
+        search::progress(status, &mut value);
     }
     value
 }
@@ -650,7 +667,8 @@ pub fn compare(from: &Snapshot, to: &Snapshot) -> Value {
     value
 }
 
-/// The reflections of every phase of a pattern where `params` put them.
+/// The reflections of every phase of a pattern where `params` put them; a list of intensities has
+/// no rows.
 pub fn mark_rows(
     snapshot: &Snapshot,
     params: &Params,
@@ -662,6 +680,9 @@ pub fn mark_rows(
     let mut rows = Vec::new();
     let mut members = snapshot.experiment.patterns.iter();
     let member = members.find(|member| member.name == pattern);
+    if member.is_some_and(|member| Axis::of(&member.setup) == Axis::Number) {
+        return Ok(rows);
+    }
     for (name, phases) in structures(&at)? {
         let Some(member) = member.filter(|_| name == pattern) else {
             continue;

@@ -1,0 +1,289 @@
+//! The search for a structure, from the form to the refined model.
+
+use std::path::{Path, PathBuf};
+
+use hrpd_gui::window::Tab;
+use hrpd_project::{End, JobStatus, Origin};
+
+use crate::common::{folder, project, save};
+use crate::screen::{SIZES, Screen};
+
+pub fn few() -> String {
+    let lines = (1..5).flat_map(|h| (0..5).map(move |k| (h, k)));
+    let lines = lines.map(|(h, k)| format!("{h:4}{k:4}{:4}{:8.2}{:8.2}\n", 1, 10 + 3 * h * k, 1.0));
+    let lines: String = lines.collect();
+    format!("made up\n(3i4,2f8.2)\n1.0 0 0\n{lines}")
+}
+
+/// Runs a search of so few steps that it finds nothing true.
+pub fn quick(screen: &mut Screen, list: &Path) {
+    screen.harness.state_mut().tab = Tab::Search;
+    screen.harness.run_steps(3);
+    if !screen.sees("Choose a list…") {
+        screen.click("More about the search");
+        screen.until("the rest of the form", |s| s.sees("Choose a list…"));
+        screen.harness.run_steps(20);
+    }
+    screen.pick(list);
+    screen.reach("Choose a list…");
+    screen.click("Choose a list…");
+    let file = list.file_name().unwrap().to_string_lossy().into_owned();
+    screen.until("list", |s| s.sees(&file));
+    for (field, text) in [("runs", "1"), ("moves", "1"), ("temperatures", "2")] {
+        let field = format!("{field} of the search");
+        screen.reach(&field);
+        screen.typed(&field, text);
+    }
+}
+
+fn start(screen: &mut Screen) {
+    screen.reach("Start the search");
+    screen.click("Start the search");
+}
+
+pub fn ended(screen: &mut Screen) -> JobStatus {
+    let done = |s: &Screen| {
+        let job = s.session().view().job.clone();
+        job.filter(|job| matches!(job.end, Some(End::Search { .. })))
+    };
+    screen.until("solution", |s| done(s).is_some());
+    screen.settle();
+    done(screen).unwrap()
+}
+
+pub fn search(screen: &mut Screen) -> JobStatus {
+    start(screen);
+    ended(screen)
+}
+
+fn click(screen: &mut Screen, button: &str) {
+    let before = screen.session().view().snapshot.revision;
+    screen.reach(button);
+    screen.click(button);
+    screen.until(button, |s| s.session().view().snapshot.revision > before);
+    screen.settle();
+}
+
+fn refines(screen: &mut Screen, act: impl FnOnce(&mut Screen)) -> f64 {
+    let before = screen.session().view().job.as_ref().map(|job| job.id);
+    act(screen);
+    screen.until("refinement", |s| {
+        let job = s.session().view().job.clone();
+        job.is_some_and(|job| Some(job.id) != before && job.end.is_some())
+    });
+    screen.settle();
+    let view = screen.session().view();
+    let Origin::Refined { report, .. } = &view.snapshot.origin else {
+        panic!("{:?}", view.job.as_ref().map(|job| &job.end));
+    };
+    report.factors.chi2
+}
+
+fn curves(screen: &Screen) -> Vec<Vec<f64>> {
+    let shown = screen.session().shown().unwrap();
+    let curves = shown.curves.as_ref().unwrap();
+    curves.iter().map(|one| one.calculated.clone()).collect()
+}
+
+fn example(name: &str) -> PathBuf {
+    let folder = folder(name);
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for file in ["search.toml", "search.cif", "search.xy"] {
+        std::fs::copy(examples.join(file), folder.join(file)).unwrap();
+    }
+    folder.join("search.toml")
+}
+
+fn pictures(screen: &mut Screen, name: &str) {
+    for size in SIZES {
+        screen.harness.set_size(size.into());
+        screen.harness.run_steps(4);
+        screen.picture(name);
+    }
+    screen.harness.set_size(SIZES[0].into());
+    screen.harness.run_steps(4);
+}
+
+/// With `[search]` replaced by one of few steps from a list beside the input.
+fn asking(name: &str, more: &str) -> PathBuf {
+    let input = example(name);
+    std::fs::write(input.with_file_name("few.int"), few()).unwrap();
+    let text = std::fs::read_to_string(&input).unwrap();
+    let options = "options = { runs = 1, cycles = 1, temperatures = 2 }";
+    let asked = format!("intensities = \"few.int\"\n{options}\n{more}");
+    std::fs::write(&input, text.replace("options = { runs = 10 }", &asked)).unwrap();
+    input
+}
+
+#[test]
+fn the_search_of_an_input_fills_the_form() {
+    let more = "bodies = []\nfixed = [\"sulfate/Pb/x\", \"sulfate/Pn/y\"]\n\
+                limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\n";
+    let input = asking("search-asked", more);
+    for size in SIZES {
+        let mut screen = Screen::opened("", &input, size);
+        let note = "[search]: sulfate/Pn/y is not a position of the phase";
+        screen.until("note", |s| s.sees(note));
+        screen.click("Search");
+        screen.settle();
+        screen.click("More about the search");
+        screen.until("the rest of the form", |s| s.sees("few.int"));
+        screen.harness.run_steps(20);
+        assert!(screen.sees("every atom is moved for itself, as the input file says"));
+        screen.picture("search-asked");
+        assert!(search(&mut screen).end.is_some());
+        assert!(screen.sees("20 intensities of the list"));
+
+        let saved = input.with_file_name("saved.json");
+        save(&hrpd_cli::open(&input).unwrap().1, &saved);
+        screen.pick(&saved);
+        screen.click("Open…");
+        screen.until("no list", |s| s.sees("the Le Bail fit of the pattern"));
+        assert!(!screen.sees("few.int"));
+    }
+}
+
+#[test]
+fn the_example_is_solved_and_refined_in_the_window() {
+    let mut screen = Screen::opened("", &example("search"), SIZES[0]);
+    screen.click("method");
+    screen.click("Le Bail");
+    for step in 1..=3 {
+        refines(&mut screen, |s| {
+            s.click("Steps");
+            s.click_part(&format!("{step}: "));
+        });
+    }
+    screen.click("Search");
+    screen.harness.run_steps(3);
+    pictures(&mut screen, "search-form");
+    screen.click("More about the search");
+    screen.harness.run_steps(20);
+    pictures(&mut screen, "search-more");
+    screen.typed("runs of the search", "2");
+    // Its [search] has the first distance.
+    screen.reach("length of distance 1");
+    assert!(!screen.sees("length of distance 2"));
+    screen.reach("Add a least distance");
+    screen.click("Add a least distance");
+    screen.harness.run_steps(3);
+    for list in ["atom of distance 2", "other atom of distance 2"] {
+        screen.reach(list);
+        screen.click(list);
+        screen.click("S");
+    }
+    screen.typed("length of distance 2", "3");
+    pictures(&mut screen, "search-distance");
+    screen.reach("More about the search");
+    screen.click("More about the search");
+    screen.harness.run_steps(20);
+
+    let before = screen.session().view().snapshot.clone();
+    let fitted = curves(&screen);
+    start(&mut screen);
+    screen.until("run", |s| s.sees("1 of 2 runs done"));
+    assert_eq!(curves(&screen), fitted);
+    screen.picture("search-running");
+    let job = ended(&mut screen);
+    assert_eq!(curves(&screen), fitted);
+    let Some(End::Search { found, .. }) = &job.end else {
+        unreachable!();
+    };
+    assert_eq!(found.candidates[0].runs.len(), 2);
+    assert!(!screen.sees("a single run ended"));
+    assert!(screen.sees("2 of 2"));
+    assert_eq!(screen.session().view().snapshot.params, before.params);
+    pictures(&mut screen, "search-solutions");
+
+    click(&mut screen, "Take over solution 1");
+    let taken = screen.session().view().snapshot.clone();
+    assert_ne!(taken.params, before.params);
+    assert!(screen.sees("Free the 9 positions"));
+    pictures(&mut screen, "search-taken");
+    screen.click("History");
+    screen.harness.run_steps(3);
+    screen.click(&before.revision.to_string());
+    screen.harness.run_steps(3);
+    click(&mut screen, "Go back to it");
+    assert_eq!(screen.session().view().snapshot.params, before.params);
+    screen.click("Search");
+    screen.harness.run_steps(3);
+    assert!(!screen.sees("Free the 9 positions"));
+    click(&mut screen, "Take over solution 1");
+    assert_eq!(screen.session().view().snapshot.params, taken.params);
+
+    screen.click("method");
+    screen.click("Rietveld");
+    let free = |screen: &mut Screen, name: &str| {
+        screen.click("Parameters");
+        screen.harness.run_steps(3);
+        screen.enter("filter", name);
+        let label = format!("refine {name}");
+        click(screen, &label);
+    };
+    free(&mut screen, "sulfate/scale");
+    refines(&mut screen, |s| s.click("Refine"));
+    screen.click("Search");
+    screen.harness.run_steps(3);
+    // The solutions stay in sight after a refinement.
+    assert!(screen.sees("Take over solution 1"));
+    click(&mut screen, "Free the 9 positions");
+    assert!(!screen.sees("Free the 9 positions"));
+    refines(&mut screen, |s| s.click("Refine"));
+    free(&mut screen, "sulfate/Pb/uiso");
+    let chi2 = refines(&mut screen, |s| s.click("Refine"));
+    assert!(chi2 < 1.1, "{chi2}");
+
+    screen.click("Search");
+    screen.harness.run_steps(3);
+    click(&mut screen, "Take over solution 1");
+    let again = screen.session().view().snapshot.clone();
+    for (name, value) in &found.candidates[0].solved.values {
+        assert_eq!(again.params[name].value, *value, "{name}");
+    }
+}
+
+#[test]
+fn a_search_says_what_is_wrong_with_it() {
+    let folder = folder("few");
+    let path = folder.join("p.json");
+    let list = folder.join("few.int");
+    std::fs::write(&list, few()).unwrap();
+    save(&project(600), &path);
+    let mut screen = Screen::opened("", &path, SIZES[0]);
+    quick(&mut screen, &list);
+    screen.reach("runs of the search");
+    screen.typed("runs of the search", "none");
+    start(&mut screen);
+    screen.until("reason", |s| s.sees("runs: “none” is not a whole number"));
+    assert!(screen.session().view().job.is_none());
+    screen.reach("runs of the search");
+    screen.typed("runs of the search", "1");
+    search(&mut screen);
+    screen.until("warning", |s| s.sees("a single run ended at the best"));
+    assert!(screen.sees("20 intensities of the list"));
+
+    // What only the project can refuse comes back too.
+    let range = "range of g/Pb1/x";
+    screen.reach(range);
+    screen.typed(range, "0.5 to 0.1");
+    start(&mut screen);
+    screen.until("refusal", |s| s.sees("the limits of g/Pb1/x leave no room"));
+    screen.reach(range);
+    screen.typed(range, "");
+
+    // A number that no search is done with before the test is.
+    screen.reach("runs of the search");
+    screen.typed("runs of the search", "1000000");
+    start(&mut screen);
+    screen.until("progress", |s| s.sees("lowest cost"));
+    screen.reach("Stop the search");
+    screen.click("Stop the search");
+    ended(&mut screen);
+    screen.until("words", |s| s.sees("⚠ stopped after"));
+
+    // Another project has no solution of this one.
+    screen.pick(&path);
+    screen.click("Open…");
+    screen.until("nothing", |s| s.sees("Nothing was searched yet."));
+}

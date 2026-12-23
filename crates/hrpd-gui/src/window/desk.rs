@@ -38,7 +38,7 @@ impl Desk<'_> {
         }
     }
 
-    /// For a button. A refusal is shown at the top of the window.
+    /// For a button. A refusal is shown at the foot of the window.
     pub fn change(&self, commands: Vec<Command>) {
         let base = self.view.snapshot.revision;
         let action = self.action(commands);

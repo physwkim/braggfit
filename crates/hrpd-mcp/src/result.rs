@@ -1,10 +1,11 @@
 use std::fmt::Write as _;
 
-use hrpd_engine::{Params, RFactors, State, Status};
+use hrpd_engine::{IntensityList, Params, RFactors, State, Status};
 use hrpd_project::{Method, PatternReport, Report, UNEXPLAINED};
 use serde::Serialize;
 
-use crate::curves::Region;
+use crate::axis::Axis;
+use crate::curves::{Curves, Region, worst_regions};
 pub use hrpd_project::numbers::number;
 use hrpd_project::numbers::with_esd;
 
@@ -59,6 +60,9 @@ impl From<RFactors> for Factors {
 pub struct PatternResult {
     pub name: String,
     pub factors: Factors,
+    /// Of a list of intensities, whose `rp_percent` and `rwp_percent` are R(F²) and wR(F²).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r_of_f_percent: Option<f64>,
     pub weight_fractions: Vec<Fraction>,
 }
 
@@ -79,6 +83,7 @@ impl From<&PatternReport> for PatternResult {
         Self {
             name: report.name.clone(),
             factors: report.factors.into(),
+            r_of_f_percent: None,
             weight_fractions: fractions.collect(),
         }
     }
@@ -89,6 +94,9 @@ pub struct Refined {
     pub name: String,
     pub value: f64,
     pub esd: Option<f64>,
+    /// The limits and conditions that keep it where it is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held_by: Vec<String>,
 }
 
 /// A number, which may carry its uncertainty in brackets as in 4.1569(3).
@@ -128,11 +136,11 @@ pub fn problems(report: &Report) -> Vec<String> {
         ));
     }
     for value in report.values.iter().filter(|value| value.at_bound) {
-        found.push(format!(
-            "at its bound: {} = {}",
-            value.name,
-            number(value.value)
-        ));
+        let mut text = format!("at its bound: {} = {}", value.name, number(value.value));
+        if !value.held_by.is_empty() {
+            text += &format!(", held by {}", value.held_by.join("; "));
+        }
+        found.push(text);
     }
     for (a, b) in &report.unresolved {
         found.push(format!(
@@ -149,6 +157,7 @@ impl Judged {
             name: value.name.clone(),
             value: value.value,
             esd: value.esd,
+            held_by: value.held_by.clone(),
         });
         Self {
             revision: None,
@@ -162,6 +171,16 @@ impl Judged {
             patterns: report.patterns.iter().map(PatternResult::from).collect(),
             values: values.collect(),
             worst_regions: Vec::new(),
+        }
+    }
+
+    /// Adds what only the curves tell.
+    pub fn look_at(&mut self, curves: &[Curves]) {
+        self.worst_regions = curves.iter().flat_map(worst_regions).collect();
+        for pattern in &mut self.patterns {
+            let mut lists = curves.iter().filter(|curves| curves.axis == Axis::Number);
+            pattern.r_of_f_percent = (lists.find(|curves| curves.pattern == pattern.name))
+                .map(|list| 100.0 * IntensityList::r_of_f(&list.observed, &list.calculated));
         }
     }
 }
@@ -217,6 +236,13 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
         if judged.patterns.len() > 1 {
             let _ = writeln!(text, "{}: {}", pattern.name, factors(&pattern.factors));
         }
+        if let Some(r_of_f) = pattern.r_of_f_percent {
+            let _ = writeln!(
+                text,
+                "{}: R(F²) {:.3}%  wR(F²) {:.3}%  R(F) {r_of_f:.3}%",
+                pattern.name, pattern.factors.rp_percent, pattern.factors.rwp_percent
+            );
+        }
         for fraction in &pattern.weight_fractions {
             let _ = writeln!(
                 text,
@@ -233,9 +259,10 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
     for region in &judged.worst_regions {
         let _ = writeln!(
             text,
-            "{}: {}: {:.1}% of the misfit, worst {:+.1} sigma",
+            "{}: {}{}: {:.1}% of the misfit, worst {:+.1} sigma",
             region.pattern,
             region.axis.named_range([region.from, region.to]),
+            (region.reflection.iter()).fold(String::new(), |all, name| all + " " + name),
             100.0 * region.share_of_misfit,
             region.worst
         );

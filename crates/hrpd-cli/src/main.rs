@@ -1,3 +1,5 @@
+mod search;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -54,6 +56,8 @@ enum Action {
     Lebail(Refine),
     /// Refine one model against file after file. The stages of the input come first.
     Sequence(Files),
+    /// Find the positions of the atoms from the intensities of a Le Bail fit, or a list of them.
+    Search(search::Args),
     /// Serve a project to an AI client by the Model Context Protocol, over stdio or HTTP.
     Mcp(Serve),
 }
@@ -81,6 +85,9 @@ struct Serve {
 #[derive(Args)]
 struct Refine {
     input: PathBuf,
+    /// TOML file with only [[stage]], in place of those of the input. A saved project has none.
+    #[arg(long)]
+    stages: Option<PathBuf>,
     /// Export the calculated pattern of the last stage.
     #[arg(long)]
     calc: Option<PathBuf>,
@@ -442,7 +449,10 @@ fn stages(
 }
 
 fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
-    let (input, project) = open(&args.input)?;
+    let (mut input, project) = open(&args.input)?;
+    if let Some(path) = &args.stages {
+        input = Some(Input::staged(input, path)?);
+    }
     if method == Method::Rietveld {
         note_missing_anomalous(&project);
     }
@@ -600,6 +610,7 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
         Action::Rietveld(args) => return refine(Method::Rietveld, args),
         Action::Lebail(args) => return refine(Method::LeBail, args),
         Action::Sequence(args) => return sequence(args),
+        Action::Search(args) => return search::run(args),
         Action::Mcp(args) => return serve(args),
     }
     Ok(ExitCode::SUCCESS)

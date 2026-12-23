@@ -1,9 +1,9 @@
-//! The horizontal axis of a pattern: angles, times of flight in a bank of detectors, or energies in
-//! a detector that tells them apart.
+//! The horizontal axis of a pattern: angles, times of flight in a bank of detectors, energies in a
+//! detector that tells them apart, or the numbers of the reflections in a list of intensities.
 
 use hrpd_engine::{
-    Bank, EnergyDetector, EnergyDispersive, HklShift, Line, Params, Ray, RayKind, Setup, Term,
-    TermSpec, TimeOfFlight,
+    Bank, EnergyDetector, EnergyDispersive, ExtinctionModel, HklShift, IntensityList, Line,
+    ListKind, Params, Ray, RayKind, Setup, Term, TermSpec, TimeOfFlight,
 };
 use serde::Serialize;
 
@@ -17,6 +17,8 @@ pub enum Axis {
     Time,
     #[serde(rename = "energy_kev")]
     Energy,
+    #[serde(rename = "number")]
+    Number,
 }
 
 impl Axis {
@@ -25,28 +27,46 @@ impl Axis {
         let of_term = specs.find_map(|spec| match spec {
             TermSpec::TimeOfFlight(_) => Some(Self::Time),
             TermSpec::EnergyDispersive(_) => Some(Self::Energy),
+            TermSpec::Intensities(_) => Some(Self::Number),
             _ => None,
         });
         of_term.unwrap_or_default()
     }
 
-    /// Whether a correction goes with such a pattern, wherever its detector comes from.
-    pub fn takes(self, term: &TermSpec) -> bool {
-        self == Self::Angle
-            || match term {
-                TermSpec::Capillary { .. }
-                | TermSpec::Plate { .. }
-                | TermSpec::Roughness { .. }
-                | TermSpec::Pitschke { .. }
-                | TermSpec::Wavelength
-                | TermSpec::LineWidths { .. }
-                | TermSpec::Offset { .. }
-                | TermSpec::ResolutionFile { .. } => false,
-                TermSpec::HklShifts { shifts, .. } => !shifts.iter().any(in_degrees),
-                // X-rays have none.
-                TermSpec::MagneticLines { .. } => self != Self::Energy,
-                _ => true,
+    /// Whether a correction goes with such a pattern. What says the kind of its data comes with
+    /// them.
+    pub fn takes(setup: &Setup, term: &TermSpec) -> bool {
+        let axis = Self::of(setup);
+        let list = IntensityList::of(setup).map(|list| list.kind);
+        match term {
+            TermSpec::TimeOfFlight(_) => axis == Self::Time,
+            TermSpec::EnergyDispersive(_) => axis == Self::Energy,
+            TermSpec::Intensities(_) => axis == Self::Number,
+            TermSpec::Extinction {
+                model: ExtinctionModel::Anisotropic,
+                ..
+            } => list == Some(ListKind::Crystal),
+            TermSpec::Extinction { .. } => true,
+            TermSpec::Capillary { .. } | TermSpec::March { .. } | TermSpec::Harmonics { .. }
+                if axis == Self::Number =>
+            {
+                list == Some(ListKind::Powder)
             }
+            _ if axis == Self::Number => false,
+            _ if axis == Self::Angle => true,
+            TermSpec::Capillary { .. }
+            | TermSpec::Plate { .. }
+            | TermSpec::Roughness { .. }
+            | TermSpec::Pitschke { .. }
+            | TermSpec::Wavelength
+            | TermSpec::LineWidths { .. }
+            | TermSpec::Offset { .. }
+            | TermSpec::ResolutionFile { .. } => false,
+            TermSpec::HklShifts { shifts, .. } => !shifts.iter().any(in_degrees),
+            // X-rays have none.
+            TermSpec::MagneticLines { .. } => axis != Self::Energy,
+            _ => true,
+        }
     }
 
     pub fn title(self) -> &'static str {
@@ -54,6 +74,7 @@ impl Axis {
             Self::Angle => "2θ (°)",
             Self::Time => "time of flight (µs)",
             Self::Energy => "energy (keV)",
+            Self::Number => "reflection number",
         }
     }
 
@@ -62,6 +83,7 @@ impl Axis {
             Self::Angle => "°",
             Self::Time => "µs",
             Self::Energy => "keV",
+            Self::Number => "",
         }
     }
 
@@ -71,6 +93,7 @@ impl Axis {
             Self::Angle => "two_theta",
             Self::Time => "time_us",
             Self::Energy => "energy_kev",
+            Self::Number => "number",
         }
     }
 
@@ -79,6 +102,7 @@ impl Axis {
             Self::Angle => "2θ",
             Self::Time => "time",
             Self::Energy => "energy",
+            Self::Number => "reflection",
         }
     }
 
@@ -87,6 +111,7 @@ impl Axis {
             Self::Angle => "°",
             Self::Time => " µs",
             Self::Energy => " keV",
+            Self::Number => "",
         }
     }
 
@@ -96,6 +121,7 @@ impl Axis {
             Self::Angle => format!("{at:.4}°"),
             Self::Time => format!("{at:.2} µs"),
             Self::Energy => format!("{at:.4} keV"),
+            Self::Number => format!("{at:.0}"),
         }
     }
 
@@ -110,6 +136,9 @@ impl Axis {
     }
 
     pub fn named_range(self, range: [f64; 2]) -> String {
+        if self == Self::Number && range[0] == range[1] {
+            return self.named(range[0]);
+        }
         format!("{} {}", self.quantity(), self.range(range))
     }
 
@@ -123,6 +152,7 @@ impl Axis {
         let steps = match self {
             Self::Angle | Self::Energy => 1.0e4,
             Self::Time => 1.0e2,
+            Self::Number => 1.0,
         };
         (at * steps).round() / steps
     }
@@ -180,6 +210,9 @@ impl Places {
         if let Some(spec) = EnergyDispersive::of(setup) {
             let energies = EnergyDetector::new(&spec).map_err(|error| error.to_string())?;
             return detector(Box::new(energies), spec.two_theta, false);
+        }
+        if IntensityList::of(setup).is_some() {
+            return Err("the reflections of a list have numbers, not places".into());
         }
         Ok(Self::Angle {
             wavelength: setup.lines.first().ok_or("no wavelength")?.wavelength,

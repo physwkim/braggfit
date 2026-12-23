@@ -1,7 +1,7 @@
 use egui::{CollapsingHeader, ScrollArea, Ui};
 use hrpd_engine::{
-    Amount, EnergyDispersive, Line, Member, PulseShape, Radiation, Restraint, Sampling,
-    TimeOfFlight, Weighting,
+    Amount, EnergyDispersive, IntensityFormat, Line, ListFile, ListKind, Member, PulseShape,
+    Radiation, Restraint, Sampling, TimeOfFlight, Weighting,
 };
 use hrpd_mcp::view::{self, Axis};
 use hrpd_project::Command;
@@ -11,7 +11,7 @@ use super::atoms::{Atoms, scattering};
 use super::desk::{Desk, colored, fact, heading, name};
 use super::magnetic::Structures;
 use super::modulated::Waves;
-use super::{Detector, Purpose, Request};
+use super::{Other, Purpose, Request};
 use crate::cells;
 use crate::model::{self, Background};
 
@@ -22,6 +22,7 @@ pub struct Model {
     bank: BankForm,
     /// The scattering angle of the detector of the energies to load.
     energies: String,
+    list: ListForm,
     pub phase_name: String,
     pub resolution: Resolution,
     atoms: Atoms,
@@ -39,6 +40,7 @@ pub struct Resolution {
 enum Loads {
     Times,
     Energies,
+    List,
 }
 
 /// The detector bank of the times of flight to load.
@@ -139,12 +141,145 @@ fn energies(
     chosen
 }
 
+const FORMATS: [(IntensityFormat, &str); 5] = [
+    (IntensityFormat::Hklf4, "SHELX HKLF 4: F²"),
+    (IntensityFormat::Hklf3, "SHELX HKLF 3: F"),
+    (IntensityFormat::Hklf5, "SHELX HKLF 5: F², twins"),
+    (IntensityFormat::Fullprof, "FullProf reflection file"),
+    (IntensityFormat::Columns, "columns h k l F² σ"),
+];
+
+const KINDS: [(Option<ListKind>, &str); 3] = [
+    (None, "as the file says"),
+    (Some(ListKind::Crystal), "crystal"),
+    (Some(ListKind::Powder), "powder"),
+];
+
+/// How to read the list of intensities to load.
+#[derive(Default)]
+struct ListForm {
+    /// Position in [`FORMATS`].
+    format: usize,
+    /// Position in [`KINDS`].
+    kind: usize,
+    phase: Option<String>,
+    wavelength: String,
+    weakest: String,
+    partial: String,
+    twins: String,
+    half_wavelength: bool,
+}
+
+impl ListForm {
+    fn read(&self, phases: &[String]) -> Result<Other, String> {
+        let number = |text: &str, what: &str| {
+            cells::parse_optional(text).map_err(|error| format!("{what}: {error}"))
+        };
+        let matrices = self.twins.split(';').filter(|text| !text.trim().is_empty());
+        let matrix = |text: &str| {
+            let words = text.split([' ', ',']).filter(|word| !word.is_empty());
+            let numbers: Result<Vec<f64>, _> = words.map(cells::parse_value).collect();
+            match numbers.ok().as_deref() {
+                Some(&[a, b, c, d, e, f, g, h, i]) => Ok([[a, b, c], [d, e, f], [g, h, i]]),
+                _ => Err(format!("twins: “{text}” is not nine numbers, row by row")),
+            }
+        };
+        Ok(Other::List {
+            list: ListFile {
+                phase: self.phase.clone().filter(|name| phases.contains(name)),
+                kind: KINDS[self.kind].0,
+                twins: matrices.map(matrix).collect::<Result<_, _>>()?,
+                half_wavelength: self.half_wavelength,
+                min_over_sigma: number(&self.weakest, "weakest I/σ")?,
+                partial: number(&self.partial, "partial F")?,
+                ..ListFile::new(FORMATS[self.format].0)
+            },
+            wavelength: number(&self.wavelength, "wavelength")?,
+        })
+    }
+
+    /// How to read the list once its file is to be chosen.
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        desk: &Desk<'_>,
+        phases: &[String],
+    ) -> Option<Result<Other, String>> {
+        for (label, chosen, words) in [
+            (
+                "format",
+                &mut self.format,
+                &FORMATS.map(|(_, text)| text)[..],
+            ),
+            ("kind", &mut self.kind, &KINDS.map(|(_, text)| text)),
+        ] {
+            ui.horizontal(|ui| {
+                super::desk::caption(ui, desk.colors, label);
+                let combo = egui::ComboBox::from_id_salt(("list", label));
+                let combo = combo.selected_text(words[*chosen]).width(200.0);
+                let response = combo.show_ui(ui, |ui| {
+                    for (index, text) in words.iter().enumerate() {
+                        ui.selectable_value(chosen, index, *text);
+                    }
+                });
+                let label = format!("{label} of the list");
+                name(ui.ctx(), response.response.id, &label);
+            });
+        }
+        if phases.len() > 1 {
+            ui.horizontal(|ui| {
+                super::desk::caption(ui, desk.colors, "phase");
+                let combo = egui::ComboBox::from_id_salt("phase of the list");
+                let none = "named in the file";
+                let combo = combo.selected_text(self.phase.as_deref().unwrap_or(none));
+                let response = combo.width(200.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.phase, None, none);
+                    for phase in phases {
+                        ui.selectable_value(&mut self.phase, Some(phase.clone()), phase);
+                    }
+                });
+                name(ui.ctx(), response.response.id, "phase of the list");
+            });
+        }
+        for (label, text, hint) in [
+            (
+                "wavelength (Å)",
+                &mut self.wavelength,
+                "of the file or as before",
+            ),
+            ("weakest I/σ", &mut self.weakest, "all"),
+            ("twins", &mut self.twins, "none, or 9 numbers; 9 numbers"),
+            ("partial F ×", &mut self.partial, "not taken; 1 or 10"),
+        ] {
+            ui.horizontal(|ui| {
+                super::desk::caption(ui, desk.colors, label);
+                let edit = egui::TextEdit::singleline(text).hint_text(hint);
+                let response = ui.add(edit.desired_width(200.0));
+                name(ui.ctx(), response.id, &format!("{label} of the list"));
+            });
+        }
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "");
+            ui.checkbox(&mut self.half_wavelength, "λ/2 in the beam");
+        });
+        ui.horizontal(|ui| {
+            super::desk::caption(ui, desk.colors, "");
+            if ui.button("Choose the list…").clicked() {
+                chosen = Some(self.read(phases));
+            }
+        });
+        chosen
+    }
+}
+
 impl Default for Model {
     fn default() -> Self {
         Self {
             range: String::new(),
             loads: None,
             energies: String::new(),
+            list: ListForm::default(),
             bank: BankForm {
                 two_theta: String::new(),
                 dif_c: String::new(),
@@ -193,8 +328,15 @@ impl Model {
                     let text = "that of the detector: sigma0 to gamma1 in the tab Parameters";
                     ui.label(colored(text, desk.colors.muted));
                 }
+                Axis::Number => {
+                    let text = "none: the reflections of a list have an intensity and no width";
+                    ui.label(colored(text, desk.colors.muted));
+                }
             });
-            part("Background").show(ui, |ui| self.background(ui, desk, member, requests));
+            part("Background").show(ui, |ui| match Axis::of(&member.setup) {
+                Axis::Number => drop(ui.label(colored("none", desk.colors.muted))),
+                _ => self.background(ui, desk, member, requests),
+            });
             part("Corrections").show(ui, |ui| self.corrections(ui, desk, member));
             part("Phases").show(ui, |ui| self.phases(ui, desk, member, requests));
             part("Restraints").show(ui, |ui| {
@@ -222,67 +364,101 @@ impl Model {
             fact(ui, desk.colors, "data in use", &text);
         }
         let mut load = None;
-        ui.horizontal(|ui| {
-            super::desk::caption(ui, desk.colors, "");
-            if ui.button("Load data…").clicked() {
-                load = Some(Ok(None));
-            }
-            let edit = egui::TextEdit::singleline(&mut self.range);
-            let hint = match axis {
-                Axis::Angle => "all, or 10 to 120",
-                Axis::Time => "all, or 5000 to 20000",
-                Axis::Energy => "all, or 20 to 80",
-            };
-            let edit = edit.hint_text(hint).desired_width(150.0);
-            let response = ui.add(edit);
-            name(ui.ctx(), response.id, "range of new data");
-        });
-        if axis == Axis::Angle {
+        // In the place of a list comes another list or the data of a detector.
+        let hint = match axis {
+            Axis::Angle => Some("all, or 10 to 120"),
+            Axis::Time => Some("all, or 5000 to 20000"),
+            Axis::Energy => Some("all, or 20 to 80"),
+            Axis::Number => None,
+        };
+        hint.map(|hint| {
             ui.horizontal(|ui| {
                 super::desk::caption(ui, desk.colors, "");
-                for (form, text) in [
+                if ui.button("Load data…").clicked() {
+                    load = Some(Ok(None));
+                }
+                let edit = egui::TextEdit::singleline(&mut self.range);
+                let edit = edit.hint_text(hint).desired_width(150.0);
+                let response = ui.add(edit);
+                name(ui.ctx(), response.id, "range of new data");
+            })
+        });
+        if matches!(axis, Axis::Angle | Axis::Number) {
+            for forms in [
+                &[
                     (Loads::Times, "Load times of flight…"),
                     (Loads::Energies, "Load energies…"),
-                ] {
-                    let mut open = self.loads == Some(form);
-                    if ui.toggle_value(&mut open, text).clicked() {
-                        self.loads = open.then_some(form);
+                ][..],
+                &[(Loads::List, "Load a list of intensities…")],
+            ] {
+                ui.horizontal(|ui| {
+                    super::desk::caption(ui, desk.colors, "");
+                    for (form, text) in forms {
+                        let mut open = self.loads == Some(*form);
+                        if ui.toggle_value(&mut open, *text).clicked() {
+                            self.loads = open.then_some(*form);
+                        }
                     }
-                }
-            });
+                });
+            }
             let chosen = match self.loads {
                 Some(Loads::Times) => {
                     let bank = self.bank.show(ui, desk);
-                    bank.map(|bank| bank.map(|bank| Detector::Times(Box::new(bank))))
+                    bank.map(|bank| bank.map(|bank| Other::Times(Box::new(bank))))
                 }
                 Some(Loads::Energies) => {
                     let detector = energies(ui, desk, &mut self.energies);
-                    detector.map(|detector| detector.map(Detector::Energies))
+                    detector.map(|detector| detector.map(Other::Energies))
+                }
+                Some(Loads::List) => {
+                    let phases: Vec<_> = setup.phases.iter().map(|p| p.name.clone()).collect();
+                    self.list.show(ui, desk, &phases)
                 }
                 None => None,
             };
-            if let Some(detector) = chosen {
-                load = Some(detector.map(Some));
+            if let Some(other) = chosen {
+                load = Some(other.map(Some));
             }
         }
-        if let Some(detector) = load {
-            let wanted = detector.and_then(|detector| Ok((detector, model::range(&self.range)?)));
+        if let Some(other) = load {
+            let wanted = other.and_then(|other| {
+                // It is loaded whole, and with a list in use no range can be typed.
+                let whole = axis == Axis::Number || matches!(other, Some(Other::List { .. }));
+                let range = if whole { "" } else { &self.range };
+                Ok((other, model::range(range)?))
+            });
             requests.push(match wanted {
-                Ok((detector, [min, max])) => Request::Files(Purpose::Data {
+                Ok((other, [min, max])) => Request::Files(Purpose::Data {
                     pattern: pattern(),
                     min,
                     max,
-                    detector,
+                    other,
                 }),
                 Err(reason) => Request::Refuse(reason),
             });
         }
         excluded(ui, desk, member);
-        if axis == Axis::Angle {
-            lines(ui, desk, member);
+        let key = |what: &str| format!("{}: {what}", member.name);
+        match axis {
+            Axis::Angle => lines(ui, desk, member),
+            Axis::Number => {
+                let key = key("wavelength");
+                let shown = setup
+                    .lines
+                    .first()
+                    .map(|line| cells::number(line.wavelength));
+                let shown = shown.unwrap_or_default();
+                desk.line(ui, &key, "wavelength (Å)", &shown, |text| {
+                    let wavelength = cells::parse_value(text)?;
+                    Ok(vec![Command::SetLines {
+                        pattern: pattern(),
+                        lines: vec![Line::sharp(wavelength)],
+                    }])
+                });
+            }
+            Axis::Time | Axis::Energy => {}
         }
 
-        let key = |what: &str| format!("{}: {what}", member.name);
         let kinds = ["X-rays".to_owned(), "neutrons".to_owned()];
         let (now, polarization) = match setup.radiation {
             Radiation::XRay { polarization } => (0, Some(polarization)),
@@ -294,7 +470,8 @@ impl Model {
                 radiation,
             }])
         };
-        if axis == Axis::Angle {
+        let at_one_angle = matches!(axis, Axis::Time | Axis::Energy);
+        if !at_one_angle {
             desk.choice(
                 ui,
                 &key("radiation"),
@@ -313,7 +490,7 @@ impl Model {
         } else {
             fact(ui, desk.colors, "radiation", &kinds[now]);
         }
-        if let Some(polarization) = polarization.filter(|_| axis == Axis::Angle) {
+        if let Some(polarization) = polarization.filter(|_| !at_one_angle) {
             let shown = cells::number(polarization);
             desk.line(ui, &key("polarization"), "polarization", &shown, |text| {
                 radiation(Radiation::XRay {
@@ -332,22 +509,38 @@ impl Model {
             let hint = "of a Bragg-Brentano goniometer, brings in the displacement; empty without";
             ui.label(colored(hint, desk.colors.muted));
         }
-        let shown = match setup.sampling {
-            Sampling::Point => String::new(),
-            Sampling::Bins { width } => cells::number(width),
+        if axis != Axis::Number {
+            let shown = match setup.sampling {
+                Sampling::Point => String::new(),
+                Sampling::Bins { width } => cells::number(width),
+            };
+            let caption = format!("bin width ({})", axis.unit());
+            desk.line(ui, &key("sampling"), &caption, &shown, |text| {
+                let width = cells::parse_optional(text)?;
+                Ok(vec![Command::SetSampling {
+                    pattern: pattern(),
+                    sampling: width.map_or(Sampling::Point, |width| Sampling::Bins { width }),
+                }])
+            });
+            let hint = "each point is the mean over a bin that wide; empty for a step scan";
+            ui.label(colored(hint, desk.colors.muted));
+        }
+        let shelx = Weighting::Shelx {
+            a: 0.1,
+            b: 0.0,
+            c: 0.0,
+            d: 0.0,
+            e: 0.0,
+            f: 1.0 / 3.0,
         };
-        let caption = format!("bin width ({})", axis.unit());
-        desk.line(ui, &key("sampling"), &caption, &shown, |text| {
-            let width = cells::parse_optional(text)?;
-            Ok(vec![Command::SetSampling {
-                pattern: pattern(),
-                sampling: width.map_or(Sampling::Point, |width| Sampling::Bins { width }),
-            }])
-        });
-        let hint = "each point is the mean over a bin that wide; empty for a step scan";
-        ui.label(colored(hint, desk.colors.muted));
-        let choices = [Weighting::Sqrt, Weighting::Unit, Weighting::Likelihood];
-        let words = choices.map(|w| model::weighting(w).to_owned());
+        let choices: &[Weighting] = match (axis, setup.data.sigma.is_some()) {
+            (Axis::Number, true) => &[Weighting::Common, shelx],
+            (Axis::Number, false) => &[Weighting::Sqrt, Weighting::Unit],
+            _ => &[Weighting::Sqrt, Weighting::Unit, Weighting::Likelihood],
+        };
+        let words: Vec<String> = (choices.iter())
+            .map(|weighting| model::weighting(*weighting).to_owned())
+            .collect();
         let now = match (setup.weighting, setup.data.sigma.is_some()) {
             (Some(weighting), _) => model::weighting(weighting),
             (None, true) => "σ in the data",
@@ -359,6 +552,19 @@ impl Model {
                 weighting: choices[index],
             }])
         });
+        if let Some(Weighting::Shelx { a, b, c, d, e, f }) = setup.weighting {
+            let form = json!({ "shelx": { "a": a, "b": b, "c": c, "d": d, "e": e, "f": f } });
+            desk.form(ui, &key("weights"), &form, &[], |form| {
+                let weighting = serde_json::from_value(form).map_err(|error| error.to_string())?;
+                Ok(vec![Command::SetWeighting {
+                    pattern: pattern(),
+                    weighting,
+                }])
+            });
+            let hint = "1/w = σ² + (aP)² + bP + d + e sin θ/λ, P = f max(I, 0) + (1 - f) I calc; \
+                        c as in WGHT of SHELXL; with a and b at 0 the σ of the data";
+            ui.label(colored(hint, desk.colors.muted));
+        }
         if desk.view.snapshot.experiment.patterns.len() > 1 {
             let shown = cells::number(member.weight);
             desk.line(ui, &key("weight"), "weight", &shown, |text| {
@@ -743,7 +949,10 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
         }]
     };
     let axis = Axis::of(&member.setup);
-    let caption = format!("excluded ({})", axis.unit());
+    let caption = match axis.unit() {
+        "" => "excluded numbers".into(),
+        unit => format!("excluded ({unit})"),
+    };
     let key = format!("{}: excluded", member.name);
     let shown = regions.iter().map(|[low, high]| format!("{low} to {high}"));
     let shown: Vec<_> = shown.collect();
@@ -773,6 +982,12 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
                 Axis::Angle => "20 to 21.5",
                 Axis::Time => "8000 to 8200",
                 Axis::Energy => "40 to 41.5",
+                Axis::Number => {
+                    return drop(ui.label(colored(
+                        "numbers of reflections, as 12 to 15",
+                        desk.colors.muted,
+                    )));
+                }
             };
             format!("as {example}, or press exclude above the curves and drag")
         }
@@ -822,8 +1037,11 @@ fn list(
         let kind = crate::forms::kind(spec).replace('_', " ");
         ui.horizontal(|ui| {
             heading(ui, &kind);
-            // It goes with its data.
-            if kind == "energy dispersive" {
+            // These go with their data.
+            if matches!(
+                &*kind,
+                "time of flight" | "energy dispersive" | "intensities"
+            ) {
                 return;
             }
             let remove = ui.button("Remove");
@@ -835,7 +1053,9 @@ fn list(
                 }
             }
         });
-        let changed = |spec| set(model::replaced(all, index, spec));
+        let whole = spec;
+        let spec = &model::fillable(whole);
+        let changed = |spec| set(model::replaced(all, index, model::filled(spec, whole)));
         for pointer in crate::forms::PARTS {
             let Some(now) = spec.pointer(pointer) else {
                 continue;
@@ -854,7 +1074,7 @@ fn list(
         }
         desk.form(ui, &key, spec, phases, changed);
         // What a file holds is not shown, so it cannot be typed either.
-        if !matches!(&*kind, "resolution file" | "measured") {
+        if !matches!(&*kind, "resolution file" | "measured" | "intensities") {
             desk.json(ui, &key, spec, changed);
         }
     }

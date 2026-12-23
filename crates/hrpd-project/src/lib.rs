@@ -9,6 +9,7 @@ mod job;
 pub mod magnetic;
 pub mod moments;
 pub mod numbers;
+pub mod search;
 mod sequence;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,8 +30,9 @@ use serde::{Deserialize, Serialize};
 use cut::Cuts;
 
 pub use file::VERSION;
-pub use job::{End, Job, JobStatus};
+pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
+pub use search::{Search, Solved};
 pub use sequence::{FileEnd, FileFit, FileResult, Sequence, Start};
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
@@ -416,6 +418,11 @@ pub enum Command {
     /// Every rigid body, in place of those there are. The parameters of one that is new or not as
     /// it was start with its own numbers; atoms no body has any more stay where they are.
     SetBodies(Vec<Body>),
+    /// Puts the atoms where a [`Command::Search`] found them, with its rigid bodies and its contacts
+    /// as restraints next to those there are, in one step, and gives the phase the scale that fits.
+    /// The cell and the zero of the Le Bail fit in the search come along. The states of the
+    /// parameters stay.
+    TakeSolution(Solved),
     /// Makes an earlier snapshot the current one again; those since then stay in the history.
     Restore {
         revision: u64,
@@ -442,6 +449,8 @@ pub enum Command {
     },
     /// Starts a job that leaves the project as it is.
     Sequence(Sequence),
+    /// Starts a job that leaves the project as it is.
+    Search(Box<Search>),
     Job {
         id: u64,
     },
@@ -483,7 +492,10 @@ pub enum ProjectError {
     Engine(#[from] EngineError),
     #[error("job {0} is running: cancel it or wait for its end")]
     Busy(u64),
-    #[error("there is no job {0}: only the last one is kept")]
+    #[error(
+        "there is no job {0}: only the last refinement, the last that made a snapshot, the last \
+         sequence and the last search are kept"
+    )]
     NoJob(u64),
     #[error("there is no revision {0}")]
     NoRevision(u64),
@@ -580,8 +592,8 @@ pub struct Project {
 struct Owned {
     /// Never empty. The last one is current.
     history: Vec<Arc<Snapshot>>,
-    /// The last one started.
-    job: Option<Arc<Job>>,
+    /// Not in the file of the project.
+    jobs: job::Jobs,
     listeners: Vec<Sender<()>>,
 }
 
@@ -611,13 +623,13 @@ impl Owned {
     }
 
     fn job(&self, id: u64) -> Result<&Arc<Job>, ProjectError> {
-        let job = self.job.as_ref().filter(|job| job.id() == id);
-        job.ok_or(ProjectError::NoJob(id))
+        self.jobs.get(id).ok_or(ProjectError::NoJob(id))
     }
 
     /// A refinement ends on the snapshot it started from.
     fn changeable(&self) -> Result<(), ProjectError> {
-        let refining = self.job.iter().find(|job| job.refines() && job.running());
+        let last = self.jobs.of(Kind::Refinement);
+        let refining = last.filter(|job| job.running());
         refining.map_or(Ok(()), |job| Err(ProjectError::Busy(job.id())))
     }
 
@@ -666,7 +678,7 @@ impl Project {
         Self {
             state: Arc::new(Mutex::new(Owned {
                 history,
-                job: None,
+                jobs: job::Jobs::default(),
                 listeners: Vec::new(),
             })),
             saving: Arc::default(),
@@ -697,7 +709,23 @@ impl Project {
     /// The last one started, by whomever.
     #[must_use]
     pub fn job(&self) -> Option<Arc<Job>> {
-        self.owned().job.clone()
+        self.owned().jobs.last().cloned()
+    }
+
+    /// The last one of its kind, unless it was for a project that this one has replaced. The
+    /// solutions of a search are here until the next search.
+    #[must_use]
+    pub fn last(&self, kind: Kind) -> Option<Arc<Job>> {
+        let owned = self.owned();
+        let job = owned.jobs.of(kind)?;
+        let known = owned.history.iter().any(|s| Arc::ptr_eq(s, job.about()));
+        known.then(|| Arc::clone(job))
+    }
+
+    /// The refinement that made the snapshot `revision`, if none has made another since.
+    #[must_use]
+    pub fn refinement_of(&self, revision: u64) -> Option<Arc<Job>> {
+        self.owned().jobs.made(revision).cloned()
     }
 
     /// Receives something after every change of the history, every start and end of a job and
@@ -749,6 +777,7 @@ impl Project {
             | Command::SetParticles { .. }
             | Command::SetRestraints(_)
             | Command::SetBodies(_)
+            | Command::TakeSolution(_)
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
             Command::Show { revision } => self.owned().at(revision).map(Reply::Snapshot),
             Command::History => Ok(Reply::History(self.owned().history.clone())),
@@ -775,6 +804,7 @@ impl Project {
                 self.start(caller, job::Task::Refine(method, caller.author))
             }
             Command::Sequence(sequence) => self.start(caller, job::Task::Sequence(sequence)),
+            Command::Search(search) => self.start(caller, job::Task::Search(search)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
                 let job = Arc::clone(self.owned().job(id)?);
@@ -831,15 +861,17 @@ impl Project {
             let reason = "the project is empty: there is nothing to refine";
             return Err(ProjectError::Refused(reason.into()));
         }
-        if let job::Task::Sequence(sequence) = &task {
-            sequence.check(owned.current())?;
+        match &task {
+            job::Task::Refine(..) => {}
+            job::Task::Sequence(sequence) => sequence.check(owned.current())?,
+            job::Task::Search(search) => search.check(owned.current())?,
         }
-        if let Some(job) = owned.job.iter().find(|job| job.running()) {
+        if let Some(job) = owned.jobs.last().filter(|job| job.running()) {
             return Err(ProjectError::Busy(job.id()));
         }
-        let id = owned.job.as_ref().map_or(1, |job| job.id() + 1);
+        let id = owned.jobs.last().map_or(1, |job| job.id() + 1);
         let job = Job::start(id, task, Arc::clone(owned.current()), self.clone())?;
-        owned.job = Some(Arc::clone(&job));
+        owned.jobs.add(Arc::clone(&job));
         owned.tell();
         Ok(Reply::Started(job))
     }
@@ -860,7 +892,13 @@ impl Project {
             let mut next = match change.command {
                 Command::Restore { revision } => (*owned.at(Some(revision))?).clone(),
                 _ => {
-                    let current = made.last().unwrap_or(owned.current());
+                    let mut current = made.last().unwrap_or(owned.current());
+                    let cleared;
+                    if let Command::TakeSolution(solved) = &change.command {
+                        let past = owned.history.iter().map(AsRef::as_ref).chain(&made);
+                        cleared = solved.instead(&past.collect::<Vec<_>>(), current);
+                        current = &cleared;
+                    }
                     changed(current, &change)
                         .map_err(|error| hrpd_engine::explain(&*current.experiment, error))?
                 }
@@ -1125,8 +1163,8 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                         .into(),
                 ));
             }
-            let known = is_of_bank(setup);
-            if !are_angles(data) && !known {
+            let no_angles = data.two_theta.last().is_some_and(|last| *last > 180.0);
+            if no_angles && !is_of_bank(setup) {
                 return Err(EngineError::Unsupported(
                     "these are times of flight, not angles: load them together with \
                      their detector bank"
@@ -1273,13 +1311,9 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 .clone_from(restraints);
         }
         Command::SetBodies(bodies) => {
-            let mut common = (*next.experiment).clone();
-            common.bodies.retain(|body| bodies.contains(body));
-            Arc::make_mut(&mut next.experiment)
-                .bodies
-                .clone_from(bodies);
-            renew(&mut next, current, &common)?;
+            set_bodies(&mut next, current, bodies)?;
         }
+        Command::TakeSolution(solved) => take_solution(&mut next, current, solved)?,
         other => {
             return Err(EngineError::Unsupported(format!(
                 "{other:?} is not a change of the current snapshot"
@@ -1303,6 +1337,82 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
     // Any change can take away what a restraint is about.
     hrpd_engine::restrained(&*next.experiment, &next.params)?;
     Ok(next)
+}
+
+fn set_bodies(next: &mut Snapshot, current: &Snapshot, bodies: &[Body]) -> Result<(), EngineError> {
+    let mut common = (*next.experiment).clone();
+    common.bodies.retain(|body| bodies.contains(body));
+    Arc::make_mut(&mut next.experiment).bodies = bodies.to_vec();
+    renew(next, current, &common)
+}
+
+fn take_solution(
+    next: &mut Snapshot,
+    current: &Snapshot,
+    solved: &Solved,
+) -> Result<(), EngineError> {
+    if let Some(bodies) = &solved.bodies {
+        set_bodies(next, current, bodies)?;
+    }
+    let placed = hrpd_engine::placed(&*next.experiment, &next.params)?;
+    for (name, value) in &solved.values {
+        let refuse = |reason: String| Err(EngineError::Unsupported(format!("{name} {reason}")));
+        if !value.is_finite() {
+            return refuse(format!("cannot be {value}"));
+        }
+        if let Some(body) = placed.get(name) {
+            return refuse(format!("is what rigid body {body} makes it"));
+        }
+        let param = parameter(next, name)?;
+        if let State::Tied(formula) = &param.state {
+            return refuse(format!("is tied to {formula}"));
+        }
+        param.value = *value;
+    }
+    let restraints = solved.join(next)?;
+    if restraints != next.experiment.restraints {
+        Arc::make_mut(&mut next.experiment).restraints = restraints;
+    }
+    for phase in solved.phases() {
+        rescale(next, phase)?;
+    }
+    Ok(())
+}
+
+/// The scale of a phase in every pattern, by linear least squares with everything else as it is. The
+/// one there was belongs to where the atoms were, and a refinement that starts far off can lose the
+/// shape of the peaks before it has found the scale.
+fn rescale(next: &mut Snapshot, phase: &str) -> Result<(), EngineError> {
+    let experiment = Arc::clone(&next.experiment);
+    for (i, member) in experiment.patterns.iter().enumerate() {
+        let name = match experiment.patterns.len() {
+            1 => format!("{phase}/scale"),
+            _ => format!("{}/{phase}/scale", member.name),
+        };
+        let Some(own) = next.params.get(&name).cloned() else {
+            continue;
+        };
+        if matches!(own.state, State::Tied(_)) {
+            continue;
+        }
+        let mut with = |value| {
+            parameter(next, &name)?.value = value;
+            let mut all = hrpd_engine::calculate_all(&*experiment, &next.params)?;
+            Ok::<_, EngineError>(all.swap_remove(i).calculated)
+        };
+        let (whole, rest) = (with(1.0)?, with(0.0)?);
+        let sigma = member.setup.sigma();
+        let (mut both, mut square) = (0.0, 0.0);
+        for (k, (whole, rest)) in whole.iter().zip(&rest).enumerate() {
+            let weight = sigma.as_ref().map_or(1.0, |s| 1.0 / (s[k] * s[k]));
+            both += weight * (whole - rest) * (member.setup.data.intensity[k] - rest);
+            square += weight * (whole - rest).powi(2);
+        }
+        let best = both / square;
+        let found = best.is_finite() && best > 0.0;
+        parameter(next, &name)?.value = if found { best } else { own.value };
+    }
+    Ok(())
 }
 
 /// The snapshot with the values of a fit that started from it.
@@ -1383,27 +1493,18 @@ fn set_terms(
     terms: &[TermSpec],
 ) -> Result<(), EngineError> {
     let setup = &mut member(next, pattern)?.setup;
-    let bank = |term: &TermSpec| matches!(term, TermSpec::TimeOfFlight(_));
-    if terms.iter().any(bank) && TimeOfFlight::of(setup).is_none() && are_angles(&setup.data) {
-        return Err(EngineError::Unsupported(
-            "the data of this pattern are angles: load the times of flight together with \
-             their detector bank"
+    let own = specs(setup)?;
+    let [has, wants] = [&own[..], terms].map(|terms| terms.iter().find_map(kind_of_data));
+    if has != wants {
+        return Err(EngineError::Unsupported(match (has, wants) {
+            (None, Some(TIMES)) => "the data of this pattern are angles: load the times of flight \
+                                    together with their detector bank"
                 .into(),
-        ));
-    }
-    let detector = |term: &TermSpec| matches!(term, TermSpec::EnergyDispersive(_));
-    if terms.iter().any(detector) != EnergyDispersive::of(setup).is_some() {
-        return Err(EngineError::Unsupported(
-            "a detector of energies comes and goes with its data: load them together with it, or \
-             other data in their place"
-                .into(),
-        ));
-    }
-    let list = |term: &TermSpec| matches!(term, TermSpec::Intensities(_));
-    if terms.iter().any(list) != IntensityList::of(setup).is_some() {
-        return Err(EngineError::Unsupported(
-            "a list of intensities comes and goes with its data: load them together".into(),
-        ));
+            (kind, other) => format!(
+                "{} comes and goes with its data: load them together",
+                kind.or(other).unwrap_or_default()
+            ),
+        }));
     }
     let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
     let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
@@ -1416,10 +1517,16 @@ fn set_terms(
     renew(next, current, &common)
 }
 
-/// No angle is above 180°, and no time of flight ends below 180 µs.
-#[must_use]
-pub fn are_angles(data: &Pattern) -> bool {
-    data.two_theta.last().is_none_or(|last| *last <= 180.0)
+const TIMES: &str = "a bank of times of flight";
+
+/// What the term says the data are, where they are no angles. Their values never tell.
+fn kind_of_data(term: &TermSpec) -> Option<&'static str> {
+    match term {
+        TermSpec::TimeOfFlight(_) => Some(TIMES),
+        TermSpec::EnergyDispersive(_) => Some("a detector of energies"),
+        TermSpec::Intensities(_) => Some("a list of intensities"),
+        _ => None,
+    }
 }
 
 /// Whether the lines of the pattern stand for d alone, not for a wavelength.

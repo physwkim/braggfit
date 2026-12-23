@@ -9,6 +9,7 @@ pub mod model;
 mod modulated;
 pub mod parameters;
 pub mod result;
+pub mod search;
 pub mod sequence;
 pub mod server;
 
@@ -19,8 +20,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use egui::{
     Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, Ui, ViewportCommand,
 };
-use hrpd_engine::{Amount, EnergyDispersive, TimeOfFlight};
+use hrpd_engine::{Amount, EnergyDispersive, ListFile, TimeOfFlight};
 use hrpd_mcp::Reader;
+use hrpd_mcp::view::Axis;
 use hrpd_project::{Command, Method};
 
 use crate::edits::Edits;
@@ -31,14 +33,18 @@ use crate::session::{Action, Export, Pcr, Place, Session, Shown, Source, Subject
 use crate::{cells, summary, table};
 use desk::{Desk, colored, name};
 
-/// What files are asked for.
-/// What gives data that are not angles.
+/// Data that are not angles.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Detector {
+pub enum Other {
     Times(Box<TimeOfFlight>),
     Energies(EnergyDispersive),
+    List {
+        list: ListFile,
+        wavelength: Option<f64>,
+    },
 }
 
+/// What files are asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Purpose {
     Open,
@@ -49,12 +55,12 @@ pub enum Purpose {
     PcrIons,
     SequenceFiles,
     SequenceTable,
+    SearchList,
     Data {
         pattern: String,
         min: Option<f64>,
         max: Option<f64>,
-        /// Of data that are not angles.
-        detector: Option<Detector>,
+        other: Option<Other>,
     },
     Resolution {
         pattern: String,
@@ -100,15 +106,17 @@ pub enum Tab {
     Result,
     History,
     Sequence,
+    Search,
     Ai,
 }
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Parameters, "Parameters"),
     (Tab::Model, "Model"),
     (Tab::Result, "Result"),
     (Tab::History, "History"),
     (Tab::Sequence, "Sequence"),
+    (Tab::Search, "Search"),
     (Tab::Ai, "AI"),
 ];
 
@@ -143,6 +151,7 @@ pub struct App {
     model: model::Model,
     history: history::History,
     sequence: sequence::Sequence,
+    search: search::Search,
     server: server::Server,
     method: Method,
     /// What the last action came to: whether it failed, and the words.
@@ -203,6 +212,7 @@ impl App {
             model: model::Model::default(),
             history: history::History::default(),
             sequence: sequence::Sequence::new(render),
+            search: search::Search::default(),
             server: server::Server::default(),
             method: Method::Rietveld,
             notice: None,
@@ -302,20 +312,30 @@ impl App {
                 self.sequence.table = Some(path);
                 return;
             }
+            Purpose::SearchList => {
+                self.search.form.list = Some(path);
+                return;
+            }
             Purpose::Data {
                 pattern,
                 min,
                 max,
-                detector,
-            } => change(match detector {
-                Some(Detector::Energies(detector)) => Command::LoadEnergies {
+                other,
+            } => change(match other {
+                Some(Other::List { list, wavelength }) => Command::LoadIntensityList {
+                    pattern,
+                    path,
+                    list,
+                    wavelength,
+                },
+                Some(Other::Energies(detector)) => Command::LoadEnergies {
                     pattern,
                     path,
                     min,
                     max,
                     detector,
                 },
-                Some(Detector::Times(bank)) => Command::LoadData {
+                Some(Other::Times(bank)) => Command::LoadData {
                     pattern,
                     path,
                     min,
@@ -391,7 +411,8 @@ impl App {
                     }
                 }
                 (Subject::Form | Subject::Window, Ok(done)) => {
-                    if done.opened {
+                    if let Some(form) = done.opened {
+                        self.search.form = *form;
                         self.edits.clear();
                         self.notes.clear();
                         self.history = history::History::default();
@@ -594,6 +615,11 @@ impl App {
                 None => ui.label(""),
             };
         });
+    }
+
+    /// At the foot of the window: they come and go by themselves, and nothing above may move away
+    /// from under the pointer.
+    fn messages(&mut self, ui: &mut Ui, colors: &Colors) {
         if let Some((failed, words)) = self.notice.clone() {
             ui.horizontal(|ui| {
                 let close = ui.button("×");
@@ -649,12 +675,16 @@ impl App {
                 });
                 name(ui.ctx(), response.response.id, "pattern");
             }
+            let is_list = Axis::of(&patterns[self.plot.pattern].setup) == Axis::Number;
             let series = [
                 ("observed", colors.observed),
                 ("calculated", colors.calculated),
                 ("background", colors.background),
             ];
             for (visible, (word, color)) in self.plot.visible.iter_mut().zip(series) {
+                if is_list && word == "background" {
+                    continue;
+                }
                 let size = egui::vec2(12.0, ui.spacing().interact_size.y);
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 let painter = ui.painter();
@@ -669,10 +699,11 @@ impl App {
                 }
                 ui.toggle_value(visible, word);
             }
-            if !shown
-                .snapshot
-                .excluded(&patterns[self.plot.pattern].name)
-                .is_empty()
+            if !is_list
+                && !shown
+                    .snapshot
+                    .excluded(&patterns[self.plot.pattern].name)
+                    .is_empty()
             {
                 let size = egui::vec2(16.0, ui.spacing().interact_size.y);
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -692,7 +723,8 @@ impl App {
             }
             // What is marked has to be marked in what is changed.
             let present = shown.wanted.source == Source::Current;
-            if !present && self.plot.drag == Drag::Exclude {
+            let regions = present && !is_list;
+            if !regions && self.plot.drag == Drag::Exclude {
                 self.plot.drag = Drag::Zoom;
             }
             for (drag, word, about) in [
@@ -709,7 +741,7 @@ impl App {
             ] {
                 let mut on = self.plot.drag == drag;
                 let toggle = egui::Button::selectable(on, word);
-                let toggle = ui.add_enabled(present || drag != Drag::Exclude, toggle);
+                let toggle = ui.add_enabled(regions || drag != Drag::Exclude, toggle);
                 if toggle.on_hover_text(about).clicked() {
                     on = !on;
                     self.plot.drag = if on { drag } else { Drag::Zoom };
@@ -737,7 +769,7 @@ impl App {
                 if ui.button("Show the present model").clicked() {
                     self.session.show(Source::Current);
                 }
-            } else if view.job.as_ref().is_some_and(rejected) {
+            } else if view.refinement.as_ref().is_some_and(rejected) {
                 let text = "Show the refinement that was not kept";
                 if ui.button(text).clicked() {
                     self.session.show(Source::Fit);
@@ -805,6 +837,7 @@ impl App {
             }
             Tab::History => self.history.show(ui, &desk),
             Tab::Sequence => self.sequence.show(ui, &desk, &mut requests),
+            Tab::Search => self.search.show(ui, &desk, &mut requests),
             Tab::Ai => self.server.show(ui, &desk, place),
         }
         self.requests(&ui.ctx().clone(), requests);
@@ -914,8 +947,14 @@ impl App {
                 Leaving::Close => "Close hrpd?",
                 Leaving::Open => "Open another project?",
             });
-            if self.session.view().running().is_some() {
-                ui.label("A refinement is running. It is cancelled and its result is lost.");
+            if let Some(job) = self.session.view().running() {
+                let what = match job.run_count {
+                    0 => "refinement",
+                    _ => "search",
+                };
+                ui.label(format!(
+                    "A {what} is running. It is cancelled and its result is lost."
+                ));
             }
             if self.session.unsaved() {
                 ui.label("Changes since the last save are lost unless you save them.");
@@ -1028,7 +1067,9 @@ fn question(purpose: &Purpose, place: &Place) -> Question {
         Purpose::SequenceTable => ask("Write the results to", new("-sequence.csv")),
         Purpose::Resolution { .. } => ask("Choose the resolution file", None),
         Purpose::Background { .. } => ask("Choose the measured background", None),
-        Purpose::Intensities { .. } => ask("Choose the list of intensities", None),
+        Purpose::Intensities { .. } | Purpose::SearchList => {
+            ask("Choose the list of intensities", None)
+        }
         Purpose::Ions | Purpose::PcrIons => ask("Choose the table of magnetic form factors", None),
     }
 }
@@ -1065,6 +1106,14 @@ impl eframe::App for App {
             self.state(ui, shown.as_deref(), &colors);
             ui.add_space(2.0);
         });
+        if self.notice.is_some() || !self.notes.is_empty() {
+            let foot = egui::Panel::bottom("messages").resizable(false);
+            foot.show(ui, |ui| {
+                ui.add_space(2.0);
+                self.messages(ui, &colors);
+                ui.add_space(2.0);
+            });
+        }
         let side = egui::Panel::right("side");
         side.default_size(580.0).min_size(420.0).show(ui, |ui| {
             ui.add_space(4.0);

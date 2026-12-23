@@ -1187,10 +1187,180 @@ fn what_has_no_counterpart_is_refused() {
         let reason = reasons(&[(HEADER, &control(jbt, -1, 1, 1))]);
         assert!(reason.contains("Jbt"), "{reason}");
     }
-    let transform = "Transform to standard: a,b,c;0,0,0\n   2   1   1   1\n";
-    let reason = reasons(&[
-        (HEADER, &control(10, 2, 0, 1)),
-        ("   2   1   1   1\n", transform),
-    ]);
-    assert!(reason.contains("anti-centring"), "{reason}");
+}
+
+const GROUP: &str = "P_a2_1/c  number:14.80     <--Magnetic Space group symbol
+Transform to standard: a,b,c;0,0,0
+Parent Space Group: P2_1/c  IT_number: 14
+Transform from Parent: 2a,b,c;0,0,0
+! Nsym Cen N_Clat N_Ant
+  2 1 1 2
+! Centring vectors
+  0.5 0.5 0.0
+! Anti-Centring vectors
+  0.0 0.0 0.5
+  0.5 0.5 0.5
+! Symmetry operators
+ 1 x,y,z,+1
+ 2 -x,-y,-z,-1
+";
+
+fn of_group(lines: &str) -> String {
+    let (start, _) = lines.split_once('\n').unwrap();
+    let known = mixed("1 1", "").replace(
+        "P 1 21 1                 <--Space group symbol\n 1 1\n",
+        lines,
+    );
+    assert!(known.contains(start));
+    known.replace(" 10   0  0   0", " 10   0  2   0")
+}
+
+/// The operators, once with each translation; those with time reversal turn the moment round.
+#[test]
+fn centring_and_anti_centring_of_a_magnetic_space_group() {
+    let text = of_group(GROUP);
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+
+    let project = project(&text);
+    let signs = [1.0, -1.0].map(|sign| [sign; 3]);
+    let operators = [
+        ("x,y,z", 0),
+        ("x+1/2,y+1/2,z", 0),
+        ("x,y,z+1/2", 1),
+        ("x+1/2,y+1/2,z+1/2", 1),
+        ("-x,-y,-z", 1),
+        ("-x+1/2,-y+1/2,-z", 1),
+        ("-x,-y,-z+1/2", 0),
+        ("-x+1/2,-y+1/2,-z+1/2", 0),
+    ];
+    let operators = operators.map(|(position, sign)| diagonal(position, signs[sign], 0.0));
+    let moment = [[2.0, 0.0, 1.0], [0.0; 3]];
+    for h in NODES.into_iter().chain([[1.0, 1.0, 1.0], [2.0, 0.0, 1.0]]) {
+        same(project.sum(0, h), program(&operators, moment, 0.0, h));
+    }
+    assert!(project.sum(0, [1.0, 1.0, 1.0])[0].norm() > 0.1);
+}
+
+/// Unlike with SYMM and MSYM, where the program sums over half of them.
+#[test]
+fn an_inversion_beside_the_operators_of_a_magnetic_space_group() {
+    let listed = GROUP
+        .replace(
+            "-x,-y,-z,-1",
+            "-x,y+1/2,-z,+1\n 3 -x,-y,-z,+1\n 4 x,-y+1/2,z,+1",
+        )
+        .replace("  2 1 1 2", "  4 1 1 2");
+    let short = GROUP
+        .replace("-x,-y,-z,-1", "-x,y+1/2,-z,+1")
+        .replace("  2 1 1 2", "  2 2 1 2");
+    let [listed, short] = [listed, short].map(|lines| project(&of_group(&lines)));
+    for h in NODES {
+        same(short.sum(0, h), listed.sum(0, h));
+    }
+    let scale = "Nuclei/scale";
+    assert!((short.value(scale) / listed.value(scale) - 1.0).abs() < 1.0e-12);
+}
+
+/// The sign of Jbt decides, as in the program; N_type −1, which the manual names, it cannot read.
+#[test]
+fn spherical_components_beside_nuclei() {
+    let along = of_group(GROUP).replace(CELL, "90.000000  90.000000  90.000000");
+    let size = 5.0_f64.sqrt();
+    let turned = with(
+        &along,
+        &[
+            (" 10   0  2   0", " -10  0  2   0"),
+            (
+                " 2.0 0.0 1.0 0.0",
+                &format!(" {size:?} 0.0 {:?} 0.0", 2.0_f64.atan2(1.0).to_degrees()),
+            ),
+        ],
+    );
+    let pcr = Pcr::parse(&turned).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+    let [along, by_angles] = [&along, &turned].map(|text| project(text));
+    for h in NODES {
+        same(by_angles.sum(0, h), along.sum(0, h));
+    }
+    let marked = turned.replace("0.34 0.3 1.0 1\n", "0.34 0.3 1.0 -1\n");
+    let reason = Pcr::parse(&marked).unwrap_err().to_string();
+    assert!(reason.contains("N_t"), "{reason}");
+}
+
+#[test]
+fn a_magnetic_space_group_without_its_operators_is_refused() {
+    let (head, _) = GROUP.split_once("! Nsym").unwrap();
+    let reason = Pcr::parse(&of_group(head)).unwrap_err().to_string();
+    assert!(reason.contains("without its operators"), "{reason}");
+    let reason = refusal(&of_group(&GROUP.replace("-x,-y,-z,-1", "-x,-y,-z")));
+    assert!(reason.contains("1 or -1"), "{reason}");
+}
+
+/// Without propagation vector and with `restraints` of moments.
+fn restrained(text: &str, header: &str, restraints: &str) -> String {
+    let count = restraints.lines().count();
+    let extra =
+        format!("\n   0   0   0   0  {count}   0  1.0  0.0  0.0  0.0    1      0      0      0");
+    let with_more = format!("{} 7   1{extra}", header.strip_suffix("7   0").unwrap());
+    with(text, &[(header, &with_more), (VECTOR, restraints)])
+}
+
+fn restraints(project: &Project) -> Vec<(f64, &str, f64, f64)> {
+    let all = project.toml["restraint"].as_array().unwrap().iter();
+    all.map(|restraint| {
+        let term = &restraint["sum"][0];
+        (
+            number(&term[0]),
+            term[1].as_str().unwrap(),
+            number(&restraint["target"]),
+            number(&restraint["sigma"]),
+        )
+    })
+    .collect()
+}
+
+#[test]
+fn restraints_of_moments_by_size_and_along_one_axis() {
+    let atoms = coded(
+        "Fe",
+        [-3.0, 40.0, 70.0],
+        [0.0; 3],
+        0.0,
+        [[21.0, 0.0, 31.0], [0.0; 3]],
+    );
+    let operators = ["SYMM -x,-y,z+1/2", "MSYM -u,-v,w,0.0"];
+    let text = restrained(
+        &turning("90.000000", operators, &atoms, 0),
+        &control(-1, -1, 0, 1),
+        "Fe 2.5 0.02\n",
+    );
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+    let made = project(&text);
+    let parameter = "Moments/Fe/size";
+    let [found] = restraints(&made)[..] else {
+        panic!()
+    };
+    assert_eq!(found, (found.0, parameter, 2.5, 0.02));
+    assert_eq!(found.0 * made.value(parameter), 3.0);
+
+    let header = control(1, -1, 0, 1);
+    let along = |r: [f64; 3]| {
+        let text = with(
+            MOMENTS,
+            &[(HEADER, &header), (ATOM, &atom("Fe", 0, r, [0.0; 3], 0.0))],
+        );
+        restrained(&text, &header, "Fe 2.5 0.02\n")
+    };
+    let made = project(&along([0.0, 0.0, -2.0]));
+    let [(factor, parameter, ..)] = restraints(&made)[..] else {
+        panic!()
+    };
+    assert!((factor * made.value(parameter) - 2.0).abs() < 1.0e-9);
+
+    let reason = refusal(&along([1.0, 0.0, 2.0]));
+    assert!(reason.contains("not that of one parameter"), "{reason}");
+    let other = along([0.0, 0.0, 2.0]).replace("Fe 2.5 0.02", "FE 2.5 0.02");
+    assert!(refusal(&other).contains("no atom is called FE"));
 }

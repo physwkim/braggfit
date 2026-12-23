@@ -22,6 +22,7 @@ use crate::magnetic;
 use crate::modulated;
 use crate::plot::{Figure, draw};
 use crate::restraints;
+use crate::search::{self, Search};
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves, curves_text,
     data_text, example_bodies, example_form_factors, example_restraints,
@@ -45,7 +46,9 @@ struct OpenProject {
 #[serde(deny_unknown_fields)]
 struct LoadData {
     base_revision: u64,
-    /// Text with the columns 2θ in degrees (for a time-of-flight pattern the time in µs, for an energy-dispersive one the energy in keV), intensity and, if known, its standard uncertainty.
+    /// Text with the columns 2θ in degrees (for a time-of-flight pattern the time in µs, for an
+    /// energy-dispersive one the energy in keV), intensity and, if known, its standard
+    /// uncertainty; or a list of intensities as `intensity_list` says.
     path: PathBuf,
     /// The pattern whose data these replace; not needed when there is only one.
     pattern: Option<String>,
@@ -66,6 +69,62 @@ struct LoadData {
     /// the pattern becomes one of energies as with `time_of_flight`, with X-rays. Without it a
     /// pattern of energies keeps its detector.
     energy_dispersive: Option<Value>,
+    /// The file is a list of integrated intensities with their σ, of a crystal or a powder, and
+    /// not a pattern: how to read it. In this one step the pattern becomes such a list: no peak
+    /// shape, background, radius or excluded regions, and corrections that a list cannot have go.
+    intensity_list: Option<ListName>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListName {
+    format: FormatName,
+    /// The phase of the reflections; not needed when there is only one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase: Option<String>,
+    /// Without it that of the file, else crystal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<KindName>,
+    /// For every twin domain but the first the matrix, by rows, that turns h, k, l into the
+    /// indices in the axes of that domain. Their shares are then `PHASE/twin2` and so on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    twins: Vec<[[f64; 3]; 3]>,
+    /// Adds what half the wavelength gives at 2h, 2k, 2l, times `pattern/half_wavelength`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    half_wavelength: bool,
+    /// Leaves out what is below this many σ.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_over_sigma: Option<f64>,
+    /// Adds the partial structure factors that a fullprof file has, times this: 1 for electrons,
+    /// 10 for the 10⁻¹² cm of neutron lengths.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partial: Option<f64>,
+    /// In Å. Without it that of the file, else of the pattern before.
+    #[serde(skip_serializing)]
+    wavelength: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum FormatName {
+    /// A reflection file of FullProf, whose third line says what the values are.
+    Fullprof,
+    /// SHELX, h, k, l, F, σ in the format (3I4,2F8.2).
+    Hklf3,
+    /// The same with F².
+    Hklf4,
+    /// The same with F² and the number of the twin domain.
+    Hklf5,
+    /// h, k, l, F², σ and, if there are several, the domain from 1, or phase and domain,
+    /// separated by blanks or commas.
+    Columns,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum KindName {
+    Crystal,
+    Powder,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -175,12 +234,13 @@ struct SetModel {
     /// wavelength is one line.
     lines: Option<Vec<LineName>>,
     /// Replaces all excluded regions of the pattern: [low, high] in 2θ (degrees), time of
-    /// flight (µs) or energy (keV), both limits excluded too. Their points stay in the project and count nowhere: not in a fit, its
+    /// flight (µs) or energy (keV), or the numbers from 1 of the reflections of a list, both limits
+    /// excluded too. Their points stay in the project and count nowhere: not in a fit, its
     /// agreement factors, a plot or an exported file. An empty list brings them back.
     excluded: Option<Vec<[f64; 2]>>,
     /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts, a
     /// refinable wavelength, widths of a further emission line, widths and shift of the magnetic
-    /// lines of a phase, single reflections), `time_of_flight` and `energy_dispersive`;
+    /// lines of a phase, single reflections), `time_of_flight`, `energy_dispersive` and `intensities`;
     /// write out those that stay, as list_models shows them. `phase` in one is the position in the phases of
     /// the pattern, `line` that in its emission lines, both from 0. A `form` of `correlated_strain`
     /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of
@@ -189,10 +249,14 @@ struct SetModel {
     /// excluded regions, bins, background points and plots are then times in µs. A pattern of
     /// angles gets one with its data, by load_data. `energy_dispersive` is the X-ray detector at the
     /// angle `two_theta` of a pattern of energies, whose places are all in keV; it comes and goes
-    /// with its data, by load_data, and here only its angle, `spectrum` ([keV, photons per keV]) and
-    /// `absorption` change. The `coefficients` of that are [keV, 1/mm], an edge the same energy
+    /// with its data, by load_data, and here only its angle, `spectrum` ([keV, photons per keV]), `curve` and
+    /// `absorption` change. `curve` is a factor of the spectrum with `terms` parameters
+    /// `pattern/spectrum/i` over `range` (keV), to refine. The `coefficients` of that are [keV, 1/mm], an edge the same energy
     /// twice, and `size_mm` is the radius of a cylinder or the thickness of a plate. A spectrum and
-    /// coefficients have to cover the data.
+    /// coefficients have to cover the data. `intensities` is a list, loaded by load_data; here only
+    /// its `kind` and `half_wavelength` change. A list of a crystal takes `extinction` as the only
+    /// other correction, whose model `anisotropic` has six coefficients; one of a powder takes
+    /// absorption in a capillary and texture.
     corrections: Option<Vec<Value>>,
     /// Adds the widths of the instrument from a file, in place of those of another file.
     resolution: Option<ResolutionName>,
@@ -412,6 +476,24 @@ enum WeightingName {
     Unit,
     /// From the calculated pattern.
     Likelihood,
+    /// For a list of intensities: the mean of the σ² of all for each.
+    Common,
+    /// For a list of intensities, the scheme WGHT of SHELXL:
+    /// 1/w = (σ² + (aP)² + bP + d + e sin θ/λ) / q, P = f max(I, 0) + (1 - f) I_calc; q is 1, or
+    /// exp(c s²) for c > 0 and 1 - exp(c s²) for c < 0, with s = sin θ/λ.
+    Shelx {
+        a: f64,
+        #[serde(default)]
+        b: f64,
+        #[serde(default)]
+        c: f64,
+        #[serde(default)]
+        d: f64,
+        #[serde(default)]
+        e: f64,
+        /// Without it 1/3.
+        f: Option<f64>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -449,7 +531,8 @@ struct JobId {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Which {
-    /// Of this refinement, also when it did not converge. Only the last job is kept.
+    /// Of this refinement, also when it did not converge. The last one is kept, and the last
+    /// that made a snapshot.
     job: Option<u64>,
     /// Of this snapshot. Without `job` and `revision` it is the last refinement.
     revision: Option<u64>,
@@ -460,9 +543,9 @@ struct Which {
 struct Plot {
     /// Not needed when there is only one.
     pattern: Option<String>,
-    /// Lowest 2θ in degrees, time of flight in µs or energy in keV.
+    /// Lowest 2θ in degrees, time of flight in µs, energy in keV or number of a reflection.
     min: Option<f64>,
-    /// Highest 2θ in degrees, time of flight in µs or energy in keV.
+    /// Highest 2θ in degrees, time of flight in µs, energy in keV or number of a reflection.
     max: Option<f64>,
     /// Square roots of the intensities, to see weak peaks beside strong ones.
     #[serde(default)]
@@ -519,6 +602,16 @@ enum StartName {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct TakeSolution {
+    base_revision: u64,
+    /// The search.
+    job: u64,
+    /// Its number in the list of job_status; the first, which is the best, if left out.
+    solution: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Export {
     kind: Kind,
     /// Where to write. A relative path starts from the export folder, or from the project folder
@@ -538,9 +631,9 @@ enum Kind {
     /// The structure of a phase, with standard uncertainties after a refinement; of a modulated
     /// phase the average structure, without the waves.
     Cif,
-    /// The observed data: 2θ (`two_theta`), time of flight in µs (`time_us`) or energy in keV (`energy_kev`), intensity, standard uncertainty.
+    /// The observed data: 2θ (`two_theta`), time of flight in µs (`time_us`) energy in keV (`energy_kev`) or number of the reflection in a list (`number`), intensity, standard uncertainty.
     Xye,
-    /// 2θ, time or energy, observed, calculated, background, difference.
+    /// 2θ, time, energy or number, observed, calculated, background, difference.
     Curves,
     /// The result, all parameters and the history as text.
     Report,
@@ -663,6 +756,26 @@ struct Changed {
     /// Each stage as the changes to give to set_parameters before a refinement.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stages: Vec<Vec<Change>>,
+    /// What the input asks of a search, as the arguments of that tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search: Option<Value>,
+    /// Positions of a solution, which no refinement moves until they are freed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fixed: Vec<String>,
+}
+
+impl Changed {
+    fn of(snapshot: &Snapshot) -> Self {
+        Self {
+            revision: snapshot.revision,
+            notes: Vec::new(),
+            model: model(snapshot),
+            together: Together::of(snapshot),
+            stages: Vec::new(),
+            search: None,
+            fixed: Vec::new(),
+        }
+    }
 }
 
 impl Server {
@@ -685,13 +798,7 @@ impl Server {
     fn change(&self, base: u64, command: Command) -> Answer {
         let project = self.project()?;
         let snapshot = project.change(caller(base), vec![command]).map_err(words)?;
-        answer(&Changed {
-            revision: snapshot.revision,
-            notes: Vec::new(),
-            model: model(&snapshot),
-            together: Together::of(&snapshot),
-            stages: Vec::new(),
-        })
+        answer(&Changed::of(&snapshot))
     }
 
     /// Puts `opened` in the place of what is open, by `replace` when there is something.
@@ -745,11 +852,10 @@ impl Server {
         let folders = &self.folders;
         let read = read_pcr(path, beside, &options, folders, &self.reader, place)?;
         answer(&Changed {
-            revision: read.placed.revision,
             notes: read.notes,
-            model: model(&read.placed),
-            together: Together::of(&read.placed),
             stages: open_stages(&read.opened),
+            search: read.opened.search.map(search::arguments),
+            ..Changed::of(&read.placed)
         })
     }
 
@@ -867,7 +973,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Open a saved project (.json) or an input file of hrpd (.toml). The stages it returns are the changes for set_parameters before each refinement of a staged fit."
+        description = "Open a saved project (.json) or an input file of hrpd (.toml). The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
     )]
     async fn open_project(
         &self,
@@ -880,18 +986,16 @@ impl Server {
                 project.take_over(caller, &opened.project)
             })?;
             answer(&Changed {
-                revision: snapshot.revision,
-                notes: Vec::new(),
-                model: model(&snapshot),
-                together: Together::of(&snapshot),
                 stages: open_stages(&opened),
+                search: opened.search.map(search::arguments),
+                ..Changed::of(&snapshot)
             })
         })
         .await
     }
 
     #[tool(
-        description = "Put the merged data of a file (2theta, time of flight or energy, intensity, optional sigma) in the place of those of a pattern. With `time_of_flight` it becomes the pattern of a neutron detector bank, with `energy_dispersive` that of an energy-dispersive X-ray detector."
+        description = "Put the merged data of a file (2theta, time of flight or energy, intensity, optional sigma) in the place of those of a pattern. With `time_of_flight` it becomes the pattern of a neutron detector bank, with `energy_dispersive` that of an energy-dispersive X-ray detector, and with `intensity_list` the file is a list of integrated intensities."
     )]
     async fn load_data(
         &self,
@@ -899,6 +1003,26 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let snapshot = server.project()?.snapshot();
+            if let Some(list) = asked.intensity_list {
+                if asked.time_of_flight.is_some() || asked.energy_dispersive.is_some() {
+                    return Err("a list of intensities has no detector".into());
+                }
+                if asked.min.is_some() || asked.max.is_some() {
+                    return Err(
+                        "a list of intensities is loaded whole: `min_over_sigma` leaves \
+                                out weak ones, and `excluded` of set_model those of given numbers"
+                            .into(),
+                    );
+                }
+                let read = serde_json::from_value(json!(list)).map_err(|e| e.to_string())?;
+                let command = Command::LoadIntensityList {
+                    pattern: pattern_name(&snapshot, asked.pattern.as_deref())?,
+                    path: server.folders.input(&asked.path),
+                    list: read,
+                    wavelength: list.wavelength,
+                };
+                return server.change(asked.base_revision, command);
+            }
             let detector = match (asked.time_of_flight, asked.energy_dispersive) {
                 (Some(_), Some(_)) => {
                     return Err("data have times of flight or energies, not both".into());
@@ -1034,7 +1158,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The models that set_model can choose from and those in use. Places and widths on the axis of a time-of-flight pattern, such as the nodes of a background, are times in µs, and those of an energy-dispersive pattern energies in keV."
+        description = "The models that set_model can choose from and those in use. Places and widths on the axis of a time-of-flight pattern, such as the nodes of a background, are times in µs, and those of an energy-dispersive pattern energies in keV; those of a list of intensities are the numbers of its reflections from 1."
     )]
     async fn list_models(&self) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
@@ -1049,7 +1173,10 @@ impl Server {
                 "sampling": ["point", { "bins": { "width": 0.01 } }],
                 "corrections": corrections(),
                 "background_parts": background_parts(),
-                "weightings": ["sqrt", "unit", "likelihood"],
+                "weightings": [
+                    "sqrt", "unit", "likelihood", "common",
+                    { "shelx": { "a": 0.1, "b": 0.0, "c": 0.0, "d": 0.0, "e": 0.0, "f": 1.0 / 3.0 } },
+                ],
                 "radiations": ["neutron", { "x_ray": { "polarization": 0.95 } }],
                 "form_factors": example_form_factors(),
                 "scattering_lengths": example_scattering_lengths(),
@@ -1141,6 +1268,15 @@ impl Server {
                         WeightingName::Sqrt => Weighting::Sqrt,
                         WeightingName::Unit => Weighting::Unit,
                         WeightingName::Likelihood => Weighting::Likelihood,
+                        WeightingName::Common => Weighting::Common,
+                        WeightingName::Shelx { a, b, c, d, e, f } => Weighting::Shelx {
+                            a,
+                            b,
+                            c,
+                            d,
+                            e,
+                            f: f.unwrap_or(1.0 / 3.0),
+                        },
                     },
                 });
             }
@@ -1396,11 +1532,8 @@ impl Server {
                 false => Vec::new(),
             };
             answer(&Changed {
-                revision: snapshot.revision,
                 notes,
-                model: model(&snapshot),
-                together: Together::of(&snapshot),
-                stages: Vec::new(),
+                ..Changed::of(&snapshot)
             })
         })
         .await
@@ -1421,7 +1554,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, and the files of a sequence."
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search."
     )]
     async fn job_status(
         &self,
@@ -1458,7 +1591,7 @@ impl Server {
     }
 
     #[tool(
-        description = "A picture (PNG) of the observed and calculated patterns, their difference and the reflection marks of each phase, in a range of 2theta, time of flight or energy."
+        description = "A picture (PNG) of the observed and calculated patterns, their difference and the reflection marks of each phase, in a range of 2theta, time of flight or energy. Of a list of intensities it shows the observed against the calculated ones, for a range of reflection numbers."
     )]
     async fn plot(&self, Parameters(asked): Parameters<Plot>) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| server.picture(&asked)).await
@@ -1584,6 +1717,42 @@ impl Server {
     }
 
     #[tool(
+        description = "Look for the positions of the atoms of one phase, from nothing but its cell, space group and atoms, and return the job number at once. The model is first refined by Le Bail for the intensities, with what is free now, so do that with refine first until it fits; a pattern that is itself a list of a crystal gives its own instead. Then simulated annealing runs several times from random positions. The project stays as it is: job_status has the solutions, and take_solution puts one into the project. The solutions are kept until the next search, also while one of them is refined, but not in a saved project."
+    )]
+    async fn search(
+        &self,
+        Parameters(asked): Parameters<Search>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let base = asked.base_revision;
+            let search = asked.of(&server.project()?.snapshot(), &server.folders)?;
+            answer(&server.start(base, Command::Search(Box::new(search)))?)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Put the atoms where a search found them, with its rigid bodies and its known distances as restraints, and set the scale to match. One step of the history. The positions stay fixed: the answer names them, to be freed with set_parameters for a Rietveld refinement."
+    )]
+    async fn take_solution(
+        &self,
+        Parameters(asked): Parameters<TakeSolution>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let status = job_status(&project, asked.job)?;
+            let solved = search::solution(&status, asked.solution.unwrap_or(1))?;
+            let command = vec![Command::TakeSolution(solved.clone())];
+            let snapshot = (project.change(caller(asked.base_revision), command)).map_err(words)?;
+            answer(&Changed {
+                fixed: search::still_fixed(&snapshot, &solved),
+                ..Changed::of(&snapshot)
+            })
+        })
+        .await
+    }
+
+    #[tool(
         description = "Write a CIF, the data (xye), the calculated curves, a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
@@ -1596,7 +1765,7 @@ impl Server {
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project, set_parameters, refine, job_status until it ends, get_result, plot. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project, set_parameters, refine, job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
 )]
 impl ServerHandler for Server {}
 

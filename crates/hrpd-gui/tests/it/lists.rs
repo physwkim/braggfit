@@ -1,0 +1,164 @@
+//! A pattern that is a list of integrated intensities.
+
+use hrpd_gui::window::Tab;
+
+use hrpd_engine::{Setup, TermSpec, Weighting};
+
+use crate::common::{folder, project, save};
+use crate::list;
+use crate::reach::{changes, chooses, enters, load_list};
+use crate::screen::{SIZES, Screen};
+use crate::search::search;
+
+fn setup(screen: &Screen) -> Setup {
+    let snapshot = &screen.session().view().snapshot;
+    snapshot.experiment.patterns[0].setup.clone()
+}
+
+/// Nothing on the screen speaks of angles, a background or a region of one.
+#[track_caller]
+fn of_a_list(screen: &Screen) {
+    for text in ["°", "2θ", "background", "drag"] {
+        assert!(!screen.sees(text), "{text}");
+    }
+}
+
+#[test]
+fn a_list_is_plotted_against_what_is_calculated() {
+    for size in SIZES {
+        let folder = folder("list");
+        let (path, file) = (folder.join("list.json"), folder.join("list.txt"));
+        let project = project(60);
+        list::write(&project, &file);
+        project.execute(list::load(&file)).unwrap();
+        save(&project, &path);
+        let mut screen = Screen::opened("list", &path, size);
+        of_a_list(&screen);
+        let whole = |s: &Screen| {
+            let data = &s.harness.state().plot.data;
+            assert!(data.is_against());
+            assert!(data.two_theta.is_sorted());
+            (data.two_theta[0], *data.two_theta.last().unwrap())
+        };
+        let before = whole(&screen);
+        screen.click("√ scale");
+        screen.settle();
+        let root = whole(&screen);
+        assert!((root.1 - before.1.sqrt()).abs() < 1.0e-9 * root.1);
+        screen
+            .harness
+            .hover_at(egui::pos2(size[0] * 0.3, size[1] * 0.3));
+        screen.harness.run_steps(4);
+        let readout = screen.harness.state().plot.readout.clone();
+        assert!(readout.starts_with("reflection "), "{readout}");
+        assert!(readout.contains(" ("), "{readout}");
+        assert!(readout.contains("calculated "), "{readout}");
+
+        screen.click("Parameters");
+        screen.reach("refine g/scale");
+        screen.click("refine g/scale");
+        screen.click("Refine");
+        screen.settle();
+        screen.harness.state_mut().tab = Tab::Result;
+        screen.until("result", |s| s.sees("Where the misfit is"));
+        screen.settle();
+        of_a_list(&screen);
+        assert!(screen.sees("R(F) %"));
+        screen.picture("list-result");
+        screen.click("√ scale");
+        screen.settle();
+        screen.picture("list-linear");
+
+        screen.click("Model");
+        screen.settle();
+        of_a_list(&screen);
+        screen.picture("list-model");
+        for text in ["Load data…", "Remove intensities"] {
+            assert!(!screen.sees(text), "{text}");
+        }
+
+        screen.click("Search");
+        screen.settle();
+        screen.click("More about the search");
+        screen.until("the rest of the form", |s| {
+            s.sees("the list that the pattern is")
+        });
+        for (field, text) in [("runs", "1"), ("moves", "1"), ("temperatures", "2")] {
+            let field = format!("{field} of the search");
+            screen.reach(&field);
+            screen.typed(&field, text);
+        }
+        search(&mut screen);
+        screen.until("solution", |s| s.sees("120 intensities of the list"));
+    }
+}
+
+#[test]
+fn a_list_is_loaded_refined_undone_and_reopened() {
+    for size in SIZES {
+        let folder = folder("loaded-list");
+        let (path, file) = (folder.join("start.json"), folder.join("list.txt"));
+        let project = project(60);
+        list::write(&project, &file);
+        save(&project, &path);
+        let mut screen = Screen::opened("loaded-list", &path, size);
+        screen.click("Model");
+        load_list(&mut screen, "columns h k l F² σ", None, &file);
+        screen.settle();
+        of_a_list(&screen);
+        screen.picture("list-form");
+
+        chooses(&mut screen, "weighting pattern: weighting", "SHELX");
+        enters(&mut screen, "a pattern: weights/shelx/a", "0.02");
+        let weights = setup(&screen).weighting;
+        assert!(matches!(weights, Some(Weighting::Shelx { a, .. }) if a == 0.02));
+        chooses(&mut screen, "Add correction", "extinction, anisotropic");
+        screen.settle();
+        screen.picture("list-corrections");
+        let specs = |s: &Screen| {
+            let terms = setup(s).terms;
+            terms
+                .iter()
+                .filter_map(|term| term.spec())
+                .collect::<Vec<_>>()
+        };
+        assert!(matches!(
+            specs(&screen)[..],
+            [TermSpec::Intensities(_), TermSpec::Extinction { .. }]
+        ));
+
+        screen.click("Parameters");
+        assert!(
+            screen
+                .session()
+                .view()
+                .snapshot
+                .params
+                .contains_key("g/extinction11")
+        );
+        enters(&mut screen, "g/scale value", "1.9");
+        screen.reach("refine g/scale");
+        changes(&mut screen, "state", |s| s.click("refine g/scale"));
+        let before = screen.session().view().snapshot.clone();
+        changes(&mut screen, "refinement", |s| s.click("Refine"));
+        let refined = screen.session().view().snapshot.clone();
+        assert!((refined.params["g/scale"].value - 2.0).abs() < 0.05);
+
+        let saved = folder.join("saved.json");
+        screen.pick(&saved);
+        screen.click("Save as…");
+        screen.until("file", |s| !s.session().unsaved());
+        screen.click("History");
+        changes(&mut screen, "undo", |s| {
+            s.click(&format!("snapshot {}", before.revision));
+            s.click("Go back to it");
+        });
+        assert_eq!(screen.session().view().snapshot.params, before.params);
+
+        let screen = Screen::opened("loaded-list-again", &saved, size);
+        let again = &screen.session().view().snapshot;
+        assert_eq!(again.params, refined.params);
+        assert_eq!(specs(&screen).len(), 2);
+        of_a_list(&screen);
+    }
+}
