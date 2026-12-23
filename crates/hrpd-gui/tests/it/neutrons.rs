@@ -50,6 +50,9 @@ fn a_length_that_the_table_lacks_is_asked_for_and_given() {
         screen.until("curves", |s| !s.sees(refusal) || s.sees("job 1 failed"));
         assert!(!screen.sees("Give the scattering length"));
         assert!(screen.session().shown().unwrap().curves.is_ok());
+        let app = screen.harness.state();
+        let differences = app.plot.difference_heights().unwrap();
+        assert!(differences.1 > 1.0e3, "{differences:?}");
         screen.click("Refine");
         screen.until("fit", |s| s.sees("Rwp"));
         screen.picture("length-given");

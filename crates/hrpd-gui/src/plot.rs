@@ -266,6 +266,10 @@ impl PatternPlot {
         Some(plot)
     }
 
+    pub fn difference_heights(&self) -> Option<(f64, f64)> {
+        self.lower.y_limits(YAxis::Left)
+    }
+
     pub fn whole(&mut self) {
         let ends = [&self.data.two_theta, &self.data.excluded.two_theta]
             .map(|angles| angles.first().copied().zip(angles.last().copied()));
@@ -371,6 +375,7 @@ impl PatternPlot {
         let Some(member) = shown.snapshot.experiment.patterns.get(self.pattern) else {
             return;
         };
+        let bare = self.data.calculated.is_none();
         self.data = match shown.curves.as_ref().ok().and_then(|c| c.get(self.pattern)) {
             Some(curves) => Observed::with(curves, &shown.snapshot, &member.name),
             None => Observed::of(&shown.snapshot, &member.name).unwrap_or_default(),
@@ -467,7 +472,7 @@ impl PatternPlot {
         if self.framed != framed || against && rescaled {
             self.framed = framed;
             self.whole();
-        } else if rescaled {
+        } else if rescaled || bare && self.data.calculated.is_some() {
             self.fit_height();
         }
     }
