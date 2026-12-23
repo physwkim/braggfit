@@ -2,6 +2,8 @@
 
 use std::fmt::Write;
 
+use hrpd_io::Uxd;
+
 use crate::model::{Pattern, Pcr};
 use crate::text::Issue;
 
@@ -63,6 +65,18 @@ pub(crate) fn numbers(text: &str) -> Vec<f64> {
         .collect()
 }
 
+fn uxd(text: &str) -> Result<Data, Issue> {
+    let Uxd { pattern, remark } =
+        Uxd::parse(text).map_err(|error| Issue::new(error.line, error.item, error.reason))?;
+    Ok(Data {
+        two_theta: pattern.two_theta,
+        intensity: pattern.intensity,
+        sigma: pattern.sigma,
+        remarks: remark.into_iter().collect(),
+        ..Data::default()
+    })
+}
+
 /// First angle, step and number of points of `Ti step Tf`.
 fn grid(text: &str) -> Option<(f64, f64, usize)> {
     let &[first, step, last, ..] = numbers(text).as_slice() else {
@@ -93,7 +107,7 @@ impl Data {
             6 => detectors(&lines),
             7 => triples(&lines),
             8 => apart(&lines),
-            9 => crate::uxd::parse(text),
+            9 => uxd(text),
             10 => headed_columns(&lines),
             11 => timed(&lines),
             // The program goes to the next bank with times only.

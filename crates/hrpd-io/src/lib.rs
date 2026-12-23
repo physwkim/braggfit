@@ -8,12 +8,14 @@ mod azint;
 mod instprm;
 mod intensities;
 mod irf;
+mod uxd;
 mod volume;
 
 pub use azint::{Azint, Loaded, Quantity, frames, is_hdf5, quantities};
 pub use instprm::{InstprmBank, read_instprm};
 pub use intensities::{Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TimeOfFlight};
+pub use uxd::{Uxd, UxdError};
 pub use volume::mrc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,8 +43,11 @@ pub enum PatternError {
 impl Pattern {
     /// Columns are separated by blanks or commas; lines starting with `#` are comments, as is the
     /// first line `XYDATA` of times of flight. Zeros without an uncertainty at either end lie
-    /// outside what was measured and are left out.
+    /// outside what was measured and are left out. A `.uxd` file is known by its first keyword.
     pub fn parse(text: &str) -> Result<Self, PatternError> {
+        if uxd::is_uxd(text) {
+            return Uxd::pattern(text);
+        }
         let mut two_theta: Vec<f64> = Vec::new();
         let mut intensity = Vec::new();
         let mut sigma = Vec::new();
