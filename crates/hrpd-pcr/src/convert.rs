@@ -11,6 +11,7 @@ mod links;
 mod list;
 mod magnetic;
 mod modes;
+mod objects;
 mod order;
 mod peaks;
 mod restraints;
@@ -40,6 +41,7 @@ use anisotropy::{Axis, Crystal, anisotropy};
 use background::{Series, Term};
 use links::{Links, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
+use objects::Shell;
 use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
 use spline::{Corners, Spline};
@@ -708,7 +710,8 @@ fn curve(
         writeln!(tables, "excluded = {:?}", data.regions).ok()?;
     }
     let least = setting.phases.iter().filter_map(|member| {
-        let d = commands::smallest_spacing(member.phase, setting.number)?;
+        let limit = commands::smallest_spacing(member.phase, setting.number)?;
+        let d = commands::spacing_of_cell(setting, limit)?;
         Some(format!("{} = {d:?}", member.name))
     });
     let least: Vec<String> = least.collect();
@@ -2531,6 +2534,7 @@ fn atoms(
     let mut from_table: Option<(u8, String)> = None;
     let mut lengths = Vec::new();
     let mut forms = Vec::new();
+    let mut shells = Vec::new();
     let mut other_curves: Vec<String> = Vec::new();
     let mut tensor_loop = Vec::new();
     for Placed {
@@ -2543,6 +2547,13 @@ fn atoms(
     } in &placed
     {
         let line = atom.numbers.line;
+        let shell = match &atom.object {
+            Some(object) => match Shell::new(atom, object, (group, edges, *xyz), log) {
+                Some(shell) => Some(shell),
+                None => continue,
+            },
+            None => None,
+        };
         let given = (setting.pattern.scattering.iter())
             .find(|s| s.item.name.eq_ignore_ascii_case(&atom.kind));
         let form = given.and_then(|s| form_factor(&s.item.form));
@@ -2558,7 +2569,10 @@ fn atoms(
             Some(kind)
         };
         let of_moment = atom.moment.as_ref().and_then(|_| element(atom));
-        let known = of_moment.or_else(|| species(&atom.kind));
+        let written = shell
+            .as_ref()
+            .map_or(atom.kind.as_str(), |shell| shell.element);
+        let known = of_moment.or_else(|| species(written));
         let Some(kind) = known.or_else(|| form.as_ref().and_then(|_| guess())) else {
             let reason = format!("{:?} is not a known kind of atom", atom.kind);
             log.fatal(line, label, reason);
@@ -2584,11 +2598,17 @@ fn atoms(
             );
         }
 
-        let occ = Unit::scale(per_occ / unit);
+        let count = shell.as_ref().map_or(1.0, Shell::count);
+        let occ = Unit::scale(per_occ / unit * count);
         let given_occ = nonnegative(site.occ, &format!("Occ of {label}"), links, log);
         let occupancy = occ.of(given_occ.item.value.get());
         links.set(format!("{prefix}/occ"), occupancy);
         links.refine(format!("{prefix}/occ"), given_occ, occ, log);
+        if let Some(shell) = &shell {
+            let each = per_occ / unit * given_occ.item.value.get();
+            shell.refine((atom, &prefix), each, links, log);
+            shells.push(format!("{label} = {}", shell.toml()));
+        }
 
         let tensor = place.and_then(|place| place.tensor);
         if let Some(tensor) = tensor {
@@ -2655,7 +2675,7 @@ fn atoms(
                         _ => format!("{label} = [{real:?}, {imaginary:?}]"),
                     });
                 }
-                None if atom.kind.eq_ignore_ascii_case("D") => {
+                None if written.eq_ignore_ascii_case("D") => {
                     lengths.push(format!("{label} = {DEUTERIUM:?}"));
                 }
                 None => {
@@ -2724,6 +2744,9 @@ fn atoms(
     }
     if !lengths.is_empty() {
         writeln!(toml, "lengths = {{ {} }}", lengths.join(", ")).ok()?;
+    }
+    if !shells.is_empty() {
+        writeln!(toml, "shells = {{ {} }}", shells.join(", ")).ok()?;
     }
     if !forms.is_empty() {
         writeln!(toml, "form_factors = {{ {} }}", forms.join(", ")).ok()?;

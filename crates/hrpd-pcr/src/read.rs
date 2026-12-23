@@ -1298,6 +1298,7 @@ fn moment_atom(lines: &mut Lines, spherical: bool, functions: Option<usize>) -> 
         site: Site::find(lookup(Site::LABELS, first)),
         numbers: line.at([0; 3]),
         beta,
+        object: None,
         rigid: None,
         moment: Some(Moment {
             numbers: line.at(numbers),
@@ -1461,6 +1462,7 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
         site: Site::find(lookup(Site::LABELS, site)),
         numbers: line.at([0; 3]),
         beta,
+        object: None,
         rigid: None,
         moment: Some(Moment {
             numbers: line.at([count, 0]),
@@ -1510,13 +1512,6 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
         None => Ok(0),
     };
     let kind = words[1].to_owned();
-    if kind.eq_ignore_ascii_case("SASH") {
-        return Err(Issue::new(
-            line.number,
-            format!("atom {}", words[0]),
-            "form factors of spherical harmonics are not supported",
-        ));
-    }
     if kind.eq_ignore_ascii_case("MULT") {
         return Err(Issue::new(
             line.number,
@@ -1525,17 +1520,17 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
         ));
     }
     let n_t = int(7)?;
-    let known = matches!(n_t, 0 | 2) || magnetic && matches!(n_t, 1 | 3);
+    let known = matches!(n_t, 0 | 2) || matches!(n_t, 1 | 3) && magnetic || n_t == 4 && !magnetic;
     if !known {
         return Err(Issue::new(
             line.number,
             "N_t",
             format!(
-                "{n_t}: only isotropic (0) and anisotropic (2) atoms{} are supported",
+                "{n_t}: only isotropic (0) and anisotropic (2) atoms and {} are supported",
                 if magnetic {
-                    " and those with a moment (1, 3)"
+                    "those with a moment (1, 3)"
                 } else {
-                    ""
+                    "objects (4)"
                 }
             ),
         ));
@@ -1562,14 +1557,71 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
     } else {
         None
     };
+    let object = match n_t {
+        4 => Some(object(lines, &kind)?),
+        _ => None,
+    };
     Ok(Atom {
         label: words[0].to_owned(),
         kind,
         site: Site::find(lookup(Site::LABELS, site)),
         numbers: line.at([first, last, int(8)?]),
         beta,
+        object,
         rigid: None,
         moment,
+    })
+}
+
+fn object(lines: &mut Lines, kind: &str) -> Result<Object> {
+    const NAMES: [&str; 14] = [
+        "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14",
+    ];
+    let mut values = coded(lines, "an object", &NAMES[..7])?;
+    values.extend(coded(lines, "an object", &NAMES[7..])?);
+    if !kind.eq_ignore_ascii_case("SASH") {
+        return Ok(Object {
+            values,
+            harmonics: None,
+        });
+    }
+    let (line, words) = lines.mixed("the harmonics of an object", 2)?;
+    let cubic = match words[0].to_ascii_lowercase().as_str() {
+        "klj" => true,
+        "ylmp" => false,
+        other => {
+            let reason = format!("{other:?} is neither klj nor ylmp");
+            return Err(Issue::new(line.number, "harmonics", reason));
+        }
+    };
+    let numbers = split(&words[1..]);
+    let count = parse_number(line, "Ncoeff", numbers[0])?;
+    let count = whole(line.number, "Ncoeff", count)?;
+    let Some(count) = usize::try_from(count).ok().filter(|n| *n <= 12) else {
+        let reason = "an object has at most 12 coefficients";
+        return Err(Issue::new(line.number, "Ncoeff", reason));
+    };
+    let axes = match numbers.len() - 1 {
+        0 => &["1", "0", "0", "0", "1", "0", "0", "0", "1"][..],
+        9 => &numbers[1..],
+        n => {
+            let reason = format!("{n} elements of a matrix where 9 belong");
+            return Err(Issue::new(line.number, "harmonics", reason));
+        }
+    };
+    let axes = axes
+        .iter()
+        .map(|text| parse_number(line, "harmonics", text));
+    let axes: Vec<Number> = axes.collect::<Result<_>>()?;
+    let names: &[&str] = if cubic { &["l", "j"] } else { &["l", "m", "p"] };
+    let read = integers(lines, "harmonics", &names.repeat(count))?;
+    Ok(Object {
+        values,
+        harmonics: Some(Harmonics {
+            cubic,
+            axes: line.at(axes),
+            indices: read.item.chunks(names.len()).map(<[i32]>::to_vec).collect(),
+        }),
     })
 }
 
@@ -1617,6 +1669,7 @@ fn rigid_atom(lines: &mut Lines, bodies: &mut Vec<String>) -> Result<Atom> {
         site,
         numbers: line.at([0, 0, species]),
         beta: None,
+        object: None,
         rigid: None,
         moment: None,
     };

@@ -455,7 +455,11 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
             write!(f, " {:>9}", value.item.value)?;
         }
         let [first, last, species] = atom.numbers.item;
-        let mut n_t = if atom.beta.is_some() { 2 } else { 0 };
+        let mut n_t = match (&atom.object, &atom.beta) {
+            (Some(_), _) => 4,
+            (None, Some(_)) => 2,
+            (None, None) => 0,
+        };
         if let Some(moment) = &atom.moment {
             if !moment.values.is_empty() {
                 n_t += 1;
@@ -472,6 +476,17 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         }
         if let Some(beta) = atom.beta {
             coded(f, &beta.values())?;
+        }
+        if let Some(object) = &atom.object {
+            for values in object.values.chunks(7) {
+                coded(f, values)?;
+            }
+            if let Some(harmonics) = &object.harmonics {
+                let name = if harmonics.cubic { "klj" } else { "ylmp" };
+                write!(f, "{name} {} ", harmonics.indices.len())?;
+                line(f, harmonics.axes.item.iter())?;
+                line(f, harmonics.indices.iter().flatten())?;
+            }
         }
     }
     if let Some(modes) = &phase.modes {

@@ -4,8 +4,8 @@
 //! program: the lines before `NCY` come first, then the names of the phases and their `VARY` and
 //! `FIX`, and after all phases the commands that share and list by name.
 
-use super::Log;
 use super::links::LAST;
+use super::{Log, Setting};
 use crate::model::{Amplitudes, Atom, Background, Coded, Contribution, Param, Pcr, Phase};
 use crate::text::{At, Number};
 
@@ -137,6 +137,33 @@ pub fn smallest_spacing(phase: &Phase, pattern: usize) -> Option<f64> {
     let all = texts.flat_map(|text| spacings(text));
     let own = all.filter(|(number, d)| *number == pattern && *d > 0.0);
     own.map(|(_, d)| d).reduce(|_, later| later)
+}
+
+/// The spacing of the cell down to which the program has reflections with the `limit` of a phase.
+///
+/// By calculations with the program a reflection has to be above the limit twice: by the cell, and
+/// by its place in the pattern read without the zero and the other shifts.
+pub fn spacing_of_cell(setting: &Setting, limit: f64) -> Option<f64> {
+    let value = |param: Param| param.item.value.get();
+    let of_place: Box<dyn Fn(f64) -> f64> = if let Some(flight) = &setting.pattern.flight {
+        let law = flight.law;
+        let [zero, c, a, b] = [law.zero, law.dtt1, law.dtt2, law.dtt_1overd].map(value);
+        Box::new(move |d| limit - (zero + a * d * d + b / d) / c)
+    } else {
+        let shifts = setting.pattern.shifts;
+        let [zero, cosine, sine] = [shifts.zero, shifts.sycos, shifts.sysin].map(value);
+        let wavelength = setting.wavelength()?;
+        let is_about_axis = setting.shifts_about_an_axis();
+        let angle = move |d: f64| 2.0 * (wavelength / (2.0 * d)).min(1.0).asin();
+        Box::new(move |d| {
+            let own = angle(d);
+            let cos = if is_about_axis { own } else { own / 2.0 }.cos();
+            let shift = zero + cosine * cos + sine * own.sin();
+            wavelength / (2.0 * ((angle(limit) - shift.to_radians()) / 2.0).sin())
+        })
+    };
+    let d = (0..20).fold(limit, |d, _| of_place(d));
+    Some(if d.is_finite() { d.max(limit) } else { limit })
 }
 
 /// The words after the first, without a comment.
