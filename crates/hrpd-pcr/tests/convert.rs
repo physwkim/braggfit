@@ -1499,6 +1499,31 @@ fn linear_restraints_in_the_units_of_a_project() {
     near(off_target(&halved, 0), 0.382 - 0.390);
 }
 
+/// The program restrains the first value in the file, here Pref2 of the cubic phase.
+#[test]
+fn a_restraint_of_a_value_that_is_not_converted_takes_no_other() {
+    let text = with_sums(SINGLE, "Shift 1 0.390 0.004\n 1.0 13\n");
+    let orientation = "  1.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000";
+    let codes = "     0.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\nHex";
+    let text = with(
+        &text,
+        orientation,
+        &orientation.replacen("0.00000  0.0", "0.30000  0.0", 1),
+    );
+    let text = with(
+        &text,
+        codes,
+        &codes.replacen("     0.00     0.00", "     0.00   131.00", 1),
+    );
+    let refused = refusal(&text);
+    assert!(
+        refused.contains("first value with the number 13"),
+        "{refused}"
+    );
+    let p = dropping(&text);
+    assert!(p.toml.get("restraint").is_none());
+}
+
 #[test]
 fn linear_restraints_of_amplitudes_of_modes() {
     let zinc = " 1 Zn G1 0.0 0.0 0.1 1.0\n";

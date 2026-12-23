@@ -105,6 +105,8 @@ pub struct Links {
     beyond: BTreeSet<u32>,
     /// Parameters that amplitudes of modes have, for which others stand here.
     amplitudes: BTreeMap<u32, Amplitude>,
+    /// The first value in the file with each number.
+    numbered: BTreeMap<u32, Param>,
     values: BTreeMap<String, f64>,
     owned: BTreeMap<Owner, Vec<Link>>,
     count: usize,
@@ -127,6 +129,7 @@ impl Links {
             },
             beyond: BTreeSet::new(),
             amplitudes: BTreeMap::new(),
+            numbered: BTreeMap::new(),
             values: BTreeMap::new(),
             owned: BTreeMap::new(),
             count: 0,
@@ -137,6 +140,10 @@ impl Links {
 
     pub fn with_amplitudes(self, amplitudes: BTreeMap<u32, Amplitude>) -> Self {
         Self { amplitudes, ..self }
+    }
+
+    pub fn with_numbered(self, numbered: BTreeMap<u32, Param>) -> Self {
+        Self { numbered, ..self }
     }
 
     fn counts(&self, number: u32) -> bool {
@@ -378,6 +385,15 @@ impl Links {
                 first.ok_or_else(|| format!("nothing here is refined as number {number}"))?;
             (link.given, link.multiplier, vec![(1.0, link)])
         };
+        if let Some(first) = self.numbered.get(&number)
+            && (first.item.value.get(), first.item.multiplier()) != (given, multiplier)
+        {
+            return Err(format!(
+                "the first value with the number {number}, {} on line {}, is not converted, and \
+                 the restraint is of that one",
+                first.item.value, first.line
+            ));
+        }
         let mut sum = Sum {
             terms: Vec::new(),
             constant: given,

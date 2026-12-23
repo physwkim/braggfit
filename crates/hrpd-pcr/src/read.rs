@@ -124,14 +124,10 @@ fn code_names(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| format!("code of {name}")).collect()
 }
 
-fn join(values: At<Vec<Number>>, codes: Vec<Number>) -> Vec<Param> {
-    let line = values.line;
-    let pairs = values.item.into_iter().zip(codes);
+fn join(values: At<Vec<Number>>, codes: Vec<Number>, lines: &mut Lines) -> Vec<Param> {
+    let pairs = values.item.iter().zip(codes);
     pairs
-        .map(|(value, code)| At {
-            line,
-            item: Coded { value, code },
-        })
+        .map(|(&value, code)| lines.coded(values.at(Coded { value, code })))
         .collect()
 }
 
@@ -139,7 +135,7 @@ fn join(values: At<Vec<Number>>, codes: Vec<Number>) -> Vec<Param> {
 fn coded(lines: &mut Lines, what: &str, names: &[&str]) -> Result<Vec<Param>> {
     let values = lines.numbers(what, names, 0)?;
     let codes = codes(lines, what, names)?;
-    Ok(join(values, codes))
+    Ok(join(values, codes, lines))
 }
 
 fn codes(lines: &mut Lines, what: &str, names: &[&str]) -> Result<Vec<Number>> {
@@ -158,18 +154,14 @@ fn pairs(lines: &mut Lines, what: &str, names: &[&str]) -> Result<Vec<Param>> {
         .flat_map(|(name, code)| [*name, code.as_str()])
         .collect();
     let read = lines.numbers(what, &both, 0)?;
-    Ok(pair_up(&read))
+    Ok(pair_up(&read, lines))
 }
 
-fn pair_up(read: &At<Vec<Number>>) -> Vec<Param> {
-    let line = read.line;
+fn pair_up(read: &At<Vec<Number>>, lines: &mut Lines) -> Vec<Param> {
     let (chunks, _) = read.item.as_chunks::<2>();
     chunks
         .iter()
-        .map(|&[value, code]| At {
-            line,
-            item: Coded { value, code },
-        })
+        .map(|&[value, code]| lines.coded(read.at(Coded { value, code })))
         .collect()
 }
 
@@ -577,6 +569,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         search,
         sums,
         plots,
+        numbered: std::mem::take(&mut lines.numbered),
     })
 }
 
@@ -649,13 +642,10 @@ fn background_point(lines: &mut Lines) -> Result<Point> {
     let read = lines.numbers("background point", &["position", "background", "code"], 1)?;
     Ok(Point {
         two_theta: read.item[0],
-        value: At {
-            line: read.line,
-            item: Coded {
-                value: read.item[1],
-                code: read.item.get(2).copied().unwrap_or_default(),
-            },
-        },
+        value: lines.coded(read.at(Coded {
+            value: read.item[1],
+            code: read.item.get(2).copied().unwrap_or_default(),
+        })),
     })
 }
 
@@ -718,7 +708,7 @@ fn shifts(lines: &mut Lines) -> Result<(Shifts, bool)> {
         Some(more) => whole(read.line, "More", *more)? != 0,
         None => false,
     };
-    let shifts = Shifts::find(lookup(Shifts::LABELS, pair_up(&read)));
+    let shifts = Shifts::find(lookup(Shifts::LABELS, pair_up(&read, lines)));
     Ok((shifts, more))
 }
 
@@ -745,7 +735,7 @@ fn flight(lines: &mut Lines, iabscor: At<i32>) -> Result<Flight> {
     };
     Ok(Flight {
         iabscor,
-        law: FlightLaw::find(lookup(FlightLaw::LABELS, pair_up(&read))),
+        law: FlightLaw::find(lookup(FlightLaw::LABELS, pair_up(&read, lines))),
         two_theta,
     })
 }
@@ -938,7 +928,10 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
         let numbers = split(&words[1..]);
         let value = parse_number(line, "value", numbers[0])?;
         let code = parse_number(line, "code", numbers[1])?;
-        Ok((words[0].to_owned(), line.at(Coded { value, code })))
+        Ok((
+            words[0].to_owned(),
+            lines.coded(line.at(Coded { value, code })),
+        ))
     })?;
     let waves = repeat(control.nvk.unsigned_abs() as usize, || {
         if let Some(superspace) = &mut superspace {
@@ -1141,7 +1134,10 @@ fn modes(lines: &mut Lines) -> Result<Modes> {
             let (line, words) = lines.mixed("amplitude", 3)?;
             let value = parse_number(line, "amplitude", words[1])?;
             let code = parse_number(line, "code", words[2])?;
-            Ok((words[0].to_owned(), line.at(Coded { value, code })))
+            Ok((
+                words[0].to_owned(),
+                lines.coded(line.at(Coded { value, code })),
+            ))
         })?;
     }
 }
@@ -1280,6 +1276,7 @@ fn moment_atom(lines: &mut Lines, spherical: bool, functions: Option<usize>) -> 
     let mut first = join(
         line.at(values[2..].to_vec()),
         codes(lines, "the atom", &names[2..])?,
+        lines,
     );
     let mut moment = first.split_off(5);
     let labels: Vec<&str> = if functions.is_some() {
@@ -1380,7 +1377,11 @@ fn superspace_wave(
         item: whole(read.line, NAMES[3], own[0])?,
     };
     superspace.limit = at(own[1]);
-    let wave = join(read, codes(lines, "the propagation vector", &NAMES[..3])?);
+    let wave = join(
+        read,
+        codes(lines, "the propagation vector", &NAMES[..3])?,
+        lines,
+    );
     let more = superspace.harmonics.len() - 1;
     let sized = contributions
         .iter()
@@ -1408,7 +1409,7 @@ fn after_word(lines: &mut Lines, word: &str, names: &[&str]) -> Result<Vec<Param
     let values = numbers.iter().zip(names);
     let values = values.map(|(text, name)| parse_number(line, name, text));
     let values = line.at(values.collect::<Result<_>>()?);
-    Ok(join(values, codes(lines, word, names)?))
+    Ok(join(values, codes(lines, word, names)?, lines))
 }
 
 fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
@@ -1433,6 +1434,7 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
     let site = join(
         line.at(values[1..6].to_vec()),
         codes(lines, "the atom", Site::LABELS)?,
+        lines,
     );
     let mut moment = Vec::new();
     if matches!(kind, 1 | 3) {
@@ -1543,7 +1545,7 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
     }
     let codes = codes(lines, "the atom", Site::LABELS)?;
     let (place, pair) = if magnetic { (2..7, 0) } else { (0..5, 5) };
-    let site = join(line.at(values[place].to_vec()), codes);
+    let site = join(line.at(values[place].to_vec()), codes, lines);
     let pair = [int(pair)?, int(pair + 1)?];
     let moment = if n_t % 2 == 1 {
         let labels = [&COMPONENTS[..6], &COMPONENTS[9..]].concat();
@@ -1609,7 +1611,7 @@ fn rigid_atom(lines: &mut Lines, bodies: &mut Vec<String>) -> Result<Atom> {
     let count = if is_first { 8 } else { 5 };
     let mut codes = lines.numbers(&format!("codewords of {what}"), &names[..8], 8 - count)?;
     codes.item.resize(8, Number::default());
-    let first = join(line.at(values[..8].to_vec()), codes.item);
+    let first = join(line.at(values[..8].to_vec()), codes.item, lines);
     let site = Site::find(lookup(Site::LABELS, first[..5].to_vec()));
     let species = whole(line.number, "Spc", values[8])?;
     let mut atom = Atom {
@@ -1641,7 +1643,7 @@ fn rigid_atom(lines: &mut Lines, bodies: &mut Vec<String>) -> Result<Atom> {
     };
     let mut codes = lines.numbers(&format!("codewords of {what}"), labels, optional)?;
     codes.item.resize(SECOND.len(), Number::default());
-    let second = join(second, codes.item);
+    let second = join(second, codes.item, lines);
     let head = is_first.then(|| {
         let mut all = first[5..8].to_vec();
         all.extend(&second[3..8]);
@@ -1695,7 +1697,7 @@ fn coded_with(
         item: whole(values.line, last, model)?,
     };
     let codes = codes(lines, what, names)?;
-    Ok((join(values, codes), model))
+    Ok((join(values, codes, lines), model))
 }
 
 fn contribution(
@@ -1742,7 +1744,7 @@ fn contribution(
         return Err(Issue::new(values.line, "D_L", "missing after S_L"));
     }
     let codes = codes(lines, "preferred orientation", &labels[..count])?;
-    let shape = join(values, codes);
+    let shape = join(values, codes, lines);
     let axial = count == 8;
     let second = if pattern.optics.item.ratio.get() < 0.0 {
         coded(lines, "second widths", &["U2", "V2", "W2"])?
@@ -1812,7 +1814,7 @@ fn list_contribution(
             domains: DomainScales::find(lookup(DomainScales::LABELS, domains)),
             extinction: ListExtinction::find(lookup(own, extinction)),
             model,
-            half_wavelength: join(values, codes),
+            half_wavelength: join(values, codes, lines),
         }),
     })
 }
@@ -1826,7 +1828,7 @@ fn special(lines: &mut Lines, count: i32) -> Result<Vec<Block>> {
             line: read.line,
             item: read.item.split_off(4),
         };
-        blocks.push(Block::Special(read, pair_up(&own)));
+        blocks.push(Block::Special(read, pair_up(&own, lines)));
     }
     Ok(blocks)
 }
@@ -1866,7 +1868,7 @@ fn flight_contribution(
         return Err(Issue::new(values.line, "betaQ", "missing after alphQ"));
     }
     let codes = codes(lines, "preferred orientation", &labels[..count])?;
-    let mut pulse = join(values, codes);
+    let mut pulse = join(values, codes, lines);
     let shape = Shape::find(lookup(Shape::LABELS, pulse.drain(..2).collect()));
     pulse.resize(6, Param::default());
     let absorption = pairs(lines, "absorption", &own[19..])?;
@@ -1935,6 +1937,11 @@ fn conditions(lines: &mut Lines, what: &str, model: i32, blocks: &mut Vec<Block>
                 what,
                 format!("{count} items where 7 or 10 belong"),
             ));
+        }
+        if let [.., value, code] = read.item[..]
+            && count == 10
+        {
+            lines.coded(read.at(Coded { value, code }));
         }
         blocks.push(Block::Plain(read));
     }

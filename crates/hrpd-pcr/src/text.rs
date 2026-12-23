@@ -1,6 +1,9 @@
 //! Lines and items of the free format.
 
+use std::collections::BTreeMap;
 use std::fmt;
+
+use crate::model::Param;
 
 /// What was read and the line it stood on. Two are equal when their contents are.
 #[derive(Clone, Copy, Debug, Default)]
@@ -165,6 +168,8 @@ pub(crate) struct Lines<'a> {
     last: usize,
     /// Items the program does not read.
     pub remarks: Vec<Issue>,
+    /// The first value with each number of a parameter.
+    pub numbered: BTreeMap<u32, Param>,
 }
 
 impl<'a> Lines<'a> {
@@ -183,11 +188,24 @@ impl<'a> Lines<'a> {
                 .collect(),
             next: 0,
             remarks: Vec::new(),
+            numbered: BTreeMap::new(),
         }
     }
 
     pub fn peek(&self) -> Option<Line<'a>> {
         self.lines.get(self.next).copied()
+    }
+
+    /// The value itself; its number is kept.
+    pub fn coded(&mut self, param: Param) -> Param {
+        let number = param.item.parameter();
+        if number != 0 {
+            let first = self.numbered.entry(number).or_insert(param);
+            if param.line < first.line {
+                *first = param;
+            }
+        }
+        param
     }
 
     pub fn remaining(&self) -> usize {

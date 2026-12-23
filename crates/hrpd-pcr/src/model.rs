@@ -3,6 +3,8 @@
 //! The numbers of patterns, phases, atoms and so on are the lengths of the lists. Fields bear
 //! the names of the FullProf manual.
 
+use std::collections::BTreeMap;
+
 use crate::text::{At, Issue, Number};
 
 /// A value and its codeword: 10 times the number of the refined parameter plus a multiplier,
@@ -257,6 +259,8 @@ pub struct Pcr {
     pub sums: Vec<At<RestrainedSum>>,
     /// The parts of the patterns to plot.
     pub plots: Vec<At<Vec<Number>>>,
+    /// The first value in the file with each number of a parameter, whatever it is of.
+    pub numbered: BTreeMap<u32, Param>,
 }
 
 /// A linear restraint: Σ factor × value of a numbered parameter.
