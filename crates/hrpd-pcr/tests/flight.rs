@@ -553,3 +553,50 @@ fn a_limit_counts_from_the_place_between_both_calibrations() {
     let time = share * 6600.0 * d + (1.0 - share) * 6000.0 * d;
     assert!((time / 6600.0 - 1.9).abs() < 1.0e-6, "{d}");
 }
+
+#[test]
+fn patterns_in_a_row_take_the_banks_of_one_file_in_its_order() {
+    let named = |names: [&str; 2], ins: &str| {
+        let files = format!("{}\n{}\n", names[0], names[1]);
+        let row = "   0   0   0   0   0   0   1  10   0   0   0";
+        let text = with(BANKS, "back.dat\nside.dat\n", &files);
+        Pcr::parse(&text.replace(row, &row.replace("  10", ins)))
+            .unwrap()
+            .pcr
+    };
+    let one = ["all.gsa", "all.gsa"];
+    let first = |pcr: &Pcr, text: &str| {
+        [0, 1].map(|index| {
+            let data = pcr.data(index, text).unwrap();
+            (data.two_theta[1], data.intensity[0])
+        })
+    };
+
+    let columns = "t\nBANK 7\n10 1 1\n30 2 1\nBANK 3\n10 5 1\n40 6 1\n";
+    let expected = [(30.0, 1000.0), (40.0, 5000.0)];
+    assert_eq!(first(&named(one, "  14"), columns), expected);
+    let apart = named(["a.gsa", "b.gsa"], "  14");
+    assert_eq!(first(&apart, columns), [expected[0]; 2]);
+    let single = columns.split("BANK 3").next().unwrap();
+    let error = named(one, "  14").data(1, single).unwrap_err().to_string();
+    assert!(error.contains("needs number 2"), "{error}");
+
+    let bank = |n: usize, y: usize| {
+        format!(
+            "BANK {n} 2 1 CONST 3000.0 20.0 0 0 ESD\n{y:8}{:8}{y:8}{:8}\n",
+            3, 3
+        )
+    };
+    let steps = format!("t\n{}{}", bank(1, 100), bank(2, 200));
+    let expected = [(3020.0, 100.0), (3020.0, 200.0)];
+    assert_eq!(first(&named(one, "  12"), &steps), expected);
+
+    let bank = |n: usize, y: usize| {
+        let head = format!("BANK {n}  {:>30}", 2);
+        format!("{head:46}{:20}{:20}\n{y:8}{y:8}\n", 3000.0, 20.0)
+    };
+    let raw = format!("t\n{}{}", bank(1, 100), bank(2, 200));
+    assert_eq!(first(&named(one, "   0"), &raw), expected);
+    let broken = raw.replace("20\n", "\n");
+    assert!(named(one, "   0").data(0, &broken).is_err());
+}

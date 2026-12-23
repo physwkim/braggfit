@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hrpd_pcr::{Background, Data, Input, Issue, IssueKind, Pattern, Pcr, Reading, convert_with};
+use hrpd_pcr::{Background, Data, Input, Issue, IssueKind, Pcr, Reading, convert_with};
 
 pub use hrpd_pcr::{Geometry, Options};
 
@@ -205,7 +205,7 @@ impl Source<'_> {
                 magnetic_form_factors: table.clone(),
                 geometry: beside.geometry,
                 temperature: beside.temperature,
-                ..input(&pcr.patterns[index], pcr.phases.len(), path, data)?
+                ..input(pcr, index, path, data)?
             })
         });
         let inputs = inputs.collect::<Result<Vec<_>, String>>()?;
@@ -221,12 +221,8 @@ fn read(path: &Path) -> Result<String, String> {
 }
 
 /// The files of one pattern.
-fn input(
-    pattern: &Pattern,
-    phases: usize,
-    control: &Path,
-    data: Option<&Path>,
-) -> Result<Input, String> {
+fn input(pcr: &Pcr, index: usize, control: &Path, data: Option<&Path>) -> Result<Input, String> {
+    let pattern = &pcr.patterns[index];
     let named = |path: &Path, parsed: Result<Data, Issue>| {
         parsed.map_err(|issue| format!("{}: {issue}", path.display()))
     };
@@ -235,8 +231,7 @@ fn input(
     match data {
         Some(data) if pattern.list.is_some() => input.list = Some(read(data)?),
         Some(data) => {
-            let format = pattern.output.item.ins;
-            input.data = Some(named(data, Data::parse(&read(data)?, format))?);
+            input.data = Some(named(data, pcr.data(index, &read(data)?))?);
         }
         None => {}
     }
@@ -257,7 +252,7 @@ fn input(
     ];
     input.profile = first(&shapes).as_deref().map(read).transpose()?;
     let stem = control.file_stem().unwrap_or_default().to_string_lossy();
-    for number in 1..=phases {
+    for number in 1..=pcr.phases.len() {
         let names = [stem.as_ref(), "hkl", "HKL"];
         let paths = names.map(|name| control.with_file_name(format!("{name}{number}.hkl")));
         if let Some(path) = first(&paths) {

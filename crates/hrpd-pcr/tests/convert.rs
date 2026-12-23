@@ -2219,7 +2219,10 @@ fn banks_of_constant_steps() {
     assert!(refused(&esd.replace("ESD", "FXYE")).contains("FXYE"));
     assert!(refused(&esd.replace("CONST", "RALF")).contains("RALF"));
     assert!(refused(&esd.replace("500.0", "18000.0")).contains("beyond 180"));
-    assert!(refused(&format!("{esd}{esd}")).contains("several banks"));
+    let both = format!("{esd}{}", esd.replace("     100 ", "     700 "));
+    let data = Data::parse(&both, 12).unwrap();
+    assert_eq!(data.intensity[0], 100.0);
+    assert!(data.remarks[0].contains("of the 2 banks"));
 }
 
 #[test]
@@ -2267,7 +2270,9 @@ fn a_bank_of_channels_is_divided_by_their_widths() {
 
     let refused = |text: &str| Data::parse(text, 14).unwrap_err().to_string();
     assert!(refused("title\n100 4 2\n").contains("BANK"));
-    assert!(refused(&format!("{text}BANK 2 4 4\n1 2 3\n")).contains("several banks"));
+    let two = Data::parse(&format!("{text}BANK 2 4 4\n1 2 3\n"), 14).unwrap();
+    assert_eq!(two.two_theta, [100.0, 102.0, 106.0]);
+    assert!(two.remarks[0].contains("number 1 (BANK 1"));
     assert!(refused(&text.replace("made up", "fac_y none")).contains("fac_y"));
     assert!(refused(&text.replace("106", "102")).contains("twice"));
 }

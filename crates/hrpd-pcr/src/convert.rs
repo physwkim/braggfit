@@ -877,6 +877,9 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
             blank
         }
     };
+    for remark in &data.remarks {
+        log.note(setting.pattern.output.line, "Ins", remark.as_str());
+    }
     let has_times = data.two_theta.last().is_some_and(|last| *last > 180.0);
     if setting.pattern.output.item.ins == 12 && has_times != setting.pattern.flight.is_some() {
         let reason = if has_times {
