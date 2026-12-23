@@ -1172,6 +1172,13 @@ fn single(
             continue;
         }
         let [h, k, l] = hkl;
+        if is_listed(hkl, &crystal.rotations) == Some(false) {
+            let reason = format!(
+                "without effect: FullProf lists an equivalent of {h} {k} {l} and ignores these"
+            );
+            log.note(line, item, reason);
+            continue;
+        }
         let mut is_used = false;
         for ((what, unit), &param) in [("variance", VARIANCE), ("lorentzian", 1.0), ("shift", 1.0)]
             .into_iter()
@@ -1189,12 +1196,6 @@ fn single(
             log.drop(line, item, "Del_U and Del_Y, which are for time of flight");
         }
         if is_used {
-            if is_listed(hkl, &crystal.rotations) == Some(false) {
-                let reason = format!(
-                    "FullProf lists an equivalent of {h} {k} {l} and ignores these; here they apply"
-                );
-                log.note(line, item, reason);
-            }
             chosen.push(hkl);
         }
     }
