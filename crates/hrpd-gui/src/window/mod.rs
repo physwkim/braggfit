@@ -986,7 +986,10 @@ impl App {
                         for (index, stage) in place.stages.iter().enumerate() {
                             let text = format!("{}: {}", index + 1, summary::stage(stage));
                             if ui.button(text).clicked() {
-                                self.send(Action::Stage(stage.clone(), self.method));
+                                let states = stage.iter().cloned();
+                                let free = states
+                                    .map(|(name, state)| Command::SetState { name, state });
+                                self.send(Action::Stage(free.collect(), self.method));
                             }
                         }
                     });
@@ -1792,6 +1795,7 @@ impl App {
                 let what = match job.kind {
                     Kind::Refinement | Kind::Sequence => "refinement",
                     Kind::Search | Kind::Index => "search",
+                    Kind::Compare => "comparison",
                 };
                 ui.label(format!(
                     "A {what} is running. It is cancelled and its result is lost."

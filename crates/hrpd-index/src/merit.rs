@@ -82,8 +82,8 @@ const FLOOR: f64 = 0.01;
 /// known says nothing for a cell.
 const KNOWN: f64 = 0.1;
 
-/// Places by rising Q, each with the reflection that names it.
-fn possible(
+/// Every kind of reflection by rising Q, as far as `most`.
+pub(crate) fn kinds(
     system: System,
     lattice: Lattice,
     full: &[f64; 6],
@@ -102,7 +102,22 @@ fn possible(
         .filter(|(q, _)| *q <= most)
         .collect();
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
-    all.dedup_by(|b, a| b.0 - a.0 < 1.0e-9 * a.0);
+    Some(all)
+}
+
+pub(crate) fn coincide(a: f64, b: f64) -> bool {
+    (b - a).abs() < 1.0e-9 * a
+}
+
+/// Places by rising Q, each with the reflection that names it.
+fn possible(
+    system: System,
+    lattice: Lattice,
+    full: &[f64; 6],
+    most: f64,
+) -> Option<Vec<(f64, Hkl)>> {
+    let mut all = kinds(system, lattice, full, most)?;
+    all.dedup_by(|b, a| coincide(a.0, b.0));
     Some(all)
 }
 
@@ -166,6 +181,53 @@ fn refine(system: System, lines: &[Line], hkls: &[Option<Hkl>], with_zero: bool)
         chi2,
         free: rows.len().saturating_sub(n),
     })
+}
+
+/// The reflections that a cell gives to lines beyond those it was found from, with its constants
+/// refined to them step by step: over many lines the error of a constant from the first few grows
+/// beyond the distance of two reflections. The cell, the zero shift and what each line is; None
+/// where a cell cannot be refined.
+#[must_use]
+pub(crate) fn follow(
+    (system, lattice): (System, Lattice),
+    cell: [f64; 6],
+    zero: f64,
+    lines: &[Line],
+) -> Option<([f64; 6], f64, Vec<Option<Hkl>>)> {
+    let mut rising: Vec<(usize, Line)> = lines.iter().copied().enumerate().collect();
+    rising.sort_by(|a, b| a.1.q.total_cmp(&b.1.q));
+    let lines: Vec<Line> = rising.iter().map(|(_, line)| *line).collect();
+    let (mut own, mut zero) = (system.own(&form::inverse(cell)?), zero);
+    let assign = |own: &[f64; 6], zero: f64, count: usize| {
+        let last = lines[..count].last()?;
+        let most = last.q - last.slope * zero + 3.0 * (last.slope * last.tolerance).abs();
+        let all = possible(system, lattice, &system.full(own), most)?;
+        let hkls = lines[..count].iter().map(|line| {
+            let q = line.q - line.slope * zero;
+            let (found, hkl) = nearest(&all, q)?;
+            ((q - found).abs() <= (line.slope * line.tolerance).abs()).then_some(hkl)
+        });
+        Some(hkls.collect::<Vec<Option<Hkl>>>())
+    };
+    let mut count = lines.len().min(20);
+    loop {
+        for _ in 0..3 {
+            let hkls = assign(&own, zero, count)?;
+            if hkls.iter().flatten().count() > system.size() + 2 {
+                let new = refine(system, &lines[..count], &hkls, true)?;
+                (own, zero) = (new.own, new.zero);
+            }
+        }
+        if count == lines.len() {
+            break;
+        }
+        count = (count + count.div_ceil(4)).min(lines.len());
+    }
+    let mut named = vec![None; lines.len()];
+    for ((place, _), hkl) in rising.iter().zip(assign(&own, zero, count)?) {
+        named[*place] = hkl.map(|hkl| system.named(hkl));
+    }
+    Some((form::cell(system.full(&own))?, zero, named))
 }
 
 /// How a cell is made of a guess.

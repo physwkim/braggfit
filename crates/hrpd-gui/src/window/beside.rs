@@ -27,6 +27,7 @@ fn doing(view: &View, place: &Place) -> (bool, String) {
         let what = match job.kind {
             Kind::Search => "searching",
             Kind::Index => "looking for the cell",
+            Kind::Compare => "comparing cells",
             Kind::Sequence => "refining a series",
             Kind::Refinement => "refining",
         };

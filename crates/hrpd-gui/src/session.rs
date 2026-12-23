@@ -23,8 +23,8 @@ use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
-    Author, Caller, Command, End, Index, Job, JobStatus, Kind, Method, Project, ProjectError,
-    Reply, Search, Sequence, Snapshot, azint, guarded, index,
+    Author, Caller, Command, Compare, End, Index, Job, JobStatus, Kind, Method, Project,
+    ProjectError, Reply, Search, Sequence, Snapshot, azint, guarded, index,
 };
 use serde_json::Value;
 
@@ -63,11 +63,12 @@ pub enum Action {
     /// Back to the last thing that a person did. A job of an AI that runs is cancelled.
     UndoAi,
     Refine(Method),
-    /// Frees parameters and refines.
-    Stage(Vec<(String, State)>, Method),
+    /// Changes the model and refines.
+    Stage(Vec<Command>, Method),
     Sequence(Sequence),
     Search(Box<Search>),
     Index(Box<Index>),
+    Compare(Box<Compare>),
     Open(PathBuf),
     /// A file of [`Session::rescue`], which goes once its project is saved or given up.
     Recover(PathBuf),
@@ -157,6 +158,8 @@ pub struct View {
     pub sequence: Option<JobStatus>,
     pub search: Option<JobStatus>,
     pub index: Option<JobStatus>,
+    /// The last comparison of cells.
+    pub compare: Option<JobStatus>,
     pub unsaved: bool,
     pub beside: beside::Beside,
     /// `None` if a person had the last word.
@@ -184,6 +187,12 @@ impl View {
             Some(End::Index { found, .. }) => Some(found),
             _ => None,
         }
+    }
+
+    /// The last comparison of cells, unless a later search found others.
+    pub fn compared(&self) -> Option<&JobStatus> {
+        let searched = self.index.as_ref().map(|job| job.id);
+        (self.compare.as_ref()).filter(|job| searched.is_none_or(|id| id < job.id))
     }
 
     pub fn steps(&self) -> Steps {
@@ -615,6 +624,7 @@ fn look(project: &Project, before: Option<&View>) -> View {
         sequence: last(Kind::Sequence),
         search: last(Kind::Search),
         index: last(Kind::Index),
+        compare: last(Kind::Compare),
         unsaved,
         beside,
         theirs,
@@ -933,15 +943,14 @@ impl Worker {
             Action::Redo => self.step(Command::Redo, base)?,
             Action::UndoAi => self.undo_ai()?,
             Action::Refine(method) => return self.start(Command::Refine { method }, base),
-            Action::Stage(states, method) => {
-                let states = states.into_iter();
-                let free = states.map(|(name, state)| Command::SetState { name, state });
-                self.change(free.collect(), self.caller(base))?;
+            Action::Stage(commands, method) => {
+                self.change(commands, self.caller(base))?;
                 return self.start(Command::Refine { method }, base);
             }
             Action::Sequence(sequence) => return self.start(Command::Sequence(sequence), base),
             Action::Search(search) => return self.start(Command::Search(search), base),
             Action::Index(index) => return self.start(Command::Index(index), base),
+            Action::Compare(compare) => return self.start(Command::Compare(compare), base),
             Action::Open(path) => return self.open(&path, base),
             Action::Recover(path) => {
                 let opened = (self.reader)(From::File(&path))?;

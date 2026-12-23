@@ -107,7 +107,7 @@ const MOST_IN_GROUP: usize = 8;
 
 impl Wavelengths {
     /// The places and strengths of all emission lines of a peak, with d(place)/d(first place).
-    fn lines(&self, at: f64) -> impl Iterator<Item = [f64; 3]> + '_ {
+    pub(crate) fn lines(&self, at: f64) -> impl Iterator<Item = [f64; 3]> + '_ {
         let (sine, cosine) = (0.5 * at).to_radians().sin_cos();
         let others = self.0.iter().filter(|line| line[0] != 1.0);
         std::iter::once([at, 1.0, 1.0]).chain(others.filter_map(move |&[ratio, strength]| {

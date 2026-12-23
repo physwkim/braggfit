@@ -7,6 +7,8 @@ pub mod azint;
 pub mod background;
 pub mod beside;
 pub mod bragg;
+mod cell;
+pub mod compare;
 mod container;
 pub mod control;
 pub mod create;
@@ -55,6 +57,8 @@ use mirror::Form;
 use peaks::{Listed, PeakEdit};
 
 pub use azint::Frames;
+pub use cell::AddCell;
+pub use compare::Compare;
 pub use file::{VERSION, is_project};
 pub use guard::{Panicked, guarded};
 pub use index::Index;
@@ -445,6 +449,9 @@ pub enum Command {
         name: String,
         path: PathBuf,
     },
+    /// Adds a phase that is a cell and a space group without atoms, with the start of the values
+    /// from the peaks: a Le Bail fit can follow at once.
+    AddCell(Box<AddCell>),
     /// Gives a phase, in every pattern, the smallest space group with these operations
     /// (`x+1/2, -y, z`) and lattices (`C`), or without any that of its CIF. Parameters that only the
     /// new group has start from the CIF.
@@ -606,6 +613,9 @@ pub enum Command {
     /// Starts a job that leaves the project as it is: it looks for the cell that explains the
     /// peaks of a pattern.
     Index(Box<Index>),
+    /// Starts a job that leaves the project as it is: it compares cells and the space groups that
+    /// each may have by the whole pattern.
+    Compare(Box<Compare>),
     Job {
         id: u64,
     },
@@ -1083,6 +1093,7 @@ impl Project {
             | Command::LoadIntensityList { .. }
             | Command::SetExcluded { .. }
             | Command::AddPhase { .. }
+            | Command::AddCell(_)
             | Command::SetSymmetry { .. }
             | Command::SetIntensities { .. }
             | Command::LoadIntensities { .. }
@@ -1156,6 +1167,7 @@ impl Project {
             Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),
             Command::Search(search) => self.start(caller, job::Task::Search(search)),
             Command::Index(index) => self.start(caller, job::Task::Index(index)),
+            Command::Compare(compare) => self.start(caller, job::Task::Compare(compare)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
                 let job = Arc::clone(self.owned_by(caller)?.job(id)?);
@@ -1275,6 +1287,7 @@ impl Project {
             }
             job::Task::Search(search) => search.check(owned.current())?,
             job::Task::Index(index) => index.check(owned.current())?,
+            job::Task::Compare(compare) => compare.check(owned.current())?,
         }
         if let Some(job) = owned.jobs.last().filter(|job| job.running()) {
             return Err(ProjectError::Busy(job.id()));
@@ -1665,6 +1678,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                 next.params.entry(name).or_insert(param);
             }
         }
+        Command::AddCell(add) => add.apply(&mut next, current)?,
         Command::SetSymmetry { phase, operations } => {
             let mut found = false;
             for member in &mut Arc::make_mut(&mut next.experiment).patterns {

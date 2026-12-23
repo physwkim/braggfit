@@ -56,12 +56,11 @@ fn refuse<T>(pattern: &str, reason: impl std::fmt::Display) -> Result<T, EngineE
     Err(EngineError::Unsupported(format!("{pattern}: {reason}")))
 }
 
-/// Calls `run` with the points in use and the emission lines.
-fn fitted(
-    snapshot: &Snapshot,
+/// The points in use and the emission lines.
+pub(crate) fn data<'a>(
+    snapshot: &'a Snapshot,
     pattern: &str,
-    run: impl FnOnce(&Data<'_>, &Wavelengths) -> Result<Vec<Peak>, hrpd_index::IndexError>,
-) -> Result<Vec<Listed>, EngineError> {
+) -> Result<(Data<'a>, Wavelengths), EngineError> {
     snapshot
         .need_data("a list of peaks")
         .map_err(|error| EngineError::Unsupported(error.to_string()))?;
@@ -89,6 +88,15 @@ fn fitted(
         counts: &member.setup.data.intensity,
         errors: member.setup.data.sigma.as_deref(),
     };
+    Ok((data, wavelengths))
+}
+
+fn fitted(
+    snapshot: &Snapshot,
+    pattern: &str,
+    run: impl FnOnce(&Data<'_>, &Wavelengths) -> Result<Vec<Peak>, hrpd_index::IndexError>,
+) -> Result<Vec<Listed>, EngineError> {
+    let (data, wavelengths) = data(snapshot, pattern)?;
     let peaks = run(&data, &wavelengths).or_else(|error| refuse(pattern, error))?;
     let listed = peaks.into_iter().map(|peak| Listed {
         peak,
