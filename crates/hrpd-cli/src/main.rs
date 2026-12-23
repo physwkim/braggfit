@@ -9,11 +9,12 @@ use hrpd_engine::{
     Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, Outcome, Phase,
     RFactors, Radiation, Setup, State, Status, Texture, TimeOfFlight,
 };
+use hrpd_mcp::view::parse_list;
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
 use hrpd_project::{
     Command as Request, End, FileEnd, Frames, JobStatus, Method, Project, RWP_FACTOR, Reply,
-    Sequence, Start, UNEXPLAINED,
+    Sequence, Start, UNEXPLAINED, XAxis,
 };
 
 use hrpd_cli::input::{Error, Input};
@@ -123,6 +124,20 @@ struct Files {
     /// CSV file with a line for each file, and NAME-sequence.h5 with the same beside it.
     #[arg(long)]
     table: Option<PathBuf>,
+    /// What the files do not say, one value for each in their order: "300 290 280", or "$(cat
+    /// temperatures.txt)". It is a column of the table.
+    #[arg(
+        long,
+        value_name = "VALUES",
+        requires = "x_name",
+        allow_hyphen_values = true
+    )]
+    x_values: Option<String>,
+    /// Name of these values, such as temperature.
+    #[arg(long, value_name = "NAME", requires = "x_values")]
+    x_name: Option<String>,
+    #[arg(long, value_name = "UNIT", requires = "x_values")]
+    x_unit: Option<String>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -492,6 +507,14 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
 }
 
 fn sequence(args: &Files) -> Result<ExitCode, Error> {
+    let x_axis = match (&args.x_name, &args.x_values) {
+        (Some(name), Some(values)) => Some(XAxis {
+            name: name.clone(),
+            unit: args.x_unit.clone(),
+            values: parse_list(values).map_err(|reason| format!("--x-values: {reason}"))?,
+        }),
+        _ => None,
+    };
     let (input, project) = open(&args.input)?;
     let method = if args.lebail {
         Method::LeBail
@@ -513,7 +536,7 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
             Begin::Initial => Start::Initial,
         },
         rwp_factor: args.rwp_factor,
-        x_axis: None,
+        x_axis,
         table: args.table.clone(),
     });
     let status = work(&project, request, |index, status| {

@@ -108,3 +108,36 @@ fn a_sequence_goes_over_the_frames() {
     let (code, text) = run("two");
     assert!(code != 0 && text.contains("--frames"), "{text}");
 }
+
+#[test]
+fn a_sequence_takes_the_values_that_the_files_do_not_say() {
+    let folder = folder("azint-x-values");
+    frames(&folder);
+    input(&folder, "file = \"frames.h5\"\nframe = 1", "");
+    let run = |values: &str| {
+        let asked =
+            "sequence frames.toml frames.h5 --lebail --table run.csv --x-name field --x-unit T";
+        let mut arguments: Vec<&str> = asked.split(' ').collect();
+        arguments.extend(["--x-values", values]);
+        hrpd(&arguments, &folder)
+    };
+    for (values, reason) in [
+        ("-1.5 0,5 2", "“0,5” has a decimal comma: write 0.5"),
+        ("-1.5 0.5", "field has 2 values for 3 patterns"),
+    ] {
+        let (code, text) = run(values);
+        assert!(code == 1 && text.contains(reason), "{code} {text}");
+    }
+    let (_, text) = run("-1.5 0.5 2");
+    let table = std::fs::read_to_string(folder.join("run.csv")).expect(&text);
+    // Without the commas inside quotes.
+    let cells = |line: &str| -> Vec<String> {
+        let plain: String = (line.split('"').step_by(2)).collect();
+        plain.split(',').map(str::to_owned).collect()
+    };
+    let mut lines = table.lines().map(cells);
+    let at = lines.next().unwrap();
+    let at = at.iter().position(|name| name == "field (T)").unwrap();
+    let values: Vec<_> = lines.map(|line| line[at].clone()).collect();
+    assert_eq!(values, ["-1.5", "0.5", "2"]);
+}
