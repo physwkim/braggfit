@@ -117,7 +117,9 @@ pub fn show(
 ) {
     let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
     let Some(member) = snapshot.experiment.patterns.get(pattern) else {
-        ui.label("There is no model yet: open a project or import a PCR file.");
+        ui.label(
+            "There is no model yet: start a new refinement, open a project or import a PCR file.",
+        );
         return;
     };
     let step = Step::of(&desk.view.rows, group);
