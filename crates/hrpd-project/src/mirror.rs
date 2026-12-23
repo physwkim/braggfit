@@ -205,6 +205,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         | TermSpec::LineWavelength { .. }
         | TermSpec::SmallestSpacing { .. }
         | TermSpec::LineWidths { .. }
+        | TermSpec::LineRatio { .. }
         | TermSpec::Offset { .. }
         | TermSpec::Harmonics { .. }
         | TermSpec::HklShifts { .. }
@@ -499,7 +500,7 @@ pub(crate) fn keep_points(next: &mut Snapshot, current: &Snapshot, pattern: &str
     }
 }
 
-/// The lines of a pattern at its present wavelength. In the model they stay as they were given: f′
+/// The lines of a pattern at its present wavelength and with their present ratio. In the model they stay as they were given: f′
 /// and f″ are those of the given ones.
 #[must_use]
 pub fn lines(snapshot: &Snapshot, pattern: &str) -> Vec<Line> {
@@ -512,26 +513,29 @@ pub fn lines(snapshot: &Snapshot, pattern: &str) -> Vec<Line> {
         1 => "pattern",
         _ => pattern,
     };
-    let present = |index: usize| {
-        let name = wavelength(own, index);
-        match snapshot.params.get(&name) {
-            Some(own) if matches!(own.state, State::Tied(_)) => {
-                let now = hrpd_engine::resolve(&*snapshot.experiment, &snapshot.params).ok();
-                now.and_then(|now| Some(now.get(&name)?.value))
-            }
-            own => own.map(|own| own.value),
+    let present = |name: String| match snapshot.params.get(&name) {
+        Some(own) if matches!(own.state, State::Tied(_)) => {
+            let now = hrpd_engine::resolve(&*snapshot.experiment, &snapshot.params).ok();
+            now.and_then(|now| Some(now.get(&name)?.value))
         }
+        own => own.map(|own| own.value),
     };
     let given = member.setup.wavelength();
-    let first = present(0).unwrap_or(given);
+    let first = present(wavelength(own, 0)).unwrap_or(given);
+    let reference = lines.first().map_or(1.0, |line| line.weight);
     for (index, line) in lines.iter_mut().enumerate() {
-        let now = match present(index) {
+        let now = match present(wavelength(own, index)) {
             Some(own) => own,
             None => line.wavelength * (first / given),
         };
         if now != line.wavelength {
             line.width *= now / line.wavelength;
             line.wavelength = now;
+        }
+        if let Some(now) = present(ratio(own, index))
+            && now != line.weight / reference
+        {
+            line.weight = now * reference;
         }
     }
     lines
@@ -543,4 +547,9 @@ pub(crate) fn wavelength(pattern: &str, line: usize) -> String {
         0 => format!("{pattern}/wavelength"),
         _ => format!("{pattern}/wavelength{}", line + 1),
     }
+}
+
+/// The parameter of the intensity of a line, counted from 0, over that of the first.
+pub(crate) fn ratio(pattern: &str, line: usize) -> String {
+    format!("{pattern}/ratio{}", line + 1)
 }

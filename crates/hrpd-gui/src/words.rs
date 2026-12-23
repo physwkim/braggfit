@@ -121,6 +121,21 @@ static LINE_WAVELENGTH: About = about(
      첫 번째 선의 피크와 어긋날 때 정련하십시오.",
     &["wavelength", "lambda", "lam2", "k alpha 2", "ka2", "line"],
 );
+static LINE_RATIO: About = about(
+    "Intensity of this emission line over that of the first. It starts from the ratio of the \
+     weights: refine it where the peaks of both lines are seen apart.",
+    "첫 번째 방출선에 대한 이 방출선의 세기 비입니다. 가중치의 비에서 시작합니다. 두 선의 피크가 \
+     따로 보일 때 정련하십시오.",
+    &[
+        "ratio",
+        "lambda ratio",
+        "i2/i1",
+        "ka2",
+        "k alpha 2",
+        "weight",
+        "line",
+    ],
+);
 static HALF_WAVELENGTH: About = about(
     "Share of λ/2 in the beam, which adds the intensity of the reflection 2h 2k 2l to that of h k l.",
     "빔에 섞인 λ/2의 비율로, 반사 h k l의 세기에 2h 2k 2l의 세기를 더합니다.",
@@ -288,6 +303,7 @@ pub fn parameter(experiment: &Experiment, name: &str) -> Option<&'static About> 
     let letters = last.trim_end_matches(|c: char| c.is_ascii_digit());
     Some(match (group(experiment, name), letters) {
         (Group::Data, "half_wavelength") => &HALF_WAVELENGTH,
+        (Group::Data, "ratio") => &LINE_RATIO,
         (Group::Data, _) if last == "wavelength" => &WAVELENGTH,
         (Group::Data, _) => &LINE_WAVELENGTH,
         (Group::Scale, "scale") => &SCALE,

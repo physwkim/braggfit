@@ -8,9 +8,9 @@ use hrpd_engine::{
     Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, CorrelatedStrain, Debye,
     EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
     ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
-    IntensityList, Internal, Interpolation, Line, LineWavelength, LineWidths, Link, ListFile,
-    ListKind, Listing, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
-    OverallDisplacement, PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity,
+    IntensityList, Internal, Interpolation, Line, LineRatio, LineWavelength, LineWidths, Link,
+    ListFile, ListKind, Listing, Magnetic, MagneticLines, March, Measured, Member, Modulated,
+    Offset, OverallDisplacement, PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity,
     Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength,
     Setup, Shell, Single, Size, SizeShape, SmallestSpacing, SpecimenShape, SpectrumCurve,
     Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
@@ -807,6 +807,10 @@ struct LineEntry {
     /// Adds `pattern/U2`, `pattern/V2` and `pattern/W2` for the second line, and so on.
     #[serde(default)]
     own_widths: bool,
+    /// Adds `pattern/ratio2` for the second line, and so on: its intensity over that of the first,
+    /// which starts from the ratio of the weights.
+    #[serde(default)]
+    own_ratio: bool,
 }
 
 impl Instrument {
@@ -1375,6 +1379,9 @@ impl Input {
             }
             if entry.own_widths {
                 terms.push(Arc::new(LineWidths { line }));
+            }
+            if entry.own_ratio {
+                terms.push(Arc::new(LineRatio { line }));
             }
         }
         if let Some(resolution) = &instrument.resolution {
@@ -2543,12 +2550,12 @@ mod tests {
     }
 
     #[test]
-    fn the_second_line_has_a_wavelength_and_widths_of_its_own_when_asked_for() {
+    fn the_second_line_has_values_of_its_own_when_asked_for() {
         let own = |own: &str, names: [&str; 3]| {
             let line =
                 |more| format!("[[instrument.line]]\nwavelength = 1.5\nweight = 0.5\n{more}\n");
             let put = |text: String| {
-                let lines = format!("{}{}", line(""), line(own));
+                let lines = format!("{}{}", line("").replace("0.5", "2.0"), line(own));
                 format!("{text}\n{lines}").replace("wavelength = 1.2\n", "")
             };
             let project = project_with("", put).unwrap();
@@ -2563,6 +2570,9 @@ mod tests {
         assert_eq!(own("", lengths), [None; 3]);
         let second = [None, Some(1.5), None];
         assert_eq!(own("own_wavelength = true", lengths), second);
+        let ratios = ["pattern/ratio", "pattern/ratio1", "pattern/ratio2"];
+        assert_eq!(own("", ratios), [None; 3]);
+        assert_eq!(own("own_ratio = true", ratios), [None, None, Some(0.25)]);
     }
 
     #[test]

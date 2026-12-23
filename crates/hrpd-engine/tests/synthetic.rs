@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain,
     EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
-    FormFactor, Formula, FourierMoment, Harmonic, Image, Internal, Line, LineWavelength,
+    FormFactor, Formula, FourierMoment, Harmonic, Image, Internal, Line, LineRatio, LineWavelength,
     LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines,
     MagneticSite, March, Modulated, ModulatedAtom, ModulatedMoment, Moments, Numerical, Offset,
     Outcome, Params, PeakShape, Period, Phase, Pitschke, Plate, PulseShape, Quantity, RadialTerm,
@@ -797,6 +797,25 @@ const OWN_WAVELENGTH: Case = Case {
     ..RIETVELD
 };
 
+/// The lines come with twice the intensity that the second one has.
+const RATIO: Case = Case {
+    prepare: |setup| {
+        (LINE_WIDTHS.prepare)(setup);
+        setup.terms = vec![Arc::new(LineRatio { line: 1 })];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("pattern/ratio2", 0.25),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// h is broader than the pattern's widths by its Gaussian part and Y, and narrower by X.
 const OWN_WIDTHS: Case = Case {
     prepare: |setup| {
@@ -1187,6 +1206,12 @@ const LEBAIL: Case = Case {
     pattern: extracted_truth,
     free: |name| name.starts_with("pattern/") || matches!(name, "g/a" | "g/b" | "g/c"),
     ties: &[],
+};
+
+const LEBAIL_RATIO: Case = Case {
+    prepare: RATIO.prepare,
+    truth: RATIO.truth,
+    ..LEBAIL
 };
 
 const LEBAIL_LAB6: Case = Case {
@@ -1852,6 +1877,21 @@ fn line_widths_pulls_are_standard_normal() {
 }
 
 #[test]
+fn the_ratio_of_two_lines_recovers_the_truth() {
+    recovers_the_truth(&RATIO);
+}
+
+#[test]
+fn an_extraction_recovers_the_ratio_of_two_lines() {
+    recovers_the_truth(&LEBAIL_RATIO);
+}
+
+#[test]
+fn pulls_of_the_ratio_of_two_lines_are_standard_normal() {
+    pulls_are_standard_normal(&RATIO, [0.432, 0.705, 1.316]);
+}
+
+#[test]
 fn a_wavelength_beside_one_that_stays_recovers_the_truth() {
     recovers_the_truth(&OWN_WAVELENGTH);
 }
@@ -1884,9 +1924,10 @@ fn widths_of_a_line_that_cannot_have_them_are_refused() {
     for line in [0, 2] {
         let mut setup = experiment.patterns[0].setup.clone();
         let wanted = format!("not for line {} of 2", line + 1);
-        let terms: [Arc<dyn Term>; 2] = [
+        let terms: [Arc<dyn Term>; 3] = [
             Arc::new(LineWidths { line }),
             Arc::new(LineWavelength { line }),
+            Arc::new(LineRatio { line }),
         ];
         for term in terms {
             setup.terms = vec![term];

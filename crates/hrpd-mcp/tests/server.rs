@@ -799,12 +799,14 @@ fn an_overall_b_and_the_wavelength_of_a_line_are_added_and_refined() {
         "corrections": [
             { "overall_displacement": { "phase": 0, "b": 0.5 } },
             { "line_wavelength": { "line": 1 } },
+            { "line_ratio": { "line": 1 } },
         ],
     });
     let base = client.call("set_model", asked).unwrap()["revision"].clone();
     for (group, name, value) in [
         ("atoms", "g/b_overall", 0.5),
         ("data", "pattern/wavelength2", 1.0025),
+        ("data", "pattern/ratio2", 0.01),
     ] {
         let listed = client.call("list_parameters", json!({ "group": group }));
         let listed = listed.unwrap()["parameters"].clone();

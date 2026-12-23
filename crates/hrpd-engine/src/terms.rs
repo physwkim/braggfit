@@ -189,6 +189,11 @@ pub enum TermSpec {
     LineWavelength {
         line: usize,
     },
+    /// `pattern/ratio2`: the intensity of the second of [`Setup::lines`], `line` = 1, over that of
+    /// the first, in place of the ratio of their weights, from which it starts.
+    LineRatio {
+        line: usize,
+    },
     /// [`SmallestSpacing::new`]
     SmallestSpacing {
         phase: usize,
@@ -310,6 +315,7 @@ impl TermSpec {
                 Arc::new(SmallestSpacing::new(index, phase(index)?, d)?)
             }
             Self::LineWidths { line } => Arc::new(LineWidths { line }),
+            Self::LineRatio { line } => Arc::new(LineRatio { line }),
             Self::Offset { radius_mm } => Arc::new(Offset::new(radius_mm)?),
             Self::March {
                 phase: index,
@@ -726,6 +732,10 @@ impl Terms {
             terms.push(Arc::new(Displacement { radius_mm }));
         }
         terms.extend(setup.terms.iter().cloned());
+        for line in LineRatio::of(setup) {
+            let given = setup.lines[line].weight / setup.lines[0].weight;
+            terms.push(Arc::new(Ratio { line, given }));
+        }
         Ok(Self::of(terms, None))
     }
 
@@ -1138,6 +1148,63 @@ impl Term for LineWavelength {
 
     fn spec(&self) -> Option<TermSpec> {
         Some(TermSpec::LineWavelength { line: self.line })
+    }
+}
+
+/// [`TermSpec::LineRatio`]
+#[derive(Debug)]
+pub struct LineRatio {
+    pub line: usize,
+}
+
+impl LineRatio {
+    /// The lines that have one.
+    pub(crate) fn of(setup: &Setup) -> Vec<usize> {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        specs
+            .filter_map(|spec| match spec {
+                TermSpec::LineRatio { line } => Some(line),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn name(line: usize) -> String {
+        format!("pattern/ratio{}", line + 1)
+    }
+}
+
+impl Term for LineRatio {
+    /// None, for they are those of [`Ratio`], which knows the weights of the lines.
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::LineRatio { line: self.line })
+    }
+}
+
+/// What [`LineRatio`] does to the peaks of its line, which have the `given` ratio already.
+#[derive(Debug)]
+struct Ratio {
+    line: usize,
+    given: f64,
+}
+
+impl Term for Ratio {
+    fn parameters(&self) -> Vec<Parameter> {
+        vec![Parameter {
+            limits: [0.0, f64::INFINITY],
+            ..Parameter::new(&LineRatio::name(self.line), self.given)
+        }]
+    }
+
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        (ray.source == self.line).then(|| Effect {
+            by_parameters: vec![1.0 / self.given],
+            ..Effect::constant(values[0] / self.given, 1)
+        })
     }
 }
 

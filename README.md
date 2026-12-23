@@ -154,7 +154,8 @@ both needs the cell of one phase fixed (a standard), or a second pattern of know
 line keeps its own value while the first is refined, and one that stays fixed holds the cell too.
 
 `own_widths = true` under the second `[[instrument.line]]` or a later one adds `pattern/U2`, `pattern/V2` and `pattern/W2`,
-which add to U, V and W for that line.
+which add to U, V and W for that line. `own_ratio = true` adds `pattern/ratio2`: the intensity of that line over that of
+the first, which starts from the ratio of the weights and is refined where the peaks of both lines are seen apart.
 
 `[specimen.plate]` with `mu_per_cm = 50.0` (of the packed powder) and, unless it is opaque, `thickness_mm = 0.2`
 adds `pattern/mu` and `pattern/thickness`: the thin plate's loss of intensity at high angles, and with

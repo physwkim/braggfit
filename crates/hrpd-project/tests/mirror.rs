@@ -601,3 +601,35 @@ fn a_line_with_a_wavelength_of_its_own_is_read_at_it() {
     run(&project, lines(given.clone()));
     assert_eq!(now(), given);
 }
+
+#[test]
+fn a_line_with_a_ratio_of_its_own_is_read_with_it() {
+    let project = project(5);
+    let line = |wavelength, weight| Line {
+        wavelength,
+        weight,
+        width: 0.0,
+    };
+    let lines = |lines| Command::SetLines {
+        pattern: PATTERN.to_owned(),
+        lines,
+    };
+    run(&project, lines(vec![line(1.0, 3.0), line(1.5, 0.7)]));
+    run(
+        &project,
+        Command::SetTerms {
+            pattern: PATTERN.to_owned(),
+            terms: vec![TermSpec::LineRatio { line: 1 }],
+        },
+    );
+    let ratio = || project.snapshot().params["pattern/ratio2"].value;
+    assert_eq!(ratio(), 0.7 / 3.0);
+    unchanged(&project);
+    set(&project, "pattern/ratio2", 0.5);
+    let now = || mirror::lines(&project.snapshot(), PATTERN);
+    assert_eq!(now(), [line(1.0, 3.0), line(1.5, 1.5)]);
+    unchanged(&project);
+    let given = vec![line(1.0, 3.0), line(1.5, 0.7)];
+    run(&project, lines(given.clone()));
+    assert_eq!((now(), ratio()), (given, 0.7 / 3.0));
+}

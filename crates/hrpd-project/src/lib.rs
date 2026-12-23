@@ -301,7 +301,7 @@ pub enum Command {
     },
     /// Puts these emission lines in the place of those of a pattern; the first is the reference, and
     /// only the ratios of the weights matter. Debye parts of the background take its wavelength, as
-    /// does `pattern/wavelength` where there is one. The other parameters stay.
+    /// does `pattern/wavelength` where there is one, and `pattern/ratio2` the ratio of the weights. The other parameters stay.
     SetLines {
         pattern: String,
         lines: Vec<Line>,
@@ -1337,6 +1337,9 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             for (index, line) in lines.iter().enumerate() {
                 if let Some(refined) = next.params.get_mut(&mirror::wavelength(own, index)) {
                     refined.value = line.wavelength;
+                }
+                if let Some(refined) = next.params.get_mut(&mirror::ratio(own, index)) {
+                    refined.value = line.weight / lines[0].weight;
                 }
             }
             hrpd_engine::initial_parameters(&*next.experiment)?;

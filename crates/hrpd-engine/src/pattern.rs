@@ -1130,6 +1130,7 @@ impl<'a> Model<'a> {
                 crate::LineWavelength::of(setup),
                 "a wavelength of its own is",
             ),
+            (crate::LineRatio::of(setup), "a ratio to the first line is"),
         ] {
             if let Some(line) = lines.iter().find(|line| !other.contains(line)) {
                 return Err(EngineError::Unsupported(format!(
@@ -1507,6 +1508,19 @@ impl<'a> Model<'a> {
             Ok(line.scaled(factor))
         });
         lines.collect()
+    }
+
+    /// The intensity of every emission line over that of the first.
+    fn shares(&self, params: &Params) -> Result<Vec<f64>, EngineError> {
+        let given = &self.setup.lines;
+        let shares = given.iter().enumerate().map(|(index, line)| {
+            let name = crate::LineRatio::name(index);
+            match self.entries.contains_key(&name) {
+                true => value(params, &name),
+                false => Ok(line.weight / given[0].weight),
+            }
+        });
+        shares.collect()
     }
 
     /// Between which the wavelength of a line may move. As for the cell a fixed one has a range
@@ -2110,7 +2124,8 @@ impl<'a> Model<'a> {
         let (start, last) = (x[0], x[x.len() - 1]);
         let at = self.values(params)?;
         let lines = self.lines(params)?;
-        let reference = lines[0];
+        let given = lines[0].weight;
+        let shares = self.shares(params)?;
         let scales = (self.setup.phases.iter().zip(&self.phases))
             .map(|(phase, own)| match own.extracted {
                 true => Ok(0.0),
@@ -2152,16 +2167,15 @@ impl<'a> Model<'a> {
                         continue;
                     };
                     let factor = match areas {
-                        true => self.terms.unit(),
+                        true => self.terms.unit().scaled(shares[l]),
                         false => {
                             let factor = self.held(self.terms.intensity(&ray, &at.terms), &ray);
+                            let factor = factor.scaled(line.weight / given);
                             let arms = self.phases[p].arms.get(r).map_or(&[][..], Vec::as_slice);
                             (self.extinguish(factor, &ray, (r, arms), strength(l), &at)).factor
                         }
                     };
-                    let area = scale * line.weight / reference.weight
-                        * strength(l)[r]
-                        * self.faded(factor, &ray).value;
+                    let area = scale * strength(l)[r] * self.faded(factor, &ray).value;
                     let Some(placed) = self.place(ray.clone(), &at) else {
                         continue;
                     };
@@ -5051,7 +5065,7 @@ mod tests {
         intensities: &Intensities,
         structural: bool,
         filter: Option<usize>,
-        own_wavelength: bool,
+        own_line: bool,
     ) {
         let axis = crate::TextureAxis::Spindle;
         let rule = crate::HklRule::new([1, 1, 0], 2, 1).unwrap();
@@ -5094,10 +5108,11 @@ mod tests {
         setup.terms.extend(terms);
         setup.terms.push(Arc::new(crate::Wavelength));
         setup.terms.push(Arc::new(crate::LineWidths { line: 1 }));
-        if own_wavelength {
+        if own_line {
             setup
                 .terms
                 .push(Arc::new(crate::LineWavelength { line: 1 }));
+            setup.terms.push(Arc::new(crate::LineRatio { line: 1 }));
         }
         let x = &setup.data.two_theta;
         let (first, last) = (x[0], x[x.len() - 1]);
@@ -5132,14 +5147,14 @@ mod tests {
     }
 
     #[test]
-    fn derivatives_with_a_wavelength_of_its_own_match_finite_differences() {
+    fn derivatives_with_a_line_of_its_own_match_finite_differences() {
         let shape = crate::SizeShape::Quadratic;
         let intensities = Intensities::Structure;
         check_every_term(Sampling::Point, shape, &intensities, true, None, true);
     }
 
     #[test]
-    fn extracted_derivatives_with_a_wavelength_of_its_own_match_finite_differences() {
+    fn extracted_derivatives_with_a_line_of_its_own_match_finite_differences() {
         let shape = crate::SizeShape::Quadratic;
         let intensities = Intensities::All(&[]);
         check_every_term(Sampling::Point, shape, &intensities, false, None, true);

@@ -99,8 +99,8 @@ pub use symmetry::{
     parse_operation, space_group,
 };
 pub use terms::{
-    Condition, Depth, Effect, LineWavelength, LineWidths, Parameter, Ray, RayKind, SmallestSpacing,
-    Tails, Term, TermSpec, Wavelength, Widths,
+    Condition, Depth, Effect, LineRatio, LineWavelength, LineWidths, Parameter, Ray, RayKind,
+    SmallestSpacing, Tails, Term, TermSpec, Wavelength, Widths,
 };
 pub use texture::{March, TextureAxis};
 pub use tie::{Formula, check_ties};

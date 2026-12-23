@@ -77,6 +77,7 @@ fn everything() -> Project {
         TermSpec::LineWavelength { line: 1 },
         TermSpec::SmallestSpacing { phase: 0, d: 0.9 },
         TermSpec::LineWidths { line: 1 },
+        TermSpec::LineRatio { line: 1 },
         TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {
             phase: 0,
@@ -891,6 +892,7 @@ versions! {
     version_30 30
     version_31 31
     version_32 32
+    version_33 33
 }
 
 #[test]

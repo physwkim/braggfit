@@ -158,6 +158,7 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
         (Axis::Energy, "gain") => "",
         (_, "muR" | "m" | "S_L" | "H_L" | "half_wavelength") => "",
         _ if name == "wavelength" || numbered(name, "wavelength") => "angstrom",
+        _ if numbered(name, "ratio") => "",
         _ if plain.iter().any(|start| name.starts_with(start)) => "",
         _ => return None,
     })

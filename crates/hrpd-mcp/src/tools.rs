@@ -455,7 +455,7 @@ struct SetModel {
     /// agreement factors, a plot or an exported file. An empty list brings them back.
     excluded: Option<Vec<[f64; 2]>>,
     /// Replaces all corrections of the pattern (absorption, texture, strain, size, shifts, a
-    /// refinable wavelength, wavelength and widths of a further emission line, widths and shift of
+    /// refinable wavelength, wavelength, widths and intensity ratio of a further emission line, widths and shift of
     /// the magnetic lines of a phase, single reflections), `time_of_flight`, `energy_dispersive` and `intensities`;
     /// write out those that stay, as list_models shows them. `phase` in one is the position in the phases of
     /// the pattern, `line` that in its emission lines, both from 0. `overall_displacement` gives a
@@ -463,7 +463,8 @@ struct SetModel {
     /// exp(-2B sin²θ/λ²), below 0 where the atoms were given too much, and not to be told from the
     /// uiso of all atoms freed with it. `line_wavelength` gives the second line or a later one a
     /// wavelength of its own (`line` 1 is `pattern/wavelength2`), which stays where
-    /// `pattern/wavelength` moves the others. `smallest_spacing` leaves the reflections of a phase
+    /// `pattern/wavelength` moves the others, and `line_ratio` its intensity over that of the first
+    /// line, `pattern/ratio2`, in place of the ratio of their weights. `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and

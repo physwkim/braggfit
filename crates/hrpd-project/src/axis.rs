@@ -63,6 +63,7 @@ impl Axis {
             | TermSpec::Wavelength
             | TermSpec::LineWavelength { .. }
             | TermSpec::LineWidths { .. }
+            | TermSpec::LineRatio { .. }
             | TermSpec::Offset { .. }
             | TermSpec::ResolutionFile { .. } => false,
             TermSpec::HklShifts { shifts, .. } => !shifts.iter().any(in_degrees),

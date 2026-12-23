@@ -108,6 +108,7 @@ fn a_term_gives_back_what_it_was_made_from() {
         TermSpec::LineWavelength { line: 1 },
         TermSpec::SmallestSpacing { phase: 0, d: 1.5 },
         TermSpec::LineWidths { line: 1 },
+        TermSpec::LineRatio { line: 1 },
         TermSpec::Offset { radius_mm: 500.0 },
         TermSpec::March {
             phase: 0,

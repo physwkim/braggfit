@@ -206,7 +206,7 @@ impl Model<'_> {
         let steps: Vec<f64> = steps(&data.two_theta).collect();
         let at = self.values(params)?;
         let lines = self.lines(params)?;
-        let all: f64 = lines.iter().map(|line| line.weight / lines[0].weight).sum();
+        let all: f64 = self.shares(params)?.iter().sum();
         let mut found = Observed {
             reflections: Vec::new(),
             bragg: Vec::new(),
