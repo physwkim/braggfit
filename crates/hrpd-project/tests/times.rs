@@ -8,6 +8,7 @@ use hrpd_engine::{
     Experiment, Formula, Line, Member, PulseShape, Radiation, Sampling, State, TermSpec,
     TextureAxis, TimeOfFlight,
 };
+use hrpd_project::groups::{Group, group};
 use hrpd_project::{Command, Method, Project, Snapshot, VERSION};
 
 use common::{project, refine, setup, sqrt};
@@ -165,6 +166,16 @@ fn a_pattern_of_angles_becomes_one_of_times_in_one_step() {
     ] {
         assert_eq!(again.params[name].value, value);
         assert_eq!(hrpd_project::units::unit(&again.experiment, name), unit);
+    }
+    for name in again.params.keys() {
+        let last = name.rsplit('/').next().unwrap();
+        let of_line = ["sigma", "gamma", "alpha", "beta"].iter();
+        let of_line = of_line
+            .clone()
+            .any(|start| last.starts_with(start) && last != *start);
+        if of_line {
+            assert_eq!(group(&again.experiment, name), Group::Widths, "{name}");
+        }
     }
     assert_eq!(again.params["pattern/difC"].value, 4003.0);
 

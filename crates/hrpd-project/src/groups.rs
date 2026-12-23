@@ -72,8 +72,14 @@ fn is_width(name: &str) -> bool {
         .iter()
         .any(|l| name == *l || numbered(name, l) || name.strip_prefix("magnetic_") == Some(l))
         || counted.iter().any(|l| numbered(plain, l))
-        || matches!(name, "S_L" | "H_L" | "m" | "m_1" | "m_2" | "kappa")
-        || starts(name, &["eta", "asymmetry_", "wider", "satellite_"])
+        || matches!(
+            name,
+            "S_L" | "H_L" | "m" | "m_1" | "m_2" | "kappa" | "alphaQ" | "betaQ"
+        )
+        || starts(
+            name,
+            &["eta", "asymmetry_", "wider", "satellite_", "sigma_"],
+        )
 }
 
 fn of_pattern(name: &str) -> Group {
@@ -97,7 +103,20 @@ fn of_phase(name: &str) -> Group {
         "magnetic_shift" => Group::Zero,
         _ if name.starts_with("shift_") => Group::Zero,
         _ if is_width(name) || numbered(name, "s") => Group::Widths,
-        _ if starts(name, &["size_", "strain", "variance_", "lorentzian_"]) => Group::Widths,
+        _ if starts(
+            name,
+            &[
+                "size_",
+                "strain",
+                "variance_",
+                "lorentzian_",
+                "rise_",
+                "fall_",
+            ],
+        ) =>
+        {
+            Group::Widths
+        }
         _ => Group::More,
     }
 }
