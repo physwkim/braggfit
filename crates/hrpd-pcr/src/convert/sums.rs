@@ -49,8 +49,8 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
         let what = format!("linear restraint {}", sum.item.name);
         if let Some(when) = sum.item.when {
             let Some(now) = temperature else {
-                let reason = "it depends on the temperature of the sample, which is not known \
-                              here; give the temperature to the conversion";
+                let reason = "it depends on a temperature that is not known here; give the \
+                              temperature of the sample";
                 log.drop(sum.line, &what, reason);
                 continue;
             };

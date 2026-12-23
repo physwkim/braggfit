@@ -20,15 +20,111 @@ fn profile(contribution: &Contribution) -> FlightProfile {
     contribution.flight.unwrap_or_default()
 }
 
-/// The value of the first phase, which the pattern takes for all.
-fn common(setting: &Setting, label: &str, of: Field, log: &mut Log) -> Param {
-    let param = of(&profile(setting.phases[0].contribution));
-    if !is_shared(setting, |c| of(&profile(c))) {
-        let reason = "differs between the phases, and with time of flight a pattern has one for \
-                      all; that of the first is taken";
-        log.drop(param.line, label, reason);
+/// A parameter of the peaks as the sum of what the program has for it, each `gain` times.
+struct Term {
+    name: &'static str,
+    parts: &'static [(&'static str, Field)],
+    gain: f64,
+}
+
+impl Term {
+    fn is_shared(&self, setting: &Setting) -> bool {
+        let mut parts = self.parts.iter();
+        parts.all(|(_, of)| is_shared(setting, |c| of(&profile(c))))
     }
-    param
+
+    /// Of the pattern if all phases agree, else of each phase.
+    /// Returns the value for the pattern.
+    fn place(&self, setting: &Setting, links: &mut Links, log: &mut Log) -> f64 {
+        let name = self.name;
+        let first = setting.phases[0].contribution;
+        if self.is_shared(setting) {
+            self.give("pattern", first, links, log);
+            return self.value(first);
+        }
+        links.set(format!("pattern/{name}"), 0.0);
+        for member in &setting.phases {
+            self.give(&member.name, member.contribution, links, log);
+        }
+        // The rates of the pulse must be above zero for a phase without peaks too.
+        for phase in &setting.absent {
+            links.set(format!("{phase}/{name}"), self.value(first));
+        }
+        0.0
+    }
+
+    fn value(&self, contribution: &Contribution) -> f64 {
+        let own = profile(contribution);
+        let parts = self.parts.iter().map(|(_, of)| value(of(&own)));
+        self.gain * parts.sum::<f64>()
+    }
+
+    fn give(&self, owner: &str, of: &Contribution, links: &mut Links, log: &mut Log) {
+        let name = format!("{owner}/{}", self.name);
+        let whole = self.value(of);
+        links.set(&name, whole);
+        let own = profile(of);
+        let mut refined: Option<&str> = None;
+        for (label, field) in self.parts {
+            let param = field(&own);
+            if !links.is_coded(param) {
+                continue;
+            }
+            if let Some(first) = refined {
+                let reason = format!("refined together with {first}, to which it adds");
+                log.drop(param.line, label, reason);
+                continue;
+            }
+            refined = Some(label);
+            let unit = Unit::meeting(self.gain, value(param), whole);
+            links.refine(&name, param, unit, log);
+        }
+    }
+}
+
+/// Each with what the sample adds.
+const WIDTHS: [Term; 13] = [
+    term(
+        "sigma2",
+        &[("Sigma-2", |p| p.sigma2), ("Iso-GSize", |p| p.g_size)],
+    ),
+    term(
+        "sigma1",
+        &[("Sigma-1", |p| p.sigma1), ("Iso-GStrain", |p| p.g_strain)],
+    ),
+    term(
+        "gamma2",
+        &[("Gamma-2", |p| p.gamma2), ("LSiz", |p| p.l_siz)],
+    ),
+    term(
+        "gamma1",
+        &[("Gamma-1", |p| p.gamma1), ("LStr", |p| p.l_str)],
+    ),
+    term("sigma0", &[("Sigma-0", |p| p.sigma0)]),
+    term("sigma_times_d", &[("Sigma-Q", |p| p.sigma_q)]),
+    term("gamma0", &[("Gamma-0", |p| p.gamma0)]),
+    term("alpha0", &[("alph0", |p| p.alph0)]),
+    term("alpha1", &[("alph1", |p| p.alph1)]),
+    term("alphaQ", &[("alphQ", |p| p.alph_q)]),
+    term("beta0", &[("beta0", |p| p.beta0)]),
+    term("beta1", &[("beta1", |p| p.beta1)]),
+    term("betaQ", &[("betaQ", |p| p.beta_q)]),
+];
+const ABS1: &[(&str, Field)] = &[("ABS1", |p| p.abs1)];
+const ABS2: &[(&str, Field)] = &[("ABS2", |p| p.abs2)];
+
+const fn term(name: &'static str, parts: &'static [(&'static str, Field)]) -> Term {
+    Term {
+        name,
+        parts,
+        gain: 1.0,
+    }
+}
+
+/// Whether phases of a bank differ in the widths, the pulse or the absorption.
+pub fn own_widths(setting: &Setting) -> bool {
+    let absorption = [term("", ABS1), term("", ABS2)];
+    !(WIDTHS.iter().chain(&absorption)).all(|term| term.is_shared(setting))
 }
 
 /// `[instrument]` and the calibration. Returns by how much the program's intensities exceed ours
@@ -92,33 +188,37 @@ fn absorption(
     links: &mut Links,
     log: &mut Log,
 ) -> Option<()> {
-    let first = common(setting, "ABS1", |p| p.abs1, log);
-    let second = common(setting, "ABS2", |p| p.abs2, log);
-    if ![first, second].into_iter().any(is_active) {
-        return Some(());
-    }
     let kind = flight.iabscor.item;
-    if kind == 0 {
+    let of_phases = |field: Field| {
+        setting
+            .phases
+            .iter()
+            .map(move |m| field(&profile(m.contribution)))
+    };
+    let [slopes, constants]: [Vec<Param>; 2] =
+        [ABS1, ABS2].map(|parts| of_phases(parts[0].1).collect());
+    let line = slopes[0].line;
+    let is_used = |all: &[Param]| all.iter().copied().any(is_active);
+    if kind == 0 || !(is_used(&slopes) || is_used(&constants)) {
         return Some(());
     }
-    if value(first) < 0.0 || value(second) < 0.0 {
-        log.drop(first.line, "ABS1 ABS2", "a negative absorption");
+    if let Some(negative) = (slopes.iter().chain(&constants)).find(|p| value(**p) < 0.0) {
+        log.drop(negative.line, "ABS1 ABS2", "a negative absorption");
         return Some(());
     }
     match kind {
         // The program's formula holds for weak absorption alone, and has no use for ABS2.
-        2 if is_active(first) => {
-            let per_angstrom = value(first);
+        2 if is_used(&slopes) => {
+            links.set("pattern/muR", 0.0);
+            let start = term("muR_per_A", ABS1).place(setting, links, log);
             writeln!(
                 toml,
-                "absorption = {{ cylinder = {{ per_angstrom = {per_angstrom:?} }} }}"
+                "absorption = {{ cylinder = {{ per_angstrom = {start:?} }} }}"
             )
             .ok()?;
-            links.set("pattern/muR", 0.0);
-            same("muR_per_A", first, links, log);
             let reason = "where μR = ABS1·λ is above 1 the intensities differ from those of the \
                           program: absorption is integrated over the cylinder here";
-            log.note(first.line, "ABS1", reason);
+            log.note(line, "ABS1", reason);
         }
         2 => {}
         1 => {
@@ -130,17 +230,14 @@ fn absorption(
                 log.drop(flight.iabscor.line, IABSCOR, reason);
                 return Some(());
             }
-            let unit = Unit::scale(2.0 / (1.0 - cosine.recip()));
-            let [slope, constant] = [first, second].map(|p| unit.of(value(p)));
+            let gain = 2.0 / (1.0 - cosine.recip());
+            let [constant, slope] = [("muT", ABS2), ("muT_per_A", ABS1)]
+                .map(|(name, parts)| Term { name, parts, gain }.place(setting, links, log));
             writeln!(
                 toml,
                 "absorption = {{ plate = {{ mu_t = {constant:?}, per_angstrom = {slope:?} }} }}"
             )
             .ok()?;
-            for (name, param) in [("pattern/muT", second), ("pattern/muT_per_A", first)] {
-                links.set(name, unit.of(value(param)));
-                links.refine(name, param, unit, log);
-            }
         }
         _ => log.drop(
             flight.iabscor.line,
@@ -179,68 +276,7 @@ pub fn extinction(
 
 /// Widths of the peaks and of the pulse.
 pub fn widths(setting: &Setting, links: &mut Links, log: &mut Log) {
-    // The second is what the sample adds to the first.
-    let sums: [(&str, [(&str, Field); 2]); 4] = [
-        (
-            "sigma2",
-            [
-                ("Sigma-2", |p| p.sigma2),
-                ("Iso-GSize", |p: &FlightProfile| p.g_size),
-            ],
-        ),
-        (
-            "sigma1",
-            [("Sigma-1", |p| p.sigma1), ("Iso-GStrain", |p| p.g_strain)],
-        ),
-        ("gamma2", [("Gamma-2", |p| p.gamma2), ("LSiz", |p| p.l_siz)]),
-        ("gamma1", [("Gamma-1", |p| p.gamma1), ("LStr", |p| p.l_str)]),
-    ];
-    for (name, parts) in sums {
-        let [whole, added] = parts.map(|(label, of)| common(setting, label, of, log));
-        let name = format!("pattern/{name}");
-        links.set(&name, value(whole) + value(added));
-        let beside = |other: Param| Unit {
-            gain: 1.0,
-            shift: value(other),
-        };
-        links.refine(&name, whole, beside(added), log);
-        if links.is_coded(whole) && links.is_coded(added) {
-            let reason = format!("refined together with {}, to which it adds", parts[0].0);
-            log.drop(added.line, parts[1].0, reason);
-        } else {
-            links.refine(&name, added, beside(whole), log);
-        }
-    }
-    let alone: [(&str, &str, Field); 7] = [
-        ("sigma0", "Sigma-0", |p| p.sigma0),
-        ("gamma0", "Gamma-0", |p| p.gamma0),
-        ("alpha0", "alph0", |p| p.alph0),
-        ("alpha1", "alph1", |p| p.alph1),
-        ("beta0", "beta0", |p| p.beta0),
-        ("beta1", "beta1", |p| p.beta1),
-        ("betaQ", "betaQ", |p| p.beta_q),
-    ];
-    for (name, label, of) in alone {
-        let param = common(setting, label, of, log);
-        same(name, param, links, log);
-    }
-    for member in &setting.phases {
-        let own = profile(member.contribution);
-        for (label, param, reason) in [
-            (
-                "Sigma-Q",
-                own.sigma_q,
-                "adds Sigma-Q·d to the variance; the sigmaQ of a project is divided by d²",
-            ),
-            (
-                "alphQ",
-                own.alph_q,
-                "adds alphQ/√d to the rise, a term the engine does not have",
-            ),
-        ] {
-            if is_active(param) {
-                log.drop(param.line, label, reason);
-            }
-        }
+    for term in &WIDTHS {
+        term.place(setting, links, log);
     }
 }

@@ -213,6 +213,8 @@ struct Setting<'a> {
     input: &'a Input,
     /// The phases in the pattern.
     phases: Vec<Member<'a>>,
+    /// The names of the others in the project.
+    absent: Vec<String>,
     /// Name of the pattern in the project, when it has several.
     scope: Option<String>,
 }
@@ -391,12 +393,16 @@ fn files(
                 name: name.clone()?,
             })
         });
+        let phases: Vec<Member> = phases.collect();
+        let is_there = |name: &&String| phases.iter().any(|member| member.name == **name);
+        let absent = names.iter().flatten().filter(|name| !is_there(name));
         let setting = Setting {
             pcr,
             pattern: &pcr.patterns[index],
             number: index + 1,
             input: inputs.get(place).unwrap_or(&none),
-            phases: phases.collect(),
+            absent: absent.cloned().collect(),
+            phases,
             scope: scopes.get(place).cloned(),
         };
         if setting.phases.is_empty() {
@@ -406,12 +412,6 @@ fn files(
         settings.push(setting);
     }
     let own_widths = settings.iter().any(peaks::own_widths);
-    if own_widths && let Some(bank) = settings.iter().find(|s| s.pattern.flight.is_some()) {
-        let reason = "phases with widths of their own in another pattern, which a project cannot \
-                      have beside time of flight";
-        log.fatal(bank.line(), "Uni", reason);
-        return None;
-    }
 
     let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item)
         .with_amplitudes(amplitudes.unwrap_or_default())
@@ -612,7 +612,7 @@ fn pattern_tables(
             (Some(_), _) | (_, Some(_)) => None,
             _ => peaks::shape(setting, member, links, log),
         };
-        if own_widths && list.is_none() {
+        if own_widths && list.is_none() && setting.pattern.flight.is_none() {
             peaks::widths(setting, name, contribution, links, log);
         }
         let mut keys: Vec<String> = converted.toml.lines().map(str::to_owned).collect();
@@ -708,7 +708,8 @@ fn curve(
         writeln!(tables, "excluded = {:?}", data.regions).ok()?;
     }
     let least = setting.phases.iter().filter_map(|member| {
-        let d = commands::smallest_spacing(member.phase, setting.number)?;
+        let limit = commands::smallest_spacing(member.phase, setting.number)?;
+        let d = commands::spacing_of_cell(setting, limit)?;
         Some(format!("{} = {d:?}", member.name))
     });
     let least: Vec<String> = least.collect();
@@ -1182,7 +1183,8 @@ fn shifted(setting: &Setting, round: bool, is_seen: bool, log: &mut Log) {
     if setting.input.geometry.is_none() && !is_seen {
         let reason = format!(
             "the file does not say how the specimen was held; the peak shifts are taken as those \
-             of {specimen}. If it was {other}, convert again with that geometry"
+             of {specimen}. If it was {other}, choose {}",
+            other.trim_start_matches("a ")
         );
         log.note(shifts.sycos.line, "SyCos SySin", reason);
     }

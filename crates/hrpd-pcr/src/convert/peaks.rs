@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_PI_2, LN_2, PI};
 use std::fmt::Write;
 
 use super::links::{Links, Unit};
-use super::{Log, Member, Setting, VARIANCE, is_active, is_shared, nonnegative};
+use super::{Log, Member, Setting, VARIANCE, flight, is_active, is_shared, nonnegative};
 use crate::model::{Contribution, Param};
 
 /// `Npr` of the Thompson-Cox-Hastings function, the only one with Lorentzian widths of its own.
@@ -473,7 +473,7 @@ fn terms(setting: &Setting, contribution: &Contribution) -> [Option<Param>; 5] {
 /// Whether the phases need widths of their own.
 pub fn own_widths(setting: &Setting) -> bool {
     if setting.pattern.flight.is_some() {
-        return false;
+        return flight::own_widths(setting);
     }
     let functions = setting
         .phases

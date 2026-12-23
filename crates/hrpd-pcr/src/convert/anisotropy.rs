@@ -1178,8 +1178,8 @@ fn single(
 ) -> Option<String> {
     let owner = &member.name;
     let phase = member.phase;
-    let may_stand =
-        is_magnetic(phase) || phase.superspace.is_some() || member.contribution.list.is_some();
+    let is_own = is_magnetic(phase) && member.contribution.list.is_none();
+    let may_stand = is_own || phase.superspace.is_some() || member.contribution.list.is_some();
     let mut chosen: Vec<[i32; 3]> = Vec::new();
     while let Some(Block::Special(indices, own)) = reader.blocks.clone().next() {
         reader.blocks.next();
@@ -1207,12 +1207,21 @@ fn single(
                 );
                 continue;
             }
-            Some("is absent in the space group, and the engine has no width for what stands there")
-        } else if (crystal.rotations.iter()).any(|r| chosen.contains(&image(hkl, r))) {
-            Some("is equivalent to an earlier one")
+            if is_own {
+                let reason = "stands for a magnetic reflection, absent in the space group; if the \
+                              magnetic structure has none there either, take it out of `single`";
+                log.note(line, item, reason);
+                None
+            } else {
+                Some(
+                    "is absent in the space group, and the engine has no width for what stands there",
+                )
+            }
         } else {
             None
         };
+        let is_known = (crystal.rotations.iter()).any(|r| chosen.contains(&image(hkl, r)));
+        let refused = refused.or(is_known.then_some("is equivalent to an earlier one"));
         if let Some(reason) = refused {
             log.drop(line, item, reason);
             continue;
@@ -1237,18 +1246,21 @@ fn single(
             _ => (1.0, [0.0; 2]),
         };
         let pair = |at: usize| own.get(at).copied().unwrap_or_default();
-        let is_added = [3, 4].into_iter().any(|at| is_active(pair(at)));
-        if is_added && matches!(axis, Some(Axis::Time)) {
-            let reason = "its last two terms add to the rise and the fall of the pulse, which a \
-                          project does not have for a single reflection";
-            log.drop(line, item, reason);
-        } else if is_added && !added.iter().all(|factor| factor.is_finite()) {
+        let last = [pair(3), pair(4)];
+        let ([more_u, more_y], [rise, fall]) = match axis {
+            Some(Axis::Time) => ([Param::default(); 2], last),
+            _ => (last, [Param::default(); 2]),
+        };
+        let is_added = [more_u, more_y].into_iter().any(is_active);
+        if is_added && !added.iter().all(|factor| factor.is_finite()) {
             log.drop(line, item, "Del_U and Del_Y of a reflection out of reach");
         }
         for (what, unit, param, second, factor) in [
-            ("variance", variance, pair(0), pair(3), added[0]),
-            ("lorentzian", 1.0, pair(1), pair(4), added[1]),
+            ("variance", variance, pair(0), more_u, added[0]),
+            ("lorentzian", 1.0, pair(1), more_y, added[1]),
             ("shift", 1.0, pair(2), Param::default(), 0.0),
+            ("rise", 1.0, rise, Param::default(), 0.0),
+            ("fall", 1.0, fall, Param::default(), 0.0),
         ] {
             let has_second = is_active(second) && factor > 0.0 && factor.is_finite();
             if !is_active(param) && !has_second {

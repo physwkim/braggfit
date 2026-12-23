@@ -308,8 +308,10 @@ fn a_smallest_spacing_belongs_to_a_phase_in_a_pattern() {
     };
     let of = |name: &str, commands: &str| least(&project(&named(name, commands)));
     assert_eq!(of("", "FIX cell"), [None, None]);
-    assert_eq!(of("", "DLIM 1 0.9  DLIM 2 1.1"), [Some(0.9), Some(1.1)]);
-    assert_eq!(of("", "dlim 2 1.1"), [None, Some(1.1)]);
+    // The zero of the second bank, -1 µs of 4500 µs/Å, makes a spacing look smaller.
+    let second = Some(1.1 + 1.0 / 4500.0);
+    assert_eq!(of("", "DLIM 1 0.9  DLIM 2 1.1"), [Some(0.9), second]);
+    assert_eq!(of("", "dlim 2 1.1"), [None, second]);
     assert_eq!(of(" DLIM 1 0.9", "FIX cell"), [Some(0.9), None]);
     assert_eq!(of(" MDLIM 1 0.9", "FIX cell"), [Some(0.9), None]);
     assert_eq!(of(" DLIM 1 0.9", "DLIM 1 1.2"), [Some(1.2), None]);
@@ -343,4 +345,30 @@ fn a_smallest_spacing_by_a_command_needs_automatic_codewords() {
     let p = project(&idle);
     assert_eq!(least(&p), 0.9);
     assert!(p.notes().contains("\"DLIM 1 1.2\" acts with Aut = 1 only"));
+}
+
+#[test]
+fn a_smallest_spacing_counts_from_the_place_of_the_peak() {
+    let text = with(SINGLE, "\nHexagonal\n", "\nHexagonal DLIM 1 0.9\n");
+    let least = |zero: &str, sycos: &str| {
+        let shifts = format!("  {zero}      0 {sycos}  ");
+        let p = project(&with(&text, "  0.01200      0 -0.03000  ", &shifts));
+        let toml: toml::Table = p.conversion.files[0].1.parse().unwrap();
+        let wavelength = toml["instrument"]["line"][0]["wavelength"]
+            .as_float()
+            .unwrap();
+        let of_phases = toml["data"]["smallest_d"].as_table().unwrap().clone();
+        let d = of_phases.values().next().unwrap().as_float().unwrap();
+        (
+            d,
+            (wavelength / 2.0 / d).asin().to_degrees() * 2.0,
+            (wavelength / 1.8).asin().to_degrees() * 2.0,
+        )
+    };
+    assert_eq!(least("-0.50000", "0.0").0, 0.9);
+    let (_, angle, limit) = least("0.50000", "0.0");
+    assert!((angle + 0.5 - limit).abs() < 1e-9, "{angle} {limit}");
+    let (_, angle, limit) = least("0.00000", "0.5");
+    let shift = 0.5 * (angle / 2.0).to_radians().cos();
+    assert!((angle + shift - limit).abs() < 1e-9, "{angle} {limit}");
 }
