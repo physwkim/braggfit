@@ -26,8 +26,8 @@ use crate::modulated;
 use crate::restraints;
 use crate::result::text;
 pub use crate::result::{
-    Factors, Grade, Judged, PatternResult, Problem, Refined, counted, number, parse_list,
-    parse_value, problems, state,
+    BraggR, Factors, Grade, Judged, PatternResult, PatternStatistics, Problem, Refined, counted,
+    number, parse_list, parse_value, problems, state,
 };
 use crate::search;
 pub use hrpd_project::axis::{Axis, Places};
@@ -421,13 +421,12 @@ pub fn carriers(
     found.into_iter().map(|one| one.text).collect()
 }
 
-/// What a fit of the data in `snapshot` found.
-fn of_fit(
-    snapshot: &Snapshot,
+/// What a fit of `experiment` found.
+pub fn of_fit(
+    experiment: &hrpd_engine::Experiment,
     method: Method,
     outcome: &hrpd_engine::Outcome,
 ) -> (Judged, Vec<Curves>) {
-    let experiment = &snapshot.experiment;
     let curves = of_outcome(experiment, outcome);
     let of_moments = match method {
         Method::Rietveld => moments::problems_of(outcome),
@@ -449,7 +448,7 @@ pub fn of_file(project: &Project, id: u64, file: usize) -> Result<Found, String>
     else {
         unreachable!("the reply to this request");
     };
-    let (mut judged, curves) = of_fit(&opened.snapshot, method, &opened.outcome);
+    let (mut judged, curves) = of_fit(&opened.snapshot.experiment, method, &opened.outcome);
     judged.job = Some(id);
     judged.file = Some(file);
     Ok(Found {
@@ -488,7 +487,7 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         )),
         Some(End::Search { .. }) => Err(format!("job {id} is a search: see job_status")),
         Some(End::Refined { outcome, committed }) => {
-            let (mut judged, curves) = of_fit(&status.snapshot, status.method, outcome);
+            let (mut judged, curves) = of_fit(&status.snapshot.experiment, status.method, outcome);
             judged.job = Some(id);
             judged.revision = committed.as_ref().map(|snapshot| snapshot.revision);
             Ok(Found {

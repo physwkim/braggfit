@@ -552,15 +552,18 @@ mod tests {
             phase: "g".into(),
             hkl,
             multiplicity: 1,
+            magnetic: false,
             d: 1.0,
             position,
+            width: None,
             calculated: 1.0,
+            squared: None,
             observed: None,
             measured: 1.0,
         };
         let observed = Observed {
             reflections: vec![at(400.0, [1.0, 0.0, 0.0]), at(503.2, [1.0, 1.0, 0.0])],
-            bragg: Vec::new(),
+            phases: Vec::new(),
         };
         let text = told(own, &[observed]).unwrap();
         let wanted = "p: 81.9% of chi2 is from 2θ 501 to 505°, at most +30.0 σ off; there is \

@@ -326,8 +326,8 @@ fn phases(setup: &Setup, report: Option<&PatternReport>, observed: Option<&Obser
         group.field("weight_fraction", fraction(|own| Some(own.value)));
         group.field("weight_fraction_errors", fraction(|own| own.esd));
     }
-    if let Some(observed) = observed.filter(|observed| !observed.bragg.is_empty()) {
-        let own = |name: &str| observed.bragg.iter().find(|(phase, _)| phase == name)?.1;
+    if let Some(observed) = observed.filter(|observed| !observed.phases.is_empty()) {
+        let own = |name: &str| observed.phases.iter().find(|own| own.phase == name)?.bragg;
         let phases = setup.phases.iter();
         let values = phases.map(|phase| own(&phase.name).unwrap_or(f64::NAN));
         let about = "sum |Io - Ic| / sum Io on integrated intensities, as a fraction";

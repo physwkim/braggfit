@@ -876,6 +876,27 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
         (own["percent"].as_f64().unwrap() - 20.0).abs() < 1.0e-6,
         "{result}"
     );
+    // F goes with the root of the intensity.
+    let by_f = 100.0 * (1.0 - 0.8_f64.sqrt());
+    let found = own["r_of_f_percent"].as_f64().unwrap();
+    assert!((found - by_f).abs() < 1.0e-6, "{result}");
+    assert_eq!(own["share_percent"], 100.0, "{result}");
+    assert!(own.get("magnetic_percent").is_none(), "{result}");
+    assert_eq!(
+        result["parameters"],
+        json!({ "global": 0, "profile": 1, "intensity": 0 })
+    );
+    let more = &result["patterns"][0]["statistics"];
+    let net = &more["without_background"];
+    assert!(
+        (net["rwp_percent"].as_f64().unwrap() - 20.0).abs() < 0.1,
+        "{result}"
+    );
+    assert_eq!(more["durbin_watson"]["serial_correlation"], "positive");
+    // The one parameter ended at its bound, where it is no longer free.
+    assert_eq!(more["akaike"], more["deviance"]);
+    let effective = more["effective_reflections"].as_array().unwrap();
+    assert_eq!(effective.len(), 3);
     let problem = &result["problems"][0];
     assert_eq!(
         problem["show"],

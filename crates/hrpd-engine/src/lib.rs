@@ -52,7 +52,7 @@ pub use anomalous::Anomalous;
 pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
 };
-pub use bragg::{Observed, Reflection, observed_intensities};
+pub use bragg::{Observed, PhaseFit, Reflection, effective_reflections, observed_intensities};
 pub use displacement::OverallDisplacement;
 pub use energy::{
     EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,
@@ -92,7 +92,7 @@ pub use shapes::{Asymmetry, Numerical, PeakShape, Split, Symmetric, Triple};
 pub use shell::Shell;
 pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
-pub use stats::RFactors;
+pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{CorrelatedStrain, Strain, StrainComponent};
 pub use symmetry::{
     centring, centring_vectors, inversion, inversion_centre, laue_class, operation,

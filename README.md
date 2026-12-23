@@ -359,7 +359,11 @@ form factor is of, or else those in the CIF; without a charge, or for another io
 sequence do not have these checks.
 
 Result and `get_result` also have the Bragg R of each phase, the unweighted misfit of its reflection intensities where the
-data of overlapping lines are shared as the model has them; there is none for Le Bail. A problem leads to what it names:
+data of overlapping lines are shared as the model has them; there is none for Le Bail. Beside it stand the same of F, that
+of the magnetic reflections alone and the share of the phase in the observed intensity. "More statistics" in the window and
+`statistics` of `get_result` have R values without background and of the points that a reflection reaches, Durbin-Watson d with
+the range that noise allows, for counts the deviance with the Akaike and Schwarz criteria (the latter with ln n of the n
+points), and the effective number of reflections, where those that overlap count as one. A problem leads to what it names:
 "Show" in the window opens the step of that parameter, and over MCP `show` holds it in the form that `point_at` takes.
 
 - For moments in a phase of their own (`nuclear = false`), tie cell and scale to the nuclear phase; with a cell n times as

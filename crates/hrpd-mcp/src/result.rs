@@ -1,8 +1,10 @@
 use std::fmt::Write as _;
 
 use hrpd_engine::{
-    Experiment, IntensityList, Observed, Params, RFactors, State, Status, Weighting,
+    Experiment, IntensityList, Observed, Params, ProfileR, RFactors, SerialCorrelation, State,
+    Statistics, Status, Weighting, effective_reflections,
 };
+use hrpd_project::groups::{ParameterCounts, parameter_counts};
 use hrpd_project::{Method, PatternReport, Report, UNEXPLAINED};
 use serde::Serialize;
 
@@ -42,6 +44,7 @@ pub struct Judged {
     pub method: Option<Method>,
     pub iterations: usize,
     pub factors: Factors,
+    pub parameters: ParameterCounts,
     pub patterns: Vec<PatternResult>,
     pub values: Vec<Refined>,
     pub worst_regions: Vec<Region>,
@@ -199,13 +202,175 @@ pub struct PatternResult {
     /// Of the phases that have their intensities from a structure.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bragg_r: Vec<BraggR>,
+    /// Not of a list of intensities.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statistics: Option<PatternStatistics>,
 }
 
+/// `None` where nothing was observed.
 #[derive(Debug, Serialize)]
 pub struct BraggR {
     pub phase: String,
-    /// `None` where nothing was observed.
     pub percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r_of_f_percent: Option<f64>,
+    /// Of the magnetic reflections alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub magnetic_percent: Option<f64>,
+    /// Of the observed intensity of the pattern.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_percent: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Profile {
+    pub rp_percent: f64,
+    pub rwp_percent: f64,
+    pub rexp_percent: f64,
+    pub points: usize,
+}
+
+impl From<ProfileR> for Profile {
+    fn from(own: ProfileR) -> Self {
+        Self {
+            rp_percent: 100.0 * own.rp,
+            rwp_percent: 100.0 * own.rwp,
+            rexp_percent: 100.0 * own.rexp,
+            points: own.points,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DurbinWatson {
+    pub d: f64,
+    /// Below it neighbouring residuals follow each other, above 4 - limit they alternate.
+    pub limit: f64,
+    pub serial_correlation: SerialCorrelation,
+}
+
+/// What the pattern is worth where reflections within `reach_fwhm` widths count as one.
+#[derive(Debug, Serialize)]
+pub struct Effective {
+    pub reach_fwhm: f64,
+    pub reflections: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub per_intensity_parameter: Option<f64>,
+    /// Each phase as if it were alone.
+    pub phases: Vec<(String, f64)>,
+}
+
+/// Beyond the R values; without those that the data do not allow.
+#[derive(Debug, Serialize)]
+pub struct PatternStatistics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub without_background: Option<Profile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_reflections: Option<Profile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_reflections_without_background: Option<Profile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rp_of_noise_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub durbin_watson: Option<DurbinWatson>,
+    /// Of the counts, with the two criteria that add a price for every refined parameter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deviance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub akaike: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schwarz: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub effective_reflections: Vec<Effective>,
+}
+
+impl PatternStatistics {
+    fn new(curves: &Curves, counts: bool, free: usize) -> Option<Self> {
+        let sigma = curves.weighted_by.as_ref()?;
+        let counted = curves.sigma.as_deref().filter(|_| counts);
+        let y = [&*curves.observed, &*curves.calculated, &*curves.background];
+        let own = Statistics::new(y, sigma, counted, free);
+        let serial = own.serial_correlation();
+        Some(Self {
+            without_background: own.without_background.map(Profile::from),
+            at_reflections: own.at_reflections.map(Profile::from),
+            at_reflections_without_background: (own.at_reflections_without_background)
+                .map(Profile::from),
+            rp_of_noise_percent: own.expected_rp.map(|rp| 100.0 * rp),
+            durbin_watson: (own.durbin_watson.zip(serial)).map(|((d, limit), serial)| {
+                DurbinWatson {
+                    d,
+                    limit,
+                    serial_correlation: serial,
+                }
+            }),
+            deviance: own.deviance,
+            akaike: own.akaike,
+            schwarz: own.schwarz,
+            effective_reflections: Vec::new(),
+        })
+    }
+
+    /// Name and value of each, in the words of every front end.
+    #[must_use]
+    pub fn lines(&self) -> Vec<(String, String)> {
+        let mut lines = Vec::new();
+        let mut line = |name: &str, value: String| lines.push((name.to_owned(), value));
+        for (name, own) in [
+            ("without background", &self.without_background),
+            ("at reflections", &self.at_reflections),
+            (
+                "at reflections, without background",
+                &self.at_reflections_without_background,
+            ),
+        ] {
+            if let Some(own) = own {
+                let text = format!(
+                    "Rp {:.2}%  Rwp {:.2}%  Rexp {:.2}%  ({} points)",
+                    own.rp_percent, own.rwp_percent, own.rexp_percent, own.points
+                );
+                line(name, text);
+            }
+        }
+        if let Some(rp) = self.rp_of_noise_percent {
+            line("Rp of noise alone", format!("{rp:.2}%"));
+        }
+        if let Some(own) = &self.durbin_watson {
+            let meaning = match own.serial_correlation {
+                SerialCorrelation::Positive => "neighbouring residuals follow each other",
+                SerialCorrelation::None => "neighbouring residuals are independent",
+                SerialCorrelation::Negative => "neighbouring residuals alternate",
+            };
+            let [low, high] = [own.limit, 4.0 - own.limit];
+            let text = format!("{:.3}, noise {low:.3} to {high:.3}: {meaning}", own.d);
+            line("Durbin-Watson d", text);
+        }
+        for (name, value) in [
+            ("deviance", self.deviance),
+            ("Akaike criterion", self.akaike),
+            ("Schwarz criterion", self.schwarz),
+        ] {
+            if let Some(value) = value {
+                line(name, format!("{value:.1}"));
+            }
+        }
+        for own in &self.effective_reflections {
+            let mut text = format!("{:.1}", own.reflections);
+            if let Some(ratio) = own.per_intensity_parameter {
+                let _ = write!(text, ", {ratio:.1} per intensity parameter");
+            }
+            if own.phases.len() > 1 {
+                let each = own.phases.iter();
+                let each: Vec<_> = each.map(|(name, n)| format!("{name} {n:.1}")).collect();
+                let _ = write!(text, " (alone: {})", each.join(", "));
+            }
+            line(
+                &format!("effective reflections, {} FWHM", own.reach_fwhm),
+                text,
+            );
+        }
+        lines
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -213,6 +378,29 @@ pub struct Fraction {
     pub phase: String,
     pub percent: f64,
     pub esd: Option<f64>,
+}
+
+impl PatternResult {
+    /// The lines of a text on it, below its R values.
+    #[must_use]
+    pub fn more(&self) -> Vec<String> {
+        let phases = self.bragg_r.iter().filter_map(|own| {
+            let mut line = format!("Bragg R of {} {:.3}%", own.phase, own.percent?);
+            for (name, value) in [
+                ("R(F)", own.r_of_f_percent),
+                ("magnetic R", own.magnetic_percent),
+                ("share of the intensity", own.share_percent),
+            ] {
+                if let Some(value) = value {
+                    let _ = write!(line, "  {name} {value:.3}%");
+                }
+            }
+            Some(line)
+        });
+        let statistics = self.statistics.iter().flat_map(PatternStatistics::lines);
+        let statistics = statistics.map(|(name, value)| format!("{name}: {value}"));
+        phases.chain(statistics).collect()
+    }
 }
 
 impl From<&PatternReport> for PatternResult {
@@ -228,6 +416,7 @@ impl From<&PatternReport> for PatternResult {
             r_of_f_percent: None,
             weight_fractions: fractions.collect(),
             bragg_r: Vec::new(),
+            statistics: None,
         }
     }
 }
@@ -331,6 +520,7 @@ impl Judged {
         let mut problems = problems(report, experiment);
         problems.extend(more.into_iter().map(|text| Problem::told(text, report)));
         let relative_weights = relative_weights(experiment);
+        let names = report.values.iter().map(|value| &*value.name);
         let values = report.values.iter().map(|value| Refined {
             name: value.name.clone(),
             value: value.value,
@@ -351,6 +541,7 @@ impl Judged {
             method: None,
             iterations: report.iterations,
             factors: report.factors.into(),
+            parameters: parameter_counts(experiment, names),
             patterns: report.patterns.iter().map(PatternResult::from).collect(),
             values: values.collect(),
             worst_regions: Vec::new(),
@@ -364,6 +555,11 @@ impl Judged {
             let mut lists = curves.iter().filter(|curves| curves.axis == Axis::Number);
             pattern.r_of_f_percent = (lists.find(|curves| curves.pattern == pattern.name))
                 .map(|list| 100.0 * IntensityList::r_of_f(&list.observed, &list.calculated));
+            let mut own = curves.iter().filter(|own| own.axis != Axis::Number);
+            let own = own.find(|own| own.pattern == pattern.name);
+            pattern.statistics = own.and_then(|own| {
+                PatternStatistics::new(own, !self.relative_weights, pattern.factors.free)
+            });
         }
         let mut problems = self.problems.iter_mut();
         let unsolved = problems.find(|problem| problem.text.starts_with(NO_SOLUTION));
@@ -388,15 +584,48 @@ impl Judged {
         match observed {
             Ok(observed) => {
                 for (pattern, own) in self.patterns.iter_mut().zip(observed) {
-                    let own = own.bragg.into_iter().map(|(phase, r)| BraggR {
-                        phase,
-                        percent: r.map(|r| 100.0 * r),
+                    if let Some(statistics) = &mut pattern.statistics {
+                        let intensity = self.parameters.intensity as f64;
+                        let reaches = [1.0, 0.5, 0.25].into_iter();
+                        let reaches = reaches.filter(|_| !own.reflections.is_empty());
+                        let effective = reaches.map(|reach| {
+                            let (all, phases) = effective_reflections(&own.reflections, reach);
+                            Effective {
+                                reach_fwhm: reach,
+                                reflections: all,
+                                per_intensity_parameter: (intensity > 0.0)
+                                    .then_some(all / intensity),
+                                phases,
+                            }
+                        });
+                        statistics.effective_reflections = effective.collect();
+                    }
+                    let percent = |part: Option<f64>| part.map(|part| 100.0 * part);
+                    let own = own.phases.into_iter().map(|own| BraggR {
+                        phase: own.phase,
+                        percent: percent(own.bragg),
+                        r_of_f_percent: percent(own.structure_factor),
+                        magnetic_percent: percent(own.magnetic),
+                        share_percent: percent(own.share),
                     });
                     pattern.bragg_r = own.collect();
                 }
             }
             Err(reason) => self.remark(&format!("no Bragg R: {reason}")),
         }
+    }
+
+    #[must_use]
+    pub fn counts(&self) -> String {
+        let ParameterCounts {
+            global,
+            profile,
+            intensity,
+        } = self.parameters;
+        format!(
+            "refined: {global} of the pattern, {profile} of peak places and widths, {intensity} of \
+             intensities"
+        )
     }
 
     pub fn remark(&mut self, text: &str) {
@@ -454,6 +683,7 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
         let _ = writeln!(text, "Note: {note}");
     }
     let _ = writeln!(text, "\n{}", factors(&judged.factors));
+    let _ = writeln!(text, "{}", judged.counts());
     if judged.relative_weights {
         text += "The weights are relative: chi2 cannot be compared with the counting noise\n";
     }
@@ -477,11 +707,8 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
                 with_esd(fraction.percent, fraction.esd)
             );
         }
-        for own in &pattern.bragg_r {
-            if let Some(percent) = own.percent {
-                let (name, phase) = (&pattern.name, &own.phase);
-                let _ = writeln!(text, "{name}: Bragg R of {phase} {percent:.3}%");
-            }
+        for line in pattern.more() {
+            let _ = writeln!(text, "{}: {line}", pattern.name);
         }
     }
     if !judged.worst_regions.is_empty() {

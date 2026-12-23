@@ -102,7 +102,11 @@ fn a_perfect_model_observes_what_it_calculates() {
                 close(observed, one.calculated, 1.0e-9);
             }
         }
-        assert!(found.bragg[0].1.unwrap() < 1.0e-9, "{:?}", found.bragg);
+        assert!(
+            found.phases[0].bragg.unwrap() < 1.0e-9,
+            "{:?}",
+            found.phases
+        );
         // The area of the curve is that of the reflections, the second line among it.
         let sum: f64 = (setup.data.intensity.iter())
             .map(|y| 0.01 * (y - BACKGROUND))
@@ -132,7 +136,7 @@ fn bragg_r_of_one_wrong_reflection_is_that_by_hand() {
         .map(|r| r.calculated * r.measured)
         .sum();
     let more = 0.5 * changed.calculated * changed.measured;
-    close(found.bragg[0].1.unwrap(), more / (sum + more), 1.0e-9);
+    close(found.phases[0].bragg.unwrap(), more / (sum + more), 1.0e-9);
 }
 
 #[test]
@@ -175,8 +179,8 @@ fn overlapping_lines_share_a_point_by_what_they_are_calculated_to_have() {
     let (mut setup, params) = made(&[("g", 3.0, 4.157), ("h", 1.0, 4.157)], lines());
     change(&mut setup, [0.0, 180.0], |net| 2.0 * net);
     let found = observed(&setup, &params);
-    for (_, bragg) in &found.bragg {
-        close(bragg.unwrap(), 0.5, 1.0e-9);
+    for own in &found.phases {
+        close(own.bragg.unwrap(), 0.5, 1.0e-9);
     }
 }
 
@@ -195,7 +199,7 @@ fn only_what_was_measured_counts() {
     for one in gone {
         assert_eq!((one.observed, one.measured), (None, 0.0));
     }
-    assert!(found.bragg[0].1.unwrap() < 1.0e-9);
+    assert!(found.phases[0].bragg.unwrap() < 1.0e-9);
     // The pattern ends in the middle of the line, and has 1.2 times it up to there.
     let mut setup = whole;
     change(&mut setup, [place - 2.0, 180.0], |net| 1.2 * net);
@@ -219,5 +223,96 @@ fn a_pattern_of_background_alone_has_no_intensities_and_no_r_factor() {
     let line = at(&found, [0.0, 1.0, 1.0]);
     assert!(line.calculated > 0.0);
     assert!(line.observed.unwrap().abs() < 1.0e-9 * line.calculated);
-    assert_eq!(found.bragg, [("g".to_owned(), None)]);
+    let own = &found.phases[0];
+    assert_eq!(
+        (own.bragg, own.structure_factor, own.share),
+        (None, None, None)
+    );
+}
+
+/// By hand, as above: 011 has 1.44 times its area, so 1.2 times its F.
+#[test]
+fn r_of_f_and_the_squares_are_those_by_hand() {
+    let (mut setup, params) = one();
+    let place = at(&observed(&setup, &params), [0.0, 1.0, 1.0]).position;
+    change(&mut setup, [place - 2.0, place + 2.0], |net| 1.44 * net);
+    let found = observed(&setup, &params);
+    let changed = at(&found, [0.0, 1.0, 1.0]);
+    let squared = changed.squared.unwrap();
+    close(changed.squared_observed().unwrap(), 1.44 * squared, 1.0e-9);
+    // Lengths of the atoms of LaB6 at 0 and at (x, 1/2, 1/2), without displacements.
+    let phase = &setup.phases[0];
+    let sum = hrpd_engine::amplitudes(&setup, "g", &[0.5 / changed.d]).unwrap();
+    let boron = phase.sites().iter().position(|s| s.label.starts_with('B'));
+    let boron = boron.unwrap();
+    let x = params[&format!("g/{}/x", phase.sites()[boron].label)].value;
+    let six: f64 = [
+        [x, 0.5, 0.5],
+        [-x, 0.5, 0.5],
+        [0.5, x, 0.5],
+        [0.5, -x, 0.5],
+        [0.5, 0.5, x],
+        [0.5, 0.5, -x],
+    ]
+    .iter()
+    .map(|[_, y, z]| (std::f64::consts::TAU * (y + z)).cos())
+    .sum();
+    let faded = |site: usize| {
+        let u = params[&format!("g/{}/uiso", phase.sites()[site].label)].value;
+        let s = 0.5 / changed.d;
+        sum.values[0][site][0] * (-8.0 * std::f64::consts::PI.powi(2) * u * s * s).exp()
+    };
+    close(
+        squared,
+        (faded(1 - boron) + faded(boron) * six).powi(2),
+        1.0e-9,
+    );
+    let f = |r: &Reflection| r.squared.unwrap().sqrt() * r.measured;
+    let seen = found.reflections.iter().filter(|r| r.observed.is_some());
+    let sum: f64 = seen.map(f).sum();
+    let more = 0.2 * f(changed);
+    let own = &found.phases[0];
+    close(own.structure_factor.unwrap(), more / (sum + more), 1.0e-9);
+    assert_eq!((own.magnetic, own.share), (None, Some(1.0)));
+}
+
+#[test]
+fn the_shares_of_two_phases_are_those_of_their_areas() {
+    let both = [("g", 3.0, 4.157), ("h", 1.0, 4.157)];
+    let (setup, params) = made(&both, vec![Line::sharp(1.5406)]);
+    let found = observed(&setup, &params);
+    let shares: Vec<_> = found.phases.iter().map(|own| own.share.unwrap()).collect();
+    close(shares[0], 0.75, 1.0e-9);
+    close(shares[1], 0.25, 1.0e-9);
+}
+
+/// Three lines alone and two at one place: each of the two counts by its share of both.
+#[test]
+fn overlapping_reflections_count_as_one() {
+    let line = |phase: &str, position: f64, calculated: f64| Reflection {
+        phase: phase.into(),
+        hkl: [1.0, 0.0, 0.0],
+        multiplicity: 1,
+        magnetic: false,
+        d: 1.0,
+        position,
+        width: Some(0.1),
+        calculated,
+        squared: None,
+        observed: None,
+        measured: 1.0,
+    };
+    let lines = [
+        line("g", 10.0, 2.0),
+        line("g", 20.0, 1.0),
+        line("g", 20.04, 3.0),
+        line("h", 10.0, 7.0),
+        line("h", 30.0, 7.0),
+    ];
+    let (all, phases) = hrpd_engine::effective_reflections(&lines, 0.5);
+    assert_eq!(phases, [("g".to_owned(), 2.0), ("h".to_owned(), 2.0)]);
+    // g has 1/3 of its area at 10, h 1/2.
+    close(all, 3.0, 1.0e-12);
+    let (_, phases) = hrpd_engine::effective_reflections(&lines, 0.25);
+    assert_eq!(phases[0].1, 3.0);
 }

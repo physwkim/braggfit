@@ -12,9 +12,41 @@ pub struct Observed {
     /// Phase by phase in the order of the pattern; empty for a list of integrated intensities,
     /// whose data are observed intensities themselves.
     pub reflections: Vec<Reflection>,
-    /// By phase: Σ|Io − Ic| / ΣIo on integrated intensities, each as far as it was measured.
-    /// `None` where nothing was observed.
-    pub bragg: Vec<(String, Option<f64>)>,
+    /// Of the phases that `reflections` has.
+    pub phases: Vec<PhaseFit>,
+}
+
+/// How a structure agrees with the integrated intensities, each as far as it was measured. `None`
+/// where nothing was observed. Young, The Rietveld Method (1993), ch. 1, for the R values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhaseFit {
+    pub phase: String,
+    /// Σ|Io − Ic| / ΣIo
+    pub bragg: Option<f64>,
+    /// Σ|Fo − Fc| / ΣFo; also `None` for a phase given as a list of areas.
+    pub structure_factor: Option<f64>,
+    /// `bragg` of the magnetic reflections alone.
+    pub magnetic: Option<f64>,
+    /// Of ΣIo of the pattern, where the phases with extracted intensities count too.
+    pub share: Option<f64>,
+}
+
+/// |o − c| and o, summed.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Misfit {
+    difference: f64,
+    pub total: f64,
+}
+
+impl Misfit {
+    pub fn add(&mut self, weight: f64, observed: f64, calculated: f64) {
+        self.difference += weight * (observed - calculated).abs();
+        self.total += weight * observed;
+    }
+
+    pub fn ratio(self) -> Option<f64> {
+        (self.total > 0.0).then(|| self.difference / self.total)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,17 +55,73 @@ pub struct Reflection {
     /// Whole numbers but for a satellite.
     pub hkl: [f64; 3],
     pub multiplicity: usize,
+    pub magnetic: bool,
     pub d: f64,
-    /// On the axis of the pattern.
+    /// On the axis of the pattern, as the FWHM is.
     pub position: f64,
+    /// `None` for one beside the data whose shape has no width there.
+    pub width: Option<f64>,
     /// The area of the reference line. With several wavelengths the others follow it by their
     /// weights and corrections, not by an anomalous scattering of their own.
     pub calculated: f64,
+    /// The calculated |F|² of one unit cell in e² or fm², the mean over the equivalents. `None`
+    /// for a phase given as a list of areas.
+    pub squared: Option<f64>,
     /// The calculated one times the share it has, by Rietveld's partition, of what was observed
     /// above the background; below 0 where the data are. `None` without a measured point.
     pub observed: Option<f64>,
     /// How much of its profile lies on measured points, 0 to 1.
     pub measured: f64,
+}
+
+impl Reflection {
+    /// |F|² as [`Self::observed`] has it, freed of every correction, the extinction among them.
+    #[must_use]
+    pub fn squared_observed(&self) -> Option<f64> {
+        match self.calculated {
+            0.0 => None,
+            calculated => Some(self.squared? * self.observed? / calculated),
+        }
+    }
+}
+
+/// How many separate reflections of a phase, and of all phases together, the pattern is worth:
+/// Σx_i / Σx_j over the reflections j within `reach` FWHM of i, x being the share of the area of
+/// its own phase. The definition of the FullProf manual, “Analysis of the refinement”.
+#[must_use]
+pub fn effective_reflections(reflections: &[Reflection], reach: f64) -> (f64, Vec<(String, f64)>) {
+    let measured = reflections.iter().filter(|r| r.measured > 0.0);
+    let measured = measured.filter_map(|r| Some((r, r.width?)));
+    let mut areas: Vec<(String, f64)> = Vec::new();
+    for (r, _) in measured.clone() {
+        match areas.iter_mut().find(|(phase, _)| *phase == r.phase) {
+            Some((_, area)) => *area += r.calculated,
+            None => areas.push((r.phase.clone(), r.calculated)),
+        }
+    }
+    let share = |r: &Reflection| {
+        let own = areas.iter().find(|(phase, _)| *phase == r.phase);
+        own.map_or(0.0, |(_, area)| r.calculated / area)
+    };
+    let mut lines: Vec<_> = (measured.map(|(r, width)| (r, width, share(r))))
+        .filter(|(.., share)| *share > 0.0)
+        .collect();
+    lines.sort_by(|(a, ..), (b, ..)| a.position.total_cmp(&b.position));
+    let count = |phase: Option<&str>| -> f64 {
+        let own = |r: &Reflection| phase.is_none_or(|phase| r.phase == phase);
+        let lines: Vec<_> = lines.iter().filter(|(r, ..)| own(r)).collect();
+        let each = lines.iter().map(|(r, width, x)| {
+            let [low, high] = [-1.0, 1.0].map(|side| r.position + side * reach * width);
+            let first = lines.partition_point(|(other, ..)| other.position < low);
+            let near = lines[first..].iter();
+            let near = near.take_while(|(other, ..)| other.position <= high);
+            x / near.map(|(.., x)| x).sum::<f64>()
+        });
+        each.sum()
+    };
+    let phases = areas.iter().map(|(phase, _)| phase);
+    let phases = phases.map(|phase| (phase.clone(), count(Some(phase))));
+    (count(None), phases.collect())
 }
 
 /// The observed intensities at the given parameter values, by pattern. `extracted` are those of

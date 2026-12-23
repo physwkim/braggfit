@@ -248,7 +248,7 @@ Converged · Rwp 8.4% · Chi2 2.1 · Bragg R 4.0% · ⚠ 2 problems ▸
 | 단계별 보기·켜기·끄기 | — | **없음**: 두 도구에 `group` 인자 |
 | 정련, 진행, 취소 | `refine`, `job_status`, `cancel` | 있음. 사람이 시작한 작업의 번호를 AI가 알 길은 **없음** → `view_state` |
 | 판정: 문제, R, 상관 쌍, 중량%, 안 맞는 구간 | `get_result` | 있음 |
-| Bragg R | — | **없음** (창에도 없음): 엔진 → `get_result` |
+| Bragg R, R(F), 자기 R, 상별 세기 몫, 그 밖의 통계 | `get_result` | 있음 (Result, More statistics) |
 | 상태 띠의 판정 말 | `get_result`의 `problems` | Chi2 문구는 **없음** |
 | 범위를 정해 그림 보기 | `plot` | 있음 |
 | 두 스냅샷 곡선 겹치기 | `compare`는 변수·모델·R만 | **없음**: `plot`에 `against` |

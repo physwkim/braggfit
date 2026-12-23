@@ -9,7 +9,7 @@ use hrpd_engine::{
     Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, Outcome, Phase,
     RFactors, Radiation, Setup, State, Status, Texture, TimeOfFlight,
 };
-use hrpd_mcp::view::{carriers, parse_list};
+use hrpd_mcp::view::{carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
@@ -360,6 +360,13 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
                 100.0 * fitted.factors.rwp,
                 100.0 * IntensityList::r_of_f(&member.setup.data.intensity, &fitted.calculated)
             );
+        }
+    }
+    let (judged, _) = of_fit(&project.snapshot().experiment, method, outcome);
+    println!("{}", judged.counts());
+    for pattern in &judged.patterns {
+        for line in pattern.more() {
+            println!("{}: {line}", pattern.name);
         }
     }
     for value in &outcome.values {

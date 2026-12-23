@@ -1,5 +1,5 @@
-use egui::{Grid, Label, RichText, ScrollArea, Ui};
-use hrpd_mcp::view::{Judged, PatternResult, Problem};
+use egui::{CollapsingHeader, Grid, Label, RichText, ScrollArea, Ui};
+use hrpd_mcp::view::{BraggR, Judged, PatternResult, Problem};
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 
@@ -106,6 +106,7 @@ fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged, wanted: &mut Option<
         }
     });
     ui.add_space(6.0);
+    statistics(ui, desk, judged);
     if let Some(file) = judged.file {
         fact(ui, desk.colors, "file of the series", &file.to_string());
     }
@@ -120,6 +121,24 @@ fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged, wanted: &mut Option<
     );
     let snapshot = judged.revision.map_or("none".into(), |r| r.to_string());
     fact(ui, desk.colors, "snapshot", &snapshot);
+}
+
+type Column = fn(&BraggR) -> Option<f64>;
+
+fn statistics(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
+    let several = judged.patterns.len() > 1;
+    let closed = CollapsingHeader::new("More statistics").id_salt("statistics");
+    closed.show(ui, |ui| {
+        ui.label(judged.counts());
+        for pattern in &judged.patterns {
+            if several && pattern.statistics.is_some() {
+                heading(ui, &pattern.name);
+            }
+            for (name, value) in pattern.statistics.iter().flat_map(|own| own.lines()) {
+                fact(ui, desk.colors, &name, &value);
+            }
+        }
+    });
 }
 
 /// The Bragg R and the weight fraction of each phase that has one.
@@ -138,11 +157,21 @@ fn phases(ui: &mut Ui, desk: &Desk<'_>, pattern: &PatternResult, several: bool) 
             names.push(&part.phase);
         }
     }
+    let further: [(&str, Column); 3] = [
+        ("R(F) %", |own| own.r_of_f_percent),
+        ("magnetic R %", |own| own.magnetic_percent),
+        ("intensity %", |own| own.share_percent),
+    ];
     let grid = Grid::new(("phases", &pattern.name)).striped(true);
     grid.spacing([18.0, 4.0]).show(ui, |ui| {
         ui.label(colored("Phase", desk.colors.muted));
         ui.label(colored("Bragg R %", desk.colors.muted))
             .on_hover_text(words::BRAGG_R.text(desk.language));
+        for (name, of) in further {
+            if r.iter().any(|own| of(own).is_some()) {
+                ui.label(colored(name, desk.colors.muted));
+            }
+        }
         if !fractions.is_empty() {
             ui.label(colored("weight %", desk.colors.muted));
         }
@@ -151,7 +180,15 @@ fn phases(ui: &mut Ui, desk: &Desk<'_>, pattern: &PatternResult, several: bool) 
             ui.label(name);
             let own = r.iter().find(|own| own.phase == name);
             let percent = own.and_then(|own| own.percent);
-            ui.label(percent.map_or("–".into(), |percent| format!("{percent:.2}")));
+            let shown = |percent: Option<f64>| {
+                percent.map_or("–".into(), |percent| format!("{percent:.2}"))
+            };
+            ui.label(shown(percent));
+            for (_, of) in further {
+                if r.iter().any(|own| of(own).is_some()) {
+                    ui.label(shown(own.and_then(of)));
+                }
+            }
             if let Some(part) = fractions.iter().find(|part| part.phase == name) {
                 ui.label(match part.esd {
                     Some(_) => format!(
