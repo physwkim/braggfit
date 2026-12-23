@@ -1,5 +1,8 @@
 //! Where the model is evaluated for each point, and the mean over a point's bin.
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
 use phasesmith_core::{Accumulation, SupportJacobian};
 
 use crate::EngineError;
@@ -62,7 +65,18 @@ pub(crate) fn count(bins: Bins, x: f64, fwhm: f64) -> Result<usize, EngineError>
 }
 
 /// Nodes on (-1, 1) in ascending order and weights that sum to 1.
-pub(crate) fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn gauss_legendre(n: usize) -> &'static (Vec<f64>, Vec<f64>) {
+    // Few different numbers are ever asked for, some of them thousands of times in a refinement.
+    static RULES: Mutex<BTreeMap<usize, &'static (Vec<f64>, Vec<f64>)>> =
+        Mutex::new(BTreeMap::new());
+    let mut rules = RULES.lock().unwrap_or_else(PoisonError::into_inner);
+    let rule = rules
+        .entry(n)
+        .or_insert_with(|| Box::leak(Box::new(new_gauss_legendre(n))));
+    rule
+}
+
+fn new_gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
     let nodes = (0..n).map(|i| {
         let mut x = -(std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
         let mut slope = 1.0;
@@ -135,7 +149,7 @@ impl Nodes {
         let (one, several) = (gauss_legendre(1), gauss_legendre(count));
         let (mut x, mut owner) = (Vec::new(), Vec::new());
         for (i, center) in two_theta.iter().enumerate() {
-            let (nodes, weights) = if dense[i] { &several } else { &one };
+            let (nodes, weights) = if dense[i] { several } else { one };
             x.extend(nodes.iter().map(|node| center + 0.5 * widths[i] * node));
             owner.extend(weights.iter().map(|&weight| (i, weight)));
         }

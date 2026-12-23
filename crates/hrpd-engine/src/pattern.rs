@@ -1617,7 +1617,7 @@ impl<'a> Model<'a> {
             &self.dense.points,
         )?;
         let (x, w) = sampling::gauss_legendre(self.dense.layers);
-        let layers = x.iter().zip(w).map(|(x, w)| (0.5 * (1.0 + x), w));
+        let layers = x.iter().zip(w).map(|(x, &w)| (0.5 * (1.0 + x), w));
         self.layers = layers.collect();
         Ok(self)
     }
@@ -4004,7 +4004,11 @@ mod tests {
             let found = y(&model);
             let count = model.layers.len();
             let (x, w) = sampling::gauss_legendre(200);
-            model.layers = x.iter().zip(w).map(|(x, w)| (0.5 * (1.0 + x), w)).collect();
+            model.layers = x
+                .iter()
+                .zip(w)
+                .map(|(x, &w)| (0.5 * (1.0 + x), w))
+                .collect();
             let exact = y(&model);
             let top = exact.iter().copied().fold(0.0, f64::max);
             let error = |y: Vec<f64>| {

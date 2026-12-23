@@ -245,7 +245,7 @@ mod tests {
     fn layers(plate: &Plate, two_theta: f64, values: &[f64]) -> Vec<Layer> {
         let depth = plate.depth(&Ray { two_theta, ..RAY }, values).unwrap();
         let (x, w) = gauss_legendre(24);
-        let nodes = x.iter().zip(&w);
+        let nodes = x.iter().zip(w);
         nodes
             .map(|(x, w)| depth.layer(0.5 * (1.0 + x), *w))
             .collect()

@@ -17,7 +17,7 @@ const BY_ANGLE: f64 = 0.01;
 fn contrast(x: f64) -> [f64; 2] {
     let (nodes, weights) = gauss_legendre(32);
     let mut factors = [0.0; 2];
-    for (node, weight) in nodes.into_iter().zip(weights) {
+    for (node, weight) in nodes.iter().zip(weights) {
         // Half the chord over R; a chord counts by the cross section and by its length.
         let half = 0.5 * (1.0 + node);
         let weight = 3.0 * weight * half * half;

@@ -50,7 +50,10 @@ fn rule(n: usize) -> &'static (Vec<f64>, Vec<f64>) {
         [OnceLock::new(), OnceLock::new(), OnceLock::new()];
     RULES[usize::from(n >= MANY) + usize::from(n >= MOST)].get_or_init(|| {
         let (nodes, weights) = gauss_legendre(n);
-        (nodes.iter().map(|t| 0.5 * (1.0 + t)).collect(), weights)
+        (
+            nodes.iter().map(|t| 0.5 * (1.0 + t)).collect(),
+            weights.clone(),
+        )
     })
 }
 

@@ -216,7 +216,7 @@ mod tests {
         let (u, w) = crate::sampling::gauss_legendre(200);
         for axis in AXES {
             for r in [0.3, 1.0, 3.0] {
-                let sum: f64 = (u.iter().zip(&w))
+                let sum: f64 = (u.iter().zip(w))
                     .map(|(u, w)| w * density(axis, u * u, r).value)
                     .sum();
                 assert!((sum - 1.0).abs() < 1e-6, "{axis:?} {r} {sum}");

@@ -117,7 +117,7 @@ impl Cylinder {
 pub(crate) fn transmission(mu_r: f64, two_theta: f64, angles: usize, radii: usize) -> [f64; 2] {
     let (u, w) = gauss_legendre(angles);
     let (v, q) = gauss_legendre(radii);
-    let rings: Vec<(f64, f64)> = (v.iter().zip(&q))
+    let rings: Vec<(f64, f64)> = (v.iter().zip(q))
         .map(|(v, q)| {
             let s = 0.5 * (1.0 + v);
             let r = 1.0 - s * s;
@@ -133,7 +133,7 @@ pub(crate) fn transmission(mu_r: f64, two_theta: f64, angles: usize, radii: usiz
     ];
     let (mut total, mut slope) = (0.0, 0.0);
     for (low, high, times) in sectors {
-        for (u, w) in u.iter().zip(&w) {
+        for (u, w) in u.iter().zip(w) {
             let t = 0.5 * (1.0 + u);
             let phi = low + (high - low) * t * t * (3.0 - 2.0 * t);
             let weight = times * (high - low) * 6.0 * t * (1.0 - t) * w / PI;
@@ -159,7 +159,7 @@ mod tests {
     /// By lines along the incident beam, instead of polar coordinates.
     fn converged(mu_r: f64, two_theta: f64) -> f64 {
         let (u, w) = gauss_legendre(120);
-        let nodes: Vec<[f64; 3]> = (u.iter().zip(&w))
+        let nodes: Vec<[f64; 3]> = (u.iter().zip(w))
             .map(|(u, w)| {
                 let (sin, cos) = (FRAC_PI_2 * u).sin_cos();
                 [sin, cos, w * FRAC_PI_2 * cos]

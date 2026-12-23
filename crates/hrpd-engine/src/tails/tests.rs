@@ -4,8 +4,8 @@ use phasesmith_core::{TchWidths, TofProfile};
 /// Nodes on (0, 1) with their weights.
 fn gauss_legendre(count: usize) -> Vec<(f64, f64)> {
     let (nodes, weights) = crate::sampling::gauss_legendre(count);
-    let nodes = nodes.into_iter().map(|x| 0.5 * (x + 1.0));
-    nodes.zip(weights).collect()
+    let nodes = nodes.iter().map(|x| 0.5 * (x + 1.0));
+    nodes.zip(weights.iter().copied()).collect()
 }
 
 fn pseudo_voigt(x: f64, fwhm: f64, eta: f64) -> f64 {

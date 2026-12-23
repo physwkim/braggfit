@@ -380,7 +380,7 @@ fn symmetrized(l: usize, matrices: &[Matrix]) -> Vec<Function> {
     let (nodes, weights) = gauss_legendre(l + 1);
     let turns = 2 * l + 2;
     let mut projector = vec![vec![0.0; count]; count];
-    for (z, weight) in nodes.iter().zip(&weights) {
+    for (z, weight) in nodes.iter().zip(weights) {
         for turn in 0..turns {
             let (sin, cos) = (2.0 * PI * turn as f64 / turns as f64).sin_cos();
             let across = (1.0 - z * z).sqrt();
@@ -608,7 +608,7 @@ mod tests {
         const TURNS: usize = 48;
         let (nodes, weights) = gauss_legendre(24);
         let mut sum = 0.0;
-        for (z, w) in nodes.iter().zip(&weights) {
+        for (z, w) in nodes.iter().zip(weights) {
             for i in 0..TURNS {
                 let (sin, cos) = (2.0 * PI * i as f64 / TURNS as f64).sin_cos();
                 let across = (1.0 - z * z).sqrt();
