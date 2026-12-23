@@ -9,6 +9,7 @@ mod problem;
 mod random;
 mod same;
 mod scattering;
+mod target;
 
 pub use anneal::{Options, Report, Run, Solution, search};
 pub use contacts::Contact;

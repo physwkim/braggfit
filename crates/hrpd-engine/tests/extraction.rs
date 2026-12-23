@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Control, Extracted, Extraction, Held, Line, Magnetic, Moments, Outcome, Overlap, Params, Part,
-    Phase, Radiation, Sampling, Setup, State, Status, Weighting, calculate_extracted,
+    Phase, Radiation, Sampling, Setup, State, Status, Weighting, area_squares, calculate_extracted,
     initial_parameters, lebail, read_held, rietveld,
 };
 use hrpd_io::Pattern;
@@ -318,4 +318,56 @@ fn what_cannot_be_held_is_refused() {
             .to_string()
             .contains("line 1")
     );
+}
+
+#[test]
+fn the_squares_of_the_areas_are_those_of_the_profile() {
+    let (mut setup, _, _) = made(0.004, false);
+    let text = "data_p\n_cell_length_a 5.1\n_cell_length_b 5.1\n_cell_length_c 5.1\n\
+                _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+                _symmetry_space_group_name_H-M 'P m -3 m'\n";
+    let mut other = Phase::from_cif_text("p", text.into()).unwrap();
+    other.lebail = true;
+    setup.phases.push(other);
+    let mut params = initial_parameters(&setup).unwrap();
+    for name in ["pattern/X", "pattern/Y"] {
+        params.get_mut(name).unwrap().value = 0.0;
+    }
+    let outcome = lebail(&setup, &params, &Control::default()).unwrap();
+    let squares = area_squares(&setup, &outcome, 0, "o").unwrap();
+    let fitted = &outcome.patterns[0];
+    let count = squares.reflections.len();
+    assert!(count > 20 && count < fitted.extracted.len());
+    assert!(squares.normal.iter().any(|row| row.len() > 1));
+
+    for step in [0.0, 1.0, 2.5] {
+        let areas: Vec<f64> = (0..count)
+            .map(|i| step * (30.0 + 170.0 * ((i * 7) % 5) as f64))
+            .collect();
+        let mut form = squares.rest;
+        for (i, (row, right)) in squares.normal.iter().zip(&squares.right).enumerate() {
+            let below: f64 = row
+                .iter()
+                .zip(&areas[i + 1 - row.len()..])
+                .map(|(n, a)| n * a)
+                .sum();
+            let own = row[row.len() - 1] * areas[i];
+            form += areas[i] * (2.0 * below - own - 2.0 * right);
+        }
+
+        let mut list = fitted.extracted.clone();
+        for one in list.iter_mut().filter(|one| one.phase == "o") {
+            let place = squares
+                .reflections
+                .iter()
+                .position(|own| own.hkl == one.hkl);
+            one.area = areas[place.unwrap()];
+        }
+        let made = calculate_extracted(&setup, &outcome.params, &[list]).unwrap();
+        let observed = &setup.data.intensity;
+        let direct: f64 = (observed.iter().zip(&made[0].calculated))
+            .map(|(y, c)| (y - c).powi(2) / y)
+            .sum();
+        assert!((form / direct - 1.0).abs() < 1.0e-6, "{form} {direct}");
+    }
 }

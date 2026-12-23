@@ -45,6 +45,7 @@ mod shell;
 mod single;
 mod size;
 mod solid;
+mod squares;
 mod stats;
 mod strain;
 mod symmetry;
@@ -115,6 +116,7 @@ pub use shell::{Cloud, Shell};
 pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
 pub use solid::Solid;
+pub use squares::{AreaSquares, area_squares};
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{
     CorrelatedStrain, DirectedPart, DirectedStrain, Strain, StrainComponent, StrainLaw,

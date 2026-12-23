@@ -139,6 +139,8 @@ pub struct Form {
     pub same_within: String,
     pub overlap_within: String,
     pub overlap_error: String,
+    /// Every point of the pattern in place of the intensities.
+    pub profile: bool,
     /// Those of the input, in place of the rigid bodies of the model.
     pub bodies: Option<Vec<Body>>,
     /// Bodies of the model whose atoms are searched one by one.
@@ -166,6 +168,7 @@ impl Default for Form {
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
+            profile: false,
             bodies: None,
             apart: BTreeSet::new(),
             limits: BTreeMap::new(),
@@ -201,6 +204,7 @@ impl Form {
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
+            profile: search.profile,
             bodies: search.bodies,
             apart: BTreeSet::new(),
             limits: (search.limits.into_iter())
@@ -332,10 +336,14 @@ impl Form {
             contacts: (self.contacts.iter())
                 .map(|near| near.read(phase))
                 .collect::<Result<_, _>>()?,
-            overlap: Overlap {
-                within: number("overlap", &self.overlap_within)?,
-                error: number("added error", &self.overlap_error)?,
+            overlap: match self.profile {
+                true => Overlap::default(),
+                false => Overlap {
+                    within: number("overlap", &self.overlap_within)?,
+                    error: number("added error", &self.overlap_error)?,
+                },
             },
+            profile: self.profile,
             options: Options {
                 seed: whole("random numbers", &self.seed, 0)? as u64,
                 runs: whole("runs", &self.runs, 1)?,
@@ -667,6 +675,7 @@ mod tests {
                 within: 0.6,
                 error: 0.04,
             },
+            profile: false,
             options: Options {
                 seed: 7,
                 runs: 3,
@@ -681,6 +690,13 @@ mod tests {
         let (form, notes) = Form::of(search.clone(), &snapshot);
         assert_eq!(form.read(&snapshot).unwrap(), search);
         assert_eq!(notes, Vec::<String>::new());
+        let whole = Search {
+            overlap: Overlap::default(),
+            profile: true,
+            ..search.clone()
+        };
+        let (form, _) = Form::of(whole.clone(), &snapshot);
+        assert_eq!(form.read(&snapshot).unwrap(), whole);
 
         let other = Search {
             phase: Some("sulphate".into()),

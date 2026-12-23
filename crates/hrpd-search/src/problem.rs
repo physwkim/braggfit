@@ -1,14 +1,17 @@
 use std::collections::BTreeMap;
 
-use hrpd_engine::{Body, Internal, Link, Param, Params, Phase, Quantity, Restraint, Setup, State};
+use hrpd_engine::{
+    AreaSquares, Body, Internal, Link, Param, Params, Phase, Quantity, Restraint, Setup, State,
+};
 use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::contacts::Rule;
-use crate::data::cell;
+use crate::data::{cell, of_areas};
 use crate::geometry::{Cell, Matrix, Operation, Turn, Vector, angles, euler, matrix, plus, times};
 use crate::random::Random;
 use crate::same::Same;
-use crate::scattering::Scattering;
+use crate::scattering::{Complex, Scattering};
+use crate::target::Target;
 use crate::{Contact, Observed, SearchError, input, upstream};
 
 /// As the engine: an atom this near to a symmetry element is on it.
@@ -99,7 +102,7 @@ pub struct Point {
 /// A search: the parameters that move, and what they have to explain.
 pub struct Problem {
     pub(crate) scattering: Scattering,
-    pub(crate) observed: Vec<Observed>,
+    pub(crate) target: Target,
     pub(crate) rules: Vec<Rule>,
     pub(crate) cell: Cell,
     /// By atom: the operations that give its different images.
@@ -365,6 +368,47 @@ impl Problem {
         observed: &[Observed],
         contacts: &[Contact],
     ) -> Result<Self, SearchError> {
+        check(observed)?;
+        let target = Target::of_sums(observed);
+        Self::with(
+            setup,
+            phase,
+            bodies,
+            params,
+            (observed, observed),
+            target,
+            contacts,
+        )
+    }
+
+    /// The same with the points of a pattern as the observations: the misfit is that of the whole
+    /// profile, with all but the areas of the phase as the Le Bail fit left it.
+    pub fn of_profile(
+        setup: &Setup,
+        phase: &str,
+        bodies: &[Body],
+        params: &Params,
+        squares: &AreaSquares,
+        contacts: &[Contact],
+    ) -> Result<Self, SearchError> {
+        let (single, unresolved) = of_areas(&squares.reflections)?;
+        check(&single)?;
+        let target = Target::of_profile(squares)?;
+        let observed = (&*single, &*unresolved);
+        Self::with(setup, phase, bodies, params, observed, target, contacts)
+    }
+
+    /// `observed` are the values that `target` is for, and the sums of those that nothing tells
+    /// apart.
+    fn with(
+        setup: &Setup,
+        phase: &str,
+        bodies: &[Body],
+        params: &Params,
+        (observed, unresolved): (&[Observed], &[Observed]),
+        target: Target,
+        contacts: &[Contact],
+    ) -> Result<Self, SearchError> {
         let phase = (setup.phases.iter())
             .find(|own| own.name == phase)
             .ok_or_else(|| input(format!("no phase is named {phase}")))?;
@@ -479,11 +523,10 @@ impl Problem {
         let rules = (contacts.iter())
             .map(|contact| rule(contact, numbers))
             .collect::<Result<_, _>>()?;
-        check(observed)?;
-        let same = Same::new(phase, &symmetry, observed)?;
+        let same = Same::new(phase, &symmetry, unresolved)?;
         let mut problem = Self {
             scattering: Scattering::new(setup, phase, &[], &symmetry, &[])?,
-            observed: observed.to_vec(),
+            target,
             rules,
             cell: symmetry,
             images: Vec::new(),
@@ -503,6 +546,12 @@ impl Problem {
             .collect();
         problem.scattering = Scattering::new(setup, phase, observed, &problem.cell, &shares)?;
         Ok(problem)
+    }
+
+    /// Uses the place of the calculated values.
+    pub(crate) fn misfit(&self, total: &[[Complex; 2]], calculated: &mut [f64]) -> f64 {
+        self.scattering.intensities(total, calculated);
+        self.target.misfit(calculated)
     }
 
     /// Of each atom at any of the places that the search can give it. Chance can put it on a

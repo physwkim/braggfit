@@ -746,11 +746,16 @@ limits = { "A/so4/theta" = [0, 90] }
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, contact_weight, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 intensities = "list.int"                      # in place of those of the pattern
+# profile = true                              # compares every point of the pattern; without the two lines above
 [[search.contacts]]
 nearest = { atom = "S", to = ["O1", "O2"], number = 4, distance = 1.47, sigma = 0.05 }
 [[search.contacts]]
 apart = { atoms = ["Pb", "Pb"], least = 3.5, sigma = 0.1 }
 ```
+
+With `profile = true` a structure is compared with every point of the pattern in place of the intensities, while the
+background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
+left out where reflections overlap. The misfit is then χ² of the profile over that without the phase.
 
 A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins and λ/2
 but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Body, Control, EngineError, Image, IntensityList, ListKind, Member, Outcome, Params, Phase,
-    Quantity, RFactors, Restraint, Setup, State, Status,
+    Quantity, RFactors, Restraint, Setup, State, Status, area_squares,
 };
 use hrpd_search::{
     Contact, Observed, Options, Overlap, Problem, Reflection, Run, group, positions,
@@ -54,6 +54,9 @@ pub struct Search {
     pub fixed: Vec<String>,
     pub contacts: Vec<Contact>,
     pub overlap: Overlap,
+    /// Compares the structures with every point of the pattern, not with the intensities of the
+    /// fit: what overlaps needs no `overlap` then.
+    pub profile: bool,
     pub options: Options,
 }
 
@@ -390,6 +393,12 @@ impl Search {
     pub(crate) fn check(&self, snapshot: &Snapshot) -> Result<(), ProjectError> {
         let check = || {
             self.own_list(snapshot)?;
+            if self.profile && (self.intensities.is_some() || self.own_list(snapshot)?.is_some()) {
+                return refuse("a list of intensities has no profile to search with".into());
+            }
+            if self.profile && self.overlap != Overlap::default() {
+                return refuse("a search with the whole profile has no use for `overlap`".into());
+            }
             let start = self.start(snapshot)?;
             let member = &start.experiment.patterns[self.member(&start)?];
             self.params(&start, self.phase(&member.setup)?).map(|_| ())
@@ -414,7 +423,7 @@ impl Search {
         let mut setup = start.experiment.patterns[member].setup.clone();
         let name = self.phase(&setup)?.name.clone();
         let params = self.params(&start, self.phase(&setup)?)?;
-        let mut factors = None;
+        let (mut factors, mut squares) = (None, None);
         let mut lines = BTreeMap::new();
         let observed: Vec<Observed> = if let Some(path) = &self.intensities {
             let text = std::fs::read_to_string(path)
@@ -444,6 +453,10 @@ impl Search {
                 .filter(|(name, own)| places_lines(name) && matches!(own.state, State::Free { .. }))
                 .filter_map(|(name, _)| Some((name.clone(), outcome.params.get(name)?.value)))
                 .collect();
+            if self.profile {
+                let found = area_squares(&*start.experiment, &outcome, member, &name);
+                squares = Some(found.map_err(words)?);
+            }
             let fitted = outcome.patterns.swap_remove(member);
             if fitted.factors.unexplained > UNEXPLAINED {
                 return refuse(format!(
@@ -454,11 +467,18 @@ impl Search {
             }
             factors = Some(fitted.factors);
             setup.phases = fitted.phases;
-            group(&fitted.extracted, &name, self.overlap).map_err(words)?
+            match squares {
+                Some(_) => Vec::new(),
+                None => group(&fitted.extracted, &name, self.overlap).map_err(words)?,
+            }
         };
         let bodies = &start.experiment.bodies;
-        let problem = Problem::new(&setup, &name, bodies, &params, &observed, &self.contacts)
-            .map_err(words)?;
+        let contacts = &self.contacts;
+        let problem = match &squares {
+            Some(own) => Problem::of_profile(&setup, &name, bodies, &params, own, contacts),
+            None => Problem::new(&setup, &name, bodies, &params, &observed, contacts),
+        };
+        let problem = problem.map_err(words)?;
         let report =
             hrpd_search::search(&problem, &self.options, control, finished).map_err(words)?;
         let cell = self.phase(&setup)?.cell();
@@ -489,7 +509,7 @@ impl Search {
         let found = Found {
             runs: report.runs,
             candidates,
-            observed: observed.len(),
+            observed: squares.map_or(observed.len(), |own| own.reflections.len()),
             factors,
             warnings: problem.warnings().to_vec(),
         };
