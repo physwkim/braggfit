@@ -474,6 +474,29 @@ impl Quantity {
     }
 }
 
+/// The neighbours of every atom of the list up to `reach` (Å), nearest first. `params` with the tied
+/// ones calculated.
+pub(crate) fn bonds(
+    phase: &Phase,
+    params: &Params,
+    reach: f64,
+) -> Result<Vec<Vec<(Image, Estimate)>>, EngineError> {
+    let frame = Frame::new(phase, params)?;
+    (phase.structure.sites.iter().enumerate())
+        .map(|(i, site)| {
+            let centre = Image::new(&site.site_id);
+            (frame.neighbours(i, reach)?.into_iter())
+                .map(|(_, image)| {
+                    let atoms = [centre.clone(), image];
+                    let length = frame.distance(&atoms)?;
+                    let [_, image] = atoms;
+                    Ok((image, length))
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// The distances up to `reach` (Å) from every atom of the list and the angles at it between two
 /// atoms so near. A pair of listed atoms comes twice, once from each. `params` with the tied ones
 /// calculated.
@@ -603,7 +626,7 @@ impl Restrained {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Formula, Param, State};
 
@@ -638,13 +661,13 @@ mod tests {
         max: None,
     };
 
-    fn phase(file: &str) -> Phase {
+    pub(crate) fn phase(file: &str) -> Phase {
         let path = format!("{}/tests/data/{file}.cif", env!("CARGO_MANIFEST_DIR"));
         Phase::from_cif("p", path.as_ref()).unwrap()
     }
 
     /// Lattice parameters and coordinates as the model of the pattern has them, all free.
-    fn params(phase: &Phase) -> Params {
+    pub(crate) fn params(phase: &Phase) -> Params {
         let structure = &phase.structure;
         let lattice =
             LatticeParameterization::new(structure.space_group.clone(), structure.cell).unwrap();

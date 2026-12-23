@@ -125,7 +125,7 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
                 Part::Modulated => &["wave", "incommensurate", "superspace"],
                 Part::Restraints => &["distance", "angle", "soft"],
                 Part::Bodies => &["rigid", "tls"],
-                Part::Geometry => &["bond", "angle"],
+                Part::Geometry => &["bond", "angle", "valence"],
                 _ => &[],
             },
             _ => &["mcp", "server", "claude"],

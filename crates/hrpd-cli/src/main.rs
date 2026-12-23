@@ -9,11 +9,13 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
     Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind, Outcome,
-    Phase, RFactors, Radiation, Setup, State, Status, Synthesis, Texture, TimeOfFlight,
+    Pair, Phase, RFactors, Radiation, Setup, State, Status, Synthesis, Texture, TimeOfFlight,
+    Valences,
 };
 use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::density;
 use hrpd_mcp::reflections::{file_text, reflections, text};
+use hrpd_mcp::valence;
 use hrpd_mcp::view::{carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
@@ -60,6 +62,32 @@ enum Action {
         input: PathBuf,
         /// Å, up to 5
         #[arg(long, default_value_t = 2.5)]
+        reach: f64,
+    },
+    /// List bond valence sums, with esds when a saved project ends in a fit.
+    Valences {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Of elements or atoms that the CIF has none for, or other ones: "La=3, B1=-1"; 0 leaves
+        /// an atom out
+        #[arg(
+            long,
+            default_value = "",
+            hide_default_value = true,
+            allow_hyphen_values = true
+        )]
+        charges: String,
+        /// "La3+ O2- 2.172 0.37": cation, anion, r0 and b (Å); b is 0.37 if left out. Goes before
+        /// the table and may be given again
+        #[arg(long)]
+        pair: Vec<Pair>,
+        /// CIF with the bond valence parameters of the IUCr
+        #[arg(long)]
+        table: Option<PathBuf>,
+        /// Longest bond (Å), up to 6
+        #[arg(long, default_value_t = Valences::default().reach)]
         reach: f64,
     },
     /// List the strong correlations of the fit that a saved project ends in.
@@ -799,6 +827,27 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 let esd = esd.map_or_else(|| "-".to_owned(), |e| format!("{e:.4}"));
                 println!("{value:>10.4}  esd {esd:<8} {quantity}");
             }
+        }
+        Action::Valences {
+            input,
+            phase,
+            charges,
+            pair,
+            table,
+            reach,
+        } => {
+            let mut pairs = pair.clone();
+            if let Some(table) = table {
+                pairs.extend(valence::read(table)?);
+            }
+            let asked = Valences {
+                charges: valence::charges(charges)?,
+                pairs,
+                reach: *reach,
+            };
+            let project = open(input)?.1;
+            let found = valence::valences(&project, None, phase.as_deref(), asked)?;
+            print!("{}", found.text());
         }
         Action::Rietveld(args) => return refine(Method::Rietveld, args),
         Action::Lebail(args) => return refine(Method::LeBail, args),

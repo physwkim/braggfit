@@ -308,6 +308,7 @@ fn the_tools_are_those_of_the_design() {
     assert_eq!(
         names,
         [
+            "bond_valences",
             "cancel",
             "compare",
             "correlations",
@@ -4101,6 +4102,11 @@ fn every_command_has_a_tool() {
         ("show", "list_parameters", json!({ "revision": 0 })),
         ("history", "list_snapshots", json!({})),
         ("geometry", "geometry", json!({})),
+        (
+            "valences",
+            "bond_valences",
+            json!({ "charges": { "Pb": 2, "S": 6, "O": -2 }, "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] }),
+        ),
         ("reflections", "reflections", json!({ "pattern": "first" })),
         ("density", "density", json!({ "pattern": "first" })),
         ("calculate", "plot", json!({ "pattern": "second" })),
@@ -4291,6 +4297,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         assert!(refused.contains("Read only"), "{name}: {refused}");
     }
     let reading = [
+        "bond_valences",
         "compare",
         "correlations",
         "density",

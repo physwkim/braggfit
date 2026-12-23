@@ -175,6 +175,18 @@ fn modulated(screen: &mut Screen) {
     });
 }
 
+const VALENCES: &str = "data_made
+loop_
+_valence_param_atom_1
+_valence_param_atom_1_valence
+_valence_param_atom_2
+_valence_param_atom_2_valence
+_valence_param_Ro
+_valence_param_B
+_valence_param_ref_id
+Pb 2 O -2 2.112 0.37 made
+";
+
 #[test]
 fn every_command_has_a_widget() {
     let folder = folder("every");
@@ -372,6 +384,24 @@ fn every_command_has_a_widget() {
     screen.click("Calculate distances and angles");
     screen.until("distances", |s| s.session().place().geometry.is_some());
     reached.insert("geometry".into());
+    let table = write("valences.cif", VALENCES);
+    screen.pick(&table);
+    screen.reach("Table of bond valences…");
+    screen.click("Table of bond valences…");
+    screen.settle();
+    for (field, text) in [
+        ("charges of the bonds", "Pb=2, S=6, O=-2"),
+        ("pairs of the bonds", "S6+ O2- 1.624"),
+    ] {
+        screen.reach(field);
+        screen.typed(field, text);
+    }
+    screen.reach("Calculate bond valence sums");
+    screen.click("Calculate bond valence sums");
+    screen.until("sums", |s| s.session().place().valences.is_some());
+    screen.settle();
+    screen.picture("valences");
+    reached.insert("valences".into());
     screen.drawer("Result");
     screen.reach("Density");
     screen.click("Density");

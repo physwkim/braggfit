@@ -31,7 +31,7 @@ pub struct Model {
     list: ListForm,
     pub phase_name: String,
     pub resolution: Resolution,
-    atoms: Atoms,
+    pub atoms: Atoms,
     pub magnetic: Structures,
     waves: Waves,
     structures: Now,
@@ -461,7 +461,7 @@ impl Part {
             Self::Modulated => "Modulated structures",
             Self::Restraints => "Restraints",
             Self::Bodies => "Rigid bodies",
-            Self::Geometry => "Distances and angles",
+            Self::Geometry => "Distances, angles and bond valences",
             Self::Background => "Background",
             Self::Shape => "Peak shape",
         }

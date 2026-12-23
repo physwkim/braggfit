@@ -5,7 +5,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, MapKind, Params, PeakShape,
-    Radiation, Sampling, ScatteringLength, Shell, State, Synthesis, TermSpec, Weighting,
+    Radiation, Sampling, ScatteringLength, Shell, State, Synthesis, TermSpec, Valences, Weighting,
 };
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
@@ -38,6 +38,7 @@ use crate::plot::{Format, Plot, picture};
 use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
+use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
     example_bodies, example_form_factors, example_restraints, example_scattering_lengths,
@@ -714,6 +715,27 @@ struct Geometry {
     /// The current snapshot if left out.
     revision: Option<u64>,
     /// The longest distance in Å, at most 5; 2.5 if left out.
+    reach: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedValences {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    /// By element or by the label of an atom, such as { "La": 3, "B1": -1 }; those left out have the
+    /// charge that the CIF gives. An atom with 0 takes no part.
+    #[serde(default)]
+    charges: BTreeMap<String, i32>,
+    /// "La3+ O2- 2.172 0.37": cation, anion, r0 and b in Å; b is 0.37 if left out. These go before
+    /// those of the table.
+    #[serde(default)]
+    pairs: Vec<String>,
+    /// CIF with bond valence parameters as the IUCr publishes them. This program has none itself.
+    table: Option<PathBuf>,
+    /// The longest bond in Å, at most 6; 4.5 if left out.
     reach: Option<f64>,
 }
 
@@ -2462,6 +2484,32 @@ impl Server {
                 "found": found.collect::<Vec<_>>(),
                 "average_positions_of": modulated::phases(&snapshot),
             }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Bond valence sums of the atoms of a phase, sum of exp((r0 − d)/b) over the neighbours of the opposite charge, beside the charge that each should come near, and the global instability index. A sum far from the charge points to a wrong position, species or occupancy, or to parameters that do not fit. Never take r0 from memory: ask the person for a table, or for the numbers and where they are from.",
+        annotations(read_only_hint = true)
+    )]
+    async fn bond_valences(
+        &self,
+        Parameters(asked): Parameters<AskedValences>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let mut pairs = valence::pairs(&asked.pairs.join(";"))?;
+            if let Some(table) = &asked.table {
+                pairs.extend(valence::read(&server.folders.input(table))?);
+            }
+            let wanted = Valences {
+                charges: asked.charges,
+                pairs,
+                reach: asked.reach.unwrap_or(Valences::default().reach),
+            };
+            let project = server.project()?;
+            let found =
+                valence::valences(&project, asked.revision, asked.phase.as_deref(), wanted)?;
+            answer(&found.shown())
         })
         .await
     }

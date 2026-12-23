@@ -109,6 +109,8 @@ pub enum Purpose {
     },
     /// The table of magnetic form factors.
     Ions,
+    /// The table of bond valence parameters.
+    ValenceTable,
 }
 
 /// What a panel wants of the window.
@@ -548,6 +550,10 @@ impl App {
             }
             Purpose::SequenceTable => {
                 self.sequence.table = Some(path);
+                return;
+            }
+            Purpose::ValenceTable => {
+                self.model.atoms.table = Some(path);
                 return;
             }
             Purpose::SearchList => {
@@ -1956,6 +1962,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Intensities { .. } | Purpose::SearchList => {
             ask("Choose the list of intensities", None)
         }
+        Purpose::ValenceTable => Question {
+            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            ..ask("Choose the table of bond valence parameters", None)
+        },
         Purpose::Ions | Purpose::PcrIons => ask("Choose the table of magnetic form factors", None),
     }
 }

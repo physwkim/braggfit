@@ -29,6 +29,7 @@ pub mod restraints;
 mod result;
 pub mod search;
 mod tools;
+pub mod valence;
 pub mod view;
 
 pub use create::{Created, create};

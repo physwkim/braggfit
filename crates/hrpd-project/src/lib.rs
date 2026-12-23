@@ -39,12 +39,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Covariance, Debye, Density,
-    EnergyDispersive, EngineError, Experiment, Extracted, FormFactor, Found, Fraction,
-    IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated, Outcome, Param,
-    Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
+    Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Covariance,
+    Debye, Density, EnergyDispersive, EngineError, Experiment, Extracted, FormFactor, Found,
+    Fraction, IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated,
+    Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
     ScatteringLength, Setup, Shell, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight,
-    Value, Weighting,
+    Valences, Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,10 @@ impl Snapshot {
     #[must_use]
     pub fn peaks(&self, pattern: &str) -> &[Listed] {
         self.peaks.get(pattern).map_or(&[], Vec::as_slice)
+    }
+
+    fn covariance(&self) -> Option<&Covariance> {
+        self.fit.as_ref()?.covariance.as_ref()
     }
 
     /// Refuses `what` where there are no data.
@@ -587,6 +591,12 @@ pub enum Command {
         revision: Option<u64>,
         reach: f64,
     },
+    /// The bond valence sums of a phase; with esds where a fit ended.
+    Valences {
+        revision: Option<u64>,
+        phase: String,
+        asked: Box<Valences>,
+    },
     /// Starts a job. Until it ends the project refuses changes; it is changed by the result if
     /// this converges.
     Refine {
@@ -648,6 +658,10 @@ pub enum Reply {
     Geometry {
         snapshot: Arc<Snapshot>,
         found: Vec<Found>,
+    },
+    Valences {
+        snapshot: Arc<Snapshot>,
+        found: BondValences,
     },
     Started(Arc<Job>),
     Job(JobStatus),
@@ -1132,17 +1146,28 @@ impl Project {
             }
             Command::Geometry { revision, reach } => {
                 let snapshot = self.owned().at(revision)?;
-                let covariance = snapshot
-                    .fit
-                    .as_ref()
-                    .and_then(|fit| fit.covariance.as_ref());
                 let found = hrpd_engine::geometry(
                     &*snapshot.experiment,
                     &snapshot.params,
-                    covariance,
+                    snapshot.covariance(),
                     reach,
                 )?;
                 Ok(Reply::Geometry { snapshot, found })
+            }
+            Command::Valences {
+                revision,
+                phase,
+                asked,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let found = hrpd_engine::valences(
+                    &*snapshot.experiment,
+                    &snapshot.params,
+                    snapshot.covariance(),
+                    &phase,
+                    &asked,
+                )?;
+                Ok(Reply::Valences { snapshot, found })
             }
             Command::Refine { method } => self.start(caller, job::Task::Refine(method)),
             Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),

@@ -11,6 +11,7 @@ use crate::restraints::{Covariance, Estimate, Quantity, Restrained, Restraint, a
 use crate::rigid::Body;
 use crate::terms::Parameter;
 use crate::tie::Resolved;
+use crate::valence::{BondValences, Valences};
 use crate::{EngineError, unsupported};
 
 /// The bodies and restraints of an experiment, with the phases of all its patterns.
@@ -274,6 +275,30 @@ pub fn geometry<'a>(
                 esd,
             });
         }
+    }
+    Ok(found)
+}
+
+/// The bond valence sums of the atoms of a phase, with esds as [`geometry`] has them.
+pub fn valences<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    covariance: Option<&Covariance>,
+    phase: &str,
+    asked: &Valences,
+) -> Result<BondValences, EngineError> {
+    let patterns = patterns.into();
+    let mut known = Known::new(&patterns)?;
+    let now = known.resolve(params)?;
+    known.include_phases(&patterns);
+    let shared = known.shared(&now.params);
+    let own = (known.phases.iter())
+        .find(|own| own.name == phase && !own.atoms().is_empty())
+        .ok_or_else(|| unsupported(format!("no phase {phase} with atoms")))?;
+    let (mut found, sums) = asked.sums(own, &shared.params)?;
+    for (atom, sum) in found.atoms.iter_mut().zip(sums) {
+        let slopes = now.gradient(&shared.original(sum.by))?;
+        atom.esd = covariance.map(|own| own.esd(&now.free, &slopes));
     }
     Ok(found)
 }

@@ -9,11 +9,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hrpd_engine::{Experiment, Found, MapKind, Member, Params, State, Synthesis};
+use hrpd_engine::{Experiment, Found, MapKind, Member, Params, State, Synthesis, Valences};
 use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{Drawn, density};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
+use hrpd_mcp::valence;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
 use hrpd_project::beside::{self, Seen};
@@ -51,6 +52,13 @@ pub enum Action {
     },
     Geometry {
         reach: f64,
+    },
+    /// Of a phase, the charges and the pairs as [`hrpd_mcp::valence`] reads them.
+    Valences {
+        phase: Option<String>,
+        charges: String,
+        pairs: String,
+        table: Option<PathBuf>,
     },
     /// The map of a phase in a pattern.
     Density {
@@ -253,6 +261,7 @@ pub struct Place {
     pub opened: u64,
     pub server: Option<Serving>,
     pub geometry: Option<Arc<Geometry>>,
+    pub valences: Option<Arc<valence::Summed>>,
     pub density: Option<Arc<Drawn>>,
 }
 
@@ -916,6 +925,24 @@ impl Worker {
                 let geometry = Some(Arc::new(Geometry { revision, found }));
                 self.place(|place| place.geometry = geometry);
             }
+            Action::Valences {
+                phase,
+                charges,
+                pairs,
+                table,
+            } => {
+                let mut pairs = valence::pairs(&pairs)?;
+                if let Some(table) = table {
+                    pairs.extend(valence::read(&table)?);
+                }
+                let asked = Valences {
+                    charges: valence::charges(&charges)?,
+                    pairs,
+                    ..Valences::default()
+                };
+                let found = valence::valences(&self.project, None, phase.as_deref(), asked)?;
+                self.place(|place| place.valences = Some(Arc::new(found)));
+            }
             Action::Density {
                 pattern,
                 phase,
@@ -1050,6 +1077,7 @@ impl Worker {
             place.stages = opened.stages;
             place.opened = revision;
             place.geometry = None;
+            place.valences = None;
             place.density = None;
         });
         // The folders of a server are those it was started with.

@@ -47,6 +47,7 @@ mod terms;
 mod texture;
 mod tie;
 mod tof;
+mod valence;
 
 pub use absorption::Capillary;
 pub use anomalous::Anomalous;
@@ -72,7 +73,7 @@ pub use harmonics::{Distribution, Harmonics};
 pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
-pub use known::{Found, geometry, placed, resolve, restrained};
+pub use known::{Found, geometry, placed, resolve, restrained, valences};
 pub use likelihood::{Counts, Maximum};
 pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
 pub use magnetic::{
@@ -115,6 +116,7 @@ pub use terms::{
 pub use texture::{March, TextureAxis};
 pub use tie::{Formula, check_ties};
 pub use tof::{Bank, BeamAbsorption, IncidentSpectrum, PulseShape, TimeOfFlight};
+pub use valence::{Bond, BondValences, Pair, Species, ValenceSum, Valences, read_pairs};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
