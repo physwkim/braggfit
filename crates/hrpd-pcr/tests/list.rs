@@ -1,5 +1,7 @@
 //! Control files of integrated intensities.
 
+use std::f64::consts::PI;
+
 use hrpd_pcr::{Conversion, Input, Options, Pcr, convert_with};
 
 const CRYSTAL: &str = include_str!("data/list.pcr");
@@ -176,6 +178,58 @@ fn a_search_becomes_a_refinement_with_a_note() {
     );
     let conversion = convert(&text, Some(TWINNED), false).unwrap_or_else(|r| panic!("{r}"));
     assert!(conversion.notes.iter().any(|note| note.item == "Cry"));
+}
+
+fn annealed(constraints: &[&str]) -> String {
+    let count = constraints.len();
+    let text = with(
+        CRYSTAL,
+        "   0   0   0   0   0   1   0   0   0   0\nWGHT",
+        "   0   0   0   0   0   3   0   0   0   0\nWGHT",
+    );
+    let text = with(
+        &text,
+        "   0   0   1   0   1   0   4   0   0 ",
+        &format!("   0   0   1   0   1   0   4   0   {count} "),
+    );
+    let lines: String = (constraints.iter())
+        .map(|line| format!("Bound {}\n{line}\n", line.split_whitespace().count() / 2))
+        .collect();
+    let search = "6.0 0.95 0.0003 6 0 0 12345\n40 1 10 1 0\n0 0\n";
+    with(&text, "!  2Th1", &format!("{search}{lines}!  2Th1"))
+}
+
+#[test]
+fn a_constraint_of_annealing_becomes_a_tie() {
+    let p = project(&annealed(&["2 = 2.0 1 0.25 6"]), TWINNED);
+    let uiso = |b: f64| b / (8.0 * PI * PI);
+    let start = 2.0 * 0.3 + 0.25 * 0.002;
+    near(value(&p, "Oxide/O/uiso"), uiso(start));
+    let tie = p["parameters"]["Oxide/O/uiso"]["tie"].as_str().unwrap();
+    assert!(tie.contains("{Oxide/Ni/uiso}") && tie.contains("{pattern/half_wavelength}"));
+    assert!(is_free(&p, "Oxide/Ni/uiso"));
+
+    let chained = project(&annealed(&["1 = 0.5 2", "2 = 0.5 6"]), TWINNED);
+    near(value(&chained, "Oxide/Ni/uiso"), uiso(0.0005));
+    let tie = chained["parameters"]["Oxide/Ni/uiso"]["tie"].as_str();
+    assert!(tie.unwrap().contains("{pattern/half_wavelength}"));
+
+    let circle = refusal(&annealed(&["1 = 0.5 2", "2 = 0.5 1"]), TWINNED);
+    assert!(circle.contains("depend on it"), "{circle}");
+    let half = with(&annealed(&["2 = 2.0 1"]), "   11.00", "   10.50");
+    assert!(refusal(&half, TWINNED).contains("multiplier 0.5"));
+}
+
+#[test]
+fn the_constraints_of_annealing_are_written() {
+    let pcr = Pcr::parse(&annealed(&["2 = 2.0 1 0.25 6"])).unwrap().pcr;
+    let again = Pcr::parse(&pcr.to_string()).unwrap().pcr;
+    assert_eq!(again.constraints[0].item, pcr.constraints[0].item);
+    assert_eq!(again.constraints[0].item.terms.len(), 2);
+
+    let old = annealed(&["2 = 2.0 1"]).replace("Bound 2\n2 = 2.0 1\n", "");
+    let read = Pcr::parse(&old).unwrap();
+    assert!(read.pcr.constraints.is_empty());
 }
 
 #[test]

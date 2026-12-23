@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use super::Log;
-use crate::model::{Limit, Param};
+use crate::model::{Constraint, Limit, Param};
 use crate::text::At;
 
 /// What refines a value: a numbered parameter of the control file, or one of its own.
@@ -109,6 +109,8 @@ pub struct Links {
     amplitudes: BTreeMap<u32, Amplitude>,
     /// The first value in the file with each number.
     numbered: BTreeMap<u32, Param>,
+    /// Numbers that others give.
+    constraints: Vec<At<Constraint>>,
     values: BTreeMap<String, f64>,
     owned: BTreeMap<Owner, Vec<Link>>,
     /// Values with the number of the amplitude of a mode.
@@ -138,6 +140,7 @@ impl Links {
             beyond: BTreeSet::new(),
             amplitudes: BTreeMap::new(),
             numbered: BTreeMap::new(),
+            constraints: Vec::new(),
             values: BTreeMap::new(),
             owned: BTreeMap::new(),
             led: Vec::new(),
@@ -155,6 +158,13 @@ impl Links {
 
     pub fn with_numbered(self, numbered: BTreeMap<u32, Param>) -> Self {
         Self { numbered, ..self }
+    }
+
+    pub fn with_constraints(self, constraints: Vec<At<Constraint>>) -> Self {
+        Self {
+            constraints,
+            ..self
+        }
     }
 
     fn counts(&self, number: u32) -> bool {
@@ -482,6 +492,136 @@ impl Links {
         }
     }
 
+    /// Take out the numbers that the constraints give, and give the states of what these move.
+    fn constrain(
+        &mut self,
+        limits: &[At<Limit>],
+        states: &mut BTreeMap<String, String>,
+        log: &mut Log,
+    ) {
+        const WHAT: &str = "linear constraint";
+        let mut waiting = std::mem::take(&mut self.constraints);
+        if !self.is_active() {
+            return;
+        }
+        let of = |number: i32| u32::try_from(number).unwrap_or(0);
+        let mut given: BTreeMap<u32, Result<Sum, String>> = BTreeMap::new();
+        loop {
+            let left: BTreeSet<i32> = waiting.iter().map(|c| c.item.number).collect();
+            let is_ready = |c: &At<Constraint>| c.item.terms.iter().all(|t| !left.contains(&t.1));
+            let (ready, rest): (Vec<_>, Vec<_>) = waiting.into_iter().partition(is_ready);
+            waiting = rest;
+            if ready.is_empty() {
+                break;
+            }
+            for constraint in ready {
+                let Constraint { number, terms, .. } = &constraint.item;
+                let sum = self.combined(terms.iter().map(|(by, n)| (by.get(), of(*n))), &given);
+                let sum = match self.follow_sum(of(*number), sum, states) {
+                    Ok(sum) => {
+                        if let Some(limit) = limits.iter().find(|l| l.item.parameter == *number) {
+                            let reason = format!("a constraint gives number {number}; left out");
+                            log.note(limit.line, "limits", reason);
+                        }
+                        Ok(sum)
+                    }
+                    Err(reason) => {
+                        log.drop(constraint.line, WHAT, reason);
+                        Err(format!(
+                            "number {number} is of a constraint that is left out"
+                        ))
+                    }
+                };
+                given.insert(of(*number), sum);
+            }
+        }
+        for constraint in waiting {
+            let number = constraint.item.number;
+            let reason = format!("number {number} is given by numbers that depend on it");
+            log.drop(constraint.line, WHAT, reason);
+        }
+    }
+
+    /// Σ factor × value of the first bearer of a number.
+    fn combined(
+        &self,
+        terms: impl Iterator<Item = (f64, u32)>,
+        given: &BTreeMap<u32, Result<Sum, String>>,
+    ) -> Result<Sum, String> {
+        let mut factors: BTreeMap<String, f64> = BTreeMap::new();
+        let (mut start, mut constant) = (0.0, 0.0);
+        for (by, number) in terms {
+            let own;
+            let sum = match given.get(&number) {
+                Some(sum) => sum.as_ref().map_err(Clone::clone)?,
+                None => {
+                    own = self.sum(number)?;
+                    &own
+                }
+            };
+            if sum.multiplier != 1.0 {
+                return Err(format!(
+                    "the first value with the number {number} has the multiplier {}, for which \
+                     the action of a constraint is not known",
+                    sum.multiplier
+                ));
+            }
+            start += by * sum.given;
+            constant += by * sum.constant;
+            for (factor, name) in &sum.terms {
+                *factors.entry(name.clone()).or_default() += by * factor;
+            }
+        }
+        factors.retain(|_, factor| *factor != 0.0);
+        Ok(Sum {
+            given: start,
+            terms: factors.into_iter().map(|(name, by)| (by, name)).collect(),
+            constant,
+            multiplier: 1.0,
+        })
+    }
+
+    /// Give the values with this number those that follow when the first of them is `sum`.
+    fn follow_sum(
+        &mut self,
+        number: u32,
+        sum: Result<Sum, String>,
+        states: &mut BTreeMap<String, String>,
+    ) -> Result<Sum, String> {
+        let sum = sum?;
+        let first = self.sum(number)?;
+        let links = &self.owned[&Owner::Number(number)];
+        if first.multiplier != 1.0 && links.iter().any(|link| link.multiplier != first.multiplier) {
+            return Err(format!(
+                "the first value with the number {number} has the multiplier {}, for which the \
+                 action on the others is not known",
+                first.multiplier
+            ));
+        }
+        for link in links {
+            if self.is_sum(&link.name) {
+                return Err(format!("{} moves with another number too", link.name));
+            }
+            if link.power != Some(1) {
+                return Err(format!("{} is no multiple of number {number}", link.name));
+            }
+        }
+        for link in self
+            .owned
+            .remove(&Owner::Number(number))
+            .unwrap_or_default()
+        {
+            let by = link.gain * link.multiplier / first.multiplier;
+            let constant = link.value + by * (sum.constant - first.given);
+            let terms = sum.terms.iter();
+            let terms = terms.map(|(factor, name)| (by * factor, name.clone()));
+            states.insert(link.name.clone(), formula(constant, terms));
+            let value = link.value + by * (sum.given - first.given);
+            self.values.insert(link.name, value);
+        }
+        Ok(sum)
+    }
+
     /// The states of what has the number of an amplitude of a mode.
     fn leads(&mut self, states: &mut BTreeMap<String, String>, log: &mut Log) {
         for (number, link) in std::mem::take(&mut self.led) {
@@ -594,6 +734,7 @@ impl Links {
                 log.note(limit.line, "limits", reason);
             }
         }
+        self.constrain(limits, &mut states, log);
         self.leads(&mut states, log);
         self.sums(limits, &mut states, log);
         for (owner, links) in std::mem::take(&mut self.owned) {

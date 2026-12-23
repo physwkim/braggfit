@@ -270,6 +270,8 @@ pub struct Pcr {
     /// The settings of a search, there when `Cry` is 2 or 3.
     pub search: Vec<At<Vec<Number>>>,
     pub sums: Vec<At<RestrainedSum>>,
+    /// Those of simulated annealing, where `Cry` is 3; it has no restrained sums.
+    pub constraints: Vec<At<Constraint>>,
     /// The parts of the patterns to plot.
     pub plots: Vec<At<Vec<Number>>>,
     /// The first value in the file with each number of a parameter, whatever it is of.
@@ -283,6 +285,15 @@ pub struct RestrainedSum {
     pub target: Number,
     pub sigma: Number,
     pub when: Option<Temperature>,
+    /// A factor and the number of a parameter.
+    pub terms: Vec<(Number, i32)>,
+}
+
+/// The value of a numbered parameter as Σ factor × value of another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Constraint {
+    pub name: String,
+    pub number: i32,
     /// A factor and the number of a parameter.
     pub terms: Vec<(Number, i32)>,
 }

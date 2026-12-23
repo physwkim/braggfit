@@ -561,6 +561,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         .map(|(what, names, optional)| lines.numbers(what, names, *optional));
     let search = search.collect::<Result<_>>()?;
     let sums = restrained_sums(lines, &output, job(&common)?)?;
+    let constraints = constraints(lines, &output, job(&common)?)?;
     for pattern in &mut patterns {
         if pattern.output.item.ppl == 1 && lines.peek().is_some() {
             pattern.plot = Some(integers(lines, "line of Iscale", &["Iscale", "Idif"])?);
@@ -584,6 +585,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         limits,
         search,
         sums,
+        constraints,
         plots,
         numbered: std::mem::take(&mut lines.numbered),
     })
@@ -2161,7 +2163,7 @@ fn restrained_sums(
     job: i32,
 ) -> Result<Vec<At<RestrainedSum>>> {
     let count = usize::try_from(output.item.nli).unwrap_or(0);
-    if count == 0 {
+    if count == 0 || job == 3 {
         return Ok(Vec::new());
     }
     // The item was once a flag for the output, with no lines of its own.
@@ -2176,6 +2178,55 @@ fn restrained_sums(
         return Err(Issue::new(output.line, "NLI", reason));
     }
     repeat(count, || restrained_sum(lines))
+}
+
+fn constraints(lines: &mut Lines, output: &At<Output>, job: i32) -> Result<Vec<At<Constraint>>> {
+    let count = usize::try_from(output.item.nli).unwrap_or(0);
+    if count == 0 || job != 3 {
+        return Ok(Vec::new());
+    }
+    // What follows an old flag is a range to plot.
+    if lines.peek().is_none_or(|line| line.is_numeric()) {
+        let reason = format!("{count}, but there are no linear constraints");
+        lines.remarks.push(Issue::new(output.line, "NLI", reason));
+        return Ok(Vec::new());
+    }
+    repeat(count, || constraint(lines))
+}
+
+fn constraint(lines: &mut Lines) -> Result<At<Constraint>> {
+    const WHAT: &str = "linear constraint";
+    let (line, words) = lines.mixed(WHAT, 2)?;
+    let count = parse_number(line, "number of parameters", words[1])?;
+    let count = whole(line.number, "number of parameters", count)?;
+    let name = words[0].to_owned();
+    let place = line.number;
+    let line = lines.line("terms of a linear constraint")?;
+    let text = line.text.split('!').next().unwrap_or_default();
+    let sides = text.split_once('=');
+    let (first, rest) = sides.ok_or_else(|| Issue::new(line.number, WHAT, "it has no ="))?;
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let (terms, odd) = words.as_chunks::<2>();
+    if !odd.is_empty() || terms.is_empty() || i64::from(count) != terms.len() as i64 + 1 {
+        let reason = format!("{} items for {count} parameters", words.len());
+        return Err(Issue::new(line.number, WHAT, reason));
+    }
+    let number = |word: &str| {
+        let what = "number of a parameter";
+        whole(line.number, what, parse_number(line, what, word)?)
+    };
+    let terms = terms.iter().map(|[factor, of]| {
+        let factor = parse_number(line, "coefficient", factor)?;
+        Ok((factor, number(of)?))
+    });
+    Ok(At {
+        line: place,
+        item: Constraint {
+            name,
+            number: number(first.trim())?,
+            terms: terms.collect::<Result<_>>()?,
+        },
+    })
 }
 
 fn restrained_sum(lines: &mut Lines) -> Result<At<RestrainedSum>> {

@@ -91,6 +91,7 @@ impl Display for Pcr {
 
         let common = |name: &str| match name {
             "NLI" if !self.sums.is_empty() => string(Some(self.sums.len())),
+            "NLI" if !self.constraints.is_empty() => string(Some(self.constraints.len())),
             _ => string(self.output.item.get(name)),
         };
         if self.layout == Layout::Multi {
@@ -192,6 +193,16 @@ impl Display for Pcr {
                 None => writeln!(f)?,
             }
             let terms = s.terms.iter();
+            line(
+                f,
+                terms.map(|(factor, number)| format!("{factor} {number}")),
+            )?;
+        }
+        for constraint in &self.constraints {
+            let c = &constraint.item;
+            writeln!(f, "{} {}", c.name, c.terms.len() + 1)?;
+            write!(f, "{} =", c.number)?;
+            let terms = c.terms.iter();
             line(
                 f,
                 terms.map(|(factor, number)| format!("{factor} {number}")),

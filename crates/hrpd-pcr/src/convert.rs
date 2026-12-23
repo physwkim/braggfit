@@ -425,7 +425,8 @@ fn files(
 
     let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item)
         .with_amplitudes(amplitudes.unwrap_or_default())
-        .with_numbered(pcr.numbered.clone());
+        .with_numbered(pcr.numbered.clone())
+        .with_constraints(pcr.constraints.clone());
     if !links.is_active() {
         let reason = "the number of refined parameters is 0, so all stay fixed";
         log.note(pcr.refined.line, "codewords", reason);
