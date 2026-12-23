@@ -50,7 +50,7 @@ fn every_part_is_drawn_without_a_phase() {
         screen.harness.state_mut().side = Side::Part(Part::Corrections);
         screen.settle();
         screen.click("Add correction");
-        screen.click(&hrpd_gui::model::example_name(&example));
+        screen.take(&hrpd_gui::model::example_name(&example));
         screen.until("the refusal", |s| s.sees("phase 0, which is missing"));
     }
 }

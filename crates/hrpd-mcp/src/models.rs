@@ -14,12 +14,24 @@ pub fn corrections() -> Vec<Value> {
     vec![
         json!({ "capillary": { "mu_r": 0.5 } }),
         json!({ "plate": { "mu_per_cm": 100.0, "thickness_mm": 0.5, "radius_mm": null } }),
+        json!({ "line_absorption": { "line": 1, "mu_r": 0.5 } }),
+        json!({ "fixed_incidence": { "incidence": 5.0 } }),
+        json!({ "transmission": { "mu_t": 0.5, "incidence": null } }),
+        json!({ "film": { "layers": [{ "phase": 0, "mu_t": 0.5 }] } }),
+        json!("variable_slit"),
+        json!({ "overflow": { "two_theta": 20.0 } }),
+        json!({ "lorentz": { "factor": "in_plane" } }),
+        json!({ "intensity_curve": { "curve": { "points": [[10.0, 1.0], [100.0, 1.0]] } } }),
+        json!({ "intensity_curve": { "curve": { "polynomial": [1.0, 0.0] } } }),
+        json!({ "intensity_curve": { "curve": { "maxwellian": [1.0, 0.0, 1.0] } } }),
+        json!({ "phase_shift": { "phase": 0 } }),
         json!({ "roughness": { "p": 0.1, "q": 0.1 } }),
         json!({ "pitschke": { "c": 0.5, "tau": 0.02 } }),
         json!({ "offset": { "radius_mm": 200.0 } }),
         json!("wavelength"),
         json!({ "line_wavelength": { "line": 1 } }),
         json!({ "smallest_spacing": { "phase": 0, "d": 1.0 } }),
+        json!({ "smallest_magnetic_spacing": { "phase": 0, "d": 1.0 } }),
         json!({ "line_widths": { "line": 1 } }),
         json!({ "line_ratio": { "line": 1 } }),
         json!({ "magnetic_lines": { "phase": 0 } }),
@@ -27,6 +39,24 @@ pub fn corrections() -> Vec<Value> {
         json!({ "march": {
             "phase": 0, "direction": [0, 0, 1], "axis": "scattering_vector", "r": 0.8,
         } }),
+        json!({ "texture_mixture": {
+            "phase": 0, "axis": "spindle", "density": "march",
+            "parts": [{ "direction": [0, 0, 1], "coefficient": 0.8, "share": 0.5 }],
+            "rest": null,
+        } }),
+        json!({ "texture_mixture": {
+            "phase": 0, "axis": "beam", "density": "march",
+            "parts": [
+                { "direction": [0, 0, 1], "coefficient": 0.8, "share": 0.5 },
+                { "direction": [1, 0, 0], "coefficient": 1.0, "share": 0.0 },
+            ],
+            "rest": { "direction": [1, 1, 0], "coefficient": 1.0 },
+        } }),
+        json!({ "oriented": { "phase": 0, "direction": [0, 0, 1] } }),
+        json!({ "hkl_factors": {
+            "phase": 0, "factors": [{ "hkl": [0.0, 0.0, 1.0], "value": 1.0 }],
+        } }),
+        json!({ "turbostratic": { "phase": 0, "stacking": "c", "layers": 1 } }),
         json!({ "harmonics": { "phase": 0, "order": 4, "axis": "spindle" } }),
         json!({ "strain": { "phase": 0, "strain": 0.001, "mixing": 0.5 } }),
         json!({ "correlated_strain": {
@@ -40,6 +70,7 @@ pub fn corrections() -> Vec<Value> {
                 { "law": "uniform", "start": 0.0 },
                 { "law": "l4", "start": 0.0 },
                 { "law": "h2k2_k2l2", "start": 0.0 },
+                { "law": "h2k2_plus_k2l2_over_n2", "start": 0.0 },
                 { "law": "h2k2", "start": 0.0 },
             ],
         } }),
@@ -80,6 +111,15 @@ pub fn corrections() -> Vec<Value> {
                 "coefficients": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             } },
             "absorption": { "exponential": { "coefficient": 0.01 } },
+        } }),
+        json!({ "time_of_flight": {
+            "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
+            "spectrum": null, "absorption": { "exponential_linear": { "coefficient": 0.01 } },
+        } }),
+        json!({ "time_of_flight": {
+            "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
+            "spectrum": null,
+            "absorption": { "annulus": { "mu_r": 0.1, "per_angstrom": 0.1, "inner": 0.8 } },
         } }),
         json!({ "energy_dispersive": {
             "two_theta": 14.0,

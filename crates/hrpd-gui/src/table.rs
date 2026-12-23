@@ -356,10 +356,10 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
             lengths,
         } => given("scattering lengths", lengths, phase, pattern),
         Command::SetShells { phase, shells } => match shells.len() {
-            0 => format!("no atoms on spheres in {phase}"),
+            0 => format!("no atoms on spheres or in bodies in {phase}"),
             _ => {
                 let labels: Vec<&str> = shells.keys().map(String::as_str).collect();
-                format!("{} of {phase} on spheres", labels.join(", "))
+                format!("{} of {phase} on spheres or in bodies", labels.join(", "))
             }
         },
         Command::SetAnomalous {
@@ -389,6 +389,14 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
         } => match lebail {
             true => format!("intensities of {phase} in {pattern} from the data"),
             false => format!("intensities of {phase} in {pattern} from its structure"),
+        },
+        Command::SetExtraction {
+            pattern,
+            phase,
+            extraction,
+        } => match extraction.is_whole() {
+            true => format!("every intensity of {phase} in {pattern} open"),
+            false => format!("which intensities of {phase} in {pattern} the data give"),
         },
         Command::SetParticles {
             pattern,

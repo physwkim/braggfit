@@ -1,11 +1,13 @@
-//! An atom that is spread over a sphere, as the 60 carbons of a turning C60 molecule.
+//! An atom that is spread over a sphere, as the 60 carbons of a turning C60 molecule, or through a
+//! body.
 
 use std::f64::consts::PI;
 
-use hrpd_magnetic::Complex64;
+use hrpd_magnetic::{Aspherical, Complex64};
 use serde::{Deserialize, Serialize};
 
-use crate::harmonics::{Basis, HIGHEST};
+use crate::harmonics::{Basis, HIGHEST, Metric};
+use crate::solid::Solid;
 use crate::strain::Rotation;
 use crate::{EngineError, Phase, unsupported};
 
@@ -24,11 +26,57 @@ pub struct Shell {
     pub order: usize,
 }
 
+/// Where the atoms of a site are.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "not { radius, order }, { ball: … }, { ellipsoid: … } or { cylinder: … }"
+)]
+pub enum Cloud {
+    Shell(Shell),
+    Solid(Solid),
+}
+
+impl From<Shell> for Cloud {
+    fn from(shell: Shell) -> Self {
+        Self::Shell(shell)
+    }
+}
+
+impl From<Solid> for Cloud {
+    fn from(solid: Solid) -> Self {
+        Self::Solid(solid)
+    }
+}
+
+impl Cloud {
+    /// The same parameters, whatever their values.
+    pub(crate) fn same_kind(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Shell(own), Self::Shell(other)) => own.order == other.order,
+            (Self::Solid(own), Self::Solid(other)) => own.same_kind(other),
+            _ => false,
+        }
+    }
+
+    /// Starts from the refined sizes from now on.
+    pub(crate) fn set_sizes(&mut self, values: &[f64]) {
+        match self {
+            Self::Shell(shell) => shell.radius = values[0],
+            Self::Solid(solid) => solid.set_sizes(values),
+        }
+    }
+}
+
 /// One prepared for calculation.
 pub(crate) struct ShellModel {
     pub site: usize,
-    pub radius: f64,
-    basis: Basis,
+    form: Form,
+}
+
+enum Form {
+    Shell { radius: f64, basis: Basis },
+    Solid(Solid, Vec<Rotation>),
 }
 
 /// What takes the place of 1 in the amplitude of an atom, and its derivatives.
@@ -36,7 +84,9 @@ pub(crate) struct Spread {
     pub value: Complex64,
     /// By Q (Å).
     pub by_q: Complex64,
+    /// At constant Q, as `by_index`.
     pub by_cell: [Complex64; 6],
+    pub by_index: [Complex64; 3],
     /// By the radius and the coefficients.
     pub by_own: Vec<Complex64>,
 }
@@ -48,6 +98,7 @@ impl Spread {
             value: Complex64::new(1.0, 0.0),
             by_q: Complex64::default(),
             by_cell: [Complex64::default(); 6],
+            by_index: [Complex64::default(); 3],
             by_own: Vec::new(),
         }
     }
@@ -62,6 +113,7 @@ impl ShellModel {
         let sites = &phase.structure.sites;
         let refuse =
             |label: &str, why: String| unsupported(format!("{}/{label}: {why}", phase.name));
+        let metric = Metric::new(phase.cell());
         for (label, shell) in &phase.shells {
             if !sites.iter().any(|site| site.site_id == *label) {
                 return Err(refuse(
@@ -69,6 +121,13 @@ impl ShellModel {
                     "a shell, but not an atom of the phase".into(),
                 ));
             }
+            let shell = match shell {
+                Cloud::Shell(shell) => shell,
+                Cloud::Solid(solid) => {
+                    (solid.check(&metric)).map_err(|why| refuse(label, why))?;
+                    continue;
+                }
+            };
             if !(shell.radius >= 0.0 && shell.radius.is_finite()) {
                 return Err(refuse(
                     label,
@@ -93,54 +152,90 @@ impl ShellModel {
         Ok(own
             .map(|(site, record, shell)| Self {
                 site,
-                radius: shell.radius,
-                basis: Basis::of(&place(record.fractional_xyz), phase.cell(), 1..=shell.order),
+                form: match shell {
+                    Cloud::Shell(Shell { radius, order }) => Form::Shell {
+                        radius: *radius,
+                        basis: Basis::of(&place(record.fractional_xyz), phase.cell(), 1..=*order),
+                    },
+                    Cloud::Solid(solid) => Form::Solid(*solid, place(record.fractional_xyz)),
+                },
             })
             .collect())
     }
 
-    /// Without the name of the phase and the site.
-    pub fn names(&self) -> impl Iterator<Item = String> {
-        let coefficients = self.basis.labels().map(|label| format!("shell_{label}"));
-        std::iter::once("radius".to_owned()).chain(coefficients)
+    /// The parameters without the name of the phase and the site, and the values they start from.
+    pub fn parameters(&self) -> Vec<(String, f64)> {
+        match &self.form {
+            Form::Shell { radius, basis } => {
+                let coefficients = basis.labels().map(|label| (format!("shell_{label}"), 0.0));
+                let radius = ("radius".to_owned(), *radius);
+                std::iter::once(radius).chain(coefficients).collect()
+            }
+            Form::Solid(solid, _) => solid.names().into_iter().zip(solid.sizes()).collect(),
+        }
     }
 
     pub fn count(&self) -> usize {
-        1 + self.basis.labels().count()
+        match &self.form {
+            Form::Shell { basis, .. } => 1 + basis.labels().count(),
+            Form::Solid(solid, _) => solid.sizes().len(),
+        }
     }
 
     /// Lowest density over all directions, in multiples of that of a uniform sphere.
     pub fn lowest(&self, values: &[f64]) -> f64 {
-        self.basis.lowest(&values[1..])
+        match &self.form {
+            Form::Shell { basis, .. } => basis.lowest(&values[1..]),
+            Form::Solid(..) => 1.0,
+        }
     }
 
-    /// j_l(Qr) and its derivative by Qr up to the highest degree.
+    /// j_l(Qr) and its derivative by Qr up to the highest degree; nothing for a body.
     pub fn radial(&self, q: f64, values: &[f64]) -> Vec<[f64; 2]> {
-        spherical_bessel(self.basis.degrees().max().unwrap_or(0), q * values[0])
+        match &self.form {
+            Form::Shell { basis, .. } => {
+                spherical_bessel(basis.degrees().max().unwrap_or(0), q * values[0])
+            }
+            Form::Solid(..) => Vec::new(),
+        }
     }
 
     /// At the reflection `hkl` with the length `q` (Å⁻¹) of its vector.
     pub fn at(
         &self,
         (hkl, q): ([f64; 3], f64),
-        cell: [f64; 6],
+        (cell, metric): ([f64; 6], &Metric),
         values: &[f64],
         radial: &[[f64; 2]],
     ) -> Spread {
-        let radius = values[0];
         let real = |v: f64| Complex64::new(v, 0.0);
+        let basis = match &self.form {
+            Form::Shell { basis, .. } => basis,
+            Form::Solid(solid, rotations) => {
+                let own = solid.at(hkl, metric, values, rotations);
+                return Spread {
+                    value: real(own.value),
+                    by_q: real(0.0),
+                    by_cell: own.by_cell.map(real),
+                    by_index: own.by_index.map(real),
+                    by_own: own.by_own.into_iter().map(real).collect(),
+                };
+            }
+        };
+        let radius = values[0];
         let [first, slope] = radial[0];
         let mut spread = Spread {
             value: real(first),
             by_q: real(radius * slope),
             by_cell: [Complex64::default(); 6],
+            by_index: [Complex64::default(); 3],
             by_own: vec![real(q * slope)],
         };
         if values.len() == 1 {
             return spread;
         }
-        let functions = self.basis.at(hkl, cell);
-        for ((function, l), c) in functions.iter().zip(self.basis.degrees()).zip(&values[1..]) {
+        let functions = basis.at(hkl, cell);
+        for ((function, l), c) in functions.iter().zip(basis.degrees()).zip(&values[1..]) {
             let turn = [
                 Complex64::new(1.0, 0.0),
                 Complex64::new(0.0, 1.0),
@@ -155,14 +250,37 @@ impl ShellModel {
             for (total, by_cell) in spread.by_cell.iter_mut().zip(function.by_cell) {
                 *total += turn * (c * j * by_cell);
             }
+            for (total, by_index) in spread.by_index.iter_mut().zip(function.by_index) {
+                *total += turn * (c * j * by_index);
+            }
         }
         spread
+    }
+
+    /// The same with what a change of the indices and of the cell does to Q in it.
+    pub fn aspherical(
+        &self,
+        hkl: [f64; 3],
+        (cell, metric): ([f64; 6], &Metric),
+        values: &[f64],
+    ) -> Aspherical {
+        let (square, square_by_cell) = metric.q_squared(hkl);
+        let q = 2.0 * PI * square.sqrt();
+        let spread = self.at((hkl, q), (cell, metric), values, &self.radial(q, values));
+        let by_square = spread.by_q * (0.5 * q / square);
+        let square_by_index = metric.q_squared_by_index(hkl);
+        Aspherical {
+            value: spread.value,
+            by_index: std::array::from_fn(|i| spread.by_index[i] + by_square * square_by_index[i]),
+            by_cell: std::array::from_fn(|i| spread.by_cell[i] + by_square * square_by_cell[i]),
+            by_own: spread.by_own,
+        }
     }
 }
 
 /// j_l(x) and its derivative for l from 0 to `highest`, by the recurrence downwards, which is
 /// stable: Abramowitz & Stegun, Handbook of Mathematical Functions (1964), 10.5.
-fn spherical_bessel(highest: usize, x: f64) -> Vec<[f64; 2]> {
+pub(crate) fn spherical_bessel(highest: usize, x: f64) -> Vec<[f64; 2]> {
     const LARGE: f64 = 1.0e200;
     let mut j = vec![0.0; highest + 2];
     if x < 1.0e-8 {

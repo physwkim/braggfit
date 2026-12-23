@@ -1,9 +1,10 @@
-//! Structure factors of a phase with atoms spread over spheres, which PhaseSmith does not know:
+//! Structure factors of a phase with atoms spread over spheres or bodies, which PhaseSmith does not know:
 //! what such an atom scatters depends on the direction, and so on the image of the site.
 
 use std::f64::consts::{PI, TAU};
 
 use super::*;
+use crate::lattice::Lattice;
 use crate::shell::{ShellModel, Spread, q};
 
 /// Real and imaginary part of the scattering factors summed apart.
@@ -16,10 +17,7 @@ pub(super) struct Sums {
 
 impl PhaseModel {
     /// The rotations of the operations that keep a site in place.
-    pub(super) fn site_rotations(
-        lattice: &LatticeParameterization,
-        xyz: [f64; 3],
-    ) -> Vec<[[i32; 3]; 3]> {
+    pub(super) fn site_rotations(lattice: &Lattice, xyz: [f64; 3]) -> Vec<[[i32; 3]; 3]> {
         let keeps = |image: [f64; 3]| {
             image.iter().zip(xyz).all(|(a, b)| {
                 let distance = (a - b).rem_euclid(1.0);
@@ -32,16 +30,21 @@ impl PhaseModel {
             .collect()
     }
 
+    /// By site, as many as [`Self::shell_parameters`] has of it.
+    pub(super) fn shell_counts(&self) -> Vec<usize> {
+        let mut counts = vec![0; self.sites.len()];
+        for shell in &self.shells {
+            counts[shell.site] = shell.count();
+        }
+        counts
+    }
+
     /// The names after that of the phase, and the values they start from.
     pub(super) fn shell_parameters(&self, phase: &Phase) -> Vec<(String, f64)> {
         let of = |shell: &ShellModel| {
             let label = phase.atoms()[shell.site].site_id.replace('/', "_");
-            let radius = shell.radius;
-            let names = shell.names().enumerate();
-            let named = names.map(move |(i, name)| {
-                (format!("{label}/{name}"), if i == 0 { radius } else { 0.0 })
-            });
-            named.collect::<Vec<_>>()
+            let named = shell.parameters().into_iter();
+            named.map(move |(name, start)| (format!("{label}/{name}"), start))
         };
         self.shells.iter().flat_map(of).collect()
     }
@@ -128,7 +131,9 @@ impl Model<'_> {
                 let factors = [scattering.real[at], scattering.imag[at]];
                 let by_s = [scattering.d_real_d_s[at], scattering.d_imag_d_s[at]];
                 let spread = match shell_of[site] {
-                    Some(k) => phase.shells[k].at((turned, q(s)), cell, &values[k], &radial[k]),
+                    Some(k) => {
+                        phase.shells[k].at((turned, q(s)), (cell, &metric), &values[k], &radial[k])
+                    }
                     None => Spread::point(),
                 };
                 let weights = INDICES.map(|(i, j)| {
@@ -238,7 +243,8 @@ impl Model<'_> {
             intensity: rows.iter().map(|(intensity, _)| *intensity).collect(),
             derivatives: taken(0..tensors),
             by_tensor: taken(tensors..if anisotropic { own } else { tensors }),
-            by_own: taken(own..columns),
+            by_own: Vec::new(),
+            by_shell: taken(own..columns),
         })
     }
 }
@@ -246,13 +252,17 @@ impl Model<'_> {
 #[cfg(test)]
 mod tests {
     use super::super::integrated::tests::{list, some};
-    use super::super::tests::{absorbing, satellites_have_their_derivatives, scattering, setup};
+    use super::super::tests::{
+        absorbing, directional, modulated, satellites_have_their_derivatives, scattering, setup,
+        uneven,
+    };
     use super::*;
-    use crate::{ListKind, Sampling, Shell, initial_parameters};
+    use crate::{ListKind, Sampling, Shell, Solid, initial_parameters};
 
     fn with(mut setup: Setup, shells: &[(&str, f64, usize)]) -> Setup {
         let shells = shells.iter();
-        let shells = shells.map(|&(label, radius, order)| (label.into(), Shell { radius, order }));
+        let shells =
+            shells.map(|&(label, radius, order)| (label.into(), Shell { radius, order }.into()));
         setup.phases[0].shells = shells.collect();
         setup
     }
@@ -318,6 +328,116 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn structures(setup: &Setup) -> (Vec<[f64; 3]>, Vec<Structure>) {
+        let params = uneven(setup);
+        let model = Model::new(setup).unwrap();
+        let model = model.with_reflections(&params).unwrap();
+        let values = model.lattice_values(0, &params).unwrap();
+        let indices = model.indices(0, &params).unwrap();
+        let (d, _) = spacing(&model.phases[0], &values, &indices).unwrap();
+        let made = model.structures(0, &d, &params).unwrap();
+        (indices, made)
+    }
+
+    #[test]
+    fn a_shell_beside_waves_is_that_of_the_phase_without_them() {
+        let shells = [("S1", 1.3, 3)];
+        let magnetic = with(directional(&[[0.13, 0.21, 0.37]], true), &shells);
+        let mut still = with(modulated(Radiation::Neutron), &shells);
+        for atom in &mut still.phases[0].modulated.as_mut().unwrap().atoms {
+            atom.occupancy.clear();
+            atom.position.clear();
+            atom.moment = None;
+        }
+        for setup in [magnetic, still] {
+            let mut alone = setup.clone();
+            alone.phases[0].magnetic = None;
+            alone.phases[0].modulated = None;
+            let (known, alone) = structures(&alone);
+            let (indices, made) = structures(&setup);
+            assert!(!known.is_empty() && indices.len() > known.len());
+            let largest = alone[0].intensity.iter().fold(0.0_f64, |m, v| m.max(*v));
+            for (r, hkl) in known.iter().enumerate() {
+                // 2/m 2/m 2/m.
+                let same = |other: &[f64; 3]| {
+                    let pairs = other.iter().zip(hkl);
+                    pairs.fold(0.0_f64, |m, (a, b)| m.max((a.abs() - b.abs()).abs())) < 1.0e-9
+                };
+                let own = indices.iter().position(same).unwrap();
+                let (a, b) = (alone[0].intensity[r], made[0].intensity[own]);
+                assert!((a - b).abs() < 1.0e-9 * largest, "{hkl:?}: {a} {b}");
+            }
+        }
+    }
+
+    fn shell_beside(setup: Setup, parameters: usize) {
+        let setup = shortened(with(setup, &[("S1", 1.3, 3)]));
+        satellites_have_their_derivatives(&setup, parameters);
+    }
+
+    fn shortened(mut setup: Setup) -> Setup {
+        let data = std::sync::Arc::make_mut(&mut setup.data);
+        let first = data.two_theta[0];
+        let end = first + 0.3 * (data.two_theta.last().unwrap() - first);
+        let count = data.two_theta.partition_point(|x| *x < end);
+        data.two_theta.truncate(count);
+        data.intensity.truncate(count);
+        setup
+    }
+
+    #[test]
+    fn shells_beside_moments_have_their_derivatives() {
+        shell_beside(directional(&[[0.13, 0.21, 0.37]], true), 54);
+    }
+
+    #[test]
+    fn shells_beside_waves_have_their_derivatives_for_neutrons() {
+        shell_beside(modulated(Radiation::Neutron), 69);
+    }
+
+    #[test]
+    fn shells_beside_waves_have_their_derivatives_for_x_rays() {
+        shell_beside(modulated(Radiation::XRay { polarization: 0.5 }), 60);
+    }
+
+    #[test]
+    fn an_atom_with_a_moment_is_no_shell() {
+        for setup in [
+            directional(&[[0.13, 0.21, 0.37]], true),
+            modulated(Radiation::Neutron),
+        ] {
+            let error = initial_parameters(&with(setup, &[("Pb1", 1.0, 0)])).unwrap_err();
+            assert!(
+                error.to_string().contains("no place for a moment"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn strengths_of_bodies_have_their_derivatives() {
+        let bodies = |mut setup: Setup| {
+            let (z, x) = ([0.0, 1.0, 1.0], [1.0, 0.0, 0.0]);
+            let cylinder = Solid::Cylinder {
+                radii: [0.7, 1.4],
+                length: 2.1,
+                z,
+                x,
+            };
+            let radii = [0.8, 1.3, 0.5];
+            let own = [("O1", Solid::Ellipsoid { radii, z, x }), ("S1", cylinder)];
+            setup.phases[0].shells = own.map(|(label, own)| (label.into(), own.into())).into();
+            setup
+        };
+        let own = 3 + 9 + 3 + 3 + 3;
+        for (setup, displacements) in cases().into_iter().zip([13, 8, 13, 8]) {
+            satellites_have_their_derivatives(&bodies(setup), own + displacements);
+        }
+        let mut setup = shortened(directional(&[[0.13, 0.21, 0.37]], true));
+        setup.phases[0].shells = [("S1".into(), Solid::Ball { radius: 0.9 }.into())].into();
+        satellites_have_their_derivatives(&setup, 39);
     }
 
     #[test]

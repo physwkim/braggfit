@@ -79,7 +79,8 @@ impl Options {
 pub struct Run {
     /// From 0.
     pub number: usize,
-    /// Σw(Iₒ − kI_c)² / ΣwIₒ², w = 1/σ²
+    /// Σw(Iₒ − kI_c)² / ΣwIₒ², w = 1/σ²; of a whole profile the same of its points, without the
+    /// background and the other phases.
     pub misfit: f64,
     /// Mean squared deviation of the contacts, in σ.
     pub contacts: f64,
@@ -122,9 +123,6 @@ struct Now<'a> {
     problem: &'a Problem,
     /// Of the sum of the squared deviations of the contacts.
     weight: f64,
-    /// √w Iₒ, over the square root of their sum of squares, and √w.
-    observed: Vec<f64>,
-    roots: Vec<f64>,
     point: Point,
     xyz: Vec<Vector>,
     /// By atom and row.
@@ -151,20 +149,11 @@ struct Next {
 impl<'a> Now<'a> {
     fn new(problem: &'a Problem, point: Point, weight: f64) -> Result<Self, SearchError> {
         let deviations: usize = problem.rules.iter().map(crate::contacts::Rule::count).sum();
-        let roots: Vec<f64> = problem.observed.iter().map(|own| 1.0 / own.sigma).collect();
-        let values = problem.observed.iter().map(|own| own.value);
-        let observed: Vec<f64> = values
-            .zip(&roots)
-            .map(|(value, root)| value * root)
-            .collect();
-        let size = observed.iter().map(|v| v * v).sum::<f64>().sqrt();
         let atoms = problem.images.len();
         let rows = problem.scattering.rows();
         let mut now = Self {
             problem,
             weight: weight / deviations.max(1) as f64,
-            observed: observed.into_iter().map(|v| v / size).collect(),
-            roots,
             xyz: vec![[f64::NAN; 3]; atoms],
             sums: vec![Vec::new(); atoms],
             total: vec![[[0.0; 2]; 2]; rows],
@@ -176,7 +165,7 @@ impl<'a> Now<'a> {
                 sums: vec![Vec::new(); atoms],
                 total: Vec::new(),
                 penalties: Vec::new(),
-                calculated: vec![0.0; problem.observed.len()],
+                calculated: vec![0.0; problem.target.count()],
                 tables: Vec::new(),
                 cost: 0.0,
             },
@@ -198,13 +187,7 @@ impl<'a> Now<'a> {
         for i in 0..self.penalties.len() {
             self.penalties[i] = self.penalty(i, &self.xyz);
         }
-        let misfit = misfit(
-            self.problem,
-            &self.observed,
-            &self.roots,
-            &self.total,
-            &mut self.next.calculated,
-        );
+        let misfit = self.problem.misfit(&self.total, &mut self.next.calculated);
         self.cost = misfit + self.weight * self.penalties.iter().sum::<f64>();
         Ok(())
     }
@@ -250,13 +233,7 @@ impl<'a> Now<'a> {
                 next.penalties[i] = self.penalty(i, &next.xyz);
             }
         }
-        let misfit = misfit(
-            self.problem,
-            &self.observed,
-            &self.roots,
-            &next.total,
-            &mut next.calculated,
-        );
+        let misfit = self.problem.misfit(&next.total, &mut next.calculated);
         next.cost = misfit + self.weight * next.penalties.iter().sum::<f64>();
         self.next = next;
         Ok(self.next.cost)
@@ -294,9 +271,7 @@ impl<'a> Now<'a> {
         let problem = self.problem;
         let calculated = &mut self.next.calculated;
         problem.scattering.intensities(&self.total, calculated);
-        let scale = scale(&self.observed, &self.roots, calculated);
-        let pairs = self.observed.iter().zip(&self.roots).zip(&*calculated);
-        let mut list: Vec<f64> = pairs.map(|((o, root), c)| o - scale * root * c).collect();
+        let mut list = problem.target.residuals(calculated);
         let root = self.weight.sqrt();
         for rule in &problem.rules {
             rule.deviations(&problem.cell, &problem.images, &self.xyz, |v| {
@@ -319,36 +294,6 @@ impl Best {
             self.point.clone_from(&now.point);
         }
     }
-}
-
-/// The best k of Σ(o − k√w c)², which is not below 0 as no value of c is.
-fn scale(observed: &[f64], roots: &[f64], calculated: &[f64]) -> f64 {
-    let (mut both, mut square) = (0.0, 0.0);
-    for ((o, root), c) in observed.iter().zip(roots).zip(calculated) {
-        let c = root * c;
-        both += o * c;
-        square += c * c;
-    }
-    if square > 0.0 {
-        (both / square).max(0.0)
-    } else {
-        0.0
-    }
-}
-
-fn misfit(
-    problem: &Problem,
-    observed: &[f64],
-    roots: &[f64],
-    total: &[[Complex; 2]],
-    calculated: &mut [f64],
-) -> f64 {
-    problem.scattering.intensities(total, calculated);
-    let scale = scale(observed, roots, calculated);
-    let pairs = observed.iter().zip(roots).zip(&*calculated);
-    pairs
-        .map(|((o, root), c)| (o - scale * root * c).powi(2))
-        .sum()
 }
 
 /// A point one step of at most `step`, a part of the whole range, away.

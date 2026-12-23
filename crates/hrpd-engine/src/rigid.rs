@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 use phasesmith_crystallography::{SpaceGroup, UnitCell};
-use phasesmith_workflows::{LatticeParameterization, SiteCoordinateModel};
+use phasesmith_workflows::SiteCoordinateModel;
 use serde::{Deserialize, Serialize};
 
 use crate::displacement::{self, COMPONENTS, INDICES};
+use crate::lattice::Lattice;
 use crate::model::{Params, Phase, cell_array};
 use crate::restraints::{Estimate, directions, value};
 use crate::terms::Parameter;
@@ -670,12 +671,12 @@ impl Body {
         let tensors =
             |cell| site_rotations(group, cell, self.centre).map(|rotations| invariant(&rotations));
         (centre.t, centre.s) = tensors(cell)?;
-        let lattice = LatticeParameterization::new(group.clone(), cell).map_err(upstream)?;
-        let values = lattice.values_from_cell(cell).map_err(upstream)?;
+        let lattice = Lattice::new(group.clone(), cell)?;
+        let values = lattice.values_from_cell(cell)?;
         for i in 0..values.len() {
             let mut moved = values.clone();
             moved[i] *= 1.01;
-            let (t, s) = tensors(lattice.to_cell(&moved).map_err(upstream)?)?;
+            let (t, s) = tensors(lattice.to_cell(&moved)?)?;
             if !same(&t, &centre.t) || !same(&s, &centre.s) {
                 return Err(self.refuse(
                     "the axes its symmetry gives to TLS turn with the cell in this setting of \
@@ -789,8 +790,7 @@ impl Body {
         self.check(phase)?;
         let centre = self.at_centre(phase)?;
         let structure = &phase.structure;
-        let lattice = LatticeParameterization::new(structure.space_group.clone(), structure.cell)
-            .map_err(upstream)?;
+        let lattice = Lattice::new(structure.space_group.clone(), structure.cell)?;
         let mut names: Vec<String> = (lattice.parameter_names().iter())
             .map(|name| name.trim_end_matches("_angstrom").trim_end_matches("_deg"))
             .map(|name| format!("{}/{name}", phase.name))
@@ -814,8 +814,8 @@ impl Body {
         });
         let mut take = || next.next().expect("as many as there are names");
 
-        let cell = lattice.to_cell(&values[..edges]).map_err(upstream)?;
-        let jacobian = lattice.cell_jacobian(&values[..edges]).map_err(upstream)?;
+        let cell = lattice.to_cell(&values[..edges])?;
+        let jacobian = lattice.cell_jacobian(&values[..edges])?;
         let edge = |i: usize| {
             let mut own = constant(cell_array(&cell)[i]);
             own.by[..edges].copy_from_slice(&jacobian[i * edges..(i + 1) * edges]);
@@ -1093,8 +1093,7 @@ mod tests {
 
     fn params(phase: &Phase, body: &Body) -> Params {
         let structure = &phase.structure;
-        let lattice =
-            LatticeParameterization::new(structure.space_group.clone(), structure.cell).unwrap();
+        let lattice = Lattice::new(structure.space_group.clone(), structure.cell).unwrap();
         let values = lattice.values_from_cell(structure.cell).unwrap();
         let names = lattice.parameter_names().iter().map(|name| {
             let name = name.trim_end_matches("_angstrom").trim_end_matches("_deg");

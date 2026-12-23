@@ -51,6 +51,14 @@ impl Magnetic {
         }
     }
 
+    /// The labels of the sites with moments.
+    pub(crate) fn carriers(&self) -> Vec<&str> {
+        match &self.moments {
+            Moments::Atoms(atoms) => atoms.iter().map(|atom| atom.site.as_str()).collect(),
+            Moments::Modes(sites) => sites.iter().map(|site| site.site.as_str()).collect(),
+        }
+    }
+
     /// The same but for the values that a refinement moves.
     pub(crate) fn same_structure(&self, other: &Self) -> bool {
         let still = |magnetic: &Self| {
@@ -577,6 +585,7 @@ pub(crate) enum By {
     Isotropic(usize),
     Tensor(usize, usize),
     Own(usize),
+    Shell(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -667,11 +676,14 @@ impl Now {
     }
 
     /// `lengths` gives the scattering length of a site of a modulated structure and its slope by
-    /// (sin θ/λ)².
+    /// (sin θ/λ)², `spread` that of one on a shell in parts of it, with as many parameters as
+    /// `counts` says.
     pub(crate) fn evaluate(
         &self,
         satellite: &Satellite,
         lengths: impl Fn(usize, f64) -> (Complex64, Complex64),
+        counts: &[usize],
+        spread: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
     ) -> magnetic::Strength {
         let Satellite {
             hkl,
@@ -704,7 +716,7 @@ impl Now {
                     spacing,
                     multiplicity,
                 };
-                built.evaluate(&satellite, lengths)
+                built.evaluate_with(&satellite, lengths, counts, spread)
             }
         }
     }
@@ -750,8 +762,10 @@ impl Now {
         &'a self,
         strength: &'a magnetic::Strength,
     ) -> impl Iterator<Item = (By, f64)> + 'a {
+        let shells = strength.intensity_by.iter().skip(self.targets.len());
         (self.targets.iter().zip(&strength.intensity_by))
             .flat_map(|(targets, &slope)| targets.iter().map(move |&(by, w)| (by, w * slope)))
+            .chain(shells.enumerate().map(|(i, &slope)| (By::Shell(i), slope)))
     }
 }
 
@@ -2672,7 +2686,9 @@ mod tests {
             for one in now.reflections(1.2).unwrap() {
                 let q = one.hkl.map(f64::from);
                 let wanted = by_hand(ORTHORHOMBIC, &coefficients, [1.2, 0.7, -2.0], q);
-                let found = now.evaluate(&one, |_, _| Default::default()).intensity;
+                let found = now
+                    .evaluate(&one, |_, _| Default::default(), &[], |_, _| None)
+                    .intensity;
                 let wanted = f64::from(one.multiplicity) * wanted;
                 assert!(
                     (found - wanted).abs() < 1.0e-9 * wanted.max(1.0),
@@ -2751,7 +2767,7 @@ mod tests {
                 for one in now.reflections(1.6).unwrap().iter().step_by(5) {
                     let at = |cell, sites: &[SiteNow], values: &[f64]| {
                         let now = model.at(cell, sites, values).unwrap();
-                        now.evaluate(one, |_, _| Default::default())
+                        now.evaluate(one, |_, _| Default::default(), &[], |_, _| None)
                     };
                     let strength = at(nuclear.cell, &nuclear.sites, &values);
                     let slope = |by: By| -> f64 {

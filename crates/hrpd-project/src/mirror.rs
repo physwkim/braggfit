@@ -126,6 +126,14 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
     let owner = |phase: usize| phases.get(phase).map_or("", String::as_str);
     match term {
         TermSpec::Capillary { mu_r } => slots(pattern, [("muR", mu_r)]),
+        TermSpec::LineAbsorption { line, mu_r } => {
+            let name = format!("{pattern}/muR{}", *line + 1);
+            vec![Slot(name, mu_r, Unit::Times(1.0))]
+        }
+        TermSpec::Transmission { mu_t, .. } => slots(pattern, [("mu_t", mu_t)]),
+        TermSpec::Film { layers } => (layers.iter_mut())
+            .flat_map(|layer| slots(owner(layer.phase), [("mu_t", &mut layer.mu_t)]))
+            .collect(),
         TermSpec::Plate {
             mu_per_cm,
             thickness_mm,
@@ -139,6 +147,25 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
             slots(pattern, [("roughness_c", c), ("roughness_tau", tau)])
         }
         TermSpec::March { phase, r, .. } => slots(owner(*phase), [("march", r)]),
+        TermSpec::TextureMixture {
+            phase, parts, rest, ..
+        } => {
+            let owner = owner(*phase);
+            let (mut all, mut shares) = (Vec::new(), Vec::new());
+            let of = |name: &str, i: usize| format!("{owner}/{name}{}", i + 1);
+            for (i, part) in parts.iter_mut().enumerate() {
+                let share = Slot(of("pole_share", i), &mut part.share, Unit::Times(1.0));
+                shares.push(share);
+                let coefficient = &mut part.poles.coefficient;
+                all.push(Slot(of("pole", i), coefficient, Unit::Times(1.0)));
+            }
+            if let Some(rest) = rest {
+                let name = of("pole", all.len());
+                all.push(Slot(name, &mut rest.coefficient, Unit::Times(1.0)));
+            }
+            all.extend(shares);
+            all
+        }
         TermSpec::OverallDisplacement { phase, b } => slots(owner(*phase), [("b_overall", b)]),
         TermSpec::Extinction {
             phase,
@@ -179,13 +206,21 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         }
         TermSpec::TimeOfFlight(bank) => {
             let absorption = match &mut bank.absorption {
-                Some(BeamAbsorption::Cylinder { mu_r, per_angstrom }) => {
+                Some(
+                    BeamAbsorption::Cylinder { mu_r, per_angstrom }
+                    | BeamAbsorption::Annulus {
+                        mu_r, per_angstrom, ..
+                    },
+                ) => {
                     vec![("muR", mu_r), ("muR_per_A", per_angstrom)]
                 }
                 Some(BeamAbsorption::Plate { mu_t, per_angstrom }) => {
                     vec![("muT", mu_t), ("muT_per_A", per_angstrom)]
                 }
-                Some(BeamAbsorption::Exponential { coefficient }) => {
+                Some(
+                    BeamAbsorption::Exponential { coefficient }
+                    | BeamAbsorption::ExponentialLinear { coefficient },
+                ) => {
                     vec![("absorption", coefficient)]
                 }
                 None => Vec::new(),
@@ -204,9 +239,19 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
             slots(pattern, size)
         }
         TermSpec::Extinction { .. }
+        | TermSpec::FixedIncidence { .. }
+        | TermSpec::VariableSlit
+        | TermSpec::Overflow { .. }
+        | TermSpec::Lorentz { .. }
+        | TermSpec::IntensityCurve { .. }
+        | TermSpec::PhaseShift { .. }
+        | TermSpec::Oriented { .. }
+        | TermSpec::HklFactors { .. }
+        | TermSpec::Turbostratic { .. }
         | TermSpec::Wavelength
         | TermSpec::LineWavelength { .. }
         | TermSpec::SmallestSpacing { .. }
+        | TermSpec::SmallestMagneticSpacing { .. }
         | TermSpec::LineWidths { .. }
         | TermSpec::LineRatio { .. }
         | TermSpec::Offset { .. }

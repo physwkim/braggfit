@@ -5,16 +5,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, CorrelatedStrain, Debye,
-    DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
-    Extinction, ExtinctionModel, ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts,
-    Image, IncidentSpectrum, IntensityList, Internal, Interpolation, Line, LineRatio,
-    LineWavelength, LineWidths, Link, ListFile, ListKind, Listing, Magnetic, MagneticLines, March,
-    Measured, Member, Modulated, Offset, OverallDisplacement, PeakShape, Phase, Pitschke, Plate,
-    Points, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling,
-    SatelliteSize, ScatteringLength, Setup, Shell, Single, Size, SizeShape, SmallestSpacing,
-    SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term,
-    TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
+    Amount, AngleCurve, Anomalous, Background, BeamAbsorption, Body, Capillary, CellAxis, Cloud,
+    CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive,
+    EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Extraction, Film, FilmLayer,
+    FixedIncidence, FormFactor, Formula, Harmonics, Held, HklFactor, HklFactors, HklShift,
+    HklShifts, Image, IncidentSpectrum, IntensityCurve, IntensityList, Internal, Interpolation,
+    Line, LineAbsorption, LineRatio, LineWavelength, LineWidths, Link, ListFile, ListKind, Listing,
+    Lorentz, LorentzLaw, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
+    Oriented, OverallDisplacement, Overflow, Overlap, Part, PeakShape, Phase, PhaseShift, Pitschke,
+    Plate, Points, PoleDensity, PoleShare, Poles, PulseShape, Quantity, Radiation, ResolutionFile,
+    Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size,
+    SizeShape, SmallestMagneticSpacing, SmallestSpacing, SpecimenShape, SpectrumCurve, Spherical,
+    SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TextureMixture,
+    TimeOfFlight, Tls, Transmission, Turbostratic, VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_pcr::Structure;
@@ -420,6 +423,11 @@ struct Data {
     excluded: Vec<[f64; 2]>,
     /// Å, of all phases or by phase: the reflections with a smaller one are left out of the pattern.
     smallest_d: Option<SmallestD>,
+    /// The same for what the moments scatter, while the nuclei keep all of their reflections.
+    smallest_magnetic_d: Option<SmallestD>,
+    /// By phase: what the intensities of single reflections are multiplied with.
+    #[serde(default)]
+    reflection_factors: BTreeMap<String, HeldEntry>,
     /// `"sqrt"`, `"unit"`, `"likelihood"` or `{ shelx = { a = …, b = …, f = … } }`.
     weighting: Option<Weighting>,
     /// See [`Input::without_data`].
@@ -525,6 +533,15 @@ struct Instrument {
     radius_mm: Option<f64>,
     shape: Option<PeakShape>,
     resolution: Option<ResolutionEntry>,
+    /// In place of the Lorentz factor of a powder.
+    lorentz: Option<LorentzLaw>,
+    /// A divergence slit that keeps the illuminated length.
+    #[serde(default)]
+    variable_slit: bool,
+    /// 2θ (degrees) below which the plate is shorter than the beam.
+    overflow_below: Option<f64>,
+    /// A factor of the intensities over 2θ.
+    intensity_curve: Option<AngleCurve>,
     /// In place of a wavelength; the data are then times (µs).
     time_of_flight: Option<BankEntry>,
     /// In place of a wavelength and a polarization; the data are then energies (keV).
@@ -613,6 +630,17 @@ enum AbsorptionEntry {
     Exponential {
         coefficient: f64,
     },
+    ExponentialLinear {
+        coefficient: f64,
+    },
+    /// `inner` is the inner radius by the outer one.
+    Annulus {
+        #[serde(default)]
+        mu_r: f64,
+        #[serde(default)]
+        per_angstrom: f64,
+        inner: f64,
+    },
 }
 
 impl BankEntry {
@@ -637,6 +665,18 @@ impl BankEntry {
             AbsorptionEntry::Exponential { coefficient } => {
                 BeamAbsorption::Exponential { coefficient }
             }
+            AbsorptionEntry::ExponentialLinear { coefficient } => {
+                BeamAbsorption::ExponentialLinear { coefficient }
+            }
+            AbsorptionEntry::Annulus {
+                mu_r,
+                per_angstrom,
+                inner,
+            } => BeamAbsorption::Annulus {
+                mu_r,
+                per_angstrom,
+                inner,
+            },
         });
         Ok(TimeOfFlight {
             relative_bins,
@@ -647,7 +687,10 @@ impl BankEntry {
     }
 
     fn texture_axis(&self) -> Option<TextureAxis> {
-        let cylinder = matches!(self.absorption, Some(AbsorptionEntry::Cylinder { .. }));
+        let cylinder = matches!(
+            self.absorption,
+            Some(AbsorptionEntry::Cylinder { .. } | AbsorptionEntry::Annulus { .. })
+        );
         cylinder.then_some(TextureAxis::Spindle)
     }
 }
@@ -737,6 +780,25 @@ enum Specimen {
         thickness_mm: Option<f64>,
         roughness: Option<RoughnessEntry>,
     },
+    /// An opaque plate under a beam that is fixed at `incidence` (degrees) to its surface.
+    FixedIncidence { incidence: f64 },
+    /// A plate that the beam passes; adds `pattern/mu_t`.
+    Transmission {
+        mu_t: f64,
+        /// Degrees to the surface, for a fixed beam. Without it the scattering vector stays in
+        /// the plate.
+        incidence: Option<f64>,
+    },
+    /// Layers of single phases from the surface down, in symmetric reflection; adds
+    /// `<phase>/mu_t`.
+    Film { layers: Vec<LayerEntry> },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayerEntry {
+    phase: String,
+    mu_t: f64,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -755,16 +817,40 @@ struct PitschkeEntry {
 }
 
 impl Specimen {
-    fn texture_axis(&self) -> TextureAxis {
+    /// None where the normal of the plate turns against the scattering vector.
+    fn texture_axis(&self) -> Option<TextureAxis> {
         match self {
-            Self::Capillary { .. } => TextureAxis::Spindle,
-            Self::Plate { .. } => TextureAxis::ScatteringVector,
+            Self::Capillary { .. } => Some(TextureAxis::Spindle),
+            Self::Plate { .. } | Self::Film { .. } => Some(TextureAxis::ScatteringVector),
+            // The normal is at right angles to the scattering vector, like a spindle.
+            Self::Transmission { incidence, .. } => {
+                (incidence.is_none()).then_some(TextureAxis::Spindle)
+            }
+            Self::FixedIncidence { .. } => None,
         }
     }
 
-    fn terms(&self, radius_mm: Option<f64>) -> Result<Vec<Arc<dyn Term>>, Error> {
+    fn terms(&self, radius_mm: Option<f64>, phases: &[Phase]) -> Result<Vec<Arc<dyn Term>>, Error> {
         let mut terms: Vec<Arc<dyn Term>> = Vec::new();
         match *self {
+            Self::FixedIncidence { incidence } => {
+                terms.push(Arc::new(FixedIncidence::new(incidence)?));
+            }
+            Self::Transmission { mu_t, incidence } => {
+                terms.push(Arc::new(Transmission::new(mu_t, incidence)?));
+            }
+            Self::Film { ref layers } => {
+                let read = |own: &LayerEntry| {
+                    let phase = phases.iter().position(|phase| phase.name == own.phase);
+                    let name = &own.phase;
+                    let phase =
+                        phase.ok_or_else(|| format!("specimen.film: no phase is named {name}"))?;
+                    let mu_t = own.mu_t;
+                    Ok(FilmLayer { phase, mu_t })
+                };
+                let layers = layers.iter().map(read).collect::<Result<Vec<_>, Error>>()?;
+                terms.push(Arc::new(Film::new(&layers, phases)?));
+            }
             Self::Capillary { mu_r, offset } => {
                 if let Some(mu_r) = mu_r {
                     terms.push(Arc::new(Capillary::new(mu_r)));
@@ -845,6 +931,8 @@ struct LineEntry {
     /// which starts from the ratio of the weights.
     #[serde(default)]
     own_ratio: bool,
+    /// That of the capillary for this line, as `pattern/muR2` for the second, and so on.
+    mu_r: Option<f64>,
 }
 
 impl Instrument {
@@ -950,12 +1038,17 @@ struct PhaseFile {
     form_factors: Option<BTreeMap<String, FormFactor>>,
     /// Atoms spread over a sphere (Å) about their site, with harmonics up to `order`:
     /// `{ C1 = { radius = 3.55, order = 10 } }`.
-    shells: Option<BTreeMap<String, Shell>>,
+    shells: Option<BTreeMap<String, Cloud>>,
     /// For neutrons: coherent scattering lengths (fm) by atom, `{ Li1 = -2.22 }` or for an
     /// absorber `{ Gd1 = [6.5, -13.82] }` with its imaginary part, in place of
     /// those of the built-in table.
     lengths: Option<BTreeMap<String, ScatteringLength>>,
     march: Option<MarchEntry>,
+    texture: Option<TextureEntry>,
+    /// Miller indices of the only planes that lie flat: other reflections are left out.
+    oriented: Option<[i32; 3]>,
+    /// The cell holds one of the layers that lie on each other at random.
+    turbostratic: Option<LayersEntry>,
     /// Even degree up to which harmonics describe the preferred orientation.
     texture_order: Option<usize>,
     strain: Option<StrainEntry>,
@@ -971,6 +1064,10 @@ struct PhaseFile {
     extinction: Option<ExtinctionEntry>,
     /// Displacement of the whole phase (Å²) to start from, one parameter for each pattern.
     b_overall: Option<f64>,
+    /// Adds shifts of the lines of this phase alone: `<phase>/zero`, `<phase>/shift_cos_theta` and
+    /// `<phase>/shift_sin_2theta`.
+    #[serde(default)]
+    own_shifts: bool,
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
@@ -978,6 +1075,8 @@ struct PhaseFile {
     /// structure.
     #[serde(default)]
     lebail: bool,
+    /// Which intensities that leaves as they are, and how it divides those that overlap.
+    extraction: Option<ExtractionEntry>,
     /// Atoms with an anisotropic displacement, `*` for any text; left out, those the CIF gives
     /// a tensor for.
     anisotropic: Option<Vec<String>>,
@@ -1000,6 +1099,42 @@ struct PhaseFile {
     /// A Lorentzian width of the satellites alone, by harmonic.
     #[serde(default)]
     satellite_widths: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtractionEntry {
+    region: Option<[f64; 2]>,
+    only: Option<Part>,
+    held: Option<HeldEntry>,
+    overlap: Option<Overlap>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum HeldEntry {
+    /// A file with h, k, l and the value on each line.
+    Path(PathBuf),
+    List(Vec<[f64; 4]>),
+}
+
+impl HeldEntry {
+    fn read(&self, directory: &Path) -> Result<Vec<Held>, EngineError> {
+        let path = match self {
+            Self::List(list) => {
+                let of = |&[h, k, l, area]: &[f64; 4]| Held {
+                    hkl: [h, k, l],
+                    area,
+                };
+                return Ok(list.iter().map(of).collect());
+            }
+            Self::Path(path) => directory.join(path),
+        };
+        let explain =
+            |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
+        let text = std::fs::read_to_string(&path).map_err(|error| explain(error.to_string()))?;
+        hrpd_engine::read_held(&text).map_err(|error| explain(error.to_string()))
+    }
 }
 
 /// A file with two title lines, then h, k, l, multiplicity and value.
@@ -1064,10 +1199,31 @@ struct ExtinctionEntry {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct LayersEntry {
+    stacking: CellAxis,
+    /// How many layer spacings the cell is long.
+    layers: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MarchEntry {
     /// Miller indices of the planes whose normals gather at the texture axis if r < 1.
     direction: [i32; 3],
     r: f64,
+    /// That of the specimen if it is left out.
+    axis: Option<TextureAxis>,
+}
+
+/// Several preferred orientations, `parts = [{ direction, coefficient, share }, …]`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextureEntry {
+    /// `"march"` with r or `"exponential"` with G as the coefficients.
+    density: PoleDensity,
+    parts: Vec<PoleShare>,
+    /// What the shares leave, `{ direction, coefficient }`; without it that lies at random.
+    rest: Option<Poles>,
     /// That of the specimen if it is left out.
     axis: Option<TextureAxis>,
 }
@@ -1125,6 +1281,16 @@ impl PhaseFile {
         let phase = &mut structure.phase;
         phase.own_widths = self.own_widths;
         phase.lebail = self.lebail;
+        if let Some(entry) = &self.extraction {
+            let held = entry.held.as_ref().map(|own| own.read(directory));
+            let held = held.transpose()?.unwrap_or_default();
+            phase.extraction = Extraction {
+                region: entry.region,
+                only: entry.only,
+                held,
+                overlap: entry.overlap,
+            };
+        }
         phase.particle_um = self.particle_um;
         phase.shape = self.shape.clone();
         if let Some(patterns) = &self.anisotropic {
@@ -1437,6 +1603,8 @@ impl Input {
             excluded: Vec::new(),
             weighting: Some(Weighting::Unit),
             smallest_d: None,
+            smallest_magnetic_d: None,
+            reflection_factors: BTreeMap::new(),
             absent: true,
         });
         self
@@ -1444,9 +1612,18 @@ impl Input {
 
     fn setup(&self, own: &Own, phases: &[Phase], directory: &Path) -> Result<Setup, Error> {
         let instrument = own.instrument;
-        let mut terms = Vec::new();
-        if let Some(specimen) = own.specimen {
-            terms.extend(specimen.terms(instrument.radius_mm)?);
+        let mut terms: Vec<Arc<dyn Term>> = Vec::new();
+        if let Some(factor) = instrument.lorentz {
+            terms.push(Arc::new(Lorentz { factor }));
+        }
+        if instrument.variable_slit {
+            terms.push(Arc::new(VariableSlit));
+        }
+        if let Some(two_theta) = instrument.overflow_below {
+            terms.push(Arc::new(Overflow::new(two_theta)?));
+        }
+        if let Some(curve) = &instrument.intensity_curve {
+            terms.push(Arc::new(IntensityCurve::new(curve.clone())?));
         }
         if instrument.refine_wavelength {
             terms.push(Arc::new(Wavelength));
@@ -1461,6 +1638,9 @@ impl Input {
             }
             if entry.own_ratio {
                 terms.push(Arc::new(LineRatio { line }));
+            }
+            if let Some(mu_r) = entry.mu_r {
+                terms.push(Arc::new(LineAbsorption::new(line, mu_r)));
             }
         }
         if let Some(resolution) = &instrument.resolution {
@@ -1490,6 +1670,9 @@ impl Input {
         let (entries, mut phases): (Vec<_>, Vec<_>) = (self.phases.iter().zip(phases.to_vec()))
             .filter(|(_, phase)| seen(phase))
             .unzip();
+        if let Some(specimen) = own.specimen {
+            terms.splice(0..0, specimen.terms(instrument.radius_mm, &phases)?);
+        }
         let list = own.data.intensities.as_ref().map(|given| {
             let file = Intensities::read(&directory.join(&own.data.file), given.format)?;
             let (list, data) = given.take(&file, &phases)?;
@@ -1506,13 +1689,13 @@ impl Input {
         for (index, (entry, phase)) in entries.into_iter().zip(&mut phases).enumerate() {
             let axis = |field: &str| {
                 let bank = instrument.time_of_flight.as_ref();
-                let axis = own.specimen.map(Specimen::texture_axis);
+                let axis = own.specimen.and_then(Specimen::texture_axis);
                 let axis = axis.or_else(|| bank.and_then(BankEntry::texture_axis));
                 let detector = instrument.energy_dispersive.as_ref();
                 let axis = axis.or_else(|| detector.and_then(DetectorEntry::texture_axis));
                 axis.ok_or_else(|| {
                     let name = &entry.name;
-                    format!("{name}: {field} needs [specimen.capillary] or [specimen.plate]")
+                    format!("{name}: {field} needs [specimen.capillary], [specimen.plate] or another with an axis")
                 })
             };
             if let Some(order) = entry.texture_order.filter(|_| has_texture) {
@@ -1574,6 +1757,9 @@ impl Input {
                     terms.push(Arc::new(single));
                 }
             }
+            if has_lines && entry.own_shifts {
+                terms.push(Arc::new(PhaseShift::new(index, phase)));
+            }
             if let Some(b) = entry.b_overall {
                 terms.push(Arc::new(OverallDisplacement::new(index, phase, b)));
             }
@@ -1589,6 +1775,25 @@ impl Input {
             {
                 let axis = given.map_or_else(|| axis("march"), Ok)?;
                 terms.push(Arc::new(March::new(index, phase, direction, axis, r)?));
+            }
+            if let Some(given) = entry.texture.as_ref().filter(|_| has_texture) {
+                let axis = given.axis.map_or_else(|| axis("texture"), Ok)?;
+                let (density, parts) = (given.density, &given.parts);
+                let texture = TextureMixture::new(index, phase, axis, density, parts, given.rest)?;
+                terms.push(Arc::new(texture));
+            }
+            if let Some(direction) = entry.oriented.filter(|_| has_texture) {
+                terms.push(Arc::new(Oriented::new(index, phase, direction)?));
+            }
+            if let Some(given) = own.data.reflection_factors.get(&entry.name) {
+                let list = given.read(directory)?.into_iter();
+                let list = list.map(|Held { hkl, area }| HklFactor { hkl, value: area });
+                let list: Vec<_> = list.collect();
+                terms.push(Arc::new(HklFactors::new(index, phase, &list)?));
+            }
+            if let Some(given) = entry.turbostratic.as_ref().filter(|_| has_texture) {
+                let &LayersEntry { stacking, layers } = given;
+                terms.push(Arc::new(Turbostratic::new(index, phase, stacking, layers)?));
             }
             let shape = own.shapes.and_then(|given| given.get(&entry.name));
             if let Some(shape) = shape {
@@ -1617,16 +1822,29 @@ impl Input {
             if has_lines && entry.satellite_widths && !without {
                 terms.push(Arc::new(SatelliteSize::new(index, phase)?));
             }
+            let least = match &own.data.smallest_magnetic_d {
+                Some(SmallestD::All(_)) if phase.magnetic.is_none() => None,
+                given => given.as_ref().and_then(|given| given.of(&entry.name)),
+            };
+            if let Some(d) = least {
+                terms.push(Arc::new(SmallestMagneticSpacing::new(index, phase, d)?));
+            }
         }
-        if let Some(given) = &own.data.smallest_d {
+        for (field, given) in [
+            ("smallest_d", &own.data.smallest_d),
+            ("smallest_magnetic_d", &own.data.smallest_magnetic_d),
+        ] {
+            let Some(given) = given else { continue };
             if list.is_some() {
-                return Err("smallest_d is for a pattern, not for a list of intensities".into());
+                return Err(
+                    format!("{field} is for a pattern, not for a list of intensities").into(),
+                );
             }
             if let SmallestD::ByPhase(given) = given
                 && let Some(name) =
                     (given.keys()).find(|name| !phases.iter().any(|phase| phase.name == **name))
             {
-                return Err(format!("smallest_d: no phase is named {name}").into());
+                return Err(format!("{field}: no phase is named {name}").into());
             }
         }
         for name in own.anomalous.into_iter().flat_map(BTreeMap::keys) {
@@ -1635,6 +1853,11 @@ impl Input {
             }
             if !phases.iter().any(|phase| phase.name == *name) {
                 return Err(format!("anomalous: no phase is named {name}").into());
+            }
+        }
+        for name in own.data.reflection_factors.keys() {
+            if !phases.iter().any(|phase| phase.name == *name) {
+                return Err(format!("reflection_factors: no phase is named {name}").into());
             }
         }
         for name in own.shapes.into_iter().flat_map(BTreeMap::keys) {
@@ -2329,7 +2552,7 @@ mod tests {
             let snapshot = given.unwrap().snapshot();
             assert_eq!(snapshot.params["g/O1/radius"].value, 0.4);
             assert_eq!(
-                snapshot.experiment.patterns[0].setup.phases[0].shells["O1"].order,
+                serde_json::json!(snapshot.experiment.patterns[0].setup.phases[0].shells["O1"])["order"],
                 1
             );
         }
@@ -2520,6 +2743,71 @@ mod tests {
     }
 
     #[test]
+    fn magnetic_reflections_have_a_smallest_d_of_their_own() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let polarization = text.lines().find(|l| l.starts_with("polarization"));
+        let text = text.replace(polarization.unwrap(), "radiation = \"neutron\"");
+        let magnetic = "[phase.magnetic]\nwaves = [[0.5, 0, 0]]\n\
+                        [[phase.magnetic.moments.atoms]]\nname = \"m\"\nsite = \"Pb1\"\n\
+                        form_factor = { table = \"made_up_ions.txt\", ion = \"MX2\", c2 = 0.5 }\n\
+                        moments = [{ real = [0, 0, 3] }]";
+        let given = |entry: &str, phase: &str| {
+            let entry = format!("[data]\nsmallest_magnetic_d = {entry}");
+            let text = text.replacen("[data]", &entry, 1);
+            let input: Input = toml::from_str(&format!("{text}\n{phase}"))?;
+            let snapshot = input.project(&directory)?.snapshot();
+            let terms = &snapshot.experiment.patterns[0].setup.terms;
+            let least = TermSpec::SmallestMagneticSpacing { phase: 0, d: 1.5 };
+            Ok::<_, Error>(
+                terms
+                    .iter()
+                    .any(|term| term.spec().as_ref() == Some(&least)),
+            )
+        };
+        for entry in ["1.5", "{ g = 1.5 }"] {
+            assert!(given(entry, magnetic).unwrap(), "{entry}");
+        }
+        assert!(!given("1.5", "").unwrap());
+        for (entry, wanted) in [
+            ("{ g = 1.5 }", "without a magnetic structure"),
+            ("{ h = 1.5 }", "smallest_magnetic_d: no phase is named h"),
+        ] {
+            let told = given(entry, "").unwrap_err().to_string();
+            assert!(told.contains(wanted), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_has_factors_for_the_reflections_of_a_phase() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let file = std::env::temp_dir().join(format!("{}-known.hkl", std::process::id()));
+        std::fs::write(&file, "# h k l factor\n1 1 1 0.8 measured\n").unwrap();
+        let given = |entry: &str| {
+            let entry = format!("[data]\nreflection_factors = {entry}");
+            let input: Input = toml::from_str(&text.replacen("[data]", &entry, 1))?;
+            let snapshot = input.project(&directory)?.snapshot();
+            let terms = &snapshot.experiment.patterns[0].setup.terms;
+            Ok::<_, Error>(terms.iter().find_map(|term| match term.spec() {
+                Some(TermSpec::HklFactors { phase: 0, factors }) => Some(factors),
+                _ => None,
+            }))
+        };
+        let hkl = [1.0; 3];
+        for entry in [
+            "[[1, 1, 1, 0.8]]",
+            &format!("{:?}", file.display().to_string()),
+        ] {
+            let found = given(&format!("{{ g = {entry} }}")).unwrap();
+            assert_eq!(found, Some(vec![HklFactor { hkl, value: 0.8 }]), "{entry}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        let told = given("{ h = [[1, 1, 1, 0.8]] }").unwrap_err().to_string();
+        assert!(told.contains("no phase is named h"), "{told}");
+    }
+
+    #[test]
     fn a_phase_has_a_magnetic_structure() {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
         let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
@@ -2681,6 +2969,33 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_specimen_has_one_geometry() {
+        let march = "march = { direction = [0, 0, 1], r = 0.8 }";
+        let value = |entries: &str, name: &str| -> Result<f64, Error> {
+            let project = project(entries)?;
+            let params = &project.snapshot().params;
+            Ok(params.get(name).map_or(f64::NAN, |param| param.value))
+        };
+        let film = "[specimen.film]\nlayers = [{ phase = \"g\", mu_t = 0.2 }]";
+        assert_eq!(value(film, "g/mu_t").unwrap(), 0.2);
+        let other = film.replace("\"g\"", "\"h\"");
+        let error = value(&other, "g/mu_t").unwrap_err().to_string();
+        assert_eq!(error, "specimen.film: no phase is named h");
+        let through = "[specimen.transmission]\nmu_t = 0.3";
+        assert_eq!(value(through, "pattern/mu_t").unwrap(), 0.3);
+        assert!(value(&format!("{march}\n{through}"), "g/march").is_ok());
+        // The normal turns against the scattering vector.
+        for fixed in [
+            format!("{through}\nincidence = 80"),
+            "[specimen.fixed_incidence]\nincidence = 5".into(),
+        ] {
+            assert!(value(&fixed, "g/scale").is_ok());
+            assert!(value(&format!("{march}\n{fixed}"), "g/march").is_err());
+        }
+        assert_eq!(value("own_shifts = true", "g/zero").unwrap(), 0.0);
+    }
+
+    #[test]
     fn march_needs_a_geometry() {
         let march = "march = { direction = [0, 0, 1], r = 0.8 }";
         for specimen in ["capillary", "plate"] {
@@ -2820,6 +3135,37 @@ mod tests {
             mixing: 0.0,
         };
         assert_eq!(found.unwrap(), [expected]);
+        let found = of(
+            "texture = { density = \"exponential\", axis = \"beam\", parts = \
+             [{ direction = [0, 0, 1], coefficient = -2, share = 0.6 }] }\noriented = [0, 0, 1]\n\
+             turbostratic = { stacking = \"c\", layers = 15 }",
+        );
+        let direction = [0, 0, 1];
+        let expected = [
+            TermSpec::TextureMixture {
+                phase: 0,
+                axis: TextureAxis::Beam,
+                density: PoleDensity::Exponential,
+                parts: vec![PoleShare {
+                    poles: Poles {
+                        direction,
+                        coefficient: -2.0,
+                    },
+                    share: 0.6,
+                }],
+                rest: None,
+            },
+            TermSpec::Oriented {
+                phase: 0,
+                direction,
+            },
+            TermSpec::Turbostratic {
+                phase: 0,
+                stacking: CellAxis::C,
+                layers: 15,
+            },
+        ];
+        assert_eq!(found.unwrap(), expected);
         let error = of("texture_order = 4").unwrap_err().to_string();
         assert!(
             error.starts_with("g: texture_order needs [specimen"),

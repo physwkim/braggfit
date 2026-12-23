@@ -334,14 +334,14 @@ pub fn scattering(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member, phase: &Pha
     }
     let of = Given {
         all: &phase.shells,
-        text: curves::shell_text,
-        parse: curves::parse_shell,
+        text: curves::cloud_text,
+        parse: curves::parse_cloud,
         set: |shells| Command::SetShells {
             phase: phase.name.clone(),
             shells,
         },
     };
-    let words = ["sphere", "atom on a sphere"];
+    let words = ["sphere", "atom on a sphere or in a body"];
     of.show(ui, desk, &phase.name, words, &format!("{at}: sphere"));
 }
 

@@ -102,6 +102,40 @@ fn a_term_gives_back_what_it_was_made_from() {
             thickness_mm: Some(0.5),
             radius_mm: None,
         },
+        TermSpec::LineAbsorption { line: 1, mu_r: 0.4 },
+        TermSpec::FixedIncidence { incidence: 5.0 },
+        TermSpec::Transmission {
+            mu_t: 0.3,
+            incidence: Some(80.0),
+        },
+        TermSpec::Transmission {
+            mu_t: 0.3,
+            incidence: None,
+        },
+        TermSpec::Film {
+            layers: vec![FilmLayer {
+                phase: 0,
+                mu_t: 0.2,
+            }],
+        },
+        TermSpec::VariableSlit,
+        TermSpec::Overflow { two_theta: 20.0 },
+        TermSpec::Lorentz {
+            factor: LorentzLaw::InPlane,
+        },
+        TermSpec::Lorentz {
+            factor: LorentzLaw::Corrected,
+        },
+        TermSpec::IntensityCurve {
+            curve: AngleCurve::Points(vec![[10.0, 1.1], [20.0, 0.9]]),
+        },
+        TermSpec::IntensityCurve {
+            curve: AngleCurve::Polynomial(vec![1.0, 0.01]),
+        },
+        TermSpec::IntensityCurve {
+            curve: AngleCurve::Maxwellian(vec![1.0, 1.0, 9.0]),
+        },
+        TermSpec::PhaseShift { phase: 0 },
         TermSpec::Roughness { p: 0.1, q: 0.2 },
         TermSpec::Pitschke { c: 0.8, tau: 0.02 },
         TermSpec::Wavelength,
@@ -115,6 +149,35 @@ fn a_term_gives_back_what_it_was_made_from() {
             direction: [1, 0, 2],
             axis: TextureAxis::ScatteringVector,
             r: 0.8,
+        },
+        TermSpec::TextureMixture {
+            phase: 0,
+            axis: TextureAxis::Beam,
+            density: PoleDensity::Exponential,
+            parts: vec![PoleShare {
+                poles: Poles {
+                    direction: [1, 0, 2],
+                    coefficient: -1.5,
+                },
+                share: 0.3,
+            }],
+            rest: None,
+        },
+        TermSpec::Oriented {
+            phase: 0,
+            direction: [1, 0, 2],
+        },
+        TermSpec::HklFactors {
+            phase: 0,
+            factors: vec![HklFactor {
+                hkl: [1.0, 1.0, 0.31],
+                value: 0.8,
+            }],
+        },
+        TermSpec::Turbostratic {
+            phase: 0,
+            stacking: CellAxis::B,
+            layers: 12,
         },
         TermSpec::Harmonics {
             phase: 0,
@@ -181,6 +244,7 @@ fn a_term_gives_back_what_it_was_made_from() {
             pulse: true,
         },
         TermSpec::MagneticLines { phase: 0 },
+        TermSpec::SmallestMagneticSpacing { phase: 0, d: 1.5 },
         TermSpec::SatelliteSize { phase: 0 },
         TermSpec::OverallDisplacement { phase: 0, b: -0.3 },
         TermSpec::Extinction {

@@ -150,11 +150,19 @@ fn of_phase(name: &str) -> Group {
 
 fn of_atom(name: &str) -> Group {
     match name {
-        "x" | "y" | "z" | "occ" | "uiso" | "radius" => Group::Atoms,
-        _ if name.starts_with("shell_") => Group::Atoms,
+        "x" | "y" | "z" | "occ" | "uiso" => Group::Atoms,
+        _ if name.starts_with("shell_") || is_size(name) => Group::Atoms,
         _ if numbered(name, "u") => Group::Atoms,
         _ => Group::More,
     }
+}
+
+/// Of the sphere or the body that an atom is spread over.
+fn is_size(name: &str) -> bool {
+    matches!(
+        name,
+        "radius" | "radius_1" | "radius_2" | "radius_3" | "length"
+    )
 }
 
 /// Whether a rigid body gives the value of this parameter of an atom.
@@ -168,8 +176,8 @@ fn from_body(experiment: &Experiment, name: &str) -> bool {
     experiment.bodies.iter().any(|body| {
         let given = match rest {
             "x" | "y" | "z" => true,
-            "occ" | "radius" => false,
-            _ if rest.starts_with("shell_") => false,
+            "occ" => false,
+            _ if rest.starts_with("shell_") || is_size(rest) => false,
             _ => body.tls.is_some(),
         };
         let mut labels = body.atoms.iter().flatten();
@@ -196,8 +204,9 @@ pub fn is_usual(experiment: &Experiment, name: &str) -> bool {
             Axis::Angle | Axis::Number => rest == "W",
         },
         (Group::Atoms, _) => {
-            !matches!(last, "occ" | "b_overall" | "radius")
+            !matches!(last, "occ" | "b_overall")
                 && !last.starts_with("shell_")
+                && !is_size(last)
                 && !from_body(experiment, name)
         }
         _ => false,

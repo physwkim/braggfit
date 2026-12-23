@@ -236,7 +236,7 @@ fn a_step_shows_what_is_used() {
     screen.tool("Corrections");
     changes(&mut screen, "correction", |s| {
         s.click("Add correction");
-        s.click("march");
+        s.take("march");
     });
     screen.click("1 Data");
     screen.until("in its step", |s| s.sees("Remove march"));
@@ -260,7 +260,7 @@ fn an_overall_b_and_the_wavelength_of_a_line_stand_in_their_steps() {
         changes(&mut screen, "correction", |s| {
             s.reach("Add correction");
             s.click("Add correction");
-            s.click(kind);
+            s.take(kind);
         });
     }
     screen.settle();

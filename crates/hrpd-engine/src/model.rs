@@ -13,12 +13,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::displacement;
+use crate::extraction::Extraction;
 use crate::form_factors::FormFactor;
 use crate::magnetic::Magnetic;
 use crate::modulated::Modulated;
 use crate::neutron::ScatteringLength;
 use crate::restraints::{Covariance, Restrained};
-use crate::shell::Shell;
+use crate::shell::Cloud;
 use crate::{
     Anomalous, Background, Distribution, EngineError, Formula, Listing, PeakShape, RFactors, Term,
     upstream,
@@ -40,8 +41,8 @@ pub struct Phase {
     pub form_factors: BTreeMap<String, FormFactor>,
     /// Coherent neutron scattering lengths (fm) by site label, in place of the tabulated ones.
     pub lengths: BTreeMap<String, ScatteringLength>,
-    /// By site label, those atoms that are spread over a sphere.
-    pub shells: BTreeMap<String, Shell>,
+    /// By site label, those atoms that are spread over a sphere or through a body.
+    pub shells: BTreeMap<String, Cloud>,
     /// Parameters U, V, W, X, Y of this phase alone, which add to those of the pattern.
     pub own_widths: bool,
     /// Diameter of the particles, taken as uniform spheres. Given for every phase of a mixture it
@@ -55,6 +56,8 @@ pub struct Phase {
     /// The intensities of its reflections are unknowns that a fit takes from the data, as in a
     /// Le Bail fit, beside phases that have those of their structure. The atoms take no part.
     pub lebail: bool,
+    /// What an extraction of its intensities leaves as it is, and how it divides overlaps.
+    pub extraction: Extraction,
     /// For neutrons. Positions, occupancies, displacements, cell and scale are those of the phase.
     pub magnetic: Option<Magnetic>,
     /// Waves along the structure, in place of `magnetic`. The atoms of the phase are the average.
@@ -80,6 +83,7 @@ impl Phase {
             shape,
             intensities,
             lebail,
+            extraction,
             magnetic,
             modulated,
         } = self;
@@ -102,6 +106,7 @@ impl Phase {
             shape,
             intensities,
             lebail,
+            extraction,
             magnetic,
             modulated
         )
@@ -142,6 +147,7 @@ impl Phase {
             shape: None,
             intensities: None,
             lebail: false,
+            extraction: Extraction::default(),
             magnetic: None,
             modulated: None,
         })
@@ -174,9 +180,9 @@ impl Phase {
             && own.sites.len() == other.sites.len()
             && pairs
                 .all(|(a, b)| (&a.site_id, &a.element_symbol) == (&b.site_id, &b.element_symbol))
-            && (own_shells.iter().map(|(label, shell)| (label, shell.order))).eq(other_shells
-                .iter()
-                .map(|(label, shell)| (label, shell.order)))
+            && own_shells.len() == other_shells.len()
+            && (own_shells.iter().zip(other_shells))
+                .all(|(own, other)| own.0 == other.0 && own.1.same_kind(other.1))
             && match magnetic {
                 (Some(own), Some(other)) => own.same_structure(other),
                 _ => true,

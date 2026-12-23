@@ -1,5 +1,6 @@
 mod common;
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
@@ -7,14 +8,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, DirectedPart, EnergyAbsorption,
-    EnergyDispersive, ExtinctionModel, ExtraSize, Flipping, Formula, FourierMoment, Harmonic,
-    HklRule, HklShift, Image, IncidentSpectrum, IntensityFormat, IntensityList, Internal,
-    Interpolation, Line, Link, ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve,
-    MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole,
-    OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PulseShape, Quantity, RadialTerm,
-    Radiation, Restraint, SOrbital, Sampling, SizeShape, SlaterDensity, SlaterMultipole,
-    SpecimenShape, SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
+    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud,
+    DirectedPart, EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize, Flipping,
+    Formula, FourierMoment, Harmonic, HklFactor, HklRule, HklShift, Image, IncidentSpectrum,
+    IntensityFormat, IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing,
+    LorentzLaw, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated,
+    ModulatedAtom, ModulatedMoment, Moments, Multipole, OrbitalCoefficient, OrbitalRadial,
+    Orbitals, Period, Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm,
+    Radiation, Restraint, SOrbital, Sampling, Shell, SizeShape, SlaterDensity, SlaterMultipole,
+    Solid, SpecimenShape, SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
     TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
@@ -71,6 +73,15 @@ fn everything() -> Project {
     });
     let specs = [
         TermSpec::Capillary { mu_r: 0.3 },
+        TermSpec::LineAbsorption { line: 1, mu_r: 0.4 },
+        TermSpec::Overflow { two_theta: 20.0 },
+        TermSpec::Lorentz {
+            factor: LorentzLaw::InPlane,
+        },
+        TermSpec::IntensityCurve {
+            curve: AngleCurve::Points(vec![[1.0, 1.1], [20.0, 0.9]]),
+        },
+        TermSpec::PhaseShift { phase: 0 },
         TermSpec::Pitschke {
             c: 0.1 + 0.2,
             tau: 0.02,
@@ -86,6 +97,38 @@ fn everything() -> Project {
             direction: [0, 0, 1],
             axis: TextureAxis::Spindle,
             r: 0.9,
+        },
+        TermSpec::TextureMixture {
+            phase: 0,
+            axis: TextureAxis::Beam,
+            density: PoleDensity::Exponential,
+            parts: vec![PoleShare {
+                poles: Poles {
+                    direction: [0, 0, 1],
+                    coefficient: -1.5,
+                },
+                share: 0.3,
+            }],
+            rest: Some(Poles {
+                direction: [1, 0, 0],
+                coefficient: 0.25,
+            }),
+        },
+        TermSpec::Oriented {
+            phase: 0,
+            direction: [0, 0, 1],
+        },
+        TermSpec::HklFactors {
+            phase: 0,
+            factors: vec![HklFactor {
+                hkl: [1.0, 0.0, 1.0],
+                value: 1.25,
+            }],
+        },
+        TermSpec::Turbostratic {
+            phase: 0,
+            stacking: CellAxis::C,
+            layers: 15,
         },
         TermSpec::Harmonics {
             phase: 0,
@@ -150,6 +193,8 @@ fn everything() -> Project {
     let mut second = setup(40);
     second.phases[0].own_widths = true;
     second.weighting = Some(Weighting::Likelihood);
+    let slit = TermSpec::VariableSlit.build(&second.phases).unwrap();
+    second.terms.push(slit);
     second.phases[0].lengths = [
         ("O1".to_owned(), 5.803.into()),
         ("Pb1".to_owned(), [0.1 + 0.2, -13.82].into()),
@@ -279,6 +324,7 @@ fn everything() -> Project {
             pattern: "two".into(),
             terms: vec![
                 TermSpec::MagneticLines { phase: 0 },
+                TermSpec::SmallestMagneticSpacing { phase: 0, d: 1.25 },
                 TermSpec::SatelliteSize { phase: 0 },
                 TermSpec::CorrelatedStrain {
                     phase: 0,
@@ -298,6 +344,7 @@ fn everything() -> Project {
                         StrainLaw::Uniform,
                         StrainLaw::L4,
                         StrainLaw::H2k2K2l2,
+                        StrainLaw::H2k2PlusK2l2OverN2,
                         StrainLaw::H2k2,
                     ]
                     .map(|law| DirectedPart {
@@ -333,6 +380,22 @@ fn everything() -> Project {
             pattern: "one".into(),
             phase: "g".into(),
             lebail: true,
+        },
+        Command::SetExtraction {
+            pattern: "one".into(),
+            phase: "g".into(),
+            extraction: hrpd_engine::Extraction {
+                region: Some([20.0, 60.0]),
+                only: Some(hrpd_engine::Part::Main),
+                held: vec![hrpd_engine::Held {
+                    hkl: [1.0, 0.0, 0.0],
+                    area: 25.5,
+                }],
+                overlap: Some(hrpd_engine::Overlap {
+                    within: 0.3,
+                    spread: 1.4,
+                }),
+            },
         },
         Command::SetParticles {
             pattern: "one".into(),
@@ -883,6 +946,20 @@ fn a_bank_of_times_survives() {
             BeamAbsorption::Exponential { coefficient: 0.1 },
             PulseShape::Crossover,
         ),
+        bank(
+            IncidentSpectrum::Table(vec![[4000.0, 700.0], [30000.0, 1.0]]),
+            BeamAbsorption::ExponentialLinear { coefficient: 0.1 },
+            PulseShape::BackToBack,
+        ),
+        bank(
+            IncidentSpectrum::Table(vec![[4000.0, 700.0], [30000.0, 1.0]]),
+            BeamAbsorption::Annulus {
+                mu_r: 0.2,
+                per_angstrom: 0.3,
+                inner: 0.9,
+            },
+            PulseShape::BackToBack,
+        ),
     ];
     setup.terms = vec![banks[0].build(&setup.phases).unwrap()];
     let project = Project::new(setup).unwrap();
@@ -1003,6 +1080,9 @@ versions! {
     version_36 36
     version_37 37
     version_38 38
+    version_39 39
+    version_40 40
+    version_41 41
 }
 
 #[test]
@@ -1251,4 +1331,42 @@ fn a_project_that_waits_for_a_scattering_length_opens_and_takes_one() {
     };
     project.execute(lengths).unwrap();
     calculate().unwrap();
+}
+
+#[test]
+fn atoms_spread_through_bodies_survive() {
+    let directory = directory("bodies");
+    let project = project(50);
+    let (z, x) = ([0.0, 1.0, 0.0], [1.0, 0.0, 0.5]);
+    let radii = [0.4, 0.5];
+    let length = 0.1 + 0.2;
+    let cylinder = Solid::Cylinder {
+        radii,
+        length,
+        z,
+        x,
+    };
+    let radii = [0.4, 0.5, 0.1 + 0.2];
+    let shell = Shell {
+        radius: 0.7,
+        order: 2,
+    };
+    let given: BTreeMap<String, Cloud> = [
+        ("Pb1".to_owned(), shell.into()),
+        ("S1".to_owned(), Solid::Ellipsoid { radii, z, x }.into()),
+        ("O1".to_owned(), cylinder.into()),
+    ]
+    .into();
+    project
+        .execute(Command::SetShells {
+            phase: "g".into(),
+            shells: given.clone(),
+        })
+        .unwrap();
+    let path = directory.join("p.json");
+    save(&project, &path).unwrap();
+    survives_hdf5(&path);
+    let opened = Project::open(&path).unwrap().snapshot();
+    assert_eq!(opened.experiment.patterns[0].setup.phases[0].shells, given);
+    assert_eq!(opened.params, project.snapshot().params);
 }
