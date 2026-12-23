@@ -4,6 +4,7 @@
 
 pub mod axis;
 pub mod azint;
+pub mod background;
 pub mod beside;
 mod container;
 pub mod control;
@@ -16,6 +17,7 @@ mod guard;
 pub mod instrument;
 mod job;
 pub mod magnetic;
+pub mod mirror;
 pub mod moments;
 mod nexus;
 pub mod numbers;
@@ -43,6 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use beside::{Beside, Seen, Target};
 use cut::Cuts;
+use mirror::Form;
 
 pub use azint::Frames;
 pub use file::{VERSION, is_project};
@@ -300,14 +303,15 @@ pub enum Command {
         radiation: Radiation,
     },
     /// Peak shape of a pattern, or of one of its phases. Without one a pattern has the default and
-    /// a phase that of its pattern. The parameters of the new shape start from its values, fixed;
-    /// those of the old one are gone.
+    /// a phase that of its pattern. The parameters of another shape start from its values, fixed;
+    /// those of the old one are gone. In the same shape a parameter takes a number that differs from
+    /// its own, and the rest stay.
     SetShape {
         pattern: String,
         phase: Option<String>,
         shape: Option<PeakShape>,
     },
-    /// Axial divergence of a pattern whose shape is that of Thompson, Cox and Hastings: the starting
+    /// Axial divergence of a pattern whose shape is that of Thompson, Cox and Hastings: the
     /// values of `pattern/S_L` and `pattern/H_L`, or nothing to take it out.
     SetAxial {
         pattern: String,
@@ -326,8 +330,9 @@ pub enum Command {
         sampling: Sampling,
     },
     /// Puts these in the place of the terms of a pattern: absorption, texture, size, strain, shifts
-    /// by indices and a resolution file. The parameters of a term that was there with the same
-    /// values stay; those of a new or changed one start from its values, fixed.
+    /// by indices and a resolution file. The parameters of a term that was there stay, and take
+    /// a number of it that differs from their own; those of a new or otherwise changed one start
+    /// from its values, fixed.
     SetTerms {
         pattern: String,
         terms: Vec<TermSpec>,
@@ -1274,6 +1279,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             }
             member(&mut next, pattern)?.setup.max_iterations = *max_iterations;
         }
+        Command::SetLines { pattern, lines } if *lines == mirror::lines(current, pattern) => {}
         Command::SetLines { pattern, lines } => {
             let positive = |v: f64| v.is_finite() && v > 0.0;
             for line in lines {
@@ -1322,10 +1328,14 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             phase,
             shape,
         } => {
-            *slot(&mut next, pattern, phase.as_deref())? = None;
+            let own = slot(&mut next, pattern, phase.as_deref())?;
+            if own.as_ref().map(Form::form) != shape.as_ref().map(Form::form) {
+                *own = None;
+            }
             let common = Arc::clone(&next.experiment);
             *slot(&mut next, pattern, phase.as_deref())? = shape.clone();
             renew(&mut next, current, &common)?;
+            mirror::take(&mut next, current);
         }
         Command::SetAxial { pattern, axial } => {
             if let Some([s, h]) = axial
@@ -1338,10 +1348,14 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                     "axial divergence S/L = {s}, H/L = {h}: both have to be 0 or more"
                 )));
             }
-            member(&mut next, pattern)?.setup.axial = None;
+            let own = &mut member(&mut next, pattern)?.setup.axial;
+            if own.is_some() != axial.is_some() {
+                *own = None;
+            }
             let common = Arc::clone(&next.experiment);
             member(&mut next, pattern)?.setup.axial = *axial;
             renew(&mut next, current, &common)?;
+            mirror::take(&mut next, current);
         }
         Command::SetRadius { pattern, radius_mm } => {
             if let Some(radius) = radius_mm
@@ -1666,14 +1680,18 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
     }
     // Any change can take away what a restraint is about.
     hrpd_engine::restrained(&*next.experiment, &next.params)?;
+    mirror::settle(&mut next);
     Ok(next)
 }
 
 fn set_bodies(next: &mut Snapshot, current: &Snapshot, bodies: &[Body]) -> Result<(), EngineError> {
     let mut common = (*next.experiment).clone();
-    common.bodies.retain(|body| bodies.contains(body));
+    let wanted: Vec<_> = bodies.iter().map(Form::form).collect();
+    common.bodies.retain(|body| wanted.contains(&body.form()));
     Arc::make_mut(&mut next.experiment).bodies = bodies.to_vec();
-    renew(next, current, &common)
+    renew(next, current, &common)?;
+    mirror::take(next, current);
+    Ok(())
 }
 
 fn take_solution(
@@ -1764,6 +1782,7 @@ fn refined(from: &Snapshot, method: Method, outcome: &Outcome) -> Snapshot {
     for (member, fitted) in members.iter_mut().zip(&outcome.patterns) {
         member.setup.phases.clone_from(&fitted.phases);
     }
+    mirror::settle(&mut next);
     next
 }
 
@@ -1848,13 +1867,16 @@ fn set_terms(
     }
     let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
     let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
+    let forms: Vec<_> = terms.iter().map(Form::form).collect();
     setup.terms.retain(|term| {
         let spec = term.spec();
-        spec.is_some_and(|spec| terms.contains(&spec))
+        spec.is_some_and(|spec| forms.contains(&spec.form()))
     });
     let common = Arc::clone(&next.experiment);
     member(next, pattern)?.setup.terms = wanted;
-    renew(next, current, &common)
+    renew(next, current, &common)?;
+    mirror::take(next, current);
+    Ok(())
 }
 
 const TIMES: &str = "a bank of times of flight";
@@ -2074,15 +2096,19 @@ fn set_background(
     let setup = &mut member(next, pattern)?.setup;
     setup.background_terms = setup.background_terms.min(terms);
     setup.background_filter = None;
-    let wanted: Vec<_> = parts.iter().map(|part| part.spec()).collect();
-    (setup.background_parts).retain(|part| wanted.contains(&part.spec()));
+    let form = |part: &Arc<dyn Background>| part.spec().map(|spec| spec.form());
+    let wanted: Vec<_> = parts.iter().map(form).collect();
+    (setup.background_parts).retain(|part| wanted.contains(&form(part)));
     let common = Arc::clone(&next.experiment);
     let setup = &mut member(next, pattern)?.setup;
     setup.background_terms = terms;
     setup.background_parts = parts;
     setup.background_filter = filter;
     next.cuts.allow_filter(&next.experiment, pattern)?;
-    renew(next, current, &common)
+    renew(next, current, &common)?;
+    mirror::take(next, current);
+    mirror::keep_points(next, current, pattern);
+    Ok(())
 }
 
 fn set_intensities(

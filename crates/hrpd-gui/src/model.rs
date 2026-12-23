@@ -167,7 +167,10 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
     }
     if let Some(form) = example.pointer_mut("/correlated_strain/components/0/form") {
         // Any symmetry allows 1/d² itself: the same relative change in all directions.
-        *form = json!(inverse_squares(member.setup.phases[0].cell()));
+        let present = view::structures(snapshot).unwrap_or_default();
+        let own = present.iter().find(|(name, _)| *name == member.name);
+        let phases = own.map_or(&member.setup.phases, |(_, phases)| phases);
+        *form = json!(inverse_squares(phases[0].cell()));
     }
     if example.get("single").is_some() {
         let rows = view::mark_rows(snapshot, &snapshot.params, &member.name, range);

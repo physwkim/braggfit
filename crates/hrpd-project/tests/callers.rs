@@ -515,6 +515,18 @@ fn what_changed_since_a_person_last_did_something_is_known() {
 
     let revision = project.beside().touched;
     project.execute(Command::Restore { revision }).unwrap();
+    let axial = Command::SetAxial {
+        pattern: "pattern".into(),
+        axial: Some([0.01, 0.02]),
+    };
+    project.execute(axial).unwrap();
+    let set = Command::Set {
+        name: "pattern/S_L".into(),
+        value: 0.03,
+    };
+    project.change(ai(base()), vec![set]).unwrap();
+    assert_eq!(since(), (vec!["pattern/S_L".into()], false));
+    project.execute(Command::Restore { revision }).unwrap();
     assert_eq!(project.beside().touched, base());
     assert_eq!(since(), (vec![], false));
 }

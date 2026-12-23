@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Origin, ProjectError, Snapshot};
+use crate::{Command, Origin, ProjectError, Snapshot};
 
 /// How many calls are kept.
 const CALLS: usize = 50;
@@ -78,16 +78,36 @@ pub struct Beside {
 /// The intensities that a Le Bail refinement leaves in the model do not count.
 #[must_use]
 pub fn model_set_since(history: &[Arc<Snapshot>], revision: u64) -> bool {
-    let same = |a: &Snapshot, b: &Snapshot| Arc::ptr_eq(&a.experiment, &b.experiment);
-    let start = history.iter().position(|s| s.revision == revision);
-    let since = &history[start.unwrap_or(0)..];
-    let (Some(before), Some(now)) = (since.first(), since.last()) else {
+    let place = |revision: u64| history.iter().position(|s| s.revision == revision);
+    let start = place(revision).unwrap_or(0);
+    // The snapshot that made the model, which parameters are written into without making another.
+    let made = |mut index: usize| {
+        while let Some(before) = index.checked_sub(1) {
+            index = match &history[index].origin {
+                Origin::Changed(
+                    Command::Set { .. } | Command::SetState { .. } | Command::Share { .. },
+                ) => before,
+                Origin::Undone { revision }
+                | Origin::Redone { revision }
+                | Origin::Changed(Command::Restore { revision }) => {
+                    match place(*revision).filter(|place| *place < index) {
+                        Some(place) => place,
+                        None => break,
+                    }
+                }
+                _ => break,
+            };
+        }
+        index
+    };
+    let Some(last) = history.len().checked_sub(1) else {
         return false;
     };
-    let set = |pair: &[Arc<Snapshot>]| {
-        !matches!(pair[1].origin, Origin::Refined { .. }) && !same(&pair[0], &pair[1])
+    let set = |index: usize| {
+        let refined = matches!(history[index].origin, Origin::Refined { .. });
+        !refined && made(index) != made(index - 1)
     };
-    !same(before, now) && since.windows(2).any(set)
+    made(start) != made(last) && (start + 1..=last).any(set)
 }
 
 impl Beside {

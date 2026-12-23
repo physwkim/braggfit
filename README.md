@@ -43,6 +43,11 @@ in the file): the form names it, and does not create the refinement as long as t
 "From file…" also reads the instrument parameters of GSAS-II (`.instprm`) and a resolution file of FullProf (`.irf`), and says
 what it converted and what it left out; "Import" (`import_model`) puts such a file onto a pattern of the open project.
 
+"background points" above the curves places points of the background: a click makes one, dragging moves it, Shift+click removes
+it. The first two take the place of the polynomial. New points are fixed; their heights are the parameters
+`pattern/background/point1`, …, which step 3 refines, and a point placed later leaves the refined heights of the others alone.
+Over MCP they are the part `points` of the background in `set_model`.
+
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
 
@@ -447,8 +452,10 @@ each pattern, as `n/zero` and `n/PbSO4/scale`. An entry `"n/PbSO4/a"` in `[param
 value, which can be free, fixed or tied to the shared one: `{ tie = "0.999 * {PbSO4/a}" }`. The esds of unequally
 weighted patterns stay those of the data. Neutron scattering lengths come from
 [periodictable](THIRD-PARTY-NOTICES.md); `lengths = { Li1 = -2.22 }` under `[[phase]]` sets them by atom (fm), and
-`Gd1 = [6.5, -13.82]` gives an absorber its imaginary part too, with either sign, for one wavelength. For
-neutrons only the absorption by μR or μ that the input gives is corrected.
+`Gd1 = [6.5, -13.82]` gives an absorber its imaginary part too, with either sign, for one wavelength. Nuclei with
+a resonance near thermal energies (Sm, Eu, Gd, Cd and some isotopes) are refused without one, except in a Le Bail
+fit; elements whose published lengths disagree are named in a warning with the value and its source. For neutrons
+only the absorption by μR or μ that the input gives is corrected.
 
 A bank of a neutron time-of-flight instrument has times (µs) in place of angles and a calibration in place of a
 wavelength; several banks are several `[[pattern]]`:

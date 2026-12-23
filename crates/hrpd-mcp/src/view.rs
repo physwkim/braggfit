@@ -6,7 +6,7 @@ use std::sync::Arc;
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
-    Report, Snapshot, moments,
+    Report, Snapshot, mirror, moments,
     steps::{last_freed, lineage},
 };
 use serde::Serialize;
@@ -259,7 +259,7 @@ pub fn model(snapshot: &Snapshot) -> Value {
             axis.column(): [two_theta.first(), two_theta.last()],
             "excluded": snapshot.excluded(&member.name),
             "points_excluded": measured - two_theta.len(),
-            "lines": setup.lines,
+            "lines": mirror::lines(snapshot, &member.name),
             "radiation": setup.radiation,
             "shape": setup.shape.as_ref().map_or_else(|| json!("default"), |shape| json!(shape)),
             "axial": setup.axial,
@@ -750,14 +750,15 @@ pub fn compare(from: &Snapshot, to: &Snapshot) -> Value {
         "parameters": changes,
         "data_changed": data(from) != data(to),
     });
-    if before != after {
+    let present = mirror::with_values_of(to, from);
+    if before != model(&present) {
         value["model"] = json!({ "from": before, "to": after });
     }
     let (before, after) = (Together::of(from), Together::of(to));
     if before.restraints != after.restraints {
         value["restraints"] = json!({ "from": before.restraints, "to": after.restraints });
     }
-    if before.bodies != after.bodies {
+    if before.bodies != Together::of(&present).bodies {
         value["bodies"] = json!({ "from": before.bodies, "to": after.bodies });
     }
     value

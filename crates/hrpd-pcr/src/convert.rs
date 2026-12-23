@@ -22,10 +22,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
-use hrpd_engine::centring_vectors;
-use phasesmith_crystallography::{
-    SpaceGroup, UnitCell, neutron_species_metadata, xray_species_metadata,
-};
+use hrpd_engine::{TabulatedLength, centring_vectors, tabulated_length};
+use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
 use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinateModel};
 
@@ -152,29 +150,6 @@ const TOLERANCE: f64 = 1.0e-4;
 /// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
 const DEUTERIUM: f64 = 6.671;
 
-/// Elements whose compiled lengths are more than 1 % apart: Sears, Neutron News 3 (1992) 26,
-/// against Rauch & Waschkowski, ILL Neutron Data Booklet (2003), with later measurements.
-const DIFFERING_LENGTHS: [&str; 16] = [
-    "He", "Li", "Sc", "Ti", "V", "Te", "Xe", "Pr", "Nd", "Sm", "Eu", "Gd", "Ho", "W", "Au", "Pu",
-];
-
-fn differing_length(element: &str) -> Option<String> {
-    if !DIFFERING_LENGTHS.contains(&element) {
-        return None;
-    }
-    let ours = neutron_species_metadata(element)?;
-    let error = ours.uncertainty_fm.map(|e| format!(" ± {e}"));
-    let resonant = match ours.energy_dependent {
-        true => ", varies with the wavelength and has an absorbing part the engine leaves out",
-        false => "",
-    };
-    Some(format!(
-        "{element}: the engine takes {}{} fm; published tables differ by more than 1 % for this \
-         element{resonant}; set `lengths` of the phase to use another value",
-        ours.b_c_fm,
-        error.unwrap_or_default(),
-    ))
-}
 const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";
 const RESOLUTION: &str = "resolution.irf";
@@ -2366,8 +2341,15 @@ fn atoms(
                                   differ from those of the program that wrote the control file";
                     log.note(line, "scattering lengths", reason);
                     let element = kind.trim_end_matches(|c: char| !c.is_alphabetic());
-                    if let Some(reason) = differing_length(element) {
-                        log.note(line, "scattering lengths", reason);
+                    let note = match tabulated_length(element, None) {
+                        TabulatedLength::Agreed(_) => None,
+                        TabulatedLength::Disputed(_, note) => Some(note),
+                        TabulatedLength::Refused(reason) => Some(format!(
+                            "{reason}: nothing is calculated before `lengths` of the phase gives it"
+                        )),
+                    };
+                    if let Some(note) = note {
+                        log.note(line, "scattering lengths", note);
                     }
                 }
             }

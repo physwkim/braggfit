@@ -267,7 +267,14 @@ fn bodies_and_contacts_come_with_the_solution() {
         .unwrap();
     let taken = project.snapshot();
     assert_eq!(taken.revision, before.revision + 1);
-    assert_eq!(taken.experiment.bodies, bodies);
+    let [body] = &taken.experiment.bodies[..] else {
+        panic!("{:?}", taken.experiment.bodies);
+    };
+    assert_eq!(
+        (&body.name, &body.atoms),
+        (&bodies[0].name, &bodies[0].atoms)
+    );
+    assert_eq!(body.angles[0], solved.values["g/so/theta"]);
     let [restraint] = &taken.experiment.restraints[..] else {
         panic!("{:?}", taken.experiment.restraints);
     };

@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::App as _;
+use egui::pos2;
 use egui_kittest::kittest::Queryable as _;
 use hrpd_gui::session::{Action, Session, Subject};
+use hrpd_project::background;
 use hrpd_project::{Author, End, Origin, Project};
 use serde_json::json;
 
@@ -483,6 +485,54 @@ fn a_model_is_changed_by_its_fields() {
     });
 }
 
+#[test]
+fn an_unchanged_form_after_a_refinement_changes_nothing() {
+    let project = project(300);
+    let points = hrpd_engine::BackgroundSpec::Points {
+        points: vec![[15.0, 45.0], [35.0, 48.0], [60.0, 52.0]],
+        interpolation: hrpd_engine::Interpolation::Linear,
+    };
+    let background = hrpd_project::Command::SetBackground {
+        pattern: "pattern".into(),
+        terms: 0,
+        parts: vec![points],
+        filter: None,
+    };
+    project.execute(background).unwrap();
+    for index in 1..=3 {
+        let free = hrpd_project::Command::SetState {
+            name: format!("pattern/background/point{index}"),
+            state: hrpd_engine::State::Free {
+                min: None,
+                max: None,
+            },
+        };
+        project.execute(free).unwrap();
+    }
+    let path = folder("unchanged-form").join("p.json");
+    save(&project, &path);
+    let mut screen = open(&path);
+    takes(&mut screen, |s| s.click("Refine"));
+    screen.click("1 Data");
+    let field = "points pattern: background 1/points/points";
+    screen.reach(field);
+    let snapshot = std::sync::Arc::clone(&screen.session().view().snapshot);
+    let shown = screen.node(field).value().unwrap();
+    let heights: Vec<f64> = (shown.split(';'))
+        .map(|node| node.split_whitespace().last().unwrap().parse().unwrap())
+        .collect();
+    let own = |index: usize| snapshot.params[&format!("pattern/background/point{index}")].value;
+    assert_eq!(heights, [1, 2, 3].map(own));
+    assert!((heights[0] - 45.0).abs() > 1.0, "{heights:?}");
+    let plotted = background::points(&snapshot, "pattern").unwrap();
+    assert_eq!(plotted.iter().map(|[_, y]| *y).collect::<Vec<_>>(), heights);
+    // The blank makes it another text, so that it is sent.
+    takes(&mut screen, |s| s.enter(field, &format!("{shown} ")));
+    let after = std::sync::Arc::clone(&screen.session().view().snapshot);
+    assert_eq!(after.params, snapshot.params);
+    assert_eq!(background::points(&after, "pattern").unwrap(), plotted);
+}
+
 /// Presses at one place in the curves and lets go at another, after `during`.
 fn drag(screen: &mut Screen, [from, to]: [egui::Pos2; 2], during: impl FnOnce(&mut Screen)) {
     screen.harness.hover_at(from);
@@ -505,6 +555,101 @@ fn angle(screen: &mut Screen, at: egui::Pos2) -> f64 {
     let readout = &screen.harness.state().plot.readout;
     let angle = readout.strip_prefix("2θ ").and_then(|t| t.split_once('°'));
     angle.unwrap().0.parse().unwrap()
+}
+
+/// Presses and lets go at one place in the curves.
+fn click_at(screen: &mut Screen, at: egui::Pos2) {
+    screen.harness.hover_at(at);
+    screen.harness.step();
+    screen.harness.drag_at(at);
+    screen.harness.step();
+    screen.harness.drop_at(at);
+    screen.harness.run_steps(3);
+}
+
+#[test]
+fn points_of_the_background_are_placed_in_the_curves() {
+    let mut screen = open(&input(&folder("background-points")));
+    let points = |s: &Screen| background::points(&s.session().view().snapshot, "pattern").unwrap();
+    let revision = |s: &Screen| s.session().view().snapshot.revision;
+    let places = [pos2(300.0, 400.0), pos2(600.0, 450.0), pos2(450.0, 350.0)];
+    // The angle and the drawn height at a place, which move with the margins, and what two pixels
+    // are there.
+    let aim = |s: &mut Screen, at: egui::Pos2| {
+        let angle = angle(s, at);
+        let plot = &s.harness.state().plot;
+        let (area, (low, high)) = (plot.areas[0], plot.heights().unwrap());
+        let share = f64::from((area.bottom() - at.y) / area.height());
+        let near = 2.0 * (high - low) / f64::from(area.height());
+        ([angle, low + share * (high - low)], near)
+    };
+    let is_at = |[at, height]: [f64; 2], ([angle, drawn], near): ([f64; 2], f64)| {
+        assert!((at - angle).abs() < 2e-3, "{at} {angle}");
+        assert!((height - drawn).abs() < near, "{height} {drawn} {near}");
+    };
+    let start = revision(&screen);
+    screen.click_button("background points");
+    click_at(&mut screen, places[0]);
+    screen.settle();
+    assert_eq!(revision(&screen), start);
+    assert!(screen.sees("One more point starts the background; Esc drops this one"));
+    screen.harness.key_press(egui::Key::Escape);
+    screen.harness.run_steps(2);
+    assert!(screen.harness.state().plot.first.is_none());
+
+    let [left, right] = [places[0], places[1]].map(|at| aim(&mut screen, at));
+    click_at(&mut screen, places[1]);
+    click_at(&mut screen, places[0]);
+    screen.until("two points", |s| points(s).len() == 2);
+    screen.settle();
+    let middle = aim(&mut screen, places[2]);
+    click_at(&mut screen, places[2]);
+    screen.until("a third", |s| points(s).len() == 3);
+    screen.settle();
+    let now = points(&screen);
+    for (point, wanted) in now.iter().zip([left, middle, right]) {
+        is_at(*point, wanted);
+    }
+    screen.picture("background-points");
+
+    screen.click("√ scale");
+    screen.click("Fit height");
+    screen.settle();
+    let plot = &screen.harness.state().plot;
+    let (range, area, (low, high)) = (plot.range(), plot.areas[0], plot.heights().unwrap());
+    let along = (now[1][0] - range.0) / (range.1 - range.0);
+    let up = (now[1][1].sqrt() - low) / (high - low);
+    let from = pos2(
+        area.left() + along as f32 * area.width(),
+        area.bottom() - up as f32 * area.height(),
+    );
+    let to = pos2(400.0, 300.0);
+    let wanted = aim(&mut screen, to);
+    drag(&mut screen, [from, to], |s| s.picture("background-drag"));
+    screen.until("a move", |s| points(s)[1] != now[1]);
+    screen.settle();
+    let after = points(&screen);
+    is_at([after[1][0], after[1][1].sqrt()], wanted);
+    assert_eq!([after[0], after[2]], [now[0], now[2]]);
+    assert_eq!(screen.harness.state().plot.range(), range);
+
+    screen
+        .harness
+        .event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    click_at(&mut screen, to);
+    screen
+        .harness
+        .event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    screen.until("a removal", |s| points(s).len() == 2);
+    screen.settle();
+    for _ in 0..4 {
+        let before = revision(&screen);
+        screen.click("Undo");
+        screen.until("undo", |s| revision(s) != before);
+    }
+    let snapshot = &screen.session().view().snapshot;
+    assert_eq!(snapshot.experiment.patterns[0].setup.background_terms, 2);
+    assert!(points(&screen).is_empty());
 }
 
 #[test]

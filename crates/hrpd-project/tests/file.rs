@@ -11,8 +11,8 @@ use hrpd_engine::{
     ExtinctionModel, ExtraSize, Formula, FourierMoment, Harmonic, HklRule, HklShift, Image,
     IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
     ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member,
-    Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, PulseShape, Quantity, RadialTerm,
-    Radiation, Restraint, Sampling, SizeShape, SpecimenShape, SpectrumCurve, State,
+    Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, Phase, PulseShape, Quantity,
+    RadialTerm, Radiation, Restraint, Sampling, SizeShape, SpecimenShape, SpectrumCurve, State,
     StrainComponent, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
@@ -573,6 +573,7 @@ fn a_rigid_body_and_its_fit_survive() {
     assert_eq!(opened.fit, fitted.fit);
 
     // One body as it was keeps its values, the atoms of the other stay, its parameters go.
+    bodies.clone_from(&fitted.experiment.bodies);
     bodies.pop();
     let lead = value("g/Pb1/x");
     project.execute(Command::SetBodies(bodies)).unwrap();
@@ -814,7 +815,13 @@ fn can_still_be_read(version: u32) {
     let numbered = |number| format!("\"format_version\":{number},");
     let old = old
         .trim_end()
-        .replacen(&numbered(version), &numbered(VERSION), 1);
+        .replacen(&numbered(version), &numbered(VERSION), 1)
+        // The body of version 21 was written with the numbers that its solution started from.
+        .replacen(
+            r#""centre":[0.3,0.2,0.4],"angles":[137.0680332350591,"#,
+            r#""centre":[0.375,0.2,0.4],"angles":[40.5,"#,
+            1,
+        );
     assert!(old == new, "the format has changed since version {version}");
 }
 
@@ -1066,4 +1073,43 @@ fn a_correlated_strain_survives() {
     assert_eq!(terms[0].spec(), Some(strain));
     assert_eq!(before.params, after.params);
     assert_eq!(after.params["g/strain1_2"].value, -0.7);
+}
+
+#[test]
+fn a_project_that_waits_for_a_scattering_length_opens_and_takes_one() {
+    let directory = directory("resonant");
+    let [cif, path] = ["sm.cif", "p.json"].map(|name| directory.join(name));
+    let general =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
+    let text = std::fs::read_to_string(general).unwrap();
+    std::fs::write(&cif, text.replace("Pb1 Pb", "Pb1 Sm")).unwrap();
+    let mut resonant = setup(50);
+    resonant.radiation = Radiation::Neutron;
+    resonant.phases = vec![Phase::from_cif("g", &cif).unwrap()];
+    save(&Project::new(resonant).unwrap(), &path).unwrap();
+    survives_hdf5(&path);
+
+    let project = Project::open(&path).unwrap();
+    let calculate = || project.execute(Command::Calculate { revision: None });
+    let refused = calculate().unwrap_err().to_string();
+    assert!(refused.contains("g/Pb1: "), "{refused}");
+    assert!(
+        refused.contains("of Sm changes with the wavelength"),
+        "{refused}"
+    );
+    let End::Failed(reason) = refine(&project, Method::Rietveld) else {
+        panic!("refined without a length");
+    };
+    assert_eq!(reason, refused);
+    project.execute(sqrt()).unwrap();
+    let extracted = refine(&project, Method::LeBail);
+    assert!(matches!(extracted, End::Refined { .. }), "{extracted:?}");
+
+    let lengths = Command::SetScatteringLengths {
+        pattern: "pattern".into(),
+        phase: "g".into(),
+        lengths: [("Pb1".to_owned(), [0.8, -1.65].into())].into(),
+    };
+    project.execute(lengths).unwrap();
+    calculate().unwrap();
 }

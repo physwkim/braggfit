@@ -28,6 +28,7 @@ use egui::{
 use hrpd_engine::{Amount, EnergyDispersive, ListFile, State, TimeOfFlight};
 use hrpd_mcp::Reader;
 use hrpd_mcp::view::{Axis, Grade};
+use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Method, Snapshot};
@@ -1112,7 +1113,8 @@ impl App {
             // What is marked has to be marked in what is changed.
             let present = shown.wanted.source == Source::Current;
             let regions = present && !is_list;
-            if !regions && self.plot.drag == Drag::Exclude {
+            let marks = |drag| matches!(drag, Drag::Exclude | Drag::Points);
+            if !regions && marks(self.plot.drag) {
                 self.plot.drag = Drag::Zoom;
             }
             for (drag, word, about) in [
@@ -1126,10 +1128,19 @@ impl App {
                     "exclude",
                     "Dragging marks a region whose points count nowhere",
                 ),
+                (
+                    Drag::Points,
+                    "background points",
+                    "A click places a point of the background, dragging moves it, Shift+click \
+                     removes it. The first two take the place of the polynomial",
+                ),
             ] {
+                if is_list && drag == Drag::Points {
+                    continue;
+                }
                 let mut on = self.plot.drag == drag;
                 let toggle = egui::Button::selectable(on, word);
-                let toggle = ui.add_enabled(regions || drag != Drag::Exclude, toggle);
+                let toggle = ui.add_enabled(regions || !marks(drag), toggle);
                 if toggle.on_hover_text(about).clicked() {
                     on = !on;
                     self.plot.drag = if on { drag } else { Drag::Zoom };
@@ -1187,6 +1198,19 @@ impl App {
                 ui.spinner();
                 ui.label("calculating");
             }
+            if self.plot.drag == Drag::Points {
+                let text = match self.plot.first {
+                    Some(_) => "One more point starts the background; Esc drops this one",
+                    // The place under the pointer needs the room.
+                    None if self.plot.readout.is_empty() => {
+                        "Click: new point · drag: move · Shift+click: remove"
+                    }
+                    None => "",
+                };
+                if !text.is_empty() {
+                    ui.label(colored(text, colors.muted));
+                }
+            }
             if self.plot.left_view {
                 let text = "⚠ The calculated curve left the view";
                 ui.label(colored(text, colors.warning));
@@ -1208,7 +1232,24 @@ impl App {
             }) if *pattern == patterns[self.plot.pattern].name => Some((*range, words.clone())),
             _ => None,
         };
+        let pattern = &patterns[self.plot.pattern].name;
+        if self.plot.drag == Drag::Points {
+            let points = background::points(&view.snapshot, pattern);
+            self.plot.set_points(points.unwrap_or_default());
+        }
         self.plot.show(ui, shown);
+        if let Some(pick) = self.plot.picked.take() {
+            let snapshot = &view.snapshot;
+            match background::pick(snapshot, pattern, pick) {
+                Ok(commands) if commands.is_empty() => {}
+                Ok(commands) => {
+                    let action = Action::Change(commands);
+                    self.session
+                        .send(action, snapshot.revision, Subject::Window);
+                }
+                Err(reason) => self.notice = Some((true, reason)),
+            }
+        }
         if let Some(region) = self.plot.marked.take() {
             let snapshot = &view.snapshot;
             let pattern = patterns[self.plot.pattern].name.clone();
