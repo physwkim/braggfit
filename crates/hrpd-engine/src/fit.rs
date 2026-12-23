@@ -1,5 +1,7 @@
 //! Weighted least squares with analytic derivatives and box limits.
 
+use std::collections::VecDeque;
+
 use crate::EngineError;
 use crate::model::{Control, Step};
 use crate::pattern::Column;
@@ -19,6 +21,14 @@ const ACCEPTED: f64 = 1.0e-4;
 /// Least damping, and the largest factor by which one step lowers it.
 const LEAST_DAMPING: f64 = 1.0e-12;
 const EASING: f64 = 10.0;
+/// Steps whose bend is remembered.
+const REMEMBERED: usize = 5;
+/// In esd. A longer step that is refused has met a wall and says nothing of the curvature before it.
+const NEAR: f64 = 0.1;
+/// Over that of JᵀJ, the least that is believed, since a step is lengthened by its inverse.
+const LEAST_CURVATURE: f64 = 0.01;
+/// Share of a step's square that must be conjugate to the later ones to measure anything new.
+const LEAST_NEW: f64 = 0.01;
 /// Relative error of a calculated intensity: a position near 100° is rounded by 10⁻¹⁴°, which is
 /// 10⁻¹² of a peak's width. Twice Σ (r/σ)(δy/σ) is then at most twice this times √(χ² Σ (y/σ)²).
 const ROUNDING: f64 = 1.0e-12;
@@ -90,6 +100,7 @@ pub(crate) struct Fit<T> {
 }
 
 /// ½ sᵀAs - gᵀs over normalized unknowns: A has a unit diagonal, before `ridge`.
+#[derive(Clone)]
 struct Quadratic {
     matrix: Vec<f64>,
     gradient: Vec<f64>,
@@ -101,6 +112,7 @@ struct Quadratic {
 
 /// `coefficients · s + slack ≥ 0`. The limits of an unknown that takes part in a constraint are
 /// rows as well, so that no unknown is subject to both `room` and a row.
+#[derive(Clone)]
 struct Row {
     coefficients: Vec<f64>,
     slack: f64,
@@ -143,6 +155,27 @@ pub(crate) struct Problem<'a> {
     pub control: &'a Control,
 }
 
+/// A step taken and how much more the slope of ½χ² changed along it than JᵀJ says:
+/// Σ (y - observed) ∇²y / σ² times `step`.
+#[derive(Clone)]
+struct Bend {
+    step: Vec<f64>,
+    change: Vec<f64>,
+}
+
+impl Bend {
+    fn add(&mut self, factor: f64, other: &Self) {
+        for (to, from) in [
+            (&mut self.step, &other.step),
+            (&mut self.change, &other.change),
+        ] {
+            to.iter_mut()
+                .zip(from)
+                .for_each(|(to, from)| *to += factor * from);
+        }
+    }
+}
+
 struct Normal {
     chi2: f64,
     matrix: Vec<f64>,
@@ -180,6 +213,17 @@ impl Problem<'_> {
             .zip(self.sigma)
             .map(|((o, c), s)| ((o - c) / s).powi(2))
             .sum()
+    }
+
+    fn bend<T>(&self, from: &Point<T>, to: &Point<T>, step: Vec<f64>) -> Bend {
+        let weighted: Vec<f64> = (to.y.iter().zip(self.observed).zip(self.sigma))
+            .map(|((y, o), s)| (y - o) / (s * s))
+            .collect();
+        let slope = |c: &Column| dot(&c.values, &weighted[c.start..][..c.values.len()]);
+        let change = (from.columns.iter().zip(&to.columns))
+            .map(|(from, to)| slope(to) - slope(from))
+            .collect();
+        Bend { step, change }
     }
 
     fn normal<T: Sync>(&self, point: &Point<T>) -> Normal {
@@ -321,12 +365,19 @@ impl Problem<'_> {
         let freedom = self.observed.len().saturating_sub(unknowns.len()).max(1) as f64;
         let total = self.chi2(&vec![0.0; self.observed.len()]);
         let mut iterations = 0;
-        loop {
-            let normal = self.normal(&point);
+        let mut bends: VecDeque<(f64, Bend)> = VecDeque::new();
+        // Short steps from the present point.
+        let mut refused: VecDeque<(f64, Bend)> = VecDeque::new();
+        let mut shorter = false;
+        let mut normal = self.normal(&point);
+        let report = |iterations, chi2: f64| {
             self.control.report(Step {
                 iteration: self.control.total(iterations),
-                chi2: normal.chi2 / freedom,
+                chi2: chi2 / freedom,
             });
+        };
+        report(iterations, normal.chi2);
+        loop {
             let constraints = point.constraints.clone();
             let n = unknowns.len();
             let diagonal = |i: usize| normal.matrix[i * n + i];
@@ -412,11 +463,35 @@ impl Problem<'_> {
             };
             let newton = newton.as_ref();
             let distance = newton.map_or(f64::INFINITY, |m| quadratic.gain(&m.step).max(0.0));
+            // What a step measured is linear in the residuals. Those that JᵀJ expects at the minimum
+            // count: without misfit there are none, and JᵀJ alone gets there faster.
+            let expected = (normal.chi2 - newton.map_or(0.0, |_| distance)).max(0.0);
+            let measured: Vec<Bend> = (refused.iter().chain(&bends))
+                .map(|(chi2, bend)| {
+                    let left = (expected / chi2.max(f64::MIN_POSITIVE)).sqrt();
+                    let scaled = order.iter().zip(&scale);
+                    Bend {
+                        step: scaled.clone().map(|(&i, s)| bend.step[i] * s).collect(),
+                        change: scaled.map(|(&i, s)| left * bend.change[i] / s).collect(),
+                    }
+                })
+                .collect();
+            let bent = quadratic.bent(&measured);
+            // Steps taken came from elsewhere: they may put the minimum farther away, not closer.
+            let here = quadratic.bent(&measured[..refused.len()]);
+            let distance = [&here, &bent]
+                .map(|model| {
+                    let minimum = newton.and_then(|m| model.minimum(0.0, m.places.clone()).ok());
+                    minimum.map_or(f64::INFINITY, |m| dot(&m.step, &quadratic.times(&m.step)))
+                })
+                .into_iter()
+                .fold(0.0, f64::max);
             // Twice the decrease of the quadratic form to its minimum is, without limits,
             // gᵀA⁻¹g: the squared distance to the minimum in units of σ, a bound on the shift/σ
             // of every single unknown. The second term is the rounding error of χ² itself.
             if let Some(minimum) = newton
-                && distance <= DISTANCE * DISTANCE * unit + 1.0e-14 * total
+                && (distance <= 1.0e-14 * total
+                    || distance <= DISTANCE * DISTANCE * unit && !measured.is_empty())
             {
                 let covariance = quadratic.covariance(minimum, &scale);
                 let end = match undetermined.is_empty() {
@@ -437,65 +512,71 @@ impl Problem<'_> {
             }
             let places = newton.map_or_else(|| start.clone(), |m| m.places.clone());
             let rounding = ROUNDING * (normal.chi2 * total).sqrt();
-            let mut shorter = false;
-            let accepted = loop {
+            let next = loop {
                 if damping.value > LARGEST_DAMPING {
                     break None;
                 }
-                let Ok(minimum) = quadratic.minimum(damping.value, places.clone()) else {
-                    damping.raise();
-                    continue;
-                };
-                let step = quadratic.inside(&minimum.step);
-                let predicted = quadratic.gain(&step);
-                if shorter && predicted <= rounding {
-                    break None;
-                }
-                let mut trial = values.clone();
-                for (a, &i) in order.iter().enumerate() {
-                    let [low, high] = unknowns[i].limits;
-                    trial[i] = match minimum.places[a] {
-                        Place::Free => (trial[i] + step[a] / scale[a]).clamp(low, high),
-                        Place::Low => low,
-                        Place::High => high,
-                    };
-                }
-                for &k in &minimum.binding {
-                    match quadratic.rows[k].source {
-                        Source::Constraint(_) => {}
-                        Source::Low(a) => trial[order[a]] = unknowns[order[a]].limits[0],
-                        Source::High(a) => trial[order[a]] = unknowns[order[a]].limits[1],
-                    }
-                }
-                // Parameters PhaseSmith cannot evaluate are a rejected step, not an error.
-                let next = evaluate(&trial).ok();
-                let decrease = (next.as_ref()).map_or(f64::NEG_INFINITY, |next| {
-                    let decrease = normal.chi2 - self.chi2(&next.y);
-                    if decrease.is_nan() {
-                        f64::NEG_INFINITY
-                    } else {
-                        decrease
-                    }
-                });
-                // Near the minimum both are as small as the rounding error of χ²: Conn, Gould &
-                // Toint, Trust-Region Methods (2000), section 17.4.2.
-                let ratio = (decrease + rounding) / (predicted + rounding);
-                if let Some(next) = next.filter(|_| ratio > ACCEPTED) {
-                    damping.follow(ratio);
-                    break Some((trial, next));
+                if let Ok(minimum) = bent.minimum(damping.value, places.clone()) {
+                    let step = bent.inside(&minimum.step);
+                    let predicted = bent.gain(&step);
+                    break (!shorter || predicted > rounding).then_some((minimum, step, predicted));
                 }
                 damping.raise();
-                shorter = true;
             };
-            let Some((next_values, next)) = accepted else {
+            let Some((minimum, step, predicted)) = next else {
                 let end = match undetermined.is_empty() {
                     true => End::Stalled((distance / unit).sqrt()),
                     false => End::Undetermined(undetermined),
                 };
                 return Ok(finish(end, newton, Vec::new(), values, point));
             };
-            (values, point) = (next_values, next);
+            let mut trial = values.clone();
+            for (a, &i) in order.iter().enumerate() {
+                let [low, high] = unknowns[i].limits;
+                trial[i] = match minimum.places[a] {
+                    Place::Free => (trial[i] + step[a] / scale[a]).clamp(low, high),
+                    Place::Low => low,
+                    Place::High => high,
+                };
+            }
+            for &k in &minimum.binding {
+                match quadratic.rows[k].source {
+                    Source::Constraint(_) => {}
+                    Source::Low(a) => trial[order[a]] = unknowns[order[a]].limits[0],
+                    Source::High(a) => trial[order[a]] = unknowns[order[a]].limits[1],
+                }
+            }
+            // Parameters PhaseSmith cannot evaluate are a rejected step, not an error.
+            let next = evaluate(&trial).ok();
+            let next = next.map(|next| (normal.chi2 - self.chi2(&next.y), next));
+            let Some((decrease, next)) = next.filter(|(decrease, _)| decrease.is_finite()) else {
+                damping.raise();
+                shorter = true;
+                continue;
+            };
+            // Near the minimum both are as small as the rounding error of χ²: Conn, Gould &
+            // Toint, Trust-Region Methods (2000), section 17.4.2.
+            let ratio = (decrease + rounding) / (predicted + rounding);
+            shorter = ratio <= ACCEPTED;
+            let moved = trial.iter().zip(&values).map(|(to, from)| to - from);
+            let bend = self.bend(&point, &next, moved.collect());
+            let bend = (normal.chi2 - decrease, bend);
+            if shorter {
+                damping.raise();
+                if dot(&step, &quadratic.times(&step)) <= NEAR * NEAR * unit {
+                    refused.push_front(bend);
+                    refused.truncate(REMEMBERED);
+                }
+                continue;
+            }
+            refused.clear();
+            bends.push_front(bend);
+            bends.truncate(REMEMBERED);
+            damping.follow(ratio);
+            (values, point) = (trial, next);
             iterations += 1;
+            normal = self.normal(&point);
+            report(iterations, normal.chi2);
         }
     }
 }
@@ -620,6 +701,69 @@ impl Quadratic {
                 places[i] = place;
             }
         }
+    }
+
+    fn times(&self, step: &[f64]) -> Vec<f64> {
+        let n = step.len();
+        (0..n)
+            .map(|i| dot(&self.matrix[i * n..(i + 1) * n], step) + self.ridge[i] * step[i])
+            .collect()
+    }
+
+    /// With the second derivative of χ² within the space of the last steps, latest first, as they
+    /// measured it, and as it is in what is conjugate to them: a full secant update (Dennis, Gay &
+    /// Welsch, ACM TOMS 7 (1981) 348) makes long steps along what JᵀJ hardly determines.
+    fn bent(&self, bends: &[Bend]) -> Self {
+        // Conjugate to each other, of length 1, and their slopes.
+        let mut basis: Vec<(Bend, Vec<f64>)> = Vec::new();
+        for bend in bends {
+            let mut bend = bend.clone();
+            let whole = dot(&bend.step, &self.times(&bend.step));
+            for (other, slope) in &basis {
+                bend.add(-dot(&bend.step, slope), other);
+            }
+            let slope = self.times(&bend.step);
+            let own = dot(&bend.step, &slope);
+            if own > LEAST_NEW * whole {
+                let by = 1.0 / own.sqrt();
+                let scaled = |v: &[f64]| v.iter().map(|v| v * by).collect::<Vec<f64>>();
+                let unit = Bend {
+                    step: scaled(&bend.step),
+                    change: scaled(&bend.change),
+                };
+                basis.push((unit, scaled(&slope)));
+            }
+        }
+        let beyond = |i: usize, j: usize| {
+            let [(a, _), (b, _)] = [&basis[i], &basis[j]];
+            let beyond = 0.5 * (dot(&a.step, &b.change) + dot(&b.step, &a.change));
+            if i == j {
+                beyond.max(LEAST_CURVATURE - 1.0)
+            } else {
+                beyond
+            }
+        };
+        let positive = |m: usize| {
+            let matrix = (0..m * m).map(|k| {
+                let [i, j] = [k / m, k % m];
+                beyond(i, j) + if i == j { 1.0 - LEAST_CURVATURE } else { 0.0 }
+            });
+            cholesky(matrix.collect(), m).is_ok()
+        };
+        // An older step may be out of date, but without the latest a maximum would pass for a minimum.
+        let m = (2..=basis.len()).rev().find(|&m| positive(m));
+        let m = m.unwrap_or(basis.len().min(1));
+        let mut bent = self.clone();
+        let n = self.gradient.len();
+        for (i, j) in (0..m * m).map(|k| (k / m, k % m)) {
+            let by = beyond(i, j);
+            for (a, row) in bent.matrix.chunks_mut(n).enumerate() {
+                for (to, slope) in row.iter_mut().zip(&basis[j].1) {
+                    *to += by * basis[i].1[a] * slope;
+                }
+            }
+        }
+        bent
     }
 
     /// Twice the decrease of the quadratic form by `step`.
@@ -903,17 +1047,27 @@ mod tests {
         assert!(both > 30, "only {both} cases hold a limit and a constraint");
     }
 
-    /// How far the undamped step overshoots depends on m: with y = (p, p²) and observed (0, -m),
-    /// half the second derivative of χ² at the minimum p = 0 is 1 + 2m, but JᵀJ is 1, so that p
-    /// changes sign and becomes 2m times as large.
+    /// With y = (p, p²) and observed (0, -m), half the second derivative of χ² at the minimum p = 0
+    /// is 1 + 2m, but JᵀJ is 1: an undamped step takes p to -2m p.
     const M: f64 = 0.4875;
 
     fn overshooting(third: Option<[f64; 2]>, limit: f64, constraints: &[Constraint]) -> Fit<()> {
-        let observed = [0.0, -M, 1.2];
-        let n = 1 + usize::from(third.is_some());
+        bent(M, 0.1, third, limit, constraints)
+    }
+
+    fn bent(
+        m: f64,
+        start: f64,
+        third: Option<[f64; 2]>,
+        limit: f64,
+        constraints: &[Constraint],
+    ) -> Fit<()> {
+        let observed = [0.0, -m, 1.2];
+        let n = 1 + usize::from(third.is_some_and(|[_, by_q]| by_q != 0.0));
+        let points = 2 + usize::from(third.is_some());
         let problem = Problem {
-            observed: &observed[..1 + n],
-            sigma: &[1.0; 3][..1 + n],
+            observed: &observed[..points],
+            sigma: &[1.0; 3][..points],
             relative: false,
             max_iterations: 100,
             control: &Control::default(),
@@ -923,15 +1077,17 @@ mod tests {
             limits: [f64::NEG_INFINITY, high],
             degenerate: false,
         };
-        let unknowns = [unknown(0.1, f64::INFINITY), unknown(0.5, limit)];
+        let unknowns = [unknown(start, f64::INFINITY), unknown(0.5, limit)];
         problem
             .minimize(&unknowns[..n], |x| {
                 let mut y = vec![x[0], x[0] * x[0]];
                 let mut columns = vec![vec![1.0, 2.0 * x[0]]];
                 if let Some([by_p, by_q]) = third {
-                    y.push(by_p * x[0] + by_q * x[1]);
+                    y.push(by_p * x[0] + by_q * x[n - 1]);
                     columns[0].push(by_p);
-                    columns.push(vec![0.0, 0.0, by_q]);
+                    if n == 2 {
+                        columns.push(vec![0.0, 0.0, by_q]);
+                    }
                 }
                 Ok(Point {
                     y,
@@ -975,6 +1131,132 @@ mod tests {
             let p = fit.values[0];
             let slope = p * (1.0 + 2.0 * (p * p + M)) - 0.1 * (0.2 - 0.1 * p);
             assert!(slope.abs() < 4.0 * DISTANCE, "{p}: {slope}");
+        }
+    }
+
+    /// At p = 0 the curvature of χ² is a tenth of JᵀJ, which then gives a tenth of the distance, or
+    /// eleven times JᵀJ, whose steps are then refused.
+    #[test]
+    fn converged_is_said_within_the_tolerance_of_the_minimum_whatever_the_misfit() {
+        let row = Constraint {
+            offset: 1.0,
+            terms: vec![(0, 0.1), (1, -1.0)],
+            broken: String::new(),
+        };
+        let free = f64::INFINITY;
+        for (m, start) in [-0.45, 5.0]
+            .into_iter()
+            .flat_map(|m| [0.5, 0.05, 0.005].map(|start| (m, start)))
+        {
+            // `pull` [a, b]: χ² is p² + (p² + m)² + (b - a p)².
+            // Of `restraint`, which is on p alone, 1.2 takes the place of 0.2.
+            for (name, fit, pull) in [
+                ("alone", bent(m, start, None, free, &[]), [0.0, 0.0]),
+                (
+                    "limit",
+                    bent(m, start, Some([0.1, 1.0]), 1.0, &[]),
+                    [0.1, 0.2],
+                ),
+                (
+                    "row",
+                    bent(m, start, Some([0.0, 1.0]), free, std::slice::from_ref(&row)),
+                    [0.1, 0.2],
+                ),
+                (
+                    "restraint",
+                    bent(m, start, Some([0.1, 0.0]), free, &[]),
+                    [0.1, 1.2],
+                ),
+            ] {
+                let slope =
+                    |p: f64| p * (1.0 + 2.0 * (p * p + m)) - pull[0] * (pull[1] - pull[0] * p);
+                let (mut low, mut high) = (-0.5, 1.5);
+                for _ in 0..60 {
+                    let middle = 0.5 * (low + high);
+                    match slope(middle) < 0.0 {
+                        true => low = middle,
+                        false => high = middle,
+                    }
+                }
+                let own = 1.0 + 4.0 * low * low + pull[0] * pull[0];
+                let far = (fit.values[0] - low).abs() * own.sqrt();
+                assert_eq!(fit.end, End::Converged, "{name}, m {m} from {start}");
+                assert!(far <= DISTANCE, "{name}, m {m} from {start}: {far}");
+                assert!(
+                    fit.iterations <= 8,
+                    "{name}, m {m} from {start}: {}",
+                    fit.iterations
+                );
+            }
+        }
+    }
+
+    /// χ² has a maximum at p = 0, where JᵀJ sees a minimum, and minima at p² = 0.1.
+    #[test]
+    fn a_maximum_is_not_said_to_have_converged() {
+        for start in [4.0e-4, -4.0e-4] {
+            let fit = bent(-0.6, start, None, f64::INFINITY, &[]);
+            assert_eq!(fit.end, End::Converged);
+            let far = (fit.values[0] - 0.1f64.sqrt().copysign(start)).abs() * 1.4f64.sqrt();
+            assert!(far <= DISTANCE, "from {start}: {far}");
+        }
+    }
+
+    /// Two steps in three unknowns, where ½χ² has the second derivative `whole`. Steps that measure
+    /// a curvature below zero count with the least one, or not at all if older.
+    #[test]
+    fn the_steps_taken_tell_the_curvature_within_their_space() {
+        let quadratic = Quadratic {
+            matrix: vec![1.0, 0.9, 0.0, 0.9, 1.0, 0.2, 0.0, 0.2, 1.0],
+            gradient: vec![0.0; 3],
+            ridge: vec![0.0; 3],
+            room: vec![[f64::NEG_INFINITY, f64::INFINITY]; 3],
+            rows: Vec::new(),
+        };
+        let beyond = |by: f64, s: &[f64]| -> Bend {
+            let rows = [[-0.5, -0.4, 0.1], [-0.4, 0.3, 0.0], [0.1, 0.0, 2.0]];
+            let change = rows.iter().map(|row| by * dot(row, s)).collect();
+            Bend {
+                step: s.to_vec(),
+                change,
+            }
+        };
+        let [s, t] = [[1.0, -0.2, 0.4], [0.3, 0.5, -1.0]];
+        let bent = quadratic.bent(&[beyond(1.0, &s), beyond(1.0, &t)]);
+        for [a, b] in [[s, s], [s, t], [t, s], [t, t]] {
+            let expected = dot(&a, &quadratic.times(&b)) + dot(&a, &beyond(1.0, &b).change);
+            assert!((dot(&a, &bent.times(&b)) - expected).abs() < 1.0e-12);
+        }
+        let own = dot(&s, &quadratic.times(&s));
+        let bent = quadratic.bent(&[beyond(-100.0, &s), beyond(-100.0, &t)]);
+        assert!((dot(&s, &bent.times(&s)) - LEAST_CURVATURE * own).abs() < 1.0e-12);
+        let slope = quadratic.times(&s);
+        let along = dot(&slope, &t) / own;
+        let conjugate: Vec<f64> = (t.iter().zip(&s)).map(|(t, s)| t - along * s).collect();
+        for (new, old) in bent
+            .times(&conjugate)
+            .iter()
+            .zip(quadratic.times(&conjugate))
+        {
+            assert!((new - old).abs() < 1.0e-12);
+        }
+    }
+
+    /// From 0.5 and beyond as many as Gauss-Newton with this damping takes. At 4e-4 the one step
+    /// tells the curvature: it is taken, or refused where χ² is 2.2 times as stiff as JᵀJ.
+    #[test]
+    fn a_fit_without_misfit_takes_no_more_steps_but_the_one_that_measures() {
+        for (m, start, expected) in [
+            (0.0, 4.0e-4, 1),
+            (0.0, 0.5, 3),
+            (0.0, 3.0, 5),
+            (0.0, 10.0, 7),
+            (0.0, -20.0, 8),
+            (0.6, 4.0e-4, 0),
+        ] {
+            let fit = bent(m, start, None, f64::INFINITY, &[]);
+            assert_eq!(fit.end, End::Converged);
+            assert_eq!(fit.iterations, expected, "m {m} from {start}");
         }
     }
 
