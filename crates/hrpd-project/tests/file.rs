@@ -112,6 +112,7 @@ fn everything() -> Project {
             phase: 0,
             reflections: vec![[1, 1, 1], [0, 2, 0]],
             of_axis: false,
+            pulse: false,
         },
         TermSpec::OverallDisplacement { phase: 0, b: -0.3 },
         TermSpec::Extinction {

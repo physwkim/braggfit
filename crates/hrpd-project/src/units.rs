@@ -73,6 +73,9 @@ fn of_single(member: &Member, phase: &str, name: &str, axis: Axis) -> Option<&'s
         _ => [DEGREE, DEGREE2],
     };
     let is = |start: &str| name.starts_with(start);
+    if axis == Axis::Time && (is("rise_") || is("fall_")) {
+        return Some("1/us");
+    }
     match name {
         _ if is("variance_") => Some(variance),
         _ if is("lorentzian_") || is("shift_") => Some(width),

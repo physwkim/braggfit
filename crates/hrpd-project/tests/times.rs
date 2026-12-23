@@ -213,3 +213,29 @@ fn times_and_their_bank_come_together() {
     assert!(error.to_string().contains("difC"), "{error}");
     assert!(std::sync::Arc::ptr_eq(&before, &project.snapshot()));
 }
+
+#[test]
+fn another_pulse_goes_with_single_reflections_in_times() {
+    let project = project(50);
+    let path = write("pulse", 10.0);
+    project
+        .execute(load("pattern", &path, Some(bank(5000.0))))
+        .unwrap();
+    let terms = |pulse| {
+        let single = TermSpec::Single {
+            phase: 0,
+            reflections: vec![[1, 1, 1]],
+            of_axis: true,
+            pulse: true,
+        };
+        let bank = TermSpec::TimeOfFlight(TimeOfFlight::new(90.0, 5000.0, pulse));
+        Command::SetTerms {
+            pattern: "pattern".into(),
+            terms: vec![bank, single],
+        }
+    };
+    for pulse in [PulseShape::BackToBack, PulseShape::IkedaCarpenter] {
+        project.execute(terms(pulse)).unwrap();
+        calculates(&project.snapshot());
+    }
+}

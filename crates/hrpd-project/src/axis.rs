@@ -54,6 +54,7 @@ impl Axis {
             }
             _ if axis == Self::Number => false,
             TermSpec::Single { of_axis: true, .. } if axis == Self::Angle => false,
+            TermSpec::Single { pulse: true, .. } if axis != Self::Time => false,
             _ if axis == Self::Angle => true,
             TermSpec::Capillary { .. }
             | TermSpec::Plate { .. }

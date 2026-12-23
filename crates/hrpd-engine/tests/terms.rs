@@ -157,11 +157,13 @@ fn a_term_gives_back_what_it_was_made_from() {
             phase: 0,
             reflections: vec![[1, 1, 1], [0, 2, 0]],
             of_axis: false,
+            pulse: false,
         },
         TermSpec::Single {
             phase: 0,
             reflections: vec![[1, 1, 1], [0, 2, 0]],
             of_axis: true,
+            pulse: true,
         },
         TermSpec::MagneticLines { phase: 0 },
         TermSpec::SatelliteSize { phase: 0 },

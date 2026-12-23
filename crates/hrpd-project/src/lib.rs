@@ -1890,9 +1890,13 @@ fn set_terms(
     let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
     let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
     let forms: Vec<_> = terms.iter().map(Form::form).collect();
+    let stays = |spec: &TermSpec| forms.contains(&spec.form());
+    let bank = own.iter().find(|spec| kind_of_data(spec).is_some());
+    let has_axis = bank.is_none_or(stays);
     setup.terms.retain(|term| {
         let spec = term.spec();
-        spec.is_some_and(|spec| forms.contains(&spec.form()))
+        let needs_axis = matches!(spec, Some(TermSpec::Single { of_axis: true, .. }));
+        spec.is_some_and(|spec| stays(&spec)) && (has_axis || !needs_axis)
     });
     let common = Arc::clone(&next.experiment);
     member(next, pattern)?.setup.terms = wanted;

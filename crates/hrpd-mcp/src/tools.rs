@@ -461,7 +461,8 @@ struct SetModel {
     /// `pattern/wavelength` moves the others. `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
-    /// degrees 2θ. A `form` of `correlated_strain`
+    /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and
+    /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. A `form` of `correlated_strain`
     /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of
     /// the component, with the symmetry of the phase. `time_of_flight` makes the
     /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,

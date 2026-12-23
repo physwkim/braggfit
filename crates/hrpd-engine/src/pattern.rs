@@ -2400,16 +2400,33 @@ impl<'a> Model<'a> {
         widths
     }
 
+    fn not_positive(&self, ray: &Ray, what: &str, value: f64) -> EngineError {
+        let phase = &self.setup.phases[ray.phase].name;
+        let [h, k, l] = ray.hkl;
+        EngineError::Unsupported(format!(
+            "{phase}: the {what} of {h} {k} {l} and its equivalents is not positive in total: {value:.3e}"
+        ))
+    }
+
+    /// Without this a reflection in the data would only be left out, as it has no
+    /// [`Self::span`].
+    fn check_rates(&self, ray: &Ray, values: &Values) -> Result<(), EngineError> {
+        let Some(tails) = self.terms.tails(ray, &values.terms) else {
+            return Ok(());
+        };
+        let rates = [("rise", tails.rise.value), ("fall", tails.fall.value)];
+        match rates.into_iter().find(|(_, rate)| *rate <= 0.0) {
+            Some((what, rate)) if !self.is_beside(ray, values) => {
+                Err(self.not_positive(ray, &format!("rate of {what}"), rate))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Of a line at the angle of `ray`; `None` for one beside the data whose shape has no width.
     fn widths(&self, ray: &Ray, values: &Values) -> Result<Option<Widths>, EngineError> {
         let widths = self.summed(ray, values);
-        let refuse = |what: &str, value: f64| {
-            let phase = &self.setup.phases[ray.phase].name;
-            let [h, k, l] = ray.hkl;
-            Err(EngineError::Unsupported(format!(
-                "{phase}: the {what} of {h} {k} {l} and its equivalents is not positive in total: {value:.3e}"
-            )))
-        };
+        let refuse = |what: &str, value: f64| Err(self.not_positive(ray, what, value));
         match (widths.variance.value, widths.lorentzian.value) {
             (variance, _) if variance < 0.0 => refuse("Gaussian variance", variance),
             (_, fwhm) if fwhm < 0.0 => refuse("Lorentzian width", fwhm),
@@ -2955,10 +2972,12 @@ impl<'a> Model<'a> {
             for (l, &line) in lines.iter().enumerate() {
                 let weight = line.weight / reference.weight;
                 for (r, &d) in spacings.iter().enumerate() {
-                    let placed = self
-                        .ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d)
-                        .and_then(|ray| self.place(ray, &at));
-                    let Some(placed) = placed else {
+                    let Some(ray) = self.ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d)
+                    else {
+                        continue;
+                    };
+                    self.check_rates(&ray, &at)?;
+                    let Some(placed) = self.place(ray, &at) else {
                         continue;
                     };
                     let Placed { ray, shift, .. } = placed;
@@ -4443,7 +4462,7 @@ mod tests {
         spec: TermSpec,
         x: [f64; 2],
         widths: &[(&str, f64)],
-        own: [f64; 3],
+        own: &[f64],
         tails: f64,
     ) {
         const POINTS: usize = 400;
@@ -4456,15 +4475,23 @@ mod tests {
         let single = crate::Single::new(0, &setup.phases[0], &[[1, 1, 0]]).unwrap();
         setup.terms = vec![
             spec.build(&setup.phases).unwrap(),
-            Arc::new(single.of_axis()),
+            Arc::new(match own.len() {
+                3 => single.of_axis(),
+                _ => single.of_axis().with_pulse(),
+            }),
         ];
         let mut params = initial_parameters(&setup).unwrap();
         for &(name, value) in widths {
             params.get_mut(name).unwrap().value = value;
         }
-        let names = ["pattern/zero", "pattern/sigma0", "pattern/gamma0"];
-        let singles = ["g/shift_1_1_0", "g/variance_1_1_0", "g/lorentzian_1_1_0"];
-        for ((all, alone), value) in names.into_iter().zip(singles).zip(own) {
+        let names = [
+            ("pattern/zero", "g/shift_1_1_0"),
+            ("pattern/sigma0", "g/variance_1_1_0"),
+            ("pattern/gamma0", "g/lorentzian_1_1_0"),
+            ("pattern/alpha0", "g/rise_1_1_0"),
+            ("pattern/beta0", "g/fall_1_1_0"),
+        ];
+        for ((all, alone), value) in names.into_iter().zip(own) {
             let with = |name: &str| {
                 let mut params = params.clone();
                 params.get_mut(name).unwrap().value += value;
@@ -4480,7 +4507,7 @@ mod tests {
             assert!(apart(&before) > 0.05, "{value}: {}", apart(&before));
             assert!(apart(&all) < tails, "{value}: {}", apart(&all));
         }
-        for (name, value) in singles.into_iter().zip(own) {
+        for ((_, name), value) in names.into_iter().zip(own) {
             params.get_mut(name).unwrap().value = 0.4 * value;
         }
         check_params(&setup, params, &Intensities::Structure, true, 1.0e-6);
@@ -4500,7 +4527,7 @@ mod tests {
             spec,
             [22200.0, 23000.0],
             &widths,
-            [12.0, 150.0, 9.0],
+            &[12.0, 150.0, 9.0, -0.1, -0.02],
             1.0e-3,
         );
         let widths = [("pattern/sigma0", 4.0e-4), ("pattern/gamma0", 2.0e-3)];
@@ -4516,9 +4543,43 @@ mod tests {
             spec,
             [11.0, 11.35],
             &widths,
-            [0.01, 6.0e-4, 0.01],
+            &[0.01, 6.0e-4, 0.01],
             0.02,
         );
+    }
+
+    #[test]
+    fn a_pulse_without_a_positive_rate_in_total_is_refused() {
+        let (mut setup, _) = bank(None, PulseShape::BackToBack);
+        setup.data = Arc::new(hrpd_io::Pattern {
+            two_theta: (0..400).map(|i| 22200.0 + 2.0 * f64::from(i)).collect(),
+            intensity: vec![100.0; 400],
+            sigma: None,
+        });
+        let bank = TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack);
+        let single = crate::Single::new(0, &setup.phases[0], &[[1, 1, 0]]).unwrap();
+        let single = Arc::new(single.of_axis().with_pulse());
+        setup.terms = vec![
+            (TermSpec::TimeOfFlight(bank).build(&setup.phases)).unwrap(),
+            Arc::clone(&single) as _,
+        ];
+        let mut params = initial_parameters(&setup).unwrap();
+        params.get_mut("pattern/sigma0").unwrap().value = 200.0;
+        assert!(calculate(&setup, &params).is_ok());
+        for what in ["rise", "fall"] {
+            let mut params = params.clone();
+            params.get_mut(&format!("g/{what}_1_1_0")).unwrap().value = -5.0;
+            let error = calculate(&setup, &params).err().unwrap().to_string();
+            assert!(
+                error.contains(&format!("the rate of {what} of 1 -1 0")),
+                "{error}"
+            );
+        }
+        let (mut energies, _) = energies(Sampling::Point, crate::SpecimenShape::Plate);
+        let detector = TermSpec::EnergyDispersive(EnergyDispersive::new(14.0));
+        energies.terms = vec![detector.build(&setup.phases).unwrap(), single];
+        let error = Model::new(&energies).err().unwrap().to_string();
+        assert!(error.contains("need a time-of-flight pattern"), "{error}");
     }
 
     #[test]

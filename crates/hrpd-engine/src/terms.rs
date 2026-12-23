@@ -248,6 +248,9 @@ pub enum TermSpec {
         /// [`Single::of_axis`]
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         of_axis: bool,
+        /// [`Single::with_pulse`]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pulse: bool,
     },
     /// [`MagneticLines::new`]
     MagneticLines {
@@ -353,9 +356,13 @@ impl TermSpec {
                 phase: index,
                 ref reflections,
                 of_axis,
+                pulse,
             } => {
-                let own = Single::new(index, phase(index)?, reflections)?;
-                Arc::new(if of_axis { own.of_axis() } else { own })
+                let mut own = Single::new(index, phase(index)?, reflections)?;
+                if of_axis {
+                    own = own.of_axis();
+                }
+                Arc::new(if pulse { own.with_pulse() } else { own })
             }
             Self::MagneticLines { phase: index } => {
                 Arc::new(MagneticLines::new(index, phase(index)?)?)
@@ -463,7 +470,7 @@ pub trait Term: Debug + Send + Sync {
         None
     }
 
-    /// The pulse of a time-of-flight source.
+    /// The pulse of a time-of-flight source, or what a term adds to its rates.
     fn tails(&self, _ray: &Ray, _values: &[f64]) -> Option<Tails> {
         None
     }
@@ -669,6 +676,7 @@ impl Terms {
         }
         if let Some(detector) = EnergyDispersive::of(setup) {
             EnergyDispersive::check(setup)?;
+            no_pulse(setup)?;
             let detector = Arc::new(EnergyDetector::new(&detector)?.over(ends)?);
             return Ok(Self::at_one_angle(setup, detector));
         }
@@ -679,6 +687,7 @@ impl Terms {
                     .into(),
             ));
         }
+        no_pulse(setup)?;
         let polarization = LorentzPolarization(match setup.radiation {
             Radiation::XRay { polarization } => polarization,
             Radiation::Neutron => 1.0,
@@ -946,14 +955,15 @@ impl Terms {
     }
 
     pub fn tails(&self, ray: &Ray, values: &[f64]) -> Option<Tails> {
-        let (_, place) = self.bank.as_ref()?;
-        let (bank, own) = &self.terms[*place];
-        let tails = bank.tails(ray, &values[own.clone()])?;
-        let [rise, fall, share] = [tails.rise, tails.fall, tails.share].map(|part| {
-            let mut whole = self.none();
-            whole.add(&part, own);
-            whole
-        });
+        self.bank()?.pulse()?;
+        let [mut rise, mut fall, mut share] = [(); 3].map(|()| self.none());
+        for (term, own) in &self.terms {
+            if let Some(tails) = term.tails(ray, &values[own.clone()]) {
+                rise.add(&tails.rise, own);
+                fall.add(&tails.fall, own);
+                share.add(&tails.share, own);
+            }
+        }
         Some(Tails { rise, fall, share })
     }
 
@@ -998,6 +1008,18 @@ impl Terms {
             lorentzian: self.settled(total.lorentzian),
         }
     }
+}
+
+fn no_pulse(setup: &Setup) -> Result<(), EngineError> {
+    let mut specs = setup.terms.iter().filter_map(|term| term.spec());
+    if specs.any(|spec| matches!(spec, TermSpec::Single { pulse: true, .. })) {
+        return Err(EngineError::Unsupported(
+            "the rise and the fall of the pulse of a single reflection need a time-of-flight \
+             pattern"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Per degree of 2θ, from per radian of θ.

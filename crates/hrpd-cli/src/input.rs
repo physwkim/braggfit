@@ -1474,6 +1474,9 @@ impl Input {
                 if instrument.is_bank() {
                     single = single.of_axis();
                 }
+                if instrument.time_of_flight.is_some() {
+                    single = single.with_pulse();
+                }
                 if !own.is_empty() {
                     terms.push(Arc::new(single));
                 }
@@ -2291,6 +2294,7 @@ mod tests {
             phase: 0,
             reflections: vec![[1, 1, 1]],
             of_axis: true,
+            pulse: true,
         };
         assert!(
             made.iter()
@@ -2641,6 +2645,7 @@ mod tests {
                 phase: 0,
                 reflections: vec![[1, 1, 1]],
                 of_axis: false,
+                pulse: false,
             },
             TermSpec::Extinction {
                 phase: 0,

@@ -238,8 +238,10 @@ still give a reflection a negative variance; that is an error too, and a fit sta
 `<phase>/variance_1_0_1` (deg², Gaussian) and `<phase>/lorentzian_1_0_1` (FWHM in degrees), which add to the widths and
 may be negative while the widths of the reflection in total are not, and `<phase>/shift_1_0_1` (degrees 2θ), up to 1°
 either way. In a time-of-flight pattern the three are in µs², µs and µs, in an energy-dispersive one in keV², keV and
-keV, and a positive shift is to the later time or the higher energy. They show what a rule has to describe. A reflection
-that only the magnetic structure of the phase has can be one of them; patterns of X-rays then go without it.
+keV, and a positive shift is to the later time or the higher energy. A time-of-flight pattern has `<phase>/rise_1_0_1`
+and `<phase>/fall_1_0_1` (1/µs) too, which add to the rates of the pulse; the sums must be positive. They show what a
+rule has to describe. A reflection that only the magnetic structure of the phase has can be one of them; patterns of
+X-rays then go without it.
 
 `extinction` divides |F|² by (1 + 0.001 X |F|² λ³ / sin 2θ)^½ with `model = "empirical"`. `model = "sabine"` is the
 formula of Sabine (1988), whose parameter is the squared path through a crystallite (µm²); it has not been compared with

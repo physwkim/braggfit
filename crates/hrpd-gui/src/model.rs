@@ -185,6 +185,9 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
         if matches!(axis, Axis::Time | Axis::Energy) {
             example["single"]["of_axis"] = json!(true);
         }
+        if axis == Axis::Time {
+            example["single"]["pulse"] = json!(true);
+        }
     }
     example
 }

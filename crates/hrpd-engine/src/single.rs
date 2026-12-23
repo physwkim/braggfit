@@ -6,19 +6,23 @@ use crate::harmonics::Metric;
 use crate::magnetic::MagneticModel;
 use crate::model::Phase;
 use crate::modulated::Waves;
-use crate::terms::{Effect, Parameter, Ray, Term, TermSpec, Widths};
+use crate::terms::{Effect, Parameter, Ray, Tails, Term, TermSpec, Widths};
 use crate::{EngineError, upstream};
 
 /// `<phase>/variance_h_k_l` (deg²) adds to the Gaussian variance of a reflection and its
 /// equivalents, `<phase>/lorentzian_h_k_l` (degrees) to its Lorentzian FWHM and
 /// `<phase>/shift_h_k_l` (degrees) to its 2θ. The widths may be negative as long as those of the
 /// reflection are not in total. With [`Single::of_axis`] all three are in the unit of the axis.
+/// With [`Single::with_pulse`] `<phase>/rise_h_k_l` and `<phase>/fall_h_k_l` (1/µs) add to the
+/// rates of the pulse, which have to stay positive in total.
 /// A reflection the space group extinguishes can be one of the magnetic structure.
 #[derive(Debug)]
 pub struct Single {
     spec: TermSpec,
     phase: usize,
     names: Vec<String>,
+    /// Those of the rates.
+    pulse: Vec<String>,
     /// Which of the chosen reflections one is.
     chosen: HashMap<[i32; 3], usize>,
     of_axis: bool,
@@ -54,9 +58,11 @@ impl Single {
                 phase: index,
                 reflections: reflections.to_vec(),
                 of_axis: false,
+                pulse: false,
             },
             phase: index,
             names,
+            pulse: Vec::new(),
             chosen,
             of_axis: false,
         })
@@ -72,15 +78,36 @@ impl Single {
         self
     }
 
+    /// With rates of the pulse too, in a pattern by time of flight.
+    #[must_use]
+    pub fn with_pulse(mut self) -> Self {
+        if let TermSpec::Single {
+            pulse, reflections, ..
+        } = &mut self.spec
+        {
+            *pulse = true;
+            let phase = self.names[0].split('/').next().unwrap_or_default();
+            let of = |[h, k, l]: &[i32; 3]| {
+                ["rise", "fall"].map(|what| format!("{phase}/{what}_{h}_{k}_{l}"))
+            };
+            self.pulse = reflections.iter().flat_map(of).collect();
+        }
+        self
+    }
+
+    fn place(&self, ray: &Ray) -> Option<usize> {
+        let found = self.chosen.get(&ray.whole()?)?;
+        (ray.phase == self.phase).then_some(*found)
+    }
+
     fn effect(&self, ray: &Ray, values: &[f64], which: usize) -> Option<Effect> {
-        let i = 3 * self
-            .chosen
-            .get(&ray.whole()?)
-            .filter(|_| ray.phase == self.phase)?
-            + which;
+        Some(Self::value(3 * self.place(ray)? + which, values))
+    }
+
+    fn value(i: usize, values: &[f64]) -> Effect {
         let mut effect = Effect::constant(values[i], values.len());
         effect.by_parameters[i] = 1.0;
-        Some(effect)
+        effect
     }
 }
 
@@ -98,6 +125,7 @@ impl Term for Single {
                 limits,
                 ..Parameter::new(name, 0.0)
             })
+            .chain(self.pulse.iter().map(|name| Parameter::new(name, 0.0)))
             .collect()
     }
 
@@ -113,6 +141,15 @@ impl Term for Single {
         Some(Widths {
             variance: self.effect(ray, values, 0)?,
             lorentzian: self.effect(ray, values, 1)?,
+        })
+    }
+
+    fn tails(&self, ray: &Ray, values: &[f64]) -> Option<Tails> {
+        let first = self.names.len() + 2 * self.place(ray)?;
+        (!self.pulse.is_empty()).then(|| Tails {
+            rise: Self::value(first, values),
+            fall: Self::value(first + 1, values),
+            share: Effect::constant(0.0, values.len()),
         })
     }
 }
