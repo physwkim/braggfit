@@ -187,9 +187,16 @@ impl Links {
         let is_term = |label: &str| {
             let coefficient = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
             ["march", "strain_mixing", "extinction", "b_overall"].contains(&label)
-                || ["size_", "shift_", "variance_", "lorentzian_"]
-                    .iter()
-                    .any(|p| label.starts_with(p))
+                || [
+                    "size_",
+                    "shift_",
+                    "variance_",
+                    "lorentzian_",
+                    "rise_",
+                    "fall_",
+                ]
+                .iter()
+                .any(|p| label.starts_with(p))
                 || ["s", "strain"]
                     .iter()
                     .any(|p| label.strip_prefix(p).is_some_and(coefficient))

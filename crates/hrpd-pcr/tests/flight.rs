@@ -279,45 +279,45 @@ fn single_reflections_of_a_bank_have_widths_in_time() {
     p.is("p1/Nickel_in_both/variance_2_0_0", 0.0);
     p.is("p2/Nickel_in_both/variance_1_1_1", 0.0);
     p.is("p2/Nickel_in_both/variance_2_0_0", 900.0);
-    let pulse = "900.0 0 0 0 0 0 0.02 0 0 0";
-    let text = with(&text, "900.0 0 0 0 0 0 0 0 0 0", pulse);
-    assert!(refusal(&text).contains("the rise and the fall"));
-    dropping(&text).is("p2/Nickel_in_both/variance_2_0_0", 900.0);
+    let pulse = "900.0 0 0 0 0 0 0.02 0 -0.01 0";
+    let p = project(&with(&text, "900.0 0 0 0 0 0 0 0 0 0", pulse));
+    p.is("p2/Nickel_in_both/rise_2_0_0", 0.02);
+    p.is("p2/Nickel_in_both/fall_2_0_0", -0.01);
+    p.is("p1/Nickel_in_both/rise_2_0_0", 0.0);
 }
 
 #[test]
-fn the_fall_has_a_term_in_1_over_d_squared() {
+fn the_pulse_and_the_variance_have_their_later_terms() {
     let mut text = BANKS.to_owned();
     for (old, new) in [
         (
             "    0.010000    0.000000    0.000000",
-            "    0.010000    0.000000   -0.002000",
+            "    0.010000    0.100000   -0.002000",
         ),
         (
             "      101.00        0.00        0.00        0.00",
-            "      101.00        0.00        0.00      141.00",
+            "      101.00        0.00      151.00      141.00",
         ),
-        ("      13    !", "      14    !"),
+        (
+            "        2.0000        0.0000        5.0000",
+            "        2.0000        9.0000        5.0000",
+        ),
+        ("      13    !", "      15    !"),
     ] {
         text = with(&text, old, new);
     }
     let p = project(&text);
-    p.is("p1/betaQ", -0.002);
-    assert!(p.is_free("p1/betaQ"));
-    p.is("p2/betaQ", 0.0);
+    for (name, value) in [("betaQ", -0.002), ("alphaQ", 0.1), ("sigma_times_d", 9.0)] {
+        p.is(&format!("p1/{name}"), value);
+        p.is(&format!("p2/{name}"), 0.0);
+    }
+    assert!(p.is_free("p1/betaQ") && p.is_free("p1/alphaQ"));
+    assert!(!p.is_free("p1/sigma_times_d"));
 }
 
 #[test]
 fn terms_without_a_counterpart_are_left_out_on_request() {
-    let sigma = "        2.0000        0.0000        5.0000";
-    let pulse = "    0.010000    0.000000    0.000000";
     for (old, new, item) in [
-        (
-            sigma,
-            "        2.0000        9.0000        5.0000",
-            "Sigma-Q",
-        ),
-        (pulse, "    0.010000    0.100000    0.000000", "alphQ"),
         (
             "   50.000        0.0000",
             "   50.000       -3.0000",
