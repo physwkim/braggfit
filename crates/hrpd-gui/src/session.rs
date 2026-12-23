@@ -9,7 +9,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hrpd_engine::{Experiment, Found, MapKind, Member, Params, Soft, State, Synthesis, Valences};
+use hrpd_engine::{
+    Coordination, Experiment, Found, MapKind, Member, Params, Soft, State, Synthesis, Valences,
+};
 use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{AskedSection, Cut, Drawn, density};
 use hrpd_mcp::plot::{Format, Plot, picture};
@@ -17,7 +19,7 @@ use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
-use hrpd_mcp::{restraints, valence};
+use hrpd_mcp::{polyhedra, restraints, valence};
 use hrpd_project::beside::{self, Seen};
 use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
@@ -58,6 +60,10 @@ pub enum Action {
     },
     /// Adds restraints to the present distances and angles.
     Restrain(Soft),
+    Polyhedra {
+        phase: Option<String>,
+        asked: Coordination,
+    },
     /// Of a phase, the charges and the pairs as [`hrpd_mcp::valence`] reads them.
     Valences {
         phase: Option<String>,
@@ -289,6 +295,7 @@ pub struct Place {
     pub opened: u64,
     pub server: Option<Serving>,
     pub geometry: Option<Arc<Geometry>>,
+    pub polyhedra: Option<Arc<polyhedra::Shown>>,
     pub valences: Option<Arc<valence::Summed>>,
     pub density: Option<Arc<Drawn>>,
     pub section: Option<Arc<Cut>>,
@@ -966,6 +973,10 @@ impl Worker {
                 let commands = vec![Command::SetRestraints(all)];
                 self.change(commands, self.caller_until(base, snapshot.revision))?;
             }
+            Action::Polyhedra { phase, asked } => {
+                let found = polyhedra::polyhedra(&self.project, None, phase.as_deref(), asked)?;
+                self.place(|place| place.polyhedra = Some(Arc::new(found)));
+            }
             Action::Valences {
                 phase,
                 charges,
@@ -1130,6 +1141,7 @@ impl Worker {
             place.stages = opened.stages;
             place.opened = revision;
             place.geometry = None;
+            place.polyhedra = None;
             place.valences = None;
             place.density = None;
             place.section = None;

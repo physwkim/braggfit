@@ -287,6 +287,7 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 | `density` | Fourier·차이·Patterson 지도의 봉우리 목록과 h k l 단면의 등고선 그림; 지도와 단면 파일은 `export` |
 | `reflections` | 반사 목록: 위치, 폭, 관측·계산 F², 겉보기 크기와 변형 |
 | `geometry` | 거리와 각도, 오차. 그대로 구속 조건으로 쓸 수 있음 |
+| `polyhedra` | 배위 다면체의 부피, 평균 거리, 왜곡, 원소 쌍별 거리 분포 |
 | `bond_valences` | 원자별 결합 원자가 합과 전체 불안정 지수. 매개변수 표는 사용자가 줌 |
 | `plot` | 지정한 각도 범위의 그림(PNG) |
 | `list_snapshots`, `compare`, `revert` | 기록 조회, 비교, 고른 상태로 되돌리기 |

@@ -1,5 +1,7 @@
 //! Distances and angles between atoms, their uncertainties, and what is known of them beforehand.
 
+pub(crate) mod polyhedra;
+
 use std::collections::BTreeMap;
 use std::fmt;
 

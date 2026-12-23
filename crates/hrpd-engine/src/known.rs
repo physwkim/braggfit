@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::experiment::Patterns;
 use crate::model::{Params, Phase, State};
+use crate::restraints::polyhedra::{Coordination, Polyhedra};
 use crate::restraints::{
     Covariance, Estimate, Quantity, Restrained, Restraint, Soft, around, volume,
 };
@@ -87,6 +88,12 @@ impl<'a> Known<'a> {
         }
         let names: Vec<_> = patterns.names().collect();
         self.members = if names.len() > 1 { names } else { Vec::new() };
+    }
+
+    fn with_atoms(&self, name: &str) -> Result<&Phase, EngineError> {
+        (self.phases.iter())
+            .find(|own| own.name == name && !own.atoms().is_empty())
+            .ok_or_else(|| unsupported(format!("no phase {name} with atoms")))
     }
 
     fn shared<'b>(&self, params: &'b Params) -> Shared<'b> {
@@ -361,6 +368,35 @@ pub fn restraints<'a>(
     Ok(all)
 }
 
+/// The coordination polyhedra of a phase, with esds of the means and volumes as [`geometry`] has
+/// them.
+pub fn polyhedra<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    covariance: Option<&Covariance>,
+    phase: &str,
+    asked: &Coordination,
+) -> Result<Polyhedra, EngineError> {
+    let patterns = patterns.into();
+    let mut known = Known::new(&patterns)?;
+    let now = known.resolve(params)?;
+    known.include_phases(&patterns);
+    let shared = known.shared(&now.params);
+    let own = known.with_atoms(phase)?;
+    let (mut found, slopes) = asked.find(own, &shared.params)?;
+    let esd = |by| -> Result<Option<f64>, EngineError> {
+        let slopes = now.gradient(&shared.original(by))?;
+        Ok(covariance.map(|own| own.esd(&now.free, &slopes)))
+    };
+    for (atom, (mean, volume)) in found.atoms.iter_mut().zip(slopes) {
+        atom.esd = esd(mean.by)?;
+        if let (Some(hull), Some(volume)) = (&mut atom.hull, volume) {
+            hull.esd = esd(volume.by)?;
+        }
+    }
+    Ok(found)
+}
+
 /// The bond valence sums of the atoms of a phase, with esds as [`geometry`] has them.
 pub fn valences<'a>(
     patterns: impl Into<Patterns<'a>>,
@@ -374,9 +410,7 @@ pub fn valences<'a>(
     let now = known.resolve(params)?;
     known.include_phases(&patterns);
     let shared = known.shared(&now.params);
-    let own = (known.phases.iter())
-        .find(|own| own.name == phase && !own.atoms().is_empty())
-        .ok_or_else(|| unsupported(format!("no phase {phase} with atoms")))?;
+    let own = known.with_atoms(phase)?;
     let (mut found, sums) = asked.sums(own, &shared.params)?;
     for (atom, sum) in found.atoms.iter_mut().zip(sums) {
         let slopes = now.gradient(&shared.original(sum.by))?;

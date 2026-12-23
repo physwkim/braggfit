@@ -331,6 +331,7 @@ fn the_tools_are_those_of_the_design() {
             "new_project",
             "open_project",
             "plot",
+            "polyhedra",
             "point_at",
             "redo",
             "refine",
@@ -1975,6 +1976,38 @@ fn a_phase_with_its_own_symmetry_is_shown_and_written_with_it() {
     assert_eq!(written.space_group().operations().len(), 2);
     let text = std::fs::read_to_string(path).unwrap();
     assert!(!text.contains("P 21 21 21"), "{text}");
+}
+
+#[test]
+fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
+    let shared = project(500, 20);
+    let place = Place::new("polyhedra", Some(shared.clone()));
+    let client = place.client();
+    let asked = json!({ "centre": "Pb", "corners": ["O"], "reach": 4.5 });
+    let told = client.call("polyhedra", asked).unwrap();
+    let wanted = hrpd_engine::Coordination {
+        centre: Some("Pb".into()),
+        corners: vec!["O".into()],
+        reach: 4.5,
+    };
+    let same = hrpd_mcp::polyhedra::polyhedra(&shared, None, Some("g"), wanted).unwrap();
+    assert_eq!(told, same.shown());
+    let found = client.call("geometry", json!({ "reach": 4.5 })).unwrap();
+    let listed: Vec<f64> = (found["found"].as_array().unwrap().iter())
+        .filter(|one| {
+            let of = one["of"].as_str().unwrap();
+            of.starts_with("g: Pb1 – O") && of.matches('–').count() == 1
+        })
+        .map(|one| one["value"].as_f64().unwrap())
+        .collect();
+    let corners = told["atoms"][0]["corners"].as_array().unwrap();
+    let own: Vec<f64> = (corners.iter())
+        .map(|corner| corner["length"].as_f64().unwrap())
+        .collect();
+    assert!(!own.is_empty());
+    assert_eq!(own, listed);
+    let refused = client.call("polyhedra", json!({ "centre": "Xe" }));
+    assert!(refused.unwrap_err().contains("no atom Xe"));
 }
 
 #[test]
@@ -4454,6 +4487,7 @@ fn every_command_has_a_tool() {
             "bond_valences",
             json!({ "charges": { "Pb": 2, "S": 6, "O": -2 }, "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] }),
         ),
+        ("polyhedra", "polyhedra", json!({ "centre": "Pb" })),
         ("reflections", "reflections", json!({ "pattern": "first" })),
         ("density", "density", json!({ "pattern": "first" })),
         (
@@ -4663,6 +4697,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "list_peaks",
         "list_snapshots",
         "plot",
+        "polyhedra",
         "point_at",
         "reflections",
         "representations",

@@ -74,7 +74,7 @@ pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{
-    Found, Volume, geometry, placed, resolve, restrained, restraints, valences, volumes,
+    Found, Volume, geometry, placed, polyhedra, resolve, restrained, restraints, valences, volumes,
 };
 pub use likelihood::{Counts, Maximum};
 pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
@@ -96,6 +96,9 @@ pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,
     lebail, parameters, rietveld, shared, sigma_of,
+};
+pub use restraints::polyhedra::{
+    Contacts, Coordination, Corner, Hull, Polyhedra, Polyhedron, Regularity,
 };
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint, Soft};
 pub use rigid::{Body, Internal, Link, Placed, Tls};

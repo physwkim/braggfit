@@ -423,6 +423,14 @@ fn every_command_has_a_widget() {
     screen.until("undone", |s| {
         s.session().view().snapshot.experiment.restraints.len() == before
     });
+    screen.reach("centre of the polyhedra");
+    screen.typed("centre of the polyhedra", "Pb");
+    screen.reach("Calculate polyhedra");
+    screen.click("Calculate polyhedra");
+    screen.until("polyhedra", |s| s.session().place().polyhedra.is_some());
+    reached.insert("polyhedra".into());
+    screen.settle();
+    screen.picture("polyhedra");
     let table = write("valences.cif", VALENCES);
     screen.pick(&table);
     screen.reach("Table of bond valences…");

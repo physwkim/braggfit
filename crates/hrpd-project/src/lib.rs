@@ -43,12 +43,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Covariance,
-    Debye, Density, EnergyDispersive, EngineError, Experiment, Extracted, FormFactor, Found,
-    Fraction, IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated,
-    Outcome, Param, Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
-    ScatteringLength, Setup, Shell, Soft, State, Status, Synthesis, TermSpec, Texture,
-    TimeOfFlight, Valences, Value, Weighting,
+    Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Coordination,
+    Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment, Extracted, FormFactor,
+    Found, Fraction, IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated,
+    Outcome, Param, Params, PeakShape, Phase, Polyhedra, RFactors, Radiation, Restrained,
+    Restraint, Sampling, ScatteringLength, Setup, Shell, Soft, State, Status, Synthesis, TermSpec,
+    Texture, TimeOfFlight, Valences, Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -625,6 +625,12 @@ pub enum Command {
         phase: String,
         asked: Box<Valences>,
     },
+    /// The coordination polyhedra of a phase; with esds where a fit ended.
+    Polyhedra {
+        revision: Option<u64>,
+        phase: String,
+        asked: Box<Coordination>,
+    },
     /// Starts a job. Until it ends the project refuses changes; it is changed by the result if
     /// this converges.
     Refine {
@@ -701,6 +707,10 @@ pub enum Reply {
     Valences {
         snapshot: Arc<Snapshot>,
         found: BondValences,
+    },
+    Polyhedra {
+        snapshot: Arc<Snapshot>,
+        found: Polyhedra,
     },
     Started(Arc<Job>),
     Job(JobStatus),
@@ -1228,6 +1238,21 @@ impl Project {
                     &asked,
                 )?;
                 Ok(Reply::Valences { snapshot, found })
+            }
+            Command::Polyhedra {
+                revision,
+                phase,
+                asked,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let found = hrpd_engine::polyhedra(
+                    &*snapshot.experiment,
+                    &snapshot.params,
+                    snapshot.covariance(),
+                    &phase,
+                    &asked,
+                )?;
+                Ok(Reply::Polyhedra { snapshot, found })
             }
             Command::Refine { method } => self.start(caller, job::Task::Refine(method)),
             Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),

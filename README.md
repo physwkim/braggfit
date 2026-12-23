@@ -532,6 +532,10 @@ each with its own χ². They need weights with a scale, so not `weighting = "uni
 value with these σ (0 leaves a kind out): one for all that symmetry makes the same, none for those that no position changes. Put the values you know
 from elsewhere in their place. Over MCP `geometry` gives them with `sigma_distances` and `sigma_angles`; in the window "Restrain
 to the present values" adds them to the model.
+`hrpd polyhedra lab6.h5 --centre Al --corners O --reach 2.2` gives the coordination polyhedron of each such atom: the volume of the
+convex hull and the mean distance with their esds, the distortion ⟨((d − d̄)/d̄)²⟩, how far the atom is from the middle of its corners, and for
+tetrahedra and octahedra the quadratic elongation and the variance of the angles; then the spread of the distances of each pair of
+elements. Over MCP it is `polyhedra`, in the window below the distances.
 `hrpd valences lab6.h5 --charges Pb=2,S=6,O=-2 --table bvparm.cif` gives the bond valence sum of every atom, s = exp((r0 − d)/b) over
 the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global instability index. `--charges` is for atoms
 whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table

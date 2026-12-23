@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind, Outcome,
-    Pair, Phase, RFactors, Radiation, Setup, Soft, State, Status, Synthesis, Texture, TimeOfFlight,
-    Valences,
+    Anomalous, Coordination, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind,
+    Outcome, Pair, Phase, RFactors, Radiation, Setup, Soft, State, Status, Synthesis, Texture,
+    TimeOfFlight, Valences,
 };
 use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::{AskedSection, density};
@@ -18,7 +18,7 @@ use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
-use hrpd_mcp::{restraints, valence};
+use hrpd_mcp::{polyhedra, restraints, valence};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
 use hrpd_project::{
@@ -105,6 +105,23 @@ enum Action {
         /// σ of the angles (degrees), 0 for none of them
         #[arg(long, default_value_t = restraints::ANGLES)]
         angles: f64,
+    },
+    /// List coordination polyhedra with volume and distortion, with esds when a saved project ends
+    /// in a fit.
+    Polyhedra {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Label or element of the atoms in the middle; every atom if left out
+        #[arg(long)]
+        centre: Option<String>,
+        /// Labels or elements of the corners, with commas; every neighbour if left out
+        #[arg(long, default_value = "", hide_default_value = true)]
+        corners: String,
+        /// Longest distance to a corner (Å), up to 5
+        #[arg(long, default_value_t = REACH)]
+        reach: f64,
     },
     /// List bond valence sums, with esds when a saved project ends in a fit.
     Valences {
@@ -949,6 +966,24 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             for restraint in restraints::made(&open(input)?.1, None, soft)? {
                 print!("{}", input::restraint(&restraint));
             }
+        }
+        Action::Polyhedra {
+            input,
+            phase,
+            centre,
+            corners,
+            reach,
+        } => {
+            let asked = Coordination {
+                centre: centre.clone(),
+                corners: polyhedra::names(corners),
+                reach: *reach,
+            };
+            let project = open(input)?.1;
+            print!(
+                "{}",
+                polyhedra::polyhedra(&project, None, phase.as_deref(), asked)?.text()
+            );
         }
         Action::Valences {
             input,

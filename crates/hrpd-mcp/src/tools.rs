@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, MapKind, Params, PeakShape,
-    Radiation, Sampling, ScatteringLength, Shell, Soft, State, Synthesis, TermSpec, Valences,
-    Weighting,
+    Amount, Anomalous, Coordination, FormFactor, Formula, Line, Listed, Listing, MapKind, Params,
+    PeakShape, Radiation, Sampling, ScatteringLength, Shell, Soft, State, Synthesis, TermSpec,
+    Valences, Weighting,
 };
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
@@ -36,6 +36,7 @@ use crate::magnetic;
 use crate::modulated;
 use crate::peaks::{self, EditPeaks, FindPeaks};
 use crate::plot::{Format, Plot, contours, picture};
+use crate::polyhedra;
 use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
@@ -733,6 +734,22 @@ struct Geometry {
     sigma_distances: Option<f64>,
     /// Degrees, the same for the angles.
     sigma_angles: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedPolyhedra {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    /// Label or element of the atoms in the middle; every atom if left out.
+    centre: Option<String>,
+    /// Labels or elements of the corners; every neighbour if left out.
+    #[serde(default)]
+    corners: Vec<String>,
+    /// The longest distance to a corner in Å, at most 5; 2.5 if left out.
+    reach: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2620,6 +2637,26 @@ impl Server {
                 "restraints": made.iter().map(restraints::text).collect::<Vec<_>>(),
                 "average_positions_of": modulated::phases(&snapshot),
             }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Coordination polyhedra of the atoms of a phase: corners, mean distance, distortion as the mean of ((d − mean)/mean)², distance of the atom from the middle of its corners, and volume of the convex hull; for a tetrahedron or an octahedron also the quadratic elongation, 1 when regular, and the variance of the angles in degrees². `contacts` has the spread of the distances between each pair of elements. Look at the distances first and choose `reach` in the gap after the first shell.",
+        annotations(read_only_hint = true)
+    )]
+    async fn polyhedra(
+        &self,
+        Parameters(asked): Parameters<AskedPolyhedra>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let wanted = Coordination {
+                centre: asked.centre,
+                corners: asked.corners,
+                reach: asked.reach.unwrap_or(REACH),
+            };
+            let (project, phase) = (server.project()?, asked.phase.as_deref());
+            answer(&polyhedra::polyhedra(&project, asked.revision, phase, wanted)?.shown())
         })
         .await
     }

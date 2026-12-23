@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use egui::{TextEdit, Ui};
-use hrpd_engine::{Anomalous, Body, Member, Phase, Radiation, Soft};
+use hrpd_engine::{Anomalous, Body, Coordination, Member, Phase, Radiation, Soft};
 use hrpd_mcp::view::{self, Form};
-use hrpd_mcp::{restraints, valence};
+use hrpd_mcp::{polyhedra, restraints, valence};
 use hrpd_project::Command;
 use serde_json::{Value, json};
 
@@ -27,6 +27,8 @@ pub struct Atoms {
     reach: String,
     /// σ of the restraints to be made: of distances (Å) and of angles (degrees).
     sigmas: [String; 2],
+    centre: String,
+    corners: String,
     /// Bond valence parameters.
     pub table: Option<PathBuf>,
     phase: String,
@@ -40,6 +42,8 @@ impl Default for Atoms {
             new_body: NewBody::default(),
             reach: cells::number(view::REACH),
             sigmas: [restraints::DISTANCES, restraints::ANGLES].map(cells::number),
+            centre: String::new(),
+            corners: String::new(),
             table: None,
             phase: String::new(),
             charges: String::new(),
@@ -157,7 +161,46 @@ impl Atoms {
             distances(ui, desk, geometry);
         }
         self.restrain(ui, desk, requests);
+        self.polyhedra(ui, desk, requests);
         self.valences(ui, desk, requests);
+    }
+
+    fn polyhedra(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        heading(ui, "Coordination polyhedra");
+        for (label, hint, text) in [
+            ("phase", "the only one", &mut self.phase),
+            ("centre", "every atom", &mut self.centre),
+            ("corners", "every neighbour", &mut self.corners),
+        ] {
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, label);
+                let field = TextEdit::singleline(text).hint_text(hint);
+                let response = ui.add(field.desired_width(120.0));
+                name(ui.ctx(), response.id, &format!("{label} of the polyhedra"));
+            });
+        }
+        let words = "atoms by label or element, up to the distance above";
+        ui.label(colored(words, desk.colors.muted));
+        if ui.button("Calculate polyhedra").clicked() {
+            match cells::parse_value(&self.reach) {
+                Ok(reach) => {
+                    let action = Action::Polyhedra {
+                        phase: filled(&self.phase),
+                        asked: Coordination {
+                            centre: filled(&self.centre),
+                            corners: polyhedra::names(&self.corners),
+                            reach,
+                        },
+                    };
+                    let now = desk.view.snapshot.revision;
+                    desk.session.send(action, now, Subject::Window);
+                }
+                Err(reason) => requests.push(Request::Refuse(reason)),
+            }
+        }
+        if let Some(shown) = &desk.session.place().polyhedra {
+            solids(ui, desk, shown);
+        }
     }
 
     /// Restraints to what is there now.
@@ -225,7 +268,7 @@ impl Atoms {
         });
         if ui.button("Calculate bond valence sums").clicked() {
             let action = Action::Valences {
-                phase: Some(self.phase.trim().to_owned()).filter(|phase| !phase.is_empty()),
+                phase: filled(&self.phase),
                 charges: self.charges.clone(),
                 pairs: self.pairs.clone(),
                 table: self.table.clone(),
@@ -244,6 +287,32 @@ fn is_of(ui: &mut Ui, desk: &Desk<'_>, of: u64) {
     if of != now {
         let text = format!("⚠ the project has changed since: it is at {now}");
         ui.label(colored(text, desk.colors.warning));
+    }
+}
+
+fn filled(text: &str) -> Option<String> {
+    Some(text.trim().to_owned()).filter(|text| !text.is_empty())
+}
+
+fn solids(ui: &mut Ui, desk: &Desk<'_>, shown: &polyhedra::Shown) {
+    let words = format!("of {} in snapshot {}", shown.found.phase, shown.revision);
+    ui.label(colored(words, desk.colors.muted));
+    is_of(ui, desk, shown.revision);
+    for own in &shown.found.atoms {
+        ui.label(format!("{} with {} corners", own.atom, own.corners.len()));
+        for line in polyhedra::measures(own) {
+            ui.label(colored(format!("   {line}"), desk.colors.muted));
+        }
+        egui::CollapsingHeader::new(format!("corners of {}", own.atom))
+            .id_salt(("polyhedron of", &own.atom))
+            .show(ui, |ui| {
+                for corner in &own.corners {
+                    ui.label(format!("{:.4} Å, {}", corner.length, corner.to));
+                }
+            });
+    }
+    for own in &shown.found.contacts {
+        ui.label(polyhedra::contact(own));
     }
 }
 
