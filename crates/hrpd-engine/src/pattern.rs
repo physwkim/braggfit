@@ -1746,17 +1746,46 @@ impl<'a> Model<'a> {
         Ok(new.collect())
     }
 
+    /// Refuses a table of a form factor that ends before a magnetic reflection inside the data.
+    fn check_magnetic_tables(
+        &self,
+        p: usize,
+        d: &[f64],
+        params: &Params,
+    ) -> Result<(), EngineError> {
+        let phase = &self.setup.phases[p];
+        if phase.magnetic_tables().is_empty() {
+            return Ok(());
+        }
+        let list = self.terms.list().is_some();
+        let mut seen = vec![list; d.len()];
+        if !list {
+            for l in 0..self.setup.lines.len() {
+                let inside = self.inside_by(p, l, params)?;
+                seen.iter_mut().zip(inside).for_each(|(a, b)| *a |= b);
+            }
+        }
+        let magnetic = d.iter().zip(seen).skip(self.phases[p].hkl.len());
+        let s = magnetic.filter(|(_, seen)| *seen).map(|(d, _)| 0.5 / d);
+        phase.check_magnetic_tables(&s.collect::<Vec<_>>())
+    }
+
     /// By reflection, whether its reference line lies inside the data.
     fn inside(&self, p: usize, params: &Params) -> Result<Vec<bool>, EngineError> {
+        self.inside_by(p, 0, params)
+    }
+
+    /// The same for line `l` of the radiation.
+    fn inside_by(&self, p: usize, l: usize, params: &Params) -> Result<Vec<bool>, EngineError> {
+        let line = self.lines(params)?[l];
         let x = &self.setup.data.two_theta;
         let inside = x[0]..=x[x.len() - 1];
         let values = self.values(params)?;
         let indices = self.indices(p, params)?;
         let (d, _) = spacing(&self.phases[p], &self.lattice_values(p, params)?, &indices)?;
         let cell = self.cell(p, params)?;
-        let line = self.lines(params)?[0];
         let observed = |(r, &d): (usize, &f64)| {
-            self.ray(p, (indices[r], self.kind(p, r)), cell, (0, line), d)
+            self.ray(p, (indices[r], self.kind(p, r)), cell, (l, line), d)
                 .and_then(|ray| self.place(ray, &values))
                 .is_some_and(|t| inside.contains(&t.position))
         };
@@ -2333,7 +2362,7 @@ impl<'a> Model<'a> {
             let satellites = &phase.satellites;
             let s: Vec<f64> = d[phase.hkl.len()..].iter().map(|d| 0.5 / d).collect();
             if self.setup.radiation == Radiation::Neutron {
-                self.setup.phases[p].check_magnetic_tables(&s)?;
+                self.check_magnetic_tables(p, d, params)?;
             }
             for (structure, set) in structures.iter_mut().zip(&phase.anomalous) {
                 let lengths = phase.amplitudes(&s, set)?;
@@ -5039,6 +5068,14 @@ mod tests {
                 );
             }
         }
+        // Lines outside the data send tails into them, but need no table of their own.
+        let x = &magnetic.data.two_theta;
+        let s = |angle: f64| (0.5 * angle).to_radians().sin() / magnetic.lines[0].wavelength;
+        let given = with_tables(
+            magnetic.clone(),
+            &[s(x[0]), s(0.5 * (x[0] + x[x.len() - 1])), s(x[x.len() - 1])],
+        );
+        check_setup(&given, &Intensities::Structure, true);
         // X-rays see no moments.
         let given = with_tables(modulated(X_RAYS), &knots[..3]);
         assert!(crate::calculate(&given, &initial_parameters(&given).unwrap()).is_ok());

@@ -148,7 +148,8 @@ pub enum MagneticCurve {
     /// Σ weight · ⟨j_order⟩.
     Integrals(Vec<RadialTerm>),
     /// Pairs of s = sin θ/λ (Å⁻¹) and the value there, with a natural cubic spline in s² through
-    /// them. They have to reach every magnetic reflection.
+    /// them. They have to reach every magnetic reflection inside the data; one outside, of which
+    /// the data see a tail alone, has the value at the end of the table.
     Table(Vec<[f64; 2]>),
 }
 
@@ -280,6 +281,9 @@ fn cubics(points: &[[f64; 2]]) -> Result<magnetic::FormFactor, EngineError> {
         ));
     }
     let bend = curvature(&squares, &values);
+    let first = (points[0][0] > 0.0).then_some((0.0, [values[0], 0.0, 0.0, 0.0]));
+    let last = points.len() - 1;
+    let last = (squares[last], [values[last], 0.0, 0.0, 0.0]);
     let pieces = (0..points.len() - 1).map(|i| {
         let step = squares[i + 1] - squares[i];
         let rise = (values[i + 1] - values[i]) / step;
@@ -287,12 +291,13 @@ fn cubics(points: &[[f64; 2]]) -> Result<magnetic::FormFactor, EngineError> {
         let third = (bend[i + 1] - bend[i]) / (6.0 * step);
         (squares[i], [values[i], slope, 0.5 * bend[i], third])
     });
+    let pieces = first.into_iter().chain(pieces).chain([last]);
     Ok(magnetic::FormFactor::Cubics(pieces.collect()))
 }
 
 impl Phase {
-    /// Refuses magnetic reflections at `s` (Å⁻¹) that a table of a form factor does not reach.
-    pub(crate) fn check_magnetic_tables(&self, s: &[f64]) -> Result<(), EngineError> {
+    /// The tables of form factors, each with the name of its atom.
+    pub(crate) fn magnetic_tables(&self) -> Vec<(&str, &[[f64; 2]])> {
         let mut factors: Vec<(&str, &MagneticFormFactor)> = Vec::new();
         match self.magnetic.as_ref().map(|magnetic| &magnetic.moments) {
             Some(Moments::Atoms(atoms)) => {
@@ -307,10 +312,18 @@ impl Phase {
             let moment = atom.moment.iter();
             factors.extend(moment.map(|moment| (&*atom.site, &moment.form_factor)));
         }
-        for (atom, factor) in factors {
-            let MagneticCurve::Table(points) = &factor.curve else {
-                continue;
-            };
+        let tables = factors
+            .into_iter()
+            .filter_map(|(atom, factor)| match &factor.curve {
+                MagneticCurve::Table(points) => Some((atom, &**points)),
+                _ => None,
+            });
+        tables.collect()
+    }
+
+    /// Refuses magnetic reflections at `s` (Å⁻¹) that a table of a form factor does not reach.
+    pub(crate) fn check_magnetic_tables(&self, s: &[f64]) -> Result<(), EngineError> {
+        for (atom, points) in self.magnetic_tables() {
             let reach = points[0][0]..=points[points.len() - 1][0];
             if let Some(s) = s.iter().find(|s| !reach.contains(s)) {
                 return Err(unsupported(format!(
