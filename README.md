@@ -454,7 +454,7 @@ weighted patterns stay those of the data. Neutron scattering lengths come from
 [periodictable](THIRD-PARTY-NOTICES.md); `lengths = { Li1 = -2.22 }` under `[[phase]]` sets them by atom (fm), and
 `Gd1 = [6.5, -13.82]` gives an absorber its imaginary part too, with either sign, for one wavelength. Nuclei with
 a resonance near thermal energies (Sm, Eu, Gd, Cd and some isotopes) are refused without one, except in a Le Bail
-fit; elements whose published lengths disagree are named in a warning with the value and its source. For neutrons
+fit; elements whose published lengths disagree are named in a note with the value and its source. For neutrons
 only the absorption by μR or μ that the input gives is corrected.
 
 A bank of a neutron time-of-flight instrument has times (µs) in place of angles and a calibration in place of a

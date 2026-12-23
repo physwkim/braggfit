@@ -1490,6 +1490,60 @@ fn scattering_lengths_are_those_of_the_project() {
     assert!(place.saved(&direct, "direct.json") == place.saved(&served, "served.json"));
 }
 
+/// Neutron data of the usual phase with `element` in the place of the lead.
+fn of_neutrons(element: &str) -> Project {
+    let mut setup = (project(600, 5).snapshot().experiment.patterns[0].setup).clone();
+    let cif = setup.phases[0].cif();
+    let cif = cif.replace("Pb1 Pb ", &format!("Pb1 {element} "));
+    setup.phases = vec![Phase::from_cif_text("g", cif.into()).unwrap()];
+    setup.radiation = Radiation::Neutron;
+    let project = Project::new(setup).unwrap();
+    let (name, state) = (
+        "g/scale".into(),
+        State::Free {
+            min: None,
+            max: None,
+        },
+    );
+    project.execute(Command::SetState { name, state }).unwrap();
+    project
+}
+
+#[test]
+fn a_disputed_length_is_a_note_and_no_problem() {
+    let project = of_neutrons("Ho");
+    let place = Place::new("length-disputed", Some(project.clone()));
+    let client = place.client();
+    let (job, status) = client.refine(project.snapshot().revision);
+    assert_eq!(status["state"], "converged", "{status}");
+    let result = client.call("get_result", json!({ "job": job })).unwrap();
+    assert_eq!(result["problems"], json!([]), "{result}");
+    assert_ne!(result["verdict"]["kind"], "problems", "{result}");
+    let text = "g/Pb1: the neutron scattering length of Ho is taken as";
+    assert_eq!(result["notes"].as_array().unwrap().len(), 1);
+    let note = result["notes"][0].as_str().unwrap();
+    assert!(note.starts_with(text), "{note}");
+
+    client
+        .call("export", json!({ "kind": "xye", "path": "a.xye" }))
+        .unwrap();
+    let folder = place.root.join("project");
+    std::fs::copy(folder.join("a.xye"), folder.join("b.xye")).unwrap();
+    let base = project.snapshot().revision;
+    let asked = json!({ "base_revision": base, "files": ["a.xye", "b.xye"] });
+    let job = client.call("run_sequence", asked).unwrap()["job"].clone();
+    let status = client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    let notes = |file: usize| status["files"][file]["notes"].to_string();
+    assert_eq!(
+        (
+            notes(0).matches(text).count(),
+            notes(1).matches(text).count()
+        ),
+        (1, 0),
+        "{status}"
+    );
+}
+
 fn ions() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-cli/tests/data/made_up_ions.txt")
 }

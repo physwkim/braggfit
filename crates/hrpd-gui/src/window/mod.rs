@@ -27,7 +27,7 @@ use egui::{
 };
 use hrpd_engine::{Amount, EnergyDispersive, ListFile, State, TimeOfFlight};
 use hrpd_mcp::Reader;
-use hrpd_mcp::view::{Axis, Grade};
+use hrpd_mcp::view::{Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
 use hrpd_project::groups::Group;
@@ -222,7 +222,7 @@ pub struct App {
     wish: Option<Leaving>,
     /// Asks what to do with changes that no file holds.
     asking: Option<Leaving>,
-    /// All problems are listed below the verdict.
+    /// All problems and notes are listed below the verdict.
     problems: bool,
     /// Goes on once the project is saved.
     after_save: Option<Leaving>,
@@ -913,7 +913,7 @@ impl App {
             let sign = if self.problems { "▾" } else { "▸" };
             let mut list = |ui: &mut Ui, text: &str, color| {
                 let link = ui.link(colored(format!("{text} {sign}"), color));
-                if link.on_hover_text("Lists all problems").clicked() {
+                if link.on_hover_text("Lists all problems and notes").clicked() {
                     self.problems = !self.problems;
                 }
             };
@@ -927,6 +927,10 @@ impl App {
             if let Some(count) = summary::count(judged) {
                 ui.label("·");
                 list(ui, &count, color);
+            }
+            if !judged.notes.is_empty() {
+                ui.label("·");
+                list(ui, &counted(judged.notes.len(), "note"), colors.muted);
             }
             let (rwp, chi2) = summary::values(judged);
             let language = self.settings.language;
@@ -943,6 +947,9 @@ impl App {
             }
             for problem in &judged.problems {
                 ui.label(format!("• {problem}"));
+            }
+            for note in &judged.notes {
+                ui.label(colored(format!("• {note}"), colors.muted));
             }
         }
     }

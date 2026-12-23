@@ -429,8 +429,12 @@ impl Search {
 
     fn found(&mut self, ui: &mut Ui, desk: &Desk<'_>, job: &JobStatus, found: &Found) {
         let colors = desk.colors;
-        for doubt in doubts(found) {
+        let (doubts, notes) = doubts(job, found);
+        for doubt in doubts {
             ui.label(colored(format!("⚠ {doubt}"), colors.warning));
+        }
+        for note in notes {
+            ui.label(colored(note, colors.muted));
         }
         let from = match &found.factors {
             None => format!("{} intensities of the list", found.observed),

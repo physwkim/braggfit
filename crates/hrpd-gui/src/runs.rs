@@ -29,7 +29,7 @@ pub fn rows(status: &JobStatus) -> Vec<FileRow> {
         let (accepted, fit, reason) = match &file.end {
             FileEnd::Accepted(fit) => (true, Some(fit), None),
             FileEnd::Rejected(fit) => {
-                let problems = view::problems(&fit.report);
+                let problems = view::problems(&fit.report, &status.snapshot.experiment);
                 let first = problems.into_iter().next();
                 (false, Some(fit), Some(first.unwrap_or("rejected".into())))
             }

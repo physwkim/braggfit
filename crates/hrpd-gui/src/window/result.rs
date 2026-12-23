@@ -209,14 +209,19 @@ fn problems(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
         &verdict.text,
         summary::color(verdict.kind, desk.colors),
     ));
-    if judged.problems.is_empty() {
-        return;
+    if !judged.problems.is_empty() {
+        heading(ui, "Problems");
+        if let Some(texts) = desk.notation.texts() {
+            ui.label(colored(texts, desk.colors.muted));
+        }
+        for problem in &judged.problems {
+            ui.label(colored(format!("⚠ {problem}"), desk.colors.critical));
+        }
     }
-    heading(ui, "Problems");
-    if let Some(texts) = desk.notation.texts() {
-        ui.label(colored(texts, desk.colors.muted));
+    if !judged.notes.is_empty() {
+        heading(ui, "Notes");
     }
-    for problem in &judged.problems {
-        ui.label(colored(format!("⚠ {problem}"), desk.colors.critical));
+    for note in &judged.notes {
+        ui.label(note);
     }
 }

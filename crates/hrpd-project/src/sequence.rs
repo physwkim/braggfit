@@ -17,6 +17,7 @@ use crate::azint::{self, Frames, Item};
 use crate::guard::guarded;
 use crate::job::End;
 use crate::nexus::{self, Data, Group};
+use crate::notes::sorted;
 use crate::{
     Method, ProjectError, Report, Snapshot, Tally, UNEXPLAINED, container, is_of_bank, refined,
     results, units,
@@ -269,6 +270,7 @@ impl Sequence {
                 let (from, own) = with_data(from, member, read)?;
                 notes = own;
                 let outcome = fit(&from).map_err(|error| error.to_string())?;
+                notes.extend(sorted(&outcome.warnings, &from.experiment).1);
                 Ok((from, outcome))
             });
             let end = match result {

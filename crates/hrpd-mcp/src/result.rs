@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::curves::{Curves, Region, worst_regions};
 use hrpd_project::axis::Axis;
+use hrpd_project::notes::sorted;
 pub use hrpd_project::numbers::number;
 use hrpd_project::numbers::with_esd;
 
@@ -23,6 +24,9 @@ pub struct Judged {
     pub converged: bool,
     /// Empty when none was found.
     pub problems: Vec<String>,
+    /// What the result rests on, where nothing is wrong and nothing is to be done.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Of a refinement that did not converge: what was freed last before it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub last_freed: Vec<String>,
@@ -201,8 +205,8 @@ fn not_converged(report: &Report) -> Option<String> {
     }
 }
 
-/// What speaks against a result, the gravest first.
-pub fn problems(report: &Report) -> Vec<String> {
+/// What speaks against a result of `experiment`, the gravest first.
+pub fn problems(report: &Report, experiment: &Experiment) -> Vec<String> {
     let mut found = Vec::new();
     if let Some(reason) = not_converged(report) {
         found.push(format!("not converged: {reason}; no snapshot was made"));
@@ -226,14 +230,15 @@ pub fn problems(report: &Report) -> Vec<String> {
             "large correlation, not told apart by the data: {a} and {b}"
         ));
     }
-    found.extend(report.warnings.iter().map(|w| format!("warning: {w}")));
+    let (warnings, _) = sorted(&report.warnings, experiment);
+    found.extend(warnings.iter().map(|w| format!("warning: {w}")));
     found
 }
 
 impl Judged {
     /// Of a refinement of `experiment`, with the problems that the report does not know of.
     pub fn new(report: &Report, experiment: &Experiment, more: Vec<String>) -> Self {
-        let mut problems = problems(report);
+        let mut problems = problems(report, experiment);
         problems.extend(more);
         let relative_weights = relative_weights(experiment);
         let values = report.values.iter().map(|value| Refined {
@@ -249,6 +254,7 @@ impl Judged {
             verdict: Verdict::new(report, problems.len(), relative_weights),
             converged: report.status == Status::Converged,
             problems,
+            notes: sorted(&report.warnings, experiment).1,
             last_freed: Vec::new(),
             relative_weights,
             method: None,
@@ -313,6 +319,9 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
     }
     for problem in &judged.problems {
         let _ = writeln!(text, "PROBLEM: {problem}");
+    }
+    for note in &judged.notes {
+        let _ = writeln!(text, "Note: {note}");
     }
     let _ = writeln!(text, "\n{}", factors(&judged.factors));
     if judged.relative_weights {
@@ -422,7 +431,7 @@ mod tests {
             "large correlation",
             "warning: w",
         ];
-        let found = problems(&report);
+        let found = problems(&report, &empty());
         assert_eq!(found.len(), expected.len(), "{found:?}");
         for (found, expected) in found.iter().zip(expected) {
             assert!(found.starts_with(expected), "{found}");

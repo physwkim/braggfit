@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use hrpd_engine::{Body, Experiment, Params, Phase, State};
+use hrpd_project::notes::sorted;
 use hrpd_project::search::{Candidate, Found};
 use hrpd_project::{End, JobStatus, Snapshot, Solved, guarded};
 use hrpd_search::Contact;
@@ -216,9 +217,10 @@ impl Search {
     }
 }
 
-/// What speaks against the best solution.
-pub fn doubts(found: &Found) -> Vec<String> {
-    let mut doubts = found.warnings.clone();
+/// What speaks against the best solution that the search of `status` found, and then what it rests
+/// on where nothing is wrong.
+pub fn doubts(status: &JobStatus, found: &Found) -> (Vec<String>, Vec<String>) {
+    let (mut doubts, notes) = sorted(&found.warnings, &status.snapshot.experiment);
     if (found.candidates.first()).is_some_and(|best| best.runs.len() < 2) {
         doubts.push(
             "a single run ended at the best solution, which may be a wrong one: search again with \
@@ -226,7 +228,7 @@ pub fn doubts(found: &Found) -> Vec<String> {
                 .into(),
         );
     }
-    doubts
+    (doubts, notes)
 }
 
 /// Adds what a search did so far, and what it found, to the `value` of its job.
@@ -238,7 +240,11 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
         value["lowest_cost"] = json!(costs.reduce(f64::min));
         return;
     };
-    value["problems"] = json!(doubts(found));
+    let (problems, notes) = doubts(status, found);
+    value["problems"] = json!(problems);
+    if !notes.is_empty() {
+        value["notes"] = json!(notes);
+    }
     value["le_bail"] = json!(found.factors.map(Factors::from));
     value["intensities"] = json!(found.observed);
     let solution = |(index, one): (usize, &Candidate)| {

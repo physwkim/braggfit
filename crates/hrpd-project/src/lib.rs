@@ -20,6 +20,7 @@ pub mod magnetic;
 pub mod mirror;
 pub mod moments;
 mod nexus;
+pub mod notes;
 pub mod numbers;
 mod results;
 pub mod search;
