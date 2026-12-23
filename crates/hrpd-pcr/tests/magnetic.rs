@@ -312,7 +312,11 @@ fn extracted(irf: i32) -> String {
 }
 
 fn beside_a_list(irf: i32, list: Option<&str>) -> Result<toml::Table, String> {
-    let pcr = Pcr::parse(&extracted(irf)).unwrap().pcr;
+    converted(&extracted(irf), list)
+}
+
+fn converted(text: &str, list: Option<&str>) -> Result<toml::Table, String> {
+    let pcr = Pcr::parse(text).unwrap().pcr;
     let intensities = list.map(|text| (2, text.to_owned()));
     let input = Input {
         intensities: intensities.into_iter().collect(),
@@ -321,6 +325,19 @@ fn beside_a_list(irf: i32, list: Option<&str>) -> Result<toml::Table, String> {
     convert_with(&pcr, &[input], &Options::default())
         .map(|made| made.files[0].1.parse().unwrap())
         .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect())
+}
+
+#[test]
+fn satellites_of_x_rays_are_extracted_too() {
+    let text = with(
+        &extracted(-1),
+        &[("\n   1   7   2   2", "\n   0   7   2   2")],
+    );
+    let project = converted(&text, None).unwrap_or_else(|reasons| panic!("{reasons}"));
+    assert!(project["instrument"].get("radiation").is_none());
+    let phase = &project["phase"][1];
+    assert_eq!(phase["lebail"].as_bool(), Some(true));
+    assert_eq!(phase["magnetic"]["waves"].to_string(), "[[0.0, 0.31, 0.0]]");
 }
 
 #[test]

@@ -1121,14 +1121,8 @@ pub fn satellites(
     log: &mut Log,
 ) -> Option<String> {
     let Member { phase, name, .. } = member;
-    let line = phase.control.line;
     if phase.waves.is_empty() {
         return Some(String::new());
-    }
-    if !setting.is_neutron() {
-        let reason = "satellites whose intensities are extracted, in a pattern of X-rays";
-        log.fatal(line, "Nvk", reason);
-        return None;
     }
     if let Some(superspace) = &phase.superspace {
         if let Some(other) = superspace.harmonics.iter().find(|n| n.item.abs() != 1) {
