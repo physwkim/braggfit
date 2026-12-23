@@ -509,6 +509,8 @@ pub(crate) struct MagneticModel {
     pub(crate) nuclear: bool,
     pub(crate) own: Vec<Own>,
     generators: Vec<Operation>,
+    /// Of the whole group.
+    pub(crate) rotations: Vec<[[i32; 3]; 3]>,
     /// Three per propagation vector, then the moment components or coefficients.
     pub(crate) waves: Vec<Tied>,
     raw: Vec<Raw>,
@@ -964,6 +966,7 @@ impl MagneticModel {
             nuclear: spec.nuclear,
             own: Vec::new(),
             generators,
+            rotations: members.iter().map(|m| m.rotation).collect(),
             waves: Vec::new(),
             raw: Vec::new(),
             turned: Vec::new(),

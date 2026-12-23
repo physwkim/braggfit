@@ -69,6 +69,15 @@ impl Cell {
         })
     }
 
+    pub fn inverse_spacing(&self, hkl: Vector) -> f64 {
+        let q = self.scattering(hkl);
+        dot(q, q).sqrt()
+    }
+
+    fn volume(&self) -> f64 {
+        dot(self.axes[0], cross(self.axes[1], self.axes[2]))
+    }
+
     /// Largest index of a reflection with d of `shortest`.
     fn reach(&self, shortest: f64) -> [i32; 3] {
         self.edges.map(|edge| (edge / shortest).ceil() as i32)
@@ -193,6 +202,39 @@ pub fn crystal(cell: &Cell, atoms: &[Atom], shortest: f64) -> Vec<Reflection> {
         found.push([inverse, square(&sum)]);
     });
     found
+}
+
+/// For a mean path of ℓ µm: Sabine, Acta Cryst. A44 (1988) 368, with
+/// e^(−x) (I₀ + I₁)(x) as the integral over 0..π of e^(x (cos t − 1)) (1 + cos t) / π.
+pub fn sabine(
+    cell: &Cell,
+    path_squared: f64,
+    wavelength: f64,
+) -> impl Fn(Reflection) -> f64 + use<> {
+    const STEPS: usize = 400;
+    let volume = cell.volume();
+    move |[inverse, square]| {
+        let s2 = (0.5 * wavelength * inverse).powi(2);
+        let x = (wavelength * 1e-5 * 1e4 / volume).powi(2) * square * path_squared;
+        let laue: f64 = (0..STEPS)
+            .map(|i| {
+                let c = (PI * (i as f64 + 0.5) / STEPS as f64).cos();
+                (x * (c - 1.0)).exp() * (1.0 + c) / STEPS as f64
+            })
+            .sum();
+        (1.0 - s2) * laue + s2 / (1.0 + x).sqrt()
+    }
+}
+
+/// The correction of SHELXL.
+pub fn empirical(x: f64, wavelength: f64) -> impl Fn(Reflection) -> f64 {
+    move |[inverse, square]| {
+        let sin = 0.5 * wavelength * inverse;
+        let sin_twice = 2.0 * sin * (1.0 - sin * sin).sqrt();
+        (1.0 + 0.001 * x * square * wavelength.powi(3) / sin_twice)
+            .sqrt()
+            .recip()
+    }
 }
 
 fn each(most: [i32; 3], mut visit: impl FnMut(Vector)) {

@@ -7,15 +7,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use direct::{Atom, Cell, Instrument, Reflection, Vector, Waving};
 use hrpd_engine::{
-    BasisVector, Capillary, Control, Experiment, FourierMoment, Harmonic, Line, Magnetic,
-    MagneticAtom, MagneticFormFactor, MagneticSite, Modulated, ModulatedAtom, ModulatedMoment,
-    Moments, Params, Period, Phase, RadialTerm, Radiation, Sampling, Setup, State, Status,
-    Weighting, initial_parameters, rietveld,
+    BasisVector, Capillary, Component, Control, Experiment, Extinction, ExtinctionModel,
+    FourierMoment, Harmonic, IntensityList, Line, ListKind, Magnetic, MagneticAtom,
+    MagneticFormFactor, MagneticSite, Modulated, ModulatedAtom, ModulatedMoment, Moments, Params,
+    Period, Phase, RadialTerm, Radiation, Sampling, Setup, State, Status, Term, TermSpec,
+    Weighting, calculate, initial_parameters, rietveld,
 };
 use hrpd_io::Pattern;
 use hrpd_magnetic::{Operation, SpaceGroup};
 
 mod direct;
+
+/// Model and parameter of the extinction.
+type Weak = (ExtinctionModel, f64);
 
 struct Case {
     experiment: Experiment,
@@ -100,6 +104,7 @@ impl Case {
         structure: &[(&'static str, f64)],
         [scale, cells]: [f64; 2],
         mu_r: Option<f64>,
+        extinction: Option<Weak>,
         at: impl Fn(f64) -> Vec<Reflection>,
     ) -> Self {
         let instrument = Instrument {
@@ -114,7 +119,26 @@ impl Case {
         };
         let two_theta: Vec<f64> = (0..=1100).map(|i| 10.0 + 0.1 * f64::from(i)).collect();
         // Tails of lines far beyond the data reach into them.
-        let counts = instrument.pattern(&at(0.5 * instrument.wavelength), &two_theta);
+        let mut reflections = at(0.5 * instrument.wavelength);
+        if let Some((model, value)) = extinction {
+            let cell = Cell::new(phase.cell());
+            let weak: Box<dyn Fn(Reflection) -> f64> = match model {
+                ExtinctionModel::Sabine => {
+                    Box::new(direct::sabine(&cell, value, instrument.wavelength))
+                }
+                _ => Box::new(direct::empirical(value, instrument.wavelength)),
+            };
+            for [inverse, square] in &mut reflections {
+                *square *= weak([*inverse, *square / (cells * cells)]);
+            }
+        }
+        let counts = instrument.pattern(&reflections, &two_theta);
+        let mut terms: Vec<Arc<dyn Term>> = Vec::new();
+        terms.extend(mu_r.map(|mu_r| Arc::new(Capillary::new(mu_r)) as _));
+        terms.extend(
+            extinction
+                .map(|(model, value)| Arc::new(Extinction::new(0, &phase, model, value)) as _),
+        );
         let experiment = Experiment::from(Setup {
             data: Arc::new(Pattern {
                 intensity: counts.clone(),
@@ -133,9 +157,7 @@ impl Case {
             background_parts: Vec::new(),
             background_filter: None,
             max_iterations: 200,
-            terms: (mu_r.iter())
-                .map(|&mu_r| Arc::new(Capillary::new(mu_r)) as _)
-                .collect(),
+            terms,
         });
         let mut truth = structure.to_vec();
         truth.extend([
@@ -152,6 +174,7 @@ impl Case {
             ("pattern/background/1", instrument.background[1]),
         ]);
         truth.extend(mu_r.map(|mu_r| ("pattern/muR", mu_r)));
+        truth.extend(extinction.map(|(_, value)| ("g/extinction", value)));
         Self {
             experiment,
             truth,
@@ -220,6 +243,7 @@ fn displaced(name: &str, truth: f64) -> f64 {
         "zero" => -0.02,
         "S_L" => 0.004,
         "muR" => 0.3,
+        "extinction" => 0.2 * truth,
         "0" | "1" => 10.0,
         _ if own.starts_with('m') => 0.3,
         _ => 0.004,
@@ -228,7 +252,7 @@ fn displaced(name: &str, truth: f64) -> f64 {
 
 /// Mn1 on a general position of P 2₁/c with k = (½, 0, 0), in the representation whose characters
 /// are −1 for the screw axis and 1 for the inversion.
-fn representation() -> Case {
+fn representation(extinction: Option<Weak>) -> Case {
     let parameters = [5.42, 6.13, 7.31, 90.0, 99.2, 90.0];
     let (metal, oxygen) = ([0.171, 0.112, 0.234], [0.412, 0.331, 0.108]);
     let (u, u_oxygen) = (0.006, 0.011);
@@ -352,9 +376,14 @@ fn representation() -> Case {
         ("g/m/c2", coefficients[1]),
         ("g/m/c3", coefficients[2]),
     ];
-    Case::new(phase, &structure, [0.15, 2.0], None, |shortest| {
-        direct::crystal(&doubled, &atoms, shortest)
-    })
+    Case::new(
+        phase,
+        &structure,
+        [0.15, 2.0],
+        None,
+        extinction,
+        |shortest| direct::crystal(&doubled, &atoms, shortest),
+    )
 }
 
 /// By Cramer's rule.
@@ -455,13 +484,13 @@ fn superspace() -> Case {
         ("g/Mn1/mz_c1", moment[1][2]),
         ("g/Mn1/my_s1", moment[2][1]),
     ];
-    Case::new(phase, &structure, [0.3, 1.0], None, |shortest| {
+    Case::new(phase, &structure, [0.3, 1.0], None, None, |shortest| {
         direct::modulated(&cell, wave, &atoms, 2, shortest)
     })
 }
 
 /// P 2₁/c′ in an absorbing cylinder, with the moment by its size and direction.
-fn absorbed() -> Case {
+fn absorbed(extinction: Option<Weak>) -> Case {
     let parameters = [5.71, 6.32, 7.05, 90.0, 102.4, 90.0];
     let cell = Cell::new(parameters);
     let (metal, oxygen) = ([0.151, 0.093, 0.262], [0.384, 0.342, 0.121]);
@@ -532,9 +561,62 @@ fn absorbed() -> Case {
         ("g/m/theta", theta),
         ("g/m/phi", phi),
     ];
-    Case::new(phase, &structure, [0.65, 1.0], Some(mu_r), |shortest| {
-        direct::crystal(&cell, &atoms, shortest)
-    })
+    Case::new(
+        phase,
+        &structure,
+        [0.65, 1.0],
+        Some(mu_r),
+        extinction,
+        |shortest| direct::crystal(&cell, &atoms, shortest),
+    )
+}
+
+/// The inversion alone, with time reversal, is left of the glide group: hkl and h-kl keep one
+/// nuclear |F|² but have different magnetic ones.
+fn low() -> (Phase, Cell, Vec<Atom>) {
+    let parameters = [5.71, 6.32, 7.05, 90.0, 102.4, 90.0];
+    let cell = Cell::new(parameters);
+    let (metal, oxygen) = ([0.151, 0.093, 0.262], [0.384, 0.342, 0.121]);
+    let moments = [[3.1, 2.4, -0.8], [0.6, 2.9, 3.5]];
+    let mut atoms = Vec::new();
+    for (i, operation) in monoclinic(1.0).into_iter().enumerate() {
+        let [x, y, z] = cell.cartesian(moments[i % 2]);
+        let sign = if i < 2 { 1.0 } else { -1.0 };
+        atoms.push(Atom {
+            position: operation.position(metal),
+            length: METAL,
+            u: 0.01,
+            moment: [sign * x, sign * y, sign * z],
+        });
+        atoms.push(Atom {
+            position: operation.position(oxygen),
+            length: OXYGEN,
+            u: 0.01,
+            moment: [0.0; 3],
+        });
+    }
+    let mut phase = phase(parameters, GLIDE, [metal, oxygen]);
+    let magnetic = |name: &str, image: &str, moment| MagneticAtom {
+        name: name.into(),
+        site: "Mn1".into(),
+        image: image.into(),
+        form_factor: form_factor(),
+        moments: vec![FourierMoment {
+            real: moment,
+            imaginary: [0.0; 3],
+        }],
+        spherical: false,
+    };
+    phase.magnetic = Some(Magnetic {
+        nuclear: true,
+        waves: vec![[0.0; 3]],
+        operations: vec!["-x,-y,-z,-1".into()],
+        moments: Moments::Atoms(vec![
+            magnetic("m", GLIDE[0], moments[0]),
+            magnetic("n", GLIDE[1], moments[1]),
+        ]),
+    });
+    (phase, cell, atoms)
 }
 
 /// Largest distance from the truth, in esds, of a fit to the exact pattern.
@@ -597,7 +679,110 @@ fn pulls_are_standard_normal(case: &Case) {
 
 #[test]
 fn a_representation_is_recovered() {
-    finds_the_truth(&representation());
+    finds_the_truth(&representation(None));
+}
+
+const WEAK: [Weak; 2] = [
+    (ExtinctionModel::Sabine, 60.0),
+    (ExtinctionModel::Empirical, 0.3),
+];
+
+#[test]
+fn extinction_acts_on_the_nuclear_and_the_magnetic_part_together() {
+    for weak in WEAK {
+        finds_the_truth(&absorbed(Some(weak)));
+    }
+}
+
+#[test]
+fn a_satellite_is_weakened_by_its_own_intensity() {
+    for weak in WEAK {
+        finds_the_truth(&representation(Some(weak)));
+    }
+}
+
+#[test]
+fn equivalents_of_different_magnetic_strength_are_weakened_apart() {
+    for weak in WEAK {
+        let (phase, cell, atoms) = low();
+        let case = Case::new(phase, &[], [0.65, 1.0], None, Some(weak), |shortest| {
+            direct::crystal(&cell, &atoms, shortest)
+        });
+        let setup = &case.experiment.patterns[0].setup;
+        let mut params = initial_parameters(&case.experiment).unwrap();
+        for &(name, value) in &case.truth {
+            params.get_mut(name).unwrap().value = value;
+        }
+        let ours = calculate(setup, &params).unwrap().calculated;
+        let highest = case.counts.iter().copied().fold(0.0, f64::max);
+        let off = (ours.iter().zip(&case.counts)).map(|(a, b)| (a - b).abs());
+        let worst = off.fold(0.0, f64::max) / highest;
+        println!("{weak:?}: {worst:.1e} of the highest point");
+        assert!(worst < 1.0e-5, "{weak:?}: {worst:.1e}");
+    }
+}
+
+#[test]
+fn a_line_of_a_list_is_weakened_as_in_a_pattern() {
+    let (phase, cell, atoms) = low();
+    let hkls = [[1, 1, 1], [1, 2, 0], [0, 1, 2], [2, 1, -1], [0, 2, 0]];
+    let observations = hkls.map(|hkl| {
+        vec![Component {
+            hkl,
+            ..Component::default()
+        }]
+    });
+    let list = TermSpec::Intensities(IntensityList {
+        kind: ListKind::Powder,
+        half_wavelength: false,
+        observations: Arc::new(observations.to_vec()),
+    });
+    let wavelength = 1.8;
+    let reflections = direct::crystal(&cell, &atoms, 1.0);
+    for (model, value) in WEAK {
+        let calculated = |value: f64| {
+            let setup = Setup {
+                data: Arc::new(Pattern {
+                    intensity: vec![1.0; hkls.len()],
+                    two_theta: (1..=hkls.len()).map(|n| n as f64).collect(),
+                    sigma: None,
+                }),
+                sampling: Sampling::Point,
+                weighting: Some(Weighting::Sqrt),
+                lines: vec![Line::sharp(wavelength)],
+                radiation: Radiation::Neutron,
+                axial: None,
+                radius_mm: None,
+                shape: None,
+                phases: vec![phase.clone()],
+                background_terms: 0,
+                background_parts: Vec::new(),
+                background_filter: None,
+                max_iterations: 100,
+                terms: vec![
+                    list.build(std::slice::from_ref(&phase)).unwrap(),
+                    Arc::new(Extinction::new(0, &phase, model, value)),
+                ],
+            };
+            let mut params = initial_parameters(&Experiment::from(setup.clone())).unwrap();
+            params.get_mut("g/scale").unwrap().value = 1.0;
+            calculate(&setup, &params).unwrap().calculated
+        };
+        let weak: Box<dyn Fn(Reflection) -> f64> = match model {
+            ExtinctionModel::Sabine => Box::new(direct::sabine(&cell, value, wavelength)),
+            _ => Box::new(direct::empirical(value, wavelength)),
+        };
+        for ((hkl, with), without) in hkls.iter().zip(calculated(value)).zip(calculated(0.0)) {
+            let inverse = cell.inverse_spacing(hkl.map(f64::from));
+            let own = (reflections.iter()).filter(|r| (r[0] - inverse).abs() < 1e-9);
+            let [all, left] = own.fold([0.0; 2], |[all, left], &r| {
+                [all + r[1], left + r[1] * weak(r)]
+            });
+            let wanted = left / all;
+            println!("{hkl:?} {wanted:.6} {:.6}", with / without);
+            assert!((with / without / wanted - 1.0).abs() < 1.0e-7, "{hkl:?}");
+        }
+    }
 }
 
 #[test]
@@ -607,13 +792,13 @@ fn a_superspace_structure_is_recovered() {
 
 #[test]
 fn an_absorbed_magnet_is_recovered() {
-    finds_the_truth(&absorbed());
+    finds_the_truth(&absorbed(None));
 }
 
 #[test]
 #[ignore = "slow: 64 refinements"]
 fn representation_pulls_are_standard_normal() {
-    pulls_are_standard_normal(&representation());
+    pulls_are_standard_normal(&representation(None));
 }
 
 #[test]
@@ -625,5 +810,5 @@ fn superspace_pulls_are_standard_normal() {
 #[test]
 #[ignore = "slow: 64 refinements"]
 fn absorbed_pulls_are_standard_normal() {
-    pulls_are_standard_normal(&absorbed());
+    pulls_are_standard_normal(&absorbed(None));
 }

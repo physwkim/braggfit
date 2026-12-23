@@ -6,7 +6,7 @@ mod integrated;
 pub(crate) use extracted::Areas;
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc as Shared, OnceLock};
 
 use hrpd_magnetic::Complex64;
@@ -192,8 +192,30 @@ struct PhaseModel {
     partial: Vec<[f64; 2]>,
     satellites: Vec<Satellite>,
     multiplicity: Vec<usize>,
+    /// By reflection; empty where nothing coincides.
+    arms: Vec<Vec<Arm>>,
     /// Position of this phase's first reflection among those of all phases.
     first: usize,
+}
+
+/// Those of the equivalents of a reflection that come with the same other one: a nuclear and a
+/// magnetic reflection with k = 0 are one ray, which extinction weakens by the sum of their |F|².
+#[derive(Clone, Copy, Debug)]
+struct Arm {
+    /// Of the equivalents.
+    share: f64,
+    other: Option<usize>,
+    /// Of the one with fewer equivalents.
+    hkl: [f64; 3],
+}
+
+/// A reflection after extinction.
+struct Weakened {
+    factor: Effect,
+    /// [`Peaks::gain`]
+    gain: f64,
+    /// [`Peaks::others`]
+    others: Vec<(usize, f64)>,
 }
 
 /// What one unit cell of a phase holds.
@@ -518,6 +540,9 @@ struct Peaks {
     strength: Vec<f64>,
     /// Relative change of the intensity per relative change of |F|², at constant factor.
     gain: Vec<f64>,
+    /// Relative change of the intensity by the strength of other reflections of the phase, times
+    /// the own one.
+    others: Vec<Vec<(usize, f64)>>,
     /// One per phase.
     scale: Vec<f64>,
     /// Of the Bragg angle 2θ (degrees).
@@ -769,8 +794,23 @@ impl PhaseModel {
             partial: Vec::new(),
             satellites: Vec::new(),
             multiplicity: Vec::new(),
+            arms: Vec::new(),
             first: 0,
         })
+    }
+}
+
+impl Arm {
+    /// Adds what comes alone, unless all does.
+    fn complete(arms: &mut Vec<Self>, hkl: [f64; 3]) {
+        let rest = 1.0 - arms.iter().map(|arm| arm.share).sum::<f64>();
+        if !arms.is_empty() && rest > 1.0e-9 {
+            arms.push(Self {
+                share: rest,
+                other: None,
+                hkl,
+            });
+        }
     }
 }
 
@@ -1498,8 +1538,61 @@ impl<'a> Model<'a> {
                 let listed = model.hkl.iter().map(|&hkl| fixed.get(hkl));
                 model.listed = listed.collect::<Result<_, _>>()?;
             }
+            self.phases[p].arms = self.arms(p, params)?;
         }
         Ok(())
+    }
+
+    fn arms(&self, p: usize, params: &Params) -> Result<Vec<Vec<Arm>>, EngineError> {
+        let phase = &self.phases[p];
+        let Some(Waves::Magnetic(waves)) = &phase.waves else {
+            return Ok(Vec::new());
+        };
+        let indices = phase.indices(&self.own(p, params)?);
+        let whole = |q: [f64; 3]| {
+            let near = q.map(f64::round);
+            let is_whole = (0..3).all(|i| (q[i] - near[i]).abs() < 1.0e-6);
+            is_whole.then(|| near.map(|v| v as i32))
+        };
+        let equivalents = |hkl: [i32; 3], rotations: &[[[i32; 3]; 3]]| -> HashSet<[i32; 3]> {
+            let turned = rotations.iter().flat_map(|r| {
+                let one: [i32; 3] = std::array::from_fn(|j| (0..3).map(|i| hkl[i] * r[i][j]).sum());
+                [one, one.map(|v| -v)]
+            });
+            turned.collect()
+        };
+        let own = phase.lattice.space_group().rotations();
+        let mut nuclear = HashMap::new();
+        for (n, &hkl) in phase.hkl.iter().enumerate() {
+            nuclear.extend(equivalents(hkl, own).into_iter().map(|hkl| (hkl, n)));
+        }
+        let mut arms = vec![Vec::new(); phase.count()];
+        for i in phase.hkl.len()..phase.count() {
+            let Some(hkl) = whole(indices[i]) else {
+                continue;
+            };
+            let mut both: BTreeMap<usize, f64> = BTreeMap::new();
+            for hkl in equivalents(hkl, &waves.rotations) {
+                if let Some(&n) = nuclear.get(&hkl) {
+                    *both.entry(n).or_default() += 1.0;
+                }
+            }
+            for (n, count) in both {
+                let [of_n, of_i] = [n, i].map(|r| phase.multiplicity[r] as f64);
+                let hkl = indices[if of_n < of_i { n } else { i }];
+                for (r, other, of) in [(n, i, of_n), (i, n, of_i)] {
+                    arms[r].push(Arm {
+                        share: count / of,
+                        other: Some(other),
+                        hkl,
+                    });
+                }
+            }
+        }
+        for (arms, hkl) in arms.iter_mut().zip(indices) {
+            Arm::complete(arms, hkl);
+        }
+        Ok(arms)
     }
 
     /// Keep the marked reflections, one list per phase.
@@ -1514,6 +1607,13 @@ impl<'a> Model<'a> {
             only(&mut phase.hkl, nuclear);
             only(&mut phase.satellites, satellites);
             only(&mut phase.multiplicity, keep);
+            if !phase.arms.is_empty() {
+                only(&mut phase.arms, keep);
+                let place = |r: usize| keep[..r].iter().filter(|kept| **kept).count();
+                for arm in phase.arms.iter_mut().flatten() {
+                    arm.other = arm.other.filter(|&r| keep[r]).map(place);
+                }
+            }
             if phase.fixed.is_some() {
                 only(&mut phase.listed, keep);
             }
@@ -1548,7 +1648,7 @@ impl<'a> Model<'a> {
         let step = |distance: f64| (distance / least).log2().ceil().max(0.0) as usize;
         let groups = Groups::of(self.setup, limit);
         let mut margin = least;
-        let keep: Vec<Vec<bool>> = loop {
+        let mut keep: Vec<Vec<bool>> = loop {
             let (lines, high) = self.edge(params, margin)?;
             self.generate(params, (&lines, high))?;
             let outside = self.outside(params, &groups, step)?;
@@ -1568,6 +1668,13 @@ impl<'a> Model<'a> {
             }
             margin = (2.0 * margin).min(most);
         };
+        for (phase, keep) in self.phases.iter().zip(&mut keep) {
+            let kept = keep.clone();
+            for (arms, _) in phase.arms.iter().zip(kept).filter(|(_, kept)| *kept) {
+                let others = arms.iter().filter_map(|arm| arm.other);
+                others.for_each(|other| keep[other] = true);
+            }
+        }
         self.retain(&keep);
         for p in 0..self.phases.len() {
             if self.phases[p].fixed.is_none() {
@@ -1633,7 +1740,7 @@ impl<'a> Model<'a> {
             });
             images.max()
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let both = phase.indices(&own).into_iter().zip(phase.indices(&moved));
         let new = both.map(|(now, then)| seen.insert((key(now), key(then))));
         Ok(new.collect())
@@ -1780,7 +1887,8 @@ impl<'a> Model<'a> {
                         true => self.terms.unit(),
                         false => {
                             let factor = self.terms.intensity(&ray, &at.terms);
-                            self.extinguish(factor, &ray, strength(l)[r], r, &at).0
+                            let arms = self.phases[p].arms.get(r).map_or(&[][..], Vec::as_slice);
+                            (self.extinguish(factor, &ray, (r, arms), strength(l), &at)).factor
                         }
                     };
                     let area = scale * line.weight / reference.weight
@@ -2438,21 +2546,56 @@ impl<'a> Model<'a> {
         })
     }
 
-    /// [`Terms::extinguish`] for a reflection of this multiplicity × |F|².
+    /// `strengths` are multiplicity × |F|² of the reflections of the phase, of which this is `r`.
     fn extinguish(
         &self,
         factor: Effect,
         ray: &Ray,
-        strength: f64,
-        r: usize,
+        (r, arms): (usize, &[Arm]),
+        strengths: &[f64],
         at: &Values,
-    ) -> (Effect, f64) {
-        let square = strength / self.phases[ray.phase].multiplicity[r] as f64;
+    ) -> Weakened {
         let unit = match self.setup.radiation {
             Radiation::XRay { .. } => ELECTRON,
             Radiation::Neutron => FEMTOMETRE,
         };
-        (self.terms).extinguish(factor, ray, square, unit, &at.terms)
+        let multiplicity = |r: usize| self.phases[ray.phase].multiplicity[r] as f64;
+        let square = strengths[r] / multiplicity(r);
+        if arms.is_empty() || !self.terms.extinguishes(ray, &at.terms) {
+            let (factor, slope) = (self.terms).extinguish(factor, ray, square, unit, &at.terms);
+            return Weakened {
+                factor,
+                gain: 1.0 + square * slope,
+                others: Vec::new(),
+            };
+        }
+        let mut total = Effect::constant(0.0, at.terms.len());
+        let mut slopes = Vec::new();
+        for arm in arms {
+            let ray = Ray {
+                hkl: arm.hkl,
+                ..ray.clone()
+            };
+            let with = arm.other.map_or(0.0, |r| strengths[r] / multiplicity(r));
+            let (own, slope) =
+                (self.terms).extinguish(factor.clone(), &ray, square + with, unit, &at.terms);
+            slopes.push((arm.other, arm.share * own.value * slope));
+            total.add(&own.scaled(arm.share), &(0..at.terms.len()));
+        }
+        let relative = |slope: f64| match total.value == 0.0 {
+            true => 0.0,
+            false => slope / total.value,
+        };
+        let all: f64 = slopes.iter().map(|(_, slope)| slope).sum();
+        let others = slopes.iter().filter_map(|&(other, slope)| {
+            let other = other?;
+            Some((other, strengths[r] * relative(slope) / multiplicity(other)))
+        });
+        Weakened {
+            gain: 1.0 + square * relative(all),
+            others: others.collect(),
+            factor: total,
+        }
     }
 
     fn peaks(
@@ -2521,9 +2664,22 @@ impl<'a> Model<'a> {
                         Intensities::Structure => structures[p][self.phases[p].set[l]].intensity[r],
                         Intensities::Extracted(values) => values[self.phases[p].first + r],
                     };
-                    let (factor, gain) = match areas {
-                        false => self.extinguish(factor, &ray, strength, r, &at),
-                        true => (factor, 1.0),
+                    let Weakened {
+                        factor,
+                        gain,
+                        others,
+                    } = match intensities {
+                        Intensities::Structure if !areas => {
+                            let phase = &self.phases[p];
+                            let arms = phase.arms.get(r).map_or(&[][..], Vec::as_slice);
+                            let strengths = &structures[p][phase.set[l]].intensity;
+                            self.extinguish(factor, &ray, (r, arms), strengths, &at)
+                        }
+                        _ => Weakened {
+                            factor,
+                            gain: 1.0,
+                            others: Vec::new(),
+                        },
                     };
                     let layers = match self.terms.depth(&ray, &at.terms) {
                         None => vec![(factor, shift)],
@@ -2551,6 +2707,7 @@ impl<'a> Model<'a> {
                         peaks.intensity.push(scale * factor.value * strength);
                         peaks.strength.push(strength);
                         peaks.gain.push(gain);
+                        peaks.others.push(others.clone());
                         peaks.set.push(self.phases[p].set[l]);
                         peaks.owner.push((p, r));
                         peaks.ray.push(ray.clone());
@@ -3177,6 +3334,14 @@ impl<'a> Model<'a> {
                 _ => 0.0,
             }
         };
+        // Of the intensity at constant factor, relative to it, from those of |F|² (times
+        // multiplicity).
+        let answer = |peak: usize, r: usize, by: &dyn Fn(usize) -> f64| -> f64 {
+            let others = peaks.others[peak].iter();
+            others.fold(peaks.gain[peak] * by(r), |sum, &(other, slope)| {
+                sum + slope * by(other)
+            })
+        };
         let accumulate = |of: usize, chain: &dyn Fn(usize, usize, usize) -> [f64; LOCAL]| {
             let mut values = vec![0.0; points];
             for (peak, &(p, r)) in peaks.owner.iter().enumerate() {
@@ -3254,7 +3419,7 @@ impl<'a> Model<'a> {
                         let d_spacing = d_spacings[p][r * independent + j];
                         // The cell enters |F|² only through sin θ/λ = 1/(2d), via f and the
                         // displacement factor.
-                        let structure = match intensities {
+                        let structure = |r: usize| match intensities {
                             Intensities::Structure => (0..6)
                                 .map(|c| {
                                     lattice_jacobians[p][c * independent + j]
@@ -3273,7 +3438,7 @@ impl<'a> Model<'a> {
                         [
                             peaks.scale[p]
                                 * (d_factor * peaks.strength[peak]
-                                    + factor.value * peaks.gain[peak] * structure),
+                                    + factor.value * answer(peak, r, &structure)),
                             d_bragg * (1.0 + shift.by_two_theta)
                                 + shift.by_wavelength * d_wave
                                 + by_lattice(&shift.by_cell, p, j),
@@ -3292,11 +3457,11 @@ impl<'a> Model<'a> {
                         let d_factor = factor.value * turn.factor
                             + factor.by_two_theta * d_bragg
                             + factor.by_wavelength * d_wave;
-                        let structure = structural(peak, p, r, slot);
+                        let structure = |r: usize| structural(peak, p, r, slot);
                         [
                             peaks.scale[p]
                                 * (d_factor * peaks.strength[peak]
-                                    + factor.value * peaks.gain[peak] * structure),
+                                    + factor.value * answer(peak, r, &structure)),
                             d_bragg * (1.0 + shift.by_two_theta)
                                 + shift.by_wavelength * d_wave
                                 + turn.shift,
@@ -3310,21 +3475,25 @@ impl<'a> Model<'a> {
                 | Slot::Occupancy(p, _)
                 | Slot::UIso(p, _)
                 | Slot::UAniso(p, ..) => accumulate(p, &|peak, p, r| {
-                    let factor = peaks.scale[p] * peaks.factor[peak].value * peaks.gain[peak];
-                    [factor * structural(peak, p, r, slot), 0.0, 0.0]
+                    let factor = peaks.scale[p] * peaks.factor[peak].value;
+                    let structure = |r: usize| structural(peak, p, r, slot);
+                    [factor * answer(peak, r, &structure), 0.0, 0.0]
                 }),
                 Slot::Moment(p, _) => {
-                    let factor =
-                        |peak: usize| peaks.scale[p] * peaks.factor[peak].value * peaks.gain[peak];
-                    let values = accumulate(p, &|peak, p, r| {
-                        [factor(peak) * structural(peak, p, r, slot), 0.0, 0.0]
-                    });
+                    let slope = |peak: usize, p: usize, r: usize| {
+                        let structure = |r: usize| structural(peak, p, r, slot);
+                        peaks.scale[p] * peaks.factor[peak].value * answer(peak, r, &structure)
+                    };
+                    let values = accumulate(p, &|peak, p, r| [slope(peak, p, r), 0.0, 0.0]);
                     // An angle that a powder does not tell leaves the rounding of what cancels,
                     // and the refinement would follow it.
                     let parts = accumulate(p, &|peak, p, r| {
                         let whole = peaks.scale[p] * peaks.factor[peak].value;
-                        let slope = factor(peak) * structural(peak, p, r, slot);
-                        [slope.abs() + (whole * peaks.strength[peak]).abs(), 0.0, 0.0]
+                        [
+                            slope(peak, p, r).abs() + (whole * peaks.strength[peak]).abs(),
+                            0.0,
+                            0.0,
+                        ]
                     });
                     let largest =
                         |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
@@ -4532,6 +4701,28 @@ mod tests {
             let top = |y: &[f64]| y.iter().fold(0.0f64, |m, v| m.max(*v));
             let left = top(&with) / top(&without);
             assert!((0.2..0.95).contains(&left), "{model:?} {start}: {left}");
+            check_setup(&setup, &Intensities::Structure, true);
+        }
+    }
+
+    #[test]
+    fn extinction_of_coinciding_lines_of_their_own_widths_has_its_derivatives() {
+        for (model, start) in [
+            (ExtinctionModel::Sabine, 1.0e4),
+            (ExtinctionModel::Empirical, 0.02),
+        ] {
+            let mut setup = directional(&[[0.0; 3]], true);
+            let phase = &setup.phases[0];
+            let widths = crate::MagneticLines::new(0, phase).unwrap();
+            let extinction = Extinction::new(0, phase, model, start);
+            setup.terms.push(Arc::new(widths));
+            setup.terms.push(Arc::new(extinction));
+            let params = started(&setup);
+            let phase = &(Model::new(&setup).unwrap())
+                .with_reflections(&params)
+                .unwrap()
+                .phases[0];
+            assert!(phase.arms.iter().any(|arms| arms.len() > 1));
             check_setup(&setup, &Intensities::Structure, true);
         }
     }

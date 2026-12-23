@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::{Model, Peaks, Structure, listed, spacing, value};
+use super::{Arm, Model, Peaks, Structure, Weakened, listed, spacing, value};
 use crate::list::{Component, ListKind};
 use crate::model::Params;
 use crate::modulated::{Satellite, Waves};
 use crate::terms::{Effect, Widths};
-use crate::{ELECTRON, EngineError, FEMTOMETRE, Period, Radiation, unsupported};
+use crate::{EngineError, Period, unsupported};
 
 /// A [`Component`], with what the phase has for it.
 #[derive(Clone, Debug)]
@@ -15,7 +15,6 @@ pub(super) struct Part {
     component: Component,
     /// Of the nuclear or main reflection, and of the satellites that come with it.
     rows: Vec<usize>,
-    multiplicity: f64,
     /// At the place of `component`, by λ/2.
     is_half: bool,
 }
@@ -24,7 +23,7 @@ pub(super) struct Part {
 type Key = ([i32; 3], usize, i32, u32, [u64; 2]);
 
 /// What a [`Part`] is made of before the number of main reflections is known.
-type Found = (Component, Vec<(usize, usize)>, f64, bool);
+type Found = (Component, Vec<(usize, usize)>, bool);
 
 impl Model<'_> {
     pub(crate) fn is_list(&self) -> bool {
@@ -56,21 +55,20 @@ impl Model<'_> {
         for &number in &self.setup.data.two_theta {
             let mut own = Vec::new();
             for &component in list.components(number)? {
-                let (keys, multiplicity) = self.keys(&component, list.kind, params)?;
-                let keys = keys.into_iter();
+                let keys = self.keys(&component, list.kind, params)?.into_iter();
                 let rows: Vec<_> = keys
                     .map(|(kind, key)| row(component.phase, kind, key))
                     .collect();
-                own.push((component, rows, multiplicity, false));
+                own.push((component, rows, false));
                 if !list.half_wavelength {
                     continue;
                 }
                 if let Some(twice) = self.twice(&component, params)? {
-                    let (keys, multiplicity) = self.keys(&twice, list.kind, params)?;
+                    let keys = self.keys(&twice, list.kind, params)?;
                     let rows: Vec<_> = (keys.into_iter())
                         .map(|(kind, key)| row(twice.phase, kind, key))
                         .collect();
-                    own.push((component, rows, multiplicity, true));
+                    own.push((component, rows, true));
                 }
             }
             parts.push(own);
@@ -99,18 +97,17 @@ impl Model<'_> {
             first += phase.count();
             if phase.waves.is_none() {
                 let own = parts.iter().flatten();
-                let own = own.filter(|(component, .., is_half)| component.phase == p && !is_half);
+                let own = own.filter(|(component, _, is_half)| component.phase == p && !is_half);
                 let own: BTreeSet<_> = own.map(|(component, ..)| component.hkl).collect();
                 self.note_absent(p, &own)?;
             }
         }
         let phases = &self.phases;
-        let part = |(component, rows, multiplicity, is_half): Found| Part {
+        let part = |(component, rows, is_half): Found| Part {
             component,
             rows: (rows.into_iter())
                 .map(|(kind, place)| kind * phases[component.phase].hkl.len() + place)
                 .collect(),
-            multiplicity,
             is_half,
         };
         self.observed = (parts.into_iter())
@@ -204,14 +201,13 @@ impl Model<'_> {
         Ok(())
     }
 
-    /// What a component is made of: whether each is a satellite, and which; and the number of
-    /// reflections in it.
+    /// What a component is made of: whether each is a satellite, and which.
     fn keys(
         &self,
         component: &Component,
         kind: ListKind,
         params: &Params,
-    ) -> Result<(Vec<(usize, Key)>, f64), EngineError> {
+    ) -> Result<Vec<(usize, Key)>, EngineError> {
         let p = component.phase;
         let phase = &self.phases[p];
         let name = &self.setup.phases[p].name;
@@ -279,7 +275,7 @@ impl Model<'_> {
         if let Some(count) = (component.multiplicity).or((kind == ListKind::Crystal).then_some(1)) {
             let main = is_main.then_some((0, (hkl, 0, 0, count, partial)));
             let others = satellites.iter().map(|&own| (1, key(hkl, own, count)));
-            return Ok((main.into_iter().chain(others).collect(), f64::from(count)));
+            return Ok(main.into_iter().chain(others).collect());
         }
         let images = |q: [f64; 3]| {
             let rotations = phase.lattice.space_group().rotations();
@@ -298,11 +294,9 @@ impl Model<'_> {
             all
         };
         let mut keys = Vec::new();
-        let mut count = 0.0;
         if is_main {
             let own = images(hkl.map(f64::from)).len();
             keys.push((0, (hkl, 0, 0, own as u32, partial)));
-            count = own as f64;
         }
         for (wave, order) in satellites {
             let along = vector(wave, order);
@@ -328,9 +322,31 @@ impl Model<'_> {
             // Where both of a pair are in, the set has each of them.
             let each = same / others.len() as u32;
             keys.extend((others.into_iter()).map(|hkl| (1, key(hkl, (wave, order), each))));
-            count = f64::from(same).max(count);
         }
-        Ok((keys, count))
+        Ok(keys)
+    }
+
+    fn part_arms(&self, part: &Part, r: usize, indices: &[[f64; 3]]) -> Vec<Arm> {
+        let phase = &self.phases[part.component.phase];
+        let is_main = |&&r: &&usize| r < phase.hkl.len();
+        let Some(&main) = part.rows.iter().find(is_main) else {
+            return Vec::new();
+        };
+        let arm = |share: f64, other: usize, of: usize| Arm {
+            share,
+            other: Some(other),
+            hkl: indices[of],
+        };
+        if r != main {
+            return vec![arm(1.0, main, r)];
+        }
+        let of = |r: usize| phase.multiplicity[r] as f64;
+        let magnetic = part.rows.iter().filter(|&&r| r != main);
+        let mut arms = magnetic
+            .map(|&r| arm(of(r) / of(main), r, r))
+            .collect::<Vec<_>>();
+        Arm::complete(&mut arms, indices[main]);
+        arms
     }
 
     /// Every part of every point as a line of its own, which is all in that point.
@@ -343,10 +359,6 @@ impl Model<'_> {
         let mut peaks = Peaks::default();
         let at = self.values(params)?;
         let line = self.lines(params)?[0];
-        let unit = match self.setup.radiation {
-            Radiation::XRay { .. } => ELECTRON,
-            Radiation::Neutron => FEMTOMETRE,
-        };
         let nothing = || Effect::constant(0.0, at.terms.len());
         let mut indices = Vec::new();
         let mut cells = Vec::new();
@@ -362,7 +374,6 @@ impl Model<'_> {
                 let p = part.component.phase;
                 let set = self.phases[p].set[0];
                 let intensity = &structures[p][set].intensity;
-                let total: f64 = part.rows.iter().map(|&r| intensity[r]).sum();
                 for &r in &part.rows {
                     let (hkl, spacing) = (indices[p][r], d[p][r]);
                     let kind = self.kind(p, r);
@@ -380,9 +391,12 @@ impl Model<'_> {
                         )));
                     };
                     let factor = self.terms.intensity(&ray, &at.terms);
-                    let square = total / part.multiplicity;
-                    let (factor, gain) =
-                        (self.terms).extinguish(factor, &ray, square, unit, &at.terms);
+                    let arms = self.part_arms(part, r, &indices[p]);
+                    let Weakened {
+                        factor,
+                        gain,
+                        others,
+                    } = self.extinguish(factor, &ray, (r, &arms), intensity, &at);
                     let factor =
                         (self.terms).shared(factor, &part.component, part.is_half, &at.terms);
                     let tan = (0.5 * ray.two_theta).to_radians().tan();
@@ -392,6 +406,7 @@ impl Model<'_> {
                         .push(peaks.scale[p] * factor.value * intensity[r]);
                     peaks.strength.push(intensity[r]);
                     peaks.gain.push(gain);
+                    peaks.others.push(others);
                     peaks.set.push(set);
                     peaks.owner.push((p, r));
                     peaks

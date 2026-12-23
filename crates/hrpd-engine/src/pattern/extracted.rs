@@ -216,9 +216,9 @@ impl Model<'_> {
                     true => 1.0,
                     false => {
                         let factor = self.terms.intensity(&placed.ray, &at.terms);
-                        let (factor, _) =
-                            self.extinguish(factor, &placed.ray, strengths[r], r, &at);
-                        factor.value
+                        let arms = phase.arms.get(r).map_or(&[][..], Vec::as_slice);
+                        let weak = self.extinguish(factor, &placed.ray, (r, arms), strengths, &at);
+                        weak.factor.value
                     }
                 };
                 let area = scale * factor * strengths[r];

@@ -787,8 +787,7 @@ impl Terms {
         self.settled(total)
     }
 
-    /// `factor` of a line with |F|² = `square` after extinction, and by what a relative change of
-    /// |F|² has to be multiplied to be that of the intensity.
+    /// `factor` of a line with |F|² = `square` after extinction, and its relative slope by |F|².
     pub fn extinguish(
         &self,
         factor: Effect,
@@ -797,17 +796,25 @@ impl Terms {
         unit: f64,
         values: &[f64],
     ) -> (Effect, f64) {
-        let (factor, gain) =
-            (self.terms.iter()).fold((factor, 1.0), |(factor, gain), (term, own)| {
+        let (factor, slope) =
+            (self.terms.iter()).fold((factor, 0.0), |(factor, slope), (term, own)| {
                 match term.extinction(ray, square, unit, &values[own.clone()]) {
                     Some(own_part) => (
                         factor.times(&own_part.factor, own),
-                        gain + square * own_part.by_square / own_part.factor.value,
+                        slope + own_part.by_square / own_part.factor.value,
                     ),
-                    None => (factor, gain),
+                    None => (factor, slope),
                 }
             });
-        (self.settled(factor), gain)
+        (self.settled(factor), slope)
+    }
+
+    pub fn extinguishes(&self, ray: &Ray, values: &[f64]) -> bool {
+        let mut terms = self.terms.iter();
+        terms.any(|(term, own)| {
+            term.extinction(ray, 0.0, 1.0, &values[own.clone()])
+                .is_some()
+        })
     }
 
     pub fn warnings(&self, range: [f64; 2]) -> Vec<String> {
