@@ -1,5 +1,8 @@
 mod common;
 mod energies;
+#[path = "../../../hrpd-mcp/tests/list/mod.rs"]
+mod list;
+mod lists;
 mod pictures;
 mod reach;
 mod screen;

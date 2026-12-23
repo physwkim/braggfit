@@ -204,17 +204,35 @@ pub fn replaced(list: &[Value], index: usize, spec: Value) -> Vec<Value> {
     list
 }
 
+/// What of a correction can be typed: all but the reflections of a list.
+pub fn fillable(spec: &Value) -> Value {
+    let mut shown = spec.clone();
+    if let Some(list) = shown.get_mut("intensities").and_then(Value::as_object_mut) {
+        list.remove("observations");
+        list.entry("half_wavelength").or_insert(json!(false));
+    }
+    shown
+}
+
+/// `typed`, which comes from [`fillable`], with what was left out of `whole`.
+pub fn filled(mut typed: Value, whole: &Value) -> Value {
+    if let Some(observations) = whole.pointer("/intensities/observations") {
+        typed["intensities"]["observations"] = observations.clone();
+    }
+    typed
+}
+
 /// Whether an example has a meaning in `member`.
 pub fn offered(example: &Value, member: &Member) -> bool {
     let axis = Axis::of(&member.setup);
     match crate::forms::kind(example) {
-        // A pattern of angles becomes one of times with its data.
-        "time_of_flight" => axis != Axis::Energy && !hrpd_project::are_angles(&member.setup.data),
-        "energy_dispersive" => false,
+        // What the data are is said when they are loaded.
+        "time_of_flight" | "energy_dispersive" | "intensities" => false,
         "debye" => axis == Axis::Angle,
         // Of which only some have none.
-        "hkl_shifts" => true,
-        _ => serde_json::from_value(example.clone()).map_or(true, |term| axis.takes(&term)),
+        "hkl_shifts" => axis != Axis::Number,
+        _ => serde_json::from_value(example.clone())
+            .map_or(true, |term| Axis::takes(&member.setup, &term)),
     }
 }
 

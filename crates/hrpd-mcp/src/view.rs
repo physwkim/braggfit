@@ -17,7 +17,7 @@ use crate::cif;
 pub use crate::cif::{operation_text, with_esd};
 use crate::curves::of_outcome;
 pub use crate::curves::{
-    Added, Curves, Mark, MarkRow, Region, Scattering, marks, structures, worst_regions,
+    Added, Curves, Mark, MarkRow, Region, Scattering, marks, reflections, structures,
 };
 use crate::magnetic;
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
@@ -167,6 +167,15 @@ pub fn makes_parameters_anew(command: &Command) -> bool {
 pub fn model(snapshot: &Snapshot) -> Value {
     /// What a pattern of times of flight or energies does not have or use.
     const OF_ANGLES: [&str; 4] = ["lines", "shape", "axial", "radius_mm"];
+    const OF_PEAKS: [&str; 7] = [
+        "shape",
+        "axial",
+        "radius_mm",
+        "sampling",
+        "background_terms",
+        "background_parts",
+        "background_filter",
+    ];
 
     let all = snapshot.experiment.patterns.iter();
     let own = all.flat_map(|member| &member.setup.phases);
@@ -245,8 +254,13 @@ pub fn model(snapshot: &Snapshot) -> Value {
         if axis == Axis::Energy {
             shown["radiation"] = json!("x_ray");
         }
-        if let (Axis::Time | Axis::Energy, Some(shown)) = (axis, shown.as_object_mut()) {
-            shown.retain(|name, _| !OF_ANGLES.contains(&name.as_str()));
+        let idle: &[&str] = match axis {
+            Axis::Angle => &[],
+            Axis::Time | Axis::Energy => &OF_ANGLES,
+            Axis::Number => &OF_PEAKS,
+        };
+        if let Some(shown) = shown.as_object_mut() {
+            shown.retain(|name, _| !idle.contains(&name.as_str()));
         }
         shown
     });
@@ -352,10 +366,6 @@ pub struct Found {
     pub curves: Vec<Curves>,
 }
 
-pub fn regions(curves: &[Curves]) -> Vec<Region> {
-    curves.iter().flat_map(worst_regions).collect()
-}
-
 pub fn of_job(status: &JobStatus) -> Result<Found, String> {
     let id = status.id;
     match &status.end {
@@ -372,7 +382,7 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
             judged.job = Some(id);
             judged.revision = committed.as_ref().map(|snapshot| snapshot.revision);
             judged.method = Some(status.method);
-            judged.worst_regions = regions(&curves);
+            judged.look_at(&curves);
             Ok(Found {
                 judged,
                 snapshot: Arc::clone(committed.as_ref().unwrap_or(&status.snapshot)),
@@ -490,7 +500,7 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
             });
         }
         let curves = curves.unwrap_or_default();
-        judged.worst_regions = regions(&curves);
+        judged.look_at(&curves);
         return Ok(Found {
             judged,
             snapshot: Arc::clone(snapshot),
@@ -657,7 +667,8 @@ pub fn compare(from: &Snapshot, to: &Snapshot) -> Value {
     value
 }
 
-/// The reflections of every phase of a pattern where `params` put them.
+/// The reflections of every phase of a pattern where `params` put them; a list of intensities has
+/// no rows.
 pub fn mark_rows(
     snapshot: &Snapshot,
     params: &Params,
@@ -669,6 +680,9 @@ pub fn mark_rows(
     let mut rows = Vec::new();
     let mut members = snapshot.experiment.patterns.iter();
     let member = members.find(|member| member.name == pattern);
+    if member.is_some_and(|member| Axis::of(&member.setup) == Axis::Number) {
+        return Ok(rows);
+    }
     for (name, phases) in structures(&at)? {
         let Some(member) = member.filter(|_| name == pattern) else {
             continue;

@@ -163,6 +163,7 @@ pub fn part_after(now: &Value, next: &Value) -> Value {
 pub fn choices(label: &str) -> &'static [&'static str] {
     match label {
         "axis" => &["scattering_vector", "spindle"],
+        "kind" => &["crystal", "powder"],
         "model" => &["sabine", "empirical"],
         "pulse" => &["back_to_back", "ikeda_carpenter", "crossover"],
         "interpolation" => &["linear", "spline"],

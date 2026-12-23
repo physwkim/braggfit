@@ -1163,8 +1163,8 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                         .into(),
                 ));
             }
-            let known = is_of_bank(setup);
-            if !are_angles(data) && !known {
+            let no_angles = data.two_theta.last().is_some_and(|last| *last > 180.0);
+            if no_angles && !is_of_bank(setup) {
                 return Err(EngineError::Unsupported(
                     "these are times of flight, not angles: load them together with \
                      their detector bank"
@@ -1493,27 +1493,18 @@ fn set_terms(
     terms: &[TermSpec],
 ) -> Result<(), EngineError> {
     let setup = &mut member(next, pattern)?.setup;
-    let bank = |term: &TermSpec| matches!(term, TermSpec::TimeOfFlight(_));
-    if terms.iter().any(bank) && TimeOfFlight::of(setup).is_none() && are_angles(&setup.data) {
-        return Err(EngineError::Unsupported(
-            "the data of this pattern are angles: load the times of flight together with \
-             their detector bank"
+    let own = specs(setup)?;
+    let [has, wants] = [&own[..], terms].map(|terms| terms.iter().find_map(kind_of_data));
+    if has != wants {
+        return Err(EngineError::Unsupported(match (has, wants) {
+            (None, Some(TIMES)) => "the data of this pattern are angles: load the times of flight \
+                                    together with their detector bank"
                 .into(),
-        ));
-    }
-    let detector = |term: &TermSpec| matches!(term, TermSpec::EnergyDispersive(_));
-    if terms.iter().any(detector) != EnergyDispersive::of(setup).is_some() {
-        return Err(EngineError::Unsupported(
-            "a detector of energies comes and goes with its data: load them together with it, or \
-             other data in their place"
-                .into(),
-        ));
-    }
-    let list = |term: &TermSpec| matches!(term, TermSpec::Intensities(_));
-    if terms.iter().any(list) != IntensityList::of(setup).is_some() {
-        return Err(EngineError::Unsupported(
-            "a list of intensities comes and goes with its data: load them together".into(),
-        ));
+            (kind, other) => format!(
+                "{} comes and goes with its data: load them together",
+                kind.or(other).unwrap_or_default()
+            ),
+        }));
     }
     let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
     let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
@@ -1526,10 +1517,16 @@ fn set_terms(
     renew(next, current, &common)
 }
 
-/// No angle is above 180°, and no time of flight ends below 180 µs.
-#[must_use]
-pub fn are_angles(data: &Pattern) -> bool {
-    data.two_theta.last().is_none_or(|last| *last <= 180.0)
+const TIMES: &str = "a bank of times of flight";
+
+/// What the term says the data are, where they are no angles. Their values never tell.
+fn kind_of_data(term: &TermSpec) -> Option<&'static str> {
+    match term {
+        TermSpec::TimeOfFlight(_) => Some(TIMES),
+        TermSpec::EnergyDispersive(_) => Some("a detector of energies"),
+        TermSpec::Intensities(_) => Some("a list of intensities"),
+        _ => None,
+    }
 }
 
 /// Whether the lines of the pattern stand for d alone, not for a wavelength.

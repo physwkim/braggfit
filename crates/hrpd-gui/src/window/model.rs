@@ -193,8 +193,15 @@ impl Model {
                     let text = "that of the detector: sigma0 to gamma1 in the tab Parameters";
                     ui.label(colored(text, desk.colors.muted));
                 }
+                Axis::Number => {
+                    let text = "none: the reflections of a list have an intensity and no width";
+                    ui.label(colored(text, desk.colors.muted));
+                }
             });
-            part("Background").show(ui, |ui| self.background(ui, desk, member, requests));
+            part("Background").show(ui, |ui| match Axis::of(&member.setup) {
+                Axis::Number => drop(ui.label(colored("none", desk.colors.muted))),
+                _ => self.background(ui, desk, member, requests),
+            });
             part("Corrections").show(ui, |ui| self.corrections(ui, desk, member));
             part("Phases").show(ui, |ui| self.phases(ui, desk, member, requests));
             part("Restraints").show(ui, |ui| {
@@ -222,20 +229,24 @@ impl Model {
             fact(ui, desk.colors, "data in use", &text);
         }
         let mut load = None;
-        ui.horizontal(|ui| {
-            super::desk::caption(ui, desk.colors, "");
-            if ui.button("Load data…").clicked() {
-                load = Some(Ok(None));
-            }
-            let edit = egui::TextEdit::singleline(&mut self.range);
-            let hint = match axis {
-                Axis::Angle => "all, or 10 to 120",
-                Axis::Time => "all, or 5000 to 20000",
-                Axis::Energy => "all, or 20 to 80",
-            };
-            let edit = edit.hint_text(hint).desired_width(150.0);
-            let response = ui.add(edit);
-            name(ui.ctx(), response.id, "range of new data");
+        // In the place of a list comes another list or the data of a detector.
+        let hint = match axis {
+            Axis::Angle => Some("all, or 10 to 120"),
+            Axis::Time => Some("all, or 5000 to 20000"),
+            Axis::Energy => Some("all, or 20 to 80"),
+            Axis::Number => None,
+        };
+        hint.map(|hint| {
+            ui.horizontal(|ui| {
+                super::desk::caption(ui, desk.colors, "");
+                if ui.button("Load data…").clicked() {
+                    load = Some(Ok(None));
+                }
+                let edit = egui::TextEdit::singleline(&mut self.range);
+                let edit = edit.hint_text(hint).desired_width(150.0);
+                let response = ui.add(edit);
+                name(ui.ctx(), response.id, "range of new data");
+            })
         });
         if axis == Axis::Angle {
             ui.horizontal(|ui| {
@@ -278,11 +289,27 @@ impl Model {
             });
         }
         excluded(ui, desk, member);
-        if axis == Axis::Angle {
-            lines(ui, desk, member);
+        let key = |what: &str| format!("{}: {what}", member.name);
+        match axis {
+            Axis::Angle => lines(ui, desk, member),
+            Axis::Number => {
+                let key = key("wavelength");
+                let shown = setup
+                    .lines
+                    .first()
+                    .map(|line| cells::number(line.wavelength));
+                let shown = shown.unwrap_or_default();
+                desk.line(ui, &key, "wavelength (Å)", &shown, |text| {
+                    let wavelength = cells::parse_value(text)?;
+                    Ok(vec![Command::SetLines {
+                        pattern: pattern(),
+                        lines: vec![Line::sharp(wavelength)],
+                    }])
+                });
+            }
+            Axis::Time | Axis::Energy => {}
         }
 
-        let key = |what: &str| format!("{}: {what}", member.name);
         let kinds = ["X-rays".to_owned(), "neutrons".to_owned()];
         let (now, polarization) = match setup.radiation {
             Radiation::XRay { polarization } => (0, Some(polarization)),
@@ -294,7 +321,8 @@ impl Model {
                 radiation,
             }])
         };
-        if axis == Axis::Angle {
+        let at_one_angle = matches!(axis, Axis::Time | Axis::Energy);
+        if !at_one_angle {
             desk.choice(
                 ui,
                 &key("radiation"),
@@ -313,7 +341,7 @@ impl Model {
         } else {
             fact(ui, desk.colors, "radiation", &kinds[now]);
         }
-        if let Some(polarization) = polarization.filter(|_| axis == Axis::Angle) {
+        if let Some(polarization) = polarization.filter(|_| !at_one_angle) {
             let shown = cells::number(polarization);
             desk.line(ui, &key("polarization"), "polarization", &shown, |text| {
                 radiation(Radiation::XRay {
@@ -332,20 +360,22 @@ impl Model {
             let hint = "of a Bragg-Brentano goniometer, brings in the displacement; empty without";
             ui.label(colored(hint, desk.colors.muted));
         }
-        let shown = match setup.sampling {
-            Sampling::Point => String::new(),
-            Sampling::Bins { width } => cells::number(width),
-        };
-        let caption = format!("bin width ({})", axis.unit());
-        desk.line(ui, &key("sampling"), &caption, &shown, |text| {
-            let width = cells::parse_optional(text)?;
-            Ok(vec![Command::SetSampling {
-                pattern: pattern(),
-                sampling: width.map_or(Sampling::Point, |width| Sampling::Bins { width }),
-            }])
-        });
-        let hint = "each point is the mean over a bin that wide; empty for a step scan";
-        ui.label(colored(hint, desk.colors.muted));
+        if axis != Axis::Number {
+            let shown = match setup.sampling {
+                Sampling::Point => String::new(),
+                Sampling::Bins { width } => cells::number(width),
+            };
+            let caption = format!("bin width ({})", axis.unit());
+            desk.line(ui, &key("sampling"), &caption, &shown, |text| {
+                let width = cells::parse_optional(text)?;
+                Ok(vec![Command::SetSampling {
+                    pattern: pattern(),
+                    sampling: width.map_or(Sampling::Point, |width| Sampling::Bins { width }),
+                }])
+            });
+            let hint = "each point is the mean over a bin that wide; empty for a step scan";
+            ui.label(colored(hint, desk.colors.muted));
+        }
         let choices = [Weighting::Sqrt, Weighting::Unit, Weighting::Likelihood];
         let words = choices.map(|w| model::weighting(w).to_owned());
         let now = match (setup.weighting, setup.data.sigma.is_some()) {
@@ -743,7 +773,10 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
         }]
     };
     let axis = Axis::of(&member.setup);
-    let caption = format!("excluded ({})", axis.unit());
+    let caption = match axis.unit() {
+        "" => "excluded numbers".into(),
+        unit => format!("excluded ({unit})"),
+    };
     let key = format!("{}: excluded", member.name);
     let shown = regions.iter().map(|[low, high]| format!("{low} to {high}"));
     let shown: Vec<_> = shown.collect();
@@ -773,6 +806,12 @@ fn excluded(ui: &mut Ui, desk: &mut Desk<'_>, member: &Member) {
                 Axis::Angle => "20 to 21.5",
                 Axis::Time => "8000 to 8200",
                 Axis::Energy => "40 to 41.5",
+                Axis::Number => {
+                    return drop(ui.label(colored(
+                        "numbers of reflections, as 12 to 15",
+                        desk.colors.muted,
+                    )));
+                }
             };
             format!("as {example}, or press exclude above the curves and drag")
         }
@@ -822,8 +861,11 @@ fn list(
         let kind = crate::forms::kind(spec).replace('_', " ");
         ui.horizontal(|ui| {
             heading(ui, &kind);
-            // It goes with its data.
-            if kind == "energy dispersive" {
+            // These go with their data.
+            if matches!(
+                &*kind,
+                "time of flight" | "energy dispersive" | "intensities"
+            ) {
                 return;
             }
             let remove = ui.button("Remove");
@@ -835,7 +877,9 @@ fn list(
                 }
             }
         });
-        let changed = |spec| set(model::replaced(all, index, spec));
+        let whole = spec;
+        let spec = &model::fillable(whole);
+        let changed = |spec| set(model::replaced(all, index, model::filled(spec, whole)));
         for pointer in crate::forms::PARTS {
             let Some(now) = spec.pointer(pointer) else {
                 continue;
@@ -854,7 +898,7 @@ fn list(
         }
         desk.form(ui, &key, spec, phases, changed);
         // What a file holds is not shown, so it cannot be typed either.
-        if !matches!(&*kind, "resolution file" | "measured") {
+        if !matches!(&*kind, "resolution file" | "measured" | "intensities") {
             desk.json(ui, &key, spec, changed);
         }
     }

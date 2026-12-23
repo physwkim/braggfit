@@ -1,5 +1,6 @@
 //! The tools, called over HTTP as a client does.
 
+mod list;
 mod setup;
 
 use std::collections::BTreeSet;
@@ -2045,6 +2046,61 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     let highest = points.max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
     let nearest = (rows[0].marks.iter()).map(|mark| (mark.two_theta - highest).abs());
     assert!(nearest.fold(f64::MAX, f64::min) < 60.0);
+}
+
+#[test]
+fn a_list_of_intensities_is_one_everywhere() {
+    let shared = project(60, 20);
+    let place = Place::new("list", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    let file = folder.join("list.txt");
+    list::write(&shared, &file);
+    shared.execute(list::load(&file)).unwrap();
+    let call = |tool: &str, change: Value| {
+        let mut asked = json!({ "base_revision": shared.snapshot().revision });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        client.call(tool, asked)
+    };
+    let scale = json!([{ "name": "g/scale", "refine": true }]);
+    call("set_parameters", json!({ "changes": scale })).unwrap();
+    call("set_model", json!({ "excluded": [[3, 4]] })).unwrap();
+
+    let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
+    assert_eq!(now["number"], json!([1.0, 120.0]));
+    for name in ["two_theta", "shape", "axial", "radius_mm", "sampling"] {
+        assert!(now.get(name).is_none(), "{name}");
+    }
+    client.refine(shared.snapshot().revision);
+    let now = shared.snapshot();
+    assert!((now.params["g/scale"].value - 2.0).abs() < 0.05);
+    let result = client.call("get_result", json!({})).unwrap();
+    assert!(result["patterns"][0]["r_of_f_percent"].as_f64().unwrap() < 5.0);
+    let regions = result["worst_regions"].as_array().unwrap();
+    assert!(!regions.is_empty());
+    for region in regions {
+        assert_eq!(region["axis"], "number");
+        assert_eq!(region["from"], region["to"]);
+        assert!(region["reflection"].as_str().unwrap().starts_with('('));
+        assert!(![3.0, 4.0].contains(&region["from"].as_f64().unwrap()));
+    }
+    let shown = client.raw("plot", json!({ "min": 10, "max": 60 })).unwrap();
+    assert!(shown.contains("reflection 10 to 60"), "{shown}");
+    let refused = client.raw("plot", json!({ "min": 900 })).unwrap_err();
+    assert!(!refused.contains(['θ', '°']), "{refused}");
+    for kind in ["xye", "curves", "report"] {
+        let asked = json!({ "kind": kind, "path": format!("{kind}.txt") });
+        client.call("export", asked).unwrap();
+        let text = std::fs::read_to_string(folder.join(format!("{kind}.txt"))).unwrap();
+        assert!(!text.contains("two_theta"), "{kind}: {text}");
+        assert!(!text.contains(['θ', '°']), "{kind}: {text}");
+    }
+    assert!(
+        view::mark_rows(&now, &now.params, "pattern", [1.0, 120.0])
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Of a crystal, made up.

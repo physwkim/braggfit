@@ -22,6 +22,7 @@ use egui::{
 };
 use hrpd_engine::{Amount, EnergyDispersive, TimeOfFlight};
 use hrpd_mcp::Reader;
+use hrpd_mcp::view::Axis;
 use hrpd_project::{Command, Method};
 
 use crate::edits::Edits;
@@ -664,12 +665,16 @@ impl App {
                 });
                 name(ui.ctx(), response.response.id, "pattern");
             }
+            let is_list = Axis::of(&patterns[self.plot.pattern].setup) == Axis::Number;
             let series = [
                 ("observed", colors.observed),
                 ("calculated", colors.calculated),
                 ("background", colors.background),
             ];
             for (visible, (word, color)) in self.plot.visible.iter_mut().zip(series) {
+                if is_list && word == "background" {
+                    continue;
+                }
                 let size = egui::vec2(12.0, ui.spacing().interact_size.y);
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 let painter = ui.painter();
@@ -684,10 +689,11 @@ impl App {
                 }
                 ui.toggle_value(visible, word);
             }
-            if !shown
-                .snapshot
-                .excluded(&patterns[self.plot.pattern].name)
-                .is_empty()
+            if !is_list
+                && !shown
+                    .snapshot
+                    .excluded(&patterns[self.plot.pattern].name)
+                    .is_empty()
             {
                 let size = egui::vec2(16.0, ui.spacing().interact_size.y);
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -707,7 +713,8 @@ impl App {
             }
             // What is marked has to be marked in what is changed.
             let present = shown.wanted.source == Source::Current;
-            if !present && self.plot.drag == Drag::Exclude {
+            let regions = present && !is_list;
+            if !regions && self.plot.drag == Drag::Exclude {
                 self.plot.drag = Drag::Zoom;
             }
             for (drag, word, about) in [
@@ -724,7 +731,7 @@ impl App {
             ] {
                 let mut on = self.plot.drag == drag;
                 let toggle = egui::Button::selectable(on, word);
-                let toggle = ui.add_enabled(present || drag != Drag::Exclude, toggle);
+                let toggle = ui.add_enabled(regions || drag != Drag::Exclude, toggle);
                 if toggle.on_hover_text(about).clicked() {
                     on = !on;
                     self.plot.drag = if on { drag } else { Drag::Zoom };

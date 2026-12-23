@@ -27,7 +27,8 @@ const GAP: f32 = 14.0;
 /// Above the difference, for its title.
 const TITLE: f32 = 24.0;
 
-/// What a picture shows; the curves are those inside the range.
+/// What a picture shows; the curves are those inside the range. Of a list of intensities it is the
+/// observed ones and the differences against the calculated ones.
 #[derive(Debug)]
 pub struct Figure<'a> {
     pub title: &'a str,
@@ -214,6 +215,11 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
     let bottom = height - BOTTOM;
     let difference_top = bottom - DIFFERENCE;
     let marks_top = difference_top - TITLE - marks;
+    let is_list = figure.axis == Axis::Number;
+    let places: Vec<f64> = match is_list {
+        true => figure.calculated.iter().map(|v| root(*v)).collect(),
+        false => figure.two_theta.to_vec(),
+    };
     let curves = figure.observed.iter().chain(figure.calculated);
     let (mut low, mut high) = (f64::MAX, f64::MIN);
     for value in curves.chain(figure.background).map(|v| root(*v)) {
@@ -231,6 +237,26 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
         values: [low - 0.02 * spread, high + 0.04 * spread],
         pixels: [marks_top - GAP, TOP],
     };
+    let x = match is_list {
+        true => {
+            let ends = places.iter().fold([f64::MAX, f64::MIN], |[low, high], v| {
+                [low.min(*v), high.max(*v)]
+            });
+            let margin = (0.02 * (ends[1] - ends[0]))
+                .max(1e-9 * ends[1].abs())
+                .max(1e-9);
+            let from = if ends[0] < 0.5 * ends[1] {
+                0.0_f64.min(ends[0])
+            } else {
+                ends[0]
+            };
+            Scale {
+                values: [from - margin, ends[1] + margin],
+                ..x
+            }
+        }
+        false => x,
+    };
     let differences: Vec<f64> = (figure.observed.iter().zip(figure.calculated))
         .map(|(o, c)| o - c)
         .collect();
@@ -240,7 +266,7 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
         pixels: [bottom, difference_top],
     };
 
-    let (across, decimals) = ticks(figure.range[0], figure.range[1], f64::from(width) / 110.0);
+    let (across, decimals) = ticks(x.values[0], x.values[1], f64::from(width) / 110.0);
     for value in &across {
         let at = x.at(*value);
         canvas.line([(at, TOP), (at, y.pixels[0])], GRID, 1.0);
@@ -266,7 +292,7 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
     }
 
     let points = |scale: Scale, values: Vec<f64>| -> Vec<(f32, f32)> {
-        let pairs = figure.two_theta.iter().zip(values);
+        let pairs = places.iter().zip(values);
         pairs.map(|(t, v)| (x.at(*t), scale.at(v))).collect()
     };
     // Lines stop where data are left out.
@@ -280,22 +306,26 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
         .map(<[f64]>::len)
         .collect();
     let rooted = |values: &[f64]| values.iter().map(|v| root(*v)).collect::<Vec<_>>();
-    canvas.runs(
-        &points(y, rooted(figure.background)),
-        &runs,
-        BACKGROUND,
-        2.0,
-    );
-    canvas.dots(points(y, rooted(figure.observed)), OBSERVED, 2.0);
-    canvas.runs(
-        &points(y, rooted(figure.calculated)),
-        &runs,
-        CALCULATED,
-        1.5,
-    );
+    if !is_list {
+        let background = points(y, rooted(figure.background));
+        canvas.runs(&background, &runs, BACKGROUND, 2.0);
+    }
+    let observed = points(y, rooted(figure.observed));
+    if is_list {
+        let ends = [x.values[0].max(y.values[0]), x.values[1].min(y.values[1])];
+        canvas.line(ends.map(|v| (x.at(v), y.at(v))), CALCULATED, 1.5);
+        canvas.dots(observed, OBSERVED, 2.5);
+    } else {
+        canvas.dots(observed, OBSERVED, 2.0);
+        let calculated = points(y, rooted(figure.calculated));
+        canvas.runs(&calculated, &runs, CALCULATED, 1.5);
+    }
     let zero = difference.at(0.0);
     canvas.line([(LEFT, zero), (width - RIGHT, zero)], AXIS, 1.0);
-    canvas.runs(&points(difference, differences), &runs, INK, 1.2);
+    match is_list {
+        true => canvas.dots(points(difference, differences), INK, 2.0),
+        false => canvas.runs(&points(difference, differences), &runs, INK, 1.2),
+    }
 
     for (row, shown) in figure.marks.iter().enumerate() {
         let top = marks_top + MARK_ROW * row as f32;
@@ -339,6 +369,11 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
         ("calculated", CALCULATED),
         ("observed", OBSERVED),
     ] {
+        let name = match (is_list, name) {
+            (true, "background") => continue,
+            (true, "calculated") => "observed = calculated",
+            _ => name,
+        };
         pen -= canvas.width(name);
         canvas.text(name, pen, 52.0, SECOND_INK);
         pen -= 8.0;
@@ -348,7 +383,11 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
         }
         pen -= 40.0;
     }
-    let label = figure.axis.title();
+    let label = match (is_list, figure.square_root) {
+        (true, true) => "√(calculated intensity)",
+        (true, false) => "calculated intensity",
+        _ => figure.axis.title(),
+    };
     let middle = 0.5 * (LEFT + width - RIGHT - canvas.width(label));
     canvas.text(label, middle, height - 12.0, SECOND_INK);
     canvas

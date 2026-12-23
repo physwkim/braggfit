@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use hrpd_engine::{Control, Experiment, Outcome, Params, Phase, Setup, State, lebail, rietveld};
+use hrpd_engine::{
+    Component, Control, Experiment, IntensityList, Outcome, Params, Phase, Setup, State, lebail,
+    rietveld,
+};
 use hrpd_io::Pattern;
 use hrpd_project::Snapshot;
 use phasesmith_crystallography::{PreparedReflectionGenerator, ReflectionRange, UnitCell};
@@ -17,8 +20,10 @@ const MAX_CANDIDATES: usize = 20_000_000;
 pub struct Curves {
     pub pattern: String,
     pub axis: Axis,
-    /// Or the times or energies: see `axis`.
+    /// Or the times, energies or numbers: see `axis`.
     pub two_theta: Vec<f64>,
+    /// Of a list of intensities, what each observation is.
+    pub reflections: Vec<String>,
     pub observed: Vec<f64>,
     pub sigma: Option<Vec<f64>>,
     pub calculated: Vec<f64>,
@@ -31,6 +36,7 @@ impl Curves {
             pattern: pattern.to_owned(),
             axis: Axis::of(setup),
             two_theta: setup.data.two_theta.clone(),
+            reflections: reflections(setup),
             observed: setup.data.intensity.clone(),
             sigma: setup.sigma(),
             calculated: calculated.to_vec(),
@@ -42,6 +48,40 @@ impl Curves {
         let pairs = self.observed.iter().zip(&self.calculated);
         pairs.map(|(o, c)| o - c).collect()
     }
+}
+
+/// What each observation of a list of intensities is, such as `(1 0 2), (0 1 2)` for a sum of two;
+/// nothing for a pattern.
+pub fn reflections(setup: &Setup) -> Vec<String> {
+    let Some(list) = IntensityList::of(setup) else {
+        return Vec::new();
+    };
+    let name = |part: &Component| {
+        let magnetic = (setup.phases.get(part.phase)).is_some_and(|phase| phase.magnetic.is_some());
+        match (magnetic, part.satellite) {
+            (true, wave) if wave != 0 => {
+                let sign = if wave < 0 { '−' } else { '+' };
+                let hkl = indices(part.hkl, Added::Nothing);
+                format!("{hkl} {sign} k{}", wave.unsigned_abs())
+            }
+            (_, order) => indices(part.hkl, Added::Order(order)),
+        }
+    };
+    let numbers = setup.data.two_theta.iter();
+    let observed = numbers.map(|number| list.observations.get((*number as usize).wrapping_sub(1)));
+    let names = observed.map(|parts| {
+        let mut names: Vec<String> = Vec::new();
+        for name in parts.into_iter().flatten().map(name) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        match names.len() {
+            0..=4 => names.join(", "),
+            more => format!("{}, … ({more} together)", names[..3].join(", ")),
+        }
+    });
+    names.collect()
 }
 
 /// Of every pattern of the experiment that was refined.
@@ -67,6 +107,9 @@ pub struct Region {
     pub axis: Axis,
     pub from: f64,
     pub to: f64,
+    /// Of a list, whose reflections are judged one by one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reflection: Option<String>,
     /// Of the sum of ((observed - calculated) / σ)² over the pattern.
     pub share_of_misfit: f64,
     /// Mean of ((observed - calculated) / σ)² here; 1 for a perfect model.
@@ -90,7 +133,11 @@ pub fn worst_regions(curves: &Curves) -> Vec<Region> {
     if total <= 0.0 {
         return Vec::new();
     }
-    let size = residuals.len().div_ceil(PARTS).max(5);
+    let alone = curves.axis == Axis::Number;
+    let size = match alone {
+        true => 1,
+        false => residuals.len().div_ceil(PARTS).max(5),
+    };
     let overall = total / residuals.len() as f64;
     let square = |start: usize, end: usize| -> f64 {
         let part = &residuals[start..end];
@@ -104,7 +151,7 @@ pub fn worst_regions(curves: &Curves) -> Vec<Region> {
             continue;
         }
         match spans.last_mut() {
-            Some(last) if last.1 == start => last.1 = end,
+            Some(last) if last.1 == start && !alone => last.1 = end,
             _ => spans.push((start, end)),
         }
     }
@@ -118,6 +165,7 @@ pub fn worst_regions(curves: &Curves) -> Vec<Region> {
                 axis: curves.axis,
                 from: curves.two_theta[start],
                 to: curves.two_theta[end - 1],
+                reflection: curves.reflections.get(start).cloned(),
                 share_of_misfit: sum / total,
                 mean_square: sum / (end - start) as f64,
                 worst: part.fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a }),
@@ -149,10 +197,12 @@ pub fn structures(snapshot: &Snapshot) -> Result<Vec<(String, Vec<Phase>)>, Stri
         }
     }
     let linear = |name: &&String| name.contains("/background/") || name.ends_with("/zero");
-    let any = (params.iter())
+    let mut fixed = (params.iter())
         .filter(|(_, param)| param.state == State::Fixed)
-        .map(|(name, _)| name)
-        .find(linear)
+        .map(|(name, _)| name);
+    // Lists of intensities alone have neither a background nor a zero.
+    let any = (fixed.clone().find(linear))
+        .or_else(|| fixed.find(|name| name.ends_with("/scale")))
         .cloned();
     let any = any.ok_or("no parameter to start from")?;
     if let Some(param) = params.get_mut(&any) {
@@ -202,20 +252,23 @@ impl Mark {
     /// Such as `(1 0 2)`, `(1 0 2) + k1` with the first wave vector of a magnetic structure or
     /// `(1 0 2) + 2k` for a satellite of the second order.
     pub fn indices(&self) -> String {
-        let [h, k, l] = self.hkl;
-        let added = match self.added {
-            Added::Nothing | Added::Order(0) => String::new(),
-            Added::Wave(wave) => format!(" + k{}", wave + 1),
-            Added::Order(order) => {
-                let sign = if order < 0 { '−' } else { '+' };
-                match order.unsigned_abs() {
-                    1 => format!(" {sign} k"),
-                    times => format!(" {sign} {times}k"),
-                }
-            }
-        };
-        format!("({h} {k} {l}){added}")
+        indices(self.hkl, self.added)
     }
+}
+
+fn indices([h, k, l]: [i32; 3], added: Added) -> String {
+    let added = match added {
+        Added::Nothing | Added::Order(0) => String::new(),
+        Added::Wave(wave) => format!(" + k{}", wave + 1),
+        Added::Order(order) => {
+            let sign = if order < 0 { '−' } else { '+' };
+            match order.unsigned_abs() {
+                1 => format!(" {sign} k"),
+                times => format!(" {sign} {times}k"),
+            }
+        }
+    };
+    format!("({h} {k} {l}){added}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
