@@ -18,6 +18,7 @@ mod harmonics;
 mod instrument;
 mod known;
 mod lattice;
+mod layers;
 mod likelihood;
 mod list;
 #[cfg(test)]
@@ -81,6 +82,7 @@ pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{Found, geometry, placed, resolve, restrained};
 pub use lattice::Lattice;
+pub use layers::{CellAxis, Turbostratic};
 pub use likelihood::{Counts, Maximum};
 pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
 pub use magnetic::{

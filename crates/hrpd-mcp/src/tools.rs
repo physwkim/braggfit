@@ -493,6 +493,9 @@ struct SetModel {
     /// is `rest` or, where that is null, lies at random. Its `axis` and that of `march` and
     /// `harmonics` is `scattering_vector`, `spindle` or `beam`, for an anvil cell pressed along the
     /// beam. `oriented` leaves of a phase only the reflections parallel to `direction`.
+    /// `turbostratic` is for layers lying on each other at random: the cell is `layers` layer
+    /// spacings long along `stacking` (`a`, `b` or `c`) and holds one layer. Give the phase widths
+    /// above the steps of its rods.
     /// `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern, and `smallest_magnetic_spacing` only what
     /// its moments scatter there. `single` with `of_axis` true has its shift and

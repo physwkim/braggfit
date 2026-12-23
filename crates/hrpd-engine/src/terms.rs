@@ -19,14 +19,14 @@ use crate::shapes::{
 use crate::tails::scaled_erfc;
 use crate::tof::Bank;
 use crate::{
-    AngleCurve, Capillary, Component, CorrelatedStrain, DirectedPart, DirectedStrain, Distribution,
-    EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize, Film,
-    FilmLayer, FixedIncidence, Harmonics, HklShift, HklShifts, Integrated, IntensityCurve,
-    IntensityList, LineAbsorption, Lorentz, LorentzLaw, MagneticLines, March, Offset, Oriented,
-    OverallDisplacement, Overflow, PhaseShift, Pitschke, Plate, PoleDensity, PoleShare, Poles,
-    PulseShape, Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape,
-    Strain, StrainComponent, TextureAxis, TextureMixture, TimeOfFlight, Transmission, VariableSlit,
-    upstream,
+    AngleCurve, Capillary, CellAxis, Component, CorrelatedStrain, DirectedPart, DirectedStrain,
+    Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
+    ExtraSize, Film, FilmLayer, FixedIncidence, Harmonics, HklShift, HklShifts, Integrated,
+    IntensityCurve, IntensityList, LineAbsorption, Lorentz, LorentzLaw, MagneticLines, March,
+    Offset, Oriented, OverallDisplacement, Overflow, PhaseShift, Pitschke, Plate, PoleDensity,
+    PoleShare, Poles, PulseShape, Radiation, ResolutionFile, Roughness, SatelliteSize, Single,
+    Size, SizeShape, Strain, StrainComponent, TextureAxis, TextureMixture, TimeOfFlight,
+    Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -274,6 +274,12 @@ pub enum TermSpec {
         phase: usize,
         direction: [i32; 3],
     },
+    /// [`Turbostratic`]
+    Turbostratic {
+        phase: usize,
+        stacking: CellAxis,
+        layers: u32,
+    },
     Harmonics {
         phase: usize,
         order: usize,
@@ -419,6 +425,11 @@ impl TermSpec {
                 phase: index,
                 direction,
             } => Arc::new(Oriented::new(index, phase(index)?, direction)?),
+            Self::Turbostratic {
+                phase: index,
+                stacking,
+                layers,
+            } => Arc::new(Turbostratic::new(index, phase(index)?, stacking, layers)?),
             Self::Harmonics {
                 phase: index,
                 order,

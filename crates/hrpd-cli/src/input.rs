@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, Background, BeamAbsorption, Body, Capillary, Cloud,
+    Amount, AngleCurve, Anomalous, Background, BeamAbsorption, Body, Capillary, CellAxis, Cloud,
     CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive,
     EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Film, FilmLayer,
     FixedIncidence, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
@@ -16,8 +16,8 @@ use hrpd_engine::{
     PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
     ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
     SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term,
-    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, VariableSlit,
-    Wavelength, Weighting,
+    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, Turbostratic,
+    VariableSlit, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_project::magnetic::{form_factor, multipoles};
@@ -1012,6 +1012,8 @@ struct PhaseFile {
     texture: Option<TextureEntry>,
     /// Miller indices of the only planes that lie flat: other reflections are left out.
     oriented: Option<[i32; 3]>,
+    /// The cell holds one of the layers that lie on each other at random.
+    turbostratic: Option<LayersEntry>,
     /// Even degree up to which harmonics describe the preferred orientation.
     texture_order: Option<usize>,
     strain: Option<StrainEntry>,
@@ -1120,6 +1122,14 @@ struct ExtinctionEntry {
     /// Value of the parameter to start from.
     #[serde(default)]
     start: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayersEntry {
+    stacking: CellAxis,
+    /// How many layer spacings the cell is long.
+    layers: u32,
 }
 
 #[derive(Deserialize)]
@@ -1663,6 +1673,10 @@ impl Input {
             }
             if let Some(direction) = entry.oriented.filter(|_| has_texture) {
                 terms.push(Arc::new(Oriented::new(index, phase, direction)?));
+            }
+            if let Some(given) = entry.turbostratic.as_ref().filter(|_| has_texture) {
+                let &LayersEntry { stacking, layers } = given;
+                terms.push(Arc::new(Turbostratic::new(index, phase, stacking, layers)?));
             }
             let shape = own.shapes.and_then(|given| given.get(&entry.name));
             if let Some(shape) = shape {
@@ -2950,7 +2964,8 @@ mod tests {
         assert_eq!(found.unwrap(), [expected]);
         let found = of(
             "texture = { density = \"exponential\", axis = \"beam\", parts = \
-             [{ direction = [0, 0, 1], coefficient = -2, share = 0.6 }] }\noriented = [0, 0, 1]",
+             [{ direction = [0, 0, 1], coefficient = -2, share = 0.6 }] }\noriented = [0, 0, 1]\n\
+             turbostratic = { stacking = \"c\", layers = 15 }",
         );
         let direction = [0, 0, 1];
         let expected = [
@@ -2970,6 +2985,11 @@ mod tests {
             TermSpec::Oriented {
                 phase: 0,
                 direction,
+            },
+            TermSpec::Turbostratic {
+                phase: 0,
+                stacking: CellAxis::C,
+                layers: 15,
             },
         ];
         assert_eq!(found.unwrap(), expected);

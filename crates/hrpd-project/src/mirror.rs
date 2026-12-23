@@ -246,6 +246,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         | TermSpec::IntensityCurve { .. }
         | TermSpec::PhaseShift { .. }
         | TermSpec::Oriented { .. }
+        | TermSpec::Turbostratic { .. }
         | TermSpec::Wavelength
         | TermSpec::LineWavelength { .. }
         | TermSpec::SmallestSpacing { .. }

@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, Cloud, DirectedPart,
-    EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize, Flipping, Formula,
-    FourierMoment, Harmonic, HklRule, HklShift, Image, IncidentSpectrum, IntensityFormat,
+    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, CellAxis, Cloud,
+    DirectedPart, EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize, Flipping,
+    Formula, FourierMoment, Harmonic, HklRule, HklShift, Image, IncidentSpectrum, IntensityFormat,
     IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing, LorentzLaw,
     Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated, ModulatedAtom,
     ModulatedMoment, Moments, Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period,
@@ -117,6 +117,11 @@ fn everything() -> Project {
         TermSpec::Oriented {
             phase: 0,
             direction: [0, 0, 1],
+        },
+        TermSpec::Turbostratic {
+            phase: 0,
+            stacking: CellAxis::C,
+            layers: 15,
         },
         TermSpec::Harmonics {
             phase: 0,

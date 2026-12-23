@@ -359,7 +359,7 @@ impl Term for Oriented {
 }
 
 /// One of each pair of opposite equivalents of the planes.
-fn orbit(phase: &Phase, direction: [i32; 3]) -> Result<Vec<[i32; 3]>, EngineError> {
+pub(crate) fn orbit(phase: &Phase, direction: [i32; 3]) -> Result<Vec<[i32; 3]>, EngineError> {
     if direction == [0; 3] {
         return Err(EngineError::Unsupported(format!(
             "{}: the preferred orientation needs a direction other than 0 0 0",

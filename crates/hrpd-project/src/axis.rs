@@ -51,6 +51,7 @@ impl Axis {
             | TermSpec::March { .. }
             | TermSpec::TextureMixture { .. }
             | TermSpec::Oriented { .. }
+            | TermSpec::Turbostratic { .. }
             | TermSpec::Harmonics { .. }
                 if axis == Self::Number =>
             {

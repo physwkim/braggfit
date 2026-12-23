@@ -167,6 +167,11 @@ fn a_term_gives_back_what_it_was_made_from() {
             phase: 0,
             direction: [1, 0, 2],
         },
+        TermSpec::Turbostratic {
+            phase: 0,
+            stacking: CellAxis::B,
+            layers: 12,
+        },
         TermSpec::Harmonics {
             phase: 0,
             order: 4,

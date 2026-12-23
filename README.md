@@ -239,6 +239,12 @@ What the shares leave belongs to `rest`, and without it lies at random. `density
 the coefficient, α in radians from the axis and G < 0 for platelets on a plate; it is divided by its mean over all
 directions, so that it does not change the scale.
 
+`turbostratic = { stacking = "c", layers = 15 }` is for layers that lie on each other at random, as in smectites (Ufer et
+al. 2004). The cell of the phase is then 15 layer spacings long along c and holds the atoms of one layer, whose rods are
+summed at the points l/15. Of the reflections 0 0 l only the orders of the spacing are left, as strong as in the ordered
+crystal. Give the phase widths above the distance between two points of a rod, about λ/(c cos θ), or a longer cell;
+otherwise the points show as ripples. The scale and the weight fraction are those of one layer to a cell.
+
 These keys of `[[phase]]` broaden, shift and weigh reflections by their direction:
 
 ```toml

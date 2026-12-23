@@ -183,6 +183,7 @@ impl IntensityList {
                 | TermSpec::March { .. }
                 | TermSpec::TextureMixture { .. }
                 | TermSpec::Oriented { .. }
+                | TermSpec::Turbostratic { .. }
                 | TermSpec::Harmonics { .. },
             ) => powder,
             _ => false,

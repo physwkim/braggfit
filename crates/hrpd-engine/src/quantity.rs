@@ -1,5 +1,6 @@
 //! Weight fractions of a mixture.
 
+use crate::layers::Turbostratic;
 use crate::model::{Fraction, Setup};
 use crate::pattern::Contents;
 use crate::sampling::gauss_legendre;
@@ -157,8 +158,9 @@ impl<'a> Quantities<'a> {
             let scale = if has_mass(&phases[p]) { *scale } else { 0.0 };
             // Taylor (1991), eq. (8).
             mixture.mass.push(scale * total(p, 0) * volume);
-            mixture.volume.push(scale * volume * volume);
-            mixture.absorption.push(MICROMETRE * total(p, 1) / volume);
+            let filled = volume / Turbostratic::dilution(self.setup, p);
+            mixture.volume.push(scale * volume * filled);
+            mixture.absorption.push(MICROMETRE * total(p, 1) / filled);
             let size = phases[p].particle_um.unwrap_or(0.0);
             mixture.radius.push(0.5 * size);
         }
