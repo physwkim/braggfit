@@ -6,7 +6,7 @@ use std::sync::Arc;
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
-    Report, Snapshot, moments,
+    Report, Snapshot, moments, steps::lineage,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -68,6 +68,8 @@ pub fn origin(origin: &Origin) -> Value {
         Origin::Changed(command) => brief_command(command),
         Origin::Refined { method, .. } => json!({ "refine": { "method": method } }),
         Origin::Imported { from } => json!({ "imported": from }),
+        Origin::Undone { revision } => json!({ "undo": { "back_to": revision } }),
+        Origin::Redone { revision } => json!({ "redo": { "back_to": revision } }),
     }
 }
 
@@ -77,6 +79,9 @@ pub struct Entry {
     pub revision: u64,
     pub author: Author,
     pub made_by: Value,
+    /// Made by the same call as the one before it: undo takes both back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub same_step: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rwp_percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,6 +98,7 @@ impl Entry {
             revision: snapshot.revision,
             author: snapshot.author,
             made_by: origin(&snapshot.origin),
+            same_step: snapshot.same_step,
             rwp_percent: factors.as_ref().map(|f| f.rwp_percent),
             chi2: factors.map(|f| f.chi2),
         }
@@ -460,7 +466,11 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
     if let Some(id) = job {
         return of_job(&job_status(project, id)?);
     }
-    let current = shown(project, revision)?;
+    let history = history(project)?;
+    let current = match revision {
+        Some(_) => shown(project, revision)?,
+        None => Arc::clone(history.last().expect("never empty")),
+    };
     if revision.is_none() {
         // One that made no snapshot is the last word on the snapshot it started from.
         if let Some(status) = refinement(project)
@@ -469,12 +479,11 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
             return of_job(&status);
         }
     }
-    let history = history(project)?;
-    let earlier = history
-        .iter()
-        .rev()
-        .skip_while(|s| s.revision > current.revision);
-    for snapshot in earlier {
+    let line = match revision {
+        Some(_) => vec![&*current],
+        None => lineage(&history),
+    };
+    for (index, snapshot) in line.into_iter().enumerate() {
         let Origin::Refined { method, report } = &snapshot.origin else {
             if revision.is_some() {
                 return Err(format!(
@@ -502,7 +511,7 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
         }
         judged.revision = Some(snapshot.revision);
         judged.method = Some(*method);
-        if snapshot.revision != current.revision {
+        if index > 0 {
             judged.note = Some(format!(
                 "the project was changed since: its current snapshot is {}",
                 current.revision
@@ -519,7 +528,7 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
         judged.look_at(&curves);
         return Ok(Found {
             judged,
-            snapshot: Arc::clone(snapshot),
+            snapshot: Arc::new(snapshot.clone()),
             params: snapshot.params.clone(),
             curves,
         });

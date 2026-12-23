@@ -203,6 +203,8 @@ pub fn describe(origin: &Origin) -> String {
         Origin::Start => return "start".into(),
         Origin::Refined { method: by, .. } => return format!("{} refinement", method(*by)),
         Origin::Imported { from } => return format!("imported {}", from.display()),
+        Origin::Undone { revision } => return format!("undo: back to {revision}"),
+        Origin::Redone { revision } => return format!("redo: back to {revision}"),
         Origin::Changed(command) => command,
     };
     match command {

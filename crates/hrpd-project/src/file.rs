@@ -21,10 +21,10 @@ use serde_json::Value;
 use crate::cut::Cuts;
 use crate::guard::guarded;
 use crate::nexus::{self, Data, Group};
-use crate::{Author, Command, Fit, Origin, ProjectError, Snapshot, container, results};
+use crate::{Author, Fit, Origin, ProjectError, Snapshot, container, results};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 23;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -67,6 +67,9 @@ struct SavedSnapshot {
     #[serde(default, skip_serializing_if = "by_human")]
     author: Author,
     origin: Origin,
+    /// Since version 23; before it every change was a step of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    same_step: bool,
     /// Position in [`Saved::experiments`].
     experiment: usize,
     params: Params,
@@ -154,7 +157,7 @@ pub(crate) fn numbered(history: Vec<Arc<Snapshot>>, first: u64) -> Vec<Arc<Snaps
     let snapshots = history.into_iter().map(|snapshot| {
         let mut snapshot = Arc::unwrap_or_clone(snapshot);
         snapshot.revision = moved(snapshot.revision);
-        if let Origin::Changed(Command::Restore { revision }) = &mut snapshot.origin {
+        if let Some(revision) = snapshot.origin.back_to_mut() {
             *revision = moved(*revision);
         }
         Arc::new(snapshot)
@@ -261,6 +264,7 @@ fn save(history: &[Arc<Snapshot>]) -> Result<Saved, String> {
         SavedSnapshot {
             author: snapshot.author,
             origin: snapshot.origin.clone(),
+            same_step: snapshot.same_step,
             experiment,
             params: snapshot.params.clone(),
             fit: snapshot.fit.as_deref().cloned(),
@@ -452,6 +456,7 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
             revision: revision as u64,
             author: saved.author,
             origin: saved.origin,
+            same_step: saved.same_step,
             experiment: Arc::clone(experiment),
             cuts: Arc::clone(cuts),
             params: saved.params,

@@ -582,6 +582,12 @@ struct Revert {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Step {
+    base_revision: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct RunSequence {
     base_revision: u64,
     #[serde(default)]
@@ -806,6 +812,14 @@ impl Server {
         let project = self.project()?;
         let snapshot = project.change(caller(base), vec![command]).map_err(words)?;
         answer(&Changed::of(&snapshot))
+    }
+
+    fn step(&self, base: u64, command: Command) -> Answer {
+        let project = self.project()?;
+        match project.execute_as(caller(base), command).map_err(words)? {
+            Reply::Snapshot(snapshot) => answer(&Changed::of(&snapshot)),
+            _ => unreachable!("the reply to this request"),
+        }
     }
 
     /// Puts `opened` in the place of what is open, by `replace` when there is something.
@@ -1137,7 +1151,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Change values, fix, refine within bounds, or tie parameters. All changes of a call are made or none."
+        description = "Change values, fix, refine within bounds, or tie parameters. All changes of a call are made or none, and one undo takes them all back."
     )]
     async fn set_parameters(
         &self,
@@ -1605,7 +1619,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The history: every snapshot with who made it (human or ai) and by which command."
+        description = "The history: every snapshot with who made it (human or ai) and by which command. Those marked same_step were made by the same call as the one before."
     )]
     async fn list_snapshots(&self) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
@@ -1687,6 +1701,22 @@ impl Server {
             server.change(asked.base_revision, Command::Restore { revision })
         })
         .await
+    }
+
+    #[tool(
+        description = "Take back the last step, whoever made it: everything one call changed, a refinement or an import. The history keeps it, and redo brings it back."
+    )]
+    async fn undo(&self, Parameters(asked): Parameters<Step>) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| server.step(asked.base_revision, Command::Undo))
+            .await
+    }
+
+    #[tool(
+        description = "Bring back what undo took back, unless something else was changed since."
+    )]
+    async fn redo(&self, Parameters(asked): Parameters<Step>) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| server.step(asked.base_revision, Command::Redo))
+            .await
     }
 
     #[tool(

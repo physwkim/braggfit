@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use hrpd_engine::{
     Amount, BackgroundSpec, Body, Experiment, FormFactor, Interpolation, Line, Listed, Listing,
-    Member, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, Term,
-    TermSpec, Weighting,
+    Member, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, State,
+    Term, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::view::{self, Added, Scattering};
@@ -94,7 +94,7 @@ impl Place {
         Client::new(self.http.port())
     }
 
-    /// The file of `project`, without who made its snapshots.
+    /// The file of `project`, without who made its snapshots and in how many calls.
     fn saved(&self, project: &Project, name: &str) -> Value {
         let path = self.root.join(name);
         project
@@ -103,7 +103,9 @@ impl Place {
         let text = std::fs::read_to_string(path).unwrap();
         let mut saved: Value = serde_json::from_str(&text).unwrap();
         for entry in saved["history"].as_array_mut().unwrap() {
-            entry.as_object_mut().unwrap().remove("author");
+            let entry = entry.as_object_mut().unwrap();
+            entry.remove("author");
+            entry.remove("same_step");
         }
         saved
     }
@@ -305,6 +307,7 @@ fn the_tools_are_those_of_the_design() {
             "load_data",
             "open_project",
             "plot",
+            "redo",
             "refine",
             "representations",
             "revert",
@@ -313,6 +316,7 @@ fn the_tools_are_those_of_the_design() {
             "set_model",
             "set_parameters",
             "take_solution",
+            "undo",
         ]
     );
 }
@@ -2598,6 +2602,84 @@ fn a_le_bail_fit_can_be_plotted_until_the_next_one_is_kept() {
 }
 
 #[test]
+fn one_undo_takes_back_what_one_call_changed() {
+    let shared = project(300, 5);
+    let start = shared.snapshot();
+    let place = Place::new("undo", Some(shared.clone()));
+    let client = place.client();
+    let base = || json!({ "base_revision": shared.snapshot().revision });
+    let mut three = base();
+    three["changes"] = json!([
+        { "name": "g/scale", "value": 0.7 },
+        { "name": "g/a", "value": 6.01, "refine": false },
+    ]);
+    let made = client.call("set_parameters", three).unwrap();
+    assert_eq!(made["snapshots_made"], 3, "{made}");
+    let changed = shared.snapshot();
+    assert_ne!(changed.params, start.params);
+
+    client.call("undo", base()).unwrap();
+    assert_eq!(shared.snapshot().params, start.params);
+    let list = client.call("list_snapshots", json!({})).unwrap();
+    let entries = list["snapshots"].as_array().unwrap();
+    let steps: Vec<bool> = entries.iter().map(|e| e["same_step"] == true).collect();
+    assert_eq!(steps[steps.len() - 4..], [false, true, true, false]);
+    let last = &entries.last().unwrap()["made_by"];
+    assert_eq!(*last, json!({ "undo": { "back_to": start.revision } }));
+
+    client.call("redo", base()).unwrap();
+    assert_eq!(shared.snapshot().params, changed.params);
+    let error = client.call("redo", base()).unwrap_err();
+    assert!(error.contains("there is nothing to redo"), "{error}");
+    let late = client.call("undo", json!({ "base_revision": start.revision }));
+    assert!(late.unwrap_err().contains("out of date"));
+}
+
+fn freed() -> Project {
+    let shared = project(300, 5);
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    let name = "g/scale".to_owned();
+    let free = Command::SetState { name, state: free };
+    shared.execute(free).unwrap();
+    shared
+}
+
+#[test]
+fn an_undone_refinement_is_not_the_result_of_the_project() {
+    let shared = freed();
+    let place = Place::new("undone-result", Some(shared.clone()));
+    let client = place.client();
+    let run = || {
+        let base = shared.snapshot().revision;
+        let asked = json!({ "base_revision": base, "method": "rietveld" });
+        client.call("refine", asked).unwrap();
+        let _ = shared.job().unwrap().wait();
+        shared.snapshot().revision
+    };
+    let step = |tool: &str| {
+        let base = json!({ "base_revision": shared.snapshot().revision });
+        client.call(tool, base).unwrap();
+    };
+    let result = || client.call("get_result", json!({}));
+    let first = run();
+    let second = run();
+    step("undo");
+    let shown = result().unwrap();
+    assert_eq!(
+        (&shown["revision"], &shown["note"]),
+        (&json!(first), &json!(null))
+    );
+    step("undo");
+    assert!(result().unwrap_err().contains("nothing was refined yet"));
+    step("redo");
+    step("redo");
+    assert_eq!(result().unwrap()["revision"], second);
+}
+
+#[test]
 fn every_command_has_a_tool() {
     let shared = project(300, 5);
     let mut experiment = Experiment::clone(&shared.snapshot().experiment);
@@ -2810,6 +2892,10 @@ fn every_command_has_a_tool() {
     let base = shared.snapshot().revision;
     let saved = json!({ "base_revision": base, "path": "saved.json" });
     asked("open", "open_project", saved);
+    for step in ["undo", "redo"] {
+        let base = shared.snapshot().revision;
+        asked(step, step, json!({ "base_revision": base }));
+    }
     write("list.txt", "1 0 0 25 1\n0 1 0 36 2\n");
     let load = json!({
         "base_revision": shared.snapshot().revision, "pattern": "first", "path": "list.txt",

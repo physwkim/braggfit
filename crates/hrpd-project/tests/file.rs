@@ -848,6 +848,7 @@ versions! {
     version_20 20
     version_21 21
     version_22 22
+    version_23 23
 }
 
 #[test]
