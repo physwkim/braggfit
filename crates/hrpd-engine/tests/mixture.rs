@@ -440,7 +440,8 @@ fn satellites_without_moments_keep_the_centring_of_the_lattice() {
         phase
     };
     let own = [0.5, 0.0, 0.5];
-    for wave in [own, [0.13, 0.0, 0.0], [0.0; 3]] {
+    // The third is its own opposite in the cell and not in the lattice.
+    for wave in [own, [0.13, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0; 3]] {
         let areas = satellites(Radiation::Neutron, &phase("I -1", wave, &[]), |_| {});
         assert!(areas.len() > 20, "{wave:?}: {}", areas.len());
         for hkl in areas.iter().map(|area| area.hkl) {
@@ -456,6 +457,10 @@ fn satellites_without_moments_keep_the_centring_of_the_lattice() {
     };
     let given = count("I -1", &["x+1/2,y+1/2,z+1/2,-1"]);
     assert_eq!(count("I -1", &[]), given);
+    // There k and -k are apart, and the cell of the lattice has half the volume.
+    let half = [0.5, 0.0, 0.0];
+    let areas = |name: &str| satellites(Radiation::Neutron, &phase(name, half, &[]), |_| {}).len();
+    assert_eq!(areas("I -1"), areas("P -1"));
     // The other sign puts them where G has h + k + l odd.
     let other = count("I -1", &["x+1/2,y+1/2,z+1/2,1"]);
     assert_eq!(given + other, count("P -1", &[]));

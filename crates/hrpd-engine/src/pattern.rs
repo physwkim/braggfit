@@ -1672,7 +1672,12 @@ impl<'a> Model<'a> {
                 let reach = f64::from(order) * reach.into_iter().fold(0.0, f64::max);
                 let least = smallest_spacing(cell, &corners, shortest, high)?;
                 satellites = now.reflections((least.recip() + reach).recip())?;
-                satellites.retain(|satellite| satellite.spacing < LONGEST);
+                let own = self.own(p, params)?;
+                let waves = self.phases[p].waves.as_ref();
+                satellites.retain(|satellite| {
+                    satellite.spacing < LONGEST
+                        && waves.is_none_or(|waves| waves.is_of_lattice(satellite, &own))
+                });
                 multiplicity.extend(satellites.iter().map(|s| s.multiplicity as usize));
             }
             let model = &mut self.phases[p];

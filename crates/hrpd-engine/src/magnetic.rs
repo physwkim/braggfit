@@ -532,6 +532,8 @@ pub(crate) struct MagneticModel {
     pub(crate) nuclear: bool,
     pub(crate) own: Vec<Own>,
     generators: Vec<Operation>,
+    /// Centring translations that nothing but [`Self::is_of_lattice`] knows of.
+    lattice: Vec<[f64; 3]>,
     /// Of the whole group.
     pub(crate) rotations: Vec<[[i32; 3]; 3]>,
     /// Three per propagation vector, then the moment components or coefficients.
@@ -920,15 +922,16 @@ impl Nuclear<'_> {
         Ok(operation)
     }
 
-    /// The centring translations `generators` say nothing of: k is a vector of the lattice they
-    /// belong to, so that a moment r + t from another one is that turned by 2π k·t.
-    fn add_lattice(
+    /// The centring translations `generators` say nothing of.
+    fn untold(
         &self,
-        generators: &mut Vec<Operation>,
+        generators: &[Operation],
         waves: &[[f64; 3]],
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<[f64; 3]>, EngineError> {
         let identity = Operation::parse("x,y,z").map_err(refusal)?;
-        let mut members = close(generators, waves)?;
+        let mut generators = generators.to_vec();
+        let mut members = close(&generators, waves)?;
+        let mut untold = Vec::new();
         for (rotation, translation) in self.group.iter() {
             let is_told = members.iter().any(|member| {
                 member.rotation == identity.rotation
@@ -936,20 +939,15 @@ impl Nuclear<'_> {
                         .all(|i| from_integer(member.translation[i] - translation[i]) < TOLERANCE)
             });
             if *rotation == identity.rotation && !is_told {
-                let along = magnetic::Fourth {
-                    index: [0; 3],
-                    sign: 1,
-                    translation: 0.0,
-                };
+                untold.push(*translation);
                 generators.push(Operation {
                     translation: *translation,
-                    extra: vec![along; waves.len()],
                     ..identity.clone()
                 });
-                members = close(generators, waves)?;
+                members = close(&generators, waves)?;
             }
         }
-        Ok(())
+        Ok(untold)
     }
 
     fn carrier(
@@ -1003,12 +1001,13 @@ impl MagneticModel {
         if !spec.waves.as_flattened().iter().all(|v| v.is_finite()) {
             return Err(unsupported("a propagation vector without numbers".into()));
         }
-        let mut generators: Vec<Operation> = (spec.operations.iter())
+        let generators: Vec<Operation> = (spec.operations.iter())
             .map(|text| nuclear.operation(text))
             .collect::<Result<_, _>>()?;
-        if !spec.has_moments() {
-            nuclear.add_lattice(&mut generators, &spec.waves)?;
-        }
+        let lattice = match spec.has_moments() {
+            true => Vec::new(),
+            false => nuclear.untold(&generators, &spec.waves)?,
+        };
         // Refuses what does not close or keeps no moment.
         magnetic::Structure::new(magnetic::Model {
             cell: nuclear.cell,
@@ -1023,6 +1022,7 @@ impl MagneticModel {
             nuclear: spec.nuclear,
             own: Vec::new(),
             generators,
+            lattice,
             rotations: members.iter().map(|m| m.rotation).collect(),
             waves: Vec::new(),
             raw: Vec::new(),
@@ -1470,6 +1470,18 @@ impl MagneticModel {
             }
         }
         Ok(())
+    }
+
+    /// Whether `hkl` + `k` is a vector of the centred lattice, plus or minus `k`. A k that is its own
+    /// opposite in the cell need not be so in that lattice, where both signs then count.
+    pub(crate) fn is_of_lattice(&self, hkl: [i32; 3], k: [f64; 3]) -> bool {
+        let holds = |twice: f64| {
+            self.lattice.iter().all(|translation| {
+                let along = |i: usize| (f64::from(hkl[i]) + twice * k[i]) * translation[i];
+                from_integer((0..3).map(along).sum()) < TOLERANCE
+            })
+        };
+        holds(0.0) || (self_opposite(k) && holds(2.0))
     }
 
     fn wave(&self, wave: usize, own: &[f64]) -> [f64; 3] {

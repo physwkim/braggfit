@@ -735,6 +735,15 @@ impl Waves {
         std::array::from_fn(|i| f64::from(satellite.order) * wave[i].at(own))
     }
 
+    pub(crate) fn is_of_lattice(&self, satellite: &Satellite, own: &[f64]) -> bool {
+        match self {
+            Self::Magnetic(magnetic) => {
+                magnetic.is_of_lattice(satellite.hkl, self.along(satellite, own))
+            }
+            Self::Modulated(_) => true,
+        }
+    }
+
     /// Derivative of a propagation vector by a parameter.
     pub(crate) fn wave_by(&self, wave: usize, own: usize) -> [f64; 3] {
         let wave = &self.tied()[3 * wave..][..3];
