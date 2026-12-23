@@ -35,7 +35,13 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
         let mut others = Vec::new();
         for command in lines {
             let Some(verb) = Verb::of(&command.item) else {
-                if !command.item.starts_with('-') {
+                let is_limit = is_limit(&command.item);
+                if is_limit && !automatic {
+                    table.idle(&command);
+                } else if is_limit && spacings(&command.item).is_empty() {
+                    let why = "it takes the number of a pattern and a spacing";
+                    table.nothing(command.line, &command.item, why);
+                } else if !command.item.starts_with('-') {
                     others.push(command);
                 }
                 continue;
@@ -103,6 +109,34 @@ impl Verb {
             _ => return None,
         })
     }
+}
+
+/// Whether a command limits the spacings of a phase, `MDLIM` those of its magnetic reflections.
+fn is_limit(command: &str) -> bool {
+    let word = command.split_whitespace().next().unwrap_or_default();
+    ["DLIM", "MDLIM"].contains(&word.to_uppercase().as_str())
+}
+
+/// The number of a pattern and the spacing after every `DLIM` or `MDLIM`.
+fn spacings(text: &str) -> Vec<(usize, f64)> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let pairs = words.windows(3).filter(|w| is_limit(w[0]));
+    pairs
+        .filter_map(|w| Some((w[1].parse().ok()?, number(w[2])?)))
+        .collect()
+}
+
+/// The spacing below which the program lists no reflection of the phase in a pattern, from 1.
+///
+/// By calculations with the program a command counts over the name of the phase, the last of
+/// several over the others, and the name holds `DLIM` inside a word as well, thus `MDLIM`.
+pub fn smallest_spacing(phase: &Phase, pattern: usize) -> Option<f64> {
+    let is_for_all = |command: &&At<String>| !command.item.to_uppercase().starts_with('M');
+    let commands = phase.commands.iter().filter(is_for_all);
+    let texts = std::iter::once(&phase.name.item).chain(commands.map(|command| &command.item));
+    let all = texts.flat_map(|text| spacings(text));
+    let own = all.filter(|(number, d)| *number == pattern && *d > 0.0);
+    own.map(|(_, d)| d).reduce(|_, later| later)
 }
 
 /// The words after the first, without a comment.

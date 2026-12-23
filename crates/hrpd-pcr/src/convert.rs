@@ -208,6 +208,8 @@ fn set(labels: &[&str], values: &[i32]) -> Vec<String> {
 struct Setting<'a> {
     pcr: &'a Pcr,
     pattern: &'a Pattern,
+    /// Of the pattern in the control file, from 1.
+    number: usize,
     input: &'a Input,
     /// The phases in the pattern.
     phases: Vec<Member<'a>>,
@@ -392,6 +394,7 @@ fn files(
         let setting = Setting {
             pcr,
             pattern: &pcr.patterns[index],
+            number: index + 1,
             input: inputs.get(place).unwrap_or(&none),
             phases: phases.collect(),
             scope: scopes.get(place).cloned(),
@@ -703,6 +706,14 @@ fn curve(
     );
     if !data.regions.is_empty() {
         writeln!(tables, "excluded = {:?}", data.regions).ok()?;
+    }
+    let least = setting.phases.iter().filter_map(|member| {
+        let d = commands::smallest_spacing(member.phase, setting.number)?;
+        Some(format!("{} = {d:?}", member.name))
+    });
+    let least: Vec<String> = least.collect();
+    if !least.is_empty() {
+        writeln!(tables, "smallest_d = {{ {} }}", least.join(", ")).ok()?;
     }
     let control = &setting.pattern.control;
     if control.item.iwg == 1 && data.kept.intensity.iter().any(|y| *y < 0.0) {
@@ -1684,6 +1695,12 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             reason += " only writes the magnetic structure factors to a file";
             log.note(command.line, "command", reason);
             continue;
+        }
+        if keyword == "DLIM" && !is_list {
+            continue;
+        }
+        if keyword == "MDLIM" {
+            reason += ", a smallest spacing for the magnetic reflections alone";
         }
         if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.as_str()) {
             reason += ", the phase as a single layer; a pattern of the three-dimensional crystal \
