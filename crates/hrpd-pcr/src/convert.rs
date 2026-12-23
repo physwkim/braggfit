@@ -170,7 +170,7 @@ const VARIANCE: f64 = 1.0 / (8.0 * LN_2);
 const DISPLACEMENT: f64 = 1.0 / (8.0 * PI * PI);
 /// Order of the U_ij of a project.
 const INDICES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)];
-const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
+pub(crate) const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
 /// The engine's, for site symmetry.
 const TOLERANCE: f64 = 1.0e-4;
 /// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
@@ -2406,7 +2406,7 @@ fn refine_cell(
 
 /// Reduced echelon form of the row-major `N × n` directions values can move in, as the engine
 /// names them by the one each starts at.
-fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])> {
+pub(crate) fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])> {
     let count = basis.len() / N;
     let mut columns: Vec<[f64; N]> = (0..count)
         .map(|k| std::array::from_fn(|axis| basis[axis * count + k]))
@@ -2495,7 +2495,7 @@ fn refine_site<const N: usize>(
 
 /// The β a site allows: their mean over the operations that leave it in place, in the order 11,
 /// 22, 33, 23, 13, 12.
-fn tensors(group: &SpaceGroup, xyz: [f64; 3]) -> Vec<(usize, [f64; 6])> {
+pub(crate) fn tensors(group: &SpaceGroup, xyz: [f64; 3]) -> Vec<(usize, [f64; 6])> {
     let mut sum = [0.0; 36];
     for operation in group.operations() {
         let image = operation.apply_fractional(xyz);

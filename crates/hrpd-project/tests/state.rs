@@ -1119,3 +1119,30 @@ fn a_phase_starts_from_a_shelx_file() {
     assert_eq!((sites[0].element.as_str(), sites[0].occupancy), ("Pb", 1.0));
     assert_eq!(sites[0].u_iso, Some(0.02));
 }
+
+#[test]
+fn a_phase_brings_the_ties_and_restraints_of_its_shelx_file() {
+    let project = project(50);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("made-up-ties.res");
+    let text = "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nSIMU O1 H1\nDFIX 0.9 O1 H1\n\
+                O1 1 0.1 0.2 0.3 11 0.01\nAFIX 3\nH1 2 0.3 0.2 0.3 11 -1.2\nHKLF 4\n";
+    std::fs::write(&path, text).unwrap();
+    let name = "k".into();
+    project.execute(Command::AddPhase { name, path }).unwrap();
+    let added = project.snapshot();
+    let State::Tied(formula) = &added.params["k/H1/x"].state else {
+        panic!("{:?}", added.params["k/H1/x"]);
+    };
+    assert_eq!(formula.to_string(), "0.2 + {k/O1/x}");
+    assert_eq!(added.experiment.restraints.len(), 1);
+    assert!(
+        added
+            .notes()
+            .iter()
+            .any(|note| note.contains("SIMU (line 5)"))
+    );
+
+    let name = "k/O1/x".into();
+    project.execute(Command::Set { name, value: 0.2 }).unwrap();
+    assert!(project.snapshot().notes().is_empty());
+}

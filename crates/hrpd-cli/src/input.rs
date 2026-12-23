@@ -17,6 +17,7 @@ use hrpd_engine::{
     TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
+use hrpd_pcr::Structure;
 use hrpd_project::magnetic::{form_factor, multipoles};
 use hrpd_project::{Caller, Command, Project, Reply, Search};
 use serde::de::value::MapAccessDeserializer;
@@ -1118,8 +1119,9 @@ enum Pairs {
 }
 
 impl PhaseFile {
-    fn read(&self, directory: &Path) -> Result<Phase, EngineError> {
-        let mut phase = hrpd_pcr::phase(&self.name, &directory.join(&self.cif))?;
+    fn read(&self, directory: &Path) -> Result<Structure, EngineError> {
+        let mut structure = hrpd_pcr::structure(&self.name, &directory.join(&self.cif))?;
+        let phase = &mut structure.phase;
         phase.own_widths = self.own_widths;
         phase.lebail = self.lebail;
         phase.particle_um = self.particle_um;
@@ -1163,7 +1165,7 @@ impl PhaseFile {
                 EngineError::Unsupported(format!("{}: modulated: {error}", self.name))
             })?);
         }
-        Ok(phase)
+        Ok(structure)
     }
 
     fn has_wave_moments(&self) -> bool {
@@ -1171,6 +1173,32 @@ impl PhaseFile {
         let mut atoms = atoms.and_then(|v| v.as_array()).into_iter().flatten();
         atoms.any(|atom| atom.get("moment").is_some())
     }
+}
+
+/// The ties between parameters that there are, and the names of the others.
+fn kept(
+    ties: impl IntoIterator<Item = (String, Formula)>,
+    params: &hrpd_engine::Params,
+) -> (BTreeMap<String, Formula>, Vec<String>) {
+    let mut params = params.clone();
+    for param in params.values_mut() {
+        param.state = State::Fixed;
+    }
+    let (mut kept, mut lost) = (BTreeMap::new(), Vec::new());
+    for (name, tie) in ties {
+        if let Some(param) = params.get_mut(&name) {
+            param.state = State::Tied(tie.clone());
+            if hrpd_engine::check_ties(&params).is_ok() {
+                kept.insert(name, tie);
+                continue;
+            }
+            if let Some(param) = params.get_mut(&name) {
+                param.state = State::Fixed;
+            }
+        }
+        lost.push(name);
+    }
+    (kept, lost)
 }
 
 fn read_table(directory: &Path) -> impl Fn(&str) -> Result<String, String> {
@@ -1681,10 +1709,11 @@ impl Input {
         })
     }
 
-    fn experiment(&self, directory: &Path) -> Result<Experiment, Error> {
-        let phases = (self.phases.iter())
-            .map(|p| p.read(directory))
-            .collect::<Result<Vec<_>, _>>()?;
+    fn structures(&self, directory: &Path) -> Result<Vec<Structure>, EngineError> {
+        self.phases.iter().map(|own| own.read(directory)).collect()
+    }
+
+    fn experiment(&self, directory: &Path, phases: Vec<Phase>) -> Result<Experiment, Error> {
         let bodies = self.bodies.iter().map(|own| {
             let body = own.read(&phases);
             body.map_err(|error| Error::from(format!("rigid body {}: {error}", own.name)))
@@ -1806,11 +1835,23 @@ impl Input {
                 });
             }
         }
+        for structure in self.structures(directory).unwrap_or_default() {
+            notes.extend(structure.notes);
+            for name in kept(structure.ties, &snapshot.params).1 {
+                notes.push(format!("the tie of {name} is left out: this input has other parameters than the structure file"));
+            }
+        }
         notes
     }
 
     pub fn project(&self, directory: &Path) -> Result<Project, Error> {
-        let experiment = self.experiment(directory)?;
+        let (mut phases, mut ties, mut restraints) = (Vec::new(), BTreeMap::new(), Vec::new());
+        for structure in self.structures(directory)? {
+            phases.push(structure.phase);
+            ties.extend(structure.ties);
+            restraints.extend(structure.restraints);
+        }
+        let experiment = self.experiment(directory, phases)?;
         let excluded = (experiment.patterns.iter().zip(self.every_data()))
             .map(|(member, data)| (member.name.clone(), data.excluded.clone()));
         let excluded = excluded.collect();
@@ -1830,8 +1871,17 @@ impl Input {
                 separate.push(pattern);
             }
         }
+        let (ties, _) = kept(ties, &snapshot.params);
         let mut commands = Vec::new();
         for name in snapshot.params.keys().chain(separate) {
+            // A pattern of names is not meant for what the file of the phase ties either.
+            if let (Some(tie), false) = (ties.get(name), self.parameters.contains_key(name)) {
+                commands.push(Command::SetState {
+                    name: name.clone(),
+                    state: State::Tied(tie.clone()),
+                });
+                continue;
+            }
             let Some(entry) = self.entry(name)? else {
                 continue;
             };
@@ -1867,10 +1917,10 @@ impl Input {
             });
         }
         project.change(Caller::default(), commands)?;
-        if !self.restraints.is_empty() {
-            let restraints = self.restraints.iter();
-            let restraints = restraints.map(|own| own.read(&self.phases, &project));
-            let restraints = restraints.collect::<Result<_, _>>()?;
+        for own in &self.restraints {
+            restraints.push(own.read(&self.phases, &project)?);
+        }
+        if !restraints.is_empty() {
             project.execute(Command::SetRestraints(restraints))?;
         }
         Ok(project)

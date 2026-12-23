@@ -2,6 +2,10 @@
 
 use std::path::Path;
 
+use hrpd_cli::input::Input;
+use hrpd_engine::State;
+use hrpd_project::Snapshot;
+
 #[test]
 fn an_input_takes_a_shelx_file_for_a_cif() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shelx-cli");
@@ -23,4 +27,58 @@ fn an_input_takes_a_shelx_file_for_a_cif() {
     assert!(open("-1").is_ok());
     let refusal = open("9").err().unwrap().to_string();
     assert!(refusal.contains("a.INS: line 3: LATT: "), "{refusal}");
+}
+
+#[test]
+fn an_input_keeps_the_ties_and_restraints_of_its_shelx_file() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shelx-ties");
+    std::fs::create_dir_all(&folder).unwrap();
+    let points = (0..50).map(|i| format!("{:.1} 5\n", 10.0 + f64::from(i)));
+    std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
+    std::fs::write(
+        folder.join("a.res"),
+        "TITL made up\nCELL 0.71 4 5 6 90 90 90\nLATT -1\nSFAC O H\nSIMU O1 H1\nDFIX 0.9 O1 H1\n\
+         EADP O1 O2\nO1 1 0.1 0.2 0.3 11 0.01\nO2 1 0.6 0.2 0.3 11 0.01\nAFIX 3\n\
+         H1 2 0.3 0.2 0.3 11 -1.2\nEND\n",
+    )
+    .unwrap();
+    let input = |more: &str| {
+        let text = format!(
+            "[data]\nfile = \"data.xy\"\nsampling = \"point\"\nweighting = \"sqrt\"\n\
+             [instrument]\nwavelength = 1.2\npolarization = 0.5\n[model]\nbackground_terms = 2\n\
+             [[phase]]\nname = \"g\"\ncif = \"a.res\"\n{more}"
+        );
+        std::fs::write(folder.join("a.toml"), text).unwrap();
+        let input = Input::read(&folder.join("a.toml")).unwrap();
+        let project = input.project(&folder).unwrap();
+        let notes = input.notes(&folder, &project);
+        (project.snapshot(), notes)
+    };
+    let tie = |snapshot: &Snapshot, name: &str| match &snapshot.params[name].state {
+        State::Tied(formula) => formula.to_string(),
+        state => format!("{state:?}"),
+    };
+
+    let (plain, notes) = input("");
+    assert_eq!(tie(&plain, "g/H1/uiso"), "1.2 * {g/O2/uiso}");
+    assert_eq!(tie(&plain, "g/H1/x"), "-0.3 + {g/O2/x}");
+    assert_eq!(plain.experiment.restraints.len(), 1);
+    let left = "a.res: not taken over, restraints without a counterpart here: SIMU (line 5)";
+    assert!(notes.iter().any(|note| note == left), "{notes:?}");
+
+    let (own, _) = input(
+        "[parameters]\n\"g/*/x\" = { refine = true }\n\"g/H1/y\" = { refine = true }\n\
+         [[restraint]]\ndistance = [\"O2\", \"H1\"]\ntarget = 1.0\nsigma = 0.1\n",
+    );
+    assert_eq!(tie(&own, "g/H1/x"), "-0.3 + {g/O2/x}");
+    assert!(tie(&own, "g/O1/x").starts_with("Free"));
+    assert!(tie(&own, "g/H1/y").starts_with("Free"));
+    assert_eq!(own.experiment.restraints.len(), 2);
+
+    let (other, notes) = input("anisotropic = [\"O1\"]\n");
+    assert_eq!(tie(&other, "g/O2/uiso"), "Fixed");
+    assert!(
+        notes.iter().any(|note| note.contains("tie of g/O2/uiso")),
+        "{notes:?}"
+    );
 }

@@ -528,6 +528,7 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
                 None => Arc::default(),
             },
             no_data: false,
+            notes: Arc::default(),
         };
         crate::mirror::settle(&mut snapshot);
         history.push(Arc::new(snapshot));
