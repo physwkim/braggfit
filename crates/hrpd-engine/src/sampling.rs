@@ -64,16 +64,17 @@ pub(crate) fn count(bins: Bins, x: f64, fwhm: f64) -> Result<usize, EngineError>
     Ok(((1.5 / ACCURACY).ln() / (2.0 * rho.ln())).ceil().max(1.0) as usize)
 }
 
+/// Nodes and weights.
+type Rule = (Vec<f64>, Vec<f64>);
+
 /// Nodes on (-1, 1) in ascending order and weights that sum to 1.
-pub(crate) fn gauss_legendre(n: usize) -> &'static (Vec<f64>, Vec<f64>) {
+pub(crate) fn gauss_legendre(n: usize) -> &'static Rule {
     // Few different numbers are ever asked for, some of them thousands of times in a refinement.
-    static RULES: Mutex<BTreeMap<usize, &'static (Vec<f64>, Vec<f64>)>> =
-        Mutex::new(BTreeMap::new());
+    static RULES: Mutex<BTreeMap<usize, &'static Rule>> = Mutex::new(BTreeMap::new());
     let mut rules = RULES.lock().unwrap_or_else(PoisonError::into_inner);
-    let rule = rules
+    rules
         .entry(n)
-        .or_insert_with(|| Box::leak(Box::new(new_gauss_legendre(n))));
-    rule
+        .or_insert_with(|| Box::leak(Box::new(new_gauss_legendre(n))))
 }
 
 fn new_gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
