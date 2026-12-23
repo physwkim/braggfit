@@ -4,7 +4,6 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use hrpd_engine::{
@@ -784,33 +783,62 @@ fn a_bank_of_times_survives() {
 
 /// If this fails, what a file holds has changed: raise `VERSION`, keep reading the old ones, and
 /// add a file of the new one beside them.
-#[test]
-fn a_file_of_every_version_can_still_be_read() {
-    let directory = directory("kept");
-    let check = |version: u32| {
-        let kept = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("tests/data/version-{version}.json"));
-        let opened = Project::open(&kept).unwrap();
-        let again = directory.join(format!("{version}.json"));
-        save(&opened, &again).unwrap();
-        let [old, new] = [&kept, &again].map(|path| std::fs::read_to_string(path).unwrap());
-        let numbered = |number| format!("\"format_version\":{number},");
-        let old = old
-            .trim_end()
-            .replacen(&numbered(version), &numbered(VERSION), 1);
-        assert!(old == new, "the format has changed since version {version}");
-    };
-    let next = AtomicU32::new(1);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(4));
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                while let version @ 1..=VERSION = next.fetch_add(1, Ordering::Relaxed) {
-                    check(version);
-                }
-            });
+fn can_still_be_read(version: u32) {
+    let kept =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/data/version-{version}.json"));
+    let opened = Project::open(&kept).unwrap();
+    let again = directory(&format!("kept-{version}")).join("again.json");
+    save(&opened, &again).unwrap();
+    let [old, new] = [&kept, &again].map(|path| std::fs::read_to_string(path).unwrap());
+    let numbered = |number| format!("\"format_version\":{number},");
+    let old = old
+        .trim_end()
+        .replacen(&numbered(version), &numbered(VERSION), 1);
+    assert!(old == new, "the format has changed since version {version}");
+}
+
+/// A test for each, so that they run side by side.
+macro_rules! versions {
+    ($($name:ident $version:literal)*) => {
+        mod a_file_of_every_version_can_still_be_read {
+            $(#[test]
+            fn $name() {
+                super::can_still_be_read($version);
+            })*
         }
-    });
+
+        const TESTED: &[u32] = &[$($version),*];
+    };
+}
+
+versions! {
+    version_1 1
+    version_2 2
+    version_3 3
+    version_4 4
+    version_5 5
+    version_6 6
+    version_7 7
+    version_8 8
+    version_9 9
+    version_10 10
+    version_11 11
+    version_12 12
+    version_13 13
+    version_14 14
+    version_15 15
+    version_16 16
+    version_17 17
+    version_18 18
+    version_19 19
+    version_20 20
+    version_21 21
+    version_22 22
+}
+
+#[test]
+fn no_version_is_left_out() {
+    assert!(TESTED.iter().copied().eq(1..=VERSION));
 }
 
 #[test]
