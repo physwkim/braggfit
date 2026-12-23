@@ -1116,7 +1116,6 @@ impl<'a> Model<'a> {
         let lacking = [
             (setup.data.two_theta.len() < 2, "two points in its range"),
             (setup.lines.is_empty(), "a wavelength"),
-            (setup.phases.is_empty(), "a phase"),
         ];
         if let Some((_, what)) = lacking.iter().find(|(lacks, _)| *lacks) {
             return Err(EngineError::Unsupported(format!(

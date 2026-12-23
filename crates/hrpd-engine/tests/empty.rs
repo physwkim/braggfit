@@ -111,17 +111,12 @@ fn a_pattern_that_lacks_something_is_an_error_that_says_what() {
     let full = setup(25.0, 60.0);
     let lines = Setup {
         lines: Vec::new(),
-        ..full.clone()
-    };
-    let phases = Setup {
-        phases: Vec::new(),
         ..full
     };
     for (setup, expected) in [
         (setup(10.0, 11.0), points),
         (setup(30.0, 30.005), points),
         (lines, "a pattern needs at least a wavelength"),
-        (phases, "a pattern needs at least a phase"),
     ] {
         assert_eq!(tried(&setup, &[]).unwrap_err(), expected);
     }
@@ -155,4 +150,66 @@ fn a_pattern_without_lines_or_counts_or_background_is_calculated() {
         tried(&bare, &["oxide/scale"]).unwrap()[..2],
         [Ok(()), Ok(())]
     );
+}
+
+/// A pattern without a phase from `low` to `high` with a background of 40 + 3x, x from -1 to 1.
+fn bare(low: f64, high: f64, terms: &[TermSpec]) -> Setup {
+    let step = (high - low) / 1000.0;
+    let places: Vec<f64> = (0..=1000).map(|i| low + step * f64::from(i)).collect();
+    let mut setup = Setup {
+        phases: Vec::new(),
+        background_terms: 2,
+        ..setup(25.0, 60.0)
+    };
+    setup.data = Arc::new(Pattern {
+        intensity: (0..=1000)
+            .map(|i| 40.0 + 3.0 * (f64::from(i) / 500.0 - 1.0))
+            .collect(),
+        two_theta: places,
+        sigma: None,
+    });
+    if matches!(terms, [TermSpec::TimeOfFlight(_)]) {
+        setup.radiation = Radiation::Neutron;
+    }
+    setup.terms = terms.iter().map(|term| term.build(&[]).unwrap()).collect();
+    setup
+}
+
+#[test]
+fn the_background_of_a_pattern_without_a_phase_is_refined() {
+    let bank = TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack);
+    let angles = bare(20.0, 80.0, &[]);
+    let times = bare(4000.0, 20000.0, &[TermSpec::TimeOfFlight(bank)]);
+    let detector = TermSpec::EnergyDispersive(EnergyDispersive::new(14.0));
+    let energies = bare(20.0, 90.0, &[detector]);
+    let background = ["pattern/background/0", "pattern/background/1"];
+    for setup in [angles, times, energies] {
+        let mut params = initial_parameters(&setup).unwrap();
+        free(&mut params, &background);
+        assert_eq!(calculate(&setup, &params).unwrap().calculated.len(), 1001);
+        for fit in [rietveld, lebail] {
+            let found = fit(&setup, &params, &Control::default()).unwrap();
+            for (name, expected) in background.iter().zip([40.0, 3.0]) {
+                let value = found.params[*name].value;
+                assert!((value - expected).abs() < 1e-6, "{name} {value}");
+            }
+            let own = &found.patterns[0];
+            assert!(own.phases.is_empty() && own.fractions.is_empty());
+            assert!(own.factors.rwp < 1e-6);
+        }
+        let own = observed_intensities(&setup, &params, &[]).unwrap();
+        assert!(own[0].bragg.is_empty());
+    }
+}
+
+#[test]
+fn a_list_of_intensities_without_a_phase_is_refused() {
+    let list = IntensityList {
+        kind: ListKind::Crystal,
+        half_wavelength: false,
+        observations: Arc::new(vec![vec![Component::default()]; 2]),
+    };
+    let error = TermSpec::Intensities(list).build(&[]).err().unwrap();
+    let wanted = "intensity 1 is of phase 0, which is missing";
+    assert!(error.to_string().contains(wanted), "{error}");
 }
