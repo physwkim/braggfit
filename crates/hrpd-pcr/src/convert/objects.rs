@@ -208,7 +208,7 @@ fn rotations(group: &SpaceGroup) -> Vec<Rotation> {
     distinct(group.operations().iter().map(|o| o.rotation()))
 }
 
-fn rotations_at(group: &SpaceGroup, xyz: [f64; 3]) -> Vec<Rotation> {
+pub fn rotations_at(group: &SpaceGroup, xyz: [f64; 3]) -> Vec<Rotation> {
     let fixes = |image: [f64; 3]| {
         image.iter().zip(xyz).all(|(a, b)| {
             let apart = a - b;

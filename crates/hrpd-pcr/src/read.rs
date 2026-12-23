@@ -918,11 +918,10 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     } else {
         None
     };
-    // Flipping ratios with multipoles have the atoms at once, which `atom` refuses by name.
-    let multipoles = (lines.peek())
-        .and_then(|line| line.words().get(1).copied())
-        .is_some_and(|kind| kind.eq_ignore_ascii_case("MULT"));
-    let time_reversal = if control.isy == 0 && control.jbt.abs() == 10 && !multipoles {
+    // Flipping ratios have the atoms at once.
+    let has_signs = (lines.peek())
+        .is_some_and(|line| line.words().iter().all(|word| word.parse::<f64>().is_ok()));
+    let time_reversal = if control.isy == 0 && control.jbt.abs() == 10 && has_signs {
         Some(text(lines, "time reversal of the operators")?)
     } else {
         None
@@ -1347,6 +1346,7 @@ fn moment_atom(lines: &mut Lines, spherical: bool, functions: Option<usize>) -> 
         numbers: line.at([0; 3]),
         beta,
         object: None,
+        density: None,
         rigid: None,
         moment: Some(Moment {
             numbers: line.at(numbers),
@@ -1511,6 +1511,7 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
         numbers: line.at([0; 3]),
         beta,
         object: None,
+        density: None,
         rigid: None,
         moment: Some(Moment {
             numbers: line.at([count, 0]),
@@ -1560,15 +1561,10 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
         None => Ok(0),
     };
     let kind = words[1].to_owned();
-    if kind.eq_ignore_ascii_case("MULT") {
-        return Err(Issue::new(
-            line.number,
-            format!("atom {}", words[0]),
-            "magnetic form factors of a multipole expansion (MULT) are not supported",
-        ));
-    }
     let n_t = int(7)?;
-    let known = matches!(n_t, 0 | 2) || matches!(n_t, 1 | 3) && magnetic || n_t == 4 && !magnetic;
+    let has_density = magnetic && matches!(n_t, 4 | 5);
+    let known = matches!(n_t, 0 | 2) || matches!(n_t, 1 | 3) && magnetic || n_t == 4;
+    let known = known || has_density;
     if !known {
         return Err(Issue::new(
             line.number,
@@ -1576,7 +1572,7 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
             format!(
                 "{n_t}: only isotropic (0) and anisotropic (2) atoms and {} are supported",
                 if magnetic {
-                    "those with a moment (1, 3)"
+                    "those with a moment (1, 3) or a density (4, 5)"
                 } else {
                     "objects (4)"
                 }
@@ -1587,7 +1583,7 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
     let (place, pair) = if magnetic { (2..7, 0) } else { (0..5, 5) };
     let site = join(line.at(values[place].to_vec()), codes, lines);
     let pair = [int(pair)?, int(pair + 1)?];
-    let moment = if n_t % 2 == 1 {
+    let moment = if matches!(n_t, 1 | 3) {
         let labels = [&COMPONENTS[..6], &COMPONENTS[9..]].concat();
         coded(lines, "the moment", &labels)?
     } else {
@@ -1599,14 +1595,16 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
         spherical,
     });
     let [first, last] = if magnetic { [0, 0] } else { pair };
-    let beta = if matches!(n_t, 2 | 3) {
+    let density = has_density.then(|| density(lines, line.number, &kind));
+    let density = density.transpose()?;
+    let beta = if matches!(n_t, 2 | 3 | 5) {
         let values = coded(lines, "anisotropic displacement", Beta::LABELS)?;
         Some(Beta::find(lookup(Beta::LABELS, values)))
     } else {
         None
     };
     let object = match n_t {
-        4 => Some(object(lines, &kind)?),
+        4 if !magnetic => Some(object(lines, &kind)?),
         _ => None,
     };
     Ok(Atom {
@@ -1616,9 +1614,80 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
         numbers: line.at([first, last, int(8)?]),
         beta,
         object,
+        density,
         rigid: None,
         moment,
     })
+}
+
+/// The lines of a magnetic density by the type of its atom, in lines of up to seven values.
+fn density(lines: &mut Lines, number: usize, kind: &str) -> Result<Density> {
+    const WHAT: &str = "a magnetic density";
+    let names: Vec<String> = match kind.to_ascii_uppercase().as_str() {
+        "MPOL" => series("W", 14),
+        "MULT" => {
+            let names = "A(00+) Zed(s1) B(00+) Zed(s2) A(11-) A(10+) A(11+) Zed(1) A(22-) A(21-) \
+                         A(20+) A(21+) A(22+) Zed(2) A(33-) A(32-) A(31-) A(30+) A(31+) A(32+) \
+                         A(33+) Zed(3) A(44-) A(43-) A(42-) A(41-) A(40+) A(41+) A(42+) A(43+) \
+                         A(44+) Zed(4)";
+            names.split_whitespace().map(str::to_owned).collect()
+        }
+        "DIPO" | "QUAD" | "DISP" => series("f", 14),
+        "HXAP" => series("f", 21),
+        other => {
+            let reason = format!("{other}: no such type of a magnetic density");
+            return Err(Issue::new(number, "Typ", reason));
+        }
+    };
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut values = Vec::new();
+    for names in names.chunks(7) {
+        values.extend(coded(lines, WHAT, names)?);
+    }
+    let exponents: &[&str] = match kind.to_ascii_uppercase().as_str() {
+        "MPOL" => {
+            return Ok(Density {
+                values,
+                exponents: None,
+                frame: None,
+            });
+        }
+        "MULT" => &["ns1", "ns2", "n1", "n2", "n3", "n4"],
+        "DISP" => &["np", "ns", "Radial_Model"],
+        _ => &["n", "Radial_Model"],
+    };
+    let exponents = integers(lines, WHAT, exponents)?;
+    let (line, words) = lines.mixed("the axes of a density", 4)?;
+    let frame = if words[2].parse::<f64>().is_ok() {
+        let mut turn = [Number::default(); 4];
+        for (value, text) in turn.iter_mut().zip(&words) {
+            *value = parse_number(line, "Rot_angle Rx Ry Rz", text)?;
+        }
+        Axes::Turned(turn)
+    } else {
+        let Some(names) = words.get(2..6) else {
+            let reason = "two numbers of axes and the names of four atoms belong here";
+            return Err(Issue::new(line.number, "Ia Ip", reason));
+        };
+        let axis = |index: usize, name: &str| {
+            let value = parse_number(line, name, words[index])?;
+            whole(line.number, name, value)
+        };
+        let names: [String; 4] = std::array::from_fn(|i| names[i].to_owned());
+        Axes::Atoms {
+            axes: [axis(0, "Ia")?, axis(1, "Ip")?],
+            names,
+        }
+    };
+    Ok(Density {
+        values,
+        exponents: Some(exponents),
+        frame: Some(line.at(frame)),
+    })
+}
+
+fn series(name: &str, count: usize) -> Vec<String> {
+    (1..=count).map(|i| format!("{name}{i}")).collect()
 }
 
 fn object(lines: &mut Lines, kind: &str) -> Result<Object> {
@@ -1718,6 +1787,7 @@ fn rigid_atom(lines: &mut Lines, bodies: &mut Vec<String>) -> Result<Atom> {
         numbers: line.at([0, 0, species]),
         beta: None,
         object: None,
+        density: None,
         rigid: None,
         moment: None,
     };

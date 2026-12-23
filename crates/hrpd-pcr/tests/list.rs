@@ -249,13 +249,6 @@ fn the_constraints_of_annealing_are_written() {
 }
 
 #[test]
-fn multipole_atoms_are_refused() {
-    let text = with(CRYSTAL, "Ni      NI  ", "Ni      MULT");
-    let issue = Pcr::parse(&text).err().unwrap();
-    assert!(issue.to_string().contains("MULT"), "{issue}");
-}
-
-#[test]
 fn an_uncertainty_of_zero_is_two() {
     let list = with(TWINNED, "    90.0     3.0   2", "    90.0     0.0   2");
     let list = with(&list, "   -90.0     3.0", "   -90.0     0.0");

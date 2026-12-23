@@ -478,7 +478,9 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
             (None, None) => 0,
         };
         if let Some(moment) = &atom.moment {
-            if !moment.values.is_empty() {
+            if atom.density.is_some() {
+                n_t = 4 + i32::from(atom.beta.is_some());
+            } else if !moment.values.is_empty() {
                 n_t += 1;
             }
             writeln!(f, " {n_t} {species}")?;
@@ -490,6 +492,9 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
             && !moment.values.is_empty()
         {
             coded(f, &moment.values)?;
+        }
+        if let Some(density) = &atom.density {
+            density_lines(f, density)?;
         }
         if let Some(beta) = atom.beta {
             coded(f, &beta.values())?;
@@ -572,6 +577,22 @@ fn superspace_atom(f: &mut Formatter, atom: &Atom, moment: &Moment) -> fmt::Resu
 }
 
 /// What follows label and kind of an atom in a phase of rigid bodies.
+fn density_lines(f: &mut Formatter, density: &Density) -> fmt::Result {
+    for values in density.values.chunks(7) {
+        coded(f, values)?;
+    }
+    if let Some(exponents) = &density.exponents {
+        line(f, exponents.item.iter())?;
+    }
+    match density.frame.as_ref().map(|frame| &frame.item) {
+        Some(Axes::Turned(turn)) => line(f, turn.iter()),
+        Some(Axes::Atoms { axes, names }) => {
+            writeln!(f, "{} {} {}", axes[0], axes[1], names.join(" "))
+        }
+        None => Ok(()),
+    }
+}
+
 fn rigid_atom(f: &mut Formatter, atom: &Atom) -> fmt::Result {
     let mut first = atom.site.values();
     let head = atom.rigid.as_ref().and_then(|r| r.head);
