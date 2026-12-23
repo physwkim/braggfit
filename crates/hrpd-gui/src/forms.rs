@@ -169,6 +169,7 @@ pub fn choices(label: &str) -> &'static [&'static str] {
         "model" => &["sabine", "empirical", "anisotropic"],
         "pulse" => &["back_to_back", "ikeda_carpenter", "crossover"],
         "interpolation" => &["linear", "spline"],
+        "law" => &["uniform", "l4", "h2k2_k2l2", "h2k2"],
         _ => &[],
     }
 }
@@ -205,6 +206,10 @@ mod tests {
             .into_iter()
             .chain(view::background_parts())
             .chain([json!({ "intensities": { "kind": "crystal", "observations": [] } })]);
+        let accepted = |changed: Value| {
+            serde_json::from_value::<TermSpec>(changed.clone()).is_ok()
+                || serde_json::from_value::<BackgroundSpec>(changed).is_ok()
+        };
         for example in examples {
             for leaf in leaves(&example) {
                 let name = leaf.pointer.rsplit('/').next().unwrap();
@@ -215,14 +220,18 @@ mod tests {
                     let errors = [term.unwrap().to_string(), part.unwrap().to_string()];
                     let error = errors.iter().find(|e| e.contains("`no such`")).unwrap();
                     let (_, names) = error.split_once("expected").unwrap();
-                    let names: Vec<_> = names.split('`').skip(1).step_by(2).collect();
+                    let names = names.split('`').skip(1).step_by(2);
+                    // A law with a direction is more than its name.
+                    let names: Vec<_> = names
+                        .filter(|choice| {
+                            name != "law" || accepted(with(&example, &leaf.pointer, json!(choice)))
+                        })
+                        .collect();
                     assert_eq!(choices(name), names, "{name}");
                 }
                 for choice in choices(name) {
                     let changed = with(&example, &leaf.pointer, json!(choice));
-                    let term = serde_json::from_value::<TermSpec>(changed.clone()).is_ok();
-                    let part = serde_json::from_value::<BackgroundSpec>(changed).is_ok();
-                    assert!(term || part, "{name} {choice}");
+                    assert!(accepted(changed), "{name} {choice}");
                 }
             }
         }
