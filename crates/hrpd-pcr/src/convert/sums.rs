@@ -35,17 +35,22 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
                   multiplies their weight by χ²; to hold as there, divide sigma by √χ²";
     log.note(first.line, WHAT, reason);
 
-    let temperature = match settings {
+    let of_the_data = match settings {
         [only] if pcr.patterns.len() == 1 => {
             (only.input.data.as_ref()).and_then(|data| data.temperature)
         }
         _ => None,
     };
+    let given = settings
+        .iter()
+        .find_map(|setting| setting.input.temperature);
+    let temperature = given.or(of_the_data);
     for sum in &pcr.sums {
         let what = format!("linear restraint {}", sum.item.name);
         if let Some(when) = sum.item.when {
             let Some(now) = temperature else {
-                let reason = "it depends on the temperature of the sample, which is not known here";
+                let reason = "it depends on the temperature of the sample, which is not known \
+                              here; give the temperature to the conversion";
                 log.drop(sum.line, &what, reason);
                 continue;
             };
@@ -54,7 +59,7 @@ pub fn restraints(settings: &[Setting], links: &Links, log: &mut Log) -> String 
                 Temperature::Below(limit) => now < limit.get(),
             };
             if !holds {
-                let reason = format!("does not act at the {now} K of the data; left out");
+                let reason = format!("does not act at {now} K; left out");
                 log.note(sum.line, &what, reason);
                 continue;
             }

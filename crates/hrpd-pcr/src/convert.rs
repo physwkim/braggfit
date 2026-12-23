@@ -84,6 +84,8 @@ pub struct Input {
     pub profile: Option<String>,
     /// Without it, what the control file shows of it.
     pub geometry: Option<Geometry>,
+    /// Of the sample, in K; without it, that of the data.
+    pub temperature: Option<f64>,
 }
 
 impl Options {

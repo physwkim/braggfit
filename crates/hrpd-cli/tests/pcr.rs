@@ -81,3 +81,27 @@ fn the_user_can_say_how_the_specimen_was_held() {
         assert_eq!(text.contains("offset_across"), of_an_axis);
     }
 }
+
+#[test]
+fn the_user_can_say_how_cold_the_sample_was() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pcr-temperature");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = include_str!("../../hrpd-pcr/tests/data/two-phases.pcr");
+    std::fs::write(folder.join("a.pcr"), text).unwrap();
+    let run = |kelvin: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd-pcr"));
+        command.current_dir(&folder);
+        command.args(["convert", "a.pcr", "--out", "out", "--temperature", kelvin]);
+        command.output().unwrap()
+    };
+    assert!(run("8").status.success());
+    for kelvin in ["0", "nan"] {
+        let done = run(kelvin);
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(
+            !done.status.success() && said.contains("is not above 0"),
+            "{said}"
+        );
+    }
+}

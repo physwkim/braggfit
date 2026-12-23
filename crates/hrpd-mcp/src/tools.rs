@@ -308,6 +308,9 @@ struct ImportModel {
     radius_mm: Option<f64>,
     /// PCR: how the specimen was held; without it, what the control file shows of it.
     geometry: Option<GeometryName>,
+    /// PCR: temperature of the sample in K, for restraints that depend on it; without it, that of
+    /// the data file.
+    temperature: Option<f64>,
     /// PCR: leave out, with a note, what a project cannot hold, instead of refusing the file.
     #[serde(default)]
     drop_unsupported: bool,
@@ -1225,6 +1228,7 @@ impl Server {
                 GeometryName::Plate => control::Geometry::Plate,
                 GeometryName::Capillary => control::Geometry::Capillary,
             }),
+            temperature: asked.temperature,
         };
         let place = |opened: &Opened| {
             self.put(opened, asked.base_revision, |project, caller| {
@@ -1553,11 +1557,12 @@ impl Server {
                 asked.pattern.is_some(),
                 asked.radius_mm.is_some(),
                 asked.geometry.is_some(),
+                asked.temperature.is_some(),
                 asked.drop_unsupported,
             ];
             if pcr.contains(&true) {
                 return Err("`data`, `magnetic_form_factors`, `pattern`, `radius_mm`, \
-                     `geometry` and `drop_unsupported` are for a PCR"
+                     `geometry`, `temperature` and `drop_unsupported` are for a PCR"
                     .into());
             }
             let base = asked.base_revision.ok_or("give base_revision")?;
