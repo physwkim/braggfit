@@ -13,15 +13,21 @@ use serde::{Deserialize, Serialize};
 const SAME: f64 = 1e-4;
 
 /// What a person has to know about the pattern in `frame` of the file at `path`, whose data
-/// `setup` has. Nothing for a text file, which says no more than its points.
+/// `setup` has.
 #[must_use]
 pub fn notes(path: &Path, frame: Option<usize>, setup: &Setup) -> Vec<String> {
-    let loaded = Loaded::read(path, frame).ok();
-    let azint = loaded.and_then(|loaded| loaded.azint);
-    azint.map_or_else(Vec::new, |azint| all(&azint, setup))
+    Loaded::read(path, frame).map_or_else(|_| Vec::new(), |loaded| told(loaded, setup))
 }
 
-pub(crate) fn all(azint: &Azint, setup: &Setup) -> Vec<String> {
+pub(crate) fn told(loaded: Loaded, setup: &Setup) -> Vec<String> {
+    let mut notes = Vec::from_iter(loaded.remark);
+    if let Some(azint) = &loaded.azint {
+        notes.extend(all(azint, setup));
+    }
+    notes
+}
+
+fn all(azint: &Azint, setup: &Setup) -> Vec<String> {
     let mut notes = azint.notes.clone();
     let mut note = |text: &str| notes.push(text.to_owned());
     if setup.data.sigma.is_none() {

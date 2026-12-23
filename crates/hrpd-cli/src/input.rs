@@ -438,6 +438,7 @@ impl Data {
                     sigma: None,
                 },
                 azint: None,
+                remark: None,
             });
         }
         let read = Loaded::read(&directory.join(&self.file), self.frame)?;
@@ -1670,7 +1671,7 @@ impl Input {
             terms.push(TermSpec::Intensities(list).build(&phases)?);
             (data, lines, radiation)
         } else {
-            let Loaded { pattern, azint } = own.data.read(directory)?;
+            let Loaded { pattern, azint, .. } = own.data.read(directory)?;
             if azint.is_some() && instrument.is_bank() {
                 return Err("the file has a pattern over angles, and the instrument is one of times or energies".into());
             }
