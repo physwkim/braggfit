@@ -364,7 +364,8 @@ fn a_crystal_list_recovers_the_harmonics_of_a_shell() {
         Shell {
             radius: 3.5,
             order: 10,
-        },
+        }
+        .into(),
     );
     own.phases = vec![phase];
     recovers_from_a_file(

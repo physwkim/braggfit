@@ -86,8 +86,13 @@ impl Metric {
     /// The square of the length of a lattice vector (Å²).
     pub fn length_squared(&self, axis: [i32; 3]) -> (f64, [f64; 6]) {
         let axis = axis.map(f64::from);
-        let square = |m: &Matrix| dot(axis, m.map(|row| dot(row, axis)));
-        (square(&self.direct), self.by_cell.each_ref().map(square))
+        self.product(axis, axis)
+    }
+
+    /// The scalar product of two lattice vectors (Å²).
+    pub fn product(&self, a: [f64; 3], b: [f64; 3]) -> (f64, [f64; 6]) {
+        let product = |m: &Matrix| dot(a, m.map(|row| dot(row, b)));
+        (product(&self.direct), self.by_cell.each_ref().map(product))
     }
 
     /// 1/d² (Å⁻²).

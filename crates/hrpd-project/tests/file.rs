@@ -1,5 +1,6 @@
 mod common;
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
@@ -7,15 +8,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, DirectedPart,
+    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, Cloud, DirectedPart,
     EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize, Flipping, Formula,
     FourierMoment, Harmonic, HklRule, HklShift, Image, IncidentSpectrum, IntensityFormat,
     IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing, LorentzLaw,
     Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated, ModulatedAtom,
     ModulatedMoment, Moments, Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period,
     Phase, PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint,
-    SOrbital, Sampling, SizeShape, SlaterDensity, SlaterMultipole, SpecimenShape, SpectrumCurve,
-    State, StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    SOrbital, Sampling, Shell, SizeShape, SlaterDensity, SlaterMultipole, Solid, SpecimenShape,
+    SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls,
+    Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -1298,4 +1300,42 @@ fn a_project_that_waits_for_a_scattering_length_opens_and_takes_one() {
     };
     project.execute(lengths).unwrap();
     calculate().unwrap();
+}
+
+#[test]
+fn atoms_spread_through_bodies_survive() {
+    let directory = directory("bodies");
+    let project = project(50);
+    let (z, x) = ([0.0, 1.0, 0.0], [1.0, 0.0, 0.5]);
+    let radii = [0.4, 0.5];
+    let length = 0.1 + 0.2;
+    let cylinder = Solid::Cylinder {
+        radii,
+        length,
+        z,
+        x,
+    };
+    let radii = [0.4, 0.5, 0.1 + 0.2];
+    let shell = Shell {
+        radius: 0.7,
+        order: 2,
+    };
+    let given: BTreeMap<String, Cloud> = [
+        ("Pb1".to_owned(), shell.into()),
+        ("S1".to_owned(), Solid::Ellipsoid { radii, z, x }.into()),
+        ("O1".to_owned(), cylinder.into()),
+    ]
+    .into();
+    project
+        .execute(Command::SetShells {
+            phase: "g".into(),
+            shells: given.clone(),
+        })
+        .unwrap();
+    let path = directory.join("p.json");
+    save(&project, &path).unwrap();
+    survives_hdf5(&path);
+    let opened = Project::open(&path).unwrap().snapshot();
+    assert_eq!(opened.experiment.patterns[0].setup.phases[0].shells, given);
+    assert_eq!(opened.params, project.snapshot().params);
 }

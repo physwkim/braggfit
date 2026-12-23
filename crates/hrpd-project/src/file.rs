@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hrpd_engine::{
-    Anomalous, BackgroundSpec, Body, Experiment, FormFactor, Line, Listing, Magnetic, Member,
-    Modulated, Params, PeakShape, Phase, Radiation, Restraint, Sampling, ScatteringLength, Setup,
-    Shell, Site, TermSpec, Weighting,
+    Anomalous, BackgroundSpec, Body, Cloud, Experiment, FormFactor, Line, Listing, Magnetic,
+    Member, Modulated, Params, PeakShape, Phase, Radiation, Restraint, Sampling, ScatteringLength,
+    Setup, Site, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use serde::{Deserialize, Serialize};
@@ -151,7 +151,7 @@ struct SavedPhase {
     modulated: Option<Modulated>,
     /// Since version 32.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    shells: BTreeMap<String, Shell>,
+    shells: BTreeMap<String, Cloud>,
 }
 
 fn by_human(author: &Author) -> bool {

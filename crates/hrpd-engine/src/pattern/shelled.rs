@@ -1,4 +1,4 @@
-//! Structure factors of a phase with atoms spread over spheres, which PhaseSmith does not know:
+//! Structure factors of a phase with atoms spread over spheres or bodies, which PhaseSmith does not know:
 //! what such an atom scatters depends on the direction, and so on the image of the site.
 
 use std::f64::consts::{PI, TAU};
@@ -43,12 +43,8 @@ impl PhaseModel {
     pub(super) fn shell_parameters(&self, phase: &Phase) -> Vec<(String, f64)> {
         let of = |shell: &ShellModel| {
             let label = phase.atoms()[shell.site].site_id.replace('/', "_");
-            let radius = shell.radius;
-            let names = shell.names().enumerate();
-            let named = names.map(move |(i, name)| {
-                (format!("{label}/{name}"), if i == 0 { radius } else { 0.0 })
-            });
-            named.collect::<Vec<_>>()
+            let named = shell.parameters().into_iter();
+            named.map(move |(name, start)| (format!("{label}/{name}"), start))
         };
         self.shells.iter().flat_map(of).collect()
     }
@@ -135,7 +131,9 @@ impl Model<'_> {
                 let factors = [scattering.real[at], scattering.imag[at]];
                 let by_s = [scattering.d_real_d_s[at], scattering.d_imag_d_s[at]];
                 let spread = match shell_of[site] {
-                    Some(k) => phase.shells[k].at((turned, q(s)), cell, &values[k], &radial[k]),
+                    Some(k) => {
+                        phase.shells[k].at((turned, q(s)), (cell, &metric), &values[k], &radial[k])
+                    }
                     None => Spread::point(),
                 };
                 let weights = INDICES.map(|(i, j)| {
@@ -259,11 +257,12 @@ mod tests {
         uneven,
     };
     use super::*;
-    use crate::{ListKind, Sampling, Shell, initial_parameters};
+    use crate::{ListKind, Sampling, Shell, Solid, initial_parameters};
 
     fn with(mut setup: Setup, shells: &[(&str, f64, usize)]) -> Setup {
         let shells = shells.iter();
-        let shells = shells.map(|&(label, radius, order)| (label.into(), Shell { radius, order }));
+        let shells =
+            shells.map(|&(label, radius, order)| (label.into(), Shell { radius, order }.into()));
         setup.phases[0].shells = shells.collect();
         setup
     }
@@ -374,14 +373,18 @@ mod tests {
     }
 
     fn shell_beside(setup: Setup, parameters: usize) {
-        let mut setup = with(setup, &[("S1", 1.3, 3)]);
+        let setup = shortened(with(setup, &[("S1", 1.3, 3)]));
+        satellites_have_their_derivatives(&setup, parameters);
+    }
+
+    fn shortened(mut setup: Setup) -> Setup {
         let data = std::sync::Arc::make_mut(&mut setup.data);
         let first = data.two_theta[0];
         let end = first + 0.3 * (data.two_theta.last().unwrap() - first);
         let count = data.two_theta.partition_point(|x| *x < end);
         data.two_theta.truncate(count);
         data.intensity.truncate(count);
-        satellites_have_their_derivatives(&setup, parameters);
+        setup
     }
 
     #[test]
@@ -411,6 +414,30 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn strengths_of_bodies_have_their_derivatives() {
+        let bodies = |mut setup: Setup| {
+            let (z, x) = ([0.0, 1.0, 1.0], [1.0, 0.0, 0.0]);
+            let cylinder = Solid::Cylinder {
+                radii: [0.7, 1.4],
+                length: 2.1,
+                z,
+                x,
+            };
+            let radii = [0.8, 1.3, 0.5];
+            let own = [("O1", Solid::Ellipsoid { radii, z, x }), ("S1", cylinder)];
+            setup.phases[0].shells = own.map(|(label, own)| (label.into(), own.into())).into();
+            setup
+        };
+        let own = 3 + 9 + 3 + 3 + 3;
+        for (setup, displacements) in cases().into_iter().zip([13, 8, 13, 8]) {
+            satellites_have_their_derivatives(&bodies(setup), own + displacements);
+        }
+        let mut setup = shortened(directional(&[[0.13, 0.21, 0.37]], true));
+        setup.phases[0].shells = [("S1".into(), Solid::Ball { radius: 0.9 }.into())].into();
+        satellites_have_their_derivatives(&setup, 39);
     }
 
     #[test]

@@ -355,10 +355,10 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
             lengths,
         } => given("scattering lengths", lengths, phase, pattern),
         Command::SetShells { phase, shells } => match shells.len() {
-            0 => format!("no atoms on spheres in {phase}"),
+            0 => format!("no atoms on spheres or in bodies in {phase}"),
             _ => {
                 let labels: Vec<&str> = shells.keys().map(String::as_str).collect();
-                format!("{} of {phase} on spheres", labels.join(", "))
+                format!("{} of {phase} on spheres or in bodies", labels.join(", "))
             }
         },
         Command::SetAnomalous {

@@ -1260,9 +1260,9 @@ impl<'a> Model<'a> {
                 add(format!("{}/{}", phase.name, own.name), slot, own.default);
             }
             for (i, (name, default)) in model.shell_parameters(phase).into_iter().enumerate() {
-                let slot = match name.ends_with("/radius") {
-                    true => Slot::Radius(p, i),
-                    false => Slot::Shell(p, i),
+                let slot = match name.contains("/shell_") {
+                    true => Slot::Shell(p, i),
+                    false => Slot::Radius(p, i),
                 };
                 add(format!("{}/{name}", phase.name), slot, default);
             }
@@ -2698,7 +2698,7 @@ impl<'a> Model<'a> {
             for (shell, values) in shells.zip(self.shell_values(p, params)?) {
                 let label = &phase.structure.sites[shell.site].site_id;
                 if let Some(own) = phase.shells.get_mut(label) {
-                    own.radius = values[0];
+                    own.set_sizes(&values);
                 }
             }
             let cell = phase.structure.cell;

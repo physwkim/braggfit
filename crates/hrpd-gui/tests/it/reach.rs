@@ -136,7 +136,7 @@ const PAIR: &str = "f′ f″ of an atom first/g: f′ f″";
 const WIDTHS: &str = "widths first/g: widths";
 const LE_BAIL: &str = "intensities from first/g: intensities from";
 const PARTICLES: &str = "particles (µm) first: particles";
-const SPHERE: &str = "atom on a sphere first/g: sphere";
+const SPHERE: &str = "atom on a sphere or in a body first/g: sphere";
 const LENGTH: &str = "scattering length first/g: length";
 
 /// A moment on one atom of the phase g, which has neutrons.
@@ -562,7 +562,10 @@ fn a_body_a_curve_and_distances_are_shown() {
         enters(&mut screen, SPHERE, "O1: 0.4 2");
         let now = std::sync::Arc::clone(&screen.session().view().snapshot);
         let shells = |i: usize| &now.experiment.patterns[i].setup.phases[0].shells;
-        assert_eq!((shells(0)["O1"].order, shells(1)["O1"].order), (2, 2));
+        for i in [0, 1] {
+            let (radius, order) = (0.4, 2);
+            assert_eq!(shells(i)["O1"], hrpd_engine::Shell { radius, order }.into());
+        }
         assert_eq!(now.params["g/O1/radius"].value, 0.4);
         changes(&mut screen, "spheres", |s| {
             s.reach("Remove sphere of O1 in g");

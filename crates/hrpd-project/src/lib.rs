@@ -39,12 +39,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Covariance, Debye, Density,
-    EnergyDispersive, EngineError, Experiment, Extracted, FormFactor, Found, Fraction,
+    Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Cloud, Covariance, Debye,
+    Density, EnergyDispersive, EngineError, Experiment, Extracted, FormFactor, Found, Fraction,
     IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated, Outcome, Param,
     Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
-    ScatteringLength, Setup, Shell, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight,
-    Value, Weighting,
+    ScatteringLength, Setup, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight, Value,
+    Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -484,7 +484,7 @@ pub enum Command {
     /// phase. The radius and coefficients of one that is not as it was start anew.
     SetShells {
         phase: String,
-        shells: BTreeMap<String, Shell>,
+        shells: BTreeMap<String, Cloud>,
     },
     /// The magnetic structure of a phase in every neutron pattern that has the phase, or none. The
     /// moments and k of one that is not as it was start with its own numbers.
@@ -2208,7 +2208,7 @@ fn set_shells(
     next: &mut Snapshot,
     current: &Snapshot,
     name: &str,
-    shells: &BTreeMap<String, Shell>,
+    shells: &BTreeMap<String, Cloud>,
 ) -> Result<(), EngineError> {
     let mut known = false;
     for member in &mut Arc::make_mut(&mut next.experiment).patterns {

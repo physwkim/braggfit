@@ -5,16 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, AngleCurve, Anomalous, Background, BeamAbsorption, Body, Capillary, CorrelatedStrain,
-    Debye, DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError,
-    Experiment, Extinction, ExtinctionModel, ExtraSize, Film, FilmLayer, FixedIncidence,
-    FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum, IntensityCurve,
-    IntensityList, Internal, Interpolation, Line, LineAbsorption, LineRatio, LineWavelength,
-    LineWidths, Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic, MagneticLines,
-    March, Measured, Member, Modulated, Offset, Oriented, OverallDisplacement, Overflow, PeakShape,
-    Phase, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles, PulseShape,
-    Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
-    ScatteringLength, Setup, Shell, Single, Size, SizeShape, SmallestSpacing, SpecimenShape,
+    Amount, AngleCurve, Anomalous, Background, BeamAbsorption, Body, Capillary, Cloud,
+    CorrelatedStrain, Debye, DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive,
+    EngineError, Experiment, Extinction, ExtinctionModel, ExtraSize, Film, FilmLayer,
+    FixedIncidence, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
+    IntensityCurve, IntensityList, Internal, Interpolation, Line, LineAbsorption, LineRatio,
+    LineWavelength, LineWidths, Link, ListFile, ListKind, Listing, Lorentz, LorentzLaw, Magnetic,
+    MagneticLines, March, Measured, Member, Modulated, Offset, Oriented, OverallDisplacement,
+    Overflow, PeakShape, Phase, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
+    PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
+    ScatteringLength, Setup, Single, Size, SizeShape, SmallestSpacing, SpecimenShape,
     SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec,
     TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, VariableSlit, Wavelength,
     Weighting,
@@ -1001,7 +1001,7 @@ struct PhaseFile {
     form_factors: Option<BTreeMap<String, FormFactor>>,
     /// Atoms spread over a sphere (Å) about their site, with harmonics up to `order`:
     /// `{ C1 = { radius = 3.55, order = 10 } }`.
-    shells: Option<BTreeMap<String, Shell>>,
+    shells: Option<BTreeMap<String, Cloud>>,
     /// For neutrons: coherent scattering lengths (fm) by atom, `{ Li1 = -2.22 }` or for an
     /// absorber `{ Gd1 = [6.5, -13.82] }` with its imaginary part, in place of
     /// those of the built-in table.
@@ -2378,7 +2378,7 @@ mod tests {
             let snapshot = given.unwrap().snapshot();
             assert_eq!(snapshot.params["g/O1/radius"].value, 0.4);
             assert_eq!(
-                snapshot.experiment.patterns[0].setup.phases[0].shells["O1"].order,
+                serde_json::json!(snapshot.experiment.patterns[0].setup.phases[0].shells["O1"])["order"],
                 1
             );
         }

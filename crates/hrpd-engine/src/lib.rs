@@ -41,6 +41,7 @@ mod shapes;
 mod shell;
 mod single;
 mod size;
+mod solid;
 mod stats;
 mod strain;
 mod symmetry;
@@ -104,9 +105,10 @@ pub use refine::{
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
 pub use shapes::{Asymmetry, Numerical, PeakShape, Split, Symmetric, Triple};
-pub use shell::Shell;
+pub use shell::{Cloud, Shell};
 pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
+pub use solid::Solid;
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{
     CorrelatedStrain, DirectedPart, DirectedStrain, Strain, StrainComponent, StrainLaw,

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, MapKind, Params, PeakShape,
-    Radiation, Sampling, ScatteringLength, Shell, State, Synthesis, TermSpec, Weighting,
+    Radiation, Sampling, ScatteringLength, State, Synthesis, TermSpec, Weighting,
 };
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
@@ -533,10 +533,12 @@ struct SetModel {
     /// [real, imaginary]; an atom left out has that of the table. For neutrons only.
     scattering_lengths: Option<BTreeMap<String, Value>>,
     /// Replaces all atoms of the phase, in every pattern that has it, that are spread over a sphere
-    /// about their site, by label:
-    /// the start of `radius` (Å) and the highest `order` of the harmonics of the density on it.
-    /// Adds <phase>/<atom>/radius and the shell_… that the symmetry of the site allows; the
-    /// occupancy is then the number of atoms on the sphere.
+    /// about their site or evenly through a body, by label:
+    /// the start of `radius` (Å) and the highest `order` of the harmonics of the density on it,
+    /// or a `ball`, an `ellipsoid` or a `cylinder` with semi-axes in Å, `z` and `x` being the
+    /// lattice vectors along its last axis and towards its first.
+    /// Adds <phase>/<atom>/radius and the shell_… that the symmetry of the site allows, or
+    /// radius_1 to radius_3 and length; the occupancy is then the number of atoms in it.
     shells: Option<BTreeMap<String, Value>>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
@@ -2136,7 +2138,7 @@ impl Server {
                 }
                 if let Some(asked) = asked.shells {
                     let read = asked.into_iter().map(|(label, shell)| {
-                        let shell = serde_json::from_value::<Shell>(shell);
+                        let shell = serde_json::from_value::<hrpd_engine::Cloud>(shell);
                         let shell = shell.map_err(|error| format!("shells: {label}: {error}"));
                         shell.map(|shell| (label, shell))
                     });

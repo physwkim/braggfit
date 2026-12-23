@@ -3970,6 +3970,16 @@ fn every_command_has_a_tool() {
         "set_model",
         json!({
             "pattern": "second",
+            "shells": { "O1": { "ball": { "radius": 0.4 } } },
+        }),
+    );
+    let shown = client.call("list_models", json!({})).unwrap();
+    let shells = &shown["in_use"][1]["phases"][0]["shells"];
+    assert_eq!(*shells, json!({ "O1": { "ball": { "radius": 0.4 } } }));
+    based(
+        "set_model",
+        json!({
+            "pattern": "second",
             "shells": {},
             "magnetic": structure_of_one(),
             "corrections": [{ "magnetic_lines": { "phase": 0 } }],

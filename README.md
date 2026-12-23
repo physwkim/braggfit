@@ -517,7 +517,11 @@ s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spl
 its occupancy is then the number of atoms on the sphere. `<phase>/C1/radius` can be refined, and with an `order` above 0 the
 coefficients `shell_…` of those harmonics of the density up to it that the symmetry of the site allows. Their mean square
 over the sphere is 1. It works for X-rays and neutrons, beside
-moments and waves too; an atom with a moment of its own cannot be one.
+moments and waves too; an atom with a moment of its own cannot be one. `C1 = { ball = { radius = 3.5 } }`,
+`{ ellipsoid = { radii = [3, 4, 5], z = [0, 0, 1], x = [1, 0, 0] } }` and
+`{ cylinder = { radii = [3, 4], length = 10, z = …, x = … } }` fill a body evenly instead: `radius_1` to `radius_3` are its
+semi-axes and `z` and `x` the lattice vectors along its last axis and towards its first. A body of lower symmetry than its
+site lies in every way the site allows, in equal parts.
 
 What is known beforehand goes in as further observations, each with its own uncertainty:
 
