@@ -482,11 +482,7 @@ impl Shape for Plain {
         widths: &Widths,
         values: &[f64],
     ) -> Result<[f64; 2], EngineError> {
-        let plain = PseudoVoigt {
-            floor: self.floor,
-            axial: None,
-            asymmetry: None,
-        };
+        let plain = PseudoVoigt::plain(self.floor);
         plain.fwhm(position, widths, values)
     }
 

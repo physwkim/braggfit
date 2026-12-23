@@ -38,7 +38,7 @@ use crate::model::{
 use crate::modulated::{ModulatedModel, Satellite, Waves};
 use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Bins, Nodes};
-use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric};
+use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric, takes_axial};
 use crate::shell::ShellModel;
 use crate::terms::{
     Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
@@ -522,36 +522,31 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
     if EnergyDispersive::of(setup).is_some() {
         return Ok((vec![Box::new(Plain { floor })], vec![0; setup.phases.len()]));
     }
-    let analytic = |shape: &PeakShape, owner: &str| -> Box<dyn Shape> {
-        Box::new(Analytic {
-            shape: shape.clone(),
-            floor,
-            span: data_ends(setup),
-            owner: owner.to_owned(),
-        })
+    let analytic = |shape: &PeakShape, owner: &str| Analytic {
+        shape: shape.clone(),
+        floor,
+        span: data_ends(setup),
+        owner: owner.to_owned(),
     };
     let shared = setup.phases.iter().any(|phase| phase.shape.is_none());
-    let axial = match &setup.shape {
-        None => Some(None),
-        Some(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, asymmetry)) => Some(*asymmetry),
-        Some(_) => None,
-    };
-    if setup.axial.is_some() && (axial.is_none() || !shared) {
+    let common =
+        (setup.shape.clone()).unwrap_or(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None));
+    if setup.axial.is_some() && !(takes_axial(&common) && shared) {
         return Err(EngineError::Unsupported(
-            "the axial divergence belongs to a Thompson-Cox-Hastings shape of the pattern, which \
-             no phase of this one uses"
+            "the axial divergence belongs to a Thompson-Cox-Hastings or a pseudo-Voigt shape of \
+             the pattern, which no phase of this one uses"
                 .into(),
         ));
     }
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
     if shared {
-        shapes.push(match (&setup.shape, axial) {
-            (Some(shape), _) if setup.axial.is_none() => analytic(shape, "pattern"),
-            (_, asymmetry) => Box::new(PseudoVoigt {
-                floor,
+        let form = analytic(&common, "pattern");
+        shapes.push(match setup.axial.is_some() || setup.shape.is_none() {
+            true => Box::new(PseudoVoigt {
+                form,
                 axial: setup.axial,
-                asymmetry: asymmetry.flatten(),
             }),
+            false => Box::new(form),
         });
     }
     let mut of = Vec::new();
@@ -559,7 +554,7 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
         of.push(match &phase.shape {
             None => 0,
             Some(shape) => {
-                shapes.push(analytic(shape, &phase.name));
+                shapes.push(Box::new(analytic(shape, &phase.name)));
                 shapes.len() - 1
             }
         });
@@ -5307,6 +5302,11 @@ mod tests {
         beside_the_default.shape =
             Some(PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, SKEWED));
         check_setup(&beside_the_default, &Intensities::Structure, true);
+        for asymmetry in [None, SKEWED] {
+            let ruled = Symmetric::PseudoVoigt { eta: [0.3, 0.004] };
+            beside_the_default.shape = Some(PeakShape::Symmetric(ruled, asymmetry));
+            check_setup(&beside_the_default, &Intensities::Structure, true);
+        }
     }
 
     fn started(setup: &Setup) -> Params {
@@ -5447,8 +5447,12 @@ mod tests {
     }
 
     #[test]
-    fn axial_divergence_needs_a_phase_with_the_default_shape() {
-        for (shape, own) in [(Some(SPLIT), None), (None, Some(SPLIT))] {
+    fn axial_divergence_needs_a_phase_with_a_pseudo_voigt_shape_of_the_pattern() {
+        for (shape, own) in [
+            (Some(SPLIT), None),
+            (Some(PEARSON), None),
+            (None, Some(SPLIT)),
+        ] {
             let mut setup = shaped(Sampling::Point, shape, &[own]);
             setup.axial = Some([0.02, 0.03]);
             let error = Model::new(&setup).err().unwrap().to_string();

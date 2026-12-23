@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use std::ops::Range;
 use std::sync::Arc;
 
-use phasesmith_core::{GridView, TchShape, TchWidths};
+use phasesmith_core::GridView;
 use serde::{Deserialize, Serialize};
 
 use crate::axial::{self, Axial};
@@ -14,7 +14,7 @@ use crate::energy::EnergyDetector;
 use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::shapes::{
-    Accumulation, Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings,
+    Accumulation, Analytic, Drawn, PeakShape, Symmetric, accumulate, asymmetry_factor,
 };
 use crate::tails::scaled_erfc;
 use crate::tof::Bank;
@@ -1855,15 +1855,15 @@ pub(crate) trait Shape: Send + Sync {
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError>;
 }
 
-/// Thompson-Cox-Hastings pseudo-Voigt, J. Appl. Cryst. 20 (1987) 79, with the axial divergence of
-/// Finger, Cox & Jephcoat, J. Appl. Cryst. 27 (1994) 892.
+/// A pseudo-Voigt function, that of Thompson, Cox & Hastings, J. Appl. Cryst. 20 (1987) 79, or one
+/// with a rule for η, with the axial divergence of Finger, Cox & Jephcoat, J. Appl. Cryst. 27
+/// (1994) 892.
 pub(crate) struct PseudoVoigt {
-    /// Variance (deg²) every peak has besides its own.
-    pub floor: f64,
+    /// [`takes_axial`](crate::shapes::takes_axial). Its asymmetry multiplies the profile that the
+    /// divergence gives, at the distance from the peak's position.
+    pub form: Analytic,
     /// Starting values of S/L and H/L.
     pub axial: Option<[f64; 2]>,
-    /// Multiplies the profile that the divergence gives, at the distance from the peak's position.
-    pub asymmetry: Option<Asymmetry>,
 }
 
 /// The Thompson-Cox-Hastings width polynomial has a term linear in the Gaussian FWHM, so that its
@@ -1888,8 +1888,18 @@ pub(crate) fn voigt_variance(v: f64, l: f64) -> [f64; 3] {
 }
 
 impl PseudoVoigt {
-    fn variance(&self, widths: &Widths) -> [f64; 3] {
-        voigt_variance(widths.variance.value + self.floor, widths.lorentzian.value)
+    /// That of Thompson, Cox and Hastings alone.
+    pub(crate) fn plain(floor: f64) -> Self {
+        let shape = PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None);
+        Self {
+            form: Analytic {
+                shape,
+                floor,
+                span: [0.0, 180.0],
+                owner: "pattern".into(),
+            },
+            axial: None,
+        }
     }
 }
 
@@ -1902,21 +1912,24 @@ impl Shape for PseudoVoigt {
                 ..Parameter::new(name, default)
             })
         };
-        let skew = self.asymmetry.iter().flat_map(|a| a.parameters("pattern"));
-        self.axial.into_iter().flat_map(pair).chain(skew).collect()
+        let own = self.form.parameters();
+        self.axial.into_iter().flat_map(pair).chain(own).collect()
+    }
+
+    fn hold_beyond(&mut self, ends: [f64; 2]) {
+        self.form.hold_beyond(ends);
+    }
+
+    fn shares(&self) -> Vec<Condition> {
+        self.form.shares()
     }
 
     fn end(&self, angle: f64, values: &[f64]) -> Option<f64> {
         (0.0 < angle && angle < 180.0).then(|| axial::end(angle, self.split(values).0))
     }
 
-    fn fwhm(&self, _: f64, widths: &Widths, _: &[f64]) -> Result<[f64; 2], EngineError> {
-        TchShape::from_component_fwhm(TchWidths {
-            gaussian_fwhm: (8.0 * LN_2 * self.variance(widths)[0]).sqrt(),
-            lorentzian_fwhm: widths.lorentzian.value,
-        })
-        .map(|shape| [shape.total_fwhm; 2])
-        .map_err(upstream)
+    fn fwhm(&self, angle: f64, widths: &Widths, values: &[f64]) -> Result<[f64; 2], EngineError> {
+        self.form.fwhm(angle, widths, self.split(values).1)
     }
 
     fn excess(
@@ -1926,8 +1939,9 @@ impl Shape for PseudoVoigt {
         widths: &Widths,
         values: &[f64],
     ) -> Result<f64, EngineError> {
-        let ([a, b], _, _) = self.skew(angle, values);
-        let z = distance / self.fwhm(angle, widths, values)?[0];
+        let q = self.form.quantities(angle, widths, self.split(values).1)?;
+        let [fwhm, _, a, b, _] = q.value;
+        let z = distance / fwhm;
         let factor = |z: f64| asymmetry_factor(z, a, b)[0];
         Ok(factor(z).max(factor(-z)).max(1.0))
     }
@@ -1942,34 +1956,20 @@ impl Shape for PseudoVoigt {
     }
 
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
-        match self.asymmetry {
-            None => self.profile_by::<6>(x, peaks, values),
-            Some(_) => self.profile_by::<8>(x, peaks, values),
+        match self.form.shape {
+            PeakShape::Symmetric(_, None) => self.profile_by::<6>(x, peaks, values),
+            _ => self.profile_by::<8>(x, peaks, values),
         }
     }
 }
 
 impl PseudoVoigt {
-    /// S/L and H/L, and the parameters of the asymmetry.
+    /// S/L and H/L, and the parameters of the function.
     fn split<'a>(&self, values: &'a [f64]) -> ([f64; 2], &'a [f64]) {
         match (self.axial, values) {
             (Some(_), &[sample, detector, ref p @ ..]) => ([sample, detector], p),
             _ => ([0.0; 2], values),
         }
-    }
-
-    /// The factors of Fa and Fb, their slopes by the angle, and those by each parameter.
-    fn skew(&self, angle: f64, values: &[f64]) -> ([f64; 2], [f64; 2], [[f64; 2]; 4]) {
-        let (mut of, mut by_angle, mut by_own) = ([0.0; 2], [0.0; 2], [[0.0; 2]; 4]);
-        if let Some(asymmetry) = self.asymmetry {
-            let [factors, slopes] = asymmetry.factors(angle);
-            for (i, p) in self.split(values).1.iter().enumerate() {
-                of[i % 2] += p * factors[i / 2];
-                by_angle[i % 2] += p * slopes[i / 2];
-                by_own[i][i % 2] = factors[i / 2];
-            }
-        }
-        (of, by_angle, by_own)
     }
 
     /// `N` is 6, or 8 with an asymmetry: slopes by position, by angle, S/L, H/L, FWHM, η and the
@@ -1981,7 +1981,7 @@ impl PseudoVoigt {
         values: &[f64],
     ) -> Result<Profile, EngineError> {
         GridView::new(x).map_err(upstream)?;
-        let heights = self.split(values).0;
+        let (heights, own_values) = self.split(values);
         let arcs = 2 * usize::from(self.axial.is_some());
         let own = peaks.broadening.len();
         let rows = own + values.len();
@@ -1995,48 +1995,49 @@ impl PseudoVoigt {
                         "a peak at {angle}° with S/L and H/L of {heights:?}"
                     ))
                 })?;
-            let [fwhm, eta] =
-                thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
-            let by_widths = |[by_variance, by_lorentzian]: [f64; 2]| {
-                [fwhm, eta].map(|q| q[1] * by_variance + q[2] * by_lorentzian)
+            let q = self.form.quantities(angle, widths, own_values)?;
+            let [fwhm, eta, a, b, _] = q.value;
+            // Of the four numbers in their places after the position, the angle, S/L and H/L.
+            let chain = |[fwhm, eta, a, b, _]: [f64; 5]| -> [f64; N] {
+                let all = [0.0, 0.0, 0.0, 0.0, fwhm, eta, a, b];
+                std::array::from_fn(|i| all[i])
             };
-            let [by_fwhm, by_eta] =
-                by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta]);
-            let chain = |all: [f64; 8]| -> [f64; N] { std::array::from_fn(|i| all[i]) };
+            let unit =
+                |at: usize| -> [f64; N] { std::array::from_fn(|i| f64::from(u8::from(i == at))) };
+            let mut by_angle =
+                q.by_widths([widths.variance.by_two_theta, widths.lorentzian.by_two_theta]);
+            by_angle
+                .iter_mut()
+                .zip(q.by_angle)
+                .for_each(|(total, slope)| *total += slope);
+            let mut by_angle = chain(by_angle);
+            by_angle[1] = 1.0;
             let broadening = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
                 let [by_variance, by_lorentzian, ..] = slopes[peak];
-                let [by_fwhm, by_eta] = by_widths([by_variance, by_lorentzian]);
-                (row, chain([0.0, 0.0, 0.0, 0.0, by_fwhm, by_eta, 0.0, 0.0]))
+                (row, chain(q.by_widths([by_variance, by_lorentzian])))
             });
-            let ([a, b], [a_by_angle, b_by_angle], by_own) = self.skew(angle, values);
-            let shape = (0..values.len()).map(|i| {
-                let mut all = [0.0; 8];
-                if i < arcs {
-                    all[2 + i] = 1.0;
-                } else {
-                    all[6..].copy_from_slice(&by_own[i - arcs]);
-                }
-                (own + i, chain(all))
-            });
+            let heights_by = (0..arcs).map(|i| (own + i, unit(2 + i)));
+            let form = q.by_own.iter().enumerate();
+            let form = form.map(|(i, by)| (own + arcs + i, chain(*by)));
             let mut drawn = Drawn {
                 start: 0,
                 value: Vec::with_capacity(x.len()),
                 slopes: std::array::from_fn(|_| Vec::with_capacity(x.len())),
-                by_position: chain([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-                by_angle: chain([0.0, 1.0, 0.0, 0.0, by_fwhm, by_eta, a_by_angle, b_by_angle]),
-                chains: broadening.chain(shape).collect(),
+                by_position: unit(0),
+                by_angle,
+                chains: broadening.chain(heights_by).chain(form).collect(),
             };
-            let axial = Axial::new(position, [angle, end], heights, fwhm[0], eta[0]);
+            let axial = Axial::new(position, [angle, end], heights, fwhm, eta);
             for x in x.chunks(BLOCK) {
                 let points = x.iter().zip(axial.at(x)).map(|(x, point)| {
                     let mut all = [0.0; 9];
                     all[..7].copy_from_slice(&point);
-                    if self.asymmetry.is_some() {
-                        let z = (x - position) / fwhm[0];
+                    if N == 8 {
+                        let z = (x - position) / fwhm;
                         let [factor, by_z, by_a, by_b] = asymmetry_factor(z, a, b);
                         all.iter_mut().for_each(|slope| *slope *= factor);
-                        all[1] -= point[0] * by_z / fwhm[0];
-                        all[5] -= point[0] * by_z * z / fwhm[0];
+                        all[1] -= point[0] * by_z / fwhm;
+                        all[5] -= point[0] * by_z * z / fwhm;
                         all[7] = point[0] * by_a;
                         all[8] = point[0] * by_b;
                     }
@@ -2236,11 +2237,7 @@ pub(crate) mod tests {
     /// Gaussian part is below 1 % of the Lorentzian, and the derivatives within 1e-6.
     #[test]
     fn a_vanishing_gaussian_widens_a_line_as_in_a_voigt_function() {
-        let shape = PseudoVoigt {
-            floor: 1.0e-14,
-            axial: None,
-            asymmetry: None,
-        };
+        let shape = PseudoVoigt::plain(1.0e-14);
         let widths = |variance, lorentzian| Widths {
             variance: Effect::constant(variance, 0),
             lorentzian: Effect::constant(lorentzian, 0),
@@ -2258,8 +2255,8 @@ pub(crate) mod tests {
         }
         for g in [0.001, 0.0073, 0.03, 0.5] {
             let v = g * g / (8.0 * LN_2);
-            let [_, by_v, by_l] = shape.variance(&widths(v, l));
-            let at = |v, l| shape.variance(&widths(v, l))[0];
+            let [_, by_v, by_l] = voigt_variance(v + 1.0e-14, l);
+            let at = |v, l| voigt_variance(v + 1.0e-14, l)[0];
             let (dv, dl) = (1.0e-4 * v, 1.0e-4 * l);
             let numeric = [
                 (at(v + dv, l) - at(v - dv, l)) / (2.0 * dv),

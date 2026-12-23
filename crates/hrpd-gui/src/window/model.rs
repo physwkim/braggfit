@@ -946,8 +946,8 @@ impl Model {
                 model::set_axial(member, text)
             });
             let words = "S/L and H/L, such as 0.01 0.012: half the heights of the sample and of the \
-                         receiving slit over the radius. With the default shape and with \
-                         thompson cox hastings only";
+                         receiving slit over the radius. Only with the default shape, \
+                         thompson cox hastings and pseudo voigt";
             ui.label(colored(words, desk.colors.muted));
         }
     }

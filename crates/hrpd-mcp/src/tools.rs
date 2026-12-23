@@ -446,8 +446,8 @@ struct SetModel {
     shape: Option<Value>,
     /// Axial divergence of a pattern: "none", or {"start": [S/L, H/L]}, half the height of the
     /// sample and of the receiving slit over the radius, from which pattern/S_L and pattern/H_L
-    /// start. Only with the default shape or thompson_cox_hastings, with asymmetry or without;
-    /// "none" goes with a change to another shape.
+    /// start. Only with the default shape, thompson_cox_hastings or pseudo_voigt, with asymmetry
+    /// or without; "none" goes with a change to another shape.
     axial: Option<AxialName>,
     /// Goniometer radius of a pattern in Bragg-Brentano geometry: "none", or {"mm": 217.5}, which
     /// brings in pattern/displacement (mm). The radius in an absorption correction is its own.
