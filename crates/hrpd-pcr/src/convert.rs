@@ -3,6 +3,7 @@
 mod anisotropy;
 mod background;
 mod bns;
+mod commands;
 mod cone;
 mod flight;
 mod images;
@@ -318,6 +319,8 @@ fn files(
         };
         log.note(pcr.control.line, "NPATT", reason);
     }
+    let commanded = commands::applied(pcr, log);
+    let pcr = commanded.as_ref().unwrap_or(pcr);
     let (without_modes, amplitudes) = modes::applied(pcr, log).unzip();
     let pcr = without_modes.as_ref().unwrap_or(pcr);
     let listed = shubnikov::listed(pcr, log);
@@ -755,9 +758,6 @@ fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
             "relaxation factors",
             "have no counterpart; steps are damped as needed",
         );
-    }
-    for command in &pcr.commands {
-        log.drop(command.line, "command", format!("{:?}", command.item));
     }
     let shifts = pattern.shifts;
     if pattern.flight.is_some() && links.is_coded(shifts.lambda) {
@@ -1935,7 +1935,8 @@ fn refine_cell(
         if let Some(row) = moved.into_iter().find(|&row| links.refines(params[row])) {
             // The codewords move 1/d² = Ah² + … + Fhk: with F as A and B, 120° stays.
             let edges = [0, 1, 2].map(|i| params[i]);
-            let shares = |p: &Param| p.item.parameter() == params[row].item.parameter();
+            let number = params[row].item.parameter();
+            let shares = |p: &Param| number != 0 && p.item.parameter() == number;
             if row >= 3 && edges.iter().any(shares) {
                 let beside: Vec<&Param> =
                     (0..3).filter(|i| i + 3 != row).map(|i| &edges[i]).collect();
@@ -2038,7 +2039,7 @@ fn refine_site<const N: usize>(
         if (is_free && !moves && follows[i] == 0.0) || (follows[i] - asked).abs() < 1.0e-3 {
             continue;
         }
-        if links.is_active() && !(bare(param) && moves && follows[i] != 0.0) {
+        if links.is_active() && !(bare(param) && moves) {
             let reason = format!(
                 "the codeword of {} does not go with the symmetry of the site, which decides \
                  instead",

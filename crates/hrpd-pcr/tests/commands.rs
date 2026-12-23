@@ -1,0 +1,282 @@
+//! Commands that write the codewords.
+
+use std::collections::BTreeMap;
+
+use hrpd_pcr::{Conversion, Input, Options, Pcr, convert_with};
+
+const SINGLE: &str = include_str!("data/uncoded.pcr");
+const MULTI: &str = include_str!("data/two-patterns.pcr");
+const BANKS: &str = include_str!("data/flight.pcr");
+
+fn with(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old}");
+    text.replace(old, new)
+}
+
+struct Project {
+    conversion: Conversion,
+    parameters: BTreeMap<String, toml::Value>,
+}
+
+impl Project {
+    fn notes(&self) -> String {
+        let notes = self.conversion.notes.iter();
+        notes.map(|n| format!("{n}\n")).collect()
+    }
+
+    /// The names of the free parameters that start so.
+    fn free(&self, start: &str) -> Vec<&str> {
+        let own = self.parameters.iter();
+        own.filter(|(name, entry)| name.starts_with(start) && entry.get("refine").is_some())
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    /// Master and factor.
+    fn tie(&self, name: &str) -> (&str, f64) {
+        let entry = &self.parameters[name];
+        let master = entry["tie"].as_str().unwrap();
+        let master = master.trim_start_matches('{').trim_end_matches('}');
+        (master, entry["factor"].as_float().unwrap())
+    }
+}
+
+fn attempt(text: &str, drop_unsupported: bool) -> Result<Project, String> {
+    let options = Options {
+        drop_unsupported,
+        ..Options::default()
+    };
+    let pcr = Pcr::parse(text).unwrap().pcr;
+    let inputs = vec![Input::default(); pcr.patterns.len()];
+    let conversion = convert_with(&pcr, &inputs, &options)
+        .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())?;
+    let toml: toml::Table = conversion.files[0].1.parse().unwrap();
+    let parameters = toml["parameters"].as_table().unwrap().clone();
+    let parameters = parameters.into_iter().collect();
+    Ok(Project {
+        conversion,
+        parameters,
+    })
+}
+
+fn project(text: &str) -> Project {
+    attempt(text, false).unwrap_or_else(|reasons| panic!("{reasons}"))
+}
+
+fn refusal(text: &str) -> String {
+    match attempt(text, false) {
+        Ok(_) => panic!("converted"),
+        Err(reasons) => reasons,
+    }
+}
+
+/// The fixture with these commands of the hexagonal phase.
+fn hexagonal(commands: &str) -> String {
+    let block = format!("\nHexagonal\nCOMMANDS\n{commands}\nEND COMMANDS\n");
+    with(SINGLE, "\nHexagonal\n", &block)
+}
+
+/// The fixture with these lines before `NCY`.
+fn global(commands: &str) -> String {
+    let lines = format!(" 0.0000   60.00    0.0000\n{commands}\n!NCY");
+    with(SINGLE, " 0.0000   60.00    0.0000\n!NCY", &lines)
+}
+
+#[test]
+fn a_phase_frees_what_its_symmetry_allows() {
+    let p = project(&hexagonal("VARY xyz b cell scale uu"));
+    assert_eq!(
+        p.free(""),
+        [
+            "Hexagonal/O/uiso",
+            "Hexagonal/O/z",
+            "Hexagonal/U",
+            "Hexagonal/Zn/uiso",
+            "Hexagonal/Zn/z",
+            "Hexagonal/a",
+            "Hexagonal/c",
+            "Hexagonal/scale",
+        ]
+    );
+    assert!(!p.notes().contains("symmetry of the site"), "{}", p.notes());
+}
+
+#[test]
+fn a_fix_holds_wherever_it_stands() {
+    for commands in ["VARY xyz b\nFIX z_Zn", "FIX z_Zn\nVARY xyz b"] {
+        let p = project(&hexagonal(commands));
+        let free = ["Hexagonal/O/uiso", "Hexagonal/O/z", "Hexagonal/Zn/uiso"];
+        assert_eq!(p.free(""), free, "{commands}");
+    }
+}
+
+#[test]
+fn the_last_word_on_a_width_counts() {
+    assert!(project(&hexagonal("FIX scale\nVARY scale")).free("") == ["Hexagonal/scale"]);
+    assert!(
+        project(&hexagonal("VARY scale\nFIX scale"))
+            .free("")
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_displacement_of_one_atom_is_not_fixed_against_all() {
+    let p = project(&hexagonal("VARY b\nFIX b_O"));
+    assert_eq!(p.free(""), ["Hexagonal/O/uiso", "Hexagonal/Zn/uiso"]);
+    let p = project(&hexagonal("VARY b_Zn b_O\nFIX b_O"));
+    assert_eq!(p.free(""), ["Hexagonal/Zn/uiso"]);
+}
+
+#[test]
+fn the_name_of_a_phase_can_hold_commands() {
+    let named = |name: &str| with(SINGLE, "\nHexagonal\n", &format!("\n{name}\n"));
+    let free = |name: &str| project(&named(name)).free("").len();
+    assert_eq!(free("Oxide VARY xyz b"), 4);
+    assert_eq!(free("Oxide VARY xyz blue"), 4);
+    assert_eq!(free("Oxide VARY xyz b FIX b"), 2);
+    assert_eq!(free("Oxide FIX b VARY xyz b"), 0);
+    assert_eq!(free("Oxide vary xyz b"), 0);
+    assert_eq!(free("Oxide with xyz b"), 0);
+}
+
+#[test]
+fn an_unknown_target_is_refused_by_name() {
+    let reasons = refusal(&hexagonal("VARY xyz z_Mn"));
+    assert!(reasons.contains("\"z_Mn\" is no known target"), "{reasons}");
+    let p = attempt(&hexagonal("VARY xyz z_Mn"), true).ok().unwrap();
+    assert_eq!(p.free(""), ["Hexagonal/O/z", "Hexagonal/Zn/z"]);
+    let reasons = refusal(&hexagonal("VARY uu_2"));
+    assert!(reasons.contains("\"uu_2\""), "{reasons}");
+    let reasons = refusal(&global("VARY zero wobble"));
+    assert!(reasons.contains("\"wobble\""), "{reasons}");
+}
+
+#[test]
+fn dashes_switch_a_command_off() {
+    assert!(project(&hexagonal("---VARY xyz b")).free("").is_empty());
+}
+
+#[test]
+fn commands_need_automatic_codewords() {
+    let text = hexagonal("VARY xyz");
+    let p = project(&with(
+        &text,
+        "0   0   0   0   1\n!Ipr",
+        "0   0   0   0   0\n!Ipr",
+    ));
+    assert!(p.free("").is_empty());
+    assert!(p.notes().contains("acts with Aut = 1 only"));
+}
+
+#[test]
+fn lines_for_all_phases() {
+    let p = project(&global("VARY zero Scale_Factors Cells back_2"));
+    let free = p.free("");
+    for name in [
+        "pattern/zero",
+        "Cubic/scale",
+        "Hexagonal/scale",
+        "Cubic/a",
+        "Hexagonal/a",
+        "Hexagonal/c",
+    ] {
+        assert!(free.contains(&name), "{name} in {free:?}");
+    }
+    assert!(p.notes().contains("\"back_2\" has no effect"));
+    let p = project(&global("VARY zero Scale_Factors\nFIX zero"));
+    assert_eq!(p.free(""), ["Cubic/scale", "Hexagonal/scale"]);
+}
+
+/// 30 to 31.5° is excluded and holds no point.
+#[test]
+fn a_background_by_points() {
+    let p = project(&global("VARY backgd"));
+    assert_eq!(p.free("").len(), p.free("pattern/background").len());
+    assert!(!p.free("").is_empty());
+}
+
+#[test]
+fn the_ratio_of_two_wavelengths_cannot_be_refined() {
+    let reasons = refusal(&global("VARY ratio"));
+    assert!(reasons.contains("which a project keeps fixed"), "{reasons}");
+}
+
+#[test]
+fn equal_ties_values_of_two_phases() {
+    let p = project(&hexagonal(
+        "VARY b\nEQUAL Biso_O_ph1 Biso_O_ph2 1.0\nEQUAL Occ_Zn_ph2 Occ_O_ph2 -0.5",
+    ));
+    let (master, factor) = p.tie("Hexagonal/O/uiso");
+    assert_eq!((master, factor), ("Cubic/O/uiso", 1.0));
+    let (master, factor) = p.tie("Hexagonal/O/occ");
+    assert_eq!((master, factor), ("Hexagonal/Zn/occ", -0.5));
+    let free = p.free("");
+    assert_eq!(
+        free,
+        ["Cubic/O/uiso", "Hexagonal/Zn/occ", "Hexagonal/Zn/uiso"]
+    );
+}
+
+#[test]
+fn equal_needs_a_multiplier() {
+    let p = project(&hexagonal("EQUAL Biso_O_ph1 Biso_O_ph2"));
+    assert!(p.free("").is_empty());
+    assert!(p.notes().contains("no value with a multiplier follows"));
+    let reasons = refusal(&hexagonal("EQUAL Biso_O_ph1 Biso_O_ph2 12.0"));
+    assert!(reasons.contains("is not below 10"), "{reasons}");
+}
+
+#[test]
+fn lists_come_after_the_rest() {
+    let p = project(&hexagonal("MVARY Z_O_ph2 1.0 Biso_O_ph2 1.0\nFIX xyz"));
+    assert_eq!(p.free(""), ["Hexagonal/O/uiso", "Hexagonal/O/z"]);
+    let p = project(&hexagonal("MFIX Z_O_ph2 1.0\nVARY xyz"));
+    assert_eq!(p.free(""), ["Hexagonal/Zn/z"]);
+    let reasons = refusal(&hexagonal("MVARY Q_O_ph2 1.0"));
+    assert!(reasons.contains("\"Q_O_ph2\""), "{reasons}");
+}
+
+#[test]
+fn a_width_shared_by_the_phases() {
+    let p = project(&hexagonal("PEQU_pha vv"));
+    assert_eq!(p.free(""), ["pattern/V"]);
+    let p = project(&hexagonal("PEQU_pha uu"));
+    assert!(p.free("").is_empty());
+    assert!(p.notes().contains("only vv without _1"));
+}
+
+#[test]
+fn cells_of_several_patterns() {
+    let start = MULTI.find("Cubic in the second").unwrap();
+    let end = MULTI.find("       5.000      60.000").unwrap();
+    let both = format!("{}{}", &MULTI[..start], &MULTI[end..]);
+    let both = with(
+        &both,
+        "   2   0   0   0   0   0   1\n!Job",
+        "   1   0   0   0   0   0   1\n!Job",
+    );
+    let block = |commands: &str| {
+        let text = both.replace("   41.00000   41.00000   41.00000", "    0.0  0.0  0.0");
+        let block = format!("\nCubic in both\nCOMMANDS\n{commands}\nEND_COMMANDS\n");
+        project(&with(&text, "\nCubic in both\n", &block))
+    };
+    let count = |p: &Project| p.free("").iter().filter(|n| n.ends_with("/a")).count();
+    assert_eq!(count(&block("VARY cell")), 2);
+    assert_eq!(count(&block("PEQU_pat cell")), 1);
+}
+
+#[test]
+fn times_of_flight() {
+    let block = |commands: &str| {
+        let block = format!("\nNickel in both\nCOMMANDS\n{commands}\nEND_COMMANDS\n");
+        with(BANKS, "\nNickel in both\n", &block)
+    };
+    let before = project(BANKS);
+    let p = project(&block("VARY sigma0_1"));
+    let new: Vec<_> = (p.free("").into_iter())
+        .filter(|name| !before.free("").contains(name))
+        .collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(refusal(&block("VARY sigma0_3")).contains("\"sigma0_3\""));
+}
