@@ -125,8 +125,9 @@ pattern that matches it; two matching patterns of equal length are an error. A f
 within its bounds; one that ends on a bound is marked with that bound or condition and has no esd. Coordinates and cell
 constants that the space group fixes are not parameters.
 
-One that starts where the pattern has no slope in it, as March's r at 1 along [111] of a cubic phase, waits until the
-others have converged and then moves to the better side. If neither is better it stays, without an esd, with a warning.
+One that starts where the pattern has no slope in it, as March's r at 1 along [111] of a cubic phase, waits until
+the others gain less than 1 % of χ² a step and then moves to the better side. If neither is better it stays, without an
+esd, with a warning. If the iterations end first, a warning gives the value that fits better.
 
 A refined `uiso` stops at zero unless its own `min` is below zero, as in `"g/O2/uiso" = { min = -0.02 }`; what is tied
 to it may then go below zero too. A value fixed below zero is calculated as it stands. U_ij have no limit. A displacement
