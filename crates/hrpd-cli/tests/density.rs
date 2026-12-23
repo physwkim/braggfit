@@ -32,3 +32,56 @@ fn the_name_of_the_file_says_whether_it_is_the_map_or_its_peaks() {
     let (done, said, _) = written("density.dat");
     assert!(!done && said.contains(".ccp4"), "{said}");
 }
+
+#[test]
+fn a_plane_is_printed_drawn_and_written() {
+    let plane = [
+        "--map",
+        "calculated",
+        "--plane",
+        "1,-1,0",
+        "--height",
+        "0.5",
+    ];
+    let printed = density(&plane);
+    let said = String::from_utf8_lossy(&printed.stderr).into_owned();
+    assert!(printed.status.success(), "{said}");
+    let text = String::from_utf8(printed.stdout.clone()).unwrap();
+    assert!(text.contains("# plane (1 -1 0) at 0.5;"), "{text}");
+    assert!(!text.contains("-0.0000 ") && !text.contains("-0.00000 "));
+    // hx + ky + lz of every point.
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let fields: Vec<f64> = line.split(' ').map(|x| x.parse().unwrap()).collect();
+        assert!((fields[2] - fields[3] - 0.5).abs() < 3.0e-5, "{line}");
+    }
+    let write = |name: &str, more: &[&str]| {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let done = density(&[&plane, more, &["--out", path.to_str().unwrap()]].concat());
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        (done.status.success(), said, path)
+    };
+    let (done, said, path) = write("plane.txt", &[]);
+    assert!(done, "{said}");
+    assert_eq!(std::fs::read(path).unwrap(), printed.stdout);
+    let (done, said, path) = write("plane.svg", &["--contour", "0.5"]);
+    assert!(done, "{said}");
+    let picture = std::fs::read_to_string(path).unwrap();
+    assert!(picture.contains("plane (1 -1 0) at 0.5") && picture.contains("every 0.5 rms"));
+    let (done, said, path) = write("plane.png", &[]);
+    assert!(done, "{said}");
+    assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG"));
+
+    let (done, said, _) = write("plane.ccp4", &[]);
+    assert!(!done && said.contains(".png"), "{said}");
+    for (options, says) in [
+        (&["--height", "1"][..], "--plane"),
+        (&["--contour", "1"], "--plane"),
+        (&["--plane", "1,1"], "1,1"),
+        (&["--plane", "0,0,0"], "not all 0"),
+        (&["--plane", "0,0,1", "--contour", "0"], "contour"),
+    ] {
+        let refused = density(options);
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(!refused.status.success() && said.contains(says), "{said}");
+    }
+}

@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, BackgroundSpec, Body, Experiment, FormFactor, Interpolation, Line, Listed, Listing,
-    Member, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, State,
-    Term, TermSpec, Weighting,
+    MapKind, Member, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup,
+    State, Synthesis, Term, TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::view::{self, Added, Scattering};
@@ -1098,6 +1098,77 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
         (
             json!({ "kind": "density", "path": "m.map", "phase": "x" }),
             "x",
+        ),
+    ] {
+        let refused = client.call("export", asked).unwrap_err();
+        assert!(refused.contains(says), "{refused}");
+    }
+}
+
+#[test]
+fn a_plane_through_a_map_is_shown_and_written() {
+    let shared = project(3000, 5);
+    let place = Place::new("plane", Some(shared.clone()));
+    let client = place.client();
+    let truth = json!([
+        { "name": "g/scale", "value": 2.0 },
+        { "name": "pattern/background/0", "value": 50.0 },
+    ]);
+    client.set(shared.snapshot().revision, truth).unwrap();
+    let kind = MapKind::Calculated;
+    let wanted = Synthesis {
+        kind,
+        ..Synthesis::default()
+    };
+    let drawn = hrpd_mcp::density::density(&shared, None, None, None, wanted).unwrap();
+    // The plane parallel to (0 0 1) that holds the lead atom.
+    let highest = &drawn.density.peaks[0];
+    assert_eq!(highest.nearest.as_ref().unwrap().0, "Pb1");
+    let section = json!({ "hkl": [0, 0, 1], "height": highest.xyz[2], "contour": 2.0 });
+    let asked = json!({ "map": { "kind": "calculated" }, "section": section });
+    let answer = client.message(
+        "tools/call",
+        json!({ "name": "density", "arguments": asked }),
+    );
+    let content = answer["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 3);
+    assert_eq!(content[2]["type"], "image");
+    assert_eq!(content[2]["mimeType"], "image/png");
+    let cut = drawn
+        .section(serde_json::from_value(section.clone()).unwrap())
+        .unwrap();
+    let words = content[1]["text"].as_str().unwrap();
+    assert!(words.contains(&cut.summary()), "{words}");
+
+    assert!(cut.section.atoms.iter().any(|atom| atom.label == "Pb1"));
+    let (mean, rms) = (drawn.density.mean, drawn.density.rms);
+    for (levels, sign) in cut.levels.iter().zip([1.0, -1.0]) {
+        for (n, level) in levels.iter().enumerate() {
+            let wanted = mean + sign * 2.0 * rms * (n + 1) as f64;
+            assert!((level - wanted).abs() < 1.0e-9 * rms, "{level} {wanted}");
+        }
+    }
+    let top = (cut.section.values.iter()).fold(0.0, |top: f64, x| top.max(f64::from(*x)));
+    assert!((top / highest.height - 1.0).abs() < 0.01, "{top}");
+    assert_eq!(cut.levels[0].len(), ((top - mean) / (2.0 * rms)) as usize);
+
+    for file in ["plane.png", "plane.svg", "plane.txt"] {
+        let asked = json!({
+            "kind": "density", "path": file, "map": { "kind": "calculated" }, "section": section
+        });
+        let told = client.call("export", asked).unwrap();
+        let written = std::fs::read(told["path"].as_str().unwrap()).unwrap();
+        let same = cut.file(Path::new(file)).unwrap();
+        assert!(written == same, "{file}");
+    }
+    for (asked, says) in [
+        (
+            json!({ "kind": "report", "path": "r.txt", "section": section }),
+            "`section` is for",
+        ),
+        (
+            json!({ "kind": "density", "path": "m.ccp4", "section": section }),
+            ".png",
         ),
     ] {
         let refused = client.call("export", asked).unwrap_err();

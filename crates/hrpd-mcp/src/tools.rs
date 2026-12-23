@@ -31,11 +31,11 @@ use serde_json::{Value, json};
 
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::correlation::{self, Correlations};
-use crate::density;
+use crate::density::{self, AskedSection};
 use crate::magnetic;
 use crate::modulated;
 use crate::peaks::{self, EditPeaks, FindPeaks};
-use crate::plot::{Format, Plot, picture};
+use crate::plot::{Format, Plot, contours, picture};
 use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
@@ -698,6 +698,8 @@ struct AskedDensity {
     /// Not needed when there is only one.
     phase: Option<String>,
     map: Option<AskedMap>,
+    /// A plane through the map, whose contour lines are added to the answer as a picture.
+    section: Option<AskedSection>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1038,6 +1040,8 @@ struct Export {
     plot: Option<Plot>,
     /// For density; a difference map if left out.
     map: Option<AskedMap>,
+    /// For density: a plane through the map in place of the whole.
+    section: Option<AskedSection>,
     /// For series: the number of the job that run_sequence gave.
     job: Option<u64>,
     /// For simulated; with the seed 1 and the points of the data if left out.
@@ -1106,7 +1110,8 @@ enum Kind {
     /// strain; the path ends in .cif for a CIF, else it is a table.
     Reflections,
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
-    /// or in .txt for its peaks.
+    /// or in .txt for its peaks. With `section` it is a plane of the map: .png or .svg for its
+    /// contour lines, .txt for its values.
     Density,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
@@ -1131,6 +1136,11 @@ type Answer = Result<CallToolResult, String>;
 fn answer(value: &impl Serialize) -> Answer {
     let text = serde_json::to_string(value).map_err(|error| error.to_string())?;
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+}
+
+fn image(png: &[u8]) -> ContentBlock {
+    let text = base64::engine::general_purpose::STANDARD.encode(png);
+    ContentBlock::image(text, "image/png")
 }
 
 /// With what the names and values of its parameters are.
@@ -1488,10 +1498,9 @@ impl Server {
 
     fn picture(&self, asked: &Plot) -> Answer {
         let picture = picture(&self.project()?, asked, Format::Png)?;
-        let png = base64::engine::general_purpose::STANDARD.encode(picture.file);
         Ok(CallToolResult::success(vec![
             ContentBlock::text(picture.words),
-            ContentBlock::image(png, "image/png"),
+            image(&picture.file),
         ]))
     }
 
@@ -1519,6 +1528,9 @@ impl Server {
         if asked.map.is_some() && asked.kind != Kind::Density {
             return Err("`map` is for the kind density".into());
         }
+        if asked.section.is_some() && asked.kind != Kind::Density {
+            return Err("`section` is for the kind density".into());
+        }
         if asked.simulation.is_some() && asked.kind != Kind::Simulated {
             return Err("`simulation` is for the kind simulated".into());
         }
@@ -1541,11 +1553,21 @@ impl Server {
             let map = asked.map.unwrap_or_default().synthesis();
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
             let found = density::density(&project, asked.revision, pattern, phase, map)?;
-            let file = found.file(&asked.path)?;
+            let cut = asked
+                .section
+                .map(|asked| found.section(asked))
+                .transpose()?;
+            let (file, about) = match cut {
+                None => (found.file(&asked.path)?, found.summary()),
+                Some(cut) => {
+                    let about = [cut.plane(), cut.summary()].join("; ");
+                    (cut.file(&asked.path)?, about)
+                }
+            };
             let (path, ()) = self.folders.write(&asked.path, |path| {
                 std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
             })?;
-            let about = [found.title(), found.summary()].join("; ");
+            let about = [found.title(), about].join("; ");
             return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
         }
         if asked.kind == Kind::Plot {
@@ -2494,7 +2516,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. A patterson map needs no phases: its peaks are vectors between atoms, with their length and the pair of atoms whose vector is nearest. Magnetic scattering has no map. export writes the map itself.",
+        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. A patterson map needs no phases: its peaks are vectors between atoms, with their length and the pair of atoms whose vector is nearest. Magnetic scattering has no map. `section` adds a picture of a plane through the map. export writes the map itself.",
         annotations(read_only_hint = true)
     )]
     async fn density(
@@ -2506,7 +2528,14 @@ impl Server {
             let map = asked.map.unwrap_or_default().synthesis();
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
             let found = density::density(&project, asked.revision, pattern, phase, map)?;
-            answer(&found.shown())
+            let mut told = answer(&found.shown())?;
+            if let Some(asked) = asked.section {
+                let cut = found.section(asked)?;
+                let words = [cut.plane(), cut.summary()].join("; ");
+                told.content.push(ContentBlock::text(words));
+                told.content.push(image(&contours(&cut, Format::Png)?));
+            }
+            Ok(told)
         })
         .await
     }

@@ -3,12 +3,21 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use hrpd_engine::{Density, Member, Phase, Synthesis};
+use hrpd_engine::{Density, Member, Phase, Plane, Section, Synthesis};
 use hrpd_project::numbers::number;
 use hrpd_project::{Command, Project, Reply};
+use rmcp::schemars::{self, JsonSchema};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::plot::{Format, contours};
 use crate::view::{one, words};
+
+/// Atoms this near to a plane are marked in it (Å).
+const NEAR: f64 = 0.5;
+/// Contour lines on each side of the mean: about as many as an own choice gives, and the most.
+const USUAL: f64 = 20.0;
+const MOST: f64 = 200.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawn {
@@ -16,6 +25,35 @@ pub struct Drawn {
     pub pattern: String,
     pub phase: String,
     pub density: Density,
+}
+
+/// A plane through a map.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskedSection {
+    /// The indices of the plane, seen from the side to which hkl points.
+    pub hkl: [i32; 3],
+    /// h x + k y + l z of its points: 0 through the origin, 1 the next plane at a distance of
+    /// d(hkl); 0 if left out.
+    #[serde(default)]
+    pub height: f64,
+    /// Between contour lines, in rms of the map; chosen for the map if left out.
+    pub contour: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cut {
+    pub revision: u64,
+    pub title: String,
+    pub unit: &'static str,
+    pub rms: f64,
+    pub section: Section,
+    /// Between contour lines, which start at the mean (rms).
+    pub contour: f64,
+    /// The heights of the lines above the mean and of those below it.
+    pub levels: [Vec<f64>; 2],
+    /// Of the same, in the picture (Å).
+    pub lines: [Vec<Vec<[f64; 2]>>; 2],
 }
 
 /// Of `phase` in `pattern`, each of which may be left out when there is only one.
@@ -57,7 +95,67 @@ pub fn density(
     })
 }
 
+/// 1, 2, 5, 10 and so on, the first that is not below `least`.
+fn round_step(least: f64) -> f64 {
+    let power = 10f64.powf(least.log10().floor());
+    let steps = [1.0, 2.0, 5.0].map(|step| step * power);
+    let found = steps
+        .into_iter()
+        .find(|step| *step >= least * (1.0 - 1.0e-9));
+    found.unwrap_or(10.0 * power)
+}
+
 impl Drawn {
+    pub fn section(&self, asked: AskedSection) -> Result<Cut, String> {
+        let AskedSection {
+            hkl,
+            height,
+            contour,
+        } = asked;
+        let own = &self.density;
+        let section = own.section(Plane { hkl, height }, NEAR);
+        let section = section.map_err(|error| error.to_string())?;
+        if own.rms <= 0.0 {
+            return Err("the map is the same everywhere".into());
+        }
+        let far = |sign: f64| {
+            let values = section.values.iter();
+            values.fold(0.0_f64, |far, v| far.max(sign * (f64::from(*v) - own.mean))) / own.rms
+        };
+        let far = [far(1.0), far(-1.0)];
+        let most = far[0].max(far[1]);
+        let contour = match contour {
+            None => round_step((most / USUAL).max(1.0)),
+            Some(step) if step > 0.0 && most / step <= MOST => step,
+            Some(step) => {
+                return Err(format!(
+                    "contour lines {step} rms apart: the map goes to {most:.1} rms here, and \
+                     there may be {MOST} lines"
+                ));
+            }
+        };
+        let levels = |far: f64, sign: f64| -> Vec<f64> {
+            let count = (far / contour).floor() as usize;
+            let steps = (1..=count).map(|n| n as f64 * sign * contour);
+            steps.map(|step| own.mean + step * own.rms).collect()
+        };
+        let levels = [levels(far[0], 1.0), levels(far[1], -1.0)];
+        let lines = |levels: &Vec<f64>| {
+            let lines = levels.iter().flat_map(|level| section.contours(*level));
+            lines.collect()
+        };
+        Ok(Cut {
+            revision: self.revision,
+            title: self.title(),
+            unit: own.unit,
+            rms: own.rms,
+            contour,
+            lines: levels.each_ref().map(lines),
+            levels,
+            section,
+        })
+    }
+
     pub fn title(&self) -> String {
         let Density { kind, unit, .. } = &self.density;
         let (phase, pattern) = (&self.phase, &self.pattern);
@@ -156,5 +254,57 @@ impl Drawn {
             "grid": own.size,
             "peaks": peaks.collect::<Vec<_>>(),
         })
+    }
+}
+
+impl Cut {
+    pub fn plane(&self) -> String {
+        let Plane { hkl, height } = self.section.plane;
+        let [h, k, l] = hkl;
+        format!("plane ({h} {k} {l}) at {}", number(height))
+    }
+
+    pub fn summary(&self) -> String {
+        let [above, below] = self.levels.each_ref().map(Vec::len);
+        format!(
+            "contour lines every {} rms = {:.4} {}/Å³ from the mean: {above} above, {below} below",
+            number(self.contour),
+            self.contour * self.rms,
+            self.unit
+        )
+    }
+
+    pub fn text(&self) -> String {
+        let own = &self.section;
+        let [right, up] = own.axes.map(|[u, v, w]| format!("[{u} {v} {w}]"));
+        let mut text = format!(
+            "# {}
+# {}; right along {right}, up towards {up}
+# right_A up_A x y z density
+",
+            self.title,
+            self.plane()
+        );
+        for (value, at) in own.values.iter().zip(own.places()) {
+            // Without the sign of a zero.
+            let round = |x: f64| (x * 1.0e5).round() / 1.0e5 + 0.0;
+            let ([right, up], [x, y, z]) = (at.map(round), own.fractional(at).map(round));
+            let _ = write!(text, "{right:.4} {up:.4} ");
+            let _ = writeln!(text, "{x:.5} {y:.5} {z:.5} {}", number(f64::from(*value)));
+        }
+        text
+    }
+
+    /// A picture if the name ends in .png or .svg, the values if in .txt.
+    pub fn file(&self, path: &Path) -> Result<Vec<u8>, String> {
+        let end = path.extension().and_then(|end| end.to_str());
+        match end.unwrap_or("").to_ascii_lowercase().as_str() {
+            "txt" => Ok(self.text().into_bytes()),
+            "png" | "svg" => contours(self, Format::of(path)?),
+            _ => Err(format!(
+                "{}: a plane of a map is written as .png or .svg, its values as .txt",
+                path.display()
+            )),
+        }
     }
 }

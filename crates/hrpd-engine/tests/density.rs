@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Amount, Density, EngineError, Extracted, Line, Listed, Listing, MapKind, Params, Peak, Phase,
-    Radiation, Sampling, Setup, Synthesis, calculate, density, initial_parameters,
+    Plane, Radiation, Sampling, Setup, Synthesis, calculate, density, initial_parameters,
     observed_intensities,
 };
 use hrpd_io::Pattern;
@@ -164,6 +164,92 @@ fn the_calculated_density_is_that_of_the_atoms() {
         "{} {rms}",
         found.rms
     );
+}
+
+#[test]
+fn a_section_is_the_density_in_its_plane() {
+    let cell = [4.0, 5.0, 6.0, 80.0, 95.0, 105.0];
+    let u = 0.2;
+    let (setup, params) = made(phase(cell, ONE, &ATOMS, u), 1.0);
+    let found = map(&setup, &params, of(MapKind::Calculated)).unwrap();
+    let m = metric(cell);
+    let highest = 9.0 / (std::f64::consts::TAU * u).powf(1.5);
+    let inside = |xyz: [f64; 3]| xyz.map(|x| x.rem_euclid(1.0));
+    let mut seen = 0;
+    for hkl in [
+        [1, 0, 0],
+        [0, 0, -2],
+        [1, 1, 0],
+        [1, -2, 3],
+        [2, 4, 0],
+        [0, 3, 2],
+    ] {
+        // Through the first atom.
+        let height: f64 = (0..3).map(|i| f64::from(hkl[i]) * ATOMS[0].1[i]).sum();
+        let own = found.section(Plane { hkl, height }, 0.3).unwrap();
+        let [wide, high] = own.size;
+        assert_eq!(own.values.len(), wide * high);
+        for n in (0..own.values.len()).step_by(83) {
+            let at = [n % wide, n / wide];
+            let at: [f64; 2] = std::array::from_fn(|i| own.corner[i] + at[i] as f64 * own.step[i]);
+            assert_eq!(own.near(at), own.values[n]);
+            let xyz = own.fractional(at);
+            let on: f64 = (0..3).map(|i| f64::from(hkl[i]) * xyz[i]).sum();
+            assert!((on - height).abs() < 1.0e-9, "{hkl:?} {on} {height}");
+            let (value, expected) = (f64::from(own.values[n]), normal(m, u, inside(xyz)));
+            assert!(
+                (value - expected).abs() < 1.0e-3 * highest,
+                "{hkl:?} {xyz:?} {value} {expected}"
+            );
+        }
+        // The picture is to scale and seen against hkl.
+        let [a, b] = own.drawn;
+        let axes = own.axes.map(|v| v.map(f64::from));
+        assert!((length(m, axes[0]) - a[0]).abs() < 1.0e-9 && a[1] == 0.0);
+        assert!((length(m, axes[1]) - b[0].hypot(b[1])).abs() < 1.0e-9);
+        let [u1, v1] = own.axes;
+        let normal_of =
+            |i: usize| u1[(i + 1) % 3] * v1[(i + 2) % 3] - u1[(i + 2) % 3] * v1[(i + 1) % 3];
+        let turned: i32 = (0..3).map(|i| normal_of(i) * hkl[i]).sum();
+        assert!(turned > 0, "{hkl:?} {:?}", own.axes);
+        // A cell of the plane holds one lattice point.
+        let common = [2, 3, 4, 5].into_iter().rev();
+        let common = { common }.find(|n| hkl.iter().all(|h| h % n == 0));
+        let whole = std::array::from_fn(|i| normal_of(i) * common.unwrap_or(1));
+        assert_eq!(whole, hkl);
+
+        let marks: Vec<_> = own.atoms.iter().filter(|a| a.label == "Mn1").collect();
+        assert!(!marks.is_empty(), "{hkl:?}");
+        for mark in marks.iter().filter(|mark| mark.above.abs() < 1.0e-9) {
+            let xyz = own.fractional(mark.at);
+            let way = (0..3).map(|i| xyz[i] - ATOMS[0].1[i]);
+            assert!({ way }.all(|way| (way - way.round()).abs() < 1.0e-9));
+            seen += 1;
+        }
+        for mark in &own.atoms {
+            assert!(mark.above.abs() <= 0.3);
+        }
+
+        let level = 0.5 * highest;
+        let lines = own.contours(level);
+        assert!(!lines.is_empty());
+        for at in lines.iter().flatten() {
+            let value = normal(m, u, inside(own.fractional(*at)));
+            assert!(
+                (value / level - 1.0).abs() < 0.02,
+                "{hkl:?} {at:?} {value} {level}"
+            );
+        }
+    }
+    assert!(seen >= 6);
+    let refused = found.section(
+        Plane {
+            hkl: [0; 3],
+            height: 0.5,
+        },
+        0.3,
+    );
+    assert!(refused.unwrap_err().to_string().contains("not all 0"));
 }
 
 fn volume([a, b, c]: [[f64; 3]; 3]) -> f64 {

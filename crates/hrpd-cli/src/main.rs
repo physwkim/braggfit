@@ -13,7 +13,7 @@ use hrpd_engine::{
     Valences,
 };
 use hrpd_mcp::correlation::{self, Correlations};
-use hrpd_mcp::density::density;
+use hrpd_mcp::density::{AskedSection, density};
 use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
@@ -43,6 +43,13 @@ struct Cli {
 fn map_kind(text: &str) -> Result<MapKind, String> {
     let found = MapKind::ALL.into_iter().find(|kind| kind.name() == text);
     found.ok_or_else(|| MapKind::ALL.map(MapKind::name).join(", ") + " are the maps there are")
+}
+
+fn indices(text: &str) -> Result<[i32; 3], String> {
+    let read = text.split(',').map(|part| part.trim().parse());
+    let read = read.collect::<Result<Vec<i32>, _>>().ok();
+    let read = read.and_then(|read| read.try_into().ok());
+    read.ok_or_else(|| "a plane is three whole numbers such as 1,-1,0".into())
 }
 
 #[derive(Subcommand)]
@@ -155,7 +162,17 @@ enum Action {
         step: Option<f64>,
         #[arg(long, default_value_t = Synthesis::default().peaks)]
         peaks: usize,
-        /// Write a file instead: the map as .ccp4, .map or .mrc, the peaks as .txt
+        /// The plane h,k,l of the map, seen against hkl, in place of the peaks
+        #[arg(long, value_parser = indices, allow_hyphen_values = true)]
+        plane: Option<[i32; 3]>,
+        /// hx + ky + lz of the points of the plane: 1 is one d(hkl) from the origin [default: 0]
+        #[arg(long, requires = "plane", allow_hyphen_values = true)]
+        height: Option<f64>,
+        /// Between contour lines, in rms of the map [default: chosen for the map]
+        #[arg(long, requires = "plane")]
+        contour: Option<f64>,
+        /// Write a file instead: the map as .ccp4, .map or .mrc, the peaks as .txt; a plane as .png
+        /// or .svg with contour lines, its values as .txt
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -857,6 +874,9 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             d_min,
             step,
             peaks,
+            plane,
+            height,
+            contour,
             out,
         } => {
             let synthesis = Synthesis {
@@ -868,9 +888,18 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let project = open(input)?.1;
             let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
             let found = density(&project, None, pattern, phase, synthesis)?;
-            match out {
-                Some(path) => std::fs::write(path, found.file(path)?)?,
-                None => print!("{}", found.text()),
+            let cut = plane.map(|hkl| {
+                found.section(AskedSection {
+                    hkl,
+                    height: height.unwrap_or_default(),
+                    contour: *contour,
+                })
+            });
+            match (cut.transpose()?, out) {
+                (Some(cut), Some(path)) => std::fs::write(path, cut.file(path)?)?,
+                (Some(cut), None) => print!("{}", cut.text()),
+                (None, Some(path)) => std::fs::write(path, found.file(path)?)?,
+                (None, None) => print!("{}", found.text()),
             }
         }
         Action::Reflections {

@@ -2,6 +2,8 @@
 //! of its model: Giacovazzo (ed.), Fundamentals of Crystallography (2011), ch. 5. The amplitudes a
 //! powder pattern has are Rietveld's partition and lean on the model where reflections overlap.
 
+mod section;
+
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::TAU;
 
@@ -14,6 +16,7 @@ use crate::harmonics::Metric;
 use crate::model::{Params, Radiation};
 use crate::{EngineError, unsupported};
 use hrpd_magnetic::Complex64;
+pub use section::{Mark, Plane, Section};
 
 /// Points of the largest grid.
 const LARGEST: usize = 1 << 25;
@@ -124,6 +127,9 @@ pub struct Density {
     pub d: [f64; 2],
     /// One of each set of equivalent ones, the highest or deepest first.
     pub peaks: Vec<Peak>,
+    terms: Terms,
+    /// All of the cell; none in a Patterson map.
+    atoms: Vec<Target>,
 }
 
 /// A maximum above the mean, or a minimum below it.
@@ -193,6 +199,7 @@ impl Motion {
 }
 
 /// F(hkl) of one of h and −h, for ρ(x) = Σ F exp(−2πi h·x) / V.
+#[derive(Clone, Debug, PartialEq)]
 struct Terms {
     list: Vec<([i32; 3], Complex64)>,
     mean: f64,
@@ -637,9 +644,10 @@ impl Model<'_> {
         let candidates = extrema(&values, size, mean);
         let whole = images.source_site.iter().copied();
         let whole: Vec<(usize, [f64; 3])> = whole.zip(images.fractional_xyz).collect();
-        let targets = match patterson {
-            true => place.vectors(&sites, &whole),
-            false => sites,
+        let named = |(i, xyz): &(usize, [f64; 3])| (sites[*i].0.clone(), *xyz);
+        let (targets, atoms) = match patterson {
+            true => (place.vectors(&sites, &whole), Vec::new()),
+            false => (sites.clone(), whole.iter().map(named).collect()),
         };
         let mut peaks = place.peaks(&terms, &candidates, size, &targets, wanted.peaks);
         if patterson {
@@ -665,6 +673,8 @@ impl Model<'_> {
             d: range,
             peaks,
             values,
+            terms,
+            atoms,
         })
     }
 }

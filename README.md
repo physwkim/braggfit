@@ -561,8 +561,11 @@ pair nearest to them; F(000)² is left out. `--d-min` and `--step` (Å) set the 
 writes one cell of the map as MRC2014, the format of CCP4, and `--out peaks.txt` the list. The phases and, where reflections
 overlap, the shares come from the model, so a peak is a hint to test by a refinement. The intensities of a Le Bail fit get
 the phases, and the scale, of the atoms that its phase has; without atoms there is only the Patterson map, in units of its
-own, as for a phase from a list of strengths or amplitudes. Magnetic moments have no map. Over MCP it is `density` and
-`export`, in the window "Density" of the Result and Export ▸ Density.
+own, as for a phase from a list of strengths or amplitudes. Magnetic moments have no map.
+`--plane 1,-1,0 --height 0.5` cuts the map along a lattice plane, there where hx + ky + lz = 0.5 (0 without `--height`), and
+`--out plane.png` or `.svg` draws one cell of it with contour lines, `--contour` rms apart, and the atoms within 0.5 Å;
+`--out plane.txt` writes the values at its points. Over MCP it is `density` and `export` with `section`, in the window
+"Density" of the Result and Export ▸ Density.
 
 Mixtures print weight fractions. Their esds take the whole covariance of the fit, so those of two phases are equal.
 `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption

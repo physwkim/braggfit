@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use hrpd_engine::{Experiment, Found, MapKind, Member, Params, Soft, State, Synthesis, Valences};
 use hrpd_mcp::correlation::Correlations;
-use hrpd_mcp::density::{Drawn, density};
+use hrpd_mcp::density::{AskedSection, Cut, Drawn, density};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::simulate::simulated;
@@ -37,6 +37,8 @@ use crate::table::{self, Line, Row};
 
 /// How often a running job is looked at.
 const POLL: Duration = Duration::from_millis(100);
+
+const NO_MAP: &str = "no map was calculated yet";
 
 pub enum Action {
     /// All of them or none.
@@ -69,6 +71,8 @@ pub enum Action {
         phase: String,
         kind: MapKind,
     },
+    /// A plane through the map in [`Place::density`].
+    Section(AskedSection),
     Undo,
     Redo,
     /// Back to the last thing that a person did. A job of an AI that runs is cancelled.
@@ -120,6 +124,8 @@ pub enum Export {
     },
     /// The map in [`Place::density`], or its peaks, by the name of the file.
     Density,
+    /// The plane in [`Place::section`]: its picture, or its values, by the name of the file.
+    Section,
     Curves {
         pattern: String,
     },
@@ -285,6 +291,7 @@ pub struct Place {
     pub geometry: Option<Arc<Geometry>>,
     pub valences: Option<Arc<valence::Summed>>,
     pub density: Option<Arc<Drawn>>,
+    pub section: Option<Arc<Cut>>,
 }
 
 /// The distances and angles in a snapshot.
@@ -988,7 +995,15 @@ impl Worker {
                 };
                 let (pattern, phase) = (Some(pattern.as_str()), Some(phase.as_str()));
                 let drawn = density(&self.project, None, pattern, phase, synthesis)?;
-                self.place(|place| place.density = Some(Arc::new(drawn)));
+                self.place(|place| {
+                    place.density = Some(Arc::new(drawn));
+                    place.section = None;
+                });
+            }
+            Action::Section(asked) => {
+                let drawn = locked(&self.shared.place).density.clone();
+                let cut = drawn.ok_or(NO_MAP)?.section(asked)?;
+                self.place(|place| place.section = Some(Arc::new(cut)));
             }
             Action::Undo => self.step(Command::Undo, base)?,
             Action::Redo => self.step(Command::Redo, base)?,
@@ -1117,6 +1132,7 @@ impl Worker {
             place.geometry = None;
             place.valences = None;
             place.density = None;
+            place.section = None;
         });
         // The folders of a server are those it was started with.
         if moved && let Some(http) = self.http.take() {
@@ -1174,7 +1190,11 @@ impl Worker {
             }
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();
-                return drawn.ok_or("no map was calculated yet")?.file(path);
+                return drawn.ok_or(NO_MAP)?.file(path);
+            }
+            Export::Section => {
+                let cut = locked(&self.shared.place).section.clone();
+                return cut.ok_or("no plane was drawn yet")?.file(path);
             }
             Export::Report => view::report_text(&self.project, None),
             Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),

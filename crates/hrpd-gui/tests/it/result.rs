@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use hrpd_engine::{MapKind, Phase, State, Synthesis, TermSpec};
 use hrpd_gui::window::Side;
 use hrpd_mcp::correlation::{Correlations, STRONG};
-use hrpd_mcp::density::density;
+use hrpd_mcp::density::{AskedSection, density};
 use hrpd_project::beside::Target;
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Method, Project};
@@ -142,6 +142,35 @@ fn a_map_is_that_of_the_tool_and_says_when_it_is_old() {
     assert!(screen.sees(&format!("{:.3}", highest.height)));
     screen.picture("result-density");
 
+    screen.reach("indices of the plane");
+    screen.typed("indices of the plane", "1 -1");
+    assert!(screen.node("Draw plane").accesskit_node().is_disabled());
+    screen.typed("indices of the plane", "1 -1 0");
+    screen.typed("height of the plane", "0.25");
+    screen.typed("distance of the contour lines", "1.5");
+    screen.click("Draw plane");
+    screen.until("plane", |s| s.session().place().section.is_some());
+    screen.settle();
+    let cut = screen.session().place().section.clone().unwrap();
+    let asked = AskedSection {
+        hkl: [1, -1, 0],
+        height: 0.25,
+        contour: Some(1.5),
+    };
+    let same = told.section(asked).unwrap();
+    assert_eq!(cut.section, same.section);
+    assert_eq!(cut.levels, same.levels);
+    screen.reach(&same.summary());
+    // The upper edge of the drawer goes up, to see the plane whole.
+    screen.harness.drag_at(egui::pos2(400.0, 510.0));
+    screen.harness.step();
+    screen.harness.hover_at(egui::pos2(400.0, 60.0));
+    screen.harness.step();
+    screen.harness.drop_at(egui::pos2(400.0, 60.0));
+    screen.settle();
+    screen.reach(&format!("{:.3}", highest.height));
+    screen.picture("result-density-plane");
+
     screen.reach("kind of map");
     screen.click("kind of map");
     screen.settle();
@@ -149,11 +178,13 @@ fn a_map_is_that_of_the_tool_and_says_when_it_is_old() {
     screen.settle();
     screen.reach("Calculate map");
     screen.click("Calculate map");
+    // A plane goes with its map.
     screen.until("vectors", |s| {
         let place = s.session().place();
         place.density.as_ref().unwrap().density.kind == MapKind::Patterson
     });
     screen.settle();
+    assert!(screen.session().place().section.is_none());
     let drawn = screen.session().place().density.clone().unwrap();
     let mut far = drawn.density.peaks.iter();
     let far = far.find(|peak| peak.length.unwrap() > 1.0).unwrap();
