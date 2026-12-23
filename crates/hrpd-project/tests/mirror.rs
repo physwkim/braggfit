@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use common::{project, refine, setup, sqrt};
 use hrpd_engine::{
-    Asymmetry, BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Formula,
-    Internal, Interpolation, Line, Member, PeakShape, Phase, PulseShape, Radiation, Setup,
-    SizeShape, Split, State, StrainComponent, Symmetric, TermSpec, TextureAxis, TimeOfFlight,
-    Triple,
+    Asymmetry, BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, FilmLayer,
+    Formula, Internal, Interpolation, Line, Member, PeakShape, Phase, PoleDensity, PoleShare,
+    Poles, PulseShape, Radiation, Setup, SizeShape, Split, State, StrainComponent, Symmetric,
+    TermSpec, TextureAxis, TimeOfFlight, Triple,
 };
 use hrpd_project::{Command, Method, Project, Snapshot, mirror};
 
@@ -367,6 +367,32 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         &terms(vec![TermSpec::Pitschke { c: 0.1, tau: 0.05 }]),
         &["/roughness_"],
     );
+    let through = TermSpec::Transmission {
+        mu_t: 0.5,
+        incidence: None,
+    };
+    owned(&terms(vec![through]), &["/mu_t"]);
+    let layer = FilmLayer {
+        phase: 0,
+        mu_t: 0.2,
+    };
+    let film = TermSpec::Film {
+        layers: vec![layer],
+    };
+    owned(&terms(vec![film]), &["g/mu_t"]);
+    let two = with(&|setup| {
+        setup.lines.push(Line {
+            weight: 0.5,
+            ..Line::sharp(1.01)
+        });
+        setup.terms = [
+            TermSpec::Capillary { mu_r: 0.3 },
+            TermSpec::LineAbsorption { line: 1, mu_r: 0.4 },
+        ]
+        .map(|spec| spec.build(&setup.phases).unwrap())
+        .into();
+    });
+    owned(&two, &["/muR"]);
 
     let debye = BackgroundSpec::Debye {
         wavelength: 1.0,
@@ -522,6 +548,44 @@ fn every_pattern_has_its_own() {
         other => panic!("{other:?}"),
     };
     assert_eq!([r(one), r(two)], [0.8, 0.9]);
+    unchanged(&project);
+}
+
+#[test]
+fn every_part_of_a_texture_has_its_slots() {
+    let mut setup = setup(5);
+    let poles = |direction, coefficient| Poles {
+        direction,
+        coefficient,
+    };
+    let given = |numbers: [f64; 5]| {
+        let part = |direction, i: usize| PoleShare {
+            poles: poles(direction, numbers[i]),
+            share: numbers[3 + i],
+        };
+        TermSpec::TextureMixture {
+            phase: 0,
+            axis: TextureAxis::Beam,
+            density: PoleDensity::March,
+            parts: vec![part([0, 0, 1], 0), part([1, 0, 0], 1)],
+            rest: Some(poles([1, 1, 0], numbers[2])),
+        }
+    };
+    let first = given([0.8, 0.9, 1.0, 0.1, 0.2]);
+    setup.terms = vec![first.build(&setup.phases).unwrap()];
+    let project = Project::new(Experiment::from(setup)).unwrap();
+    for (name, value) in [
+        ("g/pole1", 0.5),
+        ("g/pole2", 0.6),
+        ("g/pole3", 0.7),
+        ("g/pole_share1", 0.3),
+        ("g/pole_share2", 0.4),
+    ] {
+        set(&project, name, value);
+    }
+    let now = project.snapshot();
+    let found = now.experiment.patterns[0].setup.terms[0].spec();
+    assert_eq!(found, Some(given([0.5, 0.6, 0.7, 0.3, 0.4])));
     unchanged(&project);
 }
 

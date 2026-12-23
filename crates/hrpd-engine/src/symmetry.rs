@@ -1,9 +1,8 @@
 //! Space groups given as a list of operations instead of a symbol.
 
 use phasesmith_crystallography::{CrystalSystem, Rational, SpaceGroup, SymmetryOperation};
-use phasesmith_workflows::LatticeParameterization;
 
-use crate::{EngineError, Phase, displacement, unsupported, upstream};
+use crate::{EngineError, Lattice, Phase, displacement, unsupported, upstream};
 
 /// 48 rotations with the four points of a face-centred lattice.
 const LARGEST: usize = 192;
@@ -237,7 +236,7 @@ impl Phase {
 
     fn set_space_group(&mut self, group: SpaceGroup) -> Result<(), EngineError> {
         let cell = self.structure.cell;
-        LatticeParameterization::new(group.clone(), cell)
+        Lattice::new(group.clone(), cell)
             .map_err(|error| unsupported(format!("{}: {error}", self.name)))?;
         for site in &self.structure.sites {
             let Some(tensor) = &site.anisotropic_displacement else {
@@ -260,7 +259,7 @@ impl Phase {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use phasesmith_io::{SpaceGroupInfo, space_group_settings_for_cell};
@@ -270,7 +269,7 @@ mod tests {
     use crate::model::unit_cell;
 
     /// Every setting PhaseSmith knows, once.
-    fn settings() -> Vec<SpaceGroupInfo> {
+    pub(crate) fn settings() -> Vec<SpaceGroupInfo> {
         let cells = [
             [7.0, 7.0, 7.0, 90.0, 90.0, 90.0],
             [7.0, 7.0, 9.0, 90.0, 90.0, 120.0],

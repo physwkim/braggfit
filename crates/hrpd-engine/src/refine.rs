@@ -8,7 +8,7 @@ use crate::fit::{Constraint, End, Hold, Point, Problem, Unknown, nearest};
 use crate::known::resolve;
 use crate::likelihood::{Counts, following};
 use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
-use crate::pattern::{Areas, Column, Extracted, Intensities, Model, excess};
+use crate::pattern::{Areas, Column, Extracted, Intensities, Model, Pair, excess};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
 use crate::terms::{Condition, beyond};
@@ -470,11 +470,16 @@ fn lebail_once(
 }
 
 /// I_k ← Σ_i (y_i - b_i) I_k φ_ki / (r_i + Σ_j I_j φ_ji), from equal intensities: exactly
-/// overlapped reflections stay equal. r is what the phases that are not extracted calculate.
-fn partition(setup: &Setup, model: &Model, params: &Params) -> Result<Vec<f64>, EngineError> {
-    let count = model.extracted_count();
+/// overlapped reflections stay equal. r is what the phases that are not extracted calculate. Those
+/// that are `held` stay so. With the derivatives by the intensities.
+fn partition(
+    (setup, model): (&Setup, &Model),
+    params: &Params,
+    held: &[Option<f64>],
+) -> Result<(Vec<f64>, Vec<Column>), EngineError> {
+    let count = held.len();
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let shapes = model.evaluate(params, &Intensities::Extracted(&vec![1.0; count]), &[])?;
     let net: Vec<f64> = setup
@@ -492,7 +497,7 @@ fn partition(setup: &Setup, model: &Model, params: &Params) -> Result<Vec<f64>, 
             above.map(|(y, b)| (y - b).max(0.0)).collect()
         }
     };
-    let mut intensities = vec![1.0; count];
+    let mut intensities: Vec<f64> = held.iter().map(|held| held.unwrap_or(1.0)).collect();
     for _ in 0..PARTITION_CYCLES {
         let mut calculated = rest.clone();
         for (column, intensity) in shapes.reflections.iter().zip(&intensities) {
@@ -500,11 +505,13 @@ fn partition(setup: &Setup, model: &Model, params: &Params) -> Result<Vec<f64>, 
                 *y += intensity * v;
             }
         }
-        for (column, intensity) in shapes.reflections.iter().zip(&mut intensities) {
+        let open = (shapes.reflections.iter().zip(&mut intensities).zip(held))
+            .filter(|(_, held)| held.is_none());
+        for ((column, intensity), _) in open {
             *intensity *= Model::share(column, &net, &calculated).unwrap_or(0.0);
         }
     }
-    Ok(intensities)
+    Ok((intensities, shapes.reflections))
 }
 
 /// The minimum with the shares of every mixture between 0 and 1, and from there the one without
@@ -604,6 +611,37 @@ fn linear(condition: &Condition, now: &Resolved, free: &[String]) -> Option<Cons
     })
 }
 
+/// That two neighbours have about the same |F|²: a row of the fit.
+struct Alike {
+    terms: [(usize, f64); 2],
+    sigma: f64,
+}
+
+impl Alike {
+    /// `start` are areas with their derivatives, the first of them number `first` of all.
+    fn new(pair: &Pair, start: &(Vec<f64>, Vec<Column>), sigma: &[f64], first: usize) -> Self {
+        let mean = pair.members.map(|(i, factor)| 0.5 * start.0[i] / factor);
+        // What the data say of the two together, for a pair that starts without intensity.
+        let esd = pair.members.map(|(i, factor)| {
+            let column = &start.1[i];
+            let slopes = column.values.iter().zip(&sigma[column.start..]);
+            let weight: f64 = slopes.map(|(slope, sigma)| (slope / sigma).powi(2)).sum();
+            1.0 / (weight.sqrt() * factor)
+        });
+        let least = esd.into_iter().fold(f64::INFINITY, f64::min);
+        let typical = mean.iter().sum::<f64>().max(least);
+        let [(i, a), (j, b)] = pair.members;
+        // In units of the first area, so that numbers of any scale serve.
+        Self {
+            terms: [(first + i, 1.0), (first + j, -a / b)],
+            sigma: match typical.is_finite() {
+                true => pair.spread * typical * a,
+                false => f64::MAX.sqrt(),
+            },
+        }
+    }
+}
+
 fn refine_with(
     stack: &Stack,
     params: &Params,
@@ -617,9 +655,23 @@ fn refine_with(
             return Err(EngineError::Unsupported(reason));
         }
     }
-    let mut extracted = Vec::new();
+    // Of every extracted reflection, whether it is an unknown or held.
+    let mut areas = Vec::new();
+    let mut held = Vec::new();
+    let mut alike = Vec::new();
+    let mut said = Vec::new();
     for part in &stack.parts {
-        extracted.extend(partition(part.setup, &part.model, &part.local(params)?)?);
+        let local = part.local(params)?;
+        let explain = |error| part.explain(error);
+        let division = part.model.division(&local).map_err(explain)?;
+        let start = partition((part.setup, &part.model), &local, &division.held)?;
+        let own = part.setup.sigma().ok_or(EngineError::NoWeighting)?;
+        alike.extend(
+            (division.pairs.iter()).map(|pair| Alike::new(pair, &start, &own, areas.len())),
+        );
+        said.extend(division.warnings.into_iter().map(|text| part.say(text)));
+        areas.extend(start.0);
+        held.extend(division.held);
     }
     let several = stack.parts.len() > 1;
     let mut observed = Vec::new();
@@ -641,7 +693,7 @@ fn refine_with(
     }
     let points = observed.len();
     let restraints = stack.known.restraints;
-    if relative && !restraints.is_empty() {
+    if relative && !(restraints.is_empty() && alike.is_empty()) {
         return Err(EngineError::Unsupported(
             "unit weights do not say how much a restraint counts against the pattern: give it σ \
              or another weighting"
@@ -650,6 +702,8 @@ fn refine_with(
     }
     observed.extend(restraints.iter().map(|restraint| restraint.target));
     sigma.extend(restraints.iter().map(|restraint| restraint.sigma));
+    observed.extend(alike.iter().map(|_| 0.0));
+    sigma.extend(alike.iter().map(|alike| alike.sigma));
     let Resolved { free, slopes, .. } = stack.known.resolve(params)?;
     let now = stack.known.resolve(params)?;
     stack.check_wavelengths(&now)?;
@@ -699,12 +753,22 @@ fn refine_with(
             }
         }
     }
-    if free.is_empty() && extracted.is_empty() {
+    let open: Vec<usize> = (0..held.len()).filter(|&i| held[i].is_none()).collect();
+    if free.is_empty() && open.is_empty() {
         return Err(EngineError::Unsupported("no free parameter".into()));
     }
     let named = free.len();
-    unknowns.extend(extracted.iter().map(|&value| Unknown {
-        value,
+    let mut unknown_of = vec![None; held.len()];
+    for (unknown, &i) in (named..).zip(&open) {
+        unknown_of[i] = Some(unknown);
+    }
+    let areas_at = |values: &[f64]| -> Vec<f64> {
+        let own = unknown_of.iter().zip(&areas);
+        own.map(|(unknown, &held)| unknown.map_or(held, |i| values[i]))
+            .collect()
+    };
+    unknowns.extend(open.iter().map(|&i| Unknown {
+        value: areas[i],
         limits: [0.0, f64::INFINITY],
         degenerate: true,
     }));
@@ -775,7 +839,7 @@ fn refine_with(
     };
     let evaluate = |values: &[f64]| {
         let now = at(values)?;
-        let mut all = stack.evaluate(&now, named, &values[named..])?;
+        let mut all = stack.evaluate(&now, named, &areas_at(values))?;
         let mut columns = all.columns;
         if !restraints.is_empty() {
             for (restrained, slopes) in stack.known.restrain(&now)? {
@@ -791,7 +855,21 @@ fn refine_with(
                 all.y.push(restrained.value);
             }
         }
-        columns.extend(all.reflections);
+        let slopes = all.reflections.into_iter().zip(&unknown_of);
+        columns.extend(slopes.filter_map(|(column, unknown)| unknown.map(|_| column)));
+        for Alike { terms, .. } in &alike {
+            let mut value = 0.0;
+            for &(i, factor) in terms {
+                let unknown = unknown_of[i].expect("neither is held");
+                value += factor * values[unknown];
+                let own = Column {
+                    start: 0,
+                    values: vec![factor],
+                };
+                add(&mut columns[unknown], all.y.len(), &own, 1.0);
+            }
+            all.y.push(value);
+        }
         Ok(Point {
             y: all.y,
             columns,
@@ -816,7 +894,7 @@ fn refine_with(
         let parts = stack.parts.iter();
         let scale: Vec<f64> = parts
             .flat_map(|part| part.range().map(|i| sigma[i] / part.weight.sqrt()))
-            .chain(restraints.iter().map(|restraint| restraint.sigma))
+            .chain(sigma[points..].iter().copied())
             .collect();
         fit.covariance = problem.sandwich(&fit, &unknowns, &scale);
     }
@@ -929,13 +1007,16 @@ fn refine_with(
             undetermined.push(names);
         }
     }
-    let mut warnings = Vec::new();
+    let mut warnings = said;
     let mut patterns = Vec::new();
-    let mut first = named;
+    let areas = areas_at(&fit.values);
+    let mut first = 0;
     for part in &stack.parts {
         let (model, local) = (&part.model, part.local(refined)?);
-        let areas = model.extracted(&local, &Areas::new(&fit, first, &sigma, unit))?;
-        first += model.extracted_count();
+        let own = first..first + model.extracted_count();
+        first = own.end;
+        let own = (&areas[own.clone()], &unknown_of[own]);
+        let extracted = model.extracted(&local, &Areas::new(&fit, own, &sigma, unit))?;
         let mut found: Vec<String> = model.shape_warning(&local)?.into_iter().collect();
         found.extend(model.cautions(&local));
         found.extend(model.range_warnings());
@@ -1010,7 +1091,7 @@ fn refine_with(
             fractions,
             textures,
             phases: model.phases(&local)?,
-            extracted: areas,
+            extracted,
             calculated: calculated.to_vec(),
             background: background.to_vec(),
         });

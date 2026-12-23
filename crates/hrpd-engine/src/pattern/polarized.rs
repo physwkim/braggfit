@@ -3,20 +3,22 @@
 use hrpd_magnetic::Polarized;
 
 use super::*;
-use crate::Flipping;
 use crate::magnetic::By;
+
+const CHANNELS: usize = 4;
 
 impl Model<'_> {
     /// At k = 0 the nuclear amplitude N and the magnetic one F⊥ of a crystal interfere:
     /// |N|² + |F⊥|² + 2 Re(N* P·F⊥) − i P·(F⊥* × F⊥) (Blume, Phys. Rev. 130 (1963) 1670; Halpern
-    /// & Johnson, Phys. Rev. 55 (1939) 898), with P along the field for the first structure and
-    /// against it for the second.
+    /// & Johnson, Phys. Rev. 55 (1939) 898). A beam is a mixture of spins along the field and
+    /// against it, and either leaves with its spin kept, |N ± F⊥·P|², or turned: a structure for
+    /// each of the four, in this order, since each has the extinction of its own.
     pub(super) fn polarized(
         &self,
         p: usize,
         d: &[f64],
         params: &Params,
-        flipping: &Flipping,
+        field: [f64; 3],
     ) -> Result<Vec<Structure>, EngineError> {
         let phase = &self.phases[p];
         let name = &self.setup.phases[p].name;
@@ -40,7 +42,8 @@ impl Model<'_> {
         let sites = phase.sites.len();
         let layout = P1ParameterLayout { site_count: sites };
         let tensors = 6 + 5 * sites;
-        let first = tensors + 6 * sites;
+        let shells = tensors + 6 * sites;
+        let first = shells + phase.shell_counts().iter().sum::<usize>();
         let columns = first + phase.waves.as_ref().map_or(0, |waves| waves.own().len());
         let column = |by: By| match by {
             By::Cell(i) => i,
@@ -49,11 +52,8 @@ impl Model<'_> {
             By::Isotropic(s) => layout.u_iso(s),
             By::Tensor(s, c) => tensors + 6 * s + c,
             By::Own(i) => first + i,
+            By::Shell(i) => shells + i,
         };
-        let spins = [
-            flipping.polarization,
-            -flipping.polarization * flipping.flipper,
-        ];
         let i = Complex64::i();
         let rows = execution().map_ordered(d.len(), 4, |r| {
             let satellite = Satellite {
@@ -63,7 +63,7 @@ impl Model<'_> {
                 spacing: d[r],
                 multiplicity: 1,
             };
-            let (strength, polarized) = now.polarized(&satellite, flipping.field)?;
+            let (strength, polarized) = now.polarized(&satellite, field)?;
             let Polarized {
                 along,
                 along_by,
@@ -72,24 +72,37 @@ impl Model<'_> {
             } = polarized;
             let [re, im] = sums[r].value;
             let nuclear = re + i * im;
-            // Of the sum of the squares and of what goes with P.
-            let mut by = vec![[0.0; 2]; columns];
+            let kept = [nuclear + along, nuclear - along];
+            let turned = strength.intensity - along.norm_sqr();
+            let mut by = vec![[0.0; CHANNELS]; columns];
             for (by, [re, im]) in by.iter_mut().zip(&sums[r].slopes) {
                 let slope = re + i * im;
-                by[0] += 2.0 * (nuclear.conj() * slope).re;
-                by[1] += 2.0 * (slope.conj() * along).re;
+                by[0] += 2.0 * (kept[0].conj() * slope).re;
+                by[2] += 2.0 * (kept[1].conj() * slope).re;
             }
             let slopes = strength.intensity_by.iter().zip(&along_by).zip(&handed_by);
-            for (targets, ((square, along), handed)) in now.targets.iter().zip(slopes) {
+            for (targets, ((square, by_along), by_handed)) in now.targets.iter().zip(slopes) {
+                let by_turned = square - 2.0 * (along.conj() * by_along).re;
+                let slopes = [
+                    2.0 * (kept[0].conj() * by_along).re,
+                    by_turned + by_handed,
+                    -2.0 * (kept[1].conj() * by_along).re,
+                    by_turned - by_handed,
+                ];
                 for &(target, weight) in targets {
-                    let by = &mut by[column(target)];
-                    by[0] += weight * square;
-                    by[1] += weight * (2.0 * (nuclear.conj() * along).re + handed);
+                    for (by, slope) in by[column(target)].iter_mut().zip(slopes) {
+                        *by += weight * slope;
+                    }
                 }
             }
-            let square = nuclear.norm_sqr() + strength.intensity;
-            let with_spin = 2.0 * (nuclear.conj() * along).re + handed;
-            Some((square, with_spin, by))
+            // Rounding leaves less than nothing where no spin is turned.
+            let values = [
+                kept[0].norm_sqr(),
+                (turned + handed).max(0.0),
+                kept[1].norm_sqr(),
+                (turned - handed).max(0.0),
+            ];
+            Some((values, by))
         });
         let rows = rows
             .into_iter()
@@ -97,27 +110,31 @@ impl Model<'_> {
             .ok_or_else(|| {
                 unsupported(format!(
                     "{name} has no flipping ratios for a field along {:?}",
-                    flipping.field
+                    field
                 ))
             })?;
         let anisotropic = phase.sites.iter().any(|site| site.tensors.is_some());
-        let state = |spin: f64| {
+        let channel = |n: usize| {
             let taken = |range: std::ops::Range<usize>| -> Vec<f64> {
-                let of = |c: usize| rows.iter().map(move |(.., by)| by[c][0] + spin * by[c][1]);
+                let of = |c: usize| rows.iter().map(move |(_, by)| by[c][n]);
                 range.flat_map(of).collect()
             };
             Structure {
-                intensity: rows
-                    .iter()
-                    .map(|(sum, with, _)| sum + spin * with)
-                    .collect(),
+                intensity: rows.iter().map(|(values, _)| values[n]).collect(),
                 derivatives: taken(0..tensors),
-                by_tensor: taken(tensors..if anisotropic { first } else { tensors }),
+                by_tensor: taken(tensors..if anisotropic { shells } else { tensors }),
                 by_own: taken(first..columns),
+                by_shell: taken(shells..first),
             }
         };
-        Ok(spins.map(state).into())
+        Ok((0..CHANNELS).map(channel).collect())
     }
+}
+
+/// The share of each of the four structures in a beam of a polarization along the field.
+pub(super) fn shares(polarization: f64) -> [f64; CHANNELS] {
+    let [along, against] = [0.5 * (1.0 + polarization), 0.5 * (1.0 - polarization)];
+    [along, along, against, against]
 }
 
 /// The ratio of the first half of the points to the second, which is behind it.

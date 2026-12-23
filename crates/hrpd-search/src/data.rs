@@ -42,6 +42,45 @@ impl Default for Overlap {
     }
 }
 
+fn reflection(own: &Extracted) -> Result<Reflection, SearchError> {
+    let hkl = own.hkl.map(f64::round);
+    if hkl != own.hkl {
+        return Err(input(format!(
+            "{} has satellites, which the search does not calculate",
+            own.phase
+        )));
+    }
+    Ok(Reflection {
+        hkl: hkl.map(|h| h as i32),
+        factor: own.factor,
+    })
+}
+
+/// Nearer than this part of their width, two peaks change a profile as one would.
+const ONE: f64 = 0.1;
+
+/// Every reflection of `list`, which is in the order of the positions, and those that a profile
+/// does not tell apart together.
+pub(crate) fn of_areas(list: &[Extracted]) -> Result<(Vec<Observed>, Vec<Observed>), SearchError> {
+    let observed = |chunk: &[Extracted]| {
+        Ok(Observed {
+            reflections: chunk.iter().map(reflection).collect::<Result<_, _>>()?,
+            value: chunk.iter().map(|own| own.area).sum(),
+            sigma: 1.0,
+        })
+    };
+    let near =
+        |a: &Extracted, b: &Extracted| b.position - a.position <= ONE * 0.5 * (a.width + b.width);
+    Ok((
+        list.chunks(1)
+            .map(observed)
+            .collect::<Result<_, SearchError>>()?,
+        list.chunk_by(near)
+            .map(observed)
+            .collect::<Result<_, SearchError>>()?,
+    ))
+}
+
 /// The observations that a Le Bail fit gives of one of its phases. How much of the sum of
 /// reflections that overlap belongs to which, the pattern does not say; such a sum with a
 /// reflection of another phase is left out.
@@ -72,18 +111,7 @@ pub fn group(
                     list[chunk[0]].position
                 ))
             })?;
-            let reflections = chunk.iter().map(|&i| {
-                let hkl = list[i].hkl.map(f64::round);
-                if hkl != list[i].hkl {
-                    return Err(input(format!(
-                        "{phase} has satellites, which the search does not calculate"
-                    )));
-                }
-                Ok(Reflection {
-                    hkl: hkl.map(|h| h as i32),
-                    factor: list[i].factor,
-                })
-            });
+            let reflections = chunk.iter().map(|&i| reflection(&list[i]));
             Ok(Observed {
                 reflections: reflections.collect::<Result<_, _>>()?,
                 value,

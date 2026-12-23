@@ -7,8 +7,8 @@ mod polarized;
 mod shelled;
 
 pub use density::{Density, MapKind, Mark, Peak, Plane, Section, Synthesis};
-pub(crate) use extracted::Areas;
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
+pub(crate) use extracted::{Areas, Pair};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -21,9 +21,7 @@ use phasesmith_crystallography::{
     calculate_structure_factor_selected_with_context,
 };
 use phasesmith_execution::ExecutionContext;
-use phasesmith_workflows::{
-    LatticeBounds, LatticeParameterization, SiteCoordinateModel, cw_lattice_geometry,
-};
+use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::anomalous::Dispersion;
 use crate::background::{Curve, fourier_filter};
@@ -32,6 +30,7 @@ use crate::energy::Plain;
 use crate::fixed::FixedIntensities;
 use crate::form_factors::{FormFactors, form_factor};
 use crate::harmonics::Metric;
+use crate::lattice::{Bounds, Lattice};
 use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, SiteNow};
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
@@ -43,8 +42,8 @@ use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric};
 use crate::shell::ShellModel;
 use crate::terms::{
     Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
-    PseudoVoigt, Ray, RayKind, Shape, SmallestSpacing, Tails, Term, TermSpec, Terms, Widths,
-    beyond,
+    PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails, Term,
+    TermSpec, Terms, Widths, beyond,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
@@ -199,7 +198,7 @@ struct PhaseModel {
     /// Without an intensity of their own, since their reference line is outside the data, which a
     /// line of theirs reaches all the same.
     beside: Vec<[f64; 3]>,
-    lattice: LatticeParameterization,
+    lattice: Lattice,
     lattice_names: Vec<String>,
     sites: Vec<SiteModel>,
     scattering: Scattering,
@@ -403,7 +402,7 @@ fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])> {
 
 /// The tensors a site allows, which must be the same for every cell the lattice allows.
 fn tensors(
-    lattice: &LatticeParameterization,
+    lattice: &Lattice,
     cell: UnitCell,
     xyz: [f64; 3],
 ) -> Result<Vec<(usize, [f64; 6])>, EngineError> {
@@ -413,11 +412,11 @@ fn tensors(
             .map(|projector| directions(projector.as_flattened()))
     };
     let allowed: Vec<(usize, [f64; 6])> = at(cell)?;
-    let values = lattice.values_from_cell(cell).map_err(upstream)?;
+    let values = lattice.values_from_cell(cell)?;
     for j in 0..values.len() {
         let mut moved = values.clone();
         moved[j] *= 1.01;
-        let other = at(lattice.to_cell(&moved).map_err(upstream)?)?;
+        let other = at(lattice.to_cell(&moved)?)?;
         let same = allowed
             .iter()
             .zip(&other)
@@ -440,16 +439,23 @@ fn spacing(
     values: &[f64],
     indices: &[[f64; 3]],
 ) -> Result<(Vec<f64>, Vec<f64>), EngineError> {
-    let cell = phase.lattice.to_cell(values).map_err(upstream)?;
-    // Only the spacings are used; the short wavelength keeps every reflection accessible.
-    let geometry =
-        cw_lattice_geometry(&phase.lattice, cell, &phase.hkl, 1.0e-3).map_err(upstream)?;
-    let mut d = geometry.d_spacing_angstrom;
-    let mut slopes = geometry.d_d_spacing_d_parameters;
+    let cell = phase.lattice.to_cell(values)?;
+    let jacobian = phase.lattice.cell_jacobian(values)?;
+    let geometry = cell.geometry().map_err(upstream)?;
+    let mut d = Vec::with_capacity(indices.len());
+    let mut slopes = Vec::with_capacity(indices.len() * values.len());
+    for &hkl in &phase.hkl {
+        let (spacing, by_cell) = geometry.d_spacing_and_derivatives(hkl).map_err(upstream)?;
+        d.push(spacing);
+        slopes.extend((0..values.len()).map(|j| {
+            let by = by_cell.iter().enumerate();
+            by.map(|(c, by)| by * jacobian[c * values.len() + j])
+                .sum::<f64>()
+        }));
+    }
     let satellites = &indices[phase.hkl.len()..];
     if !satellites.is_empty() {
         let metric = Metric::new(cell_array(&cell));
-        let jacobian = phase.lattice.cell_jacobian(values).map_err(upstream)?;
         for &index in satellites {
             let (square, by_cell) = metric.q_squared(index);
             let spacing = square.sqrt().recip();
@@ -653,8 +659,10 @@ struct Structure {
     derivatives: Vec<f64>,
     /// By the six U_ij of every site, parameter-major; empty if all sites are isotropic.
     by_tensor: Vec<f64>,
-    /// By [`MagneticModel::own`] or by the shells, parameter-major.
+    /// By [`Waves::own`], parameter-major.
     by_own: Vec<f64>,
+    /// By [`PhaseModel::shell_parameters`], parameter-major.
+    by_shell: Vec<f64>,
 }
 
 /// The first of `reflections`, for a message.
@@ -726,8 +734,7 @@ fn species(phase: &Phase, warnings: &mut Vec<String>) -> Vec<String> {
 impl PhaseModel {
     fn new(phase: &Phase, setup: &Setup) -> Result<Self, EngineError> {
         let structure = &phase.structure;
-        let lattice = LatticeParameterization::new(structure.space_group.clone(), structure.cell)
-            .map_err(upstream)?;
+        let lattice = Lattice::new(structure.space_group.clone(), structure.cell)?;
         let fixed = (phase.intensities.as_ref())
             .map(|own| FixedIntensities::new(phase, own.amount, &own.reflections));
         let atoms = phase.atoms();
@@ -761,6 +768,7 @@ impl PhaseModel {
             values: vec![values; setup.lines.len()],
             warnings: Vec::new(),
         };
+        phase.extraction.check(&phase.name)?;
         if phase.lebail {
             check_given_sites(phase)?;
         }
@@ -795,9 +803,15 @@ impl PhaseModel {
         warnings.extend(adapted(phase)?);
         let waves = waves(phase, setup)?;
         let shells = ShellModel::all(phase, |xyz| Self::site_rotations(&lattice, xyz))?;
-        if !shells.is_empty() && waves.is_some() && !phase.lebail {
+        let carrier = (phase.magnetic.iter())
+            .flat_map(|own| own.carriers())
+            .chain(phase.modulated.iter().flat_map(|own| own.carriers()))
+            .find(|label| phase.shells.contains_key(*label));
+        if let Some(label) = carrier
+            && !phase.lebail
+        {
             return Err(unsupported(format!(
-                "{}: an atom that is a shell cannot be in a magnetic or modulated structure",
+                "{}/{label}: an atom that is a shell has no place for a moment",
                 phase.name
             )));
         }
@@ -1135,6 +1149,10 @@ impl<'a> Model<'a> {
                 "a wavelength of its own is",
             ),
             (crate::LineRatio::of(setup), "a ratio to the first line is"),
+            (
+                crate::LineAbsorption::of(&setup.terms),
+                "an absorption of its own is",
+            ),
         ] {
             if let Some(line) = lines.iter().find(|line| !other.contains(line)) {
                 return Err(EngineError::Unsupported(format!(
@@ -1243,9 +1261,9 @@ impl<'a> Model<'a> {
                 add(format!("{}/{}", phase.name, own.name), slot, own.default);
             }
             for (i, (name, default)) in model.shell_parameters(phase).into_iter().enumerate() {
-                let slot = match name.ends_with("/radius") {
-                    true => Slot::Radius(p, i),
-                    false => Slot::Shell(p, i),
+                let slot = match name.contains("/shell_") {
+                    true => Slot::Shell(p, i),
+                    false => Slot::Radius(p, i),
                 };
                 add(format!("{}/{name}", phase.name), slot, default);
             }
@@ -1450,7 +1468,7 @@ impl<'a> Model<'a> {
         Ok(match self.entries.get(name).map(|e| e.slot) {
             Some(Slot::Lattice(p, j)) => {
                 let bounds = self.lattice_bounds(p, params)?;
-                [bounds.lower()[j], bounds.upper()[j]]
+                [bounds.lower[j], bounds.upper[j]]
             }
             Some(Slot::Wavelength(line)) => self.wavelength_bounds(line, params)?,
             Some(Slot::Wave(p, i)) => self.wave_bounds(p, i, params)?,
@@ -1654,21 +1672,18 @@ impl<'a> Model<'a> {
         names.map(String::as_str).filter(length)
     }
 
-    fn lattice_bounds(&self, phase: usize, params: &Params) -> Result<LatticeBounds, EngineError> {
+    fn lattice_bounds(&self, phase: usize, params: &Params) -> Result<Bounds, EngineError> {
         let model = &self.phases[phase];
         let values = self.lattice_values(phase, params)?;
-        let cell = model.lattice.to_cell(&values).map_err(upstream)?;
-        let current = LatticeParameterization::new(model.lattice.space_group().clone(), cell)
-            .map_err(upstream)?;
-        let around = LatticeBounds::around(&current, LATTICE_RANGE, 1.0).map_err(upstream)?;
-        let (mut lower, mut upper) = (around.lower().to_vec(), around.upper().to_vec());
+        let mut bounds = model.lattice.around(&values, LATTICE_RANGE, 1.0);
         for (j, name) in model.lattice_names.iter().enumerate() {
             if let State::Free { min, max } = params[name].state {
-                lower[j] = min.unwrap_or(lower[j]);
-                upper[j] = max.unwrap_or(upper[j]);
+                bounds.lower[j] = min.unwrap_or(bounds.lower[j]);
+                bounds.upper[j] = max.unwrap_or(bounds.upper[j]);
             }
         }
-        LatticeBounds::new(&current, lower, upper).map_err(upstream)
+        bounds.check(&model.lattice, &values)?;
+        Ok(bounds)
     }
 
     /// The lines, and 2θ, of the shortest d-spacing that comes within `margin` of the data: above
@@ -1704,9 +1719,9 @@ impl<'a> Model<'a> {
             let bounds = self.lattice_bounds(p, params)?;
             let values = self.lattice_values(p, params)?;
             let model = &self.phases[p];
-            let cell = model.lattice.to_cell(&values).map_err(upstream)?;
-            let corners = bounds.corner_values().into_iter().map(|values| {
-                let cell = model.lattice.to_cell(&values).map_err(upstream)?;
+            let cell = model.lattice.to_cell(&values)?;
+            let corners = bounds.corners().map(|values| {
+                let cell = model.lattice.to_cell(&values)?;
                 Ok(cell_array(&cell))
             });
             let corners = corners.collect::<Result<Vec<_>, EngineError>>()?;
@@ -1741,26 +1756,35 @@ impl<'a> Model<'a> {
             }
             self.phases[p].arms = self.arms(p, params)?;
         }
-        if (0..self.phases.len()).any(|p| SmallestSpacing::of(self.setup, p).is_some()) {
+        let limits = (0..self.phases.len()).map(|p| self.least_spacings(p));
+        if limits.flatten().any(|limit| limit.is_some()) {
             let keep: Vec<_> = (0..self.phases.len()).map(|p| self.wanted(p)).collect();
             self.retain(&keep);
         }
         Ok(())
     }
 
-    /// The reflections that a [`SmallestSpacing`] leaves in. The cell and the waves are those
+    /// Of the main reflections and of the satellites. Those of moments are satellites even at a
+    /// main reflection.
+    fn least_spacings(&self, p: usize) -> [Option<f64>; 2] {
+        let all = SmallestSpacing::of(self.setup, p);
+        let magnetic = SmallestMagneticSpacing::of(self.setup, p);
+        [all, all.into_iter().chain(magnetic).reduce(f64::max)]
+    }
+
+    /// The reflections that the smallest spacings leave in. The cell and the waves are those
     /// given, for with refined ones a reflection near the limit could come and go.
     fn wanted(&self, p: usize) -> Vec<bool> {
         let phase = &self.phases[p];
-        let Some(d) = SmallestSpacing::of(self.setup, p) else {
-            return vec![true; phase.count()];
-        };
+        let most =
+            (self.least_spacings(p)).map(|d| d.map_or(f64::INFINITY, |d| (1.0 + 1.0e-9) / (d * d)));
         let metric = Metric::new(self.setup.phases[p].cell());
         let own = phase.waves.iter().flat_map(|waves| waves.own());
         let own: Vec<f64> = own.map(|own| own.default).collect();
-        let most = (1.0 + 1.0e-9) / (d * d);
-        let indices = phase.indices(&own).into_iter();
-        indices.map(|hkl| metric.q_squared(hkl).0 <= most).collect()
+        let indices = phase.indices(&own).into_iter().enumerate();
+        indices
+            .map(|(r, hkl)| metric.q_squared(hkl).0 <= most[usize::from(r >= phase.hkl.len())])
+            .collect()
     }
 
     fn arms(&self, p: usize, params: &Params) -> Result<Vec<Vec<Arm>>, EngineError> {
@@ -2084,20 +2108,14 @@ impl<'a> Model<'a> {
     /// A longer wavelength counts as a shorter spacing.
     fn spacing_ranges(&self, p: usize, params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
         let bounds = self.lattice_bounds(p, params)?;
-        let (lower, upper) = (bounds.lower(), bounds.upper());
         let phase = &self.phases[p];
         let indices = self.indices(p, params)?;
         let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
         let mut ranges: Vec<[f64; 2]> = d.into_iter().map(|d| [d, d]).collect();
         let mut corners = Vec::new();
-        for corner in 0..1usize << lower.len() {
-            let values: Vec<f64> = (0..lower.len())
-                .map(|j| [lower[j], upper[j]][corner >> j & 1])
-                .collect();
+        for values in bounds.corners() {
             let (d, _) = spacing(phase, &values, &indices)?;
-            corners.push(cell_array(
-                &phase.lattice.to_cell(&values).map_err(upstream)?,
-            ));
+            corners.push(cell_array(&phase.lattice.to_cell(&values)?));
             for (range, d) in ranges.iter_mut().zip(d) {
                 *range = [range[0].min(d), range[1].max(d)];
             }
@@ -2690,7 +2708,7 @@ impl<'a> Model<'a> {
             for (shell, values) in shells.zip(self.shell_values(p, params)?) {
                 let label = &phase.structure.sites[shell.site].site_id;
                 if let Some(own) = phase.shells.get_mut(label) {
-                    own.radius = values[0];
+                    own.set_sizes(&values);
                 }
             }
             let cell = phase.structure.cell;
@@ -2726,6 +2744,7 @@ impl<'a> Model<'a> {
                 derivatives: vec![0.0; 6 * d.len()],
                 by_tensor: Vec::new(),
                 by_own: Vec::new(),
+                by_shell: Vec::new(),
             }]);
         }
         if self.phases[p].sites.is_empty() {
@@ -2737,7 +2756,7 @@ impl<'a> Model<'a> {
         if let Some(flipping) = self.terms.list().and_then(|list| list.flipping)
             && self.phases[p].waves.is_some()
         {
-            return self.polarized(p, d, params, &flipping);
+            return self.polarized(p, d, params, flipping.field);
         }
         let nuclear = &d[..self.phases[p].hkl.len()];
         let sets = self.phases[p].anomalous.iter();
@@ -2750,17 +2769,26 @@ impl<'a> Model<'a> {
             if self.setup.radiation == Radiation::Neutron {
                 self.check_magnetic_tables(p, d, params)?;
             }
+            let shells = self.shell_values(p, params)?;
+            let counts = phase.shell_counts();
+            let cell = self.cell(p, params)?;
+            let metric = Metric::new(cell);
             for (structure, set) in structures.iter_mut().zip(&phase.anomalous) {
                 let lengths = phase.amplitudes(&s, set)?;
                 let strengths = execution().map_ordered(satellites.len(), 16, |r| {
-                    let strength = now.evaluate(&satellites[r], |site, _| {
+                    let length = |site, _| {
                         let at = r * lengths.site_count + site;
                         let by = Complex64::new(lengths.d_real_d_s[at], lengths.d_imag_d_s[at]);
                         (
                             Complex64::new(lengths.real[at], lengths.imag[at]),
                             by / (2.0 * s[r]),
                         )
-                    });
+                    };
+                    let spread = |site, q| {
+                        let k = phase.shells.iter().position(|shell| shell.site == site)?;
+                        Some(phase.shells[k].aspherical(q, (cell, &metric), &shells[k]))
+                    };
+                    let strength = now.evaluate(&satellites[r], length, &counts, spread);
                     let by: Vec<_> = now.derivatives(&strength).collect();
                     (strength.intensity, by)
                 });
@@ -2800,6 +2828,8 @@ impl<'a> Model<'a> {
         }
         let own = phase.waves.as_ref().map_or(0, |w| w.own().len());
         structure.by_own = vec![0.0; own * count];
+        let shells = phase.shells.iter().map(ShellModel::count).sum::<usize>();
+        structure.by_shell = wider(&structure.by_shell, shells);
         for (r, (intensity, slopes)) in (nuclear..).zip(strengths) {
             structure.intensity.push(*intensity);
             for &(by, slope) in slopes {
@@ -2812,6 +2842,7 @@ impl<'a> Model<'a> {
                     By::Isotropic(s) => (&mut structure.derivatives, layout.u_iso(s)),
                     By::Tensor(s, c) => (&mut structure.by_tensor, 6 * s + c),
                     By::Own(i) => (&mut structure.by_own, i),
+                    By::Shell(i) => (&mut structure.by_shell, i),
                 };
                 values[column * count + r] += slope;
             }
@@ -2966,6 +2997,7 @@ impl<'a> Model<'a> {
             derivatives: result.d_intensity,
             by_tensor,
             by_own: Vec::new(),
+            by_shell: Vec::new(),
         })
     }
 
@@ -3394,20 +3426,23 @@ impl<'a> Model<'a> {
         warnings
     }
 
-    /// The reflections that the calculated pattern is without, though they have a Bragg angle.
+    /// The reflections that the calculated pattern is without, though they have a Bragg angle, and
+    /// those without a factor that others have.
     pub fn left_out(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         if self.terms.list().is_some() {
             return Ok(Vec::new());
         }
         let at = self.values(params)?;
         let lines = self.lines(params)?;
+        let x = &self.setup.data.two_theta;
+        let inside = x[0]..=x[x.len() - 1];
         let mut found = Vec::new();
         for (p, phase) in self.phases.iter().enumerate() {
             let cell = self.cell(p, params)?;
             let indices = self.indices(p, params)?;
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
             let areas = phase.extracted || phase.has_areas();
-            let (mut lost, mut without) = (Vec::new(), Vec::new());
+            let (mut lost, mut without, mut unlisted) = (Vec::new(), Vec::new(), Vec::new());
             for (r, &hkl) in indices.iter().enumerate() {
                 let ray = |l: usize| self.ray(p, (hkl, self.kind(p, r)), cell, (l, lines[l]), d[r]);
                 let rays: Vec<Ray> = (0..lines.len()).filter_map(ray).collect();
@@ -3416,6 +3451,11 @@ impl<'a> Model<'a> {
                 }
                 if areas && !rays.is_empty() && ray(0).is_none() {
                     without.push(hkl);
+                }
+                if (rays.first()).is_some_and(|ray| inside.contains(&self.base(ray)))
+                    && self.terms.unlisted(p, hkl)
+                {
+                    unlisted.push(hkl);
                 }
             }
             let name = &self.setup.phases[p].name;
@@ -3440,6 +3480,14 @@ impl<'a> Model<'a> {
                          {some}"
                     ));
                 }
+            }
+            if !unlisted.is_empty() {
+                found.push(format!(
+                    "{name}: {} of the reflections have no factor in the list for them and keep \
+                     their intensity: {}",
+                    unlisted.len(),
+                    listed(&unlisted)
+                ));
             }
         }
         Ok(found)
@@ -3817,8 +3865,11 @@ impl<'a> Model<'a> {
                         })
                         .sum()
                 }
-                Slot::Wave(_, i) | Slot::Moment(_, i) | Slot::Radius(_, i) | Slot::Shell(_, i) => {
+                Slot::Wave(_, i) | Slot::Moment(_, i) => {
                     own.map_or(0.0, |own| own.by_own[i * count + r])
+                }
+                Slot::Radius(_, i) | Slot::Shell(_, i) => {
+                    own.map_or(0.0, |own| own.by_shell[i * count + r])
                 }
                 _ => 0.0,
             }
@@ -6016,8 +6067,20 @@ mod tests {
         });
     }
 
+    /// Shells start from a uniform density, where nothing depends on a direction.
+    pub(super) fn uneven(setup: &Setup) -> Params {
+        let mut params = initial_parameters(setup).unwrap();
+        let coefficients = params
+            .iter_mut()
+            .filter(|(name, _)| name.contains("/shell_"));
+        for (i, (_, coefficient)) in coefficients.enumerate() {
+            coefficient.value = 0.3 * (1.7 * i as f64 + 0.4).sin();
+        }
+        params
+    }
+
     pub(super) fn satellites_have_their_derivatives(setup: &Setup, parameters: usize) {
-        let params = initial_parameters(setup).unwrap();
+        let params = uneven(setup);
         let model = Model::new(setup).unwrap();
         let model = model.with_reflections(&params).unwrap();
         let phase = &model.phases[0];
@@ -6053,8 +6116,11 @@ mod tests {
                 Slot::UAniso(_, s, k) => {
                     own.by_tensor[(6 * s + k) * count..(6 * s + k + 1) * count].to_vec()
                 }
-                Slot::Wave(_, i) | Slot::Moment(_, i) | Slot::Radius(_, i) | Slot::Shell(_, i) => {
+                Slot::Wave(_, i) | Slot::Moment(_, i) => {
                     own.by_own[i * count..(i + 1) * count].to_vec()
+                }
+                Slot::Radius(_, i) | Slot::Shell(_, i) => {
+                    own.by_shell[i * count..(i + 1) * count].to_vec()
                 }
                 _ => continue,
             };

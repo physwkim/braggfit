@@ -64,6 +64,10 @@ pub struct Search {
     overlap_within: Option<f64>,
     /// Added to the standard uncertainty of an intensity, relative to it, 0.03 if left out.
     overlap_error: Option<f64>,
+    /// true compares the structures with every point of the pattern, in place of the intensities
+    /// of the Le Bail fit: slower, but nothing is lost where reflections overlap. Not with a list
+    /// or an overlap.
+    profile: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -171,6 +175,7 @@ pub fn arguments(search: hrpd_project::Search) -> Value {
         same_within: unusual(options.same_within, usual.options.same_within),
         overlap_within: unusual(overlap.within, usual.overlap.within),
         overlap_error: unusual(overlap.error, usual.overlap.error),
+        profile: search.profile.then_some(true),
     };
     let mut asked = json!(asked);
     if let Value::Object(fields) = &mut asked {
@@ -213,6 +218,7 @@ impl Search {
         put(&mut options.same_within, self.same_within);
         put(&mut search.overlap.within, self.overlap_within);
         put(&mut search.overlap.error, self.overlap_error);
+        put(&mut search.profile, self.profile);
         Ok(search)
     }
 }

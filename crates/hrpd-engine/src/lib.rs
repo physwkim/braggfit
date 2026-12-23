@@ -10,12 +10,17 @@ mod displacement;
 mod energy;
 mod experiment;
 mod extinction;
+mod extraction;
+mod factors;
 mod fit;
 mod fixed;
 mod form_factors;
+mod geometry;
 mod harmonics;
 mod instrument;
 mod known;
+mod lattice;
+mod layers;
 mod likelihood;
 mod list;
 #[cfg(test)]
@@ -39,6 +44,8 @@ mod shapes;
 mod shell;
 mod single;
 mod size;
+mod solid;
+mod squares;
 mod stats;
 mod strain;
 mod symmetry;
@@ -49,7 +56,7 @@ mod tie;
 mod tof;
 mod valence;
 
-pub use absorption::Capillary;
+pub use absorption::{Capillary, LineAbsorption};
 pub use anomalous::Anomalous;
 pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
@@ -67,8 +74,14 @@ pub use energy::{
 };
 pub use experiment::{Experiment, Member, Patterns};
 pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
+pub use extraction::{Extraction, Held, Overlap, Part, read_held};
+pub use factors::{HklFactor, HklFactors};
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::{FormFactor, form_factor};
+pub use geometry::{
+    AngleCurve, Film, FilmLayer, FixedIncidence, IntensityCurve, Lorentz, LorentzLaw, Overflow,
+    PhaseShift, Transmission, VariableSlit,
+};
 pub use harmonics::{Distribution, Harmonics};
 pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
@@ -77,6 +90,8 @@ pub use known::{
     Found, Volume, geometry, landscape, placed, polyhedra, resolve, restrained, restraints,
     valences, volumes,
 };
+pub use lattice::Lattice;
+pub use layers::{CellAxis, Turbostratic};
 pub use likelihood::{Counts, Maximum};
 pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
 pub use magnetic::{
@@ -104,9 +119,11 @@ pub use restraints::polyhedra::{
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint, Soft};
 pub use rigid::{Body, Internal, Link, Placed, Tls};
 pub use shapes::{Asymmetry, Numerical, PeakShape, Split, Symmetric, Triple};
-pub use shell::Shell;
+pub use shell::{Cloud, Shell};
 pub use single::{MagneticLines, Single};
 pub use size::{ExtraSize, HklRule, HklShift, HklShifts, SatelliteSize, Size, SizeShape};
+pub use solid::Solid;
+pub use squares::{AreaSquares, area_squares};
 pub use stats::{ProfileR, RFactors, SerialCorrelation, Statistics};
 pub use strain::{
     CorrelatedStrain, DirectedPart, DirectedStrain, Strain, StrainComponent, StrainLaw,
@@ -117,9 +134,9 @@ pub use symmetry::{
 };
 pub use terms::{
     Condition, Depth, Effect, LineRatio, LineWavelength, LineWidths, Parameter, Ray, RayKind,
-    SmallestSpacing, Tails, Term, TermSpec, Wavelength, Widths,
+    SmallestMagneticSpacing, SmallestSpacing, Tails, Term, TermSpec, Wavelength, Widths,
 };
-pub use texture::{March, TextureAxis};
+pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, check_ties};
 pub use tof::{Bank, BeamAbsorption, IncidentSpectrum, PulseShape, TimeOfFlight};
 pub use valence::landscape::{Basin, Energies, Landscape, Probe, Well};

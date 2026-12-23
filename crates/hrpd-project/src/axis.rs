@@ -47,7 +47,13 @@ impl Axis {
                 ..
             } => list == Some(ListKind::Crystal),
             TermSpec::OverallDisplacement { .. } | TermSpec::Extinction { .. } => true,
-            TermSpec::Capillary { .. } | TermSpec::March { .. } | TermSpec::Harmonics { .. }
+            TermSpec::Capillary { .. }
+            | TermSpec::March { .. }
+            | TermSpec::TextureMixture { .. }
+            | TermSpec::Oriented { .. }
+            | TermSpec::HklFactors { .. }
+            | TermSpec::Turbostratic { .. }
+            | TermSpec::Harmonics { .. }
                 if axis == Self::Number =>
             {
                 list == Some(ListKind::Powder)
@@ -57,7 +63,16 @@ impl Axis {
             TermSpec::Single { pulse: true, .. } if axis != Self::Time => false,
             _ if axis == Self::Angle => true,
             TermSpec::Capillary { .. }
+            | TermSpec::LineAbsorption { .. }
             | TermSpec::Plate { .. }
+            | TermSpec::FixedIncidence { .. }
+            | TermSpec::Transmission { .. }
+            | TermSpec::Film { .. }
+            | TermSpec::VariableSlit
+            | TermSpec::Overflow { .. }
+            | TermSpec::Lorentz { .. }
+            | TermSpec::IntensityCurve { .. }
+            | TermSpec::PhaseShift { .. }
             | TermSpec::Roughness { .. }
             | TermSpec::Pitschke { .. }
             | TermSpec::Wavelength
@@ -68,7 +83,9 @@ impl Axis {
             | TermSpec::ResolutionFile { .. } => false,
             TermSpec::HklShifts { shifts, .. } => !shifts.iter().any(in_degrees),
             // X-rays have none.
-            TermSpec::MagneticLines { .. } => axis != Self::Energy,
+            TermSpec::MagneticLines { .. } | TermSpec::SmallestMagneticSpacing { .. } => {
+                axis != Self::Energy
+            }
             _ => true,
         }
     }

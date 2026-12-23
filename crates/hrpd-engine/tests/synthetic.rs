@@ -6,14 +6,14 @@ use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain,
     DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
     Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment, Harmonic, Image, Internal,
-    Line, LineRatio, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
+    Line, LineAbsorption, LineRatio, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic,
+    MagneticAtom, MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
     ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
     OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, Pitschke, Plate,
-    PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, SatelliteSize,
-    Setup, Single, SpecimenShape, SpectrumCurve, Split, State, Status, StrainComponent, StrainLaw,
-    Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple, Wavelength, Weighting,
-    initial_parameters, lebail, rietveld,
+    PoleDensity, PoleShare, Poles, PulseShape, Quantity, RadialTerm, Radiation, Restraint,
+    Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve, Split, State,
+    Status, StrainComponent, StrainLaw, Symmetric, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
+    Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -71,7 +71,7 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "pattern/W" => 0.001,
         "pattern/X" | "pattern/Y" => 0.008,
         "g/extinction" => 0.5 * truth,
-        "pattern/muR" => 0.3,
+        "pattern/muR" | "pattern/muR2" | "pattern/mu_t" => 0.3,
         "pattern/mu" => 5.0,
         "pattern/zero" => -0.02,
         "pattern/offset_across" | "pattern/offset_along" => 0.1,
@@ -111,6 +111,7 @@ fn exact_tolerance(name: &str, truth: f64) -> f64 {
         "pattern/offset_across" | "pattern/offset_along" => 1e-4,
         "g/Pb1/uiso" => 1e-4,
         "pattern/mu" => 1e-4,
+        "g/strain_variance3" => 1e-7 * truth,
         "g/m/theta" | "g/m/phi" | "g/m/chi" | "g/m/O1/angle" => 1e-3,
         "g/m/l33" => 1e-2,
         "g/kz" => 1e-6,
@@ -630,6 +631,42 @@ const TEXTURED_CAPILLARY: Case = Case {
     ..TEXTURED_PLATE
 };
 
+/// Two preferred orientations in an anvil cell, among crystallites at random.
+const PRESSED: Case = Case {
+    prepare: |setup| {
+        let part = |direction, coefficient| PoleShare {
+            poles: Poles {
+                direction,
+                coefficient,
+            },
+            share: 0.4,
+        };
+        let texture = TermSpec::TextureMixture {
+            phase: 0,
+            axis: TextureAxis::Beam,
+            density: PoleDensity::Exponential,
+            parts: vec![part([0, 1, 1], -1.0), part([1, 0, 0], -1.0)],
+            rest: None,
+        };
+        setup.terms = vec![texture.build(&setup.phases).unwrap()];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/x", 0.15),
+        ("g/pole1", -2.5),
+        ("g/pole2", -1.5),
+        ("g/pole_share1", 0.5),
+        ("g/pole_share2", 0.3),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// Thin, so that both the thickness and the transparency show.
 const PLATE: Case = Case {
     prepare: |setup| {
@@ -646,6 +683,55 @@ const PLATE: Case = Case {
         ("g/Pb1/x", 0.15),
         ("g/Pb1/uiso", 0.012),
         ("pattern/mu", 50.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// Half an attenuation length thick.
+const THROUGH: Case = Case {
+    prepare: |setup| {
+        let slit = TermSpec::Overflow { two_theta: 25.0 };
+        let plate = TermSpec::Transmission {
+            mu_t: 0.5,
+            incidence: Some(80.0),
+        };
+        let specs = [slit, plate, TermSpec::PhaseShift { phase: 0 }];
+        setup.terms = specs.map(|spec| spec.build(&setup.phases).unwrap()).into();
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/Pb1/x", 0.15),
+        ("g/zero", 0.02),
+        ("g/shift_cos_theta", -0.03),
+        ("g/shift_sin_2theta", 0.01),
+        ("pattern/mu_t", 0.5),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// Both lines are absorbed by the capillary, the second more.
+const TWO_ABSORPTIONS: Case = Case {
+    prepare: |setup| {
+        let mut second = Line::sharp(1.3);
+        second.weight = 0.6;
+        setup.lines.push(second);
+        setup.terms = vec![
+            Arc::new(Capillary::new(0.8)),
+            Arc::new(LineAbsorption::new(1, 2.0)),
+        ];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/Pb1/x", 0.15),
+        ("pattern/muR", 0.8),
+        ("pattern/muR2", 2.0),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -698,7 +784,7 @@ const DIRECTED: Case = Case {
         ("g/c", 8.0013),
         ("g/strain_variance1", 700.0),
         ("g/strain_variance2", 250.0),
-        ("g/strain_variance3", 60.0),
+        ("g/strain_variance3", 900.0),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
@@ -884,6 +970,28 @@ const WRITTEN: Case = Case {
         ("g/b", 6.9987),
         ("g/c", 8.0013),
         ("g/beta", 90.313),
+        ("g/Pb1/x", 0.152),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// A mirror between a and c, which are no axes of a symbol: a = c and α = γ.
+const DIAGONAL: Case = Case {
+    cif: "tests/data/diagonal.cif",
+    prepare: |setup| {
+        let operations = ["z, y, x".to_owned()];
+        setup.phases[0].set_symmetry(&operations).unwrap();
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/alpha", 96.021),
+        ("g/beta", 102.987),
         ("g/Pb1/x", 0.152),
         ("g/Pb1/uiso", 0.012),
         ("pattern/W", 0.003),
@@ -1586,6 +1694,31 @@ fn plate_pulls_are_standard_normal() {
 }
 
 #[test]
+fn two_textures_about_the_beam_recover_the_truth() {
+    recovers_the_truth(&PRESSED);
+}
+
+#[test]
+fn a_plate_in_transmission_recovers_the_truth() {
+    recovers_the_truth(&THROUGH);
+}
+
+#[test]
+fn transmission_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&THROUGH, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn an_absorption_by_line_recovers_the_truth() {
+    recovers_the_truth(&TWO_ABSORPTIONS);
+}
+
+#[test]
+fn absorption_by_line_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&TWO_ABSORPTIONS, [0.432, 0.705, 1.316]);
+}
+
+#[test]
 fn correlated_strain_recovers_the_truth() {
     recovers_the_truth(&CORRELATED);
 }
@@ -1613,6 +1746,16 @@ fn a_written_group_recovers_the_truth() {
 #[test]
 fn a_written_group_has_standard_normal_pulls() {
     pulls_are_standard_normal(&WRITTEN, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn a_mirror_between_two_axes_recovers_the_truth() {
+    recovers_the_truth(&DIAGONAL);
+}
+
+#[test]
+fn a_mirror_between_two_axes_has_standard_normal_pulls() {
+    pulls_are_standard_normal(&DIAGONAL, [0.432, 0.705, 1.316]);
 }
 
 #[test]

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hrpd_engine::{
-    Body, Control, Extracted, FormFactor, Formula, Internal, Line, Link, Param, Params, Phase,
-    Radiation, Sampling, ScatteringLength, Setup, State,
+    AreaSquares, Body, Control, Extracted, FormFactor, Formula, Internal, Line, Link, Param,
+    Params, Phase, Radiation, Sampling, ScatteringLength, Setup, State,
 };
 use hrpd_io::Pattern;
 use hrpd_search::{
@@ -117,6 +117,7 @@ fn simulated(phase: &Phase, atoms: &BTreeMap<String, [f64; 3]>, d_min: f64) -> V
                     area,
                     esd: Some(0.02 * area),
                     covariances: Vec::new(),
+                    held: false,
                 });
             }
         }
@@ -132,16 +133,8 @@ fn simulated(phase: &Phase, atoms: &BTreeMap<String, [f64; 3]>, d_min: f64) -> V
     group(&peaks, &phase.name, overlap).unwrap()
 }
 
-/// Of a list, which has no pattern.
-fn problem_of(
-    phase: &Phase,
-    bodies: &[Body],
-    params: &Params,
-    radiation: Radiation,
-    observed: &[Observed],
-    contacts: &[Contact],
-) -> Result<Problem, SearchError> {
-    let setup = Setup {
+fn setup_of(phase: &Phase, radiation: Radiation) -> Setup {
+    Setup {
         data: Arc::new(Pattern {
             two_theta: vec![10.0, 11.0, 12.0],
             intensity: vec![1.0; 3],
@@ -160,7 +153,19 @@ fn problem_of(
         background_filter: None,
         max_iterations: 1,
         terms: Vec::new(),
-    };
+    }
+}
+
+/// Of a list, which has no pattern.
+fn problem_of(
+    phase: &Phase,
+    bodies: &[Body],
+    params: &Params,
+    radiation: Radiation,
+    observed: &[Observed],
+    contacts: &[Contact],
+) -> Result<Problem, SearchError> {
+    let setup = setup_of(phase, radiation);
     Problem::new(&setup, &phase.name, bodies, params, observed, contacts)
 }
 
@@ -674,6 +679,7 @@ fn line(phase: &str, h: f64, position: f64) -> Extracted {
         esd: Some(5.0),
         factor: h,
         covariances: Vec::new(),
+        held: false,
     }
 }
 
@@ -789,4 +795,100 @@ fn a_panic_in_a_run_keeps_its_words_and_ends_the_search() {
         assert_eq!(panic.downcast_ref::<String>().unwrap(), "run 4 is broken");
         assert!(finished.into_inner() < 1000);
     }
+}
+
+/// Peaks of one width, a point every tenth of it, and σ = 1; `twice` is put exactly on the one
+/// before it.
+fn profile(
+    phase: &Phase,
+    atoms: &BTreeMap<String, [f64; 3]>,
+    twice: usize,
+) -> (AreaSquares, Vec<Vec<f64>>, Vec<f64>) {
+    let hkls: Vec<[i32; 3]> = (0..4)
+        .flat_map(|h| (0..5).flat_map(move |k| (-4..5).map(move |l| [h, k, l])))
+        .filter(|&hkl| {
+            (hkl[0] > 0 || hkl[2] >= 0) && hkl != [0; 3] && square(phase, atoms, hkl) > 1.0e-9
+        })
+        .collect();
+    let mut place = 5.0;
+    let mut reflections = Vec::new();
+    for (i, hkl) in hkls.iter().enumerate() {
+        place += [0.4, 2.0, 0.7][i % 3] * f64::from(i != twice);
+        let mut one = line(&phase.name, 0.0, place);
+        one.hkl = hkl.map(f64::from);
+        one.factor = 1.0 + 0.1 * (i % 4) as f64;
+        (one.width, one.area) = (1.0, 1.0);
+        reflections.push(one);
+    }
+    let points = (10.0 * (place + 5.0)) as usize;
+    let columns: Vec<Vec<f64>> = (reflections.iter())
+        .map(|one| {
+            let at = |i| 0.1 * i as f64 - one.position;
+            (0..points).map(|i| (-2.77 * at(i) * at(i)).exp()).collect()
+        })
+        .collect();
+    let mut data: Vec<f64> = (0..points).map(|i| 0.5 * (i as f64 * 1.7).sin()).collect();
+    for (one, column) in reflections.iter().zip(&columns) {
+        let area = 0.37 * one.factor * square(phase, atoms, one.hkl.map(|h| h as i32));
+        data.iter_mut()
+            .zip(column)
+            .for_each(|(y, c)| *y += area * c);
+    }
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let squares = AreaSquares {
+        normal: (0..columns.len())
+            .map(|i| (0..=i).map(|j| dot(&columns[i], &columns[j])).collect())
+            .collect(),
+        right: columns.iter().map(|column| dot(column, &data)).collect(),
+        rest: dot(&data, &data),
+        reflections,
+    };
+    (squares, columns, data)
+}
+
+#[test]
+fn a_profile_is_compared_point_by_point() {
+    let phase = salt();
+    let truth = atoms(&phase);
+    let params = positions(&phase, &[]).unwrap();
+    let (squares, columns, data) = profile(&phase, &truth, 4);
+    let setup = setup_of(&phase, Radiation::Neutron);
+    let problem = Problem::of_profile(&setup, &phase.name, &[], &params, &squares, &[]).unwrap();
+    let options = Options {
+        runs: 6,
+        cycles: 200,
+        ..Options::default()
+    };
+    let report = run(&problem, &options);
+    let right = values(&params);
+    let ran = report.best().unwrap();
+    let off = problem.difference(&ran.values, &right, 0.1).unwrap();
+    assert!(off.is_some(), "{report:?}");
+
+    let mut places = truth;
+    for (name, value) in &ran.values {
+        let [_, label, axis] = name.split('/').collect::<Vec<_>>()[..] else {
+            panic!("{name}");
+        };
+        places.get_mut(label).unwrap()["xyz".find(axis).unwrap()] = *value;
+    }
+    let mut calculated = vec![0.0; data.len()];
+    for (one, column) in squares.reflections.iter().zip(&columns) {
+        let area = one.factor * square(&phase, &places, one.hkl.map(|h| h as i32));
+        calculated
+            .iter_mut()
+            .zip(column)
+            .for_each(|(y, c)| *y += area * c);
+    }
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let scale = dot(&data, &calculated) / dot(&calculated, &calculated);
+    let left: f64 = (data.iter().zip(&calculated))
+        .map(|(y, c)| (y - scale * c).powi(2))
+        .sum();
+    let direct = left / squares.rest;
+    assert!(
+        (ran.misfit / direct - 1.0).abs() < 1.0e-4,
+        "{} {direct}",
+        ran.misfit
+    );
 }

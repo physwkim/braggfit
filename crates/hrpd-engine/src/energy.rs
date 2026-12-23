@@ -200,7 +200,7 @@ impl EnergyDetector {
         let spectrum = spec.spectrum.clone().map(IncidentSpectrum::Table);
         let absorption = spec.absorption.as_ref().map(|absorption| {
             let attenuation = Attenuation::new(&absorption.coefficients)?;
-            let cylinder = Cylinder::new(spec.two_theta);
+            let cylinder = Cylinder::new(spec.two_theta, 0.0);
             Ok::<_, EngineError>((attenuation, absorption.shape, cylinder))
         });
         Ok(Self {

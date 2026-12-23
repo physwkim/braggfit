@@ -244,6 +244,9 @@ pub fn model(snapshot: &Snapshot) -> Value {
             if phase.lebail {
                 shown["lebail"] = json!(true);
             }
+            if !phase.extraction.is_whole() {
+                shown["extraction"] = json!(phase.extraction);
+            }
             if let Some(size) = phase.particle_um {
                 shown["particle_um"] = json!(size);
             }
@@ -372,9 +375,12 @@ pub fn example_form_factors() -> Value {
     })
 }
 
-/// An atom spread evenly over a sphere, and one with harmonics of its density.
+/// Atoms spread evenly over a sphere, with harmonics of the density, and through bodies.
 pub fn example_shells() -> Value {
-    json!({ "C1": { "radius": 3.55, "order": 0 }, "C2": { "radius": 3.55, "order": 10 } })
+    json!({ "C1": { "radius": 3.55, "order": 0 }, "C2": { "radius": 3.55, "order": 10 },
+        "C3": { "ball": { "radius": 3.5 } },
+        "C4": { "ellipsoid": { "radii": [3.0, 4.0, 5.0], "z": [0.0, 0.0, 1.0], "x": [1.0, 0.0, 0.0] } },
+        "C5": { "cylinder": { "radii": [3.0, 4.0], "length": 10.0, "z": [0.0, 0.0, 1.0], "x": [1.0, 0.0, 0.0] } } })
 }
 
 /// Both ways to give the scattering length (fm) of an atom.
@@ -1010,7 +1016,7 @@ pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, S
 mod tests {
     use std::collections::BTreeMap;
 
-    use hrpd_engine::{FormFactor, PeakShape, ScatteringLength, Shell};
+    use hrpd_engine::{Cloud, FormFactor, PeakShape, ScatteringLength};
 
     use super::*;
 
@@ -1075,7 +1081,7 @@ mod tests {
         let lengths: BTreeMap<String, ScatteringLength> =
             serde_json::from_value(example_scattering_lengths()).unwrap();
         assert_eq!(json!(lengths), example_scattering_lengths());
-        let shells: BTreeMap<String, Shell> = serde_json::from_value(example_shells()).unwrap();
+        let shells: BTreeMap<String, Cloud> = serde_json::from_value(example_shells()).unwrap();
         assert_eq!(json!(shells), example_shells());
     }
 

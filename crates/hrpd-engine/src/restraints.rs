@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use phasesmith_crystallography::SymmetryOperation;
-use phasesmith_workflows::{LatticeParameterization, SiteCoordinateModel};
+use phasesmith_workflows::SiteCoordinateModel;
 use serde::{Deserialize, Serialize};
 
+use crate::lattice::Lattice;
 use crate::model::{Params, Phase, unit_cell};
 use crate::symmetry::{operation, read_operation};
 use crate::tie::Resolved;
@@ -237,8 +238,7 @@ fn minus(a: Vector, b: Vector) -> Vector {
 /// The metric of a phase and its derivatives by each lattice parameter.
 fn lattice(phase: &Phase, params: &Params) -> Result<(Matrix, Vec<(String, Matrix)>), EngineError> {
     let structure = &phase.structure;
-    let lattice = LatticeParameterization::new(structure.space_group.clone(), structure.cell)
-        .map_err(upstream)?;
+    let lattice = Lattice::new(structure.space_group.clone(), structure.cell)?;
     let names: Vec<String> = (lattice.parameter_names().iter())
         .map(|name| name.trim_end_matches("_angstrom").trim_end_matches("_deg"))
         .map(|name| format!("{}/{name}", phase.name))
@@ -246,9 +246,9 @@ fn lattice(phase: &Phase, params: &Params) -> Result<(Matrix, Vec<(String, Matri
     let values = (names.iter())
         .map(|name| value(params, name))
         .collect::<Result<Vec<_>, _>>()?;
-    let cell = lattice.to_cell(&values).map_err(upstream)?;
+    let cell = lattice.to_cell(&values)?;
     cell.geometry().map_err(upstream)?;
-    let jacobian = lattice.cell_jacobian(&values).map_err(upstream)?;
+    let jacobian = lattice.cell_jacobian(&values)?;
     let (metric, by_cell) = metric(crate::model::cell_array(&cell));
     let count = names.len();
     let strains = (names.into_iter().enumerate())
@@ -842,8 +842,7 @@ pub(crate) mod tests {
     /// Lattice parameters and coordinates as the model of the pattern has them, all free.
     pub(crate) fn params(phase: &Phase) -> Params {
         let structure = &phase.structure;
-        let lattice =
-            LatticeParameterization::new(structure.space_group.clone(), structure.cell).unwrap();
+        let lattice = Lattice::new(structure.space_group.clone(), structure.cell).unwrap();
         let values = lattice.values_from_cell(structure.cell).unwrap();
         let mut list = Vec::new();
         for (name, value) in lattice.parameter_names().iter().zip(values) {

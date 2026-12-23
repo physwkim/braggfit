@@ -1,0 +1,373 @@
+//! Which intensities a fit takes from the data, against patterns made of known ones.
+
+use std::sync::Arc;
+
+use hrpd_engine::{
+    Control, Extracted, Extraction, Held, Line, Magnetic, Moments, Outcome, Overlap, Params, Part,
+    Phase, Radiation, Sampling, Setup, State, Status, Weighting, area_squares, calculate_extracted,
+    initial_parameters, lebail, read_held, rietveld,
+};
+use hrpd_io::Pattern;
+
+const BACKGROUND: f64 = 200.0;
+
+/// An orthorhombic cell with a and b as different as `apart` says, and with satellites or not.
+fn made(apart: f64, wave: bool) -> (Setup, Params, Vec<Extracted>) {
+    let text = format!(
+        "data_o\n_cell_length_a 6.0\n_cell_length_b {}\n_cell_length_c 7.7\n_cell_angle_alpha \
+         90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+         _symmetry_space_group_name_H-M 'P m m m'\n",
+        6.0 + apart
+    );
+    let mut phase = Phase::from_cif_text("o", text.into()).unwrap();
+    phase.lebail = true;
+    phase.magnetic = wave.then(|| Magnetic {
+        nuclear: true,
+        waves: vec![[0.0, 0.0, 0.31]],
+        operations: Vec::new(),
+        moments: Moments::Atoms(Vec::new()),
+    });
+    let two_theta: Vec<f64> = (0..2500).map(|i| 10.0 + 0.02 * f64::from(i)).collect();
+    let mut setup = Setup {
+        data: Arc::new(Pattern {
+            intensity: vec![BACKGROUND; two_theta.len()],
+            sigma: None,
+            two_theta,
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(1.8)],
+        radiation: Radiation::Neutron,
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![phase],
+        background_terms: 1,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 60,
+        terms: Vec::new(),
+    };
+    let mut params = initial_parameters(&setup).unwrap();
+    for (name, value) in [
+        ("pattern/W", 0.01),
+        ("pattern/X", 0.0),
+        ("pattern/Y", 0.0),
+        ("pattern/background/0", BACKGROUND),
+    ] {
+        params.get_mut(name).unwrap().value = value;
+    }
+    free(&mut params, "pattern/background/0", 0.0);
+    let mut truth = fit(&setup, &params).patterns.remove(0).extracted;
+    for one in &mut truth {
+        let [h, k, l] = one.hkl;
+        // The same for h k l and k h l.
+        one.area = 200.0 * (1.0 + (3.0 * (h * h + k * k) + 5.0 * l * l) % 7.0);
+    }
+    let y = calculate_extracted(&setup, &params, &[truth.clone()]).unwrap();
+    let y = y.into_iter().next().unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = y;
+    (setup, params, truth)
+}
+
+fn free(params: &mut Params, name: &str, off: f64) {
+    let param = params.get_mut(name).unwrap();
+    param.value += off;
+    param.state = State::Free {
+        min: None,
+        max: None,
+    };
+}
+
+fn fit(setup: &Setup, params: &Params) -> Outcome {
+    rietveld(setup, params, &Control::default()).unwrap()
+}
+
+fn with(setup: &Setup, extraction: Extraction) -> Setup {
+    let mut setup = setup.clone();
+    setup.phases[0].extraction = extraction;
+    setup
+}
+
+fn held(list: &[Extracted], which: impl Fn(&Extracted) -> bool) -> Vec<Held> {
+    let own = list.iter().filter(|one| which(one));
+    // An equivalent of each, as a list from elsewhere may have it.
+    own.map(|one| Held {
+        hkl: [-one.hkl[0], one.hkl[1], one.hkl[2]],
+        area: one.area,
+    })
+    .collect()
+}
+
+fn agree(found: &Outcome, truth: &[Extracted], open: impl Fn(&Extracted) -> bool) {
+    assert_eq!(found.status, Status::Converged);
+    let list = &found.patterns[0].extracted;
+    assert_eq!(list.len(), truth.len());
+    let mut opened = 0;
+    for truth in truth {
+        let one = list.iter().find(|one| one.hkl == truth.hkl).unwrap();
+        assert_eq!(one.held, !open(truth), "{one:?}");
+        match one.held {
+            true => assert_eq!((one.area, one.esd), (truth.area, None)),
+            false => {
+                opened += 1;
+                let off = (one.area - truth.area) / one.esd.unwrap();
+                assert!(off.abs() < 0.05, "{one:?}: {off} esd");
+            }
+        }
+    }
+    assert!(opened > 3 && opened + 3 < list.len());
+}
+
+#[test]
+fn only_the_reflections_of_a_region_are_taken_from_the_data() {
+    let (setup, mut start, truth) = made(0.8, false);
+    free(&mut start, "o/a", 1.0e-3);
+    let region = [25.0, 45.0];
+    let inside = |one: &Extracted| (region[0]..=region[1]).contains(&one.position);
+    let asked = Extraction {
+        region: Some(region),
+        held: held(&truth, |one| !inside(one)),
+        ..Extraction::default()
+    };
+    for whole in [false, true] {
+        let setup = with(&setup, asked.clone());
+        let found = match whole {
+            true => lebail(&setup, &start, &Control::default()).unwrap(),
+            false => fit(&setup, &start),
+        };
+        agree(&found, &truth, inside);
+        assert!((found.params["o/a"].value - 6.0).abs() < 1.0e-5);
+        assert!(
+            found
+                .warnings
+                .iter()
+                .all(|text| !text.contains("held at no"))
+        );
+    }
+    // One that is held inside the region, and nothing said of those outside.
+    let first = truth.iter().find(|one| inside(one)).unwrap();
+    let setup = with(
+        &setup,
+        Extraction {
+            region: Some(region),
+            held: held(std::slice::from_ref(first), |_| true),
+            ..Extraction::default()
+        },
+    );
+    let found = fit(&setup, &start);
+    for one in &found.patterns[0].extracted {
+        let open = inside(one) && one.hkl != first.hkl;
+        assert_eq!(one.held, !open);
+        assert!(
+            open || one.area
+                == if one.hkl == first.hkl {
+                    first.area
+                } else {
+                    0.0
+                }
+        );
+    }
+    assert!(
+        found
+            .warnings
+            .iter()
+            .any(|text| text.contains("held at no"))
+    );
+}
+
+#[test]
+fn satellites_or_the_others_alone_are_taken_from_the_data() {
+    let (setup, start, truth) = made(0.8, true);
+    let satellite = |one: &Extracted| one.hkl[2].fract() != 0.0;
+    for (only, wanted) in [(Part::Satellites, true), (Part::Main, false)] {
+        let open = |one: &Extracted| satellite(one) == wanted;
+        let asked = Extraction {
+            only: Some(only),
+            held: held(&truth, |one| !open(one)),
+            ..Extraction::default()
+        };
+        agree(&fit(&with(&setup, asked), &start), &truth, open);
+    }
+}
+
+#[test]
+fn neighbours_that_overlap_share_by_their_structure_factors() {
+    let (setup, start, mut truth) = made(0.002, false);
+    let of = |list: &[Extracted], hkl: [f64; 3]| {
+        list.iter()
+            .find(|one| one.hkl.map(f64::abs) == hkl)
+            .map(|one| (one.area, one.esd.unwrap_or(0.0)))
+            .unwrap()
+    };
+    // The noise of counts puts one of a pair far above the other.
+    let mut noisy = setup.clone();
+    let data = Arc::make_mut(&mut noisy.data);
+    let mut state = 7u64;
+    for y in &mut data.intensity {
+        // SplitMix64, of which twelve make one of about a normal distribution.
+        let mut uniform = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+        };
+        *y += y.sqrt() * ((0..12).map(|_| uniform()).sum::<f64>() - 6.0);
+    }
+    let asked = Extraction {
+        overlap: Some(Overlap {
+            within: 0.3,
+            spread: 0.02,
+        }),
+        ..Extraction::default()
+    };
+    let [alone, linked] = [noisy.clone(), with(&noisy, asked.clone())].map(|own| {
+        let found = fit(&own, &start);
+        assert_eq!(found.status, Status::Converged);
+        found.patterns.into_iter().next().unwrap().extracted
+    });
+    let mut worst = 0.0f64;
+    for one in truth
+        .iter()
+        .filter(|one| one.hkl[0].abs() > one.hkl[1].abs())
+    {
+        let [h, k, l] = one.hkl.map(f64::abs);
+        let [a, b] = [[h, k, l], [k, h, l]].map(|hkl| (of(&alone, hkl), of(&linked, hkl)));
+        worst = worst.max((a.0.0 / b.0.0 - 1.0).abs());
+        assert!((a.1.0 / b.1.0 - 1.0).abs() < 0.05, "{:?}", one.hkl);
+        // The restraint says nothing of the sum.
+        let off = a.1.0 + b.1.0 - 2.0 * one.area;
+        assert!(off.abs() < 4.0 * (a.1.1 + b.1.1), "{:?}: {off}", one.hkl);
+        assert!(a.1.1 < 0.5 * a.0.1, "{:?}", one.hkl);
+    }
+    assert!(worst > 0.3, "{worst}");
+    // Lines that stand alone stay as they were.
+    let (first, second) = (of(&alone, [0.0, 0.0, 1.0]), of(&linked, [0.0, 0.0, 1.0]));
+    assert!((first.0 - second.0).abs() < 0.02 * first.1);
+
+    // It gives way to data that say otherwise.
+    let (setup, start, _) = made(0.2, false);
+    truth = fit(&setup, &start).patterns.remove(0).extracted;
+    for one in &mut truth {
+        one.area = if one.hkl[0].abs() > one.hkl[1].abs() {
+            4000.0
+        } else {
+            1000.0
+        };
+    }
+    let mut setup = with(&setup, asked);
+    let y = calculate_extracted(&setup, &start, &[truth.clone()]).unwrap();
+    Arc::make_mut(&mut setup.data).intensity = y.into_iter().next().unwrap().calculated;
+    setup.phases[0].extraction.overlap = Some(Overlap {
+        within: 5.0,
+        spread: 1.4,
+    });
+    let found = fit(&setup, &start).patterns.remove(0).extracted;
+    let ratio = of(&found, [1.0, 0.0, 0.0]).0 / of(&found, [0.0, 1.0, 0.0]).0;
+    assert!((ratio - 4.0).abs() < 0.1, "{ratio}");
+}
+
+#[test]
+fn what_cannot_be_held_is_refused() {
+    let (setup, start, _) = made(0.8, false);
+    let refused = |extraction: Extraction| {
+        let setup = with(&setup, extraction);
+        rietveld(&setup, &start, &Control::default())
+            .unwrap_err()
+            .to_string()
+    };
+    let one = |hkl, area| Extraction {
+        held: vec![Held { hkl, area }],
+        ..Extraction::default()
+    };
+    assert!(refused(one([1.0, 0.0, 0.0], -1.0)).contains("1 0 0"));
+    let mut twice = one([1.0, 0.0, 1.0], 1.0);
+    twice.held.extend(one([1.0, 0.0, -1.0], 1.0).held);
+    assert!(refused(twice).contains("twice"));
+    let region = |region| Extraction {
+        region: Some(region),
+        ..Extraction::default()
+    };
+    assert!(refused(region([30.0, 20.0])).contains("region"));
+    let overlap = |within, spread| Extraction {
+        overlap: Some(Overlap { within, spread }),
+        ..Extraction::default()
+    };
+    assert!(refused(overlap(0.1, 0.0)).contains("above zero"));
+    let found = fit(&with(&setup, one([1.0, 0.5, 0.0], 3.0)), &start);
+    assert!(
+        found
+            .warnings
+            .iter()
+            .any(|text| text.contains("1 of 1 held"))
+    );
+
+    let (mut unit, start, _) = made(0.002, false);
+    unit.weighting = Some(Weighting::Unit);
+    let unit = with(&unit, overlap(0.3, 1.0));
+    let error = rietveld(&unit, &start, &Control::default()).unwrap_err();
+    assert!(error.to_string().contains("unit weights"), "{error}");
+
+    let text = "# from elsewhere\n 1 0 0  25.5 0.3\n\n0, 0.5, 1, 7\n";
+    let read = read_held(text).unwrap();
+    let wanted = [([1.0, 0.0, 0.0], 25.5), ([0.0, 0.5, 1.0], 7.0)];
+    assert!(read.iter().map(|one| (one.hkl, one.area)).eq(wanted));
+    assert!(
+        read_held("1 0 0\n")
+            .unwrap_err()
+            .to_string()
+            .contains("line 1")
+    );
+}
+
+#[test]
+fn the_squares_of_the_areas_are_those_of_the_profile() {
+    let (mut setup, _, _) = made(0.004, false);
+    let text = "data_p\n_cell_length_a 5.1\n_cell_length_b 5.1\n_cell_length_c 5.1\n\
+                _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+                _symmetry_space_group_name_H-M 'P m -3 m'\n";
+    let mut other = Phase::from_cif_text("p", text.into()).unwrap();
+    other.lebail = true;
+    setup.phases.push(other);
+    let mut params = initial_parameters(&setup).unwrap();
+    for name in ["pattern/X", "pattern/Y"] {
+        params.get_mut(name).unwrap().value = 0.0;
+    }
+    let outcome = lebail(&setup, &params, &Control::default()).unwrap();
+    let squares = area_squares(&setup, &outcome, 0, "o").unwrap();
+    let fitted = &outcome.patterns[0];
+    let count = squares.reflections.len();
+    assert!(count > 20 && count < fitted.extracted.len());
+    assert!(squares.normal.iter().any(|row| row.len() > 1));
+
+    for step in [0.0, 1.0, 2.5] {
+        let areas: Vec<f64> = (0..count)
+            .map(|i| step * (30.0 + 170.0 * ((i * 7) % 5) as f64))
+            .collect();
+        let mut form = squares.rest;
+        for (i, (row, right)) in squares.normal.iter().zip(&squares.right).enumerate() {
+            let below: f64 = row
+                .iter()
+                .zip(&areas[i + 1 - row.len()..])
+                .map(|(n, a)| n * a)
+                .sum();
+            let own = row[row.len() - 1] * areas[i];
+            form += areas[i] * (2.0 * below - own - 2.0 * right);
+        }
+
+        let mut list = fitted.extracted.clone();
+        for one in list.iter_mut().filter(|one| one.phase == "o") {
+            let place = squares
+                .reflections
+                .iter()
+                .position(|own| own.hkl == one.hkl);
+            one.area = areas[place.unwrap()];
+        }
+        let made = calculate_extracted(&setup, &outcome.params, &[list]).unwrap();
+        let observed = &setup.data.intensity;
+        let direct: f64 = (observed.iter().zip(&made[0].calculated))
+            .map(|(y, c)| (y - c).powi(2) / y)
+            .sum();
+        assert!((form / direct - 1.0).abs() < 1.0e-6, "{form} {direct}");
+    }
+}

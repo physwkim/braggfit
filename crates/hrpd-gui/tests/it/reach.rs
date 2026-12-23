@@ -58,7 +58,7 @@ pub fn chooses(screen: &mut Screen, list: &str, item: &str) {
     changes(screen, item, |s| {
         s.reach(list);
         s.click(list);
-        s.click(item);
+        s.take(item);
     });
 }
 
@@ -136,7 +136,7 @@ const PAIR: &str = "f′ f″ of an atom first/g: f′ f″";
 const WIDTHS: &str = "widths first/g: widths";
 const LE_BAIL: &str = "intensities from first/g: intensities from";
 const PARTICLES: &str = "particles (µm) first: particles";
-const SPHERE: &str = "atom on a sphere first/g: sphere";
+const SPHERE: &str = "atom on a sphere or in a body first/g: sphere";
 const LENGTH: &str = "scattering length first/g: length";
 
 /// A moment on one atom of the phase g, which has neutrons.
@@ -396,6 +396,26 @@ fn every_command_has_a_widget() {
     enters(&mut screen, PAIR, "Pb1: -4 8.5");
     chooses(&mut screen, WIDTHS, "own ones, added to those");
     chooses(&mut screen, LE_BAIL, "the data, by Le Bail");
+    let own = |label: &str, what: &str| format!("{label} first/g: {what}");
+    enters(&mut screen, &own("only from", "extracted from"), "20 to 60");
+    let kind = own("reflections", "reflections");
+    chooses(&mut screen, &kind, "main ones");
+    enters(
+        &mut screen,
+        &own("held areas", "held areas"),
+        "1 0 0: 25.5; 1 1 0: 3",
+    );
+    enters(
+        &mut screen,
+        &own("overlaps alike", "overlaps alike"),
+        "0.3 and 1.4",
+    );
+    let now = std::sync::Arc::clone(&screen.session().view().snapshot);
+    let extraction = &now.experiment.patterns[0].setup.phases[0].extraction;
+    assert_eq!(extraction.region, Some([20.0, 60.0]));
+    assert_eq!(extraction.only, Some(hrpd_engine::Part::Main));
+    assert_eq!(extraction.held.len(), 2);
+    assert_eq!(extraction.overlap.map(|own| own.spread), Some(1.4));
     chooses(&mut screen, LE_BAIL, "its structure");
     enters(&mut screen, PARTICLES, "g: 28");
     enters(&mut screen, PARTICLES, "");
@@ -583,6 +603,11 @@ fn every_correction_shape_and_background_has_a_widget() {
             if matches!(kind, "time_of_flight" | "energy_dispersive") || of_crystal {
                 continue;
             }
+            let needed = view::corrections().into_iter().next();
+            let needed = needed.filter(|_| kind == "line_absorption");
+            if let Some(needed) = &needed {
+                chooses(&mut screen, button, &example_name(needed));
+            }
             chooses(&mut screen, button, &example_name(&example));
             note(&screen);
             if matches!(kind, "single" | "march" | "line_widths") {
@@ -591,6 +616,9 @@ fn every_correction_shape_and_background_has_a_widget() {
                 screen.picture(&format!("correction-{kind}"));
             }
             removes(&mut screen, kind);
+            if needed.is_some() {
+                removes(&mut screen, "capillary");
+            }
         }
     }
     for (button, file, kind) in [
@@ -661,7 +689,10 @@ fn a_body_a_curve_and_distances_are_shown() {
         enters(&mut screen, SPHERE, "O1: 0.4 2");
         let now = std::sync::Arc::clone(&screen.session().view().snapshot);
         let shells = |i: usize| &now.experiment.patterns[i].setup.phases[0].shells;
-        assert_eq!((shells(0)["O1"].order, shells(1)["O1"].order), (2, 2));
+        for i in [0, 1] {
+            let (radius, order) = (0.4, 2);
+            assert_eq!(shells(i)["O1"], hrpd_engine::Shell { radius, order }.into());
+        }
         assert_eq!(now.params["g/O1/radius"].value, 0.4);
         changes(&mut screen, "spheres", |s| {
             s.reach("Remove sphere of O1 in g");

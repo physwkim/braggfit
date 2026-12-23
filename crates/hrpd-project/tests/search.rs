@@ -12,7 +12,7 @@ use hrpd_project::search::Found;
 use hrpd_project::{
     Caller, Command, End, Job, Kind, Method, Project, ProjectError, Reply, Search, Solved,
 };
-use hrpd_search::{Contact, Options};
+use hrpd_search::{Contact, Options, Overlap};
 
 use common::{project, refine, setup, sqrt};
 
@@ -770,5 +770,41 @@ fn a_history_has_data_throughout_or_nowhere() {
             assert_eq!(kept.params, had.params);
             assert_eq!(kept.measured("pattern"), had.measured("pattern"));
         }
+    }
+}
+
+#[test]
+fn a_structure_is_found_from_the_whole_profile() {
+    let project = unsolved();
+    set(&project, "g/scale", 0.01);
+    let whole = Search {
+        profile: true,
+        options: options(6),
+        ..Search::default()
+    };
+    let found = found(&project, whole.clone());
+    let best = &found.candidates[0];
+    assert!(best.runs.len() >= 4, "{found:?}");
+    assert!(best.cost < 1.0e-3, "{}", best.cost);
+    let taken = Command::TakeSolution(best.solved.clone());
+    project.execute(taken).unwrap();
+    let left = unexplained(&project);
+    assert!(left < 0.01, "{left}");
+
+    let overlap = Overlap {
+        within: 0.5,
+        ..Overlap::default()
+    };
+    let other = Search {
+        overlap,
+        ..whole.clone()
+    };
+    let listed = Search {
+        intensities: Some("few.int".into()),
+        ..whole
+    };
+    for (search, reason) in [(other, "no use for"), (listed, "has no profile")] {
+        let error = start(&project, search).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
     }
 }

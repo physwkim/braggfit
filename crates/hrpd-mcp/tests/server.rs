@@ -2896,6 +2896,22 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
         assert!((mark.two_theta - wanted).abs() < 1.0e-2, "{mark:?}");
     }
 
+    let ends = inside.iter().map(|mark| mark.d);
+    let least = (ends.clone().fold(f64::MAX, f64::min) + ends.fold(0.0, f64::max)) / 2.0;
+    let limit = |corrections: Value| {
+        let asked =
+            json!({ "base_revision": shared.snapshot().revision, "corrections": corrections });
+        client.call("set_model", asked).unwrap();
+        let now = shared.snapshot();
+        hrpd_mcp::view::mark_rows(&now, &now.params, "pattern", [15.0, 40.0]).unwrap()
+    };
+    let cut = limit(json!([{ "smallest_magnetic_spacing": { "phase": 0, "d": least } }]));
+    assert_eq!(cut[0].marks.len(), rows[0].marks.len());
+    let kept = inside.iter().filter(|mark| mark.d >= least).count();
+    assert!(kept < inside.len());
+    assert_eq!(cut[1].marks.len(), kept);
+    limit(json!([]));
+
     // Every form that list_models offers, for the atom and the ion that are here.
     let offered = client.call("list_models", json!({})).unwrap()["magnetic"].clone();
     for example in offered.as_array().unwrap() {
@@ -2976,8 +2992,12 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     let of_crystal = |example: &Value| example["extinction"]["model"] == "anisotropic";
     let (of_crystal, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_crystal);
     for example in corrections {
-        let shown = set(json!({ "corrections": [example] }));
-        assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
+        let mut all = vec![example.clone()];
+        if kind(&example) == "line_absorption" {
+            all.insert(0, json!({ "capillary": { "mu_r": 0.5 } }));
+        }
+        let shown = set(json!({ "corrections": all }));
+        assert_eq!(shown["in_use"][0]["corrections"], json!(all));
         taken.insert(kind(&example));
     }
     let shown = set(json!({ "corrections": [], "resolution": { "path": "made.irf", "res": 1 } }));
@@ -4343,6 +4363,7 @@ fn every_command_has_a_tool() {
             "anomalous": { "table": true, "sites": { "Pb1": [[-4.0, 8.5]] } },
             "own_widths": true,
             "lebail": true,
+            "extraction": { "region": [20.0, 60.0], "overlap": { "within": 0.3, "spread": 1.4 } },
             "particle_um": { "g": 28.0 },
             "restraints": [],
             "bodies": [],
@@ -4353,6 +4374,7 @@ fn every_command_has_a_tool() {
     assert_eq!(phase["anomalous"]["sites"]["Pb1"], json!([[-4.0, 8.5]]));
     assert_eq!(phase["own_widths"], true);
     assert_eq!(phase["lebail"], true);
+    assert_eq!(phase["extraction"]["region"], json!([20.0, 60.0]));
     assert_eq!(phase["particle_um"], 28.0);
     based(
         "set_model",
@@ -4362,6 +4384,12 @@ fn every_command_has_a_tool() {
     let phase = &shown["in_use"][1]["phases"][0];
     assert!(phase.get("own_widths").is_none() && phase.get("particle_um").is_none());
     assert!(phase.get("lebail").is_none());
+    based(
+        "set_model",
+        json!({ "pattern": "second", "extraction": {} }),
+    );
+    let shown = client.call("list_models", json!({})).unwrap();
+    assert!(shown["in_use"][1]["phases"][0].get("extraction").is_none());
     for intensities in [
         json!({ "file": { "path": "made.int", "amount": "area" } }),
         json!("atoms"),
@@ -4382,6 +4410,16 @@ fn every_command_has_a_tool() {
     let shown = client.call("list_models", json!({})).unwrap();
     let shells = &shown["in_use"][1]["phases"][0]["shells"];
     assert_eq!(*shells, json!({ "O1": { "radius": 0.4, "order": 2 } }));
+    based(
+        "set_model",
+        json!({
+            "pattern": "second",
+            "shells": { "O1": { "ball": { "radius": 0.4 } } },
+        }),
+    );
+    let shown = client.call("list_models", json!({})).unwrap();
+    let shells = &shown["in_use"][1]["phases"][0]["shells"];
+    assert_eq!(*shells, json!({ "O1": { "ball": { "radius": 0.4 } } }));
     based(
         "set_model",
         json!({

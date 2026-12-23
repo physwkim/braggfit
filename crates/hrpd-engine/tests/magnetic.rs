@@ -7,8 +7,8 @@ use std::sync::Arc;
 use hrpd_engine::{
     Amount, BasisVector, Control, Experiment, FourierMoment, Line, Listed, Listing, Magnetic,
     MagneticAtom, MagneticFormFactor, MagneticSite, Member, Moments, Params, Phase, RadialTerm,
-    Radiation, Sampling, Setup, Single, SmallestSpacing, State, Status, Weighting, calculate,
-    initial_parameters, observed_intensities, rietveld,
+    Radiation, Sampling, Setup, Single, SmallestMagneticSpacing, SmallestSpacing, State, Status,
+    Weighting, calculate, initial_parameters, observed_intensities, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -588,6 +588,50 @@ fn a_smallest_spacing_is_for_one_pattern_and_for_satellites_too() {
 
     for d in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert!(SmallestSpacing::new(0, &phase, d).is_err(), "{d}");
+    }
+}
+
+#[test]
+fn moments_can_have_a_smallest_spacing_of_their_own() {
+    let limit = 2.99;
+    let own = ["-x+1/2,-y,z+1/2,-1", "-x,y+1/2,-z+1/2,1"];
+    for phase in [
+        with_magnetic_axes([0.0; 3], &own),
+        with_magnetic_axes([0.0, 0.5, 0.0], &[]),
+    ] {
+        let pattern = |terms: Vec<Arc<dyn hrpd_engine::Term>>, phase: &Phase| {
+            let mut setup = setup(phase.clone());
+            setup.terms = terms;
+            let mut params = initial_parameters(&setup).unwrap();
+            // The one it starts from is fitted to the data.
+            params.get_mut("g/scale").unwrap().value = 1.0;
+            // Without Lorentzian tails, as in `pattern`.
+            for name in ["pattern/X", "pattern/Y"] {
+                params.get_mut(name).unwrap().value = 0.0;
+            }
+            calculate(&setup, &params).unwrap().calculated
+        };
+        let mut nuclei = phase.clone();
+        nuclei.magnetic = None;
+        let mut moments = phase.clone();
+        moments.magnetic.as_mut().unwrap().nuclear = false;
+        let all = SmallestSpacing::new(0, &phase, limit).unwrap();
+        let magnetic = SmallestMagneticSpacing::new(0, &phase, limit).unwrap();
+        let [cut, nuclei, moments] = [
+            pattern(vec![Arc::new(magnetic)], &phase),
+            pattern(Vec::new(), &nuclei),
+            pattern(vec![Arc::new(all)], &moments),
+        ];
+        assert_ne!(cut, pattern(Vec::new(), &phase));
+        assert_ne!(cut, nuclei);
+        let highest = cut.iter().copied().fold(0.0, f64::max);
+        for ((cut, nuclei), moments) in cut.iter().zip(&nuclei).zip(&moments) {
+            assert!((cut - nuclei - moments).abs() < 1.0e-9 * highest);
+        }
+        assert!(SmallestMagneticSpacing::new(0, &phase, 0.0).is_err());
+        let mut bare = phase;
+        bare.magnetic = None;
+        assert!(SmallestMagneticSpacing::new(0, &bare, limit).is_err());
     }
 }
 

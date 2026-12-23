@@ -342,6 +342,7 @@ fn intensities_of_a_le_bail_fit_give_maps() {
             width: 0.1,
             area: 3.0 * factor * r.squared.unwrap(),
             esd: None,
+            held: false,
             factor,
             covariances: Vec::new(),
         }

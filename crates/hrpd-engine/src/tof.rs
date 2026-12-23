@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use phasesmith_core::{GridView, TofIncidentSpectrum};
 use serde::{Deserialize, Serialize};
 
-use crate::absorption::transmission;
+use crate::absorption::{hollow_transmission, transmission};
 use crate::background::{curvature, spline};
 use crate::model::{Phase, Radiation, Sampling, Setup};
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
@@ -65,6 +65,14 @@ pub enum BeamAbsorption {
     Plate { mu_t: f64, per_angstrom: f64 },
     /// exp(-absorption λ²)
     Exponential { coefficient: f64 },
+    /// exp(-absorption λ)
+    ExponentialLinear { coefficient: f64 },
+    /// As the cylinder, R the outer radius, with nothing that absorbs within `inner` R.
+    Annulus {
+        mu_r: f64,
+        per_angstrom: f64,
+        inner: f64,
+    },
 }
 
 /// [`TermSpec::TimeOfFlight`], which makes a pattern one of a bank: `two_theta` of its data are
@@ -143,7 +151,18 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
     });
     let unfit = |spec: &TermSpec| match spec {
         TermSpec::Capillary { .. } => Some("a capillary: use the absorption of the bank"),
-        TermSpec::Plate { .. } => Some("a flat plate: use the absorption of the bank"),
+        TermSpec::Plate { .. }
+        | TermSpec::FixedIncidence { .. }
+        | TermSpec::Transmission { .. }
+        | TermSpec::Film { .. }
+        | TermSpec::Overflow { .. } => Some("a flat plate: use the absorption of the bank"),
+        TermSpec::LineAbsorption { .. } => Some("an absorption of an emission line"),
+        TermSpec::VariableSlit => Some("a slit that follows the angle"),
+        TermSpec::Lorentz { .. } => Some("a Lorentz factor of an axis of angles"),
+        TermSpec::IntensityCurve { .. } => {
+            Some("a correction of the intensities over 2θ: use the spectrum")
+        }
+        TermSpec::PhaseShift { .. } => Some("shifts of a phase in degrees"),
         TermSpec::Roughness { .. } | TermSpec::Pitschke { .. } => Some("surface roughness"),
         TermSpec::Wavelength => Some("a refined wavelength: refine the calibration of the bank"),
         TermSpec::LineWavelength { .. } => Some("a wavelength of an emission line"),
@@ -273,14 +292,17 @@ pub(crate) fn through_plate(mu_t: f64, two_theta: f64) -> [f64; 2] {
 #[derive(Debug)]
 pub(crate) struct Cylinder {
     two_theta: f64,
+    /// Radius of the hollow, that of the cylinder being 1.
+    inner: f64,
     /// ln A and its slope at even steps of μR.
     table: OnceLock<Vec<[f64; 2]>>,
 }
 
 impl Cylinder {
-    pub fn new(two_theta: f64) -> Self {
+    pub fn new(two_theta: f64, inner: f64) -> Self {
         Self {
             two_theta: two_theta.to_radians(),
+            inner,
             table: OnceLock::new(),
         }
     }
@@ -289,7 +311,10 @@ impl Cylinder {
     pub fn transmission(&self, mu_r: f64) -> [f64; 2] {
         const STEPS: u32 = 200;
         const STEP: f64 = 0.1;
-        let exact = |mu_r| transmission(mu_r, self.two_theta, 24, 32);
+        let exact = |mu_r| match self.inner > 0.0 {
+            true => hollow_transmission(mu_r, self.two_theta, self.inner, 24, 32),
+            false => transmission(mu_r, self.two_theta, 24, 32),
+        };
         let place = mu_r / STEP;
         if !(0.0..f64::from(STEPS)).contains(&place) {
             return exact(mu_r);
@@ -336,7 +361,15 @@ impl Bank {
     pub fn new(spec: &TimeOfFlight) -> Result<Self, EngineError> {
         let positive = |x: f64| x > 0.0 && x.is_finite();
         let plate = matches!(spec.absorption, Some(BeamAbsorption::Plate { .. }));
+        let inner = match spec.absorption {
+            Some(BeamAbsorption::Annulus { inner, .. }) => inner,
+            _ => 0.0,
+        };
         let refused = [
+            (
+                !(0.0..1.0).contains(&inner),
+                "an inner radius from 0 to below 1, that of the specimen",
+            ),
             (
                 !(spec.two_theta > 0.0 && spec.two_theta < 180.0),
                 "a scattering angle between 0 and 180°",
@@ -361,7 +394,7 @@ impl Bank {
             range: None,
             phases: Vec::new(),
             alone: true,
-            cylinder: Cylinder::new(spec.two_theta),
+            cylinder: Cylinder::new(spec.two_theta, inner),
         })
     }
 
@@ -502,7 +535,7 @@ impl Bank {
         let first = self.first_of_absorption();
         let own = &values[first..];
         let [value, slope] = match kind {
-            BeamAbsorption::Cylinder { .. } => {
+            BeamAbsorption::Cylinder { .. } | BeamAbsorption::Annulus { .. } => {
                 self.cylinder.transmission(own[0] + own[1] * wavelength)
             }
             BeamAbsorption::Plate { .. } => {
@@ -513,6 +546,12 @@ impl Bank {
                 effect.value = (-own[0] * square).exp();
                 effect.by_wavelength = -2.0 * own[0] * square * effect.value;
                 effect.by_parameters[first] = -square * effect.value;
+                return effect;
+            }
+            BeamAbsorption::ExponentialLinear { .. } => {
+                effect.value = (-own[0] * wavelength).exp();
+                effect.by_wavelength = -own[0] * wavelength * effect.value;
+                effect.by_parameters[first] = -wavelength * effect.value;
                 return effect;
             }
         };
@@ -554,7 +593,12 @@ impl Bank {
             });
         };
         match self.spec.absorption {
-            Some(BeamAbsorption::Cylinder { mu_r, per_angstrom }) => {
+            Some(
+                BeamAbsorption::Cylinder { mu_r, per_angstrom }
+                | BeamAbsorption::Annulus {
+                    mu_r, per_angstrom, ..
+                },
+            ) => {
                 absorbing("muR", mu_r);
                 absorbing("muR_per_A", per_angstrom);
             }
@@ -562,7 +606,10 @@ impl Bank {
                 absorbing("muT", mu_t);
                 absorbing("muT_per_A", per_angstrom);
             }
-            Some(BeamAbsorption::Exponential { coefficient }) => {
+            Some(
+                BeamAbsorption::Exponential { coefficient }
+                | BeamAbsorption::ExponentialLinear { coefficient },
+            ) => {
                 absorbing("absorption", coefficient);
             }
             None => {}
@@ -792,14 +839,18 @@ impl Term for Bank {
         }
         let absorption = self.first_of_absorption();
         match self.spec.absorption {
-            Some(BeamAbsorption::Cylinder { .. } | BeamAbsorption::Plate { .. }) => {
+            Some(
+                BeamAbsorption::Cylinder { .. }
+                | BeamAbsorption::Annulus { .. }
+                | BeamAbsorption::Plate { .. },
+            ) => {
                 for d in [low, high] {
                     let factors = [1.0, self.wavelength(d)];
                     let end = format!("negative at d = {d:.3} Å");
                     of_phases("absorption", &end, 0.0, absorption, &factors);
                 }
             }
-            Some(BeamAbsorption::Exponential { .. }) => {
+            Some(BeamAbsorption::Exponential { .. } | BeamAbsorption::ExponentialLinear { .. }) => {
                 of_phases("absorption", "negative", 0.0, absorption, &[1.0]);
             }
             None => {}

@@ -349,7 +349,12 @@ impl Search {
                 }
             }
         });
-        for (label, about, value) in [
+        ui.checkbox(&mut form.profile, "compare every point of the pattern")
+            .on_hover_text(
+                "In place of the intensities of the fit: slower, but nothing is lost where \
+                 reflections overlap",
+            );
+        let overlap = [
             (
                 "overlap",
                 "peak widths within which two count as one",
@@ -360,8 +365,11 @@ impl Search {
                 "of each intensity, as a part of it",
                 &mut form.overlap_error,
             ),
-        ] {
-            line(ui, colors, label, about, value);
+        ];
+        if !form.profile {
+            for (label, about, value) in overlap {
+                line(ui, colors, label, about, value);
+            }
         }
 
         heading(ui, "Annealing");

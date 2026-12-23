@@ -1,7 +1,7 @@
 //! Parts of the model as JSON, and the commands that put changed ones in their place.
 
 use hrpd_engine::{
-    Body, Found, Line, ListKind, Member, PeakShape, Quantity, TermSpec, Tls, Weighting,
+    Body, Found, Held, Line, ListKind, Member, PeakShape, Quantity, TermSpec, Tls, Weighting,
 };
 use hrpd_mcp::view::{self, Axis, Centre, Form, Gathered};
 use hrpd_project::{Command, Snapshot};
@@ -111,6 +111,41 @@ pub fn set_particles(member: &Member, text: &str) -> Commands {
     }])
 }
 
+/// Two numbers with a word between them, or none.
+pub fn pair_of(text: &str, example: &str) -> Result<Option<[f64; 2]>, String> {
+    let form = || format!("“{text}” is not of the form {example}");
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next() else {
+        return Ok(None);
+    };
+    match (words.next(), words.next(), words.next()) {
+        (Some("to" | "and"), Some(second), None) => {
+            let number = |word: &str| cells::parse_value(word).map_err(|_| form());
+            Ok(Some([number(first)?, number(second)?]))
+        }
+        _ => Err(form()),
+    }
+}
+
+/// Such as 1 0 0: 25.5; 1 1 0: 3.
+pub fn held(all: &[Held]) -> String {
+    let one = |Held {
+                   hkl: [h, k, l],
+                   area,
+               }: &Held| format!("{h} {k} {l}: {area}");
+    all.iter().map(one).collect::<Vec<_>>().join("; ")
+}
+
+pub fn held_of(text: &str) -> Result<Vec<Held>, String> {
+    let parts = text.split(';').filter(|part| !part.trim().is_empty());
+    let read = parts.map(|part| {
+        let mut one = hrpd_engine::read_held(&part.replace(':', " ")).unwrap_or_default();
+        let held = one.pop().filter(|_| one.is_empty());
+        held.ok_or_else(|| format!("“{part}” is not of the form 1 0 0: 25.5"))
+    });
+    read.collect()
+}
+
 /// The coefficients of h², k², l², kl, hl and hk in 1/d².
 fn inverse_squares([a, b, c, alpha, beta, gamma]: [f64; 6]) -> [f64; 6] {
     let [ca, cb, cg] = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
@@ -135,6 +170,7 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
     let range = [angles.first(), angles.last()].map(|angle| angle.copied().unwrap_or(0.0));
     for places in [
         "/points/points",
+        "/intensity_curve/curve/points",
         "/time_of_flight/spectrum/table",
         "/energy_dispersive/spectrum",
         "/energy_dispersive/absorption/coefficients",
@@ -275,6 +311,17 @@ pub fn example_name(example: &Value) -> String {
     }
     if example["extinction"]["model"] == "anisotropic" {
         return format!("{kind}, anisotropic");
+    }
+    if let Some(curve) = example["intensity_curve"].get("curve") {
+        return format!("{kind}, {}", crate::forms::kind(curve));
+    }
+    if let Some(mixture) = example.get("texture_mixture") {
+        let rest = if mixture["rest"].is_null() {
+            "and untextured"
+        } else {
+            "several directions"
+        };
+        return format!("{kind}, {rest}");
     }
     match &example["size"]["shape"] {
         Value::Null => kind,

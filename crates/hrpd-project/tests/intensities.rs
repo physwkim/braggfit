@@ -217,7 +217,7 @@ fn a_powder_brings_its_polarization_and_the_absorption_of_a_capillary() {
 #[test]
 fn a_list_stays_with_its_data() {
     let project = project(50);
-    let bad = write("bad", "1 1 1 5 0\n1 2 1 5 1\n");
+    let bad = write("bad", "1 1 1 5 -1\n1 2 1 5 1\n");
     let error = reason(project.execute(load(&bad, IntensityFormat::Columns)));
     assert!(error.contains("line 1") && error.contains("bad"), "{error}");
     let path = write("stays", &columns());

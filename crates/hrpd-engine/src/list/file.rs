@@ -92,7 +92,8 @@ impl ListFile {
         Ok((radiation, absorption))
     }
 
-    /// The observations in the order of the file, and their values as the data of a setup.
+    /// The observations in the order of the file, and their values as the data of a setup. A σ of 0
+    /// is none: where some have one, those without it are left out as nothing says what they count.
     pub fn take(
         &self,
         file: &Intensities,
@@ -191,6 +192,10 @@ impl ListFile {
         if least.is_nan() {
             return Err(unsupported("min_over_sigma has to be a number".into()));
         }
+        let has_sigma = file.observations.iter().any(|own| own.sigma > 0.0);
+        if self.min_over_sigma.is_some() && !has_sigma {
+            return Err(unsupported("min_over_sigma needs a file with σ".into()));
+        }
         let mut data = Pattern {
             two_theta: Vec::new(),
             intensity: Vec::new(),
@@ -200,7 +205,7 @@ impl ListFile {
         let mut observations = Vec::with_capacity(file.observations.len());
         for (n, own) in (1..).zip(&file.observations) {
             let mut unused = seen.clone();
-            let is_in = own.value >= least * own.sigma;
+            let is_in = !has_sigma || own.sigma > 0.0 && own.value >= least * own.sigma;
             let seen = if is_in { &mut seen } else { &mut unused };
             let all = own.reflections.iter();
             observations.push(all.flat_map(|one| components(one, seen)).collect());
@@ -210,7 +215,7 @@ impl ListFile {
                 sigma.push(own.sigma);
             }
         }
-        data.sigma = Some(sigma);
+        data.sigma = has_sigma.then_some(sigma);
         if let Some(domain) = seen.iter().position(|seen| !seen) {
             return Err(unsupported(format!(
                 "domain {} has no reflection at the place of any in the list",

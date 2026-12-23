@@ -156,9 +156,9 @@ fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
         (Axis::Energy, "zero") => "keV",
         (Axis::Energy, "gain2") => "1/keV",
         (Axis::Energy, "gain") => "",
-        (_, "muR" | "m" | "S_L" | "H_L" | "half_wavelength") => "",
+        (_, "muR" | "mu_t" | "m" | "S_L" | "H_L" | "half_wavelength") => "",
         _ if name == "wavelength" || numbered(name, "wavelength") => "angstrom",
-        _ if numbered(name, "ratio") => "",
+        _ if numbered(name, "ratio") || numbered(name, "muR") => "",
         _ if plain.iter().any(|start| name.starts_with(start)) => "",
         _ => return None,
     })
@@ -171,12 +171,17 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let digits = |start: &str, count: usize| numbered(name, start) && name.len() == count + 1;
     let Some((_, of_atom)) = name.rsplit_once('/') else {
         return Some(match name {
-            "scale" | "kx" | "ky" | "kz" => "",
+            "scale" | "mu_t" | "kx" | "ky" | "kz" => "",
             "a" | "b" | "c" => "angstrom",
             "alpha" | "beta" | "gamma" => DEGREE,
             "b_overall" => ANGSTROM2,
             _ if name.starts_with("extinction") => "",
-            "magnetic_shift" | "shift_cos" | "shift_sin" if axis == Axis::Angle => DEGREE,
+            "magnetic_shift" | "shift_cos" | "shift_sin" | "zero" | "shift_cos_theta"
+            | "shift_sin_2theta"
+                if axis == Axis::Angle =>
+            {
+                DEGREE
+            }
             _ if name.ends_with("_mixing") => "",
             _ if digits("s", 3) => "1e-8/angstrom^4",
             _ if name.starts_with("size_") || name.starts_with("satellite_size") => "1e-3/angstrom",
@@ -190,7 +195,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
     let two = |letter: &str| numbered(of_atom, letter) && of_atom.len() == letter.len() + 2;
     Some(match wave {
         "x" | "y" | "z" | "occ" | "shell" | "multipole" => "",
-        "radius" => "angstrom",
+        "radius" | "length" => "angstrom",
         "uiso" => ANGSTROM2,
         "mx" | "my" | "mz" | "ix" | "iy" | "iz" | "size" | "isize" => MOMENT,
         "theta" | "phi" | "chi" | "itheta" | "iphi" => DEGREE,

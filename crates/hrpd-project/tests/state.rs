@@ -120,7 +120,7 @@ fn an_atom_takes_a_given_form_factor_and_that_of_the_table_back() {
     let shells = |shells: &[(&str, f64, usize)]| Command::SetShells {
         phase: "g".into(),
         shells: (shells.iter())
-            .map(|&(label, radius, order)| (label.to_owned(), Shell { radius, order }))
+            .map(|&(label, radius, order)| (label.to_owned(), Shell { radius, order }.into()))
             .collect(),
     };
     project.execute(shells(&[("O1", 0.4, 2)])).unwrap();
@@ -137,6 +137,26 @@ fn an_atom_takes_a_given_form_factor_and_that_of_the_table_back() {
     assert_eq!(snapshot.params["g/O1/radius"].value, 0.7);
     let shown = |name| hrpd_project::units::unit(&snapshot.experiment, name);
     assert_eq!(shown("g/O1/radius"), Some("angstrom"));
+    let body = Command::SetShells {
+        phase: "g".into(),
+        shells: serde_json::from_str(
+            r#"{ "O1": { "cylinder": { "radii": [0.4, 0.5], "length": 0.6,
+                 "z": [0, 0, 1], "x": [1, 0, 0] } } }"#,
+        )
+        .unwrap(),
+    };
+    project.execute(body).unwrap();
+    let snapshot = project.snapshot();
+    for (name, size) in [("radius_1", 0.4), ("radius_2", 0.5), ("length", 0.6)] {
+        let name = format!("g/O1/{name}");
+        let experiment = &snapshot.experiment;
+        assert_eq!(snapshot.params[&name].value, size);
+        let unit = hrpd_project::units::unit(experiment, &name);
+        assert_eq!(unit, Some("angstrom"));
+        let group = hrpd_project::groups::group(experiment, &name);
+        assert_eq!(group, hrpd_project::groups::Group::Atoms);
+        assert!(!hrpd_project::groups::is_usual(experiment, &name));
+    }
     project.execute(shells(&[])).unwrap();
     assert_eq!(calculated(), before);
 }

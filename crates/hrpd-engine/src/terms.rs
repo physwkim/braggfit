@@ -19,12 +19,14 @@ use crate::shapes::{
 use crate::tails::scaled_erfc;
 use crate::tof::Bank;
 use crate::{
-    Capillary, Component, CorrelatedStrain, DirectedPart, DirectedStrain, Distribution,
-    EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize, Harmonics,
-    HklShift, HklShifts, Integrated, IntensityList, MagneticLines, March, Offset,
-    OverallDisplacement, Pitschke, Plate, PulseShape, Radiation, ResolutionFile, Roughness,
-    SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TimeOfFlight,
-    upstream,
+    AngleCurve, Capillary, CellAxis, Component, CorrelatedStrain, DirectedPart, DirectedStrain,
+    Distribution, EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished,
+    ExtraSize, Film, FilmLayer, FixedIncidence, Harmonics, HklFactor, HklFactors, HklShift,
+    HklShifts, Integrated, IntensityCurve, IntensityList, LineAbsorption, Lorentz, LorentzLaw,
+    MagneticLines, March, Offset, Oriented, OverallDisplacement, Overflow, PhaseShift, Pitschke,
+    Plate, PoleDensity, PoleShare, Poles, PulseShape, Radiation, ResolutionFile, Roughness,
+    SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TextureMixture,
+    TimeOfFlight, Transmission, Turbostratic, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -170,10 +172,47 @@ pub enum TermSpec {
     Capillary {
         mu_r: f64,
     },
+    /// [`LineAbsorption::new`]
+    LineAbsorption {
+        line: usize,
+        mu_r: f64,
+    },
     Plate {
         mu_per_cm: f64,
         thickness_mm: Option<f64>,
         radius_mm: Option<f64>,
+    },
+    /// [`FixedIncidence::new`]
+    FixedIncidence {
+        /// Degrees to the surface.
+        incidence: f64,
+    },
+    /// [`Transmission::new`]
+    Transmission {
+        mu_t: f64,
+        incidence: Option<f64>,
+    },
+    /// [`Film::new`]
+    Film {
+        layers: Vec<FilmLayer>,
+    },
+    /// [`crate::VariableSlit`]
+    VariableSlit,
+    /// [`Overflow::new`]
+    Overflow {
+        two_theta: f64,
+    },
+    /// [`crate::Lorentz`]
+    Lorentz {
+        factor: LorentzLaw,
+    },
+    /// [`IntensityCurve::new`]
+    IntensityCurve {
+        curve: AngleCurve,
+    },
+    /// [`PhaseShift::new`]
+    PhaseShift {
+        phase: usize,
     },
     Roughness {
         p: f64,
@@ -201,6 +240,11 @@ pub enum TermSpec {
         phase: usize,
         d: f64,
     },
+    /// [`SmallestMagneticSpacing::new`]
+    SmallestMagneticSpacing {
+        phase: usize,
+        d: f64,
+    },
     /// `pattern/U2`, `pattern/V2` and `pattern/W2`, which add to U, V and W for the second of
     /// [`Setup::lines`], `line` = 1, and so on.
     LineWidths {
@@ -216,6 +260,30 @@ pub enum TermSpec {
         direction: [i32; 3],
         axis: TextureAxis,
         r: f64,
+    },
+    /// [`TextureMixture::new`]
+    TextureMixture {
+        phase: usize,
+        axis: TextureAxis,
+        density: PoleDensity,
+        parts: Vec<PoleShare>,
+        rest: Option<Poles>,
+    },
+    /// [`Oriented`]
+    Oriented {
+        phase: usize,
+        direction: [i32; 3],
+    },
+    /// [`HklFactors`]
+    HklFactors {
+        phase: usize,
+        factors: Vec<HklFactor>,
+    },
+    /// [`Turbostratic`]
+    Turbostratic {
+        phase: usize,
+        stacking: CellAxis,
+        layers: u32,
     },
     Harmonics {
         phase: usize,
@@ -310,6 +378,15 @@ impl TermSpec {
         };
         Ok(match *self {
             Self::Capillary { mu_r } => Arc::new(Capillary::new(mu_r)),
+            Self::LineAbsorption { line, mu_r } => Arc::new(LineAbsorption::new(line, mu_r)),
+            Self::FixedIncidence { incidence } => Arc::new(FixedIncidence::new(incidence)?),
+            Self::Transmission { mu_t, incidence } => Arc::new(Transmission::new(mu_t, incidence)?),
+            Self::Film { ref layers } => Arc::new(Film::new(layers, phases)?),
+            Self::VariableSlit => Arc::new(VariableSlit),
+            Self::Overflow { two_theta } => Arc::new(Overflow::new(two_theta)?),
+            Self::Lorentz { factor } => Arc::new(Lorentz { factor }),
+            Self::IntensityCurve { ref curve } => Arc::new(IntensityCurve::new(curve.clone())?),
+            Self::PhaseShift { phase: index } => Arc::new(PhaseShift::new(index, phase(index)?)),
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,
@@ -321,6 +398,9 @@ impl TermSpec {
             Self::LineWavelength { line } => Arc::new(LineWavelength { line }),
             Self::SmallestSpacing { phase: index, d } => {
                 Arc::new(SmallestSpacing::new(index, phase(index)?, d)?)
+            }
+            Self::SmallestMagneticSpacing { phase: index, d } => {
+                Arc::new(SmallestMagneticSpacing::new(index, phase(index)?, d)?)
             }
             Self::LineWidths { line } => Arc::new(LineWidths { line }),
             Self::LineRatio { line } => Arc::new(LineRatio { line }),
@@ -334,6 +414,31 @@ impl TermSpec {
                 let march = March::new(index, phase(index)?, direction, axis, r)?;
                 Arc::new(march)
             }
+            Self::TextureMixture {
+                phase: index,
+                axis,
+                density,
+                ref parts,
+                rest,
+            } => {
+                let phase = phase(index)?;
+                Arc::new(TextureMixture::new(
+                    index, phase, axis, density, parts, rest,
+                )?)
+            }
+            Self::Oriented {
+                phase: index,
+                direction,
+            } => Arc::new(Oriented::new(index, phase(index)?, direction)?),
+            Self::HklFactors {
+                phase: index,
+                ref factors,
+            } => Arc::new(HklFactors::new(index, phase(index)?, factors)?),
+            Self::Turbostratic {
+                phase: index,
+                stacking,
+                layers,
+            } => Arc::new(Turbostratic::new(index, phase(index)?, stacking, layers)?),
             Self::Harmonics {
                 phase: index,
                 order,
@@ -466,6 +571,11 @@ pub trait Term: Debug + Send + Sync {
     /// What the user has to know about it for data over this range of 2θ.
     fn warnings(&self, _range: [f64; 2]) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Whether this term has a list of the reflections of the phase without this one.
+    fn unlisted(&self, _phase: usize, _hkl: [f64; 3]) -> bool {
+        false
     }
 
     /// Whether [`Term::shift`] and [`Term::widths`] are in the unit of the axis also where that
@@ -757,10 +867,14 @@ impl Terms {
             ));
         }
         no_pulse(setup)?;
-        let polarization = LorentzPolarization(match setup.radiation {
-            Radiation::XRay { polarization } => polarization,
-            Radiation::Neutron => 1.0,
-        });
+        crate::geometry::check(&setup.terms)?;
+        let polarization = LorentzPolarization {
+            polarization: match setup.radiation {
+                Radiation::XRay { polarization } => polarization,
+                Radiation::Neutron => 1.0,
+            },
+            law: LorentzLaw::of(&setup.terms),
+        };
         if let Some(list) = IntensityList::of(setup) {
             list.check(setup)?;
             let integrated = Arc::new(Integrated::new(&list, &setup.phases)?);
@@ -794,7 +908,13 @@ impl Terms {
         if let Some(radius_mm) = setup.radius_mm {
             terms.push(Arc::new(Displacement { radius_mm }));
         }
-        terms.extend(setup.terms.iter().cloned());
+        let except = LineAbsorption::of(&setup.terms);
+        terms.extend(setup.terms.iter().map(|term| match term.spec() {
+            Some(TermSpec::Capillary { mu_r }) if !except.is_empty() => {
+                Arc::new(Capillary::new(mu_r).except(except.clone()))
+            }
+            _ => term.clone(),
+        }));
         for line in LineRatio::of(setup) {
             let given = setup.lines[line].weight / setup.lines[0].weight;
             terms.push(Arc::new(Ratio { line, given }));
@@ -1005,6 +1125,11 @@ impl Terms {
         terms.flat_map(|(term, _)| term.warnings(range)).collect()
     }
 
+    pub fn unlisted(&self, phase: usize, hkl: [f64; 3]) -> bool {
+        let mut terms = self.terms.iter();
+        terms.any(|(term, _)| term.unlisted(phase, hkl))
+    }
+
     pub fn textures(&self, values: &[f64]) -> Vec<(usize, Distribution)> {
         let terms = self.terms.iter();
         terms
@@ -1113,9 +1238,13 @@ fn no_pulse(setup: &Setup) -> Result<(), EngineError> {
 pub(crate) const PER_DEGREE: f64 = 0.5 * std::f64::consts::PI / 180.0;
 
 /// (p + (1 - p) cos² 2θ) / (sin² θ cos θ), with p = 1/(1 + cos² 2θm) for a diffracted-beam
-/// monochromator: Cline et al., J. Res. NIST 120 (2015) 173, eqs. (5) and (6), normalized.
+/// monochromator: Cline et al., J. Res. NIST 120 (2015) 173, eqs. (5) and (6), normalized. A `law`
+/// takes the place of the Lorentz factor.
 #[derive(Debug)]
-struct LorentzPolarization(f64);
+struct LorentzPolarization {
+    polarization: f64,
+    law: Option<LorentzLaw>,
+}
 
 impl Term for LorentzPolarization {
     fn parameters(&self) -> Vec<Parameter> {
@@ -1125,10 +1254,15 @@ impl Term for LorentzPolarization {
     fn intensity(&self, ray: &Ray, _: &[f64]) -> Option<Effect> {
         let theta = (0.5 * ray.two_theta).to_radians();
         let (sin, cos) = theta.sin_cos();
-        let polarization = self.0 + (1.0 - self.0) * (2.0 * theta).cos().powi(2);
-        let lorentz = 1.0 / (sin * sin * cos);
-        let d_polarization = -2.0 * (1.0 - self.0) * (4.0 * theta).sin();
-        let d_lorentz = lorentz * (sin / cos - 2.0 * cos / sin);
+        let (lorentz, relative) = match self.law {
+            None => (1.0 / (sin * sin * cos), sin / cos - 2.0 * cos / sin),
+            Some(LorentzLaw::InPlane) => (0.5 / (sin * cos), sin / cos - cos / sin),
+            Some(LorentzLaw::Corrected) => return None,
+        };
+        let p = self.polarization;
+        let polarization = p + (1.0 - p) * (2.0 * theta).cos().powi(2);
+        let d_polarization = -2.0 * (1.0 - p) * (4.0 * theta).sin();
+        let d_lorentz = lorentz * relative;
         Some(Effect {
             value: polarization * lorentz,
             by_two_theta: (d_polarization * lorentz + polarization * d_lorentz) * PER_DEGREE,
@@ -1285,6 +1419,16 @@ impl Term for Ratio {
     }
 }
 
+fn check_spacing(phase: &Phase, d: f64) -> Result<(), EngineError> {
+    if d.is_finite() && d > 0.0 {
+        return Ok(());
+    }
+    Err(EngineError::Unsupported(format!(
+        "{}: a smallest d of {d} Å; it has to be above zero",
+        phase.name
+    )))
+}
+
 /// Leaves the reflections of a phase with a spacing below `d` (Å) out of the pattern.
 #[derive(Debug)]
 pub struct SmallestSpacing {
@@ -1295,12 +1439,7 @@ pub struct SmallestSpacing {
 impl SmallestSpacing {
     /// `index` is the position of `phase` in [`Setup::phases`].
     pub fn new(index: usize, phase: &Phase, d: f64) -> Result<Self, EngineError> {
-        if !(d.is_finite() && d > 0.0) {
-            return Err(EngineError::Unsupported(format!(
-                "{}: a smallest d of {d} Å; it has to be above zero",
-                phase.name
-            )));
-        }
+        check_spacing(phase, d)?;
         Ok(Self { phase: index, d })
     }
 
@@ -1323,6 +1462,53 @@ impl Term for SmallestSpacing {
 
     fn spec(&self) -> Option<TermSpec> {
         Some(TermSpec::SmallestSpacing {
+            phase: self.phase,
+            d: self.d,
+        })
+    }
+}
+
+/// Leaves what the moments of a phase scatter at a spacing below `d` (Å) out of the pattern, and
+/// what its nuclei scatter in.
+#[derive(Debug)]
+pub struct SmallestMagneticSpacing {
+    phase: usize,
+    d: f64,
+}
+
+impl SmallestMagneticSpacing {
+    /// `index` is the position of `phase` in [`Setup::phases`].
+    pub fn new(index: usize, phase: &Phase, d: f64) -> Result<Self, EngineError> {
+        check_spacing(phase, d)?;
+        if phase.magnetic.is_none() {
+            return Err(EngineError::Unsupported(format!(
+                "{}: a smallest d of the magnetic reflections without a magnetic structure whose \
+                 reflections are apart from those of the nuclei",
+                phase.name
+            )));
+        }
+        Ok(Self { phase: index, d })
+    }
+
+    /// What `setup` has for the phase at `index`.
+    #[must_use]
+    pub fn of(setup: &Setup, index: usize) -> Option<f64> {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        let own = specs.filter_map(|spec| match spec {
+            TermSpec::SmallestMagneticSpacing { phase, d } if phase == index => Some(d),
+            _ => None,
+        });
+        own.reduce(f64::max)
+    }
+}
+
+impl Term for SmallestMagneticSpacing {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::SmallestMagneticSpacing {
             phase: self.phase,
             d: self.d,
         })
@@ -1986,7 +2172,12 @@ pub(crate) mod tests {
         let ray = |two_theta| Ray { two_theta, ..RAY };
         for p in [0.0, 0.5, 0.8, 1.0] {
             check("polarization", &[], &|t, v| {
-                LorentzPolarization(p).intensity(&ray(t), v).unwrap()
+                LorentzPolarization {
+                    polarization: p,
+                    law: None,
+                }
+                .intensity(&ray(t), v)
+                .unwrap()
             });
         }
         check("zero", &[0.02], &|t, v| Zero.shift(&ray(t), v).unwrap());
@@ -2086,7 +2277,12 @@ pub(crate) mod tests {
             two_theta: 60.0,
             ..RAY
         };
-        let factor = LorentzPolarization(0.5).intensity(&ray, &[]).unwrap();
+        let factor = LorentzPolarization {
+            polarization: 0.5,
+            law: None,
+        }
+        .intensity(&ray, &[])
+        .unwrap();
         let expected = 0.625 / (0.25 * 0.75f64.sqrt());
         assert!((factor.value - expected).abs() < 1e-12);
     }

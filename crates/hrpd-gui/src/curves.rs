@@ -1,6 +1,6 @@
 //! Scattering curves and scattering lengths of atoms as one line of text.
 
-use hrpd_engine::{FormFactor, ScatteringLength, Shell};
+use hrpd_engine::{Cloud, FormFactor, ScatteringLength, Shell, Solid};
 
 use crate::cells::{number, parse_value};
 
@@ -11,7 +11,10 @@ pub const LENGTH: &str = "O1: 5.803 is a scattering length in fm; Gd1: 6.5 - 13.
                           imaginary part, negative where the nucleus absorbs";
 
 pub const SHELL: &str = "C1: 3.55 10 spreads the atom over a sphere of 3.55 Å about its site, with \
-                         harmonics up to order 10; C1: 3.55 spreads it evenly";
+                         harmonics up to order 10; C1: 3.55 spreads it evenly; C1: ball 3.55, \
+                         C1: ellipsoid 3 4 5, 0 0 1, 1 0 0 and C1: cylinder 3 4 10, 0 0 1, 1 0 0 \
+                         fill a body: semi-axes (Å), the length of a cylinder, then the lattice \
+                         vector along its last axis and one towards its first";
 
 pub const ANOMALOUS: &str = "Pb1: -4 8.5 is f′ and f″ in electrons for every emission line; \
                              Pb1: -4 8.5, -3.9 8.4 has a pair for each line";
@@ -96,14 +99,75 @@ pub fn length_text(label: &str, length: ScatteringLength) -> String {
     }
 }
 
-pub fn shell_text(label: &str, shell: &Shell) -> String {
-    format!("{label}: {} {}", number(shell.radius), shell.order)
+pub fn cloud_text(label: &str, cloud: &Cloud) -> String {
+    let list = |values: &[f64]| {
+        let values: Vec<String> = values.iter().map(|v| number(*v)).collect();
+        values.join(" ")
+    };
+    let of = match cloud {
+        Cloud::Shell(shell) => format!("{} {}", number(shell.radius), shell.order),
+        Cloud::Solid(Solid::Ball { radius }) => format!("ball {}", number(*radius)),
+        Cloud::Solid(Solid::Ellipsoid { radii, z, x }) => {
+            format!("ellipsoid {}, {}, {}", list(radii), list(z), list(x))
+        }
+        Cloud::Solid(Solid::Cylinder {
+            radii,
+            length,
+            z,
+            x,
+        }) => {
+            let length = number(*length);
+            format!(
+                "cylinder {} {length}, {}, {}",
+                list(radii),
+                list(z),
+                list(x)
+            )
+        }
+    };
+    format!("{label}: {of}")
 }
 
-/// Reads what [`shell_text`] writes, or without the order an even density.
-pub fn parse_shell(text: &str) -> Result<(String, Shell), String> {
+fn parse_solid(text: &str) -> Option<Solid> {
+    let (kind, numbers) = text.trim().split_once(' ')?;
+    let lists = numbers.split(',').map(|part| {
+        let numbers = part.split_whitespace().map(|v| parse_value(v).ok());
+        numbers.collect::<Option<Vec<f64>>>()
+    });
+    let lists = lists.collect::<Option<Vec<_>>>()?;
+    let vector = |i: usize| <[f64; 3]>::try_from(lists.get(i)?.clone()).ok();
+    match (kind, lists.len()) {
+        ("ball", 1) => match lists[0][..] {
+            [radius] => Some(Solid::Ball { radius }),
+            _ => None,
+        },
+        ("ellipsoid", 3) => Some(Solid::Ellipsoid {
+            radii: vector(0)?,
+            z: vector(1)?,
+            x: vector(2)?,
+        }),
+        ("cylinder", 3) => {
+            let [one, two, length] = vector(0)?;
+            Some(Solid::Cylinder {
+                radii: [one, two],
+                length,
+                z: vector(1)?,
+                x: vector(2)?,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Reads what [`cloud_text`] writes, or without the order of a shell an even density.
+pub fn parse_cloud(text: &str) -> Result<(String, Cloud), String> {
     let form = || format!("“{text}” is not of the form {SHELL}");
     let (label, numbers) = text.split_once(':').ok_or_else(form)?;
+    if let Some(solid) = parse_solid(numbers)
+        && !label.trim().is_empty()
+    {
+        return Ok((label.trim().to_owned(), solid.into()));
+    }
     let numbers: Vec<&str> = numbers.split_whitespace().collect();
     let (radius, order) = match numbers[..] {
         [radius] => (radius, "0"),
@@ -114,7 +178,7 @@ pub fn parse_shell(text: &str) -> Result<(String, Shell), String> {
     let order = order.parse().map_err(|_| form())?;
     match label.trim() {
         "" => Err(form()),
-        label => Ok((label.to_owned(), Shell { radius, order })),
+        label => Ok((label.to_owned(), Shell { radius, order }.into())),
     }
 }
 
@@ -155,12 +219,35 @@ mod tests {
 
     #[test]
     fn a_shell_is_a_radius_and_an_order() {
-        let (label, shell) = parse_shell("C1: 3.55 10").unwrap();
-        assert_eq!(shell_text(&label, &shell), "C1: 3.55 10");
-        assert_eq!(parse_shell("C1: 3.55").unwrap().1.order, 0);
-        for wrong in ["3.55 10", ": 3.55 10", "C1: 3.55 1.5", "C1: 1 2 3", "C1:"] {
+        for (given, written) in [
+            ("C1: 3.55 10", "C1: 3.55 10"),
+            ("C1: 3.55", "C1: 3.55 0"),
+            ("C1: ball 3.55", "C1: ball 3.55"),
+            (
+                "C1: ellipsoid 3 4 5, 0 0 1, 1 0 0",
+                "C1: ellipsoid 3 4 5, 0 0 1, 1 0 0",
+            ),
+            (
+                "C1: cylinder 3 4 10, 1 1 1, 1 -1 0",
+                "C1: cylinder 3 4 10, 1 1 1, 1 -1 0",
+            ),
+        ] {
+            let (label, cloud) = parse_cloud(given).unwrap();
+            assert_eq!(cloud_text(&label, &cloud), written);
+        }
+        for wrong in [
+            "3.55 10",
+            ": 3.55 10",
+            "C1: 3.55 1.5",
+            "C1: 1 2 3",
+            "C1:",
+            ": ball 3",
+            "C1: ball 3 4",
+            "C1: ellipsoid 3 4 5",
+            "C1: cone 3",
+        ] {
             assert!(
-                parse_shell(wrong)
+                parse_cloud(wrong)
                     .unwrap_err()
                     .contains("is not of the form")
             );

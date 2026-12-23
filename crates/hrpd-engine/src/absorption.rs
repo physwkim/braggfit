@@ -1,6 +1,6 @@
 //! Absorption in the specimen and what it does to the peaks.
 
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::sampling::gauss_legendre;
@@ -8,10 +8,12 @@ use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
 
 /// Transmission of a cylinder bathed in a parallel beam at right angles to its axis:
 /// A = 1/(πR²) ∫ exp(-μ (l_in + l_out)) dS, International Tables C, sec. 6.3.3. A(μR = 0) = 1.
-/// `pattern/muR` holds for every emission line.
+/// `pattern/muR` holds for every emission line without a [`LineAbsorption`].
 #[derive(Debug)]
 pub struct Capillary {
     mu_r: f64,
+    /// The lines that have one of their own.
+    except: Vec<usize>,
     /// For the last μR asked for.
     table: Mutex<Option<Arc<Cylinder>>>,
 }
@@ -21,7 +23,15 @@ impl Capillary {
     pub fn new(mu_r: f64) -> Self {
         Self {
             mu_r,
+            except: Vec::new(),
             table: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn except(self, lines: Vec<usize>) -> Self {
+        Self {
+            except: lines,
+            ..self
         }
     }
 
@@ -41,20 +51,71 @@ impl Term for Capillary {
     }
 
     fn parameters(&self) -> Vec<Parameter> {
-        vec![Parameter {
-            limits: [0.0, 20.0],
-            intensity_only: true,
-            caution: Some(
-                "pattern/muR is refined: over a limited range of angles it is hardly separable \
-                 from the scale and the displacement parameters; better fix it at a measured value"
-                    .into(),
-            ),
-            ..Parameter::new("pattern/muR", self.mu_r)
-        }]
+        vec![mu_r("pattern/muR", self.mu_r)]
     }
 
     fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
-        Some(self.table(values[0]).at(ray.two_theta))
+        let own = !self.except.contains(&ray.source);
+        own.then(|| self.table(values[0]).at(ray.two_theta))
+    }
+}
+
+fn mu_r(name: &str, default: f64) -> Parameter {
+    Parameter {
+        limits: [0.0, 20.0],
+        intensity_only: true,
+        caution: Some(format!(
+            "{name} is refined: over a limited range of angles it is hardly separable from the \
+             scale and the displacement parameters; better fix it at a measured value"
+        )),
+        ..Parameter::new(name, default)
+    }
+}
+
+/// `pattern/muR2`, the μR of a [`Capillary`] for the second of [`crate::Setup::lines`], `line` = 1,
+/// and so on.
+#[derive(Debug)]
+pub struct LineAbsorption {
+    line: usize,
+    own: Capillary,
+}
+
+impl LineAbsorption {
+    #[must_use]
+    pub fn new(line: usize, mu_r: f64) -> Self {
+        Self {
+            line,
+            own: Capillary::new(mu_r),
+        }
+    }
+
+    /// The lines that have one.
+    pub(crate) fn of(terms: &[Arc<dyn Term>]) -> Vec<usize> {
+        let specs = terms.iter().filter_map(|term| term.spec());
+        specs
+            .filter_map(|spec| match spec {
+                TermSpec::LineAbsorption { line, .. } => Some(line),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl Term for LineAbsorption {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::LineAbsorption {
+            line: self.line,
+            mu_r: self.own.mu_r,
+        })
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let name = format!("pattern/muR{}", self.line + 1);
+        vec![mu_r(&name, self.own.mu_r)]
+    }
+
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        (ray.source == self.line).then(|| self.own.table(values[0]).at(ray.two_theta))
     }
 }
 
@@ -151,6 +212,71 @@ pub(crate) fn transmission(mu_r: f64, two_theta: f64, angles: usize, radii: usiz
     [total, slope]
 }
 
+/// As [`transmission`] for a hollow cylinder of outer radius 1, averaged over its material; what
+/// is within `inner` absorbs nothing.
+pub(crate) fn hollow_transmission(
+    mu_r: f64,
+    two_theta: f64,
+    inner: f64,
+    angles: usize,
+    radii: usize,
+) -> [f64; 2] {
+    let (u, w) = gauss_legendre(angles);
+    let (v, q) = gauss_legendre(radii);
+    let nodes = |u: &[f64], w: &[f64]| -> Vec<[f64; 2]> {
+        let ts = u.iter().map(|u| 0.5 * (1.0 + u));
+        let each = ts.zip(w);
+        each.map(|(t, w)| [t * t * (3.0 - 2.0 * t), 6.0 * t * (1.0 - t) * w])
+            .collect()
+    };
+    let (turns, rings) = (nodes(u, w), nodes(v, q));
+    let area = PI * (1.0 - inner * inner);
+    let (mut total, mut slope) = (0.0, 0.0);
+    for [s, q] in rings {
+        let r = inner + (1.0 - inner) * s;
+        let ring = q * (1.0 - inner) * r / area;
+        // A way through the hollow has |sin| < inner/r; at its edges and where the way out of a
+        // point near the surface grazes it the path has a kink.
+        let shade = (inner / r).asin();
+        let mut ends = [
+            -shade,
+            shade,
+            two_theta + PI - shade,
+            two_theta + PI + shade,
+            FRAC_PI_2,
+            -FRAC_PI_2,
+            two_theta + FRAC_PI_2,
+            two_theta - FRAC_PI_2,
+        ]
+        .map(|angle| angle.rem_euclid(TAU));
+        ends.sort_by(f64::total_cmp);
+        for i in 0..ends.len() {
+            let low = ends[i];
+            let high = ends.get(i + 1).map_or(ends[0] + TAU, |end| *end);
+            for [s, w] in &turns {
+                let phi = low + (high - low) * s;
+                let weight = ring * (high - low) * w;
+                let way = |cos: f64, sin: f64| {
+                    let across = (r * sin).powi(2);
+                    let whole = r * cos + (1.0 - across).sqrt();
+                    let hollow = match cos > 0.0 {
+                        true => 2.0 * (inner * inner - across).max(0.0).sqrt(),
+                        false => 0.0,
+                    };
+                    whole - hollow
+                };
+                let (sin_in, cos_in) = phi.sin_cos();
+                let (sin_out, cos_out) = (phi - two_theta).sin_cos();
+                let path = way(cos_in, sin_in) + way(-cos_out, sin_out);
+                let part = weight * (-mu_r * path).exp();
+                total += part;
+                slope -= path * part;
+            }
+        }
+    }
+    [total, slope]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +316,58 @@ mod tests {
             }
             println!("{mu_r} {worst:.1e}");
             assert!(worst < 1.0e-3);
+        }
+    }
+
+    /// Of points on a fine square grid, with both ways followed in steps.
+    fn counted(mu_r: f64, two_theta: f64, inner: f64) -> f64 {
+        let side = 160;
+        let step = 2.0e-3;
+        let is_solid = |x: f64, y: f64| x.hypot(y) >= inner;
+        let place = |i: i32| (f64::from(i) + 0.5) * 2.0 / f64::from(side) - 1.0;
+        let way = |x: f64, y: f64, [dx, dy]: [f64; 2]| {
+            let mut length = 0.0;
+            let mut s = 0.5 * step;
+            while (x + s * dx).hypot(y + s * dy) < 1.0 {
+                length += if is_solid(x + s * dx, y + s * dy) {
+                    step
+                } else {
+                    0.0
+                };
+                s += step;
+            }
+            length
+        };
+        let (mut total, mut count) = (0.0, 0.0);
+        for (i, j) in (0..side).flat_map(|i| (0..side).map(move |j| (i, j))) {
+            let (x, y) = (place(i), place(j));
+            if x.hypot(y) < 1.0 && is_solid(x, y) {
+                let out = [two_theta.cos(), two_theta.sin()];
+                total += (-mu_r * (way(x, y, [-1.0, 0.0]) + way(x, y, out))).exp();
+                count += 1.0;
+            }
+        }
+        total / count
+    }
+
+    #[test]
+    fn a_hollow_cylinder_transmits_what_the_integral_says() {
+        for two_theta in [0.4, 1.6, 2.8_f64] {
+            for mu_r in [0.0, 0.7, 5.0, 19.0] {
+                let [full, _] = transmission(mu_r, two_theta, 24, 32);
+                let [none, _] = hollow_transmission(mu_r, two_theta, 0.0, 24, 32);
+                assert!((none / full - 1.0).abs() < 1.0e-5, "{none} {full}");
+                for inner in [0.02, 0.6, 0.95] {
+                    let [own, _] = hollow_transmission(mu_r, two_theta, inner, 24, 32);
+                    let [finer, _] = hollow_transmission(mu_r, two_theta, inner, 90, 90);
+                    assert!((own / finer - 1.0).abs() < 1.0e-4, "{own} {finer} {inner}");
+                }
+            }
+            for (mu_r, inner) in [(0.7, 0.6), (3.0, 0.4)] {
+                let [own, _] = hollow_transmission(mu_r, two_theta, inner, 24, 32);
+                let other = counted(mu_r, two_theta, inner);
+                assert!((own / other - 1.0).abs() < 1.0e-2, "{own} {other}");
+            }
         }
     }
 

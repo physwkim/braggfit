@@ -364,7 +364,8 @@ fn a_crystal_list_recovers_the_harmonics_of_a_shell() {
         Shell {
             radius: 3.5,
             order: 10,
-        },
+        }
+        .into(),
     );
     own.phases = vec![phase];
     recovers_from_a_file(
@@ -911,6 +912,38 @@ fn weak_intensities_are_left_out_and_the_others_keep_their_numbers() {
         own.min_over_sigma = Some(f64::NAN);
     }));
     assert!(said.contains("has to be a number"), "{said}");
+}
+
+#[test]
+fn a_sigma_of_zero_is_none() {
+    let of = |text, least| {
+        taken(text, IntensityFormat::Columns, |own| {
+            own.min_over_sigma = least;
+        })
+    };
+    let (list, data) = of("1 2 0 5 0\n0 2 1 2 1\n1 1 2 7 2\n", None).unwrap();
+    assert_eq!(list.observations.len(), 3);
+    assert_eq!(data.two_theta, [2.0, 3.0]);
+    assert_eq!(data.sigma, Some(vec![1.0, 2.0]));
+
+    let none = "1 2 0 5 0\n0 2 1 2 0\n";
+    let (_, data) = of(none, None).unwrap();
+    assert_eq!((data.intensity, data.sigma), (vec![5.0, 2.0], None));
+    let said = reason(of(none, Some(3.0)));
+    assert!(said.contains("needs a file with σ"), "{said}");
+}
+
+#[test]
+fn a_list_without_sigma_is_refined_with_equal_weights() {
+    let (mut experiment, params, truths) = prepared(Experiment::from(twinned()));
+    let setup = &mut experiment.patterns[0].setup;
+    Arc::make_mut(&mut setup.data).sigma = None;
+    setup.weighting = Some(Weighting::Unit);
+    let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
+    for (name, truth, off) in &truths {
+        let left = fitted(&outcome, name).value - truth;
+        assert!(left.abs() < 1.0e-3 * off.abs(), "{name}: {left}");
+    }
 }
 
 #[test]

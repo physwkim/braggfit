@@ -5,8 +5,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use hrpd_engine::{
     Amount, Anomalous, Coordination, FormFactor, Formula, Line, Listed, Listing, MapKind, Params,
-    PeakShape, Radiation, Sampling, ScatteringLength, Shell, Soft, State, Synthesis, TermSpec,
-    Valences, Weighting,
+    PeakShape, Radiation, Sampling, ScatteringLength, Soft, State, Synthesis, TermSpec, Valences,
+    Weighting,
 };
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
@@ -485,8 +485,29 @@ struct SetModel {
     /// uiso of all atoms freed with it. `line_wavelength` gives the second line or a later one a
     /// wavelength of its own (`line` 1 is `pattern/wavelength2`), which stays where
     /// `pattern/wavelength` moves the others, and `line_ratio` its intensity over that of the first
-    /// line, `pattern/ratio2`, in place of the ratio of their weights. `smallest_spacing` leaves the reflections of a phase
-    /// with a spacing below `d` (Å) out of this pattern. `single` with `of_axis` true has its shift and
+    /// line, `pattern/ratio2`, in place of the ratio of their weights, and `line_absorption` its own μR
+    /// in the `capillary`, `pattern/muR2`. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
+    /// beam `incidence` degrees to its surface), `transmission` (`mu_t` attenuation lengths thick,
+    /// `incidence` null where the scattering vector stays in the plate) and `film` (layers of
+    /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. `variable_slit`
+    /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
+    /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
+    /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ. `phase_shift` moves the lines of one
+    /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees.
+    /// `texture_mixture` has several directions of preferred orientation side by side, with a
+    /// `density` that is `march` (`coefficient` r) or `exponential` (exp(G α²), G < 0 for platelets
+    /// on a plate): `<phase>/pole1`, …, and the shares `<phase>/pole_share1`, …; what the shares leave
+    /// is `rest` or, where that is null, lies at random. Its `axis` and that of `march` and
+    /// `harmonics` is `scattering_vector`, `spindle` or `beam`, for an anvil cell pressed along the
+    /// beam. `oriented` leaves of a phase only the reflections parallel to `direction`.
+    /// `hkl_factors` multiplies the intensities of the reflections in a list and of their
+    /// equivalents, for a texture that was measured on its own; `hkl` is not whole for a satellite.
+    /// `turbostratic` is for layers lying on each other at random: the cell is `layers` layer
+    /// spacings long along `stacking` (`a`, `b` or `c`) and holds one layer. Give the phase widths
+    /// above the steps of its rods.
+    /// `smallest_spacing` leaves the reflections of a phase
+    /// with a spacing below `d` (Å) out of this pattern, and `smallest_magnetic_spacing` only what
+    /// its moments scatter there. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and
     /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. A `form` of `correlated_strain`
@@ -494,7 +515,7 @@ struct SetModel {
     /// the component, with the symmetry of the phase. The parts of `directed_strain` add their
     /// variances of Δd/d, `strain_variance1`, …, by the angle φ to a lattice vector (`stretch`
     /// cos⁴ φ, `cosine` cos² φ), `uniform` or by the indices as in LaNi5 (`l4`, `h2k2_k2l2`,
-    /// `h2k2`); of `strain`, `correlated_strain` and `directed_strain` a phase takes one. `time_of_flight` makes the
+    /// `h2k2_plus_k2l2_over_n2`, `h2k2`); of `strain`, `correlated_strain` and `directed_strain` a phase takes one. `time_of_flight` makes the
     /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,
     /// excluded regions, bins, background points and plots are then times in µs. A pattern of
     /// angles gets one with its data, by load_data. `energy_dispersive` is the X-ray detector at the
@@ -525,10 +546,12 @@ struct SetModel {
     /// [real, imaginary]; an atom left out has that of the table. For neutrons only.
     scattering_lengths: Option<BTreeMap<String, Value>>,
     /// Replaces all atoms of the phase, in every pattern that has it, that are spread over a sphere
-    /// about their site, by label:
-    /// the start of `radius` (Å) and the highest `order` of the harmonics of the density on it.
-    /// Adds <phase>/<atom>/radius and the shell_… that the symmetry of the site allows; the
-    /// occupancy is then the number of atoms on the sphere.
+    /// about their site or evenly through a body, by label:
+    /// the start of `radius` (Å) and the highest `order` of the harmonics of the density on it,
+    /// or a `ball`, an `ellipsoid` or a `cylinder` with semi-axes in Å, `z` and `x` being the
+    /// lattice vectors along its last axis and towards its first.
+    /// Adds <phase>/<atom>/radius and the shell_… that the symmetry of the site allows, or
+    /// radius_1 to radius_3 and length; the occupancy is then the number of atoms in it.
     shells: Option<BTreeMap<String, Value>>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
@@ -540,6 +563,14 @@ struct SetModel {
     /// fit does, and those of the other phases from their structure: for an impurity with a known
     /// cell and unknown atoms. There are no weight fractions then.
     lebail: Option<bool>,
+    /// What an extraction of the intensities of the phase leaves as it is and how it divides
+    /// overlaps, in place of what was said before; {} takes every intensity from the data. Any of
+    /// `region` [low, high] on the axis of the pattern: only reflections there are taken from the
+    /// data; `only` "main" or "satellites"; `held`, areas that stay as given,
+    /// [{"hkl": [1, 0, 0], "area": 25.5}], with those of all equivalents in one; reflections outside
+    /// `region` or `only` and not among `held` have none; `overlap` {"within": 0.3, "spread": 1.4}:
+    /// neighbours nearer than 0.3 FWHM have |F|² that are alike within 1.4 times their mean.
+    extraction: Option<Value>,
     /// Replaces the particle diameters (µm) of the pattern, by phase: {"A": 28.0, "B": 5.0}. They
     /// correct the weight fractions of a mixture for microabsorption and change no fit; give every
     /// phase one, or an empty object for no correction. Not for neutrons.
@@ -2017,7 +2048,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections, detector of times of flight or energies), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, atoms spread over a sphere (molecules that turn), f′ and f″, own widths, magnetic structure or modulation (waves, satellites) of a phase; restraints and rigid bodies. New parameters start fixed."
+        description = "Choose the peak shape of a pattern or of one phase, its axial divergence, goniometer radius, sampling (step scan or bins), corrections (absorption, extinction, texture, strain, size, shifts, wavelength, single reflections, detector of times of flight or energies), resolution file, background, weighting, weight, iteration limit, radiation or particle sizes for microabsorption; the symmetry, fixed intensities, scattering curves, scattering lengths, atoms spread over a sphere (molecules that turn), f′ and f″, own widths, intensities from the data, magnetic structure or modulation (waves, satellites) of a phase; restraints and rigid bodies. New parameters start fixed."
     )]
     async fn set_model(
         &self,
@@ -2034,13 +2065,14 @@ impl Server {
                 || asked.anomalous.is_some()
                 || asked.own_widths.is_some()
                 || asked.lebail.is_some()
+                || asked.extraction.is_some()
                 || asked.magnetic.is_some()
                 || asked.modulated.is_some();
             if asked.phase.is_some() && asked.shape.is_none() && !of_phase {
                 return Err(
                     "`phase` needs `shape`, `symmetry`, `intensities`, `form_factors`, \
-                     `scattering_lengths`, `shells`, `anomalous`, `own_widths`, `lebail`, `magnetic` or \
-                     `modulated`"
+                     `scattering_lengths`, `shells`, `anomalous`, `own_widths`, `lebail`, \
+                     `extraction`, `magnetic` or `modulated`"
                         .into(),
                 );
             }
@@ -2306,7 +2338,7 @@ impl Server {
                 }
                 if let Some(asked) = asked.shells {
                     let read = asked.into_iter().map(|(label, shell)| {
-                        let shell = serde_json::from_value::<Shell>(shell);
+                        let shell = serde_json::from_value::<hrpd_engine::Cloud>(shell);
                         let shell = shell.map_err(|error| format!("shells: {label}: {error}"));
                         shell.map(|shell| (label, shell))
                     });
@@ -2343,6 +2375,14 @@ impl Server {
                         pattern: pattern.clone(),
                         phase: phase.clone(),
                         own_widths,
+                    });
+                }
+                if let Some(extraction) = asked.extraction {
+                    let extraction = serde_json::from_value(extraction);
+                    commands.push(Command::SetExtraction {
+                        pattern: pattern.clone(),
+                        phase: phase.clone(),
+                        extraction: extraction.map_err(|error| format!("extraction: {error}"))?,
                     });
                 }
                 if let Some(lebail) = asked.lebail {

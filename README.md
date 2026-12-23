@@ -173,6 +173,24 @@ low angles by Suortti (1972); `roughness = { c = 0.8, tau = 0.02 }` adds `patter
 the loss c (τ/sin θ)(1 − τ/sin θ) by Pitschke, Hermann and Mattern (1993), whose constant P₀ goes into the scale
 (times 1 − P₀) and c (divided by it). Without either the surface is smooth.
 
+A flat specimen can also be one of these, each the whole absorption of its pattern:
+
+```toml
+[specimen.fixed_incidence]                   # opaque, the beam fixed at 5° to the surface
+incidence = 5
+[specimen.transmission]                      # pattern/mu_t; the scattering vector stays in the plate,
+mu_t = 0.5                                   # or with incidence = 80 the beam is fixed at 80° to it
+[specimen.film]                              # single phases from the surface down: ZnO/mu_t, Si/mu_t
+layers = [{ phase = "ZnO", mu_t = 0.2 }, { phase = "Si", mu_t = 3 }]
+```
+
+`mu_t` counts attenuation lengths. These keys of `[instrument]` go with any of them: `variable_slit = true` for a slit that
+keeps the illuminated length (sin θ), `overflow_below = 20` for a plate shorter than the beam below that 2θ,
+`lorentz = "corrected"` for data already corrected for the Lorentz and polarization factors or `"in_plane"` for
+1/sin 2θ, and `intensity_curve = { points = [[10, 1], [90, 0.9]] }`, a factor over 2θ, or with `polynomial = [c₁, c₂, …]`
+or `maxwellian = [c₁, c₂, c₃, …]`, c₁ + c₂ exp(−c₃/x²)/x⁵ + c₄ exp(−c₅x²) + …. `mu_r = 0.4` under the second
+`[[instrument.line]]` or a later one gives that line its own absorption in the capillary, as `pattern/muR2` and so on.
+
 The peak shape is that of Thompson, Cox and Hastings, with the axial divergence of `axial`. Under `[instrument]`,
 `shape = { name = "pearson_vii", m = [2.0, 0, 0] }` takes another one; under `[[phase]]` it is that of one phase,
 and `shapes.<phase> = { … }` under `[[pattern]]` that of one phase in one pattern. The values are starting values of
@@ -212,6 +230,28 @@ exactly 1: `axial` and `asymmetry_1` describe nearly the same tail, so refine bo
 about the surface normal with `[specimen.plate]`, about the capillary axis with `[specimen.capillary]`. So r < 1
 means platelets lying flat on a plate, while platelets along a capillary wall have r > 1. `axis = "scattering_vector"`
 or `"spindle"` in `march` chooses the axis itself, whatever the specimen: FullProf always takes the scattering vector.
+`axis = "beam"` is for a powder pressed along the beam, as in an anvil cell.
+
+```toml
+# several directions side by side: PbSO4/pole1, PbSO4/pole2, … and PbSO4/pole_share1, …
+texture = { density = "march", parts = [{ direction = [0, 0, 1], coefficient = 0.8, share = 0.6 }], rest = { direction = [1, 0, 0], coefficient = 1.0 } }
+oriented = [0, 0, 1]       # leaves only the reflections of these planes
+```
+
+What the shares leave belongs to `rest`, and without it lies at random. `density = "exponential"` takes G of exp(G α²) as
+the coefficient, α in radians from the axis and G < 0 for platelets on a plate; it is divided by its mean over all
+directions, so that it does not change the scale.
+
+`reflection_factors = { name = "known.hkl" }` in `[data]` multiplies the intensities of single reflections of a phase, for a texture that was measured on its
+own or any other known correction. Each line has h, k, l and the factor, and counts for all equivalents; the indices of a
+satellite are not whole. `{ name = [[0, 0, 1, 0.8]] }` gives them in place. Reflections that are not in the
+list keep their intensity, and a warning names them.
+
+`turbostratic = { stacking = "c", layers = 15 }` is for layers that lie on each other at random, as in smectites (Ufer et
+al. 2004). The cell of the phase is then 15 layer spacings long along c and holds the atoms of one layer, whose rods are
+summed at the points l/15. Of the reflections 0 0 l only the orders of the spacing are left, as strong as in the ordered
+crystal. Give the phase widths above the distance between two points of a rod, about λ/(c cos θ), or a longer cell;
+otherwise the points show as ripples. The scale and the weight fraction are those of one layer to a cell.
 
 These keys of `[[phase]]` broaden, shift and weigh reflections by their direction:
 
@@ -224,6 +264,7 @@ shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
 b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
+own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees
 ```
 
 `b_overall` comes on top of the displacements of the atoms, is one parameter for each pattern (`<pattern>/PbSO4/b_overall`
@@ -251,7 +292,8 @@ still give a reflection a negative variance; that is an error too, and a fit sta
 `directed_strain` adds up parts with a direction each. `<phase>/strain_variance1`, `strain_variance2`, … are variances of
 Δd/d in units of 10⁻⁸, not below 0, times the factor of the `law`: `{ stretch = [1, 1, 0] }`, a spread of the length
 along a lattice vector, has cos⁴ φ of the angle φ to it, `{ cosine = [0, 0, 1] }` cos² φ, `"uniform"` 1. `"l4"`,
-`"h2k2_k2l2"` and `"h2k2"` have l⁴, h²k² + k²l² and h²k² over h² + k² + l², as FullProf's strain model 9 for LaNi₅.
+`"h2k2_k2l2"` and `"h2k2"` have l⁴, h²k² + k²l² and h²k² over N² with N = h² + k² + l², meant for LaNi₅;
+`"h2k2_plus_k2l2_over_n2"` is h²k² + k²l²/N², the third part as FullProf's strain model 9 has it.
 Factors are means over the equivalent reflections, so that two diagonals the symmetry exchanges are one part. A phase
 takes one of `strain`, `correlated_strain` and `directed_strain`.
 
@@ -286,7 +328,8 @@ and kept to the site symmetry; a CIF that gives Uani or Bani does so by itself. 
 definite is reported.
 
 `symmetry = ["C", "-x,-y,-z", "x,-y,z+1/2"]` under `[[phase]]` gives the phase the smallest space group with these
-operations and lattices in place of that of the CIF, for settings without a symbol.
+operations and lattices in place of that of the CIF, for settings without a symbol. Any axes will do, such as those of
+a primitive cell or with a mirror `z,y,x`: the first constants of the cell are then parameters and the others follow.
 
 `intensities = { path = "h.int", amount = "area" }` under `[[phase]]` puts the reflections of a file in the place of its
 atoms, so that only scale, cell and profile are refined: two title lines, then h k l multiplicity value. `amount` is
@@ -299,6 +342,13 @@ other phases from their structure: for an impurity whose cell is known and whose
 moments cannot be refined then, and the mixture has no weight fractions. The phase may have satellites or a magnetic
 group; `moments = { atoms = [] }` gives a wave vector without moments, in this case for X-rays as well. Such a wave
 vector is one of the centred lattice of the phase, unless `operations` give a centring translation another sign.
+
+`extraction` beside it, or in the file of `hrpd lebail`, says which of these intensities the data give, as the options of a
+Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "known.hkl", overlap = { within = 0.3, spread
+= 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"` or `"satellites"`, which magnetic ones are) keep
+the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
+`held` stays as it is everywhere. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
+their mean, the spread that chance gives without a centre of symmetry; the data still overrule it.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,
 cell, positions, occupancies and displacements:
@@ -366,6 +416,8 @@ coefficients of the form factor and the name of its ion, not the table. `magneti
 `[phase.modulated]`, adds `<phase>/satellite_size1`, `…2`: 1000/D (Å⁻¹) of the length D over which a wave keeps its
 phase, one for each k or for each harmonic, which broadens the satellites alone.
 In the window and in `set_model` these are the corrections `magnetic_lines` and `satellite_size`.
+`smallest_magnetic_d`, under `[data]` like `smallest_d`, leaves out only what the moments scatter below it, with
+`[phase.magnetic]`; its correction is `smallest_magnetic_spacing`.
 
 A magnetic refinement starts from a nuclear one whose scale, cell and widths have converged. The scale stays free: the
 moment is measured against it. No table of magnetic form factors is shipped, because its licence is not settled;
@@ -468,7 +520,8 @@ fit does not converge; a fit that ends before they are used says so. A point or 
 is named with its values in every result.
 
 Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ², and `shelx` also takes `c`, `d`, `e`
-and `f` of WGHT. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
+and `f` of WGHT. A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the
+reflection is left out. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
 R(F) of each list. The wavelength is that of the file unless `[instrument]` has one.
 X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
@@ -486,7 +539,12 @@ s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spl
 `shells = { C1 = { radius = 3.55, order = 10 } }` spreads an atom over a sphere about its site, as in a molecule that turns;
 its occupancy is then the number of atoms on the sphere. `<phase>/C1/radius` can be refined, and with an `order` above 0 the
 coefficients `shell_…` of those harmonics of the density up to it that the symmetry of the site allows. Their mean square
-over the sphere is 1. It works for X-rays and neutrons, not in a magnetic or modulated structure.
+over the sphere is 1. It works for X-rays and neutrons, beside
+moments and waves too; an atom with a moment of its own cannot be one. `C1 = { ball = { radius = 3.5 } }`,
+`{ ellipsoid = { radii = [3, 4, 5], z = [0, 0, 1], x = [1, 0, 0] } }` and
+`{ cylinder = { radii = [3, 4], length = 10, z = …, x = … } }` fill a body evenly instead: `radius_1` to `radius_3` are its
+semi-axes and `z` and `x` the lattice vectors along its last axis and towards its first. A body of lower symmetry than its
+site lies in every way the site allows, in equal parts.
 
 What is known beforehand goes in as further observations, each with its own uncertainty:
 
@@ -630,6 +688,10 @@ spectrum = { file = "vanadium.dat" }          # of data not divided by it; or { 
 absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, exponential
 ```
 
+`absorption` is also `{ exponential = { coefficient } }` for exp(−Aλ²), `{ exponential_linear = { coefficient } }` for
+exp(−Aλ), A being `pattern/absorption`, and `{ annulus = { mu_r, per_angstrom, inner } }` for a hollow cylinder whose inner
+radius is `inner` times the outer one R of μR.
+
 The time is zero + difC d + difA d² + difB/d, the Gaussian variance sigma0 + sigma1 d² + sigma2 d⁴ +
 sigma_over_d2/d² + sigma_times_d d and the Lorentzian FWHM gamma0 + gamma1 d + gamma2 d², all under `pattern/`. The sigmaQ of files
 before version 31 is sigma_over_d2. The pulse rises with alpha0 + alpha1/d + alphaQ/√d and falls with beta0 + beta1/d⁴ +
@@ -739,11 +801,16 @@ limits = { "A/so4/theta" = [0, 90] }
 options = { runs = 10, seed = 1, cycles = 400 }   # also threads, cooling, temperatures, contact_weight, same_within
 overlap = { within = 0.7, error = 0.03 }      # widths below which reflections count as one; relative error added
 intensities = "list.int"                      # in place of those of the pattern
+# profile = true                              # compares every point of the pattern; without the two lines above
 [[search.contacts]]
 nearest = { atom = "S", to = ["O1", "O2"], number = 4, distance = 1.47, sigma = 0.05 }
 [[search.contacts]]
 apart = { atoms = ["Pb", "Pb"], least = 3.5, sigma = 0.1 }
 ```
+
+With `profile = true` a structure is compared with every point of the pattern in place of the intensities, while the
+background, the peak shapes and the other phases stay as the Le Bail fit left them. That is slower, but nothing is grouped or
+left out where reflections overlap. The misfit is then χ² of the profile over that without the phase.
 
 A pattern that is a list of a crystal needs no Le Bail fit: its intensities are taken as they are, with twins and λ/2
 but without extinction. One of a powder is not taken, and a pattern beside a list cannot be fitted by Le Bail; both need

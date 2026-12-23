@@ -175,6 +175,11 @@ fn what_needs_a_phase_is_refused_in_words() {
             phase: phase(),
             shells: BTreeMap::new(),
         },
+        Command::SetExtraction {
+            pattern: pattern(),
+            phase: phase(),
+            extraction: hrpd_engine::Extraction::default(),
+        },
         Command::SetMagnetic {
             phase: phase(),
             magnetic: None,
