@@ -9,9 +9,11 @@ const PULSES: [PulseShape; 3] = [
 
 /// Values that all have an effect at the d-spacing of [`ray`].
 fn values(pulse: PulseShape, absorption: &[f64]) -> Vec<f64> {
-    let mut all = vec![-4.0, 5000.0, 3.0, 2.0, 5.0, 40.0, 2.0, 4.0, 1.0, 3.0, 0.5];
+    let mut all = vec![
+        -4.0, 5000.0, 3.0, 2.0, 5.0, 40.0, 2.0, 4.0, 6.0, 1.0, 3.0, 0.5,
+    ];
     all.extend_from_slice(match pulse {
-        PulseShape::BackToBack => &[0.1, 0.4, 0.03, 0.05, 0.02],
+        PulseShape::BackToBack => &[0.1, 0.4, 0.2, 0.03, 0.05, 0.02],
         PulseShape::IkedaCarpenter => &[1.0, 2.0, 30.0, 50.0],
         PulseShape::Crossover => &[
             7.0, 4900.0, 0.7, 1.5, 0.5, 2.0, 9.0, 1.0, 1.0, 10.0, 60.0, 5.0,
@@ -59,7 +61,7 @@ fn times_widths_and_tails_match_finite_differences() {
 fn a_width_cut_at_zero_has_no_slope() {
     let bank = Bank::new(&bank(PulseShape::BackToBack)).unwrap();
     let mut values = values(PulseShape::BackToBack, &[]);
-    values[SIGMA..PULSE].copy_from_slice(&[-9.0, 9.0, 0.0, 0.0, -2.0, 2.0, 0.0]);
+    values[SIGMA..PULSE].copy_from_slice(&[-9.0, 9.0, 0.0, 0.0, 0.0, -2.0, 2.0, 0.0]);
     for (d, open) in [(1.1, true), (0.9, false)] {
         let ray = ray(&bank, d);
         check_at("variance", &ray, &values, &|ray, v| {

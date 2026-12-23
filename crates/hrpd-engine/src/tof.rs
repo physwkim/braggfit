@@ -28,8 +28,8 @@ pub(crate) const FALL: f64 = 12.0;
 #[serde(rename_all = "snake_case")]
 pub enum PulseShape {
     /// Back-to-back exponentials, Von Dreele, Jorgensen & Windsor, J. Appl. Cryst. 15 (1982) 581:
-    /// rise α = alpha0 + alpha1/d, fall β = beta0 + beta1/d⁴ + betaQ/d². The last term as in
-    /// FullProf, whose manual gives none for its alphQ.
+    /// rise α = alpha0 + alpha1/d + alphaQ/√d, fall β = beta0 + beta1/d⁴ + betaQ/d². The terms
+    /// with Q as in FullProf.
     BackToBack,
     /// Ikeda & Carpenter, Nucl. Instrum. Methods A 239 (1985) 536: 1/α = alpha0 + alpha1 λ,
     /// 1/β = beta0 (µs), slow share R = exp(-81.799/(kappa λ²)).
@@ -71,9 +71,10 @@ pub enum BeamAbsorption {
 /// then times (µs), and the only one of [`Setup::lines`] is not used.
 ///
 /// Position t = zero + difC d + difA d² + difB/d; Gaussian variance sigma0 + sigma1 d² +
-/// sigma2 d⁴ + sigmaQ/d² (µs²; the last of Huq et al., J. Appl. Cryst. 52 (2019) 1189, eq. (7))
-/// and Lorentzian FWHM gamma0 + gamma1 d + gamma2 d² (µs), to which size and strain add
-/// Δt = difC Δd; all these under `pattern/`.
+/// sigma2 d⁴ + sigma_over_d2/d² + sigma_times_d d (µs²; the fourth of Huq et al., J. Appl. Cryst.
+/// 52 (2019) 1189, eq. (7), the fifth the Sigma-Q of FullProf) and Lorentzian FWHM gamma0 +
+/// gamma1 d + gamma2 d² (µs), to which size and strain add Δt = difC Δd; all these under
+/// `pattern/`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimeOfFlight {
     /// Scattering angle of the bank (degrees).
@@ -319,8 +320,8 @@ pub struct Bank {
 /// Positions among the parameters: the time, the variance, the Lorentzian width, then those of
 /// the pulse, then those of the absorption.
 const SIGMA: usize = 4;
-const GAMMA: usize = 8;
-const PULSE: usize = 11;
+const GAMMA: usize = 9;
+const PULSE: usize = 12;
 
 impl Bank {
     /// # Errors
@@ -479,6 +480,7 @@ impl Bank {
             PulseShape::BackToBack => named(&[
                 ("alpha0", 0.0),
                 ("alpha1", 1.0),
+                ("alphaQ", 0.0),
                 ("beta0", 0.03),
                 ("beta1", 0.01),
                 ("betaQ", 0.0),
@@ -581,7 +583,8 @@ impl Term for Bank {
             Parameter::new("pattern/sigma0", 0.0),
             Parameter::new("pattern/sigma1", sigma1),
             Parameter::new("pattern/sigma2", 0.0),
-            Parameter::new("pattern/sigmaQ", 0.0),
+            Parameter::new("pattern/sigma_over_d2", 0.0),
+            Parameter::new("pattern/sigma_times_d", 0.0),
             Parameter::new("pattern/gamma0", 0.0),
             Parameter::new("pattern/gamma1", 0.0),
             Parameter::new("pattern/gamma2", 0.0),
@@ -636,11 +639,11 @@ impl Term for Bank {
             let d = low * (high / low).powf(f64::from(i) / f64::from(INTERVALS));
             let square = d * d;
             add(
-                "Gaussian variance (sigma0, sigma1, sigma2, sigmaQ)",
+                "Gaussian variance (sigma0, sigma1, sigma2, sigma_over_d2, sigma_times_d)",
                 d,
                 1.0e-9,
                 SIGMA,
-                &[1.0, square, square * square, 1.0 / square],
+                &[1.0, square, square * square, 1.0 / square, d],
             );
             add(
                 "Lorentzian width (gamma0, gamma1, gamma2)",
@@ -649,16 +652,18 @@ impl Term for Bank {
                 GAMMA,
                 &[1.0, d, square],
             );
+            if self.spec.pulse == PulseShape::BackToBack {
+                let rise = "rate of rise (alpha0, alpha1, alphaQ)";
+                add(rise, d, 0.0, PULSE, &[1.0, 1.0 / d, d.powf(-0.5)]);
+                let fall = "rate of fall (beta0, beta1, betaQ)";
+                add(fall, d, 0.0, PULSE + 3, &[1.0, d.powi(-4), d.powi(-2)]);
+            }
         }
         for d in [low, high] {
-            let rate = "rate of rise (alpha0, alpha1)";
             match self.spec.pulse {
-                PulseShape::BackToBack => {
-                    add(rate, d, 0.0, PULSE, &[1.0, 1.0 / d]);
-                    let fall = "rate of fall (beta0, beta1, betaQ)";
-                    add(fall, d, 0.0, PULSE + 2, &[1.0, d.powi(-4), d.powi(-2)]);
-                }
+                PulseShape::BackToBack => {}
                 PulseShape::IkedaCarpenter => {
+                    let rate = "rate of rise (alpha0, alpha1)";
                     add(rate, d, 0.0, PULSE, &[1.0, self.wavelength(d)]);
                 }
                 PulseShape::Crossover => {
@@ -712,8 +717,8 @@ impl Term for Bank {
         Some(Widths {
             variance: sum(
                 SIGMA,
-                &[1.0, d * d, d.powi(4), d.powi(-2)],
-                &[0.0, 2.0, 4.0, -2.0],
+                &[1.0, d * d, d.powi(4), d.powi(-2), d],
+                &[0.0, 2.0, 4.0, -2.0, 1.0],
             ),
             lorentzian: sum(GAMMA, &[1.0, d, d * d], &[0.0, 1.0, 2.0]),
         })
@@ -736,8 +741,8 @@ impl Term for Bank {
         let none = Effect::constant(0.0, values.len());
         Some(match self.spec.pulse {
             PulseShape::BackToBack => Tails {
-                rise: linear(0, &[1.0, 1.0 / d], &[0.0, -1.0]),
-                fall: linear(2, &[1.0, d.powi(-4), d.powi(-2)], &[0.0, -4.0, -2.0]),
+                rise: linear(0, &[1.0, 1.0 / d, d.powf(-0.5)], &[0.0, -1.0, -0.5]),
+                fall: linear(3, &[1.0, d.powi(-4), d.powi(-2)], &[0.0, -4.0, -2.0]),
                 share: none,
             },
             PulseShape::IkedaCarpenter => {

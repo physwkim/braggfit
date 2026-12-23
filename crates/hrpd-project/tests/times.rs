@@ -5,10 +5,10 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use hrpd_engine::{
-    Experiment, Line, Member, PulseShape, Radiation, Sampling, State, TermSpec, TextureAxis,
-    TimeOfFlight,
+    Experiment, Formula, Line, Member, PulseShape, Radiation, Sampling, State, TermSpec,
+    TextureAxis, TimeOfFlight,
 };
-use hrpd_project::{Command, Method, Project, Snapshot};
+use hrpd_project::{Command, Method, Project, Snapshot, VERSION};
 
 use common::{project, refine, setup, sqrt};
 
@@ -238,4 +238,32 @@ fn another_pulse_goes_with_single_reflections_in_times() {
         project.execute(terms(pulse)).unwrap();
         calculates(&project.snapshot());
     }
+}
+
+#[test]
+fn an_older_file_keeps_a_width_under_its_new_name() {
+    let project = project(50);
+    let path = write("renamed", 10.0);
+    project
+        .execute(load("pattern", &path, Some(bank(5000.0))))
+        .unwrap();
+    set(&project, "pattern/sigma_over_d2", 0.3);
+    let tie = Formula::parse("{pattern/sigma_over_d2} * 2").unwrap();
+    let tie = Command::SetState {
+        name: "pattern/sigma0".into(),
+        state: State::Tied(tie),
+    };
+    project.execute(tie).unwrap();
+    let file = path.with_extension("json");
+    let save = Command::Save { path: file.clone() };
+    project.execute(save).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let version = |number| format!("\"format_version\":{number},");
+    let old = text
+        .replacen(&version(VERSION), &version(30), 1)
+        .replace("sigma_over_d2", "sigmaQ");
+    assert_ne!(old, text);
+    std::fs::write(&file, old).unwrap();
+    let opened = Project::open(&file).unwrap().snapshot();
+    assert_eq!(opened.params, project.snapshot().params);
 }

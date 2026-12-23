@@ -24,7 +24,7 @@ use crate::nexus::{self, Data, Group};
 use crate::{Author, Fit, Origin, ProjectError, Snapshot, container, results};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 30;
+pub const VERSION: u32 = 31;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -369,7 +369,7 @@ fn load_member(
     })
 }
 
-fn check(header: Result<Header, serde_json::Error>) -> Result<(), String> {
+fn check(header: Result<Header, serde_json::Error>) -> Result<u32, String> {
     let header = header.map_err(|error| format!("this is not a project file ({error})"))?;
     if header.format != FORMAT {
         return Err(format!("this is a {} file, not a project", header.format));
@@ -381,17 +381,28 @@ fn check(header: Result<Header, serde_json::Error>) -> Result<(), String> {
             header.format_version
         ));
     }
-    Ok(())
+    Ok(header.format_version)
 }
 
 fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
-    check(serde_json::from_str(text))?;
+    let version = check(serde_json::from_str(text))?;
+    let renamed = (28..31).contains(&version).then(|| renamed(text));
+    let text = renamed.as_deref().unwrap_or(text);
     build(serde_json::from_str(text).map_err(|error| error.to_string())?)
+}
+
+/// Versions 28 to 30 had another name for this width. A name ends with its string or, in the
+/// formula of a tie, with a brace.
+fn renamed(text: &str) -> String {
+    text.replace("/sigmaQ\"", "/sigma_over_d2\"")
+        .replace("/sigmaQ}", "/sigma_over_d2}")
 }
 
 fn load_hdf5(path: &Path) -> Result<Vec<Arc<Snapshot>>, String> {
     let saved = container::read(path)?;
-    check(Header::deserialize(&saved))?;
+    if (28..31).contains(&check(Header::deserialize(&saved))?) {
+        return load(&saved.to_string());
+    }
     build(serde_json::from_value(saved).map_err(|error| error.to_string())?)
 }
 
@@ -451,9 +462,14 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
     let mut history = Vec::new();
     for (revision, mut snapshot) in saved.history.into_iter().enumerate() {
         let (experiment, cuts, needed) = at(&experiments, snapshot.experiment, "experiment")?;
-        if saved.format_version < 28 {
-            let since = |name: &str| name.ends_with("/sigmaQ") || name.ends_with("/betaQ");
-            for (name, param) in needed.iter().filter(|(name, _)| since(name)) {
+        if saved.format_version < 31 {
+            let added = |name: &str| {
+                let old = saved.format_version < 28;
+                let end = name.rsplit('/').next().unwrap_or(name);
+                matches!(end, "alphaQ" | "sigma_times_d")
+                    || old && matches!(end, "betaQ" | "sigma_over_d2")
+            };
+            for (name, param) in needed.iter().filter(|(name, _)| added(name)) {
                 let params = &mut snapshot.params;
                 params.entry(name.clone()).or_insert_with(|| param.clone());
             }

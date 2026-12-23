@@ -820,6 +820,7 @@ fn can_still_be_read(version: u32) {
     let numbered = |number| format!("\"format_version\":{number},");
     let old = old
         .trim_end()
+        .replace("/sigmaQ", "/sigma_over_d2")
         .replacen(&numbered(version), &numbered(VERSION), 1)
         // The body of version 21 was written with the numbers that its solution started from.
         .replacen(
@@ -829,9 +830,14 @@ fn can_still_be_read(version: u32) {
         );
     // The earlier versions had no such widths of a pulse: they are added as fixed zeros.
     let mut new = new;
-    if version < 28 {
-        for name in ["pattern/sigmaQ", "pattern/betaQ", "two/sigmaQ", "two/betaQ"] {
-            let zero = format!(r#""{name}":{{"value":0.0,"state":"fixed"}},"#);
+    for (since, name) in [
+        (28, "sigma_over_d2"),
+        (28, "betaQ"),
+        (31, "sigma_times_d"),
+        (31, "alphaQ"),
+    ] {
+        for owner in ["pattern", "two"].iter().filter(|_| version < since) {
+            let zero = format!(r#""{owner}/{name}":{{"value":0.0,"state":"fixed"}},"#);
             new = new.replace(&zero, "");
         }
     }
@@ -883,6 +889,7 @@ versions! {
     version_28 28
     version_29 29
     version_30 30
+    version_31 31
 }
 
 #[test]

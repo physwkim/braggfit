@@ -4187,7 +4187,8 @@ mod tests {
             ("sigma0", 50.0),
             ("sigma1", 25.0),
             ("sigma2", 1.0),
-            ("sigmaQ", 30.0),
+            ("sigma_over_d2", 30.0),
+            ("sigma_times_d", 7.0),
             ("gamma0", 1.0),
             ("gamma1", 2.0),
             ("gamma2", 0.3),
@@ -4195,6 +4196,7 @@ mod tests {
             set(&format!("pattern/{name}"), value);
         }
         if pulse == PulseShape::BackToBack {
+            set("pattern/alphaQ", 0.2);
             set("pattern/betaQ", 0.02);
         }
         if pulse == PulseShape::Crossover {
