@@ -428,3 +428,31 @@ fn what_has_no_counterpart_is_refused() {
     assert!(spoilt("Q_coeff", "Q").contains("Q_coeff"));
     assert!(spoilt("MagM0", "Mcos").contains("MagM0"));
 }
+
+#[test]
+fn extracted_satellites_of_a_superspace_group() {
+    let turning = |generators, harmonics| Phase {
+        jbt: 2,
+        generators,
+        harmonics,
+        atoms: String::new(),
+        ..Phase::default()
+    };
+    let made = turning(THREEFOLD, &[1]).conversion();
+    let made = made.unwrap_or_else(|reasons| panic!("{reasons}"));
+    let project: toml::Table = made.files[0].1.parse().unwrap();
+    let phase = &project["phase"][1];
+    assert_eq!(phase["lebail"].as_bool(), Some(true));
+    assert!(phase.get("symmetry").is_none() && phase.get("modulated").is_none());
+    assert_eq!(phase["magnetic"]["nuclear"].as_bool(), Some(true));
+    assert_eq!(numbers(&phase["magnetic"]["waves"][0]), [0.0, 0.0, 0.31]);
+    assert_eq!(free(&project), ["Moments/kz"]);
+    let cif = made.files.iter().find(|(name, _)| name == "Moments.cif");
+    assert!(cif.unwrap().1.contains("'P 3'"));
+
+    let refused = turning(THREEFOLD, &[1, 2]).refusal();
+    assert!(refused.contains("harmonics"), "{refused}");
+    let halved = "generators -y,x-y,z+1/2,t+1/3,+1\n";
+    let refused = turning(halved, &[1]).refusal();
+    assert!(refused.contains("standard setting"), "{refused}");
+}

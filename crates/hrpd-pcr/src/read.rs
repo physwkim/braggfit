@@ -852,7 +852,8 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     };
 
     let is_group = control.isy == 2 && matches!(control.jbt, 10 | -10 | -6);
-    let space_group = if control.jbt.abs() == 7 {
+    let in_superspace = control.jbt.abs() == 7 || control.jbt == 2 && control.isy == 2;
+    let space_group = if in_superspace {
         let (line, words) = lines.mixed("superspace group", 1)?;
         line.at(words[0].to_owned())
     } else if is_group {
@@ -867,12 +868,12 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     } else {
         None
     };
-    let symmetry = if control.isy == 0 || control.jbt.abs() == 7 || is_group {
+    let symmetry = if control.isy == 0 || in_superspace || is_group {
         None
     } else {
         Some(symmetry(lines, &control)?)
     };
-    let mut superspace = if control.jbt.abs() == 7 {
+    let mut superspace = if in_superspace {
         Some(superspace(lines)?)
     } else {
         None
@@ -1000,7 +1001,8 @@ fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
         return Err(row.issue("Isy", reason));
     }
     let moments = matches!(control.jbt, 1 | -1 | 5 | -6 | 7 | -7 | 10 | -10);
-    if control.isy.abs() == 2 && !moments {
+    let in_superspace = control.jbt.abs() == 7 || control.jbt == 2 && control.isy == 2;
+    if control.isy.abs() == 2 && !moments && !in_superspace {
         let reason = format!(
             "{}: this group without moments is not supported",
             control.isy
@@ -1011,7 +1013,7 @@ fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
         let reason = format!("{}: a phase in superspace has 2", control.isy);
         return Err(row.issue("Isy", reason));
     }
-    if control.jbt.abs() == 7 && control.nvk != 1 {
+    if in_superspace && control.nvk != 1 {
         let reason = format!("{}: only one wave in superspace is supported", control.nvk);
         return Err(row.issue("Nvk", reason));
     }
