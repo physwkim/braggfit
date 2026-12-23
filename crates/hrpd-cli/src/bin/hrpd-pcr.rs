@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use hrpd_cli::{eprintln, println};
 use hrpd_pcr::Pcr;
-use hrpd_project::control::{self, Beside, Geometry, Options};
+use hrpd_project::control::{self, Beside, Geometry, Options, Place};
 
 /// Reads FullProf control files (PCR) and converts them.
 #[derive(Parser)]
@@ -85,6 +85,7 @@ fn main() -> ExitCode {
                 data: &data,
                 magnetic_form_factors: magnetic_form_factors.as_deref(),
                 table_with: "--magnetic-form-factors",
+                place: Place::Before,
                 geometry: geometry.map(|given| match given {
                     GeometryName::Plate => Geometry::Plate,
                     GeometryName::Capillary => Geometry::Capillary,

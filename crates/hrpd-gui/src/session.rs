@@ -14,7 +14,7 @@ use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
 use hrpd_project::beside::{self, Seen};
-use hrpd_project::control::{Beside, Options};
+use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
 use hrpd_project::instrument::Given;
 use hrpd_project::notes::lacks_length;
@@ -1027,6 +1027,7 @@ impl Worker {
                 data: asked.data.as_slice(),
                 magnetic_form_factors: asked.magnetic_form_factors.as_deref(),
                 table_with: "“Choose table…”",
+                place: control::Place::Behind,
                 geometry: None,
                 temperature: None,
             },

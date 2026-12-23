@@ -1085,6 +1085,7 @@ fn a_pcr_file_is_imported_with_its_notes() {
     screen.until("data", |s| s.sees("some.dat"));
     screen.click("Import file");
     screen.until("refusal", |s| s.sees("a beam wider than the sample"));
+    assert!(screen.sees("(line ") && !screen.sees("model.pcr: line"));
     assert!(screen.session().view().rows.is_empty());
     // The form takes its place again now that it is higher.
     screen.harness.run_steps(4);

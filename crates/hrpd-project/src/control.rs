@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hrpd_pcr::{Background, Data, Input, Issue, IssueKind, Pattern, Pcr, convert_with};
+use hrpd_pcr::{Background, Data, Input, Issue, IssueKind, Pattern, Pcr, Reading, convert_with};
 
 pub use hrpd_pcr::{Geometry, Options};
 
@@ -17,10 +17,20 @@ pub struct Beside<'a> {
     pub magnetic_form_factors: Option<&'a Path>,
     /// How the user gives that table.
     pub table_with: &'a str,
+    /// Whether the file and the line of a remark come before its words or, as people read it, the
+    /// line behind them.
+    pub place: Place,
     /// How the specimen was held, where the user knows it; it holds for all patterns.
     pub geometry: Option<Geometry>,
     /// Of the sample, in K, where the user knows it; without it, that of the data.
     pub temperature: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Place {
+    #[default]
+    Before,
+    Behind,
 }
 
 /// An input of hrpd made from a control file.
@@ -44,41 +54,68 @@ pub fn convert(
     {
         return Err(format!("a temperature of {kelvin} K is not above 0"));
     }
-    let listed = |issues: &[Issue]| -> Vec<String> {
+    let source = Source { path, name, beside };
+    let (reading, inputs) = source.read(options)?;
+    let done = convert_with(&reading.pcr, &inputs, options)
+        .map_err(|issues| source.listed(&issues).join("\n"))?;
+    Ok(Converted {
+        files: done.files,
+        notes: source.listed(&[reading.remarks, done.notes].concat()),
+    })
+}
+
+struct Source<'a> {
+    path: &'a Path,
+    name: &'a str,
+    beside: Beside<'a>,
+}
+
+impl Source<'_> {
+    fn listed(&self, issues: &[Issue]) -> Vec<String> {
         let lines = issues.iter().map(|issue| {
             let remedy = match issue.kind {
                 IssueKind::FormFactorTableMissing => "; give it with ",
                 IssueKind::FormFactorTableUnfit => ", given with ",
-                IssueKind::Other => return format!("{name}: {issue}"),
+                IssueKind::Other => "",
             };
-            format!("{name}: {issue}{remedy}{}", beside.table_with)
+            let with = match issue.kind {
+                IssueKind::Other => "",
+                _ => self.beside.table_with,
+            };
+            match self.beside.place {
+                Place::Before => format!("{}: {issue}{remedy}{with}", self.name),
+                Place::Behind => format!(
+                    "{}: {}{remedy}{with} (line {})",
+                    issue.item, issue.reason, issue.line
+                ),
+            }
         });
         lines.collect()
-    };
-    let one = |issue| listed(&[issue]).join("\n");
-    let reading = Pcr::parse(&read(path)?).map_err(one)?;
-    let pcr = &reading.pcr;
-    let chosen = options.patterns(pcr).map_err(one)?;
-    let (given, wanted) = (beside.data.len(), chosen.len());
-    if given > wanted {
-        return Err(format!("{name}: {given} data files for {wanted} patterns"));
     }
-    let table = beside.magnetic_form_factors.map(read).transpose()?;
-    let inputs = chosen.iter().enumerate().map(|(place, &index)| {
-        let data = beside.data.get(place).map(PathBuf::as_path);
-        Ok(Input {
-            magnetic_form_factors: table.clone(),
-            geometry: beside.geometry,
-            temperature: beside.temperature,
-            ..input(&pcr.patterns[index], pcr.phases.len(), path, data)?
-        })
-    });
-    let inputs = inputs.collect::<Result<Vec<_>, String>>()?;
-    let done = convert_with(pcr, &inputs, options).map_err(|issues| listed(&issues).join("\n"))?;
-    Ok(Converted {
-        files: done.files,
-        notes: listed(&[reading.remarks, done.notes].concat()),
-    })
+
+    fn read(&self, options: &Options) -> Result<(Reading, Vec<Input>), String> {
+        let (path, name, beside) = (self.path, self.name, self.beside);
+        let one = |issue| self.listed(&[issue]).join("\n");
+        let reading = Pcr::parse(&read(path)?).map_err(one)?;
+        let pcr = &reading.pcr;
+        let chosen = options.patterns(pcr).map_err(one)?;
+        let (given, wanted) = (beside.data.len(), chosen.len());
+        if given > wanted {
+            return Err(format!("{name}: {given} data files for {wanted} patterns"));
+        }
+        let table = beside.magnetic_form_factors.map(read).transpose()?;
+        let inputs = chosen.iter().enumerate().map(|(place, &index)| {
+            let data = beside.data.get(place).map(PathBuf::as_path);
+            Ok(Input {
+                magnetic_form_factors: table.clone(),
+                geometry: beside.geometry,
+                temperature: beside.temperature,
+                ..input(&pcr.patterns[index], pcr.phases.len(), path, data)?
+            })
+        });
+        let inputs = inputs.collect::<Result<Vec<_>, String>>()?;
+        Ok((reading, inputs))
+    }
 }
 
 fn read(path: &Path) -> Result<String, String> {
