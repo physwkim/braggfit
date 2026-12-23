@@ -29,6 +29,9 @@ project in the window, and shows the address and the token. The steps of a refin
 parameters of the chosen one on the right, and Result, History and Series open below the plot (Ctrl+J). The box of a step
 refines those of its parameters that a first refinement takes, or fixes them; every parameter is in exactly one step, and the
 MCP tools list and free them by the same steps (`group`).
+If the window ends without being closed, by a fault of its own or because the display is gone, it leaves what was not saved
+in `recovered/` of its settings folder (`~/.config/hrpd`), and the next window offers to open it. A process that is killed
+cannot do that.
 
 While the server is on, a line below the menus says what the AI does, with "Stop" for a job of its own, and a click on it lists
 its last calls. What it changed since the last action of the person is counted there and marked "AI" in the lists; "Undo AI
