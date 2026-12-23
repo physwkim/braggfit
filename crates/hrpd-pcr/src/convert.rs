@@ -23,7 +23,9 @@ use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
 use hrpd_engine::centring_vectors;
-use phasesmith_crystallography::{SpaceGroup, UnitCell, xray_species_metadata};
+use phasesmith_crystallography::{
+    SpaceGroup, UnitCell, neutron_species_metadata, xray_species_metadata,
+};
 use phasesmith_io::{SpaceGroupInfo, space_group_by_symbol};
 use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinateModel};
 
@@ -150,15 +152,28 @@ const TOLERANCE: f64 = 1.0e-4;
 /// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
 const DEUTERIUM: f64 = 6.671;
 
-/// Elements known to have published lengths more than 1 % apart; not a complete list.
-fn differing_length(element: &str) -> Option<&'static str> {
-    match element {
-        // Knopf & Waschkowski, Z. Phys. A 357 (1997) 297; Boucherle et al., Acta Cryst. A 41 (1985).
-        "Ho" => Some("Ho: measured as 8.44(3) fm, in the engine, and as 8.01(8) fm"),
-        // The second value is that of Sears, Neutron News 3 (1992) 26.
-        "Nd" => Some("Nd: compiled as 7.87(11) fm, in the engine, and as 7.69(5) fm"),
-        _ => None,
+/// Elements whose compiled lengths are more than 1 % apart: Sears, Neutron News 3 (1992) 26,
+/// against Rauch & Waschkowski, ILL Neutron Data Booklet (2003), with later measurements.
+const DIFFERING_LENGTHS: [&str; 16] = [
+    "He", "Li", "Sc", "Ti", "V", "Te", "Xe", "Pr", "Nd", "Sm", "Eu", "Gd", "Ho", "W", "Au", "Pu",
+];
+
+fn differing_length(element: &str) -> Option<String> {
+    if !DIFFERING_LENGTHS.contains(&element) {
+        return None;
     }
+    let ours = neutron_species_metadata(element)?;
+    let error = ours.uncertainty_fm.map(|e| format!(" ± {e}"));
+    let resonant = match ours.energy_dependent {
+        true => ", varies with the wavelength and has an absorbing part the engine leaves out",
+        false => "",
+    };
+    Some(format!(
+        "{element}: the engine takes {}{} fm; published tables differ by more than 1 % for this \
+         element{resonant}; set `lengths` of the phase to use another value",
+        ours.b_c_fm,
+        error.unwrap_or_default(),
+    ))
 }
 const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";

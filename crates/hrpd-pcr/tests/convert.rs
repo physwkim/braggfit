@@ -920,9 +920,17 @@ fn lengths_of_our_table_are_noted_and_the_disputed_ones_named() {
     let neutrons = with(&neutrons, "-0.03000   31.0", " 0.00000    0.0");
     let notes = project(&neutrons).notes();
     assert!(notes.contains("may differ from those of the program that wrote the control file"));
-    assert!(!notes.contains("measured as"));
-    let holmium = project(&with(&neutrons, "Zn      ZN  ", "Zn      HO  ")).notes();
-    assert!(holmium.contains("Ho: measured as 8.44(3) fm"));
+    assert!(!notes.contains("the engine takes"));
+    for (kind, own) in [
+        ("HO  ", "Ho: the engine takes 8.44 ± 0.03 fm"),
+        ("AU  ", "Au: the engine takes 7.9 ± 0.07 fm"),
+    ] {
+        let named = project(&with(&neutrons, "Zn      ZN  ", &format!("Zn      {kind}"))).notes();
+        assert!(named.contains(own), "{named}");
+        assert!(!named.contains("wavelength and has"));
+    }
+    let samarium = project(&with(&neutrons, "Zn      ZN  ", "Zn      SM  ")).notes();
+    assert!(samarium.contains("varies with the wavelength"));
 }
 
 /// Polarization factor at 2θ = 0 with the monochromator of the fixture.
