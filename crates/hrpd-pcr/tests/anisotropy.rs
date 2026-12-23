@@ -324,7 +324,7 @@ fn single_reflections_the_engine_would_refuse_are_left_out() {
         assert!(dropped.contains(reason), "{line}: {dropped}");
     }
     let own = " 0 0.02 0 0 0 0 0 0 0 0 0";
-    let (phase, _, dropped) = single(7, &[&format!("1 0 1{own}"), &format!("0 1 1{own}")]);
+    let (phase, _, dropped) = single(7, &[&format!("1 0 1{own}"), &format!("1 0 1{own}")]);
     assert_eq!(phase["single"].to_string(), "[[1, 0, 1]]");
     assert!(dropped.contains("equivalent"), "{dropped}");
 }
@@ -338,15 +338,16 @@ fn single_reflections_count_with_npr_7_only() {
 }
 
 #[test]
-fn indices_that_the_program_would_ignore_are_noted() {
-    let note = |line: &str| {
-        let notes = with_special(7, &[line]).notes;
-        notes
-            .iter()
-            .any(|n| n.to_string().contains("equivalent of"))
-    };
-    assert!(note("0 1 1 0 0.02 0 0 0 0 0 0 0 0 0"));
-    assert!(!note("1 0 1 0 0.02 0 0 0 0 0 0 0 0 0"));
+fn indices_that_the_program_ignores_have_no_effect() {
+    for (indices, counts) in [("0 1 1", false), ("1 0 1", true)] {
+        let line = format!("{indices} 0 0.02 0 0 0 0 0 0 0 0 0");
+        let (phase, _, dropped) = single(7, &[&line]);
+        assert_eq!(phase.contains_key("single"), counts);
+        assert_eq!(dropped, "");
+        let notes = with_special(7, &[&line]).notes;
+        let is_noted = (notes.iter()).any(|n| n.to_string().contains("equivalent of"));
+        assert_ne!(is_noted, counts);
+    }
 }
 
 /// Parameters of a phase of a = 4, b, c = 5 Å with a strain model.

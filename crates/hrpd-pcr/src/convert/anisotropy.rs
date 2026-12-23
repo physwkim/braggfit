@@ -306,6 +306,10 @@ fn reflections() -> impl Iterator<Item = [i32; 3]> {
         .filter(|&hkl| hkl != [0; 3])
 }
 
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
 fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
     std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
 }
@@ -540,6 +544,19 @@ impl Crystal {
 
     fn has(&self, rotation: Rotation) -> bool {
         self.rotations.contains(&rotation)
+    }
+
+    fn spacing(&self, hkl: [i32; 3]) -> f64 {
+        let hkl = hkl.map(f64::from);
+        let [x, y, z] = self.metric;
+        let cross = [
+            y[1] * z[2] - y[2] * z[1],
+            y[2] * z[0] - y[0] * z[2],
+            y[0] * z[1] - y[1] * z[0],
+        ];
+        // The metric is that of the reciprocal lattice times V², so its determinant is V⁴.
+        let square = dot(x, cross).sqrt();
+        (square / dot(hkl, self.metric.map(|row| dot(row, hkl)))).sqrt()
     }
 
     /// Whether the harmonics of a size model are those of the Laue class in these axes.
@@ -1132,10 +1149,18 @@ fn strain(
     None
 }
 
-/// Widths and shifts of single reflections.
+/// What the widths and shifts of single reflections are in.
+#[derive(Clone, Copy)]
+pub enum Axis {
+    Degrees,
+    /// Microseconds, with the time that a project gives a degree at 1 Å.
+    Time(f64),
+}
+
+/// Widths and shifts of single reflections. Without an axis they do not count.
 fn single(
     reader: &mut Reader,
-    npr: i32,
+    axis: Option<Axis>,
     group: &SpaceGroup,
     crystal: &Crystal,
     owner: &str,
@@ -1154,9 +1179,7 @@ fn single(
         let hkl: [i32; 3] = std::array::from_fn(|i| given[i] as i32);
         let refused = if given.iter().any(|v| v.fract() != 0.0) || hkl == [0; 3] {
             Some("its indices are not three integers")
-        } else if npr == 9 {
-            Some("is not supported with time of flight")
-        } else if npr != 7 {
+        } else if axis.is_none() {
             Some("counts with Npr = 7 only")
         } else if given[3] != 0.0 {
             Some("is a satellite")
@@ -1172,9 +1195,24 @@ fn single(
             continue;
         }
         let [h, k, l] = hkl;
+        if is_listed(hkl, &crystal.rotations) == Some(false) {
+            let reason = format!(
+                "without effect: FullProf lists an equivalent of {h} {k} {l} and ignores these"
+            );
+            log.note(line, item, reason);
+            continue;
+        }
         let mut is_used = false;
-        for ((what, unit), &param) in [("variance", VARIANCE), ("lorentzian", 1.0), ("shift", 1.0)]
+        let units = match axis {
+            Some(Axis::Time(per_degree)) => {
+                let degrees = 1.0 / (per_degree * crystal.spacing(hkl));
+                [degrees * degrees, degrees, -degrees]
+            }
+            _ => [VARIANCE, 1.0, 1.0],
+        };
+        for ((what, unit), &param) in ["variance", "lorentzian", "shift"]
             .into_iter()
+            .zip(units)
             .zip(own)
         {
             if !is_active(param) {
@@ -1186,15 +1224,9 @@ fn single(
             links.refine(&name, param, Unit::scale(unit), log);
         }
         if own.iter().skip(3).any(|p| is_active(*p)) {
-            log.drop(line, item, "Del_U and Del_Y, which are for time of flight");
+            log.drop(line, item, "Del_U and Del_Y, which a project does not have");
         }
         if is_used {
-            if is_listed(hkl, &crystal.rotations) == Some(false) {
-                let reason = format!(
-                    "FullProf lists an equivalent of {h} {k} {l} and ignores these; here they apply"
-                );
-                log.note(line, item, reason);
-            }
             chosen.push(hkl);
         }
     }
@@ -1204,7 +1236,7 @@ fn single(
 /// The entries of `[[phase]]` for them.
 pub fn anisotropy(
     member: &Member,
-    npr: i32,
+    axis: Option<Axis>,
     group: &SpaceGroup,
     crystal: &Crystal,
     links: &mut Links,
@@ -1220,7 +1252,7 @@ pub fn anisotropy(
     lines.extend(strain(&mut reader, crystal, member, links, log));
     lines.extend(single(
         &mut reader,
-        npr,
+        axis,
         group,
         crystal,
         &member.name,

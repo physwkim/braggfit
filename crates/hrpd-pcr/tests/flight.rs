@@ -251,6 +251,41 @@ fn extinction_belongs_to_a_phase_in_a_bank() {
 }
 
 #[test]
+fn single_reflections_of_a_bank_have_widths_in_time() {
+    let control = "   0   9   -1      0      0\n";
+    let special = control.replace("  0      0\n", "  1      0\n");
+    let mut parts = BANKS.splitn(3, control);
+    let mut part = || parts.next().unwrap();
+    let text = [part(), &special, part(), &special, part()].concat();
+    let first = "    0.05000  111.00  0.02000    0.00\n";
+    let text = with(
+        &text,
+        first,
+        &format!("{first}1 1 1 0 400.0 201.0 30.0 0 -20.0 0 0 0 0 0\n"),
+    );
+    let second = "    0.06000  131.00  0.00000    0.00\nCubic in the second\n";
+    let text = with(
+        &text,
+        second,
+        &second.replace("Cubic", "2 0 0 0 900.0 0 0 0 0 0 0 0 0 0\nCubic"),
+    );
+    let p = project(&text);
+    let phase = &p.toml["phase"][0];
+    assert_eq!(phase["single"].to_string(), "[[1, 1, 1], [2, 0, 0]]");
+    // By Bragg's law at 2θ = 150°.
+    let d = 3.524 / 3.0f64.sqrt();
+    let degree = 6000.0 * d / (2.0 * 75.0f64.to_radians().tan()) * PI / 180.0;
+    p.is("p1/Nickel_in_both/variance_1_1_1", 400.0 / degree.powi(2));
+    p.is("p1/Nickel_in_both/lorentzian_1_1_1", 30.0 / degree);
+    p.is("p1/Nickel_in_both/shift_1_1_1", 20.0 / degree);
+    assert!(p.is_free("p1/Nickel_in_both/variance_1_1_1"));
+    p.is("p1/Nickel_in_both/variance_2_0_0", 0.0);
+    p.is("p2/Nickel_in_both/variance_1_1_1", 0.0);
+    let degree = 4500.0 * 1.762 / 2.0 * PI / 180.0;
+    p.is("p2/Nickel_in_both/variance_2_0_0", 900.0 / degree.powi(2));
+}
+
+#[test]
 fn terms_without_a_counterpart_are_left_out_on_request() {
     let sigma = "        2.0000        0.0000        5.0000";
     let pulse = "    0.010000    0.000000    0.000000";

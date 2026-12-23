@@ -19,7 +19,7 @@ mod sums;
 mod superspace;
 mod symmetry;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{LN_2, PI};
 use std::fmt::Write;
 
@@ -34,7 +34,7 @@ use crate::model::{
     Symmetry,
 };
 use crate::text::{At, Issue, Number};
-use anisotropy::{Crystal, anisotropy};
+use anisotropy::{Axis, Crystal, anisotropy};
 use background::Term;
 use links::{Links, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
@@ -470,11 +470,13 @@ impl Entry {
             let label = key.split(" = ").next().unwrap_or(&key).to_owned();
             let before = self
                 .keys
-                .iter()
+                .iter_mut()
                 .find(|k| k.split(" = ").next() == Some(&label));
             match before {
                 None => self.keys.push(key),
                 Some(before) if meaning(before) == meaning(&key) => {}
+                // The terms of a reflection are zero in the patterns that do not name it.
+                Some(before) if label == "single" => *before = united(before, &key),
                 Some(_) => log.fatal(
                     line,
                     &label,
@@ -483,6 +485,17 @@ impl Entry {
             }
         }
     }
+}
+
+/// Two lines `single = [[h, k, l], …]` as one.
+fn united(first: &str, second: &str) -> String {
+    let hkls = |key: &str| -> Vec<String> {
+        let list = key.trim_start_matches("single = [[").trim_end_matches("]]");
+        list.split("], [").map(str::to_owned).collect()
+    };
+    let all: BTreeSet<String> = hkls(first).into_iter().chain(hkls(second)).collect();
+    let all: Vec<String> = all.into_iter().collect();
+    format!("single = [[{}]]", all.join("], ["))
 }
 
 fn own_scattering(keys: &[String]) -> Vec<String> {
@@ -1759,7 +1772,11 @@ fn structure(
     let crystal = Crystal::new(group, std::array::from_fn(|i| value(cell.values()[i])));
     let npr = peaks::function(setting, member.contribution);
     if contribution.list.is_none() {
-        for line in anisotropy(member, npr, group, &crystal, links, log) {
+        let axis = match &setting.pattern.flight {
+            Some(flight) => Some(Axis::Time(flight::per_degree(flight))),
+            None => (npr == 7).then_some(Axis::Degrees),
+        };
+        for line in anisotropy(member, axis, group, &crystal, links, log) {
             toml.push_str(&line);
             toml.push('\n');
         }

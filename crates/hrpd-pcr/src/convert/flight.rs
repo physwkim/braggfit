@@ -79,6 +79,12 @@ pub fn optics(
     Some(INTENSITY)
 }
 
+/// Time in µs that a project gives a degree of 2θ for d = 1 Å: Δ2θ = -2 tan θ Δd/d.
+pub fn per_degree(flight: &Flight) -> f64 {
+    let tan = (0.5 * flight.two_theta.item.get()).to_radians().tan();
+    value(flight.law.dtt1) / (2.0 * tan).to_degrees()
+}
+
 fn same(name: &str, param: Param, links: &mut Links, log: &mut Log) {
     let name = format!("pattern/{name}");
     links.set(&name, value(param));
