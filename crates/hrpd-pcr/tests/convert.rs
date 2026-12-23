@@ -2327,7 +2327,7 @@ fn layer_command_is_said_to_spoil_the_comparison() {
             .unwrap()
     };
     assert!(convert("LAYER_C 10").contains("cannot be compared"));
-    assert!(!convert("SAME_Biso O -0.93").contains("cannot be compared"));
+    assert!(!convert("UNKNOWN 1").contains("cannot be compared"));
 }
 
 /// The codewords move 1/d² = Ah² + … + Fhk, in which F = A = B keeps a hexagonal cell.

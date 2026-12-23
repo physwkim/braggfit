@@ -372,3 +372,45 @@ fn a_smallest_spacing_counts_from_the_place_of_the_peak() {
     let shift = 0.5 * (angle / 2.0).to_radians().cos();
     assert!((angle + shift - limit).abs() < 1e-9, "{angle} {limit}");
 }
+
+#[test]
+fn an_element_is_fixed_or_given_one_displacement() {
+    let both = |commands: &str| {
+        let second =
+            "O2      O       0.33333  0.66667  0.10000  0.70000   0.16667   0   0   0    0";
+        let first = second.replace("O2 ", "O  ").replace("0.10000", "0.38200");
+        let codes = "\n                  0.00     0.00        0     0.00     0.00\n";
+        let atoms = format!("{first}{codes}");
+        let text = with(
+            &hexagonal(commands),
+            &atoms,
+            &format!("{atoms}{second}{codes}"),
+        );
+        with(
+            &text,
+            "   2   0   0 0.0 0.0 1.0   0",
+            "   3   0   0 0.0 0.0 1.0   0",
+        )
+    };
+    let one = project(&both("VARY xyz\nSAME_BISO O -0.9 ZN 0.8"));
+    let u = |b: f64| b / (8.0 * std::f64::consts::PI.powi(2));
+    let [o, o2, zn] = ["O", "O2", "Zn"].map(|atom| format!("Hexagonal/{atom}/uiso"));
+    let value = |p: &Project, name: &str| p.parameters[name]["value"].as_float().unwrap();
+    assert!((value(&one, &o) - u(0.9)).abs() < 1.0e-9);
+    assert!((value(&one, &zn) - u(0.5)).abs() < 1.0e-9);
+    assert!(one.free("Hexagonal/Zn").contains(&zn.as_str()));
+    let (master, factor) = one.tie(&o2);
+    assert!(master == o && (factor - 1.0).abs() < 1.0e-9);
+
+    let fixed = project(&both("SAME_BISO O -0.9\nFIX b"));
+    assert!((value(&fixed, &o2) - u(0.9)).abs() < 1.0e-9);
+    assert_eq!(fixed.free("Hexagonal"), [""; 0]);
+
+    let of_zn = project(&both("FIX_SPC O\nVARY xyz b"));
+    assert_eq!(of_zn.free("Hexagonal"), [&zn, "Hexagonal/Zn/z"]);
+    let again = project(&both("FIX_SPC O\nVARY b\nMVARY Biso_O_ph2 1.0"));
+    assert_eq!(again.free("Hexagonal"), [&o, &zn]);
+
+    let notes = project(&both("FIX_SPC Zn\nCONTENT Zn 2 O 2\nMULTCELL 2 2 2")).notes();
+    assert!(notes.contains("no atom") && notes.contains("another program"));
+}

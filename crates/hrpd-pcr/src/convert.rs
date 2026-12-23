@@ -1713,8 +1713,16 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         let mut reason = format!("{:?}", command.item);
         let keyword = command.item.split_whitespace().next().unwrap_or_default();
         let keyword = keyword.to_uppercase();
-        if keyword == "SAVE_MAG_STRF" {
-            reason += " only writes the magnetic structure factors to a file";
+        const WRITES: [(&str, &str); 5] = [
+            ("SAVE_MAG_STRF", "the magnetic structure factors"),
+            ("MAG_MERGE", "a merged list of magnetic reflections"),
+            ("MULTCELL", "the magnetic structure in a supercell"),
+            ("CONTENT", "the input of another program"),
+            ("GENERATE_NEW_IRF", "a resolution file"),
+        ];
+        if let Some((_, what)) = WRITES.iter().find(|(word, _)| *word == keyword) {
+            reason += " only writes ";
+            reason += what;
             log.note(command.line, "command", reason);
             continue;
         }
