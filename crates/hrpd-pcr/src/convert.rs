@@ -5,6 +5,7 @@ mod background;
 mod bns;
 mod commands;
 mod cone;
+mod energy;
 mod flight;
 mod images;
 mod links;
@@ -610,9 +611,10 @@ fn pattern_tables(
             links.set(&name, unit.of(scale.item.value.get()));
             links.refine(&name, scale, unit, log);
         }
-        let shape = match (&setting.pattern.flight, &list) {
-            (Some(_), _) | (_, Some(_)) => None,
-            _ => peaks::shape(setting, member, links, log),
+        let is_by_angle = setting.pattern.flight.is_none() && setting.pattern.energy.is_none();
+        let shape = match &list {
+            None if is_by_angle => peaks::shape(setting, member, links, log),
+            _ => None,
         };
         if own_widths && list.is_none() && setting.pattern.flight.is_none() {
             peaks::widths(setting, name, contribution, links, log);
@@ -732,9 +734,14 @@ fn curve(
         _ => {}
     }
     write!(tables, "\n[{}]\n", setting.table("instrument")).ok()?;
-    let intensity = match &setting.pattern.flight {
-        Some(flight) => flight::optics(setting, flight, &mut tables, links, log)?,
-        None => {
+    let law = energy::law(setting, log);
+    let intensity = match (&setting.pattern.flight, &setting.pattern.energy) {
+        (Some(flight), _) => flight::optics(setting, flight, &mut tables, links, log)?,
+        (_, Some(energy)) => {
+            energy::optics(setting, energy, law.as_ref()?, &mut tables, links, log)?;
+            1.0
+        }
+        _ => {
             let angles = &data.kept.two_theta;
             let ends: Vec<f64> = [angles.first(), angles.get(angles.len() / 2), angles.last()]
                 .into_iter()
@@ -755,6 +762,8 @@ fn curve(
     }
     if setting.pattern.flight.is_some() {
         flight::widths(setting, links, log);
+    } else if let Some(law) = &law {
+        energy::widths(setting, law, links, log)?;
     } else if own_widths {
         for label in ["U", "V", "W", "X", "Y"] {
             links.set(format!("pattern/{label}"), 0.0);
@@ -766,6 +775,7 @@ fn curve(
     files.push((measured, data.whole.text()));
     if let Some(text) = &setting.input.resolution
         && setting.pattern.control.item.res != 0
+        && law.is_none()
     {
         files.push((setting.file(RESOLUTION), text.clone()));
     }
@@ -787,7 +797,7 @@ fn check_pattern(setting: &Setting, links: &Links, log: &mut Log) {
         line,
         item: control,
     } = pattern.control;
-    if pattern.flight.is_none() && !(0..=3).contains(&control.job) {
+    if pattern.flight.is_none() && pattern.energy.is_none() && !(0..=3).contains(&control.job) {
         let reason = format!("{}: only constant wavelengths, 0 to 3", control.job);
         log.fatal(line, "Job", reason);
     }
@@ -867,6 +877,9 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
             blank
         }
     };
+    for remark in &data.remarks {
+        log.note(setting.pattern.output.line, "Ins", remark.as_str());
+    }
     let has_times = data.two_theta.last().is_some_and(|last| *last > 180.0);
     if setting.pattern.output.item.ins == 12 && has_times != setting.pattern.flight.is_some() {
         let reason = if has_times {
@@ -1312,8 +1325,10 @@ fn background(
         _ => {}
     }
     let mut keys = String::new();
-    if let (Some(_), Background::Debye { .. }) = (&setting.pattern.flight, given) {
-        log.fatal(line, "Nba", "a diffuse background with time of flight");
+    let is_by_angle = setting.pattern.flight.is_none() && setting.pattern.energy.is_none();
+    if let (false, Background::Debye { .. }) = (is_by_angle, given) {
+        let reason = "a diffuse background with time of flight or energies";
+        log.fatal(line, "Nba", reason);
         return keys;
     }
     if let Background::Debye {
@@ -1657,6 +1672,9 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         // See `list::tables`.
     } else if control.irf != 0 && is_extracted(phase) {
         let of = match phase.waves.is_empty() {
+            true if control.irf > 0 => {
+                "for all reflections of the group, with those its file leaves out"
+            }
             true => "for all reflections of the group",
             false => "for all satellites, and for all main reflections if there are any",
         };
@@ -1695,8 +1713,16 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         let mut reason = format!("{:?}", command.item);
         let keyword = command.item.split_whitespace().next().unwrap_or_default();
         let keyword = keyword.to_uppercase();
-        if keyword == "SAVE_MAG_STRF" {
-            reason += " only writes the magnetic structure factors to a file";
+        const WRITES: [(&str, &str); 5] = [
+            ("SAVE_MAG_STRF", "the magnetic structure factors"),
+            ("MAG_MERGE", "a merged list of magnetic reflections"),
+            ("MULTCELL", "the magnetic structure in a supercell"),
+            ("CONTENT", "the input of another program"),
+            ("GENERATE_NEW_IRF", "a resolution file"),
+        ];
+        if let Some((_, what)) = WRITES.iter().find(|(word, _)| *word == keyword) {
+            reason += " only writes ";
+            reason += what;
             log.note(command.line, "command", reason);
             continue;
         }
@@ -2066,9 +2092,10 @@ fn structure(
     let crystal = Crystal::new(group, std::array::from_fn(|i| value(cell.values()[i])));
     let npr = peaks::function(setting, member.contribution);
     if contribution.list.is_none() {
-        let axis = match &setting.pattern.flight {
-            Some(_) => Some(Axis::Time),
-            None => {
+        let axis = match (&setting.pattern.flight, &setting.pattern.energy) {
+            (Some(_), _) => Some(Axis::Time),
+            (_, Some(_)) => Some(Axis::Energy(energy::law(setting, log)?.strain())),
+            _ => {
                 let wavelength = setting.pattern.optics.item.lambda1.get();
                 (npr == 7).then_some(Axis::Degrees(wavelength))
             }

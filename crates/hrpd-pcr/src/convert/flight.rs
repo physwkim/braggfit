@@ -5,7 +5,7 @@ use std::fmt::Write;
 use super::links::{Links, Unit};
 use super::{Log, Member, Setting, is_active, is_shared};
 use crate::model::{Contribution, Flight, FlightProfile, Param};
-use crate::read::IABSCOR;
+use crate::read::{IABSCOR, IKEDA_CARPENTER, TWO_SPECTRA};
 
 /// The program's intensities over ours at the same scale.
 const INTENSITY: f64 = 0.01;
@@ -83,7 +83,7 @@ impl Term {
 }
 
 /// Each with what the sample adds.
-const WIDTHS: [Term; 13] = [
+const WIDTHS: [Term; 7] = [
     term(
         "sigma2",
         &[("Sigma-2", |p| p.sigma2), ("Iso-GSize", |p| p.g_size)],
@@ -103,12 +103,32 @@ const WIDTHS: [Term; 13] = [
     term("sigma0", &[("Sigma-0", |p| p.sigma0)]),
     term("sigma_times_d", &[("Sigma-Q", |p| p.sigma_q)]),
     term("gamma0", &[("Gamma-0", |p| p.gamma0)]),
+];
+const BACK_TO_BACK: [Term; 6] = [
     term("alpha0", &[("alph0", |p| p.alph0)]),
     term("alpha1", &[("alph1", |p| p.alph1)]),
     term("alphaQ", &[("alphQ", |p| p.alph_q)]),
     term("beta0", &[("beta0", |p| p.beta0)]),
     term("beta1", &[("beta1", |p| p.beta1)]),
     term("betaQ", &[("betaQ", |p| p.beta_q)]),
+];
+/// Of thermal and epithermal neutrons.
+const CROSSOVER: [Term; 8] = [
+    term("alpha0_e", &[("alph0", |p| p.alph0)]),
+    term("alpha1_e", &[("alph1", |p| p.alph1)]),
+    term("beta0_e", &[("beta0", |p| p.beta0)]),
+    term("beta1_e", &[("beta1", |p| p.beta1)]),
+    term("alpha0_t", &[("alph0t", |p| p.alph0t)]),
+    term("alpha1_t", &[("alph1t", |p| p.alph1t)]),
+    term("beta0_t", &[("beta0t", |p| p.beta0t)]),
+    term("beta1_t", &[("beta1t", |p| p.beta1t)]),
+];
+/// κ stands in the place of beta1.
+const PULSE_OF_MODERATOR: [Term; 4] = [
+    term("alpha0", &[("alph0", |p| p.alph0)]),
+    term("alpha1", &[("alph1", |p| p.alph1)]),
+    term("beta0", &[("beta0", |p| p.beta0)]),
+    term("kappa", &[("beta1", |p| p.beta1)]),
 ];
 const ABS1: &[(&str, Field)] = &[("ABS1", |p| p.abs1)];
 const ABS2: &[(&str, Field)] = &[("ABS2", |p| p.abs2)];
@@ -121,10 +141,39 @@ const fn term(name: &'static str, parts: &'static [(&'static str, Field)]) -> Te
     }
 }
 
+fn terms(setting: &Setting) -> impl Iterator<Item = &'static Term> + use<> {
+    let pulse: &'static [Term] = match setting.pattern.control.item.npr {
+        TWO_SPECTRA => &CROSSOVER,
+        IKEDA_CARPENTER => &PULSE_OF_MODERATOR,
+        _ => &BACK_TO_BACK,
+    };
+    WIDTHS.iter().chain(pulse)
+}
+
+/// Time of the peak of a spacing.
+pub fn time(flight: &Flight, d: f64) -> f64 {
+    let law = flight.law;
+    let [zero, c, a, b] = [law.zero, law.dtt1, law.dtt2, law.dtt_1overd].map(value);
+    let Some(thermal) = flight.thermal else {
+        return zero + c * d + a * d * d + b / d;
+    };
+    let [zero_t, c_t, b_t, place, width] = [
+        thermal.zero,
+        thermal.dtt1,
+        thermal.dtt2,
+        thermal.x_cross,
+        thermal.width,
+    ]
+    .map(value);
+    let share = 0.5 * libm::erfc(width * (place - 1.0 / d));
+    share * (zero + c * d) + (1.0 - share) * (zero_t + c_t * d - b_t / d)
+}
+
 /// Whether phases of a bank differ in the widths, the pulse or the absorption.
 pub fn own_widths(setting: &Setting) -> bool {
     let absorption = [term("", ABS1), term("", ABS2)];
-    !(WIDTHS.iter().chain(&absorption)).all(|term| term.is_shared(setting))
+    !(terms(setting).all(|term| term.is_shared(setting))
+        && absorption.iter().all(|term| term.is_shared(setting)))
 }
 
 /// `[instrument]` and the calibration. Returns by how much the program's intensities exceed ours
@@ -155,14 +204,50 @@ pub fn optics(
     let table = setting.table("instrument.time_of_flight");
     writeln!(toml, "\n[{table}]\ntwo_theta = {two_theta:?}").ok()?;
     writeln!(toml, "dif_c = {:?}", value(law.dtt1)).ok()?;
-    toml.push_str("pulse = \"back_to_back\"\n");
-    for (name, param) in [
-        ("zero", law.zero),
-        ("difC", law.dtt1),
-        ("difA", law.dtt2),
-        ("difB", law.dtt_1overd),
-    ] {
-        same(name, param, links, log);
+    let npr = control.item.npr;
+    let pulse = match npr {
+        TWO_SPECTRA => "crossover",
+        IKEDA_CARPENTER => "ikeda_carpenter",
+        _ => "back_to_back",
+    };
+    writeln!(toml, "pulse = {pulse:?}").ok()?;
+    let mut idle = Vec::new();
+    if let Some(thermal) = flight.thermal {
+        idle.extend([("Dtt2", law.dtt2), ("Dtt_1overd", law.dtt_1overd)]);
+        for (name, param, sign) in [
+            ("zero_e", law.zero, 1.0),
+            ("difC_e", law.dtt1, 1.0),
+            ("zero", thermal.zero, 1.0),
+            ("difC", thermal.dtt1, 1.0),
+            ("difB", thermal.dtt2, -1.0),
+            ("crossover", thermal.x_cross, 1.0),
+            ("crossover_width", thermal.width, 1.0),
+        ] {
+            scaled(name, param, sign, links, log);
+        }
+        links.set("pattern/difA", 0.0);
+    } else {
+        for (name, param) in [("zero", law.zero), ("difC", law.dtt1), ("difA", law.dtt2)] {
+            scaled(name, param, 1.0, links, log);
+        }
+        if npr == IKEDA_CARPENTER {
+            idle.push(("Dtt_1overd", law.dtt_1overd));
+            links.set("pattern/difB", 0.0);
+        } else {
+            scaled("difB", law.dtt_1overd, 1.0, links, log);
+        }
+    }
+    if npr == TWO_SPECTRA || npr == IKEDA_CARPENTER {
+        for member in &setting.phases {
+            let own = profile(member.contribution);
+            idle.extend([("alphQ", own.alph_q), ("betaQ", own.beta_q)]);
+        }
+    }
+    for (label, param) in idle {
+        if is_active(param) {
+            let reason = format!("not used, as the program does not with Npr {npr}");
+            log.note(param.line, label, reason);
+        }
     }
     absorption(setting, flight, toml, links, log)?;
     let optics = setting.pattern.optics;
@@ -175,10 +260,11 @@ pub fn optics(
     Some(INTENSITY)
 }
 
-fn same(name: &str, param: Param, links: &mut Links, log: &mut Log) {
+fn scaled(name: &str, param: Param, scale: f64, links: &mut Links, log: &mut Log) {
     let name = format!("pattern/{name}");
-    links.set(&name, value(param));
-    links.refine(name, param, Unit::scale(1.0), log);
+    let unit = Unit::scale(scale);
+    links.set(&name, unit.of(value(param)));
+    links.refine(name, param, unit, log);
 }
 
 fn absorption(
@@ -239,6 +325,11 @@ fn absorption(
             )
             .ok()?;
         }
+        3 => {
+            let reason = "3: an absorption exponential in the wavelength, where the engine has one \
+                          exponential in its square";
+            log.drop(flight.iabscor.line, IABSCOR, reason);
+        }
         _ => log.drop(
             flight.iabscor.line,
             IABSCOR,
@@ -276,7 +367,7 @@ pub fn extinction(
 
 /// Widths of the peaks and of the pulse.
 pub fn widths(setting: &Setting, links: &mut Links, log: &mut Log) {
-    for term in &WIDTHS {
+    for term in terms(setting) {
         term.place(setting, links, log);
     }
 }

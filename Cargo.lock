@@ -1928,6 +1928,7 @@ dependencies = [
  "hrpd-engine",
  "hrpd-io",
  "hrpd-magnetic",
+ "libm",
  "num-complex",
  "phasesmith-crystallography",
  "phasesmith-io",

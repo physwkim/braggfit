@@ -1711,9 +1711,15 @@ fn data_formats() {
     let data = Data::parse(xy, 10).unwrap();
     assert_eq!(data.intensity, [50.0, 60.0]);
     assert_eq!(data.sigma, Some(vec![5.0, 6.0]));
+    assert!(data.remarks.is_empty());
+    let stepped = Data::parse(&xy.replace("10.0 0", "10.0 1 0.05"), 10).unwrap();
+    assert_eq!(stepped.intensity, data.intensity);
+    assert!(stepped.remarks[0].contains("as measured"));
+    let same = Data::parse(&xy.replace("10.0 0", "10.0 2 0.1"), 10).unwrap();
+    assert!(same.remarks.is_empty());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "0.9 6.0 0.6"), 10).is_err());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "1.1 6.0"), 10).is_err());
-    assert!(Data::parse(xy, 9).unwrap_err().to_string().contains("Ins"));
+    assert!(Data::parse(xy, 13).unwrap_err().to_string().contains("Ins"));
 }
 
 /// Angles, intensities and variances.
@@ -1757,6 +1763,27 @@ fn scans_with_a_number_of_detectors() {
         assert_eq!([x, y], expected[..2]);
         assert_eq!(variance, [100.0, 100.0, 2.0, 100.0, 2000.0]);
     }
+}
+
+#[test]
+fn forty_lines_of_ten_points() {
+    let mut text = String::from("a\nb\n1 1234\nc\nd\n");
+    for i in 0..40 {
+        text += &format!("{:7.3}", 5.25 + f64::from(i));
+        for j in 0..10 {
+            text += &format!("{:6}", 100 + 10 * i + j);
+        }
+        text.push('\n');
+    }
+    let [x, y, variance] = scan(&text, 2);
+    assert_eq!((x.len(), y.len(), variance.len()), (400, 400, 0));
+    assert_eq!([x[0], x[1], x[399]], [10.5, 10.7, 90.3]);
+    assert_eq!([y[0], y[1], y[2], y[10]], [101.0, 101.0, 102.0, 110.0]);
+    assert_eq!([y[398], y[399]], [498.0, 498.0]);
+    let short = text.rsplit_once("\n ").unwrap().0;
+    assert!(Data::parse(short, 2).is_err());
+    let error = Data::parse(&text.replace("  6.250", "  7.250"), 2).unwrap_err();
+    assert_eq!(error.line, 7);
 }
 
 #[test]
@@ -2219,7 +2246,10 @@ fn banks_of_constant_steps() {
     assert!(refused(&esd.replace("ESD", "FXYE")).contains("FXYE"));
     assert!(refused(&esd.replace("CONST", "RALF")).contains("RALF"));
     assert!(refused(&esd.replace("500.0", "18000.0")).contains("beyond 180"));
-    assert!(refused(&format!("{esd}{esd}")).contains("several banks"));
+    let both = format!("{esd}{}", esd.replace("     100 ", "     700 "));
+    let data = Data::parse(&both, 12).unwrap();
+    assert_eq!(data.intensity[0], 100.0);
+    assert!(data.remarks[0].contains("of the 2 banks"));
 }
 
 #[test]
@@ -2267,7 +2297,9 @@ fn a_bank_of_channels_is_divided_by_their_widths() {
 
     let refused = |text: &str| Data::parse(text, 14).unwrap_err().to_string();
     assert!(refused("title\n100 4 2\n").contains("BANK"));
-    assert!(refused(&format!("{text}BANK 2 4 4\n1 2 3\n")).contains("several banks"));
+    let two = Data::parse(&format!("{text}BANK 2 4 4\n1 2 3\n"), 14).unwrap();
+    assert_eq!(two.two_theta, [100.0, 102.0, 106.0]);
+    assert!(two.remarks[0].contains("number 1 (BANK 1"));
     assert!(refused(&text.replace("made up", "fac_y none")).contains("fac_y"));
     assert!(refused(&text.replace("106", "102")).contains("twice"));
 }
@@ -2295,7 +2327,7 @@ fn layer_command_is_said_to_spoil_the_comparison() {
             .unwrap()
     };
     assert!(convert("LAYER_C 10").contains("cannot be compared"));
-    assert!(!convert("SAME_Biso O -0.93").contains("cannot be compared"));
+    assert!(!convert("UNKNOWN 1").contains("cannot be compared"));
 }
 
 /// The codewords move 1/d² = Ah² + … + Fhk, in which F = A = B keeps a hexagonal cell.
@@ -2354,4 +2386,46 @@ fn an_atom_with_another_form_factor_than_in_the_program_is_named() {
         let notes = of(kind);
         assert!(!notes.contains("f₀"), "{notes}");
     }
+}
+
+#[test]
+fn scans_of_a_laboratory_diffractometer() {
+    let head = "; made up\n_SAMPLE = 'x'\n_DRIVE='COUPLED'\n_STEPTIME = 2.0\n_STEPSIZE=0.5\n";
+    let one = format!("{head}_THETA = 5\n_2THETA = 10.0\n_COUNTS\n 100 400\n 0\n");
+    let [x, y, variance] = scan(&one, 9);
+    assert_eq!((x, y), (vec![10.0, 10.5, 11.0], vec![100.0, 400.0, 0.0]));
+    assert!(variance.is_empty());
+
+    let [_, y, variance] = scan(&one.replace("_COUNTS", "_CPS"), 9);
+    assert_eq!(y, [100.0, 400.0, 0.0]);
+    near(variance[0], 50.0);
+    near(variance[2], 0.25);
+
+    let pairs = "_2THETACPS\n10.0 100\n10.7 50\n";
+    let [x, y, variance] = scan(&format!("{head}{pairs}"), 9);
+    assert_eq!((x, y), (vec![10.0, 10.7], vec![200.0, 100.0]));
+    assert!(variance.is_empty());
+    let error = Data::parse(pairs, 9).unwrap_err();
+    assert!(error.to_string().contains("_STEPTIME"), "{error}");
+
+    // Three points of 2 s and two of 7 s: 4 s in the mean. 11° is in both.
+    let second = "_STEPTIME = 7.0\n_START = 11.0\n_COUNTS\n 900 700\n";
+    let both = format!("{one}{second}");
+    let data = Data::parse(&both, 9).unwrap();
+    assert_eq!(data.two_theta, [10.0, 10.5, 11.0, 11.5]);
+    for (y, wanted) in data.intensity.iter().zip([200.0, 800.0, 400.0, 400.0]) {
+        near(*y, wanted);
+    }
+    let sigma = data.sigma.unwrap();
+    near(sigma[0], 20.0);
+    near(sigma[2], 30.0 * 4.0 / 9.0);
+    assert!(data.remarks[0].contains("4.0000 s"), "{:?}", data.remarks);
+
+    let refusal = |text: &str| Data::parse(text, 9).unwrap_err().to_string();
+    let other = both.replace("_START = 11.0", "_START = 11.0\n_DRIVE = 'THETA'");
+    assert!(refusal(&other).contains("_DRIVE"));
+    assert!(refusal(&both.replace("_STEPTIME = 2.0", "")).contains("_STEPTIME"));
+    assert!(refusal(&one.replace("_COUNTS", "_2THETACOUNTS")).contains("3 numbers"));
+    assert!(refusal(&one.replace("_COUNTS", "_PSD")).contains("_PSD"));
+    assert!(refusal(head).contains("no scan"));
 }

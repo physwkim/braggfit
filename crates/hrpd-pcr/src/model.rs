@@ -126,9 +126,21 @@ record! {
     }
 }
 record! {
+    /// Line 14 of a pattern by energy: E = Zero + StE1/d + StE2/d² (keV).
+    EnergyLaw: Param {
+        zero "Zero", ste1 "StE1", ste2 "StE2",
+    }
+}
+record! {
     /// Line 14 of a pattern by time of flight: t = Zero + Dtt1 d + Dtt2 d² + Dtt_1overd/d (µs).
     FlightLaw: Param {
         zero "Zero", dtt1 "Dtt1", dtt2 "Dtt2", dtt_1overd "Dtt_1overd",
+    }
+}
+record! {
+    /// Line 16, the calibration of the thermal neutrons with `Npr` = 10.
+    ThermalLaw: Param {
+        zero "Zerot", dtt1 "Dtt1t", dtt2 "Dtt2t", x_cross "x-cross", width "Width",
     }
 }
 record! {
@@ -197,6 +209,7 @@ record! {
         alph0 "alph0", beta0 "beta0", alph1 "alph1", beta1 "beta1", alph_q "alphQ",
         beta_q "betaQ",
         abs1 "ABS1", abs2 "ABS2",
+        alph0t "alph0t", beta0t "beta0t", alph1t "alph1t", beta1t "beta1t",
     }
 }
 record! {
@@ -294,10 +307,12 @@ pub struct Pattern {
     pub output: At<PatternOutput>,
     /// Name of a file with points of the profile, there when `Ipr` is −2.
     pub points: Option<At<String>>,
-    /// With time of flight there are only `Bkpos` and `Wdt`.
+    /// With time of flight and with energies there are only `Bkpos` and `Wdt`.
     pub optics: At<Optics>,
     /// There when `Uni` is 1; `shifts` are then zero.
     pub flight: Option<Flight>,
+    /// There when `Uni` is 2; `shifts` are then zero.
+    pub energy: Option<Energy>,
     /// All zero when the file leaves it to the data.
     pub range: At<Range>,
     /// Empty in a list.
@@ -320,11 +335,22 @@ pub struct List {
     pub weights: Option<At<String>>,
 }
 
+/// A detector at a fixed angle in a white beam of X-rays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Energy {
+    pub iabscor: At<i32>,
+    pub law: EnergyLaw,
+    /// Scattering angle (degrees), or twice its half's sine if it is not above 2.
+    pub two_theta: At<Number>,
+}
+
 /// A detector bank at a pulsed neutron source.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flight {
     pub iabscor: At<i32>,
     pub law: FlightLaw,
+    /// There with `Npr` = 10, where the other law is that of the epithermal neutrons.
+    pub thermal: Option<ThermalLaw>,
     /// Scattering angle (degrees).
     pub two_theta: At<Number>,
 }
@@ -613,6 +639,8 @@ pub struct Contribution {
     pub flight: Option<FlightProfile>,
     /// Whether the file has `S_L D_L`, which are zero otherwise.
     pub axial: bool,
+    /// Whether the file has `alph0t` to `beta1t`, which are zero otherwise.
+    pub thermal: bool,
     /// U2, V2, W2, there when `Ratio` is negative.
     pub second: Vec<Param>,
     /// SHP1 and SHP2, there when `Npr` is 4 or above 7.

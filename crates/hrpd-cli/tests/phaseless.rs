@@ -1,0 +1,57 @@
+//! Every command on an input without a phase.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn hrpd(folder: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_hrpd"))
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_pattern_without_a_phase_is_calculated_and_refined() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("phaseless-cli");
+    std::fs::create_dir_all(&folder).unwrap();
+    let points = (0..500).map(|i| format!("{:.2} {}\n", 10.0 + 0.1 * f64::from(i), 50 + i % 7));
+    std::fs::write(folder.join("data.xy"), points.collect::<String>()).unwrap();
+    std::fs::write(folder.join("list.txt"), "1 0 0 5 1\n1 1 0 7 1\n").unwrap();
+    let text = "phase = []\n[data]\nfile = \"data.xy\"\nsampling = \"point\"\n\
+                weighting = \"sqrt\"\n[instrument]\nwavelength = 1.2\npolarization = 0.5\n\
+                [model]\nbackground_terms = 2\n\
+                [parameters]\n\"pattern/background/*\" = { refine = true }\n";
+    std::fs::write(folder.join("a.toml"), text).unwrap();
+    let list = text
+        .replace(
+            "file = \"data.xy\"\nsampling = \"point\"",
+            "file = \"list.txt\"\nintensities = { format = \"columns\" }",
+        )
+        .replace("background_terms = 2", "background_terms = 0");
+    std::fs::write(folder.join("list.toml"), list).unwrap();
+
+    let same = ["--calc", "c", "--data", "d", "--save", "a.h5"];
+    for args in [
+        &["params", "a.toml"][..],
+        &["calc", "a.toml", "--out", "o", "--data", "d"],
+        &["geometry", "a.toml"],
+        &[&["rietveld", "a.toml"][..], &same].concat(),
+        &["params", "a.h5"],
+        &[&["lebail", "a.toml"][..], &same].concat(),
+        &["sequence", "a.toml", "data.xy"],
+    ] {
+        let done = hrpd(&folder, args);
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{args:?}: {said}");
+    }
+    for args in [&["search", "a.toml"][..], &["params", "list.toml"]] {
+        let done = hrpd(&folder, args);
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert_eq!(done.status.code(), Some(1), "{args:?}: {said}");
+        assert!(
+            said.contains("phase") && !said.contains("panicked"),
+            "{args:?}: {said}"
+        );
+    }
+}

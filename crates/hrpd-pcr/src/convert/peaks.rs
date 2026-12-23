@@ -475,6 +475,9 @@ pub fn own_widths(setting: &Setting) -> bool {
     if setting.pattern.flight.is_some() {
         return flight::own_widths(setting);
     }
+    if setting.pattern.energy.is_some() {
+        return false;
+    }
     let functions = setting
         .phases
         .iter()

@@ -108,6 +108,11 @@ impl ListFile {
             }
             Some(name) => (phases.iter().position(|phase| phase.name == *name))
                 .ok_or_else(|| unsupported(format!("no phase is named {name}")))?,
+            None if phases.is_empty() => {
+                return Err(unsupported(
+                    "a list of intensities needs a phase that its reflections are of".into(),
+                ));
+            }
             None if phases.len() == 1 || is_named => 0,
             None => {
                 return Err(unsupported(

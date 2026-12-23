@@ -374,11 +374,12 @@ fn terms_without_a_counterpart_are_left_out_on_request() {
 fn other_kinds_of_pattern_are_refused() {
     let first = "  -1   9   0   0   0   1   0   0   0   0   1";
     for (new, item) in [
-        ("  -1  10   0   0   0   1   0   0   0   0   1", "Npr"),
+        ("  -1  12   0   0   0   1   0   0   0   0   1", "Npr"),
         ("  -1  13   0   0   0   1   0   0   0   0   1", "Npr"),
         ("   1   9   0   0   0   1   0   0   0   0   1", "Job"),
         ("  -1   9   0   0   0   1   0   0   0   0   0", "Job"),
-        ("  -1   9   0   0   0   1   0   0   0   0   2", "Uni"),
+        ("  -1   9   0   0   0   1   0   0   0   0   3", "Uni"),
+        ("  -1   9   0   0   0   1   0   0   0   0   2", "Job"),
         ("   1   9   0   0   0   1   0   0   0   0   0", "Npr"),
     ] {
         let reason = unread(&with(BANKS, first, new));
@@ -398,4 +399,204 @@ fn the_radiation_of_a_phase_without_a_list_does_nothing() {
     assert_ne!(text, BANKS);
     let (as_is, changed) = (project(BANKS), project(&text));
     assert_eq!(as_is.toml, changed.toml);
+}
+
+/// The first bank of [`BANKS`] and its phase, with the function and what stands in its place.
+fn alone(npr: i32, law: &str, pulse: &str) -> String {
+    format!(
+        "One bank\n\
+         NPATT 1 1\n\
+         W_PAT 1.0\n\
+         1 0 0 0 0 0 1\n\
+         -1 {npr} 0 0 0 1 0 0 0 0 1 0 0 0\n\
+         one.dat\n\
+         1 0 0 0 0 0\n\
+         0 0 0 0 0 0 1 10 0 0 0\n\
+         6000.0 40.0 0\n\
+         5 0.10 1.0 1.0 1.0 1.0\n\
+         3000.0 5.0 18000.0\n\
+         4\n\
+         {law}\
+         30.0 0 0 0 0 0\n\
+         0 0 0 0 0 0\n\
+         Nickel\n\
+         1 0 0 0 0 0 0 0.0 0 0\n\
+         1\n\
+         0 {npr} -1 0 0\n\
+         0 0 1 1 0 0 0\n\
+         F m -3 m\n\
+         Ni NI 0 0 0 0.3 0.02083 0 0 0 0\n\
+         0 0 0 0 0\n\
+         50.0 0 0 0 0 0 0\n\
+         11.0 0 0 0 0 0\n\
+         0 60 2 0 0 0 0 0\n\
+         0 0 0 0 0 0 0\n\
+         0 3 0.25 0 0\n\
+         0 0 0 0 0\n\
+         3.524 3.524 3.524 90 90 90\n\
+         0 0 0 0 0 0\n\
+         {pulse}\
+         0 0 0 0\n"
+    )
+}
+
+const TWO_LAWS: &str = "2.5 0 6000 0 -1.5 0 150\n\
+                        5 5990 10 0.6 2.4\n\
+                        0 0 21 31 0\n";
+const TWO_PULSES: &str = "1 0 1.5 3 2.5 9 0 0\n\
+                          0 0 0 0 0 0 0 0\n\
+                          7 27 1.25 5\n\
+                          0 41 0 0\n";
+
+#[test]
+fn thermal_and_epithermal_neutrons_cross_over() {
+    let text = alone(10, TWO_LAWS, TWO_PULSES);
+    let p = project(&text);
+    let bank = &p.toml["instrument"]["time_of_flight"];
+    assert_eq!(bank["pulse"].as_str(), Some("crossover"));
+    for (name, value) in [
+        ("zero_e", 2.5),
+        ("difC_e", 6000.0),
+        ("zero", 5.0),
+        ("difC", 5990.0),
+        ("difA", 0.0),
+        ("difB", -10.0),
+        ("crossover", 0.6),
+        ("crossover_width", 2.4),
+        ("alpha0_e", 1.5),
+        ("beta0_e", 3.0),
+        ("alpha1_e", 2.5),
+        ("beta1_e", 9.0),
+        ("alpha0_t", 7.0),
+        ("beta0_t", 27.0),
+        ("alpha1_t", 1.25),
+        ("beta1_t", 5.0),
+    ] {
+        p.is(&format!("pattern/{name}"), value);
+    }
+    for name in ["difB", "crossover", "beta0_t"] {
+        assert!(p.is_free(&format!("pattern/{name}")), "{name}");
+    }
+    assert!(!p.is_free("pattern/difC"));
+    assert!(p.notes().contains("Dtt2"), "{}", p.notes());
+}
+
+#[test]
+fn the_pulse_of_ikeda_and_carpenter_has_kappa_for_beta1() {
+    let law = "2.5 0 6000 0 -1.5 21 0.25 0 150\n";
+    let pulse = "1 0 2 30 3 46 0.5 0\n0 0 0 0 0 31 0 0\n";
+    let p = project(&alone(13, law, pulse));
+    let bank = &p.toml["instrument"]["time_of_flight"];
+    assert_eq!(bank["pulse"].as_str(), Some("ikeda_carpenter"));
+    for (name, value) in [
+        ("difA", -1.5),
+        ("difB", 0.0),
+        ("alpha0", 2.0),
+        ("alpha1", 3.0),
+        ("beta0", 30.0),
+        ("kappa", 46.0),
+    ] {
+        p.is(&format!("pattern/{name}"), value);
+    }
+    assert!(p.is_free("pattern/kappa") && p.is_free("pattern/difA"));
+    for unused in ["Dtt_1overd", "alphQ"] {
+        assert!(p.notes().contains(unused), "{}", p.notes());
+    }
+    assert!(!p.notes().contains("betaQ"), "{}", p.notes());
+}
+
+#[test]
+fn a_phase_keeps_to_the_function_of_its_pattern() {
+    let text = alone(10, TWO_LAWS, TWO_PULSES).replace("\n0 10 -1 0 0\n", "\n0 9 -1 0 0\n");
+    let reason = unread(&text);
+    assert!(reason.contains("Npr"), "{reason}");
+}
+
+#[test]
+fn commands_reach_the_terms_of_both_spectra() {
+    let commands = |words: &str| {
+        let text = alone(10, TWO_LAWS, TWO_PULSES);
+        project(&with(
+            &text,
+            "5 0.10 1.0",
+            &format!("VARY {words}\n!NCY\n5 0.10 1.0"),
+        ))
+    };
+    let freed = |words: &str| {
+        let p = commands(words);
+        let names = ["zero", "zero_e", "difC", "difC_e", "crossover_width"];
+        names.map(|name| p.is_free(&format!("pattern/{name}")))
+    };
+    assert_eq!(freed("Zt"), [true, false, false, false, false]);
+    assert_eq!(freed("zero"), [false, true, false, false, false]);
+    assert_eq!(freed("dtt1"), [false, false, false, true, false]);
+    assert_eq!(freed("dtt1t"), [false, false, true, true, false]);
+    assert_eq!(freed("width"), [false, false, false, false, true]);
+}
+
+#[test]
+fn a_limit_counts_from_the_place_between_both_calibrations() {
+    let limited = |limit: f64| {
+        let law = "0 0 6600 0 0 0 150\n0 6000 0 0.6 2.4\n0 0 0 0 0\n";
+        let text = alone(10, law, TWO_PULSES);
+        let p = project(&with(
+            &text,
+            "\nNickel\n",
+            &format!("\nNickel DLIM 1 {limit}\n"),
+        ));
+        let of_phases = p.toml["data"]["smallest_d"].as_table().unwrap();
+        of_phases.values().next().unwrap().as_float().unwrap()
+    };
+    // The share of the epithermal neutrons at the spacing found places the peak at the limit.
+    let d = limited(1.9);
+    let share = 0.5 * libm::erfc(2.4 * (0.6 - 1.0 / d));
+    let time = share * 6600.0 * d + (1.0 - share) * 6000.0 * d;
+    assert!((time / 6600.0 - 1.9).abs() < 1.0e-6, "{d}");
+}
+
+#[test]
+fn patterns_in_a_row_take_the_banks_of_one_file_in_its_order() {
+    let named = |names: [&str; 2], ins: &str| {
+        let files = format!("{}\n{}\n", names[0], names[1]);
+        let row = "   0   0   0   0   0   0   1  10   0   0   0";
+        let text = with(BANKS, "back.dat\nside.dat\n", &files);
+        Pcr::parse(&text.replace(row, &row.replace("  10", ins)))
+            .unwrap()
+            .pcr
+    };
+    let one = ["all.gsa", "all.gsa"];
+    let first = |pcr: &Pcr, text: &str| {
+        [0, 1].map(|index| {
+            let data = pcr.data(index, text).unwrap();
+            (data.two_theta[1], data.intensity[0])
+        })
+    };
+
+    let columns = "t\nBANK 7\n10 1 1\n30 2 1\nBANK 3\n10 5 1\n40 6 1\n";
+    let expected = [(30.0, 1000.0), (40.0, 5000.0)];
+    assert_eq!(first(&named(one, "  14"), columns), expected);
+    let apart = named(["a.gsa", "b.gsa"], "  14");
+    assert_eq!(first(&apart, columns), [expected[0]; 2]);
+    let single = columns.split("BANK 3").next().unwrap();
+    let error = named(one, "  14").data(1, single).unwrap_err().to_string();
+    assert!(error.contains("needs number 2"), "{error}");
+
+    let bank = |n: usize, y: usize| {
+        format!(
+            "BANK {n} 2 1 CONST 3000.0 20.0 0 0 ESD\n{y:8}{:8}{y:8}{:8}\n",
+            3, 3
+        )
+    };
+    let steps = format!("t\n{}{}", bank(1, 100), bank(2, 200));
+    let expected = [(3020.0, 100.0), (3020.0, 200.0)];
+    assert_eq!(first(&named(one, "  12"), &steps), expected);
+
+    let bank = |n: usize, y: usize| {
+        let head = format!("BANK {n}  {:>30}", 2);
+        format!("{head:46}{:20}{:20}\n{y:8}{y:8}\n", 3000.0, 20.0)
+    };
+    let raw = format!("t\n{}{}", bank(1, 100), bank(2, 200));
+    assert_eq!(first(&named(one, "   0"), &raw), expected);
+    let broken = raw.replace("20\n", "\n");
+    assert!(named(one, "   0").data(0, &broken).is_err());
 }

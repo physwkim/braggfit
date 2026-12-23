@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use crate::model::{Pattern, Pcr};
 use crate::text::Issue;
 
 /// An observed pattern.
@@ -13,6 +14,8 @@ pub struct Data {
     pub sigma: Option<Vec<f64>>,
     /// Of the sample, in K, when the format has it and the file gives it.
     pub temperature: Option<f64>,
+    /// What was read in another way than its reader may expect.
+    pub remarks: Vec<String>,
 }
 
 impl Data {
@@ -25,6 +28,7 @@ impl Data {
         let sigma = self.sigma?;
         let mut merged = Self {
             temperature: self.temperature,
+            remarks: self.remarks,
             ..Self::default()
         };
         let mut sums: Vec<[f64; 2]> = Vec::new();
@@ -53,7 +57,7 @@ const MOST_POINTS: f64 = 1.0e7;
 
 type Numbered<'a> = (usize, &'a str);
 
-fn numbers(text: &str) -> Vec<f64> {
+pub(crate) fn numbers(text: &str) -> Vec<f64> {
     (text.split([' ', '\t', ',']).filter(|word| !word.is_empty()))
         .map_while(|word| word.parse().ok().filter(|v: &f64| v.is_finite()))
         .collect()
@@ -69,22 +73,32 @@ fn grid(text: &str) -> Option<(f64, f64, usize)> {
 }
 
 impl Data {
-    /// `ins` is the format as the control file numbers it. An issue names a line of `text`.
+    /// `ins` is the format as the control file numbers it. An issue names a line of `text`. For a
+    /// file of several banks or by time of flight, [`Pcr::data`] knows which bank and what steps.
     pub fn parse(text: &str, ins: i32) -> Result<Self, Issue> {
+        Self::of_bank(text, ins, 0, false)
+    }
+
+    /// The bank `index` in the order of the file, by its times or by its angles.
+    fn of_bank(text: &str, ins: i32, index: usize, by_time: bool) -> Result<Self, Issue> {
         let lines: Vec<Numbered> = (1..).zip(text.lines()).collect();
         match ins {
+            0 if lines.iter().any(is_bank) => raw_bank(&lines, index),
             0 => stepped(&lines, 1),
             1 => counted(&lines),
+            2 => forty_lines(&lines),
             3 => several_scans(&lines),
             4 | -4 => stepped(&lines, 2),
             5 => two_axis(&lines),
             6 => detectors(&lines),
             7 => triples(&lines),
             8 => apart(&lines),
+            9 => crate::uxd::parse(text),
             10 => headed_columns(&lines),
             11 => timed(&lines),
-            12 => gsas(&lines),
-            14 => bank(&lines),
+            // The program goes to the next bank with times only.
+            12 => gsas(&lines, if by_time { index } else { 0 }, by_time),
+            14 => bank(&lines, index),
             _ => Err(Issue::new(
                 1,
                 "Ins",
@@ -147,7 +161,31 @@ impl Data {
             intensity: pick(&self.intensity),
             sigma: self.sigma.as_ref().map(pick),
             temperature: self.temperature,
+            remarks: self.remarks.clone(),
         }
+    }
+}
+
+impl Pcr {
+    /// The data of the pattern `index` in the text of its file. Patterns in a row that name one
+    /// file take its banks in their order.
+    ///
+    /// # Errors
+    ///
+    /// An issue that names a line of `text`.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such pattern.
+    pub fn data(&self, index: usize, text: &str) -> Result<Data, Issue> {
+        let pattern = &self.patterns[index];
+        let name = |pattern: &Pattern| pattern.data.as_ref().map(|name| name.item.clone());
+        let own = name(pattern);
+        let before = (self.patterns[..index].iter().rev())
+            .take_while(|other| own.is_some() && name(other) == own)
+            .count();
+        let ins = pattern.output.item.ins;
+        Data::of_bank(text, ins, before, pattern.flight.is_some())
     }
 }
 
@@ -219,7 +257,7 @@ fn averaged(first: f64, step: f64, means: &[[f64; 2]], norm: f64) -> Data {
         two_theta: angles(first, step, means.len()),
         intensity: means.iter().copied().map(intensity).collect(),
         sigma: Some(means.iter().copied().map(sigma).collect()),
-        temperature: None,
+        ..Data::default()
     }
 }
 
@@ -229,6 +267,38 @@ fn counted(lines: &[Numbered]) -> Result<Data, Issue> {
     let mut means = pairs(&lines[1..], [2, 6])?;
     enough(&mut means, count, 1)?;
     Ok(averaged(first, step, &means, 1.0))
+}
+
+/// `Ins` = 2: after five lines forty with half their first 2θ and ten intensities 0.2° apart. The
+/// first and the last point take the intensities of their neighbours.
+fn forty_lines(lines: &[Numbered]) -> Result<Data, Issue> {
+    const LINES: usize = 40;
+    let start = field(line(lines, 5)?, 0, 7, 3)?;
+    let mut intensity = Vec::with_capacity(10 * LINES);
+    for index in 5..5 + LINES {
+        let line = line(lines, index)?;
+        let angle = field(line, 0, 7, 3)?;
+        if (angle - start - (index - 5) as f64).abs() > 0.01 {
+            let reason = format!("{angle} is not 1° behind the angle of the line before");
+            return Err(Issue::new(line.0, "angle", reason));
+        }
+        for column in 0..10 {
+            intensity.push(field(line, 7 + 6 * column, 6, 0)?);
+        }
+    }
+    let last = intensity.len() - 1;
+    intensity[0] = intensity[1];
+    intensity[last] = intensity[last - 1];
+    Ok(Data {
+        two_theta: angles(2.0 * start, 0.2, intensity.len()),
+        intensity,
+        remarks: vec![
+            "the program takes the angle before each line but the first for an intensity, and \
+             loses the last of the line; here all ten are read"
+                .into(),
+        ],
+        ..Data::default()
+    })
 }
 
 /// `Ins` = 3: the first angle, the step and, last of three temperatures, that of the sample stand
@@ -323,7 +393,7 @@ fn two_axis(lines: &[Numbered]) -> Result<Data, Issue> {
         two_theta: angles(first, step, count),
         intensity,
         sigma: Some(sigma),
-        temperature: None,
+        ..Data::default()
     })
 }
 
@@ -350,7 +420,7 @@ fn triples(lines: &[Numbered]) -> Result<Data, Issue> {
         two_theta: points.iter().map(|p| p[0]).collect(),
         intensity: points.iter().map(|p| p[1]).collect(),
         sigma: Some((points.iter().map(|p| uncertainty(0.5 * p[2] * p[2]))).collect()),
-        temperature: None,
+        ..Data::default()
     })
 }
 
@@ -363,7 +433,7 @@ fn apart(lines: &[Numbered]) -> Result<Data, Issue> {
         two_theta: angles(first, step, count),
         intensity,
         sigma: Some(sigma.into_iter().map(|s| uncertainty(s * s)).collect()),
-        temperature: None,
+        ..Data::default()
     })
 }
 
@@ -381,7 +451,7 @@ fn timed(lines: &[Numbered]) -> Result<Data, Issue> {
         two_theta: angles(first, step, count),
         intensity: points.iter().map(|[time, y]| y * mean / time).collect(),
         sigma: None,
-        temperature: None,
+        ..Data::default()
     })
 }
 
@@ -427,7 +497,7 @@ fn stepped(lines: &[Numbered], rows: usize) -> Result<Data, Issue> {
         two_theta: angles(first, step, count),
         intensity: columns.pop().expect("one column"),
         sigma,
-        temperature: None,
+        ..Data::default()
     })
 }
 
@@ -435,37 +505,96 @@ fn stepped(lines: &[Numbered], rows: usize) -> Result<Data, Issue> {
 fn headed_columns(lines: &[Numbered]) -> Result<Data, Issue> {
     let (header, body) = lines.split_at(COLUMNS_HEADER.min(lines.len()));
     let mut factors = [1.0, 1.0];
+    let mut step = None;
     if header
         .first()
         .is_some_and(|(_, t)| t.trim_start().starts_with("XYDATA"))
     {
-        for (number, text) in header {
+        for (_, text) in header {
             let Some(rest) = text.trim_start().strip_prefix("INTER") else {
                 continue;
             };
-            if let [x, y, interpolate, ..] = numbers(rest)[..] {
-                if interpolate == 1.0 {
-                    let reason = "data to be interpolated to a constant step are not supported";
-                    return Err(Issue::new(*number, "Interpol", reason));
-                }
+            let values = numbers(rest);
+            if let [x, y, interpolate, ..] = values[..] {
+                step = (values.get(3).copied()).filter(|_| interpolate != 0.0);
                 factors = [x, y].map(|f| if f == 0.0 { 1.0 } else { f });
             }
         }
     }
-    columns(body, factors)
+    let mut data = columns(body, factors)?;
+    let is_off = |step: f64| {
+        let first = data.two_theta.first().copied().unwrap_or_default();
+        let places = (0..).map(|i| first + step * f64::from(i));
+        (data.two_theta.iter().zip(places)).any(|(x, place)| (x - place).abs() > 0.1 * step)
+    };
+    if step.is_some_and(is_off) {
+        let remark = "the points stay as measured; the program would take heights at a constant \
+                      step for them, but calculate at the places in the file";
+        data.remarks.push(remark.into());
+    }
+    Ok(data)
 }
 
-/// The index of the one line that starts a bank.
-fn only_bank(lines: &[Numbered], starts: impl Fn(usize, &str) -> bool) -> Result<usize, Issue> {
-    let mut banks = (0..lines.len()).filter(|&i| starts(i, lines[i].1));
-    let Some(header) = banks.next() else {
-        return Err(Issue::new(1, "BANK", "no line begins with it"));
+fn is_bank(line: &Numbered) -> bool {
+    line.1.starts_with("BANK")
+}
+
+/// The lines of one bank, from the one that starts it, and a remark if there are others.
+fn bank_of<'a, 'b>(
+    lines: &'b [Numbered<'a>],
+    index: usize,
+    starts: impl Fn(&Numbered<'a>) -> bool,
+) -> Result<(&'b [Numbered<'a>], Vec<String>), Issue> {
+    let heads: Vec<usize> = (0..lines.len()).filter(|&i| starts(&lines[i])).collect();
+    let Some(&head) = heads.get(index) else {
+        let reason = match heads.len() {
+            0 => "no line begins with it".into(),
+            n => format!(
+                "the file has {n}, and this pattern needs number {}",
+                index + 1
+            ),
+        };
+        return Err(Issue::new(1, "BANK", reason));
     };
-    if let Some(second) = banks.next() {
-        let reason = "a file of several banks is not supported; give each bank a file of its own";
-        return Err(Issue::new(lines[second].0, "BANK", reason));
+    let end = heads.get(index + 1).copied().unwrap_or(lines.len());
+    let remark = format!(
+        "of the {} banks of the file this is number {} ({})",
+        heads.len(),
+        index + 1,
+        lines[head].1.trim()
+    );
+    let remarks = if heads.len() > 1 {
+        vec![remark]
+    } else {
+        Vec::new()
+    };
+    Ok((&lines[head..end], remarks))
+}
+
+/// `Ins` = 0 with `BANK`: behind it the number of points up to column 41, the first time and the
+/// step from column 47 to 90.
+fn raw_bank(lines: &[Numbered], index: usize) -> Result<Data, Issue> {
+    let (lines, remarks) = bank_of(lines, index, is_bank)?;
+    let (number, text) = lines[0];
+    let part = |from: usize, to: usize| {
+        let to = to.min(text.len());
+        numbers(text.get(from.min(to)..to).unwrap_or_default())
+    };
+    let (&[_, count, ..], &[first, step, ..]) = (&part(4, 41)[..], &part(46, 90)[..]) else {
+        let reason = "no number of points up to column 41, or no first time and step behind it";
+        return Err(Issue::new(number, "BANK", reason));
+    };
+    if step <= 0.0 || !(1.0..MOST_POINTS).contains(&count) {
+        return Err(Issue::new(number, "BANK", "no step or no points"));
     }
-    Ok(header)
+    let count = count as usize;
+    let (intensity, _) = listed(&lines[1..], count, number)?;
+    Ok(Data {
+        two_theta: angles(first, step, count),
+        intensity,
+        remarks,
+        ..Data::default()
+    })
 }
 
 /// Points of `N` fields of these widths and implied decimals, `a_line` of them in a line.
@@ -498,11 +627,11 @@ fn points<const N: usize>(
 
 /// `Ins` = 12: after `BANK` the number of the bank, of points and of lines, how the points are
 /// spaced, four numbers and the kind of the fields. `ESD` and `STD` count from the first angle and
-/// the step in 0.01°; `ALT` has its times in 1/32 µs and with `RALF` counts of a channel, which are
+/// the step in 0.01°, or from the first time and the step in µs; `ALT` has its times in 1/32 µs and with `RALF` counts of a channel, which are
 /// divided by its width in ms. A point whose uncertainty is zero was not measured.
-fn gsas(lines: &[Numbered]) -> Result<Data, Issue> {
-    let at = only_bank(lines, |_, text| text.starts_with("BANK"))?;
-    let (number, text) = lines[at];
+fn gsas(lines: &[Numbered], index: usize, by_time: bool) -> Result<Data, Issue> {
+    let (lines, remarks) = bank_of(lines, index, is_bank)?;
+    let (number, text) = lines[0];
     let issue = |reason: String| Issue::new(number, "BANK", reason);
     let words: Vec<&str> = text.split_whitespace().collect();
     let count = (words.get(2).and_then(|word| word.parse().ok()))
@@ -511,18 +640,19 @@ fn gsas(lines: &[Numbered]) -> Result<Data, Issue> {
     let spacing = words.get(4).copied().unwrap_or_default();
     let values = numbers(&words.get(5..).unwrap_or_default().join(" "));
     let kind = words.get(5 + values.len()).copied().unwrap_or("STD");
-    let body = &lines[at + 1..];
+    let body = &lines[1..];
     match (kind, spacing) {
         ("ESD" | "STD", "CONST") => {
             let [first, step, ..] = values[..] else {
                 return Err(issue("no first angle and step".into()));
             };
-            let two_theta = angles(first / 100.0, step / 100.0, count);
+            let unit = if by_time { 1.0 } else { 100.0 };
+            let two_theta = angles(first / unit, step / unit, count);
             if step <= 0.0 {
                 return Err(issue("no step".into()));
             }
-            if two_theta[count - 1] > 180.0 {
-                let reason = "goes beyond 180°; times of flight in equal steps are not supported";
+            if !by_time && two_theta[count - 1] > 180.0 {
+                let reason = "goes beyond 180°, and the pattern is not one by time of flight";
                 return Err(issue(reason.into()));
             }
             let (intensity, sigma) = if kind == "ESD" {
@@ -540,7 +670,8 @@ fn gsas(lines: &[Numbered]) -> Result<Data, Issue> {
                 two_theta,
                 intensity,
                 sigma: Some(sigma),
-                temperature: None,
+                remarks,
+                ..Data::default()
             })
         }
         ("ALT", "CONST" | "RALF") => {
@@ -549,7 +680,8 @@ fn gsas(lines: &[Numbered]) -> Result<Data, Issue> {
                 two_theta: read.iter().map(|p| p[0] / 32.0).collect(),
                 intensity: read.iter().map(|p| p[1]).collect(),
                 sigma: Some(read.iter().map(|p| p[2]).collect()),
-                temperature: None,
+                remarks,
+                ..Data::default()
             };
             if data.two_theta.windows(2).any(|pair| pair[1] <= pair[0]) {
                 return Err(issue("its times do not increase".into()));
@@ -590,10 +722,11 @@ fn per_width(mut data: Data, factor: f64, header: usize) -> Result<Data, Issue> 
 /// `Ins` = 14: a title, comments, and after a line `BANK` time, intensity and σ. With `RALF` in
 /// that line both are counts of a channel and are divided by its width, so the last point, whose
 /// channel has no end, is left out.
-fn bank(lines: &[Numbered]) -> Result<Data, Issue> {
-    let header = only_bank(lines, |i, text| {
-        i > 0 && text.trim_start().to_uppercase().starts_with("BANK")
+fn bank(lines: &[Numbered], index: usize) -> Result<Data, Issue> {
+    let (own, remarks) = bank_of(lines, index, |(number, text)| {
+        *number > 1 && text.trim_start().to_uppercase().starts_with("BANK")
     })?;
+    let header = own[0].0 - 1;
     let mut factor = 1000.0;
     for (number, text) in &lines[1..header] {
         let mut words = text.split_whitespace();
@@ -604,9 +737,12 @@ fn bank(lines: &[Numbered]) -> Result<Data, Issue> {
                 .ok_or_else(|| Issue::new(*number, "fac_y", "no positive number follows it"))?;
         }
     }
-    let data = columns(&lines[header + 1..], [1.0, factor])?;
-    if lines[header].1.to_uppercase().contains("RALF") {
-        per_width(data, 1.0, lines[header].0)
+    let data = Data {
+        remarks,
+        ..columns(&own[1..], [1.0, factor])?
+    };
+    if own[0].1.to_uppercase().contains("RALF") {
+        per_width(data, 1.0, own[0].0)
     } else {
         Ok(data)
     }

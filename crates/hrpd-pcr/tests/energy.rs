@@ -1,0 +1,206 @@
+//! X-rays by energy at a fixed angle.
+
+use std::f64::consts::LN_2;
+
+use hrpd_pcr::{Conversion, Input, Options, Pcr, convert_with};
+
+const BEAM: &str = include_str!("data/energies.pcr");
+const LINE: &str = "    0.0500   11.0   80.0000   21.0    0.1000   31.0    9.000\n";
+const WIDTHS: &str = "   0.00001  0.001  0.030  0.0004  0.0200  0.0100  0.0 0\n";
+const HC: f64 = 12.398_419_84;
+const FILE: &str = "\
+A made-up detector
+! X-rays by energy
+PROF 7 0 0 0
+ENRG 10 0.1 120
+S2ENRG 5.0 0.02 0.3
+TWOTH 10.0
+0.0001 0.002 0.010 0.0001 0.004 0.003
+END
+";
+
+fn with(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old}");
+    text.replace(old, new)
+}
+
+struct Project {
+    conversion: Conversion,
+    toml: toml::Table,
+}
+
+impl Project {
+    fn entry(&self, name: &str) -> &toml::Value {
+        let parameters = &self.toml["parameters"];
+        parameters.get(name).unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    #[track_caller]
+    fn is(&self, name: &str, value: f64) {
+        let entry = self.entry(name);
+        let ours = entry.get("value").unwrap_or(entry).as_float().unwrap();
+        let slack = 1.0e-9 * value.abs().max(1.0e-3);
+        assert!((ours - value).abs() < slack, "{name}: {ours} for {value}");
+    }
+
+    fn is_free(&self, name: &str) -> bool {
+        self.entry(name).get("refine").is_some()
+    }
+}
+
+fn attempt(text: &str, file: Option<&str>) -> Result<Project, String> {
+    let reading = Pcr::parse(text).map_err(|issue| issue.to_string())?;
+    assert_eq!(
+        Pcr::parse(&reading.pcr.to_string()).unwrap().pcr,
+        reading.pcr
+    );
+    let input = Input {
+        resolution: file.map(str::to_owned),
+        ..Input::default()
+    };
+    let conversion = convert_with(&reading.pcr, &[input], &Options::default())
+        .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect::<String>())?;
+    let toml = conversion.files[0].1.parse().unwrap();
+    Ok(Project { conversion, toml })
+}
+
+fn project(text: &str) -> Project {
+    attempt(text, None).unwrap_or_else(|reasons| panic!("{reasons}"))
+}
+
+fn refusal(text: &str) -> String {
+    attempt(text, None).err().expect("converted")
+}
+
+/// 2 sin θ.
+fn wavelengths(two_theta: f64) -> f64 {
+    2.0 * (two_theta.to_radians() / 2.0).sin()
+}
+
+#[test]
+fn a_calibration_in_1_over_d_is_one_in_energy() {
+    let p = project(BEAM);
+    let instrument = &p.toml["instrument"];
+    assert_eq!(instrument["radiation"].as_str(), Some("xray"));
+    assert!(instrument.get("wavelength").is_none());
+    let detector = &instrument["energy_dispersive"];
+    assert_eq!(detector["two_theta"].as_float(), Some(9.0));
+    let unit = wavelengths(9.0) / HC;
+    p.is("pattern/zero", 0.05);
+    p.is("pattern/gain", 80.0 * unit);
+    p.is("pattern/gain2", 0.1 * unit * unit);
+    for name in ["zero", "gain", "gain2"] {
+        assert!(p.is_free(&format!("pattern/{name}")), "{name}");
+    }
+}
+
+#[test]
+fn without_a_calibration_energies_are_those_of_the_angle() {
+    let p = project(&with(
+        BEAM,
+        LINE,
+        "    0.0   0.0   0.0   0.0    0.0   0.0    9.000\n",
+    ));
+    p.is("pattern/gain", 1.0);
+    let half = format!(
+        "    0.0   0.0   0.0   0.0    0.0   0.0    {}\n",
+        wavelengths(9.0)
+    );
+    let p = project(&with(BEAM, LINE, &half));
+    let angle = p.toml["instrument"]["energy_dispersive"]["two_theta"].as_float();
+    assert!((angle.unwrap() - 9.0).abs() < 1.0e-9);
+}
+
+#[test]
+fn widths_are_of_energy() {
+    let p = project(BEAM);
+    let variance = 8.0 * LN_2;
+    let gain = 80.0 * wavelengths(9.0) / HC;
+    p.is("pattern/sigma0", 0.04 / variance);
+    p.is("pattern/sigma1", 0.001 * gain / variance);
+    p.is("pattern/sigma2", 0.00001 * gain * gain / variance);
+    p.is("pattern/gamma0", 0.02);
+    p.is("pattern/gamma1", 0.0004 * gain);
+    assert!(p.is_free("pattern/sigma1") && p.is_free("pattern/gamma1"));
+    assert!(!p.is_free("pattern/sigma2"));
+}
+
+#[test]
+fn a_strain_grows_with_the_calibration() {
+    let p = project(BEAM);
+    let gain = 80.0 / (2.0 * LN_2);
+    p.is("First/s400", 0.3 * gain);
+    p.is("First/s220", 0.1 * gain);
+    p.is("First/strain_mixing", 0.25);
+    assert!(p.is_free("First/s400") && !p.is_free("First/s220"));
+}
+
+#[test]
+fn the_file_of_the_detector_adds_to_the_control_file() {
+    let text = with(
+        BEAM,
+        "   0   7   2   2   0   0   1   0   0   0   1   0 ",
+        "   0   7   2   2   0   0   1   0   0   0   1   1 ",
+    );
+    let text = with(
+        &text,
+        "!Ipr Ppl",
+        "! Resolution file for Pattern#  1\nown.irf\n!Ipr Ppl",
+    );
+    let p = attempt(&text, Some(FILE)).unwrap_or_else(|reasons| panic!("{reasons}"));
+    let unit = wavelengths(10.0) / HC;
+    let variance = 8.0 * LN_2;
+    p.is("pattern/zero", 0.05);
+    p.is("pattern/gain", 85.0 * unit);
+    p.is("pattern/gain2", 0.12 * unit * unit);
+    p.is("pattern/sigma0", 0.05 / variance);
+    p.is("pattern/sigma1", 0.003 * 85.0 * unit / variance);
+    p.is("pattern/gamma0", 0.027);
+    p.is("pattern/gamma1", 0.0005 * 85.0 * unit);
+    assert!(p.conversion.files.iter().all(|f| f.0 != "resolution.irf"));
+    let broken = FILE.replace("S2ENRG 5.0 0.02 0.3", "S2ENRG 5.0");
+    assert!(
+        attempt(&text, Some(&broken))
+            .err()
+            .unwrap()
+            .contains("S2ENRG")
+    );
+}
+
+#[test]
+fn what_the_program_or_the_engine_lacks_is_refused() {
+    let at = BEAM.rfind(WIDTHS).unwrap();
+    let (first, second) = BEAM.split_at(at);
+    let text = format!("{first}{}", second.replacen("0.030", "0.040", 1));
+    assert!(refusal(&text).contains("widths of their own"));
+    let job = "   0   7   2   2   0   0   1";
+    let neutrons = refusal(&with(BEAM, job, "   1   7   2   2   0   0   1"));
+    assert!(neutrons.contains("X-rays"), "{neutrons}");
+    let shape = refusal(&with(BEAM, job, "   0   4   2   2   0   0   1"));
+    assert!(shape.contains("Npr"), "{shape}");
+}
+
+#[test]
+fn the_calibration_has_words_and_names_in_commands() {
+    let fixed = LINE.replace("11.0", " 0.0").replace("21.0", " 0.0");
+    let fixed = with(BEAM, LINE, &fixed.replace("31.0", " 0.0"));
+    for (word, name) in [
+        ("zero", "pattern/zero"),
+        ("dtt1", "pattern/gain"),
+        ("sycos", "pattern/gain"),
+        ("dtt2", "pattern/gain2"),
+        ("sysin", "pattern/gain2"),
+    ] {
+        let p = project(&with(&fixed, "!NCY", &format!("VARY {word}\n!NCY")));
+        for other in ["pattern/zero", "pattern/gain", "pattern/gain2"] {
+            assert_eq!(p.is_free(other), other == name, "{word}: {other}");
+        }
+    }
+    let text = with(
+        BEAM,
+        "\nFirst\n",
+        "\nFirst\nCOMMANDS\nEQUAL Zero_pat1 Dtt2_pat1 0.5\nEND_COMMANDS\n",
+    );
+    let p = project(&text);
+    assert!(p.is_free("pattern/zero") && p.entry("pattern/gain2").get("tie").is_some());
+}

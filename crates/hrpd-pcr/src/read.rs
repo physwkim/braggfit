@@ -55,8 +55,12 @@ const REAL: &[&str] = &[
     "Pr3", "ATZ", "Brind", "RMua", "RMub", "RMuc", "Ph_Shift",
 ];
 
-/// `Npr` of the pseudo-Voigt function convoluted with back-to-back exponentials.
+/// `Npr` of a pseudo-Voigt function convoluted with back-to-back exponentials, with those of
+/// thermal and epithermal neutrons, and with the pulse of Ikeda and Carpenter.
 const BACK_TO_BACK: i32 = 9;
+pub(crate) const TWO_SPECTRA: i32 = 10;
+pub(crate) const IKEDA_CARPENTER: i32 = 13;
+const FLIGHT_FUNCTIONS: [i32; 3] = [BACK_TO_BACK, TWO_SPECTRA, IKEDA_CARPENTER];
 
 struct Row {
     line: usize,
@@ -262,22 +266,32 @@ fn head(lines: &mut Lines, row: &Row, alone: bool) -> Result<Head> {
             let reason = format!("{} is not neutron time of flight", control.job);
             return Err(row.issue("Job", reason));
         }
-        if control.npr != BACK_TO_BACK {
+        if !FLIGHT_FUNCTIONS.contains(&control.npr) {
             let reason = format!(
-                "{}: of the time of flight functions only 9 is supported",
+                "{}: the time of flight functions are 9, 10 and 13",
                 control.npr
             );
             return Err(row.issue("Npr", reason));
         }
+    } else if control.uni == 2 {
+        if control.job != 0 {
+            let reason = format!("{} with energies, which are of X-rays", control.job);
+            return Err(row.issue("Job", reason));
+        }
+        if ![5, 7].contains(&control.npr) {
+            let reason = format!("{}: with energies 5 and 7 are supported", control.npr);
+            return Err(row.issue("Npr", reason));
+        }
     } else if control.uni != 0 {
-        return Err(row.issue("Uni", "energy patterns are not supported"));
+        let reason = format!("{}: angles, times and energies are 0 to 2", control.uni);
+        return Err(row.issue("Uni", reason));
     } else if !(0..=3).contains(&control.job) {
         return Err(row.issue(
             "Job",
             format!("{} is not constant wavelength diffraction", control.job),
         ));
     }
-    if control.uni == 0 && [BACK_TO_BACK, 10, 13].contains(&control.npr) {
+    if control.uni == 0 && FLIGHT_FUNCTIONS.contains(&control.npr) {
         return Err(row.issue(
             "Npr",
             format!("{} is a time of flight function", control.npr),
@@ -390,7 +404,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             optics.push((head.control.at(Optics::default()), None));
             continue;
         }
-        let (what, names, optional) = if head.control.item.uni == 1 {
+        let (what, names, optional) = if head.control.item.uni != 0 {
             ("line of Bkpos", FLIGHT_OPTICS, 0)
         } else {
             ("line of Lambda1", Optics::LABELS, 1)
@@ -489,14 +503,15 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
     for (item, scattering) in all.zip(factors) {
         let ((((((((flag, head), data), resolution), output), file), optics), range), table) = item;
         let (optics, absorption) = optics;
-        let (shifts, flight, more) = match absorption {
-            Some(iabscor) => (Shifts::default(), Some(flight(lines, iabscor)?), false),
-            None if head.list.is_some() => (Shifts::default(), None, false),
-            None => {
-                let (shifts, more) = shifts(lines)?;
-                (shifts, None, more)
-            }
-        };
+        let mut more = false;
+        let mut own = (Shifts::default(), None, None);
+        match absorption {
+            Some(iabscor) if head.control.item.uni == 2 => own.2 = Some(energy(lines, iabscor)?),
+            Some(iabscor) => own.1 = Some(flight(lines, iabscor, head.control.item.npr)?),
+            None if head.list.is_some() => {}
+            None => (own.0, more) = shifts(lines)?,
+        }
+        let (shifts, flight, energy) = own;
         let microabsorption = if more {
             let values = pairs(lines, "line of P0", Microabsorption::LABELS)?;
             Some(Microabsorption::find(lookup(
@@ -522,6 +537,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             points: file,
             optics,
             flight,
+            energy,
             range,
             background,
             excluded,
@@ -713,7 +729,7 @@ fn shifts(lines: &mut Lines) -> Result<(Shifts, bool)> {
 }
 
 /// Line 14 of a pattern by time of flight; older files have no `Dtt_1overd`.
-fn flight(lines: &mut Lines, iabscor: At<i32>) -> Result<Flight> {
+fn flight(lines: &mut Lines, iabscor: At<i32>, npr: i32) -> Result<Flight> {
     let names = [
         "Zero",
         "code",
@@ -733,9 +749,32 @@ fn flight(lines: &mut Lines, iabscor: At<i32>) -> Result<Flight> {
         line: read.line,
         item: read.item.pop().unwrap_or_default(),
     };
+    let law = FlightLaw::find(lookup(FlightLaw::LABELS, pair_up(&read, lines)));
+    let thermal = if npr == TWO_SPECTRA {
+        let values = coded(lines, "thermal neutrons", ThermalLaw::LABELS)?;
+        Some(ThermalLaw::find(lookup(ThermalLaw::LABELS, values)))
+    } else {
+        None
+    };
     Ok(Flight {
         iabscor,
-        law: FlightLaw::find(lookup(FlightLaw::LABELS, pair_up(&read, lines))),
+        law,
+        thermal,
+        two_theta,
+    })
+}
+
+/// Line 14 of a pattern by energy.
+fn energy(lines: &mut Lines, iabscor: At<i32>) -> Result<Energy> {
+    let names = ["Zero", "code", "StE1", "code", "StE2", "code", "2ThetaBank"];
+    let mut read = lines.numbers("line of Zero", &names, 0)?;
+    let two_theta = At {
+        line: read.line,
+        item: read.item.pop().unwrap_or_default(),
+    };
+    Ok(Energy {
+        iabscor,
+        law: EnergyLaw::find(lookup(EnergyLaw::LABELS, pair_up(&read, lines))),
         two_theta,
     })
 }
@@ -1772,6 +1811,10 @@ fn contribution(
         return list_contribution(lines, control, orientation);
     }
     if pattern.flight.is_some() {
+        if npr != pattern.control.item.npr {
+            let reason = format!("{npr}: another function than that of the pattern");
+            return Err(Issue::new(control.line, "Npr", reason));
+        }
         return flight_contribution(lines, control, orientation, phase, (npr, sol));
     }
     let (sample, strain_model) = coded_with(lines, "scale", Sample::LABELS, "Strain-Model")?;
@@ -1831,6 +1874,7 @@ fn contribution(
         shape: Shape::find(lookup(Shape::LABELS, shape)),
         flight: None,
         axial,
+        thermal: false,
         second,
         shape_more,
         anisotropic,
@@ -1867,6 +1911,7 @@ fn list_contribution(
         shape: Shape::default(),
         flight: None,
         axial: false,
+        thermal: false,
         second: Vec::new(),
         shape_more: Vec::new(),
         anisotropic: special(lines, control.item.nsp_ref)?,
@@ -1901,10 +1946,6 @@ fn flight_contribution(
     phase: &PhaseControl,
     (npr, sol): (i32, i32),
 ) -> Result<Contribution> {
-    if npr != BACK_TO_BACK {
-        let reason = format!("{npr}: of the time of flight functions only 9 is supported");
-        return Err(Issue::new(control.line, "Npr", reason));
-    }
     let (sample, strain_model) = coded_with(lines, "scale", FLIGHT_SAMPLE, "Strain-Model")?;
     let own = FlightProfile::LABELS;
     let (gaussian, size_model) = coded_with(lines, "widths", &own[1..8], "Size-Model")?;
@@ -1936,8 +1977,22 @@ fn flight_contribution(
     let mut pulse = join(values, codes, lines);
     let shape = Shape::find(lookup(Shape::LABELS, pulse.drain(..2).collect()));
     pulse.resize(6, Param::default());
-    let absorption = pairs(lines, "absorption", &own[19..])?;
-    let profile = [vec![sample[1]], gaussian, lorentzian, pulse, absorption].concat();
+    let thermal = npr == TWO_SPECTRA;
+    let of_thermal = if thermal {
+        coded(lines, "pulse of the thermal neutrons", &own[21..])?
+    } else {
+        Vec::new()
+    };
+    let absorption = pairs(lines, "absorption", &own[19..21])?;
+    let profile = [
+        vec![sample[1]],
+        gaussian,
+        lorentzian,
+        pulse,
+        absorption,
+        of_thermal,
+    ]
+    .concat();
     Ok(Contribution {
         control,
         orientation,
@@ -1950,6 +2005,7 @@ fn flight_contribution(
         shape,
         flight: Some(FlightProfile::find(lookup(own, profile))),
         axial: false,
+        thermal,
         second: Vec::new(),
         shape_more: Vec::new(),
         anisotropic: special(lines, control.item.nsp_ref)?,
