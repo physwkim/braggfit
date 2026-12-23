@@ -1673,7 +1673,7 @@ fn restraints_of_moments_by_size_and_along_one_axis() {
 }
 
 #[test]
-fn a_width_where_only_the_moments_scatter_is_not_passed_over() {
+fn a_width_may_stand_where_only_the_moments_scatter() {
     let header = control(1, -1, 0, 1).replace("7   0", "7   1");
     let more = "0 0 0 0 0 0 1.0 0 0 0 0 1 0 0\nP 21/c                     <--Space group";
     let text = with(
@@ -1689,6 +1689,8 @@ fn a_width_where_only_the_moments_scatter_is_not_passed_over() {
             (ATOM, &atom("Fe", 0, [2.0, 1.0, 0.0], [0.0; 3], 0.0)),
         ],
     );
-    let reason = refusal(&text);
-    assert!(reason.contains("the engine has no width"), "{reason}");
+    let made = project(&text);
+    let single = made.toml["phase"][1]["single"].to_string();
+    assert_eq!(single, "[[0, 1, 0]]");
+    assert!(made.value("Moments/variance_0_1_0") > 0.0);
 }

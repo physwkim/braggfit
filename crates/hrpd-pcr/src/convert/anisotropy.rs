@@ -1178,8 +1178,8 @@ fn single(
 ) -> Option<String> {
     let owner = &member.name;
     let phase = member.phase;
-    let may_stand =
-        is_magnetic(phase) || phase.superspace.is_some() || member.contribution.list.is_some();
+    let is_own = is_magnetic(phase) && member.contribution.list.is_none();
+    let may_stand = is_own || phase.superspace.is_some() || member.contribution.list.is_some();
     let mut chosen: Vec<[i32; 3]> = Vec::new();
     while let Some(Block::Special(indices, own)) = reader.blocks.clone().next() {
         reader.blocks.next();
@@ -1207,12 +1207,21 @@ fn single(
                 );
                 continue;
             }
-            Some("is absent in the space group, and the engine has no width for what stands there")
-        } else if (crystal.rotations.iter()).any(|r| chosen.contains(&image(hkl, r))) {
-            Some("is equivalent to an earlier one")
+            if is_own {
+                let reason = "stands for a magnetic reflection, absent in the space group; if the \
+                              magnetic structure has none there either, take it out of `single`";
+                log.note(line, item, reason);
+                None
+            } else {
+                Some(
+                    "is absent in the space group, and the engine has no width for what stands there",
+                )
+            }
         } else {
             None
         };
+        let is_known = (crystal.rotations.iter()).any(|r| chosen.contains(&image(hkl, r)));
+        let refused = refused.or(is_known.then_some("is equivalent to an earlier one"));
         if let Some(reason) = refused {
             log.drop(line, item, reason);
             continue;
