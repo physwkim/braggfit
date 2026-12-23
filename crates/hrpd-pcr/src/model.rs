@@ -531,10 +531,31 @@ pub struct Atom {
     /// `In Fin Spc`; the N_t between them is 2 with a `beta` and 0 without.
     pub numbers: At<[i32; 3]>,
     pub beta: Option<Beta>,
+    /// Of an object in the place of an atom.
+    pub object: Option<Object>,
     /// Of an atom in a rigid body.
     pub rigid: Option<Rigid>,
     /// Of an atom in a magnetic phase.
     pub moment: Option<Moment>,
+}
+
+/// What stands where `N_t` is 4; the type of the atom says what it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Object {
+    /// f1 to f14.
+    pub values: Vec<Param>,
+    /// With the type `SASH`.
+    pub harmonics: Option<Harmonics>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Harmonics {
+    /// Cubic harmonics (`klj`) and not `ylmp`.
+    pub cubic: bool,
+    /// Axes of the harmonics.
+    pub axes: At<Vec<Number>>,
+    /// `l j` or `l m p`.
+    pub indices: Vec<Vec<i32>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
