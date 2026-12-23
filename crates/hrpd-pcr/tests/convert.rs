@@ -1536,6 +1536,26 @@ fn two_readings_at_one_angle() {
 }
 
 #[test]
+fn points_beyond_the_range_of_the_control_file_stay() {
+    let data = "10.0 5 1\n50.0 6 1\n100.0 7 1\n170.0 8 1\n";
+    let given = Input {
+        data: Some(Data::parse(&format!("a\nb\nc\nd\ne\nf\n{data}"), 10).unwrap()),
+        ..Input::default()
+    };
+    let project = supplied(SINGLE, &given, &Options::default()).unwrap();
+    let written = &project
+        .conversion
+        .files
+        .iter()
+        .find(|f| f.0.ends_with(".xye"))
+        .unwrap()
+        .1;
+    for line in ["10.000000 ", "170.000000 "] {
+        assert!(written.lines().any(|l| l.starts_with(line)), "{line}");
+    }
+}
+
+#[test]
 fn a_bank_of_channels_is_divided_by_their_widths() {
     let text = "title\n# made up\nBANK 1 4 4 RALF FXYE\n100 4 2\n102 8 4\n106 6 2\n107 1 1\n";
     let data = Data::parse(text, 14).unwrap();

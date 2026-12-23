@@ -811,8 +811,7 @@ fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Obs
         }
     };
     let every = setting.pattern.control.item.ste.max(1) as usize;
-    let within = |x: f64| max <= min || (min - 1.0e-6..=max + 1.0e-6).contains(&x);
-    let scan = data.only(|i, x| within(x) && i % every == 0);
+    let scan = data.only(|i, _| i % every == 0);
     let ends = |data: &Data| Some([*data.two_theta.first()?, *data.two_theta.last()?]);
     let scan_ends = ends(&scan);
     let whole = weighted(setting, scan, log)?;
