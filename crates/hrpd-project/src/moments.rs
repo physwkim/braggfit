@@ -7,7 +7,7 @@ use std::sync::Arc;
 use hrpd_engine::{
     Control, Covariance, EngineError, Experiment, FourierMoment, Harmonic, Line, Magnetic,
     MagneticFormFactor, Modulated, ModulatedMoment, Moments, Outcome, Params, Period, Phase,
-    Radiation, Sampling, Setup, State, Value, Weighting, initial_parameters, rietveld,
+    Radiation, Sampling, Setup, State, Value, Weighting, parameters, rietveld,
 };
 use hrpd_io::Pattern;
 use hrpd_magnetic::Operation;
@@ -234,7 +234,7 @@ pub(crate) fn placed(
 ) -> Result<Phase, String> {
     let words = |error: EngineError| error.to_string();
     let setup = alone(phase);
-    let mut params = initial_parameters(&setup).map_err(words)?;
+    let mut params = parameters(&setup).map_err(words)?;
     for param in params.values_mut() {
         if let State::Free { .. } = param.state {
             param.state = State::Fixed;

@@ -72,6 +72,21 @@ fn bounds(min: f64, max: f64) -> State {
 }
 
 #[test]
+fn only_scale_and_background_come_from_the_data() {
+    let (setup, _) = exact();
+    let (bare, estimated) = (
+        parameters(&setup).unwrap(),
+        initial_parameters(&setup).unwrap(),
+    );
+    assert!(bare.keys().eq(estimated.keys()));
+    let differ = estimated
+        .iter()
+        .filter(|(name, param)| bare[*name] != **param);
+    let differ: Vec<_> = differ.map(|(name, _)| name.as_str()).collect();
+    assert_eq!(differ, ["g/scale", "pattern/background/0"]);
+}
+
+#[test]
 fn bounds_that_do_not_bind_change_nothing() {
     let (setup, truth) = exact();
     let run = |uiso, x| {

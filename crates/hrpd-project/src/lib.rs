@@ -1009,7 +1009,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         }
         Command::SetWeight { pattern, weight } => {
             member(&mut next, pattern)?.weight = *weight;
-            hrpd_engine::initial_parameters(&*next.experiment)?;
+            hrpd_engine::parameters(&*next.experiment)?;
         }
         Command::SetMaxIterations {
             pattern,
@@ -1520,12 +1520,20 @@ fn initial(experiment: &Experiment) -> Result<Params, EngineError> {
     }
 }
 
+/// [`initial`] without a look at the data: for the names.
+fn parameters(experiment: &Experiment) -> Result<Params, EngineError> {
+    match experiment.patterns.is_empty() {
+        true => Ok(Params::new()),
+        false => hrpd_engine::parameters(experiment),
+    }
+}
+
 /// Gives `next` the parameters of its experiment. Those that `common`, what it shares with
 /// `current`, has too stay as they are; the others start anew.
 fn renew(next: &mut Snapshot, current: &Snapshot, common: &Experiment) -> Result<(), EngineError> {
-    let others = hrpd_engine::initial_parameters(common)?;
+    let others = hrpd_engine::parameters(common)?;
     let wanted = hrpd_engine::initial_parameters(&*next.experiment)?;
-    let before = hrpd_engine::initial_parameters(&*current.experiment)?;
+    let before = hrpd_engine::parameters(&*current.experiment)?;
     let mut gone = Vec::new();
     for name in next.params.keys() {
         let shared = hrpd_engine::shared(&*current.experiment, name)?;

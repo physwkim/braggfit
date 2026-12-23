@@ -411,7 +411,7 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
             all.and_then(|all| cuts.set_again(&mut experiment, &pattern, all, regions, &mut made))
                 .map_err(|error| error.to_string())?;
         }
-        let needed = crate::initial(&experiment);
+        let needed = crate::parameters(&experiment);
         experiments.push((
             Arc::new(experiment),
             Arc::new(cuts),

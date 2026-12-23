@@ -222,7 +222,7 @@ impl<'a> Family<'a> {
         for &atom in all {
             atoms(magnetic).get_mut(atom)?.spherical = to;
         }
-        hrpd_engine::initial_parameters(&alone(&moved)).ok()
+        hrpd_engine::parameters(&alone(&moved)).ok()
     }
 
     fn fitted(

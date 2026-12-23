@@ -26,10 +26,20 @@ fn percentile(values: &[f64], fraction: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * fraction) as usize]
 }
 
-/// Every parameter, all fixed, with CIF values and an estimated scale.
+/// Every parameter, all fixed, with CIF values; no pattern is calculated for it, so that scales and
+/// background say nothing of the data.
+pub fn parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Params, EngineError> {
+    unscaled(&Stack::new(&patterns.into(), &Reflections::None)?)
+}
+
+fn unscaled(stack: &Stack) -> Result<Params, EngineError> {
+    Ok(stack.known.resolve(&stack.defaults())?.params)
+}
+
+/// [`parameters`] with scales and a background estimated from the data.
 pub fn initial_parameters<'a>(patterns: impl Into<Patterns<'a>>) -> Result<Params, EngineError> {
     let stack = Stack::new(&patterns.into(), &Reflections::None)?;
-    let mut params = stack.known.resolve(&stack.defaults())?.params;
+    let mut params = unscaled(&stack)?;
     for part in &stack.parts {
         let mut local = part.local(&params)?;
         let start = local.clone();
