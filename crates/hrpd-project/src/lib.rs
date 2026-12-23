@@ -486,7 +486,8 @@ pub enum Command {
     Save {
         path: PathBuf,
     },
-    /// Replaces the project and its history by those of a file.
+    /// Replaces the project and its history by those of a file. For an AI only when nothing is
+    /// lost with them, see [`Project::take_over`].
     Open {
         path: PathBuf,
     },
@@ -523,6 +524,16 @@ pub enum ProjectError {
     NoJob(u64),
     #[error("there is no revision {0}")]
     NoRevision(u64),
+    #[error(
+        "the open project has changes that no file holds, up to revision {0}, and opening another \
+         one discards them: save it first or say to discard them"
+    )]
+    Unsaved(u64),
+    #[error(
+        "the open project has changes that no file holds, up to revision {0}, and a person works \
+         in it: save it first or let the person open the file"
+    )]
+    Attended(u64),
     #[error("revision {base} is out of date: the current one is {current}")]
     Stale { base: u64, current: u64 },
     #[error("{path}: {source}")]
@@ -618,6 +629,10 @@ pub struct Project {
 struct Owned {
     /// Never empty. The last one is current.
     history: Vec<Arc<Snapshot>>,
+    /// The last revision that can be read again from a file.
+    saved: u64,
+    /// A person sees this project and has to be asked before it goes.
+    attended: bool,
     /// Not in the file of the project.
     jobs: job::Jobs,
     listeners: Vec<Sender<()>>,
@@ -648,6 +663,10 @@ impl Owned {
         self.listeners.retain(|listener| listener.send(()).is_ok());
     }
 
+    fn unsaved(&self) -> bool {
+        self.saved != self.current().revision
+    }
+
     fn job(&self, id: u64) -> Result<&Arc<Job>, ProjectError> {
         self.jobs.get(id).ok_or(ProjectError::NoJob(id))
     }
@@ -661,6 +680,7 @@ impl Owned {
 
     fn replace(&mut self, history: Vec<Arc<Snapshot>>) -> Arc<Snapshot> {
         self.history = file::numbered(history, self.current().revision + 1);
+        self.saved = self.current().revision;
         self.tell();
         Arc::clone(self.current())
     }
@@ -719,6 +739,8 @@ impl Project {
     fn with(history: Vec<Arc<Snapshot>>) -> Self {
         Self {
             state: Arc::new(Mutex::new(Owned {
+                saved: history.last().expect("never empty").revision,
+                attended: false,
                 history,
                 jobs: job::Jobs::default(),
                 listeners: Vec::new(),
@@ -746,6 +768,17 @@ impl Project {
     #[must_use]
     pub fn snapshot(&self) -> Arc<Snapshot> {
         Arc::clone(self.owned().current())
+    }
+
+    /// Whether something changed since the project was made, opened or last saved.
+    #[must_use]
+    pub fn unsaved(&self) -> bool {
+        self.owned().unsaved()
+    }
+
+    /// From now on no AI can discard changes that are not saved, whatever it says.
+    pub fn attend(&self) {
+        self.owned().attended = true;
     }
 
     /// The last one started, by whomever.
@@ -865,28 +898,51 @@ impl Project {
                 let current = &history[history.len() - 1];
                 current.need_data("a project file")?;
                 file::write(&path, &history)?;
+                let mut owned = self.owned();
+                // Another project may have come in its place meanwhile.
+                if owned.history.iter().any(|s| Arc::ptr_eq(s, current)) {
+                    owned.saved = current.revision;
+                    owned.tell();
+                }
                 Ok(Reply::Saved(Arc::clone(current)))
             }
             Command::Open { path } => {
                 let history = file::read(&path)?;
-                self.replace(caller, history).map(Reply::Snapshot)
+                self.replace(caller, history, false).map(Reply::Snapshot)
             }
         }
     }
 
-    /// What [`Command::Open`] does, with a project that is not in a file.
-    pub fn take_over(&self, caller: Caller, other: &Self) -> Result<Arc<Snapshot>, ProjectError> {
+    /// What [`Command::Open`] does, with a project that is already read. An AI loses unsaved
+    /// changes only if it says `discard`, and never those of a project that is attended; a person
+    /// has been asked by their window.
+    pub fn take_over(
+        &self,
+        caller: Caller,
+        other: &Self,
+        discard: bool,
+    ) -> Result<Arc<Snapshot>, ProjectError> {
         let history = other.owned().history.clone();
-        self.replace(caller, history)
+        self.replace(caller, history, discard)
     }
 
     fn replace(
         &self,
         caller: Caller,
         history: Vec<Arc<Snapshot>>,
+        discard: bool,
     ) -> Result<Arc<Snapshot>, ProjectError> {
         let mut owned = self.owned_by(caller)?;
         owned.changeable()?;
+        if caller.author == Author::Ai && owned.unsaved() {
+            let revision = owned.current().revision;
+            if owned.attended {
+                return Err(ProjectError::Attended(revision));
+            }
+            if !discard {
+                return Err(ProjectError::Unsaved(revision));
+            }
+        }
         Ok(owned.replace(history))
     }
 

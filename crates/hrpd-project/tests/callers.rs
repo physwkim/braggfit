@@ -69,7 +69,11 @@ fn nothing_happens_on_a_base_that_is_not_current() {
         ] {
             stale(project.execute_as(ai(base), command), base, now);
         }
-        stale(project.take_over(ai(base), &project.clone()), base, now);
+        stale(
+            project.take_over(ai(base), &project.clone(), true),
+            base,
+            now,
+        );
         let other = Project::new(setup(5)).unwrap();
         stale(project.import(ai(base), path.clone(), &other), base, now);
     }
@@ -391,8 +395,55 @@ fn every_change_and_the_end_of_a_job_are_announced() {
     assert_eq!(news(), 0);
     assert_eq!(project.snapshot().revision, revision + 1);
     let other = self::project(50);
-    project.take_over(ai(revision + 1), &other).unwrap();
+    project.take_over(ai(revision + 1), &other, true).unwrap();
     assert_eq!(news(), 1);
     drop(project);
     assert!(changes.recv().is_err());
+}
+
+#[test]
+fn an_ai_opens_another_project_only_when_nothing_is_lost() {
+    let (project, other) = (project(50), self::project(60));
+    let path = file("unsaved.json");
+    let open = || Command::Open { path: path.clone() };
+    let current = || project.snapshot().revision;
+    project
+        .execute(Command::Save { path: path.clone() })
+        .unwrap();
+    assert!(!project.unsaved());
+    assert!(!Project::open(&path).unwrap().unsaved());
+    project.execute(scale(2.0)).unwrap();
+    assert!(project.unsaved());
+    let revision = current();
+    let refused = |result: Result<Reply, ProjectError>, attended: bool| match result {
+        Err(ProjectError::Unsaved(r)) if !attended => assert_eq!(r, revision),
+        Err(ProjectError::Attended(r)) if attended => assert_eq!(r, revision),
+        other => panic!("{other:?}"),
+    };
+    let take = |discard| {
+        let taken = project.take_over(ai(revision), &other, discard);
+        taken.map(Reply::Snapshot)
+    };
+    refused(project.execute_as(ai(revision), open()), false);
+    refused(take(false), false);
+    project.attend();
+    refused(project.execute_as(ai(revision), open()), true);
+    refused(take(false), true);
+    refused(take(true), true);
+    assert_eq!(current(), revision);
+
+    project
+        .execute(Command::Save { path: path.clone() })
+        .unwrap();
+    assert!(!project.unsaved());
+    take(false).unwrap();
+    assert!(!project.unsaved());
+    project.execute(scale(3.0)).unwrap();
+    project.execute(open()).unwrap();
+    assert!(!project.unsaved());
+
+    let headless = self::project(50);
+    headless.execute(scale(2.0)).unwrap();
+    let base = headless.snapshot().revision;
+    headless.take_over(ai(base), &other, true).unwrap();
 }

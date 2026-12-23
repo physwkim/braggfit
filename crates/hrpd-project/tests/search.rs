@@ -188,7 +188,9 @@ fn the_second_solution_can_be_taken_after_the_first_was_refined() {
     let gone = project.execute(Command::Job { id: job });
     assert!(matches!(gone, Err(ProjectError::NoJob(_))), "{gone:?}");
     assert_eq!(project.last(Kind::Search).unwrap().id(), next.id());
-    project.take_over(Caller::default(), &unsolved()).unwrap();
+    project
+        .take_over(Caller::default(), &unsolved(), false)
+        .unwrap();
     assert!(project.last(Kind::Search).is_none());
 }
 

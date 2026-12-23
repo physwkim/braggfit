@@ -41,6 +41,10 @@ struct OpenProject {
     path: PathBuf,
     /// The current revision; needed when a project is open, which this replaces.
     base_revision: Option<u64>,
+    /// Gives up the changes of the open project that are not saved. Never without being asked to.
+    /// In a window a person works in it is refused all the same.
+    #[serde(default)]
+    discard_unsaved: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -974,7 +978,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Open a saved project (.json) or an input file of hrpd (.toml). The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
+        description = "Open a saved project (.json) or an input file of hrpd (.toml), in the place of what is open; refused while that has unsaved changes. The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
     )]
     async fn open_project(
         &self,
@@ -984,7 +988,7 @@ impl Server {
             let path = server.folders.input(&asked.path);
             let opened = (server.reader)(&path)?;
             let snapshot = server.put(&opened, asked.base_revision, |project, caller| {
-                project.take_over(caller, &opened.project)
+                project.take_over(caller, &opened.project, asked.discard_unsaved)
             })?;
             answer(&Changed {
                 stages: open_stages(&opened),
