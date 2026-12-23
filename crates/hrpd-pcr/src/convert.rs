@@ -177,6 +177,9 @@ const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";
 /// The type of an atom that is a mere place.
 const MARKER: &str = "ZE";
+/// In degrees, how far an angle of a cell may be from the value that the symmetry asks for. It
+/// moves a peak by less than 2e-4 of its place.
+const NEARLY: f64 = 0.01;
 const RESOLUTION: &str = "resolution.irf";
 const BACKGROUND: &str = "background.xye";
 /// The program's intensities over ours for neutrons at the same scale.
@@ -1925,6 +1928,20 @@ fn without_rounding(cell: UnitCell) -> UnitCell {
     }
 }
 
+/// The cell with each angle that is nearly 90 or 120° at that value.
+fn squared(cell: UnitCell) -> UnitCell {
+    let square = |angle: f64| {
+        let mut exact = [90.0, 120.0].into_iter();
+        exact.find(|e| (angle - e).abs() <= NEARLY).unwrap_or(angle)
+    };
+    UnitCell {
+        alpha_deg: square(cell.alpha_deg),
+        beta_deg: square(cell.beta_deg),
+        gamma_deg: square(cell.gamma_deg),
+        ..cell
+    }
+}
+
 struct Structure {
     toml: String,
     cif: String,
@@ -2039,19 +2056,27 @@ fn structure(
         gamma_deg: value(gamma),
     };
     let rounded = without_rounding(unit_cell);
-    let exact = LatticeParameterization::new(group.clone(), unit_cell).map(|l| (l, unit_cell));
-    let (lattice, unit_cell) = match exact.or_else(|error| {
-        let lattice = LatticeParameterization::new(group.clone(), rounded).map_err(|_| error)?;
-        log.note(
-            a.line,
-            "cell",
-            format!(
-                "values that differ in the last digit alone are equal in {}",
-                symbol.item
-            ),
+    let of = |cell| LatticeParameterization::new(group.clone(), cell).map(|l| (l, cell));
+    let found = of(unit_cell).or_else(|error| {
+        let found = of(rounded).map_err(|_| error)?;
+        let reason = format!(
+            "values that differ in the last digit alone are equal in {}",
+            symbol.item
         );
-        Ok::<_, LatticeError>((lattice, rounded))
-    }) {
+        log.note(a.line, "cell", reason);
+        Ok::<_, LatticeError>(found)
+    });
+    let found = found.or_else(|error| {
+        let found = of(squared(rounded)).map_err(|_| error)?;
+        let reason = format!(
+            "angles of {}, {} and {}°: those within {NEARLY}° of the 90 or 120° that the \
+             symmetry asks for are written as such",
+            unit_cell.alpha_deg, unit_cell.beta_deg, unit_cell.gamma_deg
+        );
+        log.note(a.line, "cell", reason);
+        Ok::<_, LatticeError>(found)
+    });
+    let (lattice, unit_cell) = match found {
         Ok(found) => found,
         Err(error) => {
             let of = match &phase.symmetry {
@@ -2265,6 +2290,21 @@ fn refine_cell(
         return;
     };
     let names = lattice.parameter_names();
+    for row in 3..6 {
+        let number = params[row].item.parameter();
+        let is_of_edge = (params[..3].iter()).any(|edge| edge.item.parameter() == number);
+        let is_fixed = jacobian[row * names.len()..][..names.len()]
+            .iter()
+            .all(|share| *share == 0.0);
+        if is_fixed && links.can_move(params[row]) && !is_of_edge {
+            let reason = "the symmetry fixes this angle, so its codeword is left out";
+            log.note(
+                params[row].line,
+                ["alpha", "beta", "gamma"][row - 3],
+                reason,
+            );
+        }
+    }
     for (j, name) in names.iter().enumerate() {
         let name = name.trim_end_matches("_angstrom").trim_end_matches("_deg");
         let moved = (0..6).filter(|row| jacobian[row * names.len() + j] != 0.0);

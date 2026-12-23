@@ -1483,6 +1483,21 @@ fn asymmetry_is_combined() {
 }
 
 #[test]
+fn an_angle_may_be_a_little_off_what_the_symmetry_asks() {
+    let row = "90.000000  90.000000  90.000000";
+    let codes = "   91.00000   91.00000   91.00000    0.00000";
+    let cell = |gamma: &str| {
+        let text = with(SINGLE, row, &format!("90.000000  90.000000  {gamma}"));
+        with(&text, codes, "   91.00000   91.00000   91.00000   41.00000")
+    };
+    let p = project(&cell("89.992000"));
+    assert!(p.notes().contains("angles of 90, 90 and 89.992°"));
+    assert!(p.notes().contains("the symmetry fixes this angle"));
+    let reasons = refusal(&cell("89.980000"));
+    assert!(reasons.contains("does not go with"), "{reasons}");
+}
+
+#[test]
 fn a_phase_without_axial_divergence_beside_one_with() {
     let row = "  0.90000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000  0.03000";
     let p = project(&with(
