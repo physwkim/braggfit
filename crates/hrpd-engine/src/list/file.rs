@@ -1,0 +1,376 @@
+//! The reflections of a file as those of a phase.
+
+use std::sync::Arc;
+
+use hrpd_io::{Indexed, Intensities, IntensityFormat, Pattern};
+use serde::{Deserialize, Serialize};
+
+use super::{Component, IntensityList, ListKind, MOST_DOMAINS};
+use crate::model::Phase;
+use crate::terms::TermSpec;
+use crate::{EngineError, Radiation, unsupported};
+
+/// How far an index may be from a whole number for a reflection of one domain to be measured
+/// together with that of another.
+const NEAR_WHOLE: f64 = 0.05;
+/// Propagation vectors are written with three or more digits.
+const SAME_WAVE: f64 = 1.0e-3;
+
+/// What to take a file of integrated intensities for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListFile {
+    pub format: IntensityFormat,
+    /// Whose reflections these are; may be left out where there is but one phase, and has to be
+    /// where the file names the phase of each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// That of a crystal, unless the file or this says something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ListKind>,
+    /// For every domain but the first the matrix that turns h, k, l of a reflection, as a column,
+    /// into the indices that its place in space has in the axes of the domain; for a satellite its
+    /// wave is in them. Where neither a main reflection nor a satellite of the phase is at that
+    /// place the domain has nothing there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub twins: Vec<[[f64; 3]; 3]>,
+    /// [`IntensityList::half_wavelength`]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub half_wavelength: bool,
+    /// Leaves out what is below this many σ. The others keep their numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_over_sigma: Option<f64>,
+    /// Takes the partial structure factors of the file, times this, for [`Component::partial`]: 1
+    /// for electrons, 10 for the 10⁻¹² cm of neutron lengths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<f64>,
+}
+
+impl ListFile {
+    #[must_use]
+    pub fn new(format: IntensityFormat) -> Self {
+        Self {
+            format,
+            phase: None,
+            kind: None,
+            twins: Vec::new(),
+            half_wavelength: false,
+            min_over_sigma: None,
+            partial: None,
+        }
+    }
+
+    /// What the file says of the beam and the specimen: the radiation with its polarization, and the
+    /// μR of a capillary.
+    pub fn conditions(
+        file: &Intensities,
+        radiation: Radiation,
+    ) -> Result<(Radiation, Option<TermSpec>), EngineError> {
+        let is_neutron = radiation == Radiation::Neutron;
+        let radiation = match file.polarization {
+            Some(_) if is_neutron => {
+                return Err(unsupported(
+                    "the file has the polarization of X-rays, and the radiation is of neutrons"
+                        .into(),
+                ));
+            }
+            Some(polarization) => Radiation::XRay { polarization },
+            None => radiation,
+        };
+        if file.mu_r.is_some() && !is_neutron {
+            return Err(unsupported(
+                "the fourth number of the third line is μR for neutrons, and the radiation is of \
+                 X-rays: take it out there and give the absorption of the capillary itself"
+                    .into(),
+            ));
+        }
+        let absorption = file.mu_r.map(|mu_r| TermSpec::Capillary { mu_r });
+        Ok((radiation, absorption))
+    }
+
+    /// The observations in the order of the file, and their values as the data of a setup.
+    pub fn take(
+        &self,
+        file: &Intensities,
+        phases: &[Phase],
+    ) -> Result<(IntensityList, Pattern), EngineError> {
+        let mut all = file.observations.iter().flat_map(|own| &own.reflections);
+        let is_named = all.clone().any(|own| own.phase.is_some());
+        let index = match &self.phase {
+            Some(_) if is_named => {
+                return Err(unsupported(
+                    "the file names the phase of each reflection, so the list takes none".into(),
+                ));
+            }
+            Some(name) => (phases.iter().position(|phase| phase.name == *name))
+                .ok_or_else(|| unsupported(format!("no phase is named {name}")))?,
+            None if phases.len() == 1 || is_named => 0,
+            None => {
+                return Err(unsupported(
+                    "with several phases the list needs the name of its own".into(),
+                ));
+            }
+        };
+        if let Some(n) = all.find_map(|own| own.phase.filter(|n| *n >= phases.len())) {
+            return Err(unsupported(format!(
+                "the file has reflections of phase {}, and there are {}",
+                n + 1,
+                phases.len()
+            )));
+        }
+        let phase = &phases[index];
+        let kind = match (file.powder, self.kind) {
+            (Some(true), Some(ListKind::Crystal)) | (Some(false), Some(ListKind::Powder)) => {
+                return Err(unsupported(
+                    "the file says whether it is of a crystal or of a powder, and not this".into(),
+                ));
+            }
+            (Some(true), _) => ListKind::Powder,
+            (_, kind) => kind.unwrap_or(ListKind::Crystal),
+        };
+        self.check(file, phase, kind, is_named)?;
+        let places = places(phase);
+        let satellites = (file.waves.iter())
+            .map(|wave| satellite(&places, &phase.name, *wave))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(factor) = self.partial {
+            let mut all = file.observations.iter().flat_map(|own| &own.reflections);
+            let lacking = all.find(|own| own.partial.is_none());
+            if let Some([h, k, l]) = lacking.map(|own| own.hkl) {
+                return Err(unsupported(format!(
+                    "the file has no partial structure factor for {h} {k} {l}"
+                )));
+            }
+            if !factor.is_finite() || factor == 0.0 {
+                return Err(unsupported(
+                    "the factor of the partial structure factors has to be a number other than 0"
+                        .into(),
+                ));
+            }
+        }
+        let partial = |own: &Indexed| match (self.partial, own.partial) {
+            (Some(factor), Some(own)) => own.map(|part| factor * part),
+            _ => [0.0; 2],
+        };
+        let mut seen = vec![false; self.twins.len()];
+        let components = |own: &Indexed, seen: &mut [bool]| {
+            let first = Component {
+                hkl: own.hkl,
+                satellite: own.wave.map_or(0, |wave| satellites[wave]),
+                phase: own.phase.unwrap_or(index),
+                domain: own.domain,
+                multiplicity: own.multiplicity,
+                partial: partial(own),
+            };
+            let mut all = vec![first];
+            for (domain, twin) in (1..).zip(&self.twins) {
+                let wave = own.wave.map_or([0.0; 3], |wave| file.waves[wave]);
+                let q = std::array::from_fn(|i| f64::from(own.hkl[i]) + wave[i]);
+                if let Some((hkl, satellite)) = turned(twin, q, first.satellite, &places) {
+                    seen[domain - 1] = true;
+                    all.push(Component {
+                        hkl,
+                        satellite,
+                        domain,
+                        ..first
+                    });
+                }
+            }
+            all
+        };
+        let least = self.min_over_sigma.unwrap_or(f64::NEG_INFINITY);
+        if least.is_nan() {
+            return Err(unsupported("min_over_sigma has to be a number".into()));
+        }
+        let mut data = Pattern {
+            two_theta: Vec::new(),
+            intensity: Vec::new(),
+            sigma: None,
+        };
+        let mut sigma = Vec::new();
+        let mut observations = Vec::with_capacity(file.observations.len());
+        for (n, own) in (1..).zip(&file.observations) {
+            let mut unused = seen.clone();
+            let is_in = own.value >= least * own.sigma;
+            let seen = if is_in { &mut seen } else { &mut unused };
+            let all = own.reflections.iter();
+            observations.push(all.flat_map(|one| components(one, seen)).collect());
+            if is_in {
+                data.two_theta.push(f64::from(n));
+                data.intensity.push(own.value);
+                sigma.push(own.sigma);
+            }
+        }
+        data.sigma = Some(sigma);
+        if let Some(domain) = seen.iter().position(|seen| !seen) {
+            return Err(unsupported(format!(
+                "domain {} has no reflection at the place of any in the list",
+                domain + 2
+            )));
+        }
+        let list = IntensityList {
+            kind,
+            half_wavelength: self.half_wavelength,
+            observations: Arc::new(observations),
+        };
+        Ok((list, data))
+    }
+
+    fn check(
+        &self,
+        file: &Intensities,
+        phase: &Phase,
+        kind: ListKind,
+        is_named: bool,
+    ) -> Result<(), EngineError> {
+        if self.twins.is_empty() {
+            return Ok(());
+        }
+        let name = &phase.name;
+        let mut all = file.observations.iter().flat_map(|own| &own.reflections);
+        let what = if kind == ListKind::Powder {
+            "a powder has no twins"
+        } else if all.any(|own| own.domain > 0) {
+            "the file has the domains of the reflections, so the twins need no matrices"
+        } else if is_named {
+            "the file names phases, so list the reflections of each domain in it"
+        } else if self.partial.is_some() {
+            "the file has no partial structure factors for a twin that a matrix brings"
+        } else if self.twins.len() >= MOST_DOMAINS {
+            "too many domains"
+        } else if (self.twins.iter()).any(|twin| {
+            let size = determinant(twin).abs();
+            !(size.is_finite() && size > 1.0e-3)
+        }) {
+            "the matrix of a twin has no inverse"
+        } else {
+            return Ok(());
+        };
+        Err(unsupported(format!("{name}: {what}")))
+    }
+}
+
+fn determinant(m: &[[f64; 3]; 3]) -> f64 {
+    let minor = |j: usize, k: usize| m[1][j] * m[2][k] - m[1][k] * m[2][j];
+    m[0][0] * minor(1, 2) - m[0][1] * minor(0, 2) + m[0][2] * minor(0, 1)
+}
+
+/// Where the reflections of a phase are from a point of its reciprocal lattice, and the
+/// [`Component::satellite`] of each.
+fn places(phase: &Phase) -> Vec<(i32, [f64; 3])> {
+    let times = |wave: [f64; 3], n: i32| wave.map(|c| c * f64::from(n));
+    let mut places = vec![(0, [0.0; 3])];
+    if let Some(own) = &phase.magnetic {
+        for (n, wave) in (1..).zip(&own.waves) {
+            places.extend([1, -1].map(|sign| (sign * n, times(*wave, sign))));
+        }
+    }
+    if let Some(own) = &phase.modulated {
+        let orders = (1..=own.harmonics() as i32).flat_map(|n| [n, -n]);
+        places.extend(orders.map(|n| (n, times(own.wave, n))));
+    }
+    places
+}
+
+/// What a domain has at `q` of the first one: hkl and the satellite, which is `like` where another
+/// is as near.
+fn turned(
+    twin: &[[f64; 3]; 3],
+    q: [f64; 3],
+    like: i32,
+    places: &[(i32, [f64; 3])],
+) -> Option<([i32; 3], i32)> {
+    let q = twin.map(|row| (0..3).map(|i| row[i] * q[i]).sum::<f64>());
+    let found = places.iter().map(|&(satellite, wave)| {
+        let hkl: [f64; 3] = std::array::from_fn(|i| q[i] - wave[i]);
+        let off = hkl.iter().map(|c| (c - c.round()).abs());
+        let off = off.fold(0.0, f64::max);
+        (off, hkl.map(|c| c.round() as i32), satellite)
+    });
+    let found: Vec<_> = found.filter(|(off, ..)| *off <= NEAR_WHOLE).collect();
+    let least = found.iter().map(|own| own.0).fold(f64::INFINITY, f64::min);
+    let nearest = found.iter().filter(|own| own.0 <= least + SAME_WAVE);
+    let nearest = nearest.min_by_key(|own| own.2 != like)?;
+    Some((nearest.1, nearest.2))
+}
+
+/// [`Component::satellite`] of the reflections at hkl + `wave`.
+fn satellite(places: &[(i32, [f64; 3])], name: &str, wave: [f64; 3]) -> Result<i32, EngineError> {
+    let is = |own: [f64; 3]| (0..3).all(|i| (own[i] - wave[i]).abs() < SAME_WAVE);
+    let found = places.iter().find(|(_, own)| is(*own));
+    found.map(|own| own.0).ok_or_else(|| {
+        let [x, y, z] = wave;
+        unsupported(format!(
+            "{name}: the propagation vector {x} {y} {z} of the file is none of the phase"
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::{Magnetic, Modulated, Moments};
+
+    #[test]
+    fn propagation_vectors_are_found_in_the_phase() {
+        let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/general.cif");
+        let mut phase = Phase::from_cif("g", &cif).unwrap();
+        let numbers = |phase: &Phase, waves: &[[f64; 3]]| -> Vec<Option<i32>> {
+            let places = places(phase);
+            waves
+                .iter()
+                .map(|k| satellite(&places, "g", *k).ok())
+                .collect()
+        };
+        phase.magnetic = Some(Magnetic {
+            nuclear: true,
+            waves: vec![[0.5, 0.0, 0.0], [0.0, 1.0 / 3.0, 0.1]],
+            operations: Vec::new(),
+            moments: Moments::Atoms(Vec::new()),
+        });
+        let waves = [
+            [0.0, 0.333, 0.1],
+            [0.0, -0.333, -0.1],
+            [0.5, 0.0, 0.0],
+            [0.0; 3],
+            [0.0, 0.333, 0.0],
+        ];
+        let wanted = [Some(2), Some(-2), Some(1), Some(0), None];
+        assert_eq!(numbers(&phase, &waves), wanted);
+        phase.magnetic = None;
+        phase.modulated = Some(Modulated {
+            operations: Vec::new(),
+            wave: [0.0, 0.0, 0.2137],
+            period: crate::Period::Incommensurate { order: 2 },
+            atoms: Vec::new(),
+        });
+        let waves = [0.2137, -0.4274, 0.6411].map(|z| [0.0, 0.0, z]);
+        assert_eq!(numbers(&phase, &waves), [Some(1), Some(-2), None]);
+    }
+
+    #[test]
+    fn a_twin_has_what_its_phase_has_at_the_place() {
+        let swapped = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let places = [
+            (0, [0.0; 3]),
+            (1, [0.5, 0.0, 0.0]),
+            (-1, [-0.5, 0.0, 0.0]),
+            (2, [0.0, 0.5, 0.0]),
+            (-2, [0.0, -0.5, 0.0]),
+        ];
+        let turned = |twin, q, like, count| turned(&twin, q, like, &places[..count]);
+        // The other arm of the star, where the phase has it.
+        assert_eq!(turned(swapped, [1.5, 2.0, 0.0], 1, 5), Some(([2, 1, 0], 2)));
+        assert_eq!(turned(swapped, [1.5, 2.0, 0.0], 1, 3), None);
+        // Of two ways to write one place that of the first domain.
+        let same = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert_eq!(turned(same, [1.5, 2.0, 0.0], -1, 5), Some(([2, -2, 0], -1)));
+        assert_eq!(turned(same, [1.5, 2.0, 0.0], 1, 5), Some(([1, -2, 0], 1)));
+        // A satellite of one on a main reflection of the other.
+        let long = [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert_eq!(turned(long, [1.5, 2.0, 0.0], 1, 5), Some(([3, 2, 0], 0)));
+        assert_eq!(turned(long, [1.1, 2.0, 0.0], 0, 5), None);
+    }
+}

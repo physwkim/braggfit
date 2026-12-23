@@ -11,14 +11,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::axial::{self, Axial};
 use crate::energy::EnergyDetector;
+use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
 use crate::shapes::{Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings};
 use crate::tof::Bank;
 use crate::{
-    Capillary, CorrelatedStrain, Distribution, EnergyDispersive, EngineError, Extinction,
-    ExtinctionModel, Extinguished, ExtraSize, Harmonics, HklShift, HklShifts, MagneticLines, March,
-    Offset, Pitschke, Plate, PulseShape, Radiation, ResolutionFile, Roughness, SatelliteSize,
-    Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TimeOfFlight, upstream,
+    Capillary, Component, CorrelatedStrain, Distribution, EnergyDispersive, EngineError,
+    Extinction, ExtinctionModel, Extinguished, ExtraSize, Harmonics, HklShift, HklShifts,
+    Integrated, IntensityList, MagneticLines, March, Offset, Pitschke, Plate, PulseShape,
+    Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
+    StrainComponent, TextureAxis, TimeOfFlight, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -245,6 +247,7 @@ pub enum TermSpec {
     TimeOfFlight(TimeOfFlight),
     /// [`EnergyDetector::new`]
     EnergyDispersive(EnergyDispersive),
+    Intensities(IntensityList),
 }
 
 impl TermSpec {
@@ -331,6 +334,7 @@ impl TermSpec {
             } => Arc::new(ResolutionFile::new(text, res, bank, wavelengths)?),
             Self::TimeOfFlight(ref bank) => Arc::new(Bank::new(bank)?),
             Self::EnergyDispersive(ref detector) => Arc::new(EnergyDetector::new(detector)?),
+            Self::Intensities(ref list) => Arc::new(Integrated::new(list, phases)?),
         })
     }
 }
@@ -431,6 +435,16 @@ impl Effect {
         for v in self.by_cell.iter_mut().chain(&mut self.by_parameters) {
             *v *= by;
         }
+        self
+    }
+
+    /// 0 without a slope for a value below 0, and with it down to `slack`: at the limit itself the
+    /// slope must stay, or the fit could not leave it again.
+    pub(crate) fn not_negative(mut self, slack: f64) -> Self {
+        let kept = f64::from(u8::from(self.value >= -slack));
+        let value = self.value.max(0.0);
+        self = self.scaled(kept);
+        self.value = value;
         self
     }
 
@@ -555,12 +569,33 @@ pub(crate) struct Terms {
     pub parameters: Vec<Parameter>,
     /// On an axis of times or energies; also among the terms, at this place.
     bank: Option<(Arc<dyn FixedAngle>, usize)>,
+    /// It is the last of `terms`.
+    list: Option<Arc<Integrated>>,
 }
 
 impl Terms {
     pub fn new(setup: &Setup, floor: f64) -> Result<Self, EngineError> {
         let x = &setup.data.two_theta;
         let ends = [x[0], x[x.len() - 1]];
+        if let Some(weighting) = setup.weighting {
+            weighting.check(setup)?;
+        }
+        let directional = |term: &Arc<dyn Term>| {
+            matches!(
+                term.spec(),
+                Some(TermSpec::Extinction {
+                    model: ExtinctionModel::Anisotropic,
+                    ..
+                })
+            )
+        };
+        let crystal = IntensityList::of(setup).is_some_and(|list| list.kind == ListKind::Crystal);
+        if !crystal && setup.terms.iter().any(directional) {
+            return Err(EngineError::Unsupported(
+                "an extinction that depends on the direction needs the intensities of a crystal"
+                    .into(),
+            ));
+        }
         if let Some(bank) = TimeOfFlight::of(setup) {
             bank.check(setup)?;
             let bank = Arc::new(Bank::new(&bank)?.over(ends)?);
@@ -571,11 +606,31 @@ impl Terms {
             let detector = Arc::new(EnergyDetector::new(&detector)?.over(ends)?);
             return Ok(Self::at_one_angle(setup, detector));
         }
+        let polarization = LorentzPolarization(match setup.radiation {
+            Radiation::XRay { polarization } => polarization,
+            Radiation::Neutron => 1.0,
+        });
+        if let Some(list) = IntensityList::of(setup) {
+            list.check(setup)?;
+            let integrated = Arc::new(Integrated::new(&list, &setup.phases)?);
+            let is_list =
+                |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::Intensities(_)));
+            let mut terms: Vec<_> = setup
+                .terms
+                .iter()
+                .filter(|t| !is_list(t))
+                .cloned()
+                .collect();
+            if list.kind == ListKind::Powder {
+                terms.push(Arc::new(polarization));
+            }
+            terms.push(integrated.clone());
+            let mut own = Self::of(terms, None);
+            own.list = Some(integrated);
+            return Ok(own);
+        }
         let mut terms: Vec<Arc<dyn Term>> = vec![
-            Arc::new(LorentzPolarization(match setup.radiation {
-                Radiation::XRay { polarization } => polarization,
-                Radiation::Neutron => 1.0,
-            })),
+            Arc::new(polarization),
             Arc::new(Zero),
             Arc::new(Emission),
             Arc::new(Resolution::new(
@@ -611,7 +666,32 @@ impl Terms {
             terms: terms.collect(),
             parameters,
             bank,
+            list: None,
         }
+    }
+
+    pub fn list(&self) -> Option<&IntensityList> {
+        self.list.as_ref().map(|own| own.list())
+    }
+
+    /// Of a component of the list, `factor` times the fraction of its domain, and times the share of
+    /// λ/2 for what that brings.
+    pub fn shared(
+        &self,
+        factor: Effect,
+        component: &Component,
+        is_half: bool,
+        values: &[f64],
+    ) -> Effect {
+        let (Some(list), Some((_, own))) = (&self.list, self.terms.last()) else {
+            return factor;
+        };
+        let values = &values[own.clone()];
+        let share = match is_half {
+            true => list.half_share(component, values),
+            false => list.share(component, values),
+        };
+        factor.times(&share, own)
     }
 
     pub fn bank(&self) -> Option<&dyn FixedAngle> {

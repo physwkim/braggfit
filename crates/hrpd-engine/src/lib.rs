@@ -15,6 +15,7 @@ mod harmonics;
 mod instrument;
 mod known;
 mod likelihood;
+mod list;
 #[cfg(test)]
 #[path = "../tests/made/mod.rs"]
 mod made;
@@ -48,16 +49,20 @@ pub use anomalous::Anomalous;
 pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
 };
-pub use energy::{EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape};
+pub use energy::{
+    EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,
+};
 pub use experiment::{Experiment, Member, Patterns};
 pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::{FormFactor, form_factor};
 pub use harmonics::{Distribution, Harmonics};
+pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{Found, geometry, placed, resolve, restrained};
 pub use likelihood::{Counts, Maximum};
+pub use list::{Component, Integrated, IntensityList, ListFile, ListKind};
 pub use magnetic::{
     BasisVector, FourierMoment, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor,
     MagneticSite, Moments, RadialTerm,

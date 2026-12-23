@@ -2,15 +2,16 @@
 
 use std::collections::BTreeSet;
 
-use crate::EngineError;
 use crate::energy::GAIN;
 use crate::known::Known;
 use crate::model::{Param, Params, Phase, Setup, State};
 use crate::pattern::{Column, Evaluation, Intensities, Model, WAVELENGTH};
 use crate::restraints::Restraint;
 use crate::rigid::Body;
+use crate::terms::Condition;
 use crate::tie::Resolved;
 use crate::tof::DIF_C;
+use crate::{EngineError, unsupported};
 
 /// One pattern of an [`Experiment`].
 #[derive(Clone, Debug)]
@@ -35,9 +36,6 @@ pub struct Experiment {
     /// coordinates of its own keeps these.
     pub bodies: Vec<Body>,
 }
-
-/// An offset, and names with their factors.
-pub(crate) type Sum = (f64, Vec<(String, f64)>);
 
 impl From<Setup> for Experiment {
     fn from(setup: Setup) -> Self {
@@ -345,6 +343,31 @@ impl<'a> Stack<'a> {
         )))
     }
 
+    /// Refuse to refine a cell that only lists of intensities have: their reflections have no places.
+    pub fn check_cells(&self, now: &Resolved) -> Result<(), EngineError> {
+        let cells = |of_lists: bool| {
+            let parts = (self.parts.iter()).filter(move |part| part.model.is_list() == of_lists);
+            parts.flat_map(|part| {
+                let own = part.model.lattice_names();
+                own.filter_map(|local| {
+                    let mut names = part.names.iter();
+                    names.find(|(l, _)| l == local).map(|(_, name)| name)
+                })
+            })
+        };
+        let placed: BTreeSet<&String> = cells(false).collect();
+        let moves = |name: &&String| now.free.contains(*name) || now.slopes.contains_key(*name);
+        match cells(true)
+            .filter(moves)
+            .find(|name| !placed.contains(name))
+        {
+            Some(name) => Err(unsupported(format!(
+                "{name} cannot be refined: a list of intensities says nothing of the cell"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// The error for a name that is not a parameter.
     pub fn missing(&self, name: &str) -> EngineError {
         for part in &self.parts {
@@ -414,7 +437,7 @@ impl<'a> Stack<'a> {
     }
 
     /// Those that stay ≥ 0.
-    pub fn conditions(&self, params: &Params) -> Result<Vec<Sum>, EngineError> {
+    pub fn conditions(&self, params: &Params) -> Result<Vec<Condition>, EngineError> {
         let mut found = Vec::new();
         for part in &self.parts {
             for condition in part.model.conditions(&part.local(params)?)? {
@@ -425,7 +448,11 @@ impl<'a> Stack<'a> {
                         .map(|(_, name)| name.clone());
                     (name.unwrap_or(local), c)
                 });
-                found.push((condition.offset, terms.collect()));
+                found.push(Condition {
+                    terms: terms.collect(),
+                    broken: part.say(condition.broken),
+                    ..condition
+                });
             }
         }
         Ok(found)

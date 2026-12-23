@@ -8,17 +8,19 @@ use hrpd_engine::{
     Amount, Anomalous, Background, BeamAbsorption, Body, Capillary, CorrelatedStrain, Debye,
     EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
     ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
-    Internal, Interpolation, Line, LineWidths, Link, Listing, Magnetic, MagneticLines, March,
-    Measured, Member, Modulated, Offset, PeakShape, Phase, Pitschke, Plate, Points, PulseShape,
-    Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
-    ScatteringLength, Setup, Single, Size, SizeShape, SpecimenShape, Spherical, SphericalAxes,
-    State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength,
-    Weighting,
+    IntensityList, Internal, Interpolation, Line, LineWidths, Link, ListFile, ListKind, Listing,
+    Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset, PeakShape, Phase,
+    Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
+    Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape, SpecimenShape,
+    SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec,
+    TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
-use hrpd_io::Pattern;
+use hrpd_io::{Intensities, Pattern};
 use hrpd_project::magnetic::form_factor;
 use hrpd_project::{Command, Project, Reply, Search};
-use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 pub type Error = Box<dyn std::error::Error>;
 
@@ -37,7 +39,7 @@ pub struct Input {
     #[serde(rename = "phase")]
     phases: Vec<PhaseFile>,
     /// By name or pattern; see [`Input::entry`].
-    #[serde(default)]
+    #[serde(default, deserialize_with = "entries")]
     parameters: BTreeMap<String, Entry>,
     #[serde(default, rename = "body")]
     bodies: Vec<BodyEntry>,
@@ -354,13 +356,18 @@ struct Own<'a> {
 #[serde(deny_unknown_fields)]
 struct Data {
     file: PathBuf,
-    sampling: SamplingEntry,
+    /// Needed for a pattern.
+    sampling: Option<SamplingEntry>,
+    /// Makes the file a list of integrated intensities; `min`, `max` and `excluded` are then
+    /// numbers of the list, from 1.
+    intensities: Option<ListFile>,
     min: Option<f64>,
     max: Option<f64>,
     /// 2θ regions left out of the fit, `low <= 2θ <= high`.
     #[serde(default)]
     excluded: Vec<[f64; 2]>,
-    weighting: Option<String>,
+    /// `"sqrt"`, `"unit"`, `"likelihood"` or `{ shelx = { a = …, b = …, f = … } }`.
+    weighting: Option<Weighting>,
     /// See [`Input::without_data`].
     #[serde(skip)]
     absent: bool,
@@ -376,42 +383,40 @@ impl Data {
                 sigma: None,
             });
         }
-        let data = Pattern::read(&directory.join(&self.file))?;
-        if self.min.is_none() && self.max.is_none() {
-            return Ok(data);
-        }
-        Ok(data.window(
-            self.min.unwrap_or(f64::NEG_INFINITY),
-            self.max.unwrap_or(f64::INFINITY),
-        ))
+        Ok(self.cut(Pattern::read(&directory.join(&self.file))?))
     }
 
-    fn sampling(&self) -> Sampling {
-        match self.sampling {
+    fn cut(&self, data: Pattern) -> Pattern {
+        if self.min.is_none() && self.max.is_none() {
+            return data;
+        }
+        data.window(
+            self.min.unwrap_or(f64::NEG_INFINITY),
+            self.max.unwrap_or(f64::INFINITY),
+        )
+    }
+
+    fn sampling(&self) -> Result<Sampling, Error> {
+        match (&self.sampling, &self.intensities) {
+            (None, Some(_)) => Ok(Sampling::Point),
+            (Some(_), Some(_)) => Err("a list of intensities has no sampling".into()),
+            (None, None) => Err("data needs its sampling, \"point\" or { bin_width = … }".into()),
             // Bins that grow with the time belong to the bank.
-            SamplingEntry::Point | SamplingEntry::RelativeBins(_) => Sampling::Point,
-            SamplingEntry::Bins(Bins { bin_width: width }) => Sampling::Bins { width },
+            (Some(SamplingEntry::Point | SamplingEntry::RelativeBins(_)), None) => {
+                Ok(Sampling::Point)
+            }
+            (Some(SamplingEntry::Bins(Bins { bin_width: width })), None) => {
+                Ok(Sampling::Bins { width: *width })
+            }
         }
     }
 
     fn relative_bins(&self) -> Option<f64> {
         match self.sampling {
-            SamplingEntry::RelativeBins(RelativeBins { relative_bin_width }) => {
+            Some(SamplingEntry::RelativeBins(RelativeBins { relative_bin_width })) => {
                 Some(relative_bin_width)
             }
             _ => None,
-        }
-    }
-
-    fn weighting(&self) -> Result<Option<Weighting>, Error> {
-        match self.weighting.as_deref() {
-            None => Ok(None),
-            Some("sqrt") => Ok(Some(Weighting::Sqrt)),
-            Some("unit") => Ok(Some(Weighting::Unit)),
-            Some("likelihood") => Ok(Some(Weighting::Likelihood)),
-            Some(other) => {
-                Err(format!("weighting is sqrt, unit or likelihood, not {other}").into())
-            }
         }
     }
 }
@@ -471,6 +476,7 @@ struct DetectorEntry {
     two_theta: f64,
     /// Energy (keV) and photons per keV, of data that are not divided by them.
     spectrum: Option<PathBuf>,
+    curve: Option<SpectrumCurve>,
     absorption: Option<EnergyAbsorption>,
 }
 
@@ -480,6 +486,7 @@ impl DetectorEntry {
         Ok(EnergyDispersive {
             two_theta: self.two_theta,
             spectrum: self.spectrum.as_ref().map(table).transpose()?,
+            curve: self.curve,
             absorption: self.absorption.clone(),
         })
     }
@@ -799,6 +806,10 @@ impl Instrument {
         }
     }
 
+    fn has_wavelength(&self) -> bool {
+        self.wavelength.is_some() || !self.lines.is_empty()
+    }
+
     fn lines(&self) -> Result<Vec<Line>, Error> {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         for (given, name) in [
@@ -808,7 +819,7 @@ impl Instrument {
             if !given {
                 continue;
             }
-            if self.wavelength.is_some() || !self.lines.is_empty() {
+            if self.has_wavelength() {
                 return Err(format!("{name} takes the place of a wavelength and of lines").into());
             }
             return Ok(vec![Line::sharp(1.0)]);
@@ -1172,7 +1183,7 @@ fn to_components(atom: &mut toml::Table, axes: &SphericalAxes) -> Result<(), Err
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     value: Option<f64>,
@@ -1183,6 +1194,50 @@ struct Entry {
     tie: Option<String>,
     factor: Option<f64>,
     offset: Option<f64>,
+}
+
+/// A bare number is the value alone.
+struct Given(Entry);
+
+impl<'de> Deserialize<'de> for Given {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Either;
+
+        impl<'de> Visitor<'de> for Either {
+            type Value = Given;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a number or a table such as { value = 0.5, refine = true }")
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Given, E> {
+                Ok(Given(Entry {
+                    value: Some(value),
+                    ..Entry::default()
+                }))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Given, E> {
+                self.visit_f64(value as f64)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Given, A::Error> {
+                Entry::deserialize(MapAccessDeserializer::new(map)).map(Given)
+            }
+        }
+
+        deserializer.deserialize_any(Either)
+    }
+}
+
+fn entries<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Entry>, D::Error> {
+    let given = BTreeMap::<String, Given>::deserialize(deserializer)?;
+    Ok(given
+        .into_iter()
+        .map(|(name, given)| (name, given.0))
+        .collect())
 }
 
 /// Parameters freed in addition to those of earlier stages.
@@ -1245,11 +1300,12 @@ impl Input {
         }
         self.data = Some(Data {
             file: PathBuf::new(),
-            sampling: SamplingEntry::Point,
+            sampling: Some(SamplingEntry::Point),
+            intensities: None,
             min: None,
             max: None,
             excluded: Vec::new(),
-            weighting: Some("unit".into()),
+            weighting: Some(Weighting::Unit),
             absent: true,
         });
         Some(self)
@@ -1283,13 +1339,29 @@ impl Input {
             terms.push(TermSpec::EnergyDispersive(detector).build(phases)?);
         }
         let xray = instrument.radiation == RadiationEntry::Xray;
+        let listed = own.data.intensities.as_ref();
+        let listed = listed.and_then(|list| list.phase.as_ref());
         let seen = |phase: &Phase| {
             let magnetic = phase.magnetic.as_ref();
-            !xray || magnetic.is_none_or(|magnetic| magnetic.nuclear)
+            listed.is_none_or(|name| phase.name == *name)
+                && (!xray || magnetic.is_none_or(|magnetic| magnetic.nuclear))
         };
         let (entries, mut phases): (Vec<_>, Vec<_>) = (self.phases.iter().zip(phases.to_vec()))
             .filter(|(_, phase)| seen(phase))
             .unzip();
+        let list = own.data.intensities.as_ref().map(|given| {
+            let file = Intensities::read(&directory.join(&own.data.file), given.format)?;
+            let (list, data) = given.take(&file, &phases)?;
+            Ok::<_, Error>((list, own.data.cut(data), file))
+        });
+        let list = list.transpose()?;
+        // Beside patterns a phase can have what is only for them, and what is only for a crystal.
+        let is_beside = list.is_some() && !self.patterns.is_empty();
+        let of_crystal = |own: &IntensityList| own.kind == ListKind::Crystal;
+        let has_lines = !is_beside;
+        let has_texture = !(is_beside && list.as_ref().is_some_and(|(own, ..)| of_crystal(own)));
+        let has_extinction =
+            list.is_some() || (self.patterns.iter()).all(|own| own.data.intensities.is_none());
         for (index, (entry, phase)) in entries.into_iter().zip(&mut phases).enumerate() {
             let axis = |field: &str| {
                 let bank = instrument.time_of_flight.as_ref();
@@ -1302,18 +1374,25 @@ impl Input {
                     format!("{name}: {field} needs [specimen.capillary] or [specimen.plate]")
                 })
             };
-            if let Some(order) = entry.texture_order {
+            if let Some(order) = entry.texture_order.filter(|_| has_texture) {
                 let texture = Harmonics::new(index, phase, order, axis("texture_order")?)?;
                 terms.push(Arc::new(texture));
             }
-            if let Some(StrainEntry { start, mixing }) = entry.strain {
+            if !has_lines {
+                phase.own_widths = false;
+                phase.particle_um = None;
+                phase.shape = None;
+            }
+            let strain = entry.strain.as_ref().filter(|_| has_lines);
+            if let Some(&StrainEntry { start, mixing }) = strain {
                 terms.push(Arc::new(Strain::new(index, phase, start, mixing)?));
             }
-            if let Some(CorrelatedStrainEntry { components, mixing }) = &entry.correlated_strain {
+            let strain = entry.correlated_strain.as_ref().filter(|_| has_lines);
+            if let Some(CorrelatedStrainEntry { components, mixing }) = strain {
                 let strain = CorrelatedStrain::new(index, phase, components, *mixing)?;
                 terms.push(Arc::new(strain));
             }
-            if let Some(size) = &entry.size {
+            if let Some(size) = entry.size.as_ref().filter(|_| has_lines) {
                 let SizeEntry {
                     diameter,
                     mixing,
@@ -1323,20 +1402,21 @@ impl Input {
                 let size = Size::new(index, phase, *diameter, *mixing, *shape, extra)?;
                 terms.push(Arc::new(size));
             }
-            if !entry.shifts.is_empty() {
+            if has_lines && !entry.shifts.is_empty() {
                 terms.push(Arc::new(HklShifts::new(index, phase, &entry.shifts)?));
             }
-            if !entry.single.is_empty() {
+            if has_lines && !entry.single.is_empty() {
                 terms.push(Arc::new(Single::new(index, phase, &entry.single)?));
             }
-            if let Some(ExtinctionEntry { model, start }) = entry.extinction {
+            let extinction = entry.extinction.as_ref().filter(|_| has_extinction);
+            if let Some(&ExtinctionEntry { model, start }) = extinction {
                 terms.push(Arc::new(Extinction::new(index, phase, model, start)));
             }
-            if let Some(MarchEntry {
+            if let Some(&MarchEntry {
                 direction,
                 r,
                 axis: given,
-            }) = entry.march
+            }) = entry.march.as_ref().filter(|_| has_texture)
             {
                 let axis = given.map_or_else(|| axis("march"), Ok)?;
                 terms.push(Arc::new(March::new(index, phase, direction, axis, r)?));
@@ -1354,7 +1434,7 @@ impl Input {
                     phase.magnetic = None;
                 }
                 RadiationEntry::Neutron => {
-                    if entry.magnetic_widths {
+                    if has_lines && entry.magnetic_widths {
                         terms.push(Arc::new(MagneticLines::new(index, phase)?));
                     }
                     phase.lengths = entry.lengths.clone().unwrap_or_default();
@@ -1362,7 +1442,7 @@ impl Input {
             }
             // X-rays have no lines of a magnetic structure that neutrons share the phase with.
             let without = entry.magnetic.is_some() && phase.magnetic.is_none();
-            if entry.satellite_widths && !without {
+            if has_lines && entry.satellite_widths && !without {
                 terms.push(Arc::new(SatelliteSize::new(index, phase)?));
             }
         }
@@ -1379,27 +1459,60 @@ impl Input {
                 return Err(format!("shapes: no phase is named {name}").into());
             }
         }
-        let data = own.data.read(directory)?;
-        let weighting = own.data.weighting()?;
-        let ignored = weighting.is_some_and(|w| w != Weighting::Likelihood);
+        let (data, lines, radiation) = if let Some((list, data, file)) = list {
+            let lines = match file.wavelength {
+                Some(wavelength) if !instrument.has_wavelength() => vec![Line::sharp(wavelength)],
+                _ => instrument.lines()?,
+            };
+            let radiation = match (instrument.radiation, &instrument.polarization) {
+                // The intensities of a crystal are corrected for it.
+                (RadiationEntry::Xray, None)
+                    if of_crystal(&list) || file.polarization.is_some() =>
+                {
+                    Radiation::XRay { polarization: 0.5 }
+                }
+                (RadiationEntry::Xray, Some(_)) if file.polarization.is_some() => {
+                    return Err("both the instrument and the list have a polarization".into());
+                }
+                _ => instrument.radiation()?,
+            };
+            let (radiation, absorption) = ListFile::conditions(&file, radiation)?;
+            if let Some(absorption) = absorption {
+                let is_capillary =
+                    |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::Capillary { .. }));
+                if terms.iter().any(is_capillary) {
+                    return Err("both the capillary and the list have a mu_r".into());
+                }
+                terms.push(absorption.build(&phases)?);
+            }
+            terms.push(TermSpec::Intensities(list).build(&phases)?);
+            (data, lines, radiation)
+        } else {
+            let data = own.data.read(directory)?;
+            (data, instrument.lines()?, instrument.radiation()?)
+        };
+        let weighting = own.data.weighting;
+        let ignored = weighting.is_some_and(|w| !w.takes_sigma());
         if ignored && data.sigma.is_some() {
             return Err("the data carry their own uncertainties".into());
         }
-        let lines = instrument.lines()?;
         let parts = own
             .background
             .map(|b| b.parts(lines[0].wavelength, directory));
         Ok(Setup {
             data: Arc::new(data),
-            sampling: own.data.sampling(),
+            sampling: own.data.sampling()?,
             weighting,
             lines,
-            radiation: instrument.radiation()?,
+            radiation,
             axial: instrument.axial,
             radius_mm: instrument.radius_mm,
             shape: instrument.shape.clone(),
             phases,
-            background_terms: own.background_terms,
+            background_terms: match own.data.intensities {
+                Some(_) => 0,
+                None => own.background_terms,
+            },
             background_parts: parts.transpose()?.unwrap_or_default(),
             background_filter: own.background.and_then(|b| b.filter),
             max_iterations: self.model.max_iterations,
@@ -1636,6 +1749,30 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_number_is_the_value_of_a_parameter() {
+        let of = |text: &str| project(&format!("[parameters]\n\"pattern/zero\" = {text}"));
+        for (short, long) in [("0.02", "{ value = 0.02 }"), ("1", "{ value = 1.0 }")] {
+            let [short, long] = [short, long].map(|text| of(text).unwrap().snapshot());
+            assert_eq!(short.params, long.params);
+            assert_ne!(short.params["pattern/zero"].value, 0.0);
+        }
+        for (wrong, told) in [
+            (
+                "\"0.02\"",
+                "expected a number or a table such as { value = 0.5",
+            ),
+            (
+                "[0.02]",
+                "expected a number or a table such as { value = 0.5",
+            ),
+            ("{ valeu = 0.02 }", "unknown field `valeu`"),
+        ] {
+            let error = of(wrong).err().unwrap().to_string();
+            assert!(error.contains(told), "{error}");
+        }
+    }
+
+    #[test]
     fn excluded_regions_leave_their_points_out() {
         let of = |regions: &str| {
             let entry = format!("file = \"tiny.xye\"\nexcluded = {regions}");
@@ -1668,7 +1805,10 @@ mod tests {
             assert_eq!(error, "the data carry their own uncertainties");
         }
         let error = of("tiny.xye", "none").unwrap_err().to_string();
-        assert!(error.starts_with("weighting is sqrt, unit"), "{error}");
+        assert!(
+            error.contains("expected one of `sqrt`, `unit`, `likelihood`, `shelx`"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2034,7 +2174,9 @@ mod tests {
         let detector = "[instrument.energy_dispersive]\ntwo_theta = 40\n";
         let absorption = "absorption = { shape = \"cylinder\", size_mm = 0.1, coefficients = \
                           [[1, 9.0], [50, 1.5], [50, 4.5], [170, 0.2]] }";
-        let made = project(&format!("{detector}spectrum = \"tiny.xye\"\n{absorption}")).unwrap();
+        let curve = "curve = { range = [11, 23], terms = 3 }";
+        let made = format!("{detector}spectrum = \"tiny.xye\"\n{curve}\n{absorption}");
+        let made = project(&made).unwrap();
         let setup = &made.snapshot().experiment.patterns[0].setup;
         assert_eq!(setup.radiation, Radiation::XRay { polarization: 1.0 });
         let measured = Pattern::read(&directory.join("tiny.xye")).unwrap();
@@ -2043,6 +2185,10 @@ mod tests {
             EnergyDispersive::of(setup),
             Some(EnergyDispersive {
                 spectrum: Some(points.map(|(e, y)| [*e, *y]).collect()),
+                curve: Some(SpectrumCurve {
+                    range: [11.0, 23.0],
+                    terms: 3,
+                }),
                 absorption: Some(EnergyAbsorption {
                     shape: SpecimenShape::Cylinder,
                     size_mm: 0.1,
@@ -2461,6 +2607,150 @@ mod tests {
         let (x, n) = (&x.setup.phases[0], &n.setup.phases[0]);
         assert!(x.anomalous.table && x.lengths.is_empty());
         assert!(!n.anomalous.table && n.lengths["Pb1"] == 9.5.into());
+    }
+
+    const CRYSTAL: &str = r#"
+        [[pattern]]
+        name = "c"
+        [pattern.data]
+        file = "crystal.hkl"
+        min = 2
+        excluded = [[3, 3]]
+        weighting = { shelx = { a = 0.05 } }
+        [pattern.data.intensities]
+        format = "hklf5"
+        phase = "g"
+        [pattern.instrument]
+        wavelength = 0.71
+        [pattern.anomalous]
+        g = "table"
+    "#;
+
+    #[test]
+    fn a_crystal_beside_patterns_takes_only_what_is_for_it() {
+        let powder = TWO.replace(
+            "[[phase]]",
+            r#"[pattern.specimen.capillary]
+            mu_r = 0.0
+            [[phase]]"#,
+        );
+        let of_phase = r#"
+            strain = { start = 0.001, mixing = 0.5 }
+            particle_um = 2.0
+            extinction = { model = "anisotropic" }
+            march = { direction = [0, 0, 1], r = 0.9 }
+            [[phase]]
+            name = "other"
+            cif = "../../../hrpd-engine/tests/data/general.cif"
+            anomalous = "table"
+        "#;
+        let powder = powder.replace(
+            "polarization = 0.5",
+            "polarization = 0.5\n[pattern.specimen.capillary]\nmu_r = 0.0",
+        );
+        let input = format!("{powder}\n{of_phase}\n{CRYSTAL}");
+        let input: Input = toml::from_str(&input).unwrap();
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let project = input.project(&directory).unwrap();
+        let snapshot = project.snapshot();
+        let [x, _, crystal] = &snapshot.experiment.patterns[..] else {
+            panic!("three patterns")
+        };
+        assert_eq!(x.setup.phases.len(), 2);
+        let has = |name: &str| snapshot.params.keys().any(|key| key.ends_with(name));
+        assert!(has("g/extinction11") && has("g/twin2") && has("g/march"));
+        let of = |setup: &Setup| -> Vec<String> {
+            let specs = setup.terms.iter().filter_map(|term| term.spec());
+            specs.map(|spec| format!("{spec:?}")).collect()
+        };
+        let counts = |setup: &Setup, what: &str| {
+            of(setup)
+                .iter()
+                .filter(|spec| spec.starts_with(what))
+                .count()
+        };
+        for (what, beside, own) in [
+            ("Strain", 1, 0),
+            ("March", 1, 0),
+            ("Extinction", 0, 1),
+            ("Intensities", 0, 1),
+        ] {
+            let found = (counts(&x.setup, what), counts(&crystal.setup, what));
+            assert_eq!(found, (beside, own), "{what}: {:?}", of(&crystal.setup));
+        }
+        let own = &crystal.setup;
+        assert_eq!(own.phases.len(), 1);
+        assert_eq!(own.phases[0].particle_um, None);
+        assert_eq!(own.data.two_theta, [2.0, 4.0]);
+        assert_eq!((own.background_terms, own.lines[0].wavelength), (0, 0.71));
+        assert_eq!(IntensityList::of(own).unwrap().kind, ListKind::Crystal);
+        assert!(matches!(own.weighting, Some(Weighting::Shelx { .. })));
+        hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params).unwrap();
+    }
+
+    #[test]
+    fn a_powder_list_brings_its_polarization_and_absorption() {
+        let of = |head: &str, instrument: &str, specimen: &str| {
+            let name = format!("powder-list-{:x}.hkl", head.len() * 100 + instrument.len());
+            let path = std::env::temp_dir().join(format!("{}-{name}", std::process::id()));
+            let line = "   1   1   1    5.00    1.00\n";
+            std::fs::write(&path, format!("t\n(3i4,2f8.2)\n{head}\n{line}{line}")).unwrap();
+            let anomalous = if instrument.contains("neutron") {
+                ""
+            } else {
+                "anomalous = \"none\""
+            };
+            let text = format!(
+                r#"
+                [data]
+                file = {path:?}
+                [data.intensities]
+                format = "fullprof"
+                [instrument]
+                {instrument}
+                {specimen}
+                [[phase]]
+                name = "g"
+                cif = "../../../hrpd-engine/tests/data/general.cif"
+                {anomalous}
+                "#
+            );
+            let input: Input = toml::from_str(&text).unwrap();
+            let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+            let project = input.project(&directory).map_err(|e| e.to_string());
+            std::fs::remove_file(&path).unwrap();
+            project
+        };
+        let given = of("0.71 0 2\n 1.0 0.2", "", "").unwrap();
+        let polarization = 0.8;
+        assert_eq!(
+            given.snapshot().experiment.patterns[0].setup.radiation,
+            Radiation::XRay { polarization }
+        );
+        let twice = of("0.71 0 2\n 1.0 0.2", "polarization = 0.5", "");
+        assert!(twice.err().unwrap().contains("have a polarization"));
+        let neutrons = "radiation = \"neutron\"";
+        let given = of("0.71 0 2 0.5", neutrons, "").unwrap();
+        assert_eq!(given.snapshot().params["pattern/muR"].value, 0.5);
+        let twice = of("0.71 0 2 0.5", neutrons, "[specimen.capillary]\nmu_r = 0.1");
+        assert!(twice.err().unwrap().contains("have a mu_r"));
+    }
+
+    #[test]
+    fn only_a_pattern_has_a_sampling() {
+        let error = |from: &str, to: &str| {
+            let text = format!("{TWO}\n{CRYSTAL}");
+            assert!(text.contains(from));
+            let input: Input = toml::from_str(&text.replacen(from, to, 1)).unwrap();
+            let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+            input.project(&directory).err().unwrap().to_string()
+        };
+        let without = error("sampling = \"point\"", "");
+        assert!(without.contains("x: data needs its sampling"), "{without}");
+        let with = error("min = 2", "sampling = \"point\"");
+        assert!(with.contains("c: a list of intensities has no"), "{with}");
+        let unknown = error("wavelength = 0.71", "");
+        assert!(unknown.contains("wavelength"), "{unknown}");
     }
 
     #[test]

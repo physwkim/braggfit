@@ -1,0 +1,779 @@
+//! Structures from lists of integrated intensities: exact data, noise, and beside a pattern.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use hrpd_engine::{
+    Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel,
+    IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, Param, Params,
+    Phase, Radiation, Sampling, Setup, State, Status, TermSpec, Weighting, calculate_all,
+    initial_parameters, lebail, rietveld,
+};
+use hrpd_io::{Intensities, Pattern};
+
+const FREE: State = State::Free {
+    min: None,
+    max: None,
+};
+
+fn setup(cif: &str, points: Vec<f64>) -> Setup {
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(cif);
+    let mut phase = Phase::from_cif("g", &cif).unwrap();
+    phase.anomalous = Anomalous {
+        table: true,
+        ..Anomalous::default()
+    };
+    Setup {
+        data: Arc::new(Pattern {
+            intensity: vec![1.0; points.len()],
+            two_theta: points,
+            sigma: None,
+        }),
+        sampling: Sampling::Point,
+        weighting: Some(Weighting::Sqrt),
+        lines: vec![Line::sharp(0.71)],
+        radiation: Radiation::XRay { polarization: 0.5 },
+        axial: None,
+        radius_mm: None,
+        shape: None,
+        phases: vec![phase],
+        background_terms: 0,
+        background_parts: Vec::new(),
+        background_filter: None,
+        max_iterations: 100,
+        terms: Vec::new(),
+    }
+}
+
+fn single(hkl: [i32; 3]) -> Component {
+    Component {
+        hkl,
+        ..Component::default()
+    }
+}
+
+fn list(kind: ListKind, observations: Vec<Vec<Component>>) -> Setup {
+    let mut setup = setup(
+        "general.cif",
+        (1..=observations.len()).map(|n| n as f64).collect(),
+    );
+    let list = TermSpec::Intensities(IntensityList {
+        kind,
+        half_wavelength: false,
+        observations: Arc::new(observations),
+    });
+    setup.terms = vec![list.build(&setup.phases).unwrap()];
+    let extinction = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, 0.01);
+    setup.terms.push(Arc::new(extinction));
+    setup
+}
+
+fn hkls(most: i32) -> impl Iterator<Item = [i32; 3]> {
+    let l = move |[h, k]: [i32; 2]| (0..=most).map(move |l| [h, k, l]);
+    let hk = move |h: i32| (0..=most).map(move |k| [h, k]);
+    let all = (0..=most).flat_map(hk).flat_map(l);
+    // Without the axes, where the screw axes of P 2₁2₁2₁ leave gaps.
+    all.filter(|hkl| hkl.iter().filter(|i| **i == 0).count() < 2)
+}
+
+/// Every third intensity of the first domain, of the second one, and of both.
+fn twinned() -> Setup {
+    let second = |[h, k, l]: [i32; 3]| Component {
+        domain: 1,
+        ..single([k, h, l])
+    };
+    let observations = (hkls(6).enumerate())
+        .map(|(i, hkl)| match i % 3 {
+            0 => vec![single(hkl)],
+            1 => vec![second(hkl)],
+            _ => vec![single(hkl), second(hkl)],
+        })
+        .collect();
+    list(ListKind::Crystal, observations)
+}
+
+/// The same with another extinction in each direction.
+fn directional() -> Setup {
+    let mut own = twinned();
+    let term = Extinction::new(0, &own.phases[0], ExtinctionModel::Anisotropic, 0.02);
+    own.terms[1] = Arc::new(term);
+    own
+}
+
+fn with_half_wavelength() -> Setup {
+    let mut own = twinned();
+    let mut given = IntensityList::of(&own).unwrap();
+    given.half_wavelength = true;
+    own.terms[0] = TermSpec::Intensities(given).build(&own.phases).unwrap();
+    own
+}
+
+fn clusters() -> Setup {
+    let all: Vec<_> = hkls(6).map(single).collect();
+    list(
+        ListKind::Powder,
+        all.chunks(2).map(<[Component]>::to_vec).collect(),
+    )
+}
+
+/// What is refined, its true value and how far off it starts.
+const TRUTH: [(&str, f64, f64); 22] = [
+    ("half_wavelength", 0.04, 0.02),
+    ("extinction11", 0.0009, 0.0002),
+    ("extinction22", 0.0006, 0.0002),
+    ("extinction33", 0.0004, 0.0001),
+    ("extinction12", 0.0003, -0.0001),
+    ("extinction13", -0.0002, 0.0001),
+    ("extinction23", 0.0001, 0.0001),
+    ("scale", 0.4, 0.05),
+    ("extinction", 0.02, 0.005),
+    ("twin2", 0.35, 0.05),
+    ("Pb1/x", 0.151, 0.004),
+    ("Pb1/y", 0.219, -0.004),
+    ("Pb1/z", 0.311, 0.004),
+    ("Pb1/uiso", 0.011, 0.003),
+    ("S1/x", 0.402, -0.004),
+    ("S1/y", 0.099, 0.004),
+    ("S1/z", 0.699, 0.004),
+    ("S1/uiso", 0.009, 0.003),
+    ("O1/x", 0.598, 0.004),
+    ("O1/y", 0.352, 0.004),
+    ("O1/z", 0.121, -0.004),
+    ("O1/uiso", 0.016, 0.003),
+];
+
+fn truths(params: &Params) -> Vec<(String, f64, f64)> {
+    let named = TRUTH.iter().map(|&(name, truth, off)| {
+        let own = params.keys().filter(move |own| {
+            let mut parts = own.splitn(2, "g/");
+            parts.next().is_some() && parts.next() == Some(name)
+                || own.strip_prefix("pattern/") == Some(name)
+        });
+        own.map(move |own| (own.clone(), truth, off))
+    });
+    named.flatten().collect()
+}
+
+fn at_the_truth(experiment: &Experiment) -> (Params, Vec<(String, f64, f64)>) {
+    let mut params = initial_parameters(experiment).unwrap();
+    let truths = truths(&params);
+    for (name, truth, _) in &truths {
+        params.get_mut(name).unwrap().value = *truth;
+    }
+    (params, truths)
+}
+
+/// The calculated data with σ of 1 % and a floor, and the start of the fit. With 3 % the noise takes
+/// the displacement of O1 in the clusters to its limit at zero.
+fn prepared(mut experiment: Experiment) -> (Experiment, Params, Vec<(String, f64, f64)>) {
+    let (mut params, truths) = at_the_truth(&experiment);
+    let truth = calculate_all(&experiment, &params).unwrap();
+    for (member, truth) in experiment.patterns.iter_mut().zip(truth) {
+        let data = Arc::make_mut(&mut member.setup.data);
+        let largest = truth.calculated.iter().copied().fold(0.0, f64::max);
+        let sigma = truth.calculated.iter().map(|y| 0.01 * y + 3.0e-4 * largest);
+        data.sigma = Some(sigma.collect());
+        data.intensity = truth.calculated;
+    }
+    for (name, truth, off) in &truths {
+        params.insert(
+            name.clone(),
+            Param {
+                value: truth + off,
+                state: FREE,
+            },
+        );
+    }
+    (experiment, params, truths)
+}
+
+fn fitted<'a>(outcome: &'a Outcome, name: &str) -> &'a hrpd_engine::Value {
+    outcome.values.iter().find(|v| v.name == name).unwrap()
+}
+
+/// In esds.
+const EXACT: f64 = 1.0e-3;
+
+fn recovers_the_truth(experiment: Experiment, parameters: usize) {
+    let (experiment, params, truths) = prepared(experiment);
+    assert_eq!(truths.len(), parameters);
+    let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    for (name, truth, _) in &truths {
+        let value = fitted(&outcome, name);
+        let off = (value.value - truth) / value.esd.unwrap();
+        println!("{name:<16} {truth:>7.4} esd {:.4}", value.esd.unwrap());
+        assert!(off.abs() < EXACT, "{name}: {off} esd");
+    }
+}
+
+#[test]
+fn a_twinned_crystal_recovers_the_truth() {
+    recovers_the_truth(Experiment::from(twinned()), 15);
+}
+
+#[test]
+fn a_share_of_half_the_wavelength_is_recovered() {
+    recovers_the_truth(Experiment::from(with_half_wavelength()), 16);
+}
+
+#[test]
+fn an_extinction_that_depends_on_the_direction_is_recovered() {
+    recovers_the_truth(Experiment::from(directional()), 20);
+}
+
+#[test]
+fn clusters_of_powder_lines_recover_the_truth() {
+    recovers_the_truth(Experiment::from(clusters()), 14);
+}
+
+fn beside_a_pattern() -> Experiment {
+    let mut powder = setup(
+        "general.cif",
+        (0..2500).map(|i| 6.0 + 0.02 * f64::from(i)).collect(),
+    );
+    powder.background_terms = 1;
+    let member = |name: &str, setup| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup,
+    };
+    let mut experiment = Experiment::from(powder);
+    experiment.patterns = vec![
+        member("powder", experiment.patterns.remove(0).setup),
+        member("crystal", twinned()),
+    ];
+    experiment
+}
+
+/// One structure, a scale each, and the cell from the pattern.
+#[test]
+fn a_crystal_is_refined_with_a_powder_pattern() {
+    let (experiment, mut params, truths) = prepared(beside_a_pattern());
+    let names: Vec<&str> = truths.iter().map(|(name, ..)| name.as_str()).collect();
+    assert!(names.contains(&"powder/g/scale") && names.contains(&"crystal/g/scale"));
+    assert!(names.contains(&"g/Pb1/x") && names.contains(&"crystal/g/twin2"));
+    params.insert(
+        "g/a".into(),
+        Param {
+            value: 6.0005,
+            state: FREE,
+        },
+    );
+    let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
+    assert_eq!(outcome.status, Status::Converged);
+    let mut truths = truths;
+    truths.push(("g/a".into(), 6.0, 0.0));
+    for (name, truth, _) in &truths {
+        let value = fitted(&outcome, name);
+        let off = (value.value - truth) / value.esd.unwrap();
+        assert!(off.abs() < 0.01, "{name}: {off} esd");
+    }
+}
+
+/// Deterministic standard normal deviates (xorshift64* and Box–Muller).
+fn normals(seed: u64) -> impl FnMut() -> f64 {
+    let mut state = seed;
+    let mut uniform = move || {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        ((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    };
+    move || (-2.0 * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos()
+}
+
+const SEEDS: u64 = 64;
+
+/// The limits give all parameters of one call together a 1 % chance of failing a right program.
+fn pulls_are_standard_normal(experiment: Experiment, limits: [f64; 3]) {
+    let (exact, params, truths) = prepared(experiment);
+    let setup = &exact.patterns[0].setup;
+    let given = setup
+        .data
+        .intensity
+        .iter()
+        .zip(setup.data.sigma.as_ref().unwrap());
+    let noise: Vec<f64> = given
+        .map(|(y, sigma)| match setup.weighting {
+            Some(Weighting::Shelx { a, b, .. }) => (sigma * sigma + (a * y).powi(2) + b * y).sqrt(),
+            _ => *sigma,
+        })
+        .collect();
+    let next = AtomicU64::new(1);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    let pulls: Vec<Vec<f64>> = std::thread::scope(|scope| {
+        let work = || {
+            let mut rows = Vec::new();
+            loop {
+                let seed = next.fetch_add(1, Ordering::Relaxed);
+                if seed > SEEDS {
+                    return rows;
+                }
+                let mut noisy = exact.clone();
+                let data = Arc::make_mut(&mut noisy.patterns[0].setup.data);
+                let mut normal = normals(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                for (y, sigma) in data.intensity.iter_mut().zip(&noise) {
+                    *y += sigma * normal();
+                }
+                let outcome = rietveld(&noisy, &params, &Control::default()).unwrap();
+                assert_eq!(outcome.status, Status::Converged, "seed {seed}");
+                let pull = |(name, truth, _): &(String, f64, f64)| {
+                    let value = fitted(&outcome, name);
+                    (value.value - truth) / value.esd.unwrap()
+                };
+                rows.push(truths.iter().map(pull).collect());
+            }
+        };
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+    let count = pulls.len() as f64;
+    let [mean_limit, low, high] = limits;
+    let mut failed = Vec::new();
+    for (i, (name, ..)) in truths.iter().enumerate() {
+        let mean = pulls.iter().map(|p| p[i]).sum::<f64>() / count;
+        let variance = pulls.iter().map(|p| (p[i] - mean).powi(2)).sum::<f64>() / (count - 1.0);
+        let spread = variance.sqrt();
+        println!("{name:<16} mean {mean:>7.3} spread {spread:.3}");
+        if mean.abs() > mean_limit || spread < low || spread > high {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "outside the limits: {failed:?}");
+}
+
+#[test]
+fn pulls_of_a_twinned_crystal_are_standard_normal() {
+    pulls_are_standard_normal(Experiment::from(twinned()), [0.448, 0.694, 1.330]);
+}
+
+#[test]
+fn pulls_with_a_share_of_half_the_wavelength_are_standard_normal() {
+    pulls_are_standard_normal(
+        Experiment::from(with_half_wavelength()),
+        [0.451, 0.693, 1.331],
+    );
+}
+
+#[test]
+fn pulls_of_a_directional_extinction_are_standard_normal() {
+    pulls_are_standard_normal(Experiment::from(directional()), [0.458, 0.689, 1.337]);
+}
+
+#[test]
+fn pulls_with_shelx_weights_are_standard_normal() {
+    let mut own = twinned();
+    own.weighting = Some(Weighting::Shelx {
+        a: 0.01,
+        b: 0.05,
+        c: 0.0,
+        d: 0.0,
+        e: 0.0,
+        f: 0.0,
+    });
+    // Those of `prepared` take their place.
+    Arc::make_mut(&mut own.data).sigma = Some(vec![1.0; own.data.intensity.len()]);
+    pulls_are_standard_normal(Experiment::from(own), [0.448, 0.694, 1.330]);
+}
+
+#[test]
+fn pulls_of_powder_clusters_are_standard_normal() {
+    pulls_are_standard_normal(Experiment::from(clusters()), [0.446, 0.696, 1.328]);
+}
+
+fn reason<T>(result: Result<T, EngineError>) -> String {
+    result.err().expect("refused").to_string()
+}
+
+#[test]
+fn a_cell_that_only_a_list_has_is_not_refined() {
+    let (experiment, mut params, _) = prepared(Experiment::from(twinned()));
+    params.get_mut("g/a").unwrap().state = FREE;
+    let said = reason(rietveld(&experiment, &params, &Control::default()));
+    assert!(
+        said.contains("g/a cannot be refined: a list of intensities says nothing of the cell"),
+        "{said}"
+    );
+    let said = reason(lebail(&experiment, &params, &Control::default()));
+    assert!(said.contains("list of intensities"), "{said}");
+}
+
+#[test]
+fn a_list_that_makes_no_sense_is_refused() {
+    let said = |change: fn(&mut Setup)| {
+        let mut own = clusters();
+        change(&mut own);
+        reason(initial_parameters(&own).and_then(|params| calculate_all(&own, &params)))
+    };
+    let missing = said(|own| Arc::make_mut(&mut own.data).two_theta[3] = 1000.0);
+    assert!(missing.contains("none with the number 1000"), "{missing}");
+    let background = said(|own| own.background_terms = 2);
+    assert!(background.contains("a background"), "{background}");
+    let powder = said(|own| {
+        let term = Extinction::new(0, &own.phases[0], ExtinctionModel::Anisotropic, 0.0);
+        own.terms[1] = Arc::new(term);
+    });
+    assert!(
+        powder.contains("needs the intensities of a crystal"),
+        "{powder}"
+    );
+    let far = said(|own| {
+        own.lines = vec![Line::sharp(5.0)];
+        own.phases[0].anomalous.table = false;
+    });
+    assert!(far.contains("has no Bragg angle at 5 Å"), "{far}");
+    let satellite = Component {
+        satellite: 1,
+        ..single([1, 1, 1])
+    };
+    let own = list(ListKind::Crystal, vec![vec![satellite]; 2]);
+    let said = reason(initial_parameters(&own));
+    assert!(said.contains("neither propagation vectors"), "{said}");
+}
+
+#[test]
+fn an_absent_reflection_of_a_list_is_told() {
+    let own = list(
+        ListKind::Crystal,
+        vec![vec![single([1, 0, 0])], vec![single([1, 1, 1])]],
+    );
+    let params = initial_parameters(&own).unwrap();
+    let calculation = &calculate_all(&own, &params).unwrap()[0];
+    assert!(calculation.calculated[0].abs() < 1.0e-9 * calculation.calculated[1]);
+    let told = |warning: &String| warning.contains("leaves nothing of 1 of the listed");
+    assert!(calculation.warnings.iter().any(told), "{calculation:?}");
+}
+
+#[test]
+fn the_r_factor_on_f_takes_intensities_below_zero_as_zero() {
+    let found = IntensityList::r_of_f(&[100.0, 25.0, -3.0], &[81.0, 36.0, 4.0]);
+    assert!((found - 4.0 / 15.0).abs() < 1.0e-12, "{found}");
+}
+
+#[test]
+fn a_list_is_the_same_after_writing_and_reading() {
+    let spec = twinned().terms[0].spec().unwrap();
+    let text = serde_json::to_string(&spec).unwrap();
+    assert_eq!(serde_json::from_str::<TermSpec>(&text).unwrap(), spec);
+    assert!(text.starts_with(
+        r#"{"intensities":{"kind":"crystal","observations":[[{"hkl":[0,1,1]}],[{"hkl":[1,0,2],"domain":1}]"#
+    ), "{}", &text[..200]);
+}
+
+/// With weights that follow the fit, the result solves the equations of least squares with the σ
+/// of its own calculated intensities.
+#[test]
+fn shelx_weights_are_those_of_the_result() {
+    for [c, d, e] in [[0.0; 3], [3.0, 0.4, 2.0], [-3.0, 0.4, -0.5]] {
+        shelx_weights_of_the_result(c, d, e);
+    }
+}
+
+fn shelx_weights_of_the_result(c: f64, d: f64, e: f64) {
+    let (mut experiment, params, _) = prepared(Experiment::from(twinned()));
+    let [a, b, f] = [0.05, 0.8, 0.4];
+    let mut normal = normals(77);
+    {
+        let setup = &mut experiment.patterns[0].setup;
+        setup.weighting = Some(Weighting::Shelx { a, b, c, d, e, f });
+        let data = Arc::make_mut(&mut setup.data);
+        for (y, sigma) in data.intensity.iter_mut().zip(data.sigma.as_ref().unwrap()) {
+            *y += sigma * normal();
+        }
+    }
+    let followed = rietveld(&experiment, &params, &Control::default()).unwrap();
+    assert_eq!(followed.status, Status::Converged);
+    assert_eq!(followed.deviance, None);
+    let mut fixed = experiment.clone();
+    let list = IntensityList::of(&fixed.patterns[0].setup).unwrap();
+    let q = one_over_d(&params);
+    let setup = &mut fixed.patterns[0].setup;
+    setup.weighting = None;
+    let data = Arc::make_mut(&mut setup.data);
+    let calculated = &followed.patterns[0].calculated;
+    let points = data.intensity.iter().zip(calculated);
+    let points = points.zip(data.sigma.as_ref().unwrap());
+    let sigma = (points.zip(&*list.observations))
+        .map(|(((y, calculated), sigma), own)| {
+            let p = f * y.max(0.0) + (1.0 - f) * calculated;
+            let [h, k, l] = own[0].hkl.map(f64::from);
+            let s = 0.5 * q([h, k, l]);
+            let share = match c {
+                0.0 => 1.0,
+                c if c > 0.0 => (c * s * s).exp(),
+                c => 1.0 - (c * s * s).exp(),
+            };
+            ((sigma * sigma + a * a * p * p + b * p + d + e * s) / share).sqrt()
+        })
+        .collect();
+    data.sigma = Some(sigma);
+    let again = rietveld(&fixed, &followed.params, &Control::default()).unwrap();
+    for value in &again.values {
+        let own = fitted(&followed, &value.name);
+        let esd = value.esd.unwrap();
+        assert!((own.value - value.value).abs() < 1.0e-3 * esd, "{value:?}");
+        assert!((own.esd.unwrap() / esd - 1.0).abs() < 1.0e-3, "{value:?}");
+    }
+}
+
+fn shelx(a: f64, [c, d, e]: [f64; 3], f: f64) -> Weighting {
+    Weighting::Shelx {
+        a,
+        b: 0.0,
+        c,
+        d,
+        e,
+        f,
+    }
+}
+
+/// 1/d of h, k, l in the cell of the parameters.
+fn one_over_d(params: &Params) -> impl Fn([f64; 3]) -> f64 {
+    let of = |name: &str| params[&format!("g/{name}")].value;
+    let [a, b, c] = ["a", "b", "c"].map(of);
+    let [alpha, beta, gamma] = ["alpha", "beta", "gamma"].map(|n| {
+        let angle = params.get(&format!("g/{n}"));
+        angle.map_or(90.0, |own| own.value).to_radians()
+    });
+    let x = [a, 0.0, 0.0];
+    let y = [b * gamma.cos(), b * gamma.sin(), 0.0];
+    let z1 = (alpha.cos() - beta.cos() * gamma.cos()) / gamma.sin();
+    let z = [
+        c * beta.cos(),
+        c * z1,
+        c * (1.0 - beta.cos().powi(2) - z1 * z1).sqrt(),
+    ];
+    let cross = |u: [f64; 3], v: [f64; 3]| {
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    };
+    let volume = x[0] * y[1] * z[2];
+    let axes = [cross(y, z), cross(z, x), cross(x, y)];
+    move |hkl| {
+        let along = |i: usize| (0..3).map(|j| hkl[j] * axes[j][i]).sum::<f64>() / volume;
+        (0..3).map(|i| along(i).powi(2)).sum::<f64>().sqrt()
+    }
+}
+
+#[test]
+fn equal_weights_are_those_of_the_mean_variance() {
+    let (mut experiment, params, _) = prepared(Experiment::from(twinned()));
+    let mut normal = normals(78);
+    let setup = &mut experiment.patterns[0].setup;
+    let data = Arc::make_mut(&mut setup.data);
+    let given = data.sigma.clone().unwrap();
+    for (y, sigma) in data.intensity.iter_mut().zip(&given) {
+        *y += sigma * normal();
+    }
+    let mut equal = experiment.clone();
+    experiment.patterns[0].setup.weighting = Some(Weighting::Common);
+    let mean = given.iter().map(|s| s * s).sum::<f64>() / given.len() as f64;
+    Arc::make_mut(&mut equal.patterns[0].setup.data).sigma = Some(vec![mean.sqrt(); given.len()]);
+    let [own, wanted] = [&experiment, &equal].map(|all| {
+        let found = rietveld(all, &params, &Control::default()).unwrap();
+        found
+            .values
+            .iter()
+            .map(|v| (v.value, v.esd))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(own, wanted);
+    let setup = &mut experiment.patterns[0].setup;
+    Arc::make_mut(&mut setup.data).sigma = None;
+    let said = reason(initial_parameters(&*setup));
+    assert!(said.contains("the mean σ² need σ in the data"), "{said}");
+}
+
+#[test]
+fn shelx_weights_without_a_positive_variance_are_refused() {
+    let (mut experiment, params, _) = prepared(Experiment::from(twinned()));
+    experiment.patterns[0].setup.weighting = Some(shelx(0.0, [0.0, -1.0e9, 0.0], 0.3));
+    let said = reason(rietveld(&experiment, &params, &Control::default()));
+    assert!(said.contains("intensity 1 of the data without"), "{said}");
+}
+
+#[test]
+fn shelx_weights_are_refused_where_they_mean_nothing() {
+    let weights = |a, f| Some(shelx(a, [0.0; 3], f));
+    let said = |setup: &Setup| reason(initial_parameters(setup));
+    let mut own = twinned();
+    own.weighting = weights(0.1, 0.3);
+    assert!(said(&own).contains("need σ in the data"));
+    Arc::make_mut(&mut own.data).sigma = Some(vec![1.0; own.data.intensity.len()]);
+    assert!(initial_parameters(&own).is_ok());
+    for (a, f) in [(-0.1, 0.3), (0.1, 1.5), (f64::NAN, 0.3)] {
+        own.weighting = weights(a, f);
+        assert!(said(&own).contains("need a and b of 0 or more"));
+    }
+    let mut pattern = setup("general.cif", vec![10.0, 10.1]);
+    pattern.weighting = weights(0.1, 0.3);
+    assert!(said(&pattern).contains("are for a list of intensities"));
+    let text = serde_json::from_str(r#"{"shelx": {"a": 0.1}}"#).unwrap();
+    assert_eq!(weights(0.1, 1.0 / 3.0), Some(text));
+}
+
+fn taken(
+    text: &str,
+    format: IntensityFormat,
+    change: impl FnOnce(&mut ListFile),
+) -> Result<(IntensityList, Pattern), EngineError> {
+    let mut own = ListFile::new(format);
+    change(&mut own);
+    let phases = setup("general.cif", vec![1.0]).phases;
+    own.take(&Intensities::parse(text, format).unwrap(), &phases)
+}
+
+#[test]
+fn the_matrix_of_a_twin_gives_the_reflections_of_its_domain() {
+    let text = "1 2 0 5 1\n0 2 1 6 1\n1 1 2 7 2\n";
+    // The second domain is half as long along c*.
+    let twin = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -0.5]];
+    let (list, data) = taken(text, IntensityFormat::Columns, |own| own.twins = vec![twin]).unwrap();
+    let second = |hkl| Component {
+        domain: 1,
+        ..single(hkl)
+    };
+    assert_eq!(
+        *list.observations,
+        [
+            vec![single([1, 2, 0]), second([2, 1, 0])],
+            vec![single([0, 2, 1])],
+            vec![single([1, 1, 2]), second([1, 1, -1])],
+        ]
+    );
+    assert_eq!(list.kind, ListKind::Crystal);
+    assert_eq!(data.two_theta, [1.0, 2.0, 3.0]);
+    assert_eq!(data.intensity, [5.0, 6.0, 7.0]);
+    assert_eq!(data.sigma, Some(vec![1.0, 1.0, 2.0]));
+}
+
+#[test]
+fn a_file_can_name_the_phase_of_each_reflection() {
+    let mut phases = setup("general.cif", vec![1.0]).phases;
+    phases.push(phases[0].clone());
+    phases[1].name = "h".into();
+    let text = "1 2 0 5 1 2 1\n0 2 1 6 1 1 2\n";
+    let file = Intensities::parse(text, IntensityFormat::Columns).unwrap();
+    let mut own = ListFile::new(IntensityFormat::Columns);
+    let (list, _) = own.take(&file, &phases).unwrap();
+    let of = |phase, domain, hkl| Component {
+        phase,
+        domain,
+        ..single(hkl)
+    };
+    assert_eq!(
+        *list.observations,
+        [vec![of(1, 0, [1, 2, 0])], vec![of(0, 1, [0, 2, 1])]]
+    );
+    let said = reason(own.take(&file, &phases[..1]));
+    assert!(said.contains("of phase 2, and there are 1"), "{said}");
+    own.phase = Some("h".into());
+    let said = reason(own.take(&file, &phases));
+    assert!(said.contains("the list takes none"), "{said}");
+}
+
+#[test]
+fn weak_intensities_are_left_out_and_the_others_keep_their_numbers() {
+    let text = "1 2 0 5 1\n0 2 1 2.9 1\n1 1 2 -7 1\n1 1 1 6 2\n1 1 3 7 1\n";
+    let cut = |least| {
+        let own = taken(text, IntensityFormat::Columns, |own| {
+            own.min_over_sigma = least
+        });
+        own.unwrap()
+    };
+    let (list, data) = cut(Some(3.0));
+    assert_eq!(list.observations.len(), 5);
+    assert_eq!(data.two_theta, [1.0, 4.0, 5.0]);
+    assert_eq!(data.intensity, [5.0, 6.0, 7.0]);
+    assert_eq!(data.sigma, Some(vec![1.0, 2.0, 1.0]));
+    assert_eq!(cut(None).1.two_theta.len(), 5);
+    let said = reason(taken(text, IntensityFormat::Columns, |own| {
+        own.min_over_sigma = Some(f64::NAN);
+    }));
+    assert!(said.contains("has to be a number"), "{said}");
+}
+
+#[test]
+fn partial_structure_factors_are_taken_when_asked_for() {
+    let text = "t\n(3i4,2f8.2,2f8.3)\n1 0 0\n   1   1   0    1.00    1.00   0.500  -0.250\n   1   1   1    1.00    1.00   0.000   0.125\n";
+    let of = |text: &str, change: &dyn Fn(&mut ListFile)| {
+        taken(text, IntensityFormat::Fullprof, |own| {
+            own.partial = Some(10.0);
+            change(own);
+        })
+    };
+    let partial = |list: &IntensityList| -> Vec<[f64; 2]> {
+        list.observations.iter().map(|own| own[0].partial).collect()
+    };
+    let (list, _) = of(text, &|_| ()).unwrap();
+    assert_eq!(partial(&list), [[5.0, -2.5], [0.0, 1.25]]);
+    let back: IntensityList = serde_json::from_str(&serde_json::to_string(&list).unwrap()).unwrap();
+    assert_eq!(back, list);
+    let (list, _) = of(text, &|own| own.partial = None).unwrap();
+    assert_eq!(partial(&list), [[0.0; 2]; 2]);
+    let short = text.replace("   0.000   0.125", "");
+    let said = reason(of(&short, &|_| ()));
+    assert!(said.contains("structure factor for 1 1 1"), "{said}");
+    let said = reason(of(text, &|own| own.partial = Some(0.0)));
+    assert!(said.contains("other than 0"), "{said}");
+    let unit = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let said = reason(of(text, &|own| own.twins = vec![unit]));
+    assert!(said.contains("that a matrix brings"), "{said}");
+
+    let phases = setup("general.cif", vec![1.0]).phases;
+    let built = |change: &dyn Fn(&mut IntensityList)| {
+        let mut own = of(text, &|_| ()).unwrap().0;
+        change(&mut own);
+        reason(TermSpec::Intensities(own).build(&phases))
+    };
+    let said = built(&|own| own.kind = ListKind::Powder);
+    assert!(said.contains("and is of a powder"), "{said}");
+    let said = built(&|own| own.half_wavelength = true);
+    assert!(said.contains("none for λ/2"), "{said}");
+    let said = built(&|own| Arc::make_mut(&mut own.observations)[0][0].partial[1] = f64::NAN);
+    assert!(said.contains("that is no number"), "{said}");
+}
+
+#[test]
+fn what_a_file_is_taken_for_has_to_fit_it() {
+    let text = "1 2 0 5 1\n0 2 1 6 1 2\n";
+    let of = |text: &str, change: &dyn Fn(&mut ListFile)| {
+        reason(taken(text, IntensityFormat::Columns, change))
+    };
+    let unit = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let named = of(text, &|own| own.phase = Some("h".into()));
+    assert!(named.contains("no phase is named h"), "{named}");
+    let twice = of(text, &|own| own.twins = vec![unit]);
+    assert!(twice.contains("the file has the domains"), "{twice}");
+    let one = "1 2 0 5 1\n0 2 1 6 1\n";
+    let flat = of(one, &|own| own.twins = vec![[[0.0; 3]; 3]]);
+    assert!(flat.contains("no inverse"), "{flat}");
+    let powder = of(one, &|own| {
+        (own.kind, own.twins) = (Some(ListKind::Powder), vec![unit]);
+    });
+    assert!(powder.contains("a powder has no twins"), "{powder}");
+    let away = of(one, &|own| {
+        own.twins = vec![unit.map(|row| row.map(|c| 0.3 * c))];
+    });
+    assert!(away.contains("domain 2 has no reflection"), "{away}");
+    let fullprof = "t\n(4i4,2f8.2)\n1 0 0\n1\n1 0.5 0 0\n   1   0   0   1    1.00    1.00\n   1   1   0   1    1.00    1.00\n";
+    let wave = reason(taken(fullprof, IntensityFormat::Fullprof, |_| ()));
+    assert!(wave.contains("0.5 0 0 of the file is none"), "{wave}");
+    let kind = fullprof
+        .replace("1\n1 0.5 0 0\n", "")
+        .replace("(4i4", "(3i4,x,x,x,x");
+    let kind = reason(taken(&kind, IntensityFormat::Fullprof, |own| {
+        own.kind = Some(ListKind::Powder);
+    }));
+    assert!(kind.contains("the file says whether"), "{kind}");
+}

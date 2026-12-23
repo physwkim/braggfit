@@ -1,0 +1,1010 @@
+//! A list of integrated intensities in the place of a pattern.
+
+use std::collections::{BTreeSet, HashMap};
+
+use super::{Model, Peaks, Structure, listed, spacing, value};
+use crate::list::{Component, ListKind};
+use crate::model::Params;
+use crate::modulated::{Satellite, Waves};
+use crate::terms::{Effect, Widths};
+use crate::{ELECTRON, EngineError, FEMTOMETRE, Period, Radiation, unsupported};
+
+/// A [`Component`], with what the phase has for it.
+#[derive(Clone, Debug)]
+pub(super) struct Part {
+    component: Component,
+    /// Of the nuclear or main reflection, and of the satellites that come with it.
+    rows: Vec<usize>,
+    multiplicity: f64,
+    /// At the place of `component`, by λ/2.
+    is_half: bool,
+}
+
+/// The indices, the wave, the order, how often it counts and the bits of [`Component::partial`].
+type Key = ([i32; 3], usize, i32, u32, [u64; 2]);
+
+/// What a [`Part`] is made of before the number of main reflections is known.
+type Found = (Component, Vec<(usize, usize)>, f64, bool);
+
+impl Model<'_> {
+    pub(crate) fn is_list(&self) -> bool {
+        self.terms.list().is_some()
+    }
+
+    /// Of the cells, by phase.
+    pub(crate) fn lattice_names(&self) -> impl Iterator<Item = &str> {
+        let names = self.phases.iter().flat_map(|phase| &phase.lattice_names);
+        names.map(String::as_str)
+    }
+
+    pub(super) fn with_observations(mut self, params: &Params) -> Result<Self, EngineError> {
+        let Some(list) = self.terms.list().cloned() else {
+            return Ok(self);
+        };
+        // The satellites of a phase come after its reflections, whose number the end tells.
+        let mut found: Vec<[Vec<Key>; 2]> = vec![Default::default(); self.phases.len()];
+        let mut places: Vec<[HashMap<Key, usize>; 2]> = vec![Default::default(); self.phases.len()];
+        let mut row = |p: usize, kind: usize, key: Key| {
+            let all = &mut found[p][kind];
+            let place = places[p][kind].entry(key).or_insert_with(|| {
+                all.push(key);
+                all.len() - 1
+            });
+            (kind, *place)
+        };
+        let mut parts = Vec::new();
+        for &number in &self.setup.data.two_theta {
+            let mut own = Vec::new();
+            for &component in list.components(number)? {
+                let (keys, multiplicity) = self.keys(&component, list.kind, params)?;
+                let keys = keys.into_iter();
+                let rows: Vec<_> = keys
+                    .map(|(kind, key)| row(component.phase, kind, key))
+                    .collect();
+                own.push((component, rows, multiplicity, false));
+                if !list.half_wavelength {
+                    continue;
+                }
+                if let Some(twice) = self.twice(&component, params)? {
+                    let (keys, multiplicity) = self.keys(&twice, list.kind, params)?;
+                    let rows: Vec<_> = (keys.into_iter())
+                        .map(|(kind, key)| row(twice.phase, kind, key))
+                        .collect();
+                    own.push((component, rows, multiplicity, true));
+                }
+            }
+            parts.push(own);
+        }
+        let mut first = 0;
+        for (p, [nuclear, satellites]) in found.into_iter().enumerate() {
+            let phase = &mut self.phases[p];
+            let all = nuclear.iter().chain(&satellites);
+            phase.multiplicity = all.map(|key| key.3 as usize).collect();
+            phase.hkl = nuclear.iter().map(|key| key.0).collect();
+            phase.partial = nuclear
+                .iter()
+                .map(|key| key.4.map(f64::from_bits))
+                .collect();
+            let satellites = satellites.into_iter();
+            phase.satellites = satellites
+                .map(|(hkl, wave, order, multiplicity, _)| Satellite {
+                    hkl,
+                    wave,
+                    order,
+                    spacing: 0.0,
+                    multiplicity,
+                })
+                .collect();
+            phase.tails = vec![f64::INFINITY; phase.count()];
+            phase.first = first;
+            first += phase.count();
+            if phase.waves.is_none() {
+                let own = parts.iter().flatten();
+                let own = own.filter(|(component, .., is_half)| component.phase == p && !is_half);
+                let own: BTreeSet<_> = own.map(|(component, ..)| component.hkl).collect();
+                self.note_absent(p, &own)?;
+            }
+        }
+        let phases = &self.phases;
+        let part = |(component, rows, multiplicity, is_half): Found| Part {
+            component,
+            rows: (rows.into_iter())
+                .map(|(kind, place)| kind * phases[component.phase].hkl.len() + place)
+                .collect(),
+            multiplicity,
+            is_half,
+        };
+        self.observed = (parts.into_iter())
+            .map(|own| own.into_iter().map(part).collect())
+            .collect();
+        Ok(self)
+    }
+
+    /// (1/Å) of the first reflection of every point; empty without a list.
+    pub(crate) fn sines_over_lambda(&self, params: &Params) -> Result<Vec<f64>, EngineError> {
+        let mut d = Vec::new();
+        for (p, phase) in self.phases.iter().enumerate() {
+            let values = self.lattice_values(p, params)?;
+            d.push(spacing(phase, &values, &self.indices(p, params)?)?.0);
+        }
+        let first = self.observed.iter().map(|parts| &parts[0]);
+        Ok(first
+            .map(|part| 0.5 / d[part.component.phase][part.rows[0]])
+            .collect())
+    }
+
+    /// Of twice the indices of `component` and the wave: as a main reflection where these are whole,
+    /// else as the satellite they are of; `None` where the phase has nothing there.
+    fn twice(
+        &self,
+        component: &Component,
+        params: &Params,
+    ) -> Result<Option<Component>, EngineError> {
+        let p = component.phase;
+        let own = self.own(p, params)?;
+        let hkl = component.hkl.map(|i| 2 * i);
+        let of = |hkl, satellite| Component {
+            hkl,
+            satellite,
+            ..*component
+        };
+        let number = component.satellite;
+        Ok(match &self.phases[p].waves {
+            _ if number == 0 => Some(of(hkl, 0)),
+            Some(Waves::Modulated(_)) => {
+                let own = self.setup.phases[p].modulated.as_ref();
+                let own = own.expect("the waves are its");
+                let is_known = matches!(own.period, Period::Commensurate { .. })
+                    || 2 * number.unsigned_abs() as usize <= own.harmonics();
+                is_known.then(|| of(hkl, 2 * number))
+            }
+            Some(waves @ Waves::Magnetic(_)) => {
+                let along = |n: i32| {
+                    let wave = n.unsigned_abs() as usize - 1;
+                    let along = waves.along(&satellite(wave, 1), &own);
+                    along.map(|c| c * f64::from(n.signum()))
+                };
+                if number.unsigned_abs() as usize > waves.wave_count() {
+                    return Ok(None);
+                }
+                let added = along(number).map(|c| 2.0 * c);
+                let rest = |other: [f64; 3]| {
+                    let rest: [f64; 3] = std::array::from_fn(|i| added[i] - other[i]);
+                    let is_whole = rest.iter().all(|c| (c - c.round()).abs() < 1.0e-6);
+                    is_whole.then(|| std::array::from_fn(|i| hkl[i] + rest[i].round() as i32))
+                };
+                let count = waves.wave_count() as i32;
+                let mut others = (1..=count).flat_map(|n| [n, -n]);
+                (rest([0.0; 3]).map(|hkl| of(hkl, 0)))
+                    .or_else(|| others.find_map(|n| Some(of(rest(along(n))?, n))))
+            }
+            None => None,
+        })
+    }
+
+    fn note_absent(&mut self, p: usize, own: &BTreeSet<[i32; 3]>) -> Result<(), EngineError> {
+        let group = &self.setup.phases[p].structure.space_group;
+        let mut absent = BTreeSet::new();
+        for &hkl in own {
+            if group
+                .is_systematically_absent(hkl)
+                .map_err(crate::upstream)?
+            {
+                absent.insert(hkl);
+            }
+        }
+        if !absent.is_empty() {
+            let indices: Vec<_> = absent.iter().map(|hkl| hkl.map(f64::from)).collect();
+            self.phases[p].warnings.push(format!(
+                "{}: the space group leaves nothing of {} of the listed reflections: {}",
+                self.setup.phases[p].name,
+                indices.len(),
+                listed(&indices),
+            ));
+        }
+        Ok(())
+    }
+
+    /// What a component is made of: whether each is a satellite, and which; and the number of
+    /// reflections in it.
+    fn keys(
+        &self,
+        component: &Component,
+        kind: ListKind,
+        params: &Params,
+    ) -> Result<(Vec<(usize, Key)>, f64), EngineError> {
+        let p = component.phase;
+        let phase = &self.phases[p];
+        let name = &self.setup.phases[p].name;
+        let (hkl, number) = (component.hkl, component.satellite);
+        let waves = phase.waves.as_ref();
+        let refuse = |what: String| {
+            let [h, k, l] = hkl;
+            Err(unsupported(format!(
+                "{name}: {h} {k} {l}, satellite {number}: {what}"
+            )))
+        };
+        let own = self.own(p, params)?;
+        // Adding zero takes the sign off a zero.
+        let partial = component.partial.map(|part| (part + 0.0).to_bits());
+        // A magnetic wave and whether it is hkl + k; or the order of a modulated structure.
+        let (is_main, satellites): (bool, Vec<(usize, i32)>) = match waves {
+            None if number != 0 => {
+                return refuse("the phase has neither propagation vectors nor a modulation".into());
+            }
+            None => (true, Vec::new()),
+            Some(Waves::Modulated(_)) => (false, vec![(0, number)]),
+            Some(waves @ Waves::Magnetic(_)) => {
+                let still = |wave: &usize| {
+                    let along = waves.along(&satellite(*wave, 1), &own);
+                    along.iter().all(|c| c.abs() < 1.0e-9)
+                };
+                match number.unsigned_abs() as usize {
+                    0 => (
+                        waves.nuclear(),
+                        (0..waves.wave_count())
+                            .filter(still)
+                            .map(|w| (w, 1))
+                            .collect(),
+                    ),
+                    n if n > waves.wave_count() => {
+                        return refuse(format!(
+                            "the phase has {} propagation vectors",
+                            waves.wave_count()
+                        ));
+                    }
+                    n => (false, vec![(n - 1, number.signum())]),
+                }
+            }
+        };
+        let vector = |wave: usize, order: i32| match waves {
+            None => [0.0; 3],
+            Some(waves) => waves.along(&satellite(wave, order), &own),
+        };
+        let total = |wave: usize, order: i32| {
+            let along = vector(wave, order);
+            std::array::from_fn::<f64, 3, _>(|i| f64::from(hkl[i]) + along[i])
+        };
+        let first = satellites.first().map_or([0.0; 3], |&(w, o)| vector(w, o));
+        if hkl == [0; 3] && first.iter().all(|c| c.abs() < 1.0e-9) {
+            return refuse("this is the origin".into());
+        }
+        // A magnetic one stands for hkl + k; the opposite of hkl - k has the same intensity.
+        let key = |hkl: [i32; 3], (wave, order): (usize, i32), count: u32| {
+            let is_opposite = matches!(waves, Some(Waves::Magnetic(_))) && order < 0;
+            match is_opposite {
+                true => (hkl.map(|i| -i), wave, 1, count, [0; 2]),
+                false => (hkl, wave, order, count, [0; 2]),
+            }
+        };
+        if let Some(count) = (component.multiplicity).or((kind == ListKind::Crystal).then_some(1)) {
+            let main = is_main.then_some((0, (hkl, 0, 0, count, partial)));
+            let others = satellites.iter().map(|&own| (1, key(hkl, own, count)));
+            return Ok((main.into_iter().chain(others).collect(), f64::from(count)));
+        }
+        let images = |q: [f64; 3]| {
+            let rotations = phase.lattice.space_group().rotations();
+            let turned = rotations.iter().flat_map(|r| {
+                let q: [f64; 3] =
+                    std::array::from_fn(|j| (0..3).map(|i| q[i] * f64::from(r[i][j])).sum());
+                [q, q.map(|c| -c)]
+            });
+            let mut all: Vec<[f64; 3]> = Vec::new();
+            for q in turned {
+                let is_new = |own: &[f64; 3]| (0..3).any(|i| (own[i] - q[i]).abs() > 1.0e-6);
+                if all.iter().all(is_new) {
+                    all.push(q);
+                }
+            }
+            all
+        };
+        let mut keys = Vec::new();
+        let mut count = 0.0;
+        if is_main {
+            let own = images(hkl.map(f64::from)).len();
+            keys.push((0, (hkl, 0, 0, own as u32, partial)));
+            count = own as f64;
+        }
+        for (wave, order) in satellites {
+            let along = vector(wave, order);
+            let whole = |q: [f64; 3]| {
+                let rest = std::array::from_fn::<f64, 3, _>(|i| q[i] - along[i]);
+                let near = rest.map(f64::round);
+                let is_whole = (0..3).all(|i| (rest[i] - near[i]).abs() < 1.0e-6);
+                is_whole.then(|| near.map(|c| c as i32))
+            };
+            // Opposite ones are equal, and one of them is always hkl + order·k.
+            let mut others = BTreeSet::new();
+            let mut same = 0;
+            for q in images(total(wave, order)) {
+                let opposite = whole(q.map(|c| -c));
+                if let Some(own) = whole(q) {
+                    same += 1;
+                    others.insert(own);
+                } else if let Some(own) = opposite {
+                    same += 1;
+                    others.insert(own);
+                }
+            }
+            // Where both of a pair are in, the set has each of them.
+            let each = same / others.len() as u32;
+            keys.extend((others.into_iter()).map(|hkl| (1, key(hkl, (wave, order), each))));
+            count = f64::from(same).max(count);
+        }
+        Ok((keys, count))
+    }
+
+    /// Every part of every point as a line of its own, which is all in that point.
+    pub(super) fn contributions(
+        &self,
+        params: &Params,
+        d: &[Vec<f64>],
+        structures: &[Vec<Structure>],
+    ) -> Result<Peaks, EngineError> {
+        let mut peaks = Peaks::default();
+        let at = self.values(params)?;
+        let line = self.lines(params)?[0];
+        let unit = match self.setup.radiation {
+            Radiation::XRay { .. } => ELECTRON,
+            Radiation::Neutron => FEMTOMETRE,
+        };
+        let nothing = || Effect::constant(0.0, at.terms.len());
+        let mut indices = Vec::new();
+        let mut cells = Vec::new();
+        for (p, phase) in self.setup.phases.iter().enumerate() {
+            peaks
+                .scale
+                .push(value(params, &format!("{}/scale", phase.name))?);
+            indices.push(self.indices(p, params)?);
+            cells.push(self.cell(p, params)?);
+        }
+        for (point, parts) in self.observed.iter().enumerate() {
+            for part in parts {
+                let p = part.component.phase;
+                let set = self.phases[p].set[0];
+                let intensity = &structures[p][set].intensity;
+                let total: f64 = part.rows.iter().map(|&r| intensity[r]).sum();
+                for &r in &part.rows {
+                    let (hkl, spacing) = (indices[p][r], d[p][r]);
+                    let kind = self.kind(p, r);
+                    let mut line = line;
+                    if part.is_half {
+                        line.wavelength *= 0.5;
+                    }
+                    let ray = self.ray(p, (hkl, kind), cells[p], (0, line), spacing);
+                    let Some(ray) = ray else {
+                        return Err(unsupported(format!(
+                            "{}: {} has no Bragg angle at {} Å, being {spacing:.4} Å apart",
+                            self.setup.phases[p].name,
+                            listed(&[hkl]),
+                            line.wavelength,
+                        )));
+                    };
+                    let factor = self.terms.intensity(&ray, &at.terms);
+                    let square = total / part.multiplicity;
+                    let (factor, gain) =
+                        (self.terms).extinguish(factor, &ray, square, unit, &at.terms);
+                    let factor =
+                        (self.terms).shared(factor, &part.component, part.is_half, &at.terms);
+                    let tan = (0.5 * ray.two_theta).to_radians().tan();
+                    peaks.point.push(point);
+                    peaks
+                        .intensity
+                        .push(peaks.scale[p] * factor.value * intensity[r]);
+                    peaks.strength.push(intensity[r]);
+                    peaks.gain.push(gain);
+                    peaks.set.push(set);
+                    peaks.owner.push((p, r));
+                    peaks
+                        .d_bragg_d_spacing
+                        .push((-2.0 * tan / spacing).to_degrees());
+                    peaks.d_wave_d_spacing.push(0.0);
+                    peaks.position.push(ray.two_theta);
+                    peaks.shift.push(nothing());
+                    peaks.widths.push(Widths {
+                        variance: nothing(),
+                        lorentzian: nothing(),
+                    });
+                    peaks.ray.push(ray);
+                    peaks.factor.push(factor);
+                }
+            }
+        }
+        Ok(peaks)
+    }
+}
+
+fn satellite(wave: usize, order: i32) -> Satellite {
+    Satellite {
+        hkl: [0; 3],
+        wave,
+        order,
+        spacing: 0.0,
+        multiplicity: 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use super::super::tests::{check_params, directional, magnetic, modulated, setup};
+    use crate::model::{Phase, Setup};
+    use crate::pattern::Intensities;
+    use crate::terms::TermSpec;
+    use crate::{
+        Anomalous, Capillary, Extinction, ExtinctionModel, IntensityList, Line, Params, Radiation,
+        Sampling, calculate, initial_parameters,
+    };
+
+    use super::*;
+
+    const X_RAYS: Radiation = Radiation::XRay { polarization: 0.5 };
+
+    fn single(hkl: [i32; 3]) -> Component {
+        Component {
+            hkl,
+            ..Component::default()
+        }
+    }
+
+    fn list(mut setup: Setup, kind: ListKind, observations: Vec<Vec<Component>>) -> Setup {
+        setup.data = Arc::new(hrpd_io::Pattern {
+            intensity: vec![100.0; observations.len()],
+            two_theta: (1..=observations.len()).map(|n| n as f64).collect(),
+            sigma: None,
+        });
+        setup.lines = vec![Line::sharp(1.3)];
+        (setup.axial, setup.radius_mm, setup.shape) = (None, None, None);
+        setup.background_terms = 0;
+        setup.terms = vec![
+            TermSpec::Intensities(IntensityList {
+                kind,
+                half_wavelength: false,
+                observations: Arc::new(observations),
+            })
+            .build(&setup.phases)
+            .unwrap(),
+        ];
+        setup
+    }
+
+    fn of(cif: &str, radiation: Radiation) -> Setup {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let mut setup = setup(Sampling::Point);
+        setup.radiation = radiation;
+        setup.phases = vec![Phase::from_cif("g", &path.join(cif)).unwrap()];
+        setup.phases[0].anomalous = Anomalous {
+            table: matches!(radiation, Radiation::XRay { .. }),
+            ..Anomalous::default()
+        };
+        setup
+    }
+
+    fn some(satellites: &[i32]) -> Vec<Component> {
+        let hkl = (0..60).map(|i| [i % 4 - 1, (i / 4) % 5 - 2, 1 + i / 20]);
+        let hkl = hkl.step_by(satellites.len());
+        hkl.flat_map(|hkl| {
+            let own = satellites.iter();
+            own.map(move |&satellite| Component {
+                satellite,
+                ..single(hkl)
+            })
+        })
+        .collect()
+    }
+
+    fn with_extinction(mut setup: Setup, start: f64) -> Setup {
+        let own = Extinction::new(0, &setup.phases[0], ExtinctionModel::Empirical, start);
+        setup.terms.push(Arc::new(own));
+        setup
+    }
+
+    fn check(setup: &Setup, set: &[(&str, f64)]) {
+        let mut params = initial_parameters(setup).unwrap();
+        params.get_mut("g/scale").unwrap().value = 0.7;
+        for &(name, value) in set {
+            params.get_mut(name).unwrap().value = value;
+        }
+        check_params(setup, params, &Intensities::Structure, true, 1.0e-6);
+    }
+
+    fn twinned(components: Vec<Component>) -> Vec<Vec<Component>> {
+        let other = |component: &Component| Component {
+            hkl: [component.hkl[1], component.hkl[0], -component.hkl[2]],
+            domain: 1,
+            ..*component
+        };
+        (components.iter().enumerate())
+            .map(|(i, component)| match i % 3 {
+                0 => vec![*component],
+                1 => vec![other(component)],
+                _ => vec![*component, other(component)],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn derivatives_of_a_list_match_finite_differences() {
+        for cif in ["general.cif", "oblique.cif"] {
+            for radiation in [X_RAYS, Radiation::Neutron] {
+                let own = list(of(cif, radiation), ListKind::Crystal, twinned(some(&[0])));
+                check(
+                    &with_extinction(own, 0.02),
+                    &[("g/twin2", 0.3), ("g/extinction", 0.02)],
+                );
+                let mut own = list(of(cif, radiation), ListKind::Powder, twinned(some(&[0])));
+                own.terms.push(Arc::new(Capillary::new(0.6)));
+                check(
+                    &with_extinction(own, 0.02),
+                    &[("g/twin2", 0.3), ("g/extinction", 0.02)],
+                );
+            }
+        }
+    }
+
+    fn with_half_wavelength(mut setup: Setup) -> Setup {
+        let mut own = IntensityList::of(&setup).unwrap();
+        own.half_wavelength = true;
+        let place = setup
+            .terms
+            .iter()
+            .position(|term| matches!(term.spec(), Some(TermSpec::Intensities(_))));
+        setup.terms[place.unwrap()] = TermSpec::Intensities(own).build(&setup.phases).unwrap();
+        setup
+    }
+
+    const HALF: &str = "pattern/half_wavelength";
+
+    fn with_partial(mut all: Vec<Vec<Component>>) -> Vec<Vec<Component>> {
+        for (i, component) in all.iter_mut().flatten().enumerate() {
+            let i = i as f64;
+            component.partial = [20.0 * (1.3 * i).sin(), 15.0 * (0.7 * i).cos()];
+        }
+        all
+    }
+
+    #[test]
+    fn derivatives_with_a_partial_structure_factor_match_finite_differences() {
+        for radiation in [X_RAYS, Radiation::Neutron] {
+            for cif in ["oblique.cif", "general.cif"] {
+                let all = with_partial(twinned(some(&[0])));
+                let own = list(of(cif, radiation), ListKind::Crystal, all);
+                check(
+                    &with_extinction(own, 0.02),
+                    &[("g/twin2", 0.3), ("g/extinction", 0.02)],
+                );
+            }
+        }
+    }
+
+    /// Those of atoms that the model does not have, against the whole structure.
+    #[test]
+    fn a_partial_structure_factor_stands_for_the_atoms_that_are_left_out() {
+        for radiation in [X_RAYS, Radiation::Neutron] {
+            let whole = of("oblique.cif", radiation);
+            let all: Vec<_> = some(&[0]).into_iter().map(|own| vec![own]).collect();
+            let sums = |setup: &Setup, all: &[Vec<Component>]| {
+                let own = list(setup.clone(), ListKind::Crystal, all.to_vec());
+                let mut params = initial_parameters(&own).unwrap();
+                params.get_mut("g/scale").unwrap().value = 1.0;
+                calculate(&own, &params).unwrap().calculated
+            };
+            let mut less = whole.clone();
+            let left = less.phases[0].structure.sites.pop().unwrap();
+            // |A + P|² for P = x and P = ix gives A of the atoms that are left out.
+            let mut other = whole.clone();
+            other.phases[0].structure.sites = vec![left];
+            let with = |p: [f64; 2]| {
+                let mut all = all.clone();
+                all.iter_mut().flatten().for_each(|own| own.partial = p);
+                sums(&other, &all)
+            };
+            let [none, real, imaginary] = [[0.0; 2], [3.0, 0.0], [0.0, 3.0]].map(with);
+            let mut added = all.clone();
+            for (i, own) in added.iter_mut().flatten().enumerate() {
+                own.partial = [&real, &imaginary].map(|sum| (sum[i] - none[i] - 9.0) / 6.0);
+            }
+            let (found, wanted) = (sums(&less, &added), sums(&whole, &all));
+            let largest = wanted.iter().copied().fold(0.0, f64::max);
+            for (found, wanted) in found.iter().zip(&wanted) {
+                let off = (found - wanted).abs();
+                assert!(off < 1.0e-9 * largest, "{found} {wanted}");
+            }
+        }
+    }
+
+    #[test]
+    fn derivatives_with_a_share_of_half_the_wavelength_match_finite_differences() {
+        for radiation in [X_RAYS, Radiation::Neutron] {
+            let own = of("oblique.cif", radiation);
+            let own = list(own, ListKind::Crystal, twinned(some(&[0])));
+            check(
+                &with_extinction(with_half_wavelength(own), 0.02),
+                &[("g/twin2", 0.3), ("g/extinction", 0.02), (HALF, 0.05)],
+            );
+        }
+        for waves in [
+            &[[0.5, 0.0, 0.5]][..],
+            &[[0.13, 0.21, 0.0], [0.26, 0.42, 0.0]],
+        ] {
+            let own = directional(waves, true);
+            let own = list(own, ListKind::Crystal, twinned(some(&[0, 1])));
+            let twin = [("g/twin2", 0.3), (HALF, 0.05)];
+            check(&with_half_wavelength(own), &twin);
+        }
+        let own = list(
+            modulated(Radiation::Neutron),
+            ListKind::Crystal,
+            twinned(some(&[0, 1])),
+        );
+        let twin = [("g/twin2", 0.3), (HALF, 0.05)];
+        check(&with_half_wavelength(own), &twin);
+    }
+
+    /// Against lists of the same crystal at λ and, with all indices doubled, at λ/2.
+    #[test]
+    fn half_the_wavelength_adds_the_reflection_at_twice_the_place() {
+        let crystal = |components: Vec<Vec<Component>>, waves: Option<&[[f64; 3]]>| {
+            let mut own = of("general.cif", Radiation::Neutron);
+            if let Some(waves) = waves {
+                own = directional(waves, true);
+            }
+            with_extinction(list(own, ListKind::Crystal, components), 0.02)
+        };
+        let calculated = |setup: &Setup| {
+            let mut params = initial_parameters(setup).unwrap();
+            params.get_mut("g/scale").unwrap().value = 1.0;
+            params.get_mut("g/extinction").unwrap().value = 0.02;
+            if let Some(half) = params.get_mut(HALF) {
+                half.value = 0.05;
+            }
+            calculate(setup, &params).unwrap().calculated
+        };
+        // The reflections, and what is at twice their place.
+        let one = |satellite: i32, by: fn([i32; 3]) -> Component| {
+            let own = some(&[satellite]).into_iter();
+            own.map(|c| (vec![c], vec![by(c.hkl.map(|i| 2 * i))]))
+                .unzip()
+        };
+        let third = |[h, k, l]: [i32; 3]| Component {
+            satellite: -1,
+            ..single([h, k, l + 1])
+        };
+        type Lists = (Vec<Vec<Component>>, Vec<Vec<Component>>);
+        let cases: [(Option<&[[f64; 3]]>, Lists); 4] = [
+            (None, one(0, single)),
+            (
+                Some(&[[0.5, 0.0, 0.5]]),
+                one(1, |[h, k, l]| single([h + 1, k, l + 1])),
+            ),
+            (Some(&[[0.0, 0.0, 1.0 / 3.0]]), one(1, third)),
+            (Some(&[[0.0, 0.0, 1.0 / 3.0]]), one(0, single)),
+        ];
+        for (waves, (main, second)) in cases {
+            let main = crystal(main, waves);
+            let mut second = crystal(second, waves);
+            second.lines = vec![Line::sharp(0.65)];
+            let (first, second) = (calculated(&main), calculated(&second));
+            let sum: Vec<f64> = (first.iter().zip(&second))
+                .map(|(a, b)| a + 0.05 * b)
+                .collect();
+            assert!(second.iter().any(|value| *value > 1.0));
+            same(&calculated(&with_half_wavelength(main)), &sum);
+        }
+        // Without a place in the phase there is nothing to add.
+        let alone = crystal(
+            some(&[1]).into_iter().map(|c| vec![c]).collect(),
+            Some(&[[0.13, 0.21, 0.0]]),
+        );
+        same(
+            &calculated(&with_half_wavelength(alone.clone())),
+            &calculated(&alone),
+        );
+    }
+
+    #[test]
+    fn derivatives_of_an_extinction_by_direction_match_finite_differences() {
+        for cif in ["general.cif", "oblique.cif"] {
+            let mut own = list(of(cif, X_RAYS), ListKind::Crystal, twinned(some(&[0])));
+            let term = Extinction::new(0, &own.phases[0], ExtinctionModel::Anisotropic, 0.02);
+            own.terms.push(Arc::new(term));
+            check(&own, &[("g/twin2", 0.3), ("g/extinction12", 2.0e-4)]);
+        }
+    }
+
+    /// Equal in all directions it is the isotropic one.
+    #[test]
+    fn an_extinction_by_direction_starts_as_the_isotropic_one() {
+        let of_model = |model| {
+            let mut own = list(
+                of("oblique.cif", X_RAYS),
+                ListKind::Crystal,
+                twinned(some(&[0])),
+            );
+            let term = Extinction::new(0, &own.phases[0], model, 0.02);
+            own.terms.push(Arc::new(term));
+            at_the_start(&own).1
+        };
+        same(
+            &of_model(ExtinctionModel::Anisotropic),
+            &of_model(ExtinctionModel::Empirical),
+        );
+    }
+
+    #[test]
+    fn derivatives_of_satellites_in_a_list_match_finite_differences() {
+        let waves: [(&[[f64; 3]], &[i32]); 3] = [
+            (&[[0.0; 3]], &[0]),
+            (&[[0.5, 0.0, 0.5]], &[0, 1, -1]),
+            (&[[0.13, 0.21, 0.0], [0.0, 0.0, 0.32]], &[0, 1, -1, 2, -2]),
+        ];
+        for kind in [ListKind::Crystal, ListKind::Powder] {
+            for (waves, satellites) in waves {
+                let components = some(satellites).into_iter().map(|c| vec![c]).collect();
+                let own = list(directional(waves, true), kind, components);
+                check(&with_extinction(own, 0.02), &[("g/extinction", 0.02)]);
+            }
+            for radiation in [Radiation::Neutron, X_RAYS] {
+                let components = some(&[0, 1, -1, -2]).into_iter().map(|c| vec![c]).collect();
+                check(&list(modulated(radiation), kind, components), &[]);
+            }
+        }
+    }
+
+    fn spacings(model: &Model<'_>, params: &Params) -> Vec<f64> {
+        let phase = &model.phases[0];
+        let cell = model.lattice_values(0, params).unwrap();
+        let own = model.own(0, params).unwrap();
+        spacing(phase, &cell, &phase.indices(&own)).unwrap().0
+    }
+
+    fn at_the_start(setup: &Setup) -> (Params, Vec<f64>) {
+        let mut params = initial_parameters(setup).unwrap();
+        params.get_mut("g/scale").unwrap().value = 1.0;
+        let calculated = calculate(setup, &params).unwrap().calculated;
+        (params, calculated)
+    }
+
+    fn same(found: &[f64], expected: &[f64]) {
+        assert_eq!(found.len(), expected.len());
+        let largest = expected.iter().copied().fold(0.0, f64::max);
+        for (n, (found, expected)) in (1..).zip(found.iter().zip(expected)) {
+            assert!(
+                (found - expected).abs() < 1.0e-9 * largest,
+                "{n}: {found} {expected}"
+            );
+        }
+    }
+
+    /// P 1 with anisotropic atoms, whose Friedel mates differ by f″.
+    #[test]
+    fn a_crystal_has_the_square_of_a_direct_sum() {
+        let own = list(
+            of("oblique.cif", X_RAYS),
+            ListKind::Crystal,
+            twinned(some(&[0])),
+        );
+        let (mut params, _) = at_the_start(&own);
+        params.get_mut("g/twin2").unwrap().value = 0.3;
+        let found = calculate(&own, &params).unwrap().calculated;
+        let model = Model::new(&own).unwrap().with_reflections(&params).unwrap();
+        let sites = own.phases[0].sites();
+        let [a, b, c, al, be, ga] = [5.0, 6.0, 7.0, 82.0f64, 97.0, 108.0];
+        let [ca, cb, cg] = [al, be, ga].map(|x| x.to_radians().cos());
+        let [sa, sb, sg] = [al, be, ga].map(|x| x.to_radians().sin());
+        let root = (1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg).sqrt();
+        let star = [sa / (a * root), sb / (b * root), sg / (c * root)];
+        let cos = [
+            (cb * cg - ca) / (sb * sg),
+            (ca * cg - cb) / (sa * sg),
+            (ca * cb - cg) / (sa * sb),
+        ];
+        let tensors = [
+            [0.010, 0.014, 0.018, 0.004, 0.002, 0.003],
+            [0.012, 0.009, 0.020, 0.001, -0.003, 0.002],
+        ];
+        let square = |hkl: [i32; 3]| {
+            let q: [f64; 3] = std::array::from_fn(|i| f64::from(hkl[i]) * star[i]);
+            let across = [
+                q[1] * q[2] * cos[0],
+                q[0] * q[2] * cos[1],
+                q[0] * q[1] * cos[2],
+            ];
+            let q_squared = q.iter().map(|c| c * c).sum::<f64>() + 2.0 * across.iter().sum::<f64>();
+            let s = 0.5 * q_squared.sqrt();
+            let normal = model.phases[0].scattering.evaluate(&[s]).unwrap().real;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, site) in sites.iter().enumerate() {
+                let u: f64 = match tensors.get(i) {
+                    Some([u11, u22, u33, u12, u13, u23]) => {
+                        u11 * q[0] * q[0]
+                            + u22 * q[1] * q[1]
+                            + u33 * q[2] * q[2]
+                            + 2.0 * (u12 * q[0] * q[1] + u13 * q[0] * q[2] + u23 * q[1] * q[2])
+                    }
+                    None => params[&format!("g/{}/uiso", site.label)].value * q_squared,
+                };
+                let debye = (-2.0 * std::f64::consts::PI.powi(2) * u).exp();
+                let turns: f64 = (0..3).map(|k| f64::from(hkl[k]) * site.xyz[k]).sum();
+                let (sin, cos) = (std::f64::consts::TAU * turns).sin_cos();
+                let [f1, f2] = model.phases[0].anomalous[0][i];
+                let f = normal[i] + f1;
+                re += debye * (f * cos - f2 * sin);
+                im += debye * (f * sin + f2 * cos);
+            }
+            re * re + im * im
+        };
+        let expected: Vec<f64> = (twinned(some(&[0])).iter())
+            .map(|components| {
+                let own = components.iter();
+                own.map(|c| [0.7, 0.3][c.domain] * square(c.hkl)).sum()
+            })
+            .collect();
+        same(&found, &expected);
+        let mates = some(&[0]).into_iter();
+        let differing =
+            mates.filter(|c| (square(c.hkl) / square(c.hkl.map(|i| -i)) - 1.0).abs() > 0.01);
+        assert!(differing.count() > 10);
+    }
+
+    /// What a powder has under one line is the sum over a crystal's equivalent reflections.
+    #[test]
+    fn a_powder_line_is_the_sum_over_its_equivalents() {
+        for (cif, equivalents) in [("general.cif", 8), ("fluorite.cif", 48)] {
+            let hkl = [1, 3, 5];
+            let mut all = BTreeSet::new();
+            for [i, j, k] in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                if equivalents == 48 || [i, j, k] == [0, 1, 2] {
+                    all.extend((0..8).map(|signs| {
+                        let sign = |bit: i32| if signs & (1 << bit) == 0 { 1 } else { -1 };
+                        [sign(0) * hkl[i], sign(1) * hkl[j], sign(2) * hkl[k]]
+                    }));
+                }
+            }
+            assert_eq!(all.len(), equivalents);
+            let crystal = all.iter().map(|&hkl| single(hkl)).collect();
+            let crystal = list(of(cif, X_RAYS), ListKind::Crystal, vec![crystal; 2]);
+            let powder = list(
+                of(cif, X_RAYS),
+                ListKind::Powder,
+                vec![vec![single(hkl)]; 2],
+            );
+            let given = Component {
+                multiplicity: Some(equivalents as u32),
+                ..single(hkl)
+            };
+            let given = list(of(cif, X_RAYS), ListKind::Powder, vec![vec![given]; 2]);
+            let (params, sum) = at_the_start(&crystal);
+            let model = Model::new(&powder).unwrap();
+            let model = model.with_reflections(&params).unwrap();
+            let d = spacings(&model, &params);
+            let sine = 1.3 / (2.0 * d[0]);
+            let cos_squared = (2.0 * sine.asin()).cos().powi(2);
+            let factor = (0.5 + 0.5 * cos_squared) / (sine * sine * (1.0 - sine * sine).sqrt());
+            let (_, found) = at_the_start(&powder);
+            same(&found, &[factor * sum[0]; 2]);
+            let (_, found) = at_the_start(&given);
+            same(&found, &[factor * sum[0]; 2]);
+        }
+    }
+
+    /// A list of all satellites of a powder pattern against the pattern's own intensities.
+    #[test]
+    fn a_powder_list_has_the_intensities_of_the_pattern() {
+        let still = directional(&[[0.0; 3]], true);
+        let mut set = vec![still.clone()];
+        for waves in [
+            &[[0.5, 0.0, 0.5]][..],
+            &[[0.0, 0.0, 0.5]],
+            &[[0.13, 0.21, 0.0], [0.0, 0.0, 0.32]],
+            &[[0.0; 3], [0.0, 0.0, 0.32]],
+        ] {
+            let mut own = still.clone();
+            own.phases[0].magnetic = Some(magnetic(waves, true));
+            set.push(own);
+        }
+        set.push(modulated(Radiation::Neutron));
+        set.push(modulated(X_RAYS));
+        for mut pattern in set {
+            (pattern.axial, pattern.radius_mm) = (None, None);
+            pattern.lines = vec![Line::sharp(1.3)];
+            pattern.terms.clear();
+            let mut params = initial_parameters(&pattern).unwrap();
+            params.get_mut("g/scale").unwrap().value = 1.0;
+            let model = Model::new(&pattern).unwrap();
+            let model = model.with_reflections(&params).unwrap();
+            let d = spacings(&model, &params);
+            let structures = model.structures(0, &d, &params).unwrap();
+            let phase = &model.phases[0];
+            let is_modulated = matches!(phase.waves, Some(Waves::Modulated(_)));
+            let nuclear = phase.hkl.len();
+            let still = |r: usize| (d[r] * 1.0e9).round() as i64;
+            let mut expected: HashMap<(i64, usize), f64> = HashMap::new();
+            let mut components = Vec::new();
+            for (r, value) in structures[0].intensity.iter().enumerate() {
+                let component = match r < nuclear {
+                    true => single(phase.hkl[r]),
+                    false => {
+                        let own = &phase.satellites[r - nuclear];
+                        let waves = phase.waves.as_ref().unwrap();
+                        let along = waves.along(own, &model.own(0, &params).unwrap());
+                        let number = match is_modulated {
+                            true => own.order,
+                            false if along == [0.0; 3] => 0,
+                            false => own.order * (own.wave as i32 + 1),
+                        };
+                        Component {
+                            satellite: number,
+                            ..single(own.hkl)
+                        }
+                    }
+                };
+                // Of different crystallographic forms at one place each keeps its own.
+                let mut form = component.hkl.map(i32::abs);
+                if component.satellite != 0 && !is_modulated {
+                    form = [0; 3];
+                }
+                let key = (
+                    still(r),
+                    (form[0] * 10000 + form[1] * 100 + form[2]) as usize,
+                );
+                *expected.entry(key).or_default() += value;
+                components.push((key, component));
+            }
+            let mut seen = BTreeSet::new();
+            components.retain(|(key, _)| seen.insert(*key));
+            let observed = components.iter().map(|(_, c)| vec![*c]).collect();
+            let own = list(pattern.clone(), ListKind::Powder, observed);
+            let (_, found) = at_the_start(&own);
+            let polarized = |place: i64| {
+                let sine = 1.3 / (2.0 * place as f64 * 1.0e-9);
+                let p = match pattern.radiation {
+                    Radiation::Neutron => 1.0,
+                    Radiation::XRay { polarization } => polarization,
+                };
+                let cos_squared = (2.0 * sine.asin()).cos().powi(2);
+                (p + (1.0 - p) * cos_squared) / (sine * sine * (1.0 - sine * sine).sqrt())
+            };
+            let largest = found.iter().copied().fold(0.0, f64::max);
+            for ((key, component), found) in components.iter().zip(&found) {
+                let expected = expected[key] * polarized(key.0);
+                assert!(
+                    (found - expected).abs() < 1.0e-6 * largest,
+                    "{component:?}: {found} {expected}"
+                );
+            }
+        }
+    }
+
+    /// With k = c*/2 the reflection hkl + 2k is h k l+1.
+    #[test]
+    fn a_commensurate_satellite_has_one_intensity_by_every_order() {
+        let mut own = modulated(Radiation::Neutron);
+        let structure = own.phases[0].modulated.as_mut().unwrap();
+        structure.wave = [0.0, 0.0, 0.5];
+        structure.period = Period::Commensurate { phase: 0.1 };
+        let by_order = |order: i32| {
+            let of_all = some(&[1]).into_iter().map(|component| {
+                let [h, k, l] = component.hkl;
+                vec![Component {
+                    satellite: 1 + 2 * order,
+                    ..single([h, k, l - order])
+                }]
+            });
+            at_the_start(&list(own.clone(), ListKind::Crystal, of_all.collect())).1
+        };
+        let first = by_order(0);
+        assert!(first.iter().any(|value| *value > 1.0));
+        same(&by_order(-1), &first);
+        same(&by_order(1), &first);
+    }
+}

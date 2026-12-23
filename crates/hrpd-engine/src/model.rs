@@ -283,7 +283,7 @@ pub struct Site {
 }
 
 /// Weighting of a pattern that carries no standard uncertainty.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Weighting {
     /// σ = √max(I, 1), for raw counts.
@@ -293,6 +293,81 @@ pub enum Weighting {
     /// σ from the calculated pattern, so that the fit ends at the maximum of the likelihood of
     /// counts. Where the data carry σ, this says how large one count is.
     Likelihood,
+    /// 1/w = (σ² + (aP)² + bP + d + es) / q with P = f max(I, 0) + (1 - f) I_calc, for lists of
+    /// intensities that carry σ: Sheldrick, Acta Cryst. C71 (2015) 3, the scheme WGHT. s is the
+    /// sin θ/λ of the first reflection of each at the cell a refinement starts from; q is 1, or
+    /// exp(cs²) for c > 0 and 1 - exp(cs²) for c < 0.
+    Shelx {
+        a: f64,
+        #[serde(default)]
+        b: f64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        c: f64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        d: f64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        e: f64,
+        #[serde(default = "third")]
+        f: f64,
+    },
+    /// The mean of the σ² of a list for each of its intensities.
+    Common,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+fn third() -> f64 {
+    1.0 / 3.0
+}
+
+impl Weighting {
+    /// Whether the weights follow the calculated values.
+    #[must_use]
+    pub fn follows(self) -> bool {
+        matches!(self, Self::Likelihood | Self::Shelx { .. })
+    }
+
+    /// Whether it goes with the σ of the data, and does not stand in for them.
+    #[must_use]
+    pub fn takes_sigma(self) -> bool {
+        self.follows() || self == Self::Common
+    }
+
+    /// Whether it is for a list of intensities and nothing else.
+    #[must_use]
+    pub fn is_of_list(self) -> bool {
+        matches!(self, Self::Shelx { .. } | Self::Common)
+    }
+
+    pub(crate) fn check(self, setup: &Setup) -> Result<(), EngineError> {
+        if !self.is_of_list() {
+            return Ok(());
+        }
+        let is_wrong = match self {
+            Self::Shelx { a, b, c, d, e, f } => {
+                !([a, b].iter().all(|x| *x >= 0.0 && x.is_finite())
+                    && [c, d, e].iter().all(|x| x.is_finite())
+                    && (0.0..=1.0).contains(&f))
+            }
+            _ => false,
+        };
+        let wrong = if crate::IntensityList::of(setup).is_none() {
+            "are for a list of intensities"
+        } else if setup.data.sigma.is_none() {
+            "need σ in the data"
+        } else if is_wrong {
+            "need a and b of 0 or more, numbers for c, d and e, and f from 0 to 1"
+        } else {
+            return Ok(());
+        };
+        let name = match self {
+            Self::Common => "equal weights from the mean σ²",
+            _ => "SHELX weights",
+        };
+        Err(EngineError::Unsupported(format!("{name} {wrong}")))
+    }
 }
 
 /// What one data point is a measurement of.
@@ -352,7 +427,7 @@ pub enum Radiation {
 pub struct Setup {
     pub data: Arc<Pattern>,
     pub sampling: Sampling,
-    /// Ignored when the data carry σ, except [`Weighting::Likelihood`].
+    /// Ignored when the data carry σ, unless it [follows](Weighting::follows).
     pub weighting: Option<Weighting>,
     /// Source spectrum, never refined. The first line is the reference: scales, positions
     /// and Lorentz-polarization factors are expressed at its wavelength.
@@ -388,20 +463,25 @@ impl Setup {
         self.lines.first().map_or(f64::NAN, |line| line.wavelength)
     }
 
-    /// The σ used in refinement, for [`Weighting::Likelihood`] in the first of its fits; `None`
+    /// The σ used in refinement, or before it where they [follow](Weighting::follows); `None`
     /// until a weighting is chosen.
     #[must_use]
     pub fn sigma(&self) -> Option<Vec<f64>> {
         if let Some(sigma) = &self.data.sigma {
+            if self.weighting == Some(Weighting::Common) {
+                let sum: f64 = sigma.iter().map(|sigma| sigma * sigma).sum();
+                return Some(vec![(sum / sigma.len() as f64).sqrt(); sigma.len()]);
+            }
             return Some(sigma.clone());
         }
         let y = &self.data.intensity;
-        self.weighting.map(|weighting| match weighting {
+        match self.weighting? {
             Weighting::Sqrt | Weighting::Likelihood => {
-                y.iter().map(|value| value.max(1.0).sqrt()).collect()
+                Some(y.iter().map(|value| value.max(1.0).sqrt()).collect())
             }
-            Weighting::Unit => vec![1.0; y.len()],
-        })
+            Weighting::Unit => Some(vec![1.0; y.len()]),
+            Weighting::Shelx { .. } | Weighting::Common => None,
+        }
     }
 }
 
@@ -488,6 +568,9 @@ pub struct Value {
     pub value: f64,
     pub esd: Option<f64>,
     pub at_bound: bool,
+    /// The limits and conditions that keep it there; empty in projects saved without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_by: Vec<String>,
 }
 
 /// Weight fraction of a phase in a mixture whose phases are all crystalline and all in the model.

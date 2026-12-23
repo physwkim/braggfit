@@ -19,12 +19,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Covariance, Debye,
-    EnergyDispersive, EngineError, Experiment, FormFactor, Found, Fraction, Line, Listing,
-    Magnetic, Measured, Member, Modulated, Outcome, Param, Params, PeakShape, Phase, RFactors,
-    Radiation, Restrained, Restraint, Sampling, ScatteringLength, Setup, State, Status, TermSpec,
-    Texture, TimeOfFlight, Value, Weighting,
+    EnergyDispersive, EngineError, Experiment, FormFactor, Found, Fraction, IntensityList, Line,
+    ListFile, Listing, Magnetic, Measured, Member, Modulated, Outcome, Param, Params, PeakShape,
+    Phase, RFactors, Radiation, Restrained, Restraint, Sampling, ScatteringLength, Setup, State,
+    Status, TermSpec, Texture, TimeOfFlight, Value, Weighting,
 };
-use hrpd_io::{Pattern, PatternError};
+use hrpd_io::{Intensities, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
 
 use cut::Cuts;
@@ -324,6 +324,18 @@ pub enum Command {
         max: Option<f64>,
         detector: EnergyDispersive,
     },
+    /// Puts a list of integrated intensities, of a crystal or of groups of powder lines, in the
+    /// place of the data of a pattern. Of what the pattern had, only the phases, the radiation, its
+    /// weight and the terms that go with such a list stay; its scales start anew and it loses its
+    /// background, its instrument and the excluded regions, which are now numbers of the list.
+    LoadIntensityList {
+        pattern: String,
+        path: PathBuf,
+        list: ListFile,
+        /// In Å; else that of the file or, if it has none, of the first line of the pattern.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wavelength: Option<f64>,
+    },
     /// Leaves the points in these regions out of a pattern, `low <= 2θ or time <= high`, in place of the
     /// regions given before. The project keeps the points. Regions may overlap.
     SetExcluded {
@@ -519,21 +531,21 @@ struct Change {
 enum Content {
     None,
     Data(Arc<Pattern>),
+    List(Box<Intensities>),
     Text(String),
     Phase(Box<Phase>),
 }
 
 impl Change {
     fn read(command: Command) -> Result<Self, ProjectError> {
-        let pattern = |path: &Path| {
-            Pattern::read(path).map_err(|error| match error {
-                PatternError::Read { source, .. } => ProjectError::io(path)(source),
-                other => ProjectError::File {
-                    path: path.display().to_string(),
-                    reason: other.to_string(),
-                },
-            })
+        let failed = |path: &Path, error: PatternError| match error {
+            PatternError::Read { source, .. } => ProjectError::io(path)(source),
+            other => ProjectError::File {
+                path: path.display().to_string(),
+                reason: other.to_string(),
+            },
         };
+        let pattern = |path: &Path| Pattern::read(path).map_err(|error| failed(path, error));
         let content = match &command {
             Command::LoadData { path, min, max, .. }
             | Command::LoadEnergies { path, min, max, .. } => {
@@ -547,6 +559,10 @@ impl Change {
                     });
                 }
                 Content::Data(Arc::new(data))
+            }
+            Command::LoadIntensityList { path, list, .. } => {
+                let found = Intensities::read(path, list.format);
+                Content::List(Box::new(found.map_err(|error| failed(path, error))?))
             }
             Command::LoadBackground { path, .. } => Content::Data(Arc::new(pattern(path)?)),
             Command::LoadResolution { path, .. } => {
@@ -746,6 +762,7 @@ impl Project {
             | Command::LoadBackground { .. }
             | Command::LoadData { .. }
             | Command::LoadEnergies { .. }
+            | Command::LoadIntensityList { .. }
             | Command::SetExcluded { .. }
             | Command::AddPhase { .. }
             | Command::SetSymmetry { .. }
@@ -922,7 +939,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         }
         Command::SetWeighting { pattern, weighting } => {
             let setup = &mut member(&mut next, pattern)?.setup;
-            if setup.data.sigma.is_some() && *weighting != Weighting::Likelihood {
+            if setup.data.sigma.is_some() && !weighting.takes_sigma() {
                 return Err(EngineError::Unsupported(
                     "the data carry their own uncertainties".into(),
                 ));
@@ -1103,12 +1120,50 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             let detector = TermSpec::EnergyDispersive(detector.clone());
             set_bank(&mut next, pattern, Arc::clone(data), &detector)?;
         }
+        Command::LoadIntensityList {
+            pattern,
+            list,
+            wavelength,
+            ..
+        } => {
+            let Content::List(file) = &change.content else {
+                unreachable!("read before");
+            };
+            let setup = &member(&mut next, pattern)?.setup;
+            let own = (!is_of_bank(setup)).then(|| setup.lines[0].wavelength);
+            let wavelength = wavelength.or(file.wavelength).or(own).ok_or_else(|| {
+                EngineError::Unsupported(
+                    "neither the file nor the pattern has the wavelength: give it with the list"
+                        .into(),
+                )
+            })?;
+            let (list, data) = list.take(file, &setup.phases)?;
+            let (radiation, absorption) = ListFile::conditions(file, setup.radiation)?;
+            let setup = &mut member(&mut next, pattern)?.setup;
+            setup.radiation = radiation;
+            if let Some(absorption) = absorption {
+                (setup.terms)
+                    .retain(|term| !matches!(term.spec(), Some(TermSpec::Capillary { .. })));
+                setup.terms.push(absorption.build(&setup.phases)?);
+            }
+            let list = TermSpec::Intensities(list);
+            set_bank(&mut next, pattern, Arc::new(data), &list)?;
+            member(&mut next, pattern)?.setup.lines = vec![Line::sharp(wavelength)];
+            hrpd_engine::initial_parameters(&*next.experiment)?;
+        }
         Command::LoadData { pattern, .. } => {
             let Content::Data(data) = &change.content else {
                 unreachable!("read before");
             };
             let setup = &member(&mut next, pattern)?.setup;
-            let known = TimeOfFlight::of(setup).is_some() || EnergyDispersive::of(setup).is_some();
+            if IntensityList::of(setup).is_some() {
+                return Err(EngineError::Unsupported(
+                    "this pattern is a list of intensities, whose place only another list or the \
+                     data of a detector bank can take"
+                        .into(),
+                ));
+            }
+            let known = is_of_bank(setup);
             if !are_angles(data) && !known {
                 return Err(EngineError::Unsupported(
                     "these are times of flight, not angles: load them together with \
@@ -1454,6 +1509,12 @@ fn set_terms(
                 .into(),
         ));
     }
+    let list = |term: &TermSpec| matches!(term, TermSpec::Intensities(_));
+    if terms.iter().any(list) != IntensityList::of(setup).is_some() {
+        return Err(EngineError::Unsupported(
+            "a list of intensities comes and goes with its data: load them together".into(),
+        ));
+    }
     let wanted = terms.iter().map(|spec| spec.build(&setup.phases));
     let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
     setup.terms.retain(|term| {
@@ -1471,6 +1532,12 @@ pub fn are_angles(data: &Pattern) -> bool {
     data.two_theta.last().is_none_or(|last| *last <= 180.0)
 }
 
+/// Whether the lines of the pattern stand for d alone, not for a wavelength.
+fn is_of_bank(setup: &Setup) -> bool {
+    TimeOfFlight::of(setup).is_some() || EnergyDispersive::of(setup).is_some()
+}
+
+/// `bank` says what the data are: that of a time of flight, of energies or of a list.
 fn set_bank(
     next: &mut Snapshot,
     pattern: &str,
@@ -1480,6 +1547,7 @@ fn set_bank(
     let setup = &mut member(next, pattern)?.setup;
     let before = std::mem::take(&mut setup.terms);
     setup.radiation = match (bank, setup.radiation) {
+        (TermSpec::Intensities(_), own) => own,
         (TermSpec::TimeOfFlight(_), _) => Radiation::Neutron,
         (_, Radiation::Neutron) => Radiation::XRay { polarization: 1.0 },
         (_, xrays) => xrays,
@@ -1489,9 +1557,17 @@ fn set_bank(
     setup.sampling = Sampling::Point;
     setup.background_parts.clear();
     setup.background_filter = None;
+    let is_list = matches!(bank, TermSpec::Intensities(_));
+    if is_list {
+        setup.background_terms = 0;
+    }
+    // What is only for a list, or for anything but a list.
+    let goes = |own: &Weighting| own.is_of_list() != is_list;
+    setup.weighting = setup.weighting.filter(|own| !goes(own));
     for phase in &mut setup.phases {
         phase.shape = None;
         phase.own_widths = false;
+        phase.particle_um = phase.particle_um.filter(|_| !is_list);
     }
     setup.terms.push(bank.build(&setup.phases)?);
     next.observe(pattern, data, Vec::new())?;
@@ -1500,7 +1576,11 @@ fn set_bank(
     for term in before {
         if matches!(
             term.spec(),
-            Some(TermSpec::TimeOfFlight(_) | TermSpec::EnergyDispersive(_))
+            Some(
+                TermSpec::TimeOfFlight(_)
+                    | TermSpec::EnergyDispersive(_)
+                    | TermSpec::Intensities(_)
+            )
         ) {
             continue;
         }

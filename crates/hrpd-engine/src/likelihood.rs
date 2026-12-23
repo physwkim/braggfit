@@ -64,14 +64,6 @@ impl Counts {
         })
     }
 
-    /// The points of `other` after the own ones.
-    #[must_use]
-    pub fn followed_by(mut self, other: Self) -> Self {
-        self.observed.extend(other.observed);
-        self.unit.extend(other.unit);
-        self
-    }
-
     /// The σ of every point if `calculated` is the truth.
     pub fn sigma(&self, calculated: &[f64]) -> Result<Vec<f64>, EngineError> {
         if let Some(i) = calculated.iter().position(|c| c.is_nan() || *c <= 0.0) {
@@ -95,36 +87,59 @@ impl Counts {
         2.0 * parts.sum::<f64>()
     }
 
-    /// Repeats `fit`, a least-squares fit with the given σ that returns its calculated pattern
-    /// as well, with the σ of the pattern before. Where it stops moving, Σ (y - c) ∂c / c = 0 for
-    /// every parameter, which is the condition for the maximum of the likelihood. Minimising
+    /// Repeats `fit` as [`following`] does. Where it stops moving, Σ (y - c) ∂c / c = 0 for every
+    /// parameter, which is the condition for the maximum of the likelihood. Minimising
     /// Σ (y - c)² / c itself, with σ that follow the pattern within a fit, ends elsewhere.
     pub fn maximize<T>(
         &self,
         start: &[f64],
-        mut fit: impl FnMut(&[f64]) -> Result<(T, Vec<f64>), EngineError>,
+        fit: impl FnMut(&[f64]) -> Result<(T, Vec<f64>), EngineError>,
     ) -> Result<Maximum<T>, EngineError> {
-        let (mut last, mut calculated) = fit(start)?;
-        let mut sigma = self.sigma(&calculated)?;
-        let mut settled = false;
-        for _ in 1..CYCLES {
-            let (next, moved) = fit(&sigma)?;
-            let steps = moved.iter().zip(&calculated).zip(&sigma);
-            let distance: f64 = steps.map(|((a, b), s)| ((a - b) / s).powi(2)).sum();
-            (last, calculated) = (next, moved);
-            sigma = self.sigma(&calculated)?;
-            if distance.sqrt() < SETTLED {
-                settled = true;
-                break;
-            }
-        }
+        let found = following(start, |calculated| self.sigma(calculated), fit)?;
         Ok(Maximum {
-            fit: last,
-            sigma,
-            deviance: self.deviance(&calculated),
-            settled,
+            fit: found.fit,
+            sigma: found.sigma,
+            deviance: self.deviance(&found.calculated),
+            settled: found.settled,
         })
     }
+}
+
+/// The last of the fits that [`following`] makes.
+pub(crate) struct Followed<T> {
+    pub fit: T,
+    pub calculated: Vec<f64>,
+    pub sigma: Vec<f64>,
+    pub settled: bool,
+}
+
+/// Repeats `fit`, a least-squares fit with the given σ that returns its calculated pattern as
+/// well, with the σ that `weigh` gives for the pattern before, until the pattern stops moving.
+pub(crate) fn following<T>(
+    start: &[f64],
+    weigh: impl Fn(&[f64]) -> Result<Vec<f64>, EngineError>,
+    mut fit: impl FnMut(&[f64]) -> Result<(T, Vec<f64>), EngineError>,
+) -> Result<Followed<T>, EngineError> {
+    let (mut last, mut calculated) = fit(start)?;
+    let mut sigma = weigh(&calculated)?;
+    let mut settled = false;
+    for _ in 1..CYCLES {
+        let (next, moved) = fit(&sigma)?;
+        let steps = moved.iter().zip(&calculated).zip(&sigma);
+        let distance: f64 = steps.map(|((a, b), s)| ((a - b) / s).powi(2)).sum();
+        (last, calculated) = (next, moved);
+        sigma = weigh(&calculated)?;
+        if distance.sqrt() < SETTLED {
+            settled = true;
+            break;
+        }
+    }
+    Ok(Followed {
+        fit: last,
+        calculated,
+        sigma,
+        settled,
+    })
 }
 
 #[cfg(test)]

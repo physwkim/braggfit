@@ -101,9 +101,9 @@ fn bounds_that_do_not_bind_change_nothing() {
 #[test]
 fn a_parameter_stops_at_its_bound() {
     let (setup, truth) = exact();
-    for (name, bound, free) in [
-        ("g/Pb1/uiso", 0.010, bounds(0.0, 0.010)),
-        ("pattern/X", 0.011, bounds(0.011, 0.05)),
+    for (name, bound, free, end) in [
+        ("g/Pb1/uiso", 0.010, bounds(0.0, 0.010), "upper limit 0.01"),
+        ("pattern/X", 0.011, bounds(0.011, 0.05), "lower limit 0.011"),
     ] {
         let begin = if name == "pattern/X" { 0.02 } else { 0.005 };
         let run = |value, state| {
@@ -117,6 +117,7 @@ fn a_parameter_stops_at_its_bound() {
         let (stopped, fixed) = (run(begin, free), run(bound, State::Fixed));
         let held = result(&stopped, name);
         assert_eq!((held.value, held.at_bound), (bound, true));
+        assert_eq!(held.held_by, [format!("the {end} of {name}")]);
         assert!(held.esd.is_none());
         for other in ["g/scale", "pattern/W"] {
             let (a, b) = (result(&stopped, other), result(&fixed, other));
@@ -124,6 +125,44 @@ fn a_parameter_stops_at_its_bound() {
             assert!((a.esd.unwrap() / b.esd.unwrap() - 1.0).abs() < 1e-3);
         }
     }
+}
+
+/// The data ask for a Lorentzian width below zero at their end: neither X nor Y has a limit there.
+#[test]
+fn a_condition_on_two_parameters_is_told_as_one() {
+    let (mut setup, mut truth) = exact();
+    truth.get_mut("pattern/X").unwrap().value = 0.03;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
+    let changes = [
+        ("g/scale", 0.0101, FREE),
+        ("pattern/U", 0.05, State::Fixed),
+        ("pattern/X", 0.03, FREE),
+        ("pattern/Y", 0.0, FREE),
+    ];
+    let outcome = fit(&setup, &start(&truth, &changes));
+    for name in ["pattern/X", "pattern/Y"] {
+        let held = result(&outcome, name);
+        assert!(held.at_bound);
+        let [told] = held.held_by.as_slice() else {
+            panic!("{:?}", held.held_by);
+        };
+        let start =
+            "the condition on pattern/X and pattern/Y: a step further, U, V, W, X, Y give no";
+        assert!(told.starts_with(start), "{told}");
+    }
+    assert!(!result(&outcome, "g/scale").at_bound);
+}
+
+#[test]
+fn a_fit_that_stops_early_is_not_yet_at_the_bound_ahead() {
+    let (mut setup, truth) = exact();
+    setup.max_iterations = 0;
+    let changes = [("g/Pb1/uiso", 0.005, bounds(0.0, 0.010))];
+    let outcome = rietveld(&setup, &start(&truth, &changes), &Control::default()).unwrap();
+    assert_ne!(outcome.status, Status::Converged);
+    let ahead = result(&outcome, "g/Pb1/uiso");
+    assert_eq!((ahead.value, ahead.at_bound), (0.005, false));
+    assert!(ahead.held_by.is_empty());
 }
 
 /// Data that ask for a negative value: PhaseSmith refuses one, so the fit has to end at zero.
@@ -168,6 +207,7 @@ fn scale_occupancy_and_displacement_stop_at_zero() {
         let outcome = fit(&setup, &start(&truth, &changes));
         let held = result(&outcome, name);
         assert_eq!((held.value, held.at_bound), (0.0, true), "{name}");
+        assert_eq!(held.held_by, [format!("the lower limit 0 of {name}")]);
     }
 }
 
@@ -244,6 +284,11 @@ fn a_limit_of_a_tied_parameter_holds_its_source() {
         assert!((source.value - 0.01).abs() < 1e-7, "{}", source.value);
         assert!((0.0..1e-7).contains(&target.value), "{}", target.value);
         assert!(source.at_bound && target.at_bound);
+        let told = "the condition on pattern/S_L: a step further, pattern/H_L is below 0";
+        assert_eq!(
+            (&source.held_by, &target.held_by),
+            (&vec![told.into()], &source.held_by)
+        );
         assert!(source.esd.is_none() && target.esd.is_none());
     }
 }

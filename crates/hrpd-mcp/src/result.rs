@@ -276,6 +276,7 @@ mod tests {
             value: 1.0,
             esd: None,
             at_bound: true,
+            held_by: Vec::new(),
         };
         let report = Report {
             status: Status::NotConverged("max_iterations".into()),

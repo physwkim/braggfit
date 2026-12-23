@@ -1,15 +1,17 @@
 //! Rietveld and Le Bail refinement: one least-squares problem over all patterns.
 
+use std::ops::Range;
 use std::sync::Arc;
 
-use crate::experiment::{Patterns, Reflections, Stack, Sum, add};
-use crate::fit::{Constraint, End, Point, Problem, Unknown};
+use crate::experiment::{Patterns, Reflections, Stack, add};
+use crate::fit::{Constraint, End, Hold, Point, Problem, Unknown};
 use crate::known::resolve;
-use crate::likelihood::Counts;
+use crate::likelihood::{Counts, following};
 use crate::model::{Control, Fitted, Outcome, Param, Params, Setup, State, Status, Texture, Value};
 use crate::pattern::{Areas, Column, Intensities, Model};
 use crate::quantity::Quantities;
 use crate::restraints::Covariance;
+use crate::terms::Condition;
 use crate::tie::Resolved;
 use crate::{EngineError, RFactors, Weighting};
 
@@ -148,39 +150,121 @@ pub fn shared<'a>(
     Ok(stack.shared(name).map(str::to_owned))
 }
 
-/// Repeats a fit until the σ of the patterns with [`Weighting::Likelihood`] are those of their
-/// calculated patterns. The σ stay fixed within a fit: see [`Counts::maximize`].
+/// σ of one pattern from its calculated values.
+enum Weigher<'a> {
+    Counts(Counts),
+    Shelx {
+        intensity: &'a [f64],
+        sigma: &'a [f64],
+        /// sin θ/λ
+        place: Vec<f64>,
+        weighting: Weighting,
+    },
+}
+
+impl<'a> Weigher<'a> {
+    /// `place` is asked for where the weights go by it.
+    fn new(
+        setup: &'a Setup,
+        place: impl FnOnce() -> Result<Vec<f64>, EngineError>,
+    ) -> Result<Option<Self>, EngineError> {
+        let data = &setup.data;
+        Ok(match (setup.weighting, data.sigma.as_deref()) {
+            (Some(Weighting::Likelihood), sigma) => {
+                Some(Self::Counts(Counts::new(&data.intensity, sigma)?))
+            }
+            (Some(weighting @ Weighting::Shelx { .. }), Some(sigma)) => Some(Self::Shelx {
+                intensity: &data.intensity,
+                sigma,
+                place: place()?,
+                weighting,
+            }),
+            _ => None,
+        })
+    }
+
+    fn sigma(&self, calculated: &[f64]) -> Result<Vec<f64>, EngineError> {
+        let (intensity, sigma, place, weighting) = match self {
+            Self::Counts(counts) => return counts.sigma(calculated),
+            Self::Shelx {
+                intensity,
+                sigma,
+                place,
+                weighting,
+            } => (intensity, sigma, place, *weighting),
+        };
+        let Weighting::Shelx { a, b, c, d, e, f } = weighting else {
+            unreachable!("it is made for these alone");
+        };
+        let points = intensity.iter().zip(*sigma).zip(calculated).zip(place);
+        (1..)
+            .zip(points)
+            .map(|(n, (((intensity, sigma), calculated), s))| {
+                let p = f * intensity.max(0.0) + (1.0 - f) * calculated;
+                let variance = sigma * sigma + (a * p).powi(2) + b * p + d + e * s;
+                let q = match c * s * s {
+                    0.0 => 1.0,
+                    exponent if exponent > 0.0 => exponent.exp(),
+                    exponent => -exponent.exp_m1(),
+                };
+                if variance > 0.0 && (variance / q).is_normal() {
+                    return Ok((variance / q).sqrt());
+                }
+                Err(EngineError::Unsupported(format!(
+                    "the SHELX weights leave intensity {n} of the data without a positive \
+                     variance: {variance}"
+                )))
+            })
+            .collect()
+    }
+}
+
+/// Repeats a fit until the σ of the patterns whose weights [follow](Weighting::follows) are those
+/// of their calculated patterns. The σ stay fixed within a fit: see [`Counts::maximize`].
 fn weighted(
     patterns: &Patterns,
     params: &Params,
     control: &Control,
     fit: impl Fn(&Patterns, &Params, &Control) -> Result<Outcome, EngineError>,
 ) -> Result<Outcome, EngineError> {
-    let mut setups: Vec<Setup> = patterns.setups().cloned().collect();
-    let chosen: Vec<usize> = (setups.iter().enumerate())
-        .filter(|(_, setup)| setup.weighting == Some(Weighting::Likelihood))
-        .map(|(i, _)| i)
-        .collect();
-    let own = chosen.iter().map(|&i| {
-        let data = &setups[i].data;
-        Counts::new(&data.intensity, data.sigma.as_deref())
-    });
-    let own = own.collect::<Result<Vec<_>, _>>()?;
-    let Some(counts) = own.into_iter().reduce(Counts::followed_by) else {
-        return fit(patterns, params, control);
+    let given: Vec<&Setup> = patterns.setups().collect();
+    let place = |i: usize| {
+        let start = resolve(patterns.clone(), params)?;
+        let stack = Stack::new(patterns, &Reflections::Calculated(&start))?;
+        let part = &stack.parts[i];
+        part.model.sines_over_lambda(&part.local(&start)?)
     };
+    let mut chosen: Vec<(usize, Weigher)> = Vec::new();
+    for (i, setup) in given.iter().enumerate() {
+        chosen.extend(Weigher::new(setup, || place(i))?.map(|weigher| (i, weigher)));
+    }
+    if chosen.is_empty() {
+        return fit(patterns, params, control);
+    }
+    let mut setups: Vec<Setup> = given.iter().map(|&setup| setup.clone()).collect();
+    // Where the values of each chosen pattern are among those of all of them.
+    let mut end = 0;
+    let places: Vec<Range<usize>> = (chosen.iter())
+        .map(|(i, _)| {
+            let start = end;
+            end += given[*i].data.intensity.len();
+            start..end
+        })
+        .collect();
+    let parts = || chosen.iter().zip(&places);
     let start: Vec<f64> = (chosen.iter())
-        .flat_map(|&i| setups[i].sigma().expect("a weighting is chosen"))
+        .flat_map(|(i, _)| given[*i].sigma().expect("a weighting is chosen"))
         .collect();
     let mut params = params.clone();
     let mut iterations = 0;
     let mut unfinished = None;
-    let found = counts.maximize(&start, |sigma| {
-        let mut rest = sigma;
-        for &i in &chosen {
-            let (own, others) = rest.split_at(setups[i].data.intensity.len());
-            Arc::make_mut(&mut setups[i].data).sigma = Some(own.to_vec());
-            rest = others;
+    let weigh = |calculated: &[f64]| {
+        let own = parts().map(|((_, weigher), own)| weigher.sigma(&calculated[own.clone()]));
+        Ok(own.collect::<Result<Vec<_>, _>>()?.concat())
+    };
+    let found = following(&start, weigh, |sigma| {
+        for ((i, _), own) in parts() {
+            Arc::make_mut(&mut setups[*i].data).sigma = Some(sigma[own.clone()].to_vec());
         }
         let control = control.following(iterations);
         let outcome = fit(&patterns.with_setups(&setups), &params, &control)?;
@@ -190,7 +274,7 @@ fn weighted(
             return Err(EngineError::Unsupported("the fit has not converged".into()));
         }
         params.clone_from(&outcome.params);
-        let calculated = chosen.iter().map(|&i| &outcome.patterns[i].calculated[..]);
+        let calculated = (chosen.iter()).map(|(i, _)| &outcome.patterns[*i].calculated[..]);
         let calculated = calculated.collect::<Vec<_>>().concat();
         Ok((outcome, calculated))
     });
@@ -198,8 +282,13 @@ fn weighted(
         return Ok(outcome);
     }
     let found = found?;
+    let deviances = parts().filter_map(|((_, weigher), own)| match weigher {
+        Weigher::Counts(counts) => Some(counts.deviance(&found.calculated[own.clone()])),
+        Weigher::Shelx { .. } => None,
+    });
+    let deviance = deviances.reduce(|sum, own| sum + own);
     let mut outcome = found.fit;
-    outcome.deviance = Some(found.deviance);
+    outcome.deviance = deviance;
     if !found.settled {
         let reason = "the weights from the calculated pattern do not settle";
         outcome.status = Status::NotConverged(reason.into());
@@ -378,7 +467,9 @@ fn refine(
     observed.extend(restraints.iter().map(|restraint| restraint.target));
     sigma.extend(restraints.iter().map(|restraint| restraint.sigma));
     let Resolved { free, slopes, .. } = stack.known.resolve(params)?;
-    stack.check_wavelengths(&stack.known.resolve(params)?)?;
+    let now = stack.known.resolve(params)?;
+    stack.check_wavelengths(&now)?;
+    stack.check_cells(&now)?;
     // A Uiso tied to one that may go below zero goes there with it.
     let below: Vec<bool> = (free.iter())
         .map(|name| {
@@ -453,18 +544,27 @@ fn refine(
         Ok(now)
     };
     let tied_conditions = tied_limits.iter().flat_map(|(name, [low, high])| {
-        [(-low, 1.0), (*high, -1.0)].map(|(offset, sign)| (offset, vec![((*name).clone(), sign)]))
+        let ends = [
+            (-low, 1.0, format!("{name} is below {low}")),
+            (*high, -1.0, format!("{name} is above {high}")),
+        ];
+        ends.map(|(offset, sign, broken)| Condition {
+            offset,
+            terms: vec![((*name).clone(), sign)],
+            slack: 0.0,
+            broken,
+        })
     });
-    let tied_conditions: Vec<Sum> = tied_conditions
-        .filter(|(offset, _)| offset.is_finite())
+    let tied_conditions: Vec<Condition> = tied_conditions
+        .filter(|condition| condition.offset.is_finite())
         .collect();
     let constraints = |now: &Resolved| -> Result<Vec<Constraint>, EngineError> {
         let conditions = stack.conditions(&now.params)?;
         let constraints = (conditions.iter().chain(&tied_conditions))
-            .filter_map(|(offset, terms)| {
-                let mut offset = *offset;
+            .filter_map(|condition| {
+                let mut offset = condition.offset;
                 let mut coefficients = vec![0.0; named];
-                for (name, c) in terms {
+                for (name, c) in &condition.terms {
                     offset += c * now.params[name].value;
                     for (total, slope) in coefficients.iter_mut().zip(now.slopes(name)) {
                         *total += c * slope;
@@ -478,7 +578,11 @@ fn refine(
                 for &(i, c) in &terms {
                     offset -= c * now.params[&free[i]].value;
                 }
-                (!terms.is_empty()).then_some(Constraint { offset, terms })
+                (!terms.is_empty()).then(|| Constraint {
+                    offset,
+                    terms,
+                    broken: condition.broken.clone(),
+                })
             })
             .collect();
         Ok(constraints)
@@ -580,9 +684,33 @@ fn refine(
             .sum();
         (!known.is_empty()).then(|| (unit * total.max(0.0)).sqrt())
     };
-    let at_limit = |unknown: usize| {
-        let [low, high] = unknowns[unknown].limits;
-        fit.held.contains(&unknown) || fit.values[unknown] <= low || fit.values[unknown] >= high
+    let holds = |unknown: usize| {
+        let ([low, high], value) = (unknowns[unknown].limits, fit.values[unknown]);
+        let mut holds: Vec<Hold> = (fit.held.iter())
+            .filter(|(held, _)| *held == unknown)
+            .map(|(_, hold)| *hold)
+            .collect();
+        for (there, end) in [(value <= low, Hold::Low), (value >= high, Hold::High)] {
+            if there && !holds.contains(&end) {
+                holds.push(end);
+            }
+        }
+        holds
+    };
+    let told = |unknown: usize, hold: Hold| {
+        let ([low, high], name) = (unknowns[unknown].limits, &free[unknown]);
+        match hold {
+            Hold::Low => format!("the lower limit {low} of {name}"),
+            Hold::High => format!("the upper limit {high} of {name}"),
+            Hold::Constraint(k) => {
+                let Constraint { terms, broken, .. } = &fit.point.constraints[k];
+                let names: Vec<&str> = terms.iter().map(|(i, _)| free[*i].as_str()).collect();
+                format!(
+                    "the condition on {}: a step further, {broken}",
+                    names.join(" and ")
+                )
+            }
+        }
     };
     let mut values = Vec::new();
     for (name, param) in params {
@@ -592,11 +720,22 @@ fn refine(
         let sources: Vec<(usize, f64)> = (now.slopes(name).into_iter().enumerate())
             .filter(|(_, slope)| *slope != 0.0)
             .collect();
+        let bounds: Vec<(usize, Vec<Hold>)> = sources.iter().map(|&(i, _)| (i, holds(i))).collect();
+        let at_bound = !bounds.is_empty() && bounds.iter().all(|(_, holds)| !holds.is_empty());
+        let mut held_by: Vec<String> = Vec::new();
+        for (unknown, holds) in bounds.into_iter().filter(|_| at_bound) {
+            for text in holds.into_iter().map(|hold| told(unknown, hold)) {
+                if !held_by.contains(&text) {
+                    held_by.push(text);
+                }
+            }
+        }
         values.push(Value {
             name: name.clone(),
             value: refined[name].value,
             esd: esd(&sources),
-            at_bound: !sources.is_empty() && sources.iter().all(|&(i, _)| at_limit(i)),
+            at_bound,
+            held_by,
         });
     }
     let mut unresolved = Vec::new();
@@ -631,7 +770,11 @@ fn refine(
             found.extend(model.displacement_warnings(&local)?);
             textures = model.textures(&local)?;
             found.extend(texture_warnings(&textures));
-            if let Some(quantities) = Quantities::new(part.setup)? {
+            let quantities = match model.is_list() {
+                true => None,
+                false => Quantities::new(part.setup)?,
+            };
+            if let Some(quantities) = quantities {
                 let at = |params: &Params| {
                     let contents = model.contents(&part.local(params)?)?;
                     Ok::<_, EngineError>(quantities.at(&contents))
@@ -725,9 +868,15 @@ fn refine(
         End::Converged => Status::Converged,
         End::Cancelled => Status::Cancelled,
         End::Iterations => Status::NotConverged("max_iterations".into()),
-        End::Stalled(distance) => Status::NotConverged(format!(
-            "no step lowers χ², predicted minimum {distance:.2} esd away"
-        )),
+        End::Stalled(distance) => {
+            let distance = match distance < 0.01 {
+                true => "less than 0.01".to_owned(),
+                false => format!("{distance:.2}"),
+            };
+            Status::NotConverged(format!(
+                "no step lowers χ², predicted minimum {distance} esd away"
+            ))
+        }
         End::Undetermined(unknowns) => {
             let names: Vec<&str> = unknowns
                 .iter()

@@ -57,6 +57,7 @@ A PCR file with moments needs the table of magnetic form factors (see below): "C
 [parameters]
 "LaB6/*/uiso" = { min = 0.0, max = 0.05 }   # used when a stage frees it; `refine = true` frees it at once
 "LaB6/B/x"    = { value = 0.1975, refine = true }
+"pattern/X"   = 0.012                       # the value alone
 "pattern/H_L" = { tie = "pattern/S_L" }     # one name, times `factor`, plus `offset`
 "CaF2/F/occ"  = { tie = "2 * {CaF2/Ca/occ} - 1" }
 ```
@@ -64,7 +65,7 @@ A PCR file with moments needs the table of magnetic form factors (see below): "C
 `*` stands for any text. A parameter takes the entry under its own name, else the one under the longest
 pattern that matches it; two matching patterns of equal length are an error. A formula has numbers,
 `{names}`, `+ - * /` and parentheses, and its parameters may themselves be tied. A free parameter must start
-within its bounds; one that ends on a bound is marked and has no esd. Coordinates and cell
+within its bounds; one that ends on a bound is marked with that bound or condition and has no esd. Coordinates and cell
 constants that the space group fixes are not parameters.
 
 A refined `uiso` stops at zero unless its own `min` is below zero, as in `"g/O2/uiso" = { min = -0.02 }`; what is tied
@@ -308,6 +309,33 @@ and `<phase>/<atom>/occ_c1`, `occ_s1`, `x_c1`, `x_s1` and so on, `mx` to `mz` fo
 its waves; only those that the operations leave free exist. Without an operation that turns x₄ round, the data do not
 determine where an incommensurate wave starts: fix one of its parts.
 
+Integrated intensities, of a single crystal or a powder, take the place of a pattern, alone or beside patterns:
+
+```toml
+[data]                               # or [pattern.data]; no sampling
+file = "crystal.hkl"
+weighting = { shelx = { a = 0.05, b = 0.2 } }   # w = 1 / (σ² + (aP)² + bP), P = (max(I, 0) + 2 I_calc) / 3
+excluded = [[17, 17]]                # like min and max, places in the list, from 1
+[data.intensities]
+format = "hklf4"                     # "hklf3", "hklf5", "fullprof", or "columns": h k l I σ
+twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of domain 2, 3, …
+# kind = "powder"                    # with the multiplicity and Lorentz factor of a powder; "crystal" without it
+# phase = "PbSO4"                    # needed with several phases
+# half_wavelength = true             # adds pattern/half_wavelength, the share of λ/2
+# min_over_sigma = 3                 # leaves out what is below 3 σ
+# partial = 1                        # adds the partial structure factors of a FullProf file, times this
+```
+
+Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ², and `shelx` also takes `c`, `d`, `e`
+and `f` of WGHT. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
+polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
+R(F) of each list. The wavelength is that of the file unless `[instrument]` has one.
+X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
+the domains, the first being the rest; `hklf5` brings the domains itself. Equivalent reflections are not merged.
+`extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
+phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
+on patterns and powder lists.
+
 X-ray form factors come from the table of Waasmaier and Kirfel, by element and charge. `form_factors` under `[[phase]]`
 sets them by atom: `O1 = { gaussians = { terms = [[a, b], …], constant = c } }` for f₀ = Σ a exp(−b s²) + c with
 s = sin θ/λ (Å⁻¹), or `O1 = { table = [[s, f₀], …] }`, joined by a spline. f′ and f″ stay those of `anomalous`.
@@ -417,6 +445,7 @@ radiation = "xray"                 # without a polarization, which is part of th
 [instrument.energy_dispersive]
 two_theta = 14.0
 spectrum = "beam.dat"              # keV, photons per keV that the detector would count of the beam
+curve = { range = [10, 62], terms = 4 }   # a refinable factor of it, or all of it without a table
 absorption = { shape = "cylinder", size_mm = 0.25, coefficients = [[10, 12.1], [13.04, 5.9], [13.04, 14.2], [60, 0.3]] }
 ```
 
@@ -426,9 +455,14 @@ them stays fixed. The coefficients are keV and 1/mm, an edge as the same energy 
 cylinder (`pattern/radius`) or the thickness of a plate (`pattern/thickness`). With `anomalous = "table"` every
 reflection has the f′ and f″ of its own energy; within 0.2 % of an edge they cannot be trusted.
 
+`curve` is exp(Σ cᵢ Tᵢ), Chebyshev polynomials over a range that holds the data, 1 to 8 of them; the cᵢ are
+`pattern/spectrum/1` and so on. A smooth spectrum and the displacement parameters look alike, exactly so from two terms
+on, and it can take up the intensities that a wrong position leaves. So refine it on a phase of known structure with the
+positions and displacements fixed, then fix it; refined with those of the only phase, it gives a warning.
+
 `hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
-read, is recorded and the next one starts from the one before. The files are cut to the 2θ range of the input's
+read, is recorded and the next one starts from the one before. The files are cut to the range of the input's
 data. The table is CSV and is written file by file.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
@@ -509,6 +543,8 @@ Known limits:
   allowed. Another published sample has the refined `a` within 0.03 %. The size ratio of the CeO2 round robin is
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
+- Lists of intensities know no white beam, no flipping ratios, no multipoles and no symmetry-adapted harmonics. Of the
+  extinction models they have that of SHELXL and its anisotropic form, not those of Becker and Coppens.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.
 

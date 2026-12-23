@@ -10,10 +10,11 @@ use std::time::Duration;
 use hrpd_engine::{
     Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, EnergyAbsorption, EnergyDispersive,
     ExtinctionModel, ExtraSize, Formula, FourierMoment, Harmonic, HklRule, HklShift, Image,
-    IncidentSpectrum, Internal, Interpolation, Line, Link, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticCurve, MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments,
-    Period, PulseShape, Quantity, RadialTerm, Radiation, Restraint, Sampling, SizeShape,
-    SpecimenShape, State, StrainComponent, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
+    IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
+    ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member,
+    Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, PulseShape, Quantity, RadialTerm,
+    Radiation, Restraint, Sampling, SizeShape, SpecimenShape, SpectrumCurve, State,
+    StrainComponent, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -353,6 +354,10 @@ fn everything() -> Project {
     project.execute(Command::Restore { revision }).unwrap();
     let detector = EnergyDispersive {
         spectrum: Some(vec![[10.0, 700.0], [30.0, 1000.0 / 3.0]]),
+        curve: Some(SpectrumCurve {
+            range: [10.0, 0.1 + 29.9],
+            terms: 2,
+        }),
         absorption: Some(EnergyAbsorption {
             shape: SpecimenShape::Plate,
             size_mm: 0.1 + 0.2,
@@ -371,6 +376,55 @@ fn everything() -> Project {
             min: None,
             max: Some(22.5),
             detector,
+        })
+        .unwrap();
+    project
+        .execute(Command::Restore { revision: plain })
+        .unwrap();
+    let extinction = TermSpec::Extinction {
+        phase: 0,
+        model: ExtinctionModel::Anisotropic,
+        start: 0.1 + 0.2,
+    };
+    for command in [
+        Command::SetIntensities {
+            pattern: "two".into(),
+            phase: "h".into(),
+            intensities: None,
+        },
+        Command::LoadIntensityList {
+            pattern: "two".into(),
+            path: "tests/data/twins.hkl".into(),
+            list: ListFile {
+                format: IntensityFormat::Hklf5,
+                phase: Some("g".into()),
+                kind: None,
+                twins: Vec::new(),
+                half_wavelength: true,
+                min_over_sigma: Some(-1.0e3),
+                partial: None,
+            },
+            wavelength: Some(0.71),
+        },
+        Command::SetWeighting {
+            pattern: "two".into(),
+            weighting: Weighting::Shelx {
+                a: 0.1 + 0.2,
+                b: 0.5,
+                c: -2.0,
+                d: 0.3,
+                e: 0.1,
+                f: 1.0 / 3.0,
+            },
+        },
+    ] {
+        project.execute(command).unwrap();
+    }
+    let list = IntensityList::of(&project.snapshot().experiment.patterns[1].setup).unwrap();
+    project
+        .execute(Command::SetTerms {
+            pattern: "two".into(),
+            terms: vec![TermSpec::Intensities(list), extinction],
         })
         .unwrap();
     project.execute(Command::Restore { revision }).unwrap();

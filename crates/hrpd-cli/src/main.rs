@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, Experiment, Found, Fraction, Outcome, Phase, RFactors, Radiation, State, Status,
-    Texture,
+    Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, Outcome, Phase,
+    RFactors, Radiation, Setup, State, Status, Texture, TimeOfFlight,
 };
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
@@ -163,6 +163,19 @@ fn place(path: &Path, experiment: &Experiment, name: &str) -> PathBuf {
     path.with_file_name(format!("{stem}-{name}{end}"))
 }
 
+/// Name of the first column of a pattern.
+fn axis(setup: &Setup) -> &'static str {
+    if TimeOfFlight::of(setup).is_some() {
+        "time_us"
+    } else if EnergyDispersive::of(setup).is_some() {
+        "energy_kev"
+    } else if IntensityList::of(setup).is_some() {
+        "number"
+    } else {
+        "two_theta"
+    }
+}
+
 fn write_data(path: &Path, experiment: &Experiment) -> Result<(), Error> {
     for member in &experiment.patterns {
         let setup = &member.setup;
@@ -170,7 +183,7 @@ fn write_data(path: &Path, experiment: &Experiment) -> Result<(), Error> {
         let weight: Vec<f64> = sigma.iter().map(|s| 1.0 / (s * s)).collect();
         write(
             &place(path, experiment, &member.name),
-            &["two_theta", "observed", "sigma", "weight"],
+            &[axis(setup), "observed", "sigma", "weight"],
             &[
                 &setup.data.two_theta,
                 &setup.data.intensity,
@@ -196,7 +209,7 @@ fn write_calculated<'a>(
         write(
             &place(path, experiment, &member.name),
             &[
-                "two_theta",
+                axis(&member.setup),
                 "observed",
                 "calculated",
                 "background",
@@ -271,7 +284,7 @@ fn structures(outcome: &Outcome) {
     }
 }
 
-fn report(method: Method, outcome: &Outcome) {
+fn report(method: Method, project: &Project, outcome: &Outcome) {
     match &outcome.status {
         Status::Converged => println!("status: converged"),
         Status::NotConverged(reason) => println!("status: NOT CONVERGED ({reason})"),
@@ -279,7 +292,8 @@ fn report(method: Method, outcome: &Outcome) {
     }
     println!("iterations: {}", outcome.iterations);
     for value in outcome.values.iter().filter(|v| v.at_bound) {
-        println!("at bound: {}", value.name);
+        let held_by = value.held_by.join("; ");
+        println!("at bound: {} = {:.8}: {held_by}", value.name, value.value);
     }
     for (a, b) in &outcome.unresolved {
         println!("unresolved correlation: {a} / {b}");
@@ -300,6 +314,17 @@ fn report(method: Method, outcome: &Outcome) {
         for pattern in &outcome.patterns {
             print!("pattern {}: ", pattern.name);
             factors(&pattern.factors);
+        }
+    }
+    for (member, fitted) in (project.snapshot().experiment.patterns.iter()).zip(&outcome.patterns) {
+        if IntensityList::of(&member.setup).is_some() {
+            println!(
+                "list {}: R(F²) {:.3}%  wR(F²) {:.3}%  R(F) {:.3}%",
+                fitted.name,
+                100.0 * fitted.factors.rp,
+                100.0 * fitted.factors.rwp,
+                100.0 * IntensityList::r_of_f(&member.setup.data.intensity, &fitted.calculated)
+            );
         }
     }
     for value in &outcome.values {
@@ -403,7 +428,7 @@ fn stages(
             _ => unreachable!("a refinement that ended"),
         };
         println!("== stage {} of {stages}", stage + 1);
-        report(method, &outcome);
+        report(method, project, &outcome);
         if committed.is_some() && stage + 1 < stages {
             continue;
         }

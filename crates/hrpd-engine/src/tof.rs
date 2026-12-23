@@ -701,8 +701,7 @@ impl Term for Bank {
                 effect.by_wavelength += powers[i] * part;
                 effect.by_parameters[first + i] = factor;
             }
-            effect.value = effect.value.max(0.0);
-            effect
+            effect.not_negative(1.0e-9)
         };
         Some(Widths {
             variance: sum(SIGMA, [1.0, d * d, d.powi(4)], [0.0, 2.0, 4.0]),
