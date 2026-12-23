@@ -380,10 +380,16 @@ fn an_overall_displacement_leaves_a_tensor_alone() {
 #[test]
 fn a_code_against_the_site_symmetry_is_noted() {
     let codes = " 271.00     0.00     0.00     0.00     0.00     0.00";
-    let p = project(&anisotropic(
-        "0.02 0.02 0.006 0.01 0.0 0.0",
-        codes,
-        "0.00000",
+    let text = anisotropic("0.02 0.02 0.006 0.01 0.0 0.0", codes, "0.00000");
+    let text = with(
+        &text,
+        "   0   7   2   4   1   1   1   0   0   0   0   0   0   1   0   0   0   0   1",
+        "   0   7   2   4   1   1   1   0   0   0   0   0   0   1   0   0   0   0   0",
+    );
+    let p = project(&with(
+        &text,
+        "16    !Number of refined parameters",
+        "27    !Number of refined parameters",
     ));
     assert!(p.is_free("Hexagonal/Zn/u11"));
     assert!(p.notes().contains("u22 does not go with the symmetry"));
