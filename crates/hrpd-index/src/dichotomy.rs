@@ -1,0 +1,355 @@
+//! Indexing by successive dichotomy: a box in the space of the constants of the quadratic form,
+//! and of the zero shift, is halved as long as every line falls into the interval of some
+//! reflection (Boultif & Louër 1991, 2004). The form is linear in its constants, so that the
+//! intervals are exact.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+use crate::form::{Hkl, Lattice, System};
+use crate::index::Task;
+use crate::merit::{Cell, polish};
+
+/// Six constants, then the zero shift.
+const DIMENSIONS: usize = 7;
+
+#[derive(Clone, Copy, Debug)]
+struct Region {
+    low: [f64; DIMENSIONS],
+    high: [f64; DIMENSIONS],
+}
+
+struct Walk<'a> {
+    task: &'a Task<'a>,
+    size: usize,
+    dimensions: usize,
+    rows: Vec<[f64; 6]>,
+    /// Halving ends when the box is this small in Q at the last line.
+    leaf: f64,
+    found: Mutex<Vec<Cell>>,
+    done: AtomicBool,
+}
+
+fn product(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    let all = [a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1]];
+    [
+        all.iter().copied().fold(f64::INFINITY, f64::min),
+        all.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    ]
+}
+
+impl Region {
+    fn side(&self, i: usize) -> [f64; 2] {
+        [self.low[i], self.high[i]]
+    }
+
+    /// The least and the greatest 1/V².
+    fn det(&self, system: System) -> [f64; 2] {
+        let s = |i| self.side(i);
+        match system {
+            System::Cubic => s(0).map(|a| a * a * a),
+            System::Hexagonal | System::Trigonal => {
+                product(product(s(0), s(0)), s(1)).map(|v| 0.75 * v)
+            }
+            System::Tetragonal => product(product(s(0), s(0)), s(1)),
+            System::Orthorhombic => product(product(s(0), s(1)), s(2)),
+            System::Monoclinic => {
+                let [ac, e] = [product(s(0), s(2)), square(s(3))];
+                product([ac[0] - 0.25 * e[1], ac[1] - 0.25 * e[0]], s(1))
+            }
+            System::Triclinic => {
+                let abc = product(product(s(0), s(1)), s(2));
+                let def = product(product(s(3), s(4)), s(5));
+                let of = |i, j| product(s(i), square(s(j)));
+                let [ad, be, cf] = [of(0, 3), of(1, 4), of(2, 5)];
+                [
+                    abc[0] + 0.25 * (def[0] - ad[1] - be[1] - cf[1]),
+                    abc[1] + 0.25 * (def[1] - ad[0] - be[0] - cf[0]),
+                ]
+            }
+        }
+    }
+
+    /// Whether the box has a reduced form that no other one stands for.
+    fn reduced(&self, system: System) -> bool {
+        let (low, high) = (&self.low, &self.high);
+        match system {
+            System::Orthorhombic => low[0] <= high[1] && low[1] <= high[2],
+            // The net across b, by its two shortest vectors at an angle not acute.
+            System::Monoclinic => low[0] <= high[2] && -high[3] <= high[0],
+            System::Triclinic => {
+                low[0] <= high[1]
+                    && low[1] <= high[2]
+                    && least(self.side(3)) <= high[1]
+                    && least(self.side(4)) <= high[0]
+                    && least(self.side(5)) <= high[0]
+                    // The three products are all positive or none is.
+                    && (high[3] >= 0.0 && high[4] >= 0.0 && high[5] >= 0.0
+                        || low[3] <= 0.0
+                            && low[4] <= 0.0
+                            && low[5] <= 0.0
+                            && low[3] + low[4] + low[5] <= 0.0
+                            && high[0] + high[1] + high[3] + high[4] + high[5] >= 0.0)
+            }
+            _ => true,
+        }
+    }
+}
+
+fn square([low, high]: [f64; 2]) -> [f64; 2] {
+    let ends = [low * low, high * high];
+    let least = if low <= 0.0 && high >= 0.0 {
+        0.0
+    } else {
+        ends[0].min(ends[1])
+    };
+    [least, ends[0].max(ends[1])]
+}
+
+fn least([low, high]: [f64; 2]) -> f64 {
+    if low <= 0.0 && high >= 0.0 {
+        0.0
+    } else {
+        low.abs().min(high.abs())
+    }
+}
+
+impl Walk<'_> {
+    fn stopped(&self) -> bool {
+        self.done.load(Ordering::Relaxed) || self.task.control.stopped()
+    }
+
+    /// The box of all cells in question.
+    fn whole(&self) -> Region {
+        let task = self.task;
+        let q = |i: usize| {
+            let line = &task.lines[i.min(task.lines.len() - 1)];
+            line.q + (line.slope * (task.rules.zero + line.tolerance)).abs()
+        };
+        let spare = task.rules.spare;
+        // A shortest vector is no longer than any line; and edges are not many times the first
+        // spacing.
+        let (first, last) = (q(spare), q(task.lines.len() - 1));
+        let floor = first / 64.0;
+        let mut low = [0.0; DIMENSIONS];
+        let mut high = [0.0; DIMENSIONS];
+        let sides: &[[f64; 2]] = match task.system {
+            System::Cubic => &[[first / 40.0, first]],
+            System::Hexagonal | System::Trigonal | System::Tetragonal => {
+                &[[floor, last], [floor, last]]
+            }
+            System::Orthorhombic => &[[floor, first], [floor, last], [floor, last]],
+            System::Monoclinic => &[[floor, last], [floor, last], [floor, last], [-last, 0.0]],
+            System::Triclinic => &[
+                [floor, first],
+                [floor, last],
+                [floor, last],
+                [-last, last],
+                [-first, first],
+                [-first, first],
+            ],
+        };
+        for (i, side) in sides.iter().enumerate() {
+            (low[i], high[i]) = (side[0], side[1]);
+        }
+        low[self.size] = -task.rules.zero;
+        high[self.size] = task.rules.zero;
+        Region { low, high }
+    }
+
+    /// The box with its reflections, or none if it cannot explain the lines: `list` past `start`
+    /// has the reflections of the box around, and gets the ones left at its end.
+    fn holds(&self, region: &Region, list: &mut Vec<u32>, from: std::ops::Range<usize>) -> bool {
+        let task = self.task;
+        if !region.reduced(task.system) {
+            return false;
+        }
+        let det = region.det(task.system);
+        let [small, large] = task.volume;
+        if det[1] < large.powi(-2) || det[0] > small.powi(-2) {
+            return false;
+        }
+        let lines = task.lines;
+        let zero = region.side(self.size);
+        let mut windows = [[0.0; 2]; 64];
+        for (window, line) in windows.iter_mut().zip(lines) {
+            let ends = zero.map(|z| line.q - line.slope * z);
+            let wide = (line.slope * line.tolerance).abs();
+            *window = [ends[0].min(ends[1]) - wide, ends[0].max(ends[1]) + wide];
+        }
+        for i in 1..lines.len() {
+            windows[i][1] = windows[i][1].max(windows[i - 1][1]);
+            let back = lines.len() - 1 - i;
+            windows[back][0] = windows[back][0].min(windows[back + 1][0]);
+        }
+        let windows = &windows[..lines.len()];
+        let end = windows[windows.len() - 1][1];
+        let mut covered = 0u64;
+        for at in from {
+            let hkl = list[at];
+            let row = &self.rows[hkl as usize];
+            let (mut min, mut max) = (0.0, 0.0);
+            let ranges = region.low.iter().zip(&region.high);
+            for (r, (low, high)) in row.iter().zip(ranges).take(self.size) {
+                let ends = [r * low, r * high];
+                min += ends[0].min(ends[1]);
+                max += ends[0].max(ends[1]);
+            }
+            if min > end {
+                continue;
+            }
+            let first = windows.partition_point(|w| w[1] < min);
+            let past = windows.partition_point(|w| w[0] <= max);
+            if past > first {
+                let upto = |n: usize| if n >= 64 { u64::MAX } else { (1u64 << n) - 1 };
+                covered |= upto(past) & !upto(first);
+                list.push(hkl);
+            }
+        }
+        covered.count_ones() as usize + task.rules.spare >= lines.len()
+    }
+
+    /// The side of the box that moves the lines most, and how far all sides move the last one.
+    fn widest(&self, region: &Region, list: &[u32]) -> (usize, f64) {
+        let mut most = [0.0f64; DIMENSIONS];
+        for hkl in list {
+            for (most, r) in most.iter_mut().zip(&self.rows[*hkl as usize]) {
+                *most = most.max(r.abs());
+            }
+        }
+        most[self.size] = self.task.lines[self.task.lines.len() - 1].slope.abs();
+        let effects = (0..self.dimensions).map(|i| (region.high[i] - region.low[i]) * most[i]);
+        let mut widest = (0, 0.0);
+        for (i, effect) in effects.enumerate() {
+            if effect > widest.1 {
+                widest = (i, effect);
+            }
+        }
+        widest
+    }
+
+    fn halves(region: &Region, side: usize) -> [Region; 2] {
+        let middle = 0.5 * (region.low[side] + region.high[side]);
+        let (mut below, mut above) = (*region, *region);
+        below.high[side] = middle;
+        above.low[side] = middle;
+        [below, above]
+    }
+
+    /// Goes through the box, whose reflections `list` has past `start`.
+    fn walk(&self, region: &Region, list: &mut Vec<u32>, start: usize, count: &mut u64) {
+        *count += 1;
+        if *count & 0xfff == 0 && self.stopped() {
+            return;
+        }
+        let end = list.len();
+        let (side, effect) = self.widest(region, &list[start..end]);
+        if effect <= self.leaf {
+            self.leaf(region);
+            return;
+        }
+        for half in Self::halves(region, side) {
+            if self.holds(&half, list, start..end) {
+                self.walk(&half, list, end, count);
+            }
+            list.truncate(end);
+            if self.stopped() {
+                return;
+            }
+        }
+    }
+
+    fn leaf(&self, region: &Region) {
+        let task = self.task;
+        let mut own = [0.0; 6];
+        for (i, own) in own.iter_mut().enumerate().take(self.size) {
+            *own = 0.5 * (region.low[i] + region.high[i]);
+        }
+        let zero = 0.5 * (region.low[self.size] + region.high[self.size]);
+        let known = |cell: &Cell| {
+            let near = |a: f64, b: f64| (a - b).abs() < 2.0e-3 * a.abs().max(own[0].abs());
+            cell.form().is_some_and(|full| {
+                let other = task.system.own(&full);
+                other.iter().zip(&own).all(|(a, b)| near(*a, *b))
+            })
+        };
+        if self.found.lock().unwrap().iter().any(known) {
+            return;
+        }
+        if let Some(cell) = polish(task.system, &own, zero, task.lines, &task.rules, 2.0) {
+            if self.size > 2 && cell.rank >= task.enough {
+                self.done.store(true, Ordering::Relaxed);
+            }
+            let mut found = self.found.lock().unwrap();
+            if !found.iter().any(|known| known.is_near(&cell)) {
+                found.push(cell);
+            }
+        }
+    }
+}
+
+/// All cells of a system in the range of volumes that explain the lines.
+pub fn search(task: &Task<'_>) -> Vec<Cell> {
+    let size = task.system.size();
+    let last = &task.lines[task.lines.len() - 1];
+    let mut walk = Walk {
+        task,
+        size,
+        dimensions: size + usize::from(task.rules.zero > 0.0),
+        rows: Vec::new(),
+        leaf: (last.slope * last.tolerance).abs(),
+        found: Mutex::new(Vec::new()),
+        done: AtomicBool::new(false),
+    };
+    let whole = walk.whole();
+    let reach = |i: usize| ((last.q * 1.05 / whole.low[i]).sqrt() as i32).min(24);
+    let up: Hkl = match task.system {
+        System::Cubic => [reach(0); 3],
+        System::Hexagonal | System::Trigonal | System::Tetragonal => [reach(0), reach(0), reach(1)],
+        _ => [reach(0).min(12), reach(1).min(12), reach(2).min(12)],
+    };
+    let lattice = if task.system == System::Trigonal {
+        Lattice::R
+    } else {
+        Lattice::P
+    };
+    walk.rows = (task.system.reflections(up).into_iter())
+        .filter(|hkl| lattice.allows(*hkl))
+        .map(|hkl| task.system.row(hkl))
+        .collect();
+    // Broad first, so that the threads have parts of the box to share.
+    let all: Vec<u32> = (0..walk.rows.len() as u32).collect();
+    let mut parts = vec![(whole, all)];
+    for _ in 0..12 {
+        let mut next = Vec::new();
+        for (region, list) in &parts {
+            let (side, _) = walk.widest(region, list);
+            for half in Walk::halves(region, side) {
+                let mut own = list.clone();
+                if walk.holds(&half, &mut own, 0..list.len()) {
+                    next.push((half, own.split_off(list.len())));
+                }
+            }
+        }
+        parts = next;
+        if parts.len() > 400 || parts.is_empty() || task.control.stopped() {
+            break;
+        }
+    }
+    let next = AtomicUsize::new(0);
+    let boxes = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..task.control.threads.min(parts.len()) {
+            scope.spawn(|| {
+                let mut count = 0;
+                while let Some((region, list)) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut list = list.clone();
+                    walk.walk(region, &mut list, 0, &mut count);
+                }
+                boxes.fetch_add(count, Ordering::Relaxed);
+            });
+        }
+    });
+    task.control.note(boxes.into_inner());
+    walk.found.into_inner().unwrap()
+}

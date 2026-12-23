@@ -1,0 +1,158 @@
+use hrpd_index::{Data, Peak, Search, Wavelengths, find, fit, profile};
+
+/// A generator of the same numbers every time (splitmix64).
+struct Draw(u64);
+
+impl Draw {
+    fn even(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn normal(&mut self) -> f64 {
+        (0..12).map(|_| self.even()).sum::<f64>() - 6.0
+    }
+}
+
+fn peak(at: f64, height: f64, fwhm: f64) -> Peak {
+    Peak {
+        at,
+        height,
+        fwhm,
+        eta: 0.4,
+        ..Peak::default()
+    }
+}
+
+fn places() -> Vec<f64> {
+    (0..4000).map(|i| 10.0 + 0.02 * f64::from(i)).collect()
+}
+
+/// Counts of the peaks on a sloping background of a hundred counts.
+fn counts(peaks: &[Peak], waves: &Wavelengths, seed: u64) -> Vec<f64> {
+    let mut draw = Draw(seed);
+    let counts = places().into_iter().map(|x| {
+        let sum: f64 = peaks.iter().map(|p| profile(p, waves, x)).sum();
+        let mean = 100.0 - 0.5 * (x - 10.0) + sum;
+        (mean + mean.sqrt() * draw.normal()).round().max(0.0)
+    });
+    counts.collect()
+}
+
+fn made() -> Vec<Peak> {
+    [
+        (15.2, 900.0),
+        (21.713, 12000.0),
+        (30.05, 150.0),
+        (30.35, 2500.0),
+        (44.1, 700.0),
+        (60.777, 300.0),
+        (75.5, 5000.0),
+    ]
+    .map(|(at, height)| peak(at, height, 0.11 + 0.001 * (at - 15.0)))
+    .to_vec()
+}
+
+fn agree(found: &[Peak], made: &[Peak]) {
+    assert_eq!(found.len(), made.len(), "{found:#?}");
+    for (found, made) in found.iter().zip(made) {
+        let place = (found.at - made.at).abs();
+        assert!(place < 5.0 * found.at_esd, "{found:?} of {made:?}");
+        assert!(found.at_esd < 0.02, "{found:?}");
+        let width = (found.fwhm - made.fwhm).abs();
+        assert!(width < 5.0 * found.fwhm_esd, "{found:?} of {made:?}");
+        let height = (found.height - made.height).abs();
+        assert!(height < 5.0 * found.height_esd, "{found:?} of {made:?}");
+    }
+}
+
+#[test]
+fn every_peak_is_found_and_no_other() {
+    let (x, waves) = (places(), Wavelengths::default());
+    for seed in 0..10 {
+        let y = counts(&made(), &waves, seed);
+        let data = Data {
+            places: &x,
+            counts: &y,
+            errors: None,
+        };
+        agree(&find(&data, &waves, &Search::default()).unwrap(), &made());
+    }
+}
+
+#[test]
+fn a_second_emission_line_is_no_peak_of_its_own() {
+    let x = places();
+    let waves = Wavelengths(vec![[1.0, 1.0], [1.544_39 / 1.540_56, 0.5]]);
+    for seed in 0..10 {
+        let y = counts(&made(), &waves, seed);
+        let data = Data {
+            places: &x,
+            counts: &y,
+            errors: None,
+        };
+        agree(&find(&data, &waves, &Search::default()).unwrap(), &made());
+        let one = find(&data, &Wavelengths::default(), &Search::default()).unwrap();
+        assert!(one.len() > made().len());
+    }
+}
+
+/// Counts are often divided by a time or a monitor.
+#[test]
+fn the_unit_of_the_counts_does_not_matter() {
+    let (x, waves) = (places(), Wavelengths::default());
+    let y = counts(&made(), &waves, 1);
+    for unit in [1.0e-6, 0.002, 50.0] {
+        let y: Vec<f64> = y.iter().map(|y| y * unit).collect();
+        let data = Data {
+            places: &x,
+            counts: &y,
+            errors: None,
+        };
+        let mut found = find(&data, &waves, &Search::default()).unwrap();
+        for peak in &mut found {
+            peak.height /= unit;
+            peak.height_esd /= unit;
+        }
+        agree(&found, &made());
+    }
+}
+
+#[test]
+fn a_place_that_is_given_is_fitted_however_weak() {
+    let (x, waves) = (places(), Wavelengths::default());
+    let y = counts(&made(), &waves, 3);
+    let data = Data {
+        places: &x,
+        counts: &y,
+        errors: None,
+    };
+    let fitted = |places: &[f64]| fit(&data, &waves, places, &Search::default());
+    let found = fitted(&[50.0, 44.05, 21.75]).unwrap();
+    assert_eq!(found.len(), 3);
+    agree(&found[..1], &made()[1..2]);
+    agree(&found[1..2], &made()[4..5]);
+    assert!((found[2].at - 50.0).abs() < 0.2);
+    assert!(fitted(&[5.0]).unwrap_err().0.contains("a peak at 5"));
+    assert!(fitted(&[20.0, 20.0]).unwrap_err().0.contains("two peaks"));
+}
+
+#[test]
+fn a_pattern_of_nothing_has_no_peaks() {
+    let (x, waves) = (places(), Wavelengths::default());
+    let y = counts(&[], &waves, 5);
+    let refused = |y: &[f64]| {
+        let data = Data {
+            places: &x,
+            counts: y,
+            errors: None,
+        };
+        find(&data, &waves, &Search::default()).unwrap_err().0
+    };
+    assert!(refused(&y).contains("no peak"), "{}", refused(&y));
+    assert!(refused(&vec![0.0; x.len()]).contains("nothing above zero"));
+    assert!(refused(&y[1..]).contains("not as many"));
+}
