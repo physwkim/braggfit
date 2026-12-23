@@ -4141,3 +4141,62 @@ fn an_instrument_of_another_program_starts_a_project_or_goes_onto_a_pattern() {
         .to_string();
     assert!(refused.contains("other"), "{refused}");
 }
+
+#[test]
+fn a_control_file_is_told_the_geometry_and_the_temperature() {
+    let place = example("pcr-sample");
+    let folder = place.root.join("project");
+    let mixture = include_str!("../../hrpd-pcr/tests/data/two-phases.pcr");
+    std::fs::write(folder.join("held.pcr"), mixture).unwrap();
+    let flags = "   0   0   0   1   0   0   0   0   0   1";
+    let plots = "!  2Th1/TOF1    2Th2/TOF2  Pattern to plot";
+    assert!(mixture.contains(flags) && mixture.contains(plots));
+    let restraints = "Cold 1 0.39 0.004 T<17.5\n 1.0 13\nWarm 1 0.37 0.004 T>17.5\n 1.0 13\n";
+    let cooled = mixture
+        .replacen(flags, "   0   0   0   1   0   0   0   0   2   1", 1)
+        .replacen(plots, &format!("{restraints}{plots}"), 1);
+    std::fs::write(folder.join("cooled.pcr"), cooled).unwrap();
+    let client = place.client();
+    client
+        .call("open_project", json!({ "path": "search.toml" }))
+        .unwrap();
+    let import = |more: Value| {
+        let listed = client.call("list_snapshots", json!({})).unwrap();
+        let mut asked = json!({ "base_revision": listed["current"] });
+        for (name, value) in more.as_object().unwrap() {
+            asked[name] = value.clone();
+        }
+        client.call("import_model", asked)
+    };
+
+    for (geometry, of_an_axis) in [("plate", false), ("capillary", true)] {
+        import(json!({ "path": "held.pcr", "geometry": geometry })).unwrap();
+        let listed = client.call("list_parameters", json!({})).unwrap();
+        assert_eq!(
+            listed.to_string().contains("offset_across"),
+            of_an_axis,
+            "{geometry}: {listed}"
+        );
+    }
+
+    let unknown = import(json!({ "path": "cooled.pcr" })).unwrap_err();
+    assert!(unknown.contains("linear restraint Cold"), "{unknown}");
+    for (kelvin, target) in [(8.0, "0.39"), (20.0, "0.37")] {
+        let imported = import(json!({ "path": "cooled.pcr", "temperature": kelvin })).unwrap();
+        let kept = imported["restraints"].as_array().unwrap();
+        assert_eq!(kept.len(), 1, "{imported}");
+        assert!(kept[0].to_string().contains(target), "{kept:?}");
+    }
+
+    let zero = import(json!({ "path": "cooled.pcr", "temperature": 0.0 })).unwrap_err();
+    assert!(zero.contains("is not above 0"), "{zero}");
+    let bent = import(json!({ "path": "held.pcr", "geometry": "bent" })).unwrap_err();
+    assert!(bent.contains("bent"), "{bent}");
+    for more in [
+        json!({ "path": "search.cif", "geometry": "plate" }),
+        json!({ "path": "search.cif", "temperature": 8.0 }),
+    ] {
+        let refused = import(more).unwrap_err();
+        assert!(refused.contains("are for a PCR"), "{refused}");
+    }
+}
