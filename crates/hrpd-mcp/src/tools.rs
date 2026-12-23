@@ -270,7 +270,8 @@ struct ListName {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum FormatName {
-    /// A reflection file of FullProf, whose third line says what the values are.
+    /// A reflection file of FullProf, whose third line says what the values are, or its list of
+    /// several phases and domains with `dim 3` on the second line.
     Fullprof,
     /// SHELX, h, k, l, F, σ in the format (3I4,2F8.2).
     Hklf3,

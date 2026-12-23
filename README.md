@@ -442,7 +442,9 @@ and `f` of WGHT. `columns` may have the number of the domain after σ, or those 
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
 R(F) of each list. The wavelength is that of the file unless `[instrument]` has one.
 X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of
-the domains, the first being the rest; `hklf5` brings the domains itself. Equivalent reflections are not merged.
+the domains, the first being the rest; `hklf5` brings the domains itself, and FullProf's list of several phases
+(`dim 3` on its second line) with `format = "fullprof"` the phases, in the order of the project, and their domains.
+Equivalent reflections are not merged.
 `extinction` can then also be `model = "anisotropic"`, with `<phase>/extinction11` to `extinction23`. Beside patterns, a
 phase's extinction acts on the lists only, its widths, strain, size and line shifts on the patterns only, and its texture
 on patterns and powder lists.
