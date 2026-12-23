@@ -607,11 +607,11 @@ pub fn progress(status: &JobStatus) -> Value {
             FileEnd::Rejected(fit) => ("rejected", Ok(fit)),
             FileEnd::Failed(reason) => ("failed", Err(reason)),
         };
-        match fit {
+        let mut own = match fit {
             Ok(fit) => {
                 let judged = Judged::new(&fit.report, &status.snapshot.experiment, Vec::new());
                 json!({
-                    "file": file.path,
+                    "file": file.item.path,
                     "end": end,
                     "verdict": judged.verdict,
                     "problems": judged.problems,
@@ -619,8 +619,15 @@ pub fn progress(status: &JobStatus) -> Value {
                     "values": judged.values,
                 })
             }
-            Err(reason) => json!({ "file": file.path, "end": end, "problems": [reason] }),
+            Err(reason) => json!({ "file": file.item.path, "end": end, "problems": [reason] }),
+        };
+        if let Some(frame) = file.item.frame {
+            own["frame"] = json!(frame);
         }
+        if !file.notes.is_empty() {
+            own["notes"] = json!(file.notes);
+        }
+        own
     });
     let files: Vec<Value> = files.collect();
     let (state, detail) = match &status.end {

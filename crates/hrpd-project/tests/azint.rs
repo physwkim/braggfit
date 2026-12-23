@@ -1,0 +1,213 @@
+//! Patterns of an area detector as data.
+
+use std::path::{Path, PathBuf};
+
+use hrpd_engine::{PulseShape, TimeOfFlight, Weighting};
+use hrpd_project::create::{Beam, Instrument, New, Polarization, Sampling, Structure, look};
+use hrpd_project::{Command, End, FileEnd, Method, Project, Sequence, Start, azint};
+
+mod common;
+#[path = "../../hrpd-io/tests/support/nxazint.rs"]
+mod nxazint;
+
+use common::{project, refine, sqrt};
+use nxazint::Azint;
+
+fn place(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("azint");
+    std::fs::create_dir_all(&folder).unwrap();
+    folder.join(name)
+}
+
+/// The data of `project`, each frame with twice the intensities of the one before.
+fn frames(project: &Project, count: usize) -> Azint {
+    let setup = &project.snapshot().experiment.patterns[0].setup;
+    let data = &setup.data;
+    let times = |factor: f64| data.intensity.iter().map(|y| factor * y).collect();
+    let frames = (0..count as i32).map(|frame| times(2.0_f64.powi(frame)));
+    Azint {
+        wavelength: Some(setup.wavelength()),
+        ..Azint::new(data.two_theta.clone(), frames.collect())
+    }
+}
+
+fn weights(weighting: Weighting) -> Command {
+    Command::SetWeighting {
+        pattern: "pattern".into(),
+        weighting,
+    }
+}
+
+fn load(path: &Path, frame: Option<usize>) -> Command {
+    Command::LoadData {
+        pattern: "pattern".into(),
+        path: path.into(),
+        frame,
+        min: None,
+        max: None,
+        time_of_flight: None,
+    }
+}
+
+#[test]
+fn a_frame_is_loaded_and_its_file_speaks() {
+    let project = project(50);
+    let path = place("load.h5");
+    let file = frames(&project, 3);
+    file.write(&path);
+    let refused = project.execute(load(&path, None)).unwrap_err().to_string();
+    assert!(refused.contains("3 frames"), "{refused}");
+
+    project.execute(sqrt()).unwrap();
+    project.execute(load(&path, Some(2))).unwrap();
+    let snapshot = project.snapshot();
+    let setup = &snapshot.experiment.patterns[0].setup;
+    assert_eq!(setup.data.intensity[7], file.frames[1][7]);
+    let notes = azint::notes(&path, Some(2), setup).join("; ");
+    assert!(notes.contains("normalised intensities are not"), "{notes}");
+    assert!(notes.contains("corrected for polarization"), "{notes}");
+    assert!(!notes.contains("wavelength"), "{notes}");
+    let end = refine(&project, Method::Rietveld);
+    assert!(
+        matches!(
+            end,
+            End::Refined {
+                committed: Some(_),
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+
+    project.execute(weights(Weighting::Unit)).unwrap();
+    Azint {
+        wavelength: Some(0.7),
+        errors: Some(file.frames.clone()),
+        ..file
+    }
+    .write(&path);
+    project.execute(load(&path, Some(1))).unwrap();
+    let snapshot = project.snapshot();
+    let setup = &snapshot.experiment.patterns[0].setup;
+    let notes = azint::notes(&path, Some(1), setup).join("; ");
+    assert!(notes.contains("wavelength of the file is 0.7"), "{notes}");
+    assert!(!notes.contains("I_errors"), "{notes}");
+}
+
+#[test]
+fn frames_are_a_sequence() {
+    let project = project(50);
+    project.execute(weights(Weighting::Unit)).unwrap();
+    let [path, table] = ["many.h5", "many.csv"].map(place);
+    frames(&project, 5).write(&path);
+    let sequence = |frames: Option<&str>| Sequence {
+        method: Method::Rietveld,
+        pattern: None,
+        files: vec![path.clone(), place("missing.h5")],
+        frames: frames.map(|text| text.parse().unwrap()),
+        start: Start::Last,
+        table: Some(table.clone()),
+    };
+    let run = |sequence| {
+        let reply = project.execute(Command::Sequence(sequence)).unwrap();
+        reply.job().unwrap().wait()
+    };
+    let status = run(sequence(Some("1 to 9 by 2")));
+    let frames: Vec<_> = status.files.iter().map(|own| own.item.frame).collect();
+    assert_eq!(frames, [Some(1), Some(3), Some(5), None]);
+    assert_eq!(status.file_count, 4);
+    let scales: Vec<f64> = (status.files.iter())
+        .filter_map(|own| match &own.end {
+            FileEnd::Accepted(fit) => Some(fit.params.get("g/scale").unwrap().value),
+            FileEnd::Failed(_) => None,
+            FileEnd::Rejected(fit) => panic!("{:?}", fit.report.status),
+        })
+        .collect();
+    assert_eq!(scales.len(), 3);
+    assert!((scales[1] / scales[0] - 4.0).abs() < 1e-3, "{scales:?}");
+    assert!(!status.files[0].notes.is_empty());
+    assert_eq!(status.files[1].notes, Vec::<String>::new());
+    let text = std::fs::read_to_string(&table).unwrap();
+    let second = text.lines().nth(2).unwrap();
+    let start = format!("{0},3,accepted,{0} frame 1,", path.display());
+    assert!(second.starts_with(&start), "{second}");
+
+    let beyond = Sequence {
+        files: vec![path.clone()],
+        ..sequence(Some("8 to 9"))
+    };
+    let refused = project.execute(Command::Sequence(beyond)).unwrap_err();
+    assert!(refused.to_string().contains("none of the chosen frames"));
+}
+
+#[test]
+fn a_new_refinement_takes_what_the_file_says() {
+    let path = place("new.h5");
+    frames(&project(50), 2).write(&path);
+    let seen = look(&path).unwrap();
+    assert_eq!((seen.frames, seen.has_sigma), (2, false));
+    let mut new = New {
+        patterns: vec![path.clone()],
+        frame: Some(2),
+        structures: vec![Structure {
+            path: "a.cif".into(),
+            name: None,
+        }],
+        ..New::default()
+    };
+    assert_eq!(new.fill().len(), 4);
+    assert_eq!(new.wavelength, seen.told.wavelength);
+    assert_eq!(new.instrument.radiation, Some(Beam::Xray));
+    assert_eq!(new.instrument.polarization, Some(Polarization::CORRECTED));
+    let refused = new.input().unwrap_err();
+    assert!(refused.contains("choose the weights"), "{refused}");
+    new.weighting = Some(Weighting::Unit);
+    assert_eq!(new.input().unwrap()["data"]["frame"], 2);
+    new.frame = None;
+    assert!(new.input().unwrap_err().contains("2 frames"));
+
+    // What a person gave stays, and a text file says nothing that could be for both.
+    let text = place("new.xy");
+    std::fs::write(&text, "1 2\n2 3\n").unwrap();
+    let mut both = New {
+        patterns: vec![path.clone(), text],
+        ..New::default()
+    };
+    assert_eq!(both.fill(), Vec::<String>::new());
+    let mut given = New {
+        patterns: vec![path],
+        wavelength: Some(0.9),
+        instrument: Instrument {
+            sampling: Some(Sampling::Point),
+            ..Instrument::default()
+        },
+        ..New::default()
+    };
+    assert_eq!(given.fill().len(), 2);
+    assert_eq!(given.wavelength, Some(0.9));
+}
+
+#[test]
+fn a_bank_takes_no_angles() {
+    let project = project(50);
+    let [times, angles] = ["bank.xy", "bank.h5"].map(place);
+    let text: Vec<String> = (0..900)
+        .map(|i| format!("{:.3} 7", 3000.0 * 1.001_f64.powi(i)))
+        .collect();
+    std::fs::write(&times, text.join("\n")).unwrap();
+    frames(&project, 1).write(&angles);
+    let bank = || Some(TimeOfFlight::new(90.0, 5000.0, PulseShape::BackToBack));
+    let with = |path: &Path, bank| Command::LoadData {
+        pattern: "pattern".into(),
+        path: path.into(),
+        frame: None,
+        min: None,
+        max: None,
+        time_of_flight: bank,
+    };
+    let refused = project.execute(with(&angles, bank())).unwrap_err();
+    assert!(refused.to_string().contains("columns of text"), "{refused}");
+    project.execute(with(&times, bank())).unwrap();
+    let refused = project.execute(load(&angles, None)).unwrap_err();
+    assert!(refused.to_string().contains("angles"), "{refused}");
+}

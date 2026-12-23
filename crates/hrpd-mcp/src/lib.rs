@@ -39,6 +39,8 @@ pub struct Opened {
     pub stages: Vec<Vec<(String, State)>>,
     /// What the input asks of a search, with the full path of a list.
     pub search: Option<hrpd_project::Search>,
+    /// What a person has to know about the files of data.
+    pub notes: Vec<String>,
 }
 
 /// Where a [`Reader`] finds a project.

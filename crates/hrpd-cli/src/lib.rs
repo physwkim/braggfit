@@ -68,7 +68,9 @@ pub fn read(source: Source<'_>) -> Result<Opened, String> {
         };
         let mut stages = Vec::new();
         let mut search = None;
+        let mut notes = Vec::new();
         if let Some(input) = input {
+            notes = input.notes(folder(path), &project);
             let scratch = input.project(folder(path))?;
             for stage in &input.stages {
                 let before = scratch.snapshot().revision;
@@ -93,6 +95,7 @@ pub fn read(source: Source<'_>) -> Result<Opened, String> {
             project,
             stages,
             search,
+            notes,
         })
     };
     read().map_err(|error| error.to_string())

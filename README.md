@@ -46,6 +46,12 @@ and reflections of a Le Bail fit are there only if the file is saved before the 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
 
+`file` may be an HDF5 file with an NXazint1d entry, as MAX IV's azint writes it, on its own or beside the 2D data.
+`frame = 3` picks one of several. The axis may be 2θ or q. The wavelength is taken from the monochromator and can be left out
+under `[instrument]`; the rounded energy is not used. Bins without a value are left out. Without `I_errors` the
+`weighting` has to be given: normalised intensities are not counts. What else the file says, such as a monitor
+that was not applied, is printed. Temperatures and other values of the sample are not read.
+
 `weighting` under `[data]` is `"sqrt"` for raw counts without a third column, or `"unit"`. `"likelihood"` takes the weights
 from the calculated pattern and repeats the fit until they agree, which finds the maximum of the likelihood of counts:
 √y pulls a fit of few counts per point below the data. It also accepts data with a σ column, whose σ²/y is taken
@@ -481,7 +487,8 @@ positions and displacements fixed, then fix it; refined with those of the only p
 
 `hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
-read, is recorded and the next one starts from the one before. The files are cut to the range of the input's
+read, is recorded and the next one starts from the one before. Every frame of an NXazint1d file counts as a file;
+`--frames 3`, `--frames "2 to 9"` or `--frames "1 to 500 by 10"` picks some. The files are cut to the range of the input's
 data. The table is CSV and is written file by file.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space

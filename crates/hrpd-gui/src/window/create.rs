@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use egui::{Button, ComboBox, Grid, ScrollArea, Ui};
 use hrpd_engine::Weighting;
 use hrpd_project::create::{
-    Beam, Data, Geometry, Instrument, New, Polarization, Sampling, Structure, look,
+    Beam, Data, Geometry, Instrument, New, Polarization, Sampling, Structure, Told, look,
 };
 
 use super::Purpose;
@@ -16,6 +16,7 @@ use crate::plot::Colors;
 
 /// Why a field has a word instead of a number.
 const UNKNOWN: &str = "not known";
+const FROM_FILE: &str = "from the data file";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Polarized {
@@ -75,6 +76,36 @@ impl Fields {
         }
     }
 
+    fn width_of(told: &Told) -> Option<String> {
+        match told.sampling {
+            Some(Sampling::Bins { bin_width }) => Some(bin_width.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Takes back what the files said in `before`, and gives what is still unknown from `now`.
+    fn told(&mut self, before: &Told, now: &Told) {
+        if self.radiation.is_some() && self.radiation == before.radiation {
+            self.radiation = None;
+        }
+        self.radiation = self.radiation.or(now.radiation);
+        if before.polarization.is_some() && self.polarized == Polarized::Corrected {
+            self.polarized = Polarized::Unknown;
+        }
+        if now.polarization.is_some() && self.polarized == Polarized::Unknown {
+            self.polarized = Polarized::Corrected;
+        }
+        let width = Self::width_of;
+        if self.points == Points::Bins && width(before).is_some_and(|own| own == self.bin_width) {
+            self.points = Points::Unknown;
+            self.bin_width.clear();
+        }
+        if let (Points::Unknown, Some(width)) = (self.points, width(now)) {
+            self.points = Points::Bins;
+            self.bin_width = width;
+        }
+    }
+
     fn read(&self) -> Result<Instrument, String> {
         let number = |label: &str, text: &str| {
             parse_optional(text).map_err(|reason| format!("{label}: {reason}"))
@@ -118,6 +149,10 @@ impl Fields {
 #[derive(Default)]
 pub struct Form {
     patterns: Vec<(PathBuf, Result<Data, String>)>,
+    /// Of the files with more than one.
+    frame: String,
+    /// What the files say of the experiment, which fills only what is empty.
+    told: Told,
     structures: Vec<PathBuf>,
     /// The files of instruments that were kept.
     kept: Vec<PathBuf>,
@@ -162,6 +197,34 @@ impl Form {
                 self.patterns.push((path, data));
             }
         }
+        if self.frame.is_empty() {
+            self.frame = "1".into();
+        }
+        self.listen();
+    }
+
+    /// Fills in what the files say, after a change of them.
+    fn listen(&mut self) {
+        let files = self.patterns.iter();
+        let told = files.map(|(_, data)| data.as_ref().map(|own| own.told).unwrap_or_default());
+        let before = std::mem::replace(&mut self.told, Told::by_all(told));
+        let text = |told: &Told| told.wavelength.map(|value| value.to_string());
+        if text(&before).is_some_and(|own| own == self.wavelength) {
+            self.wavelength.clear();
+        }
+        if let (true, Some(own)) = (self.wavelength.trim().is_empty(), text(&self.told)) {
+            self.wavelength = own;
+        }
+        self.fields.told(&before, &self.told);
+    }
+
+    /// The most in one file.
+    fn frames(&self) -> usize {
+        let read = self
+            .patterns
+            .iter()
+            .filter_map(|(_, data)| data.as_ref().ok());
+        read.map(|data| data.frames).max().unwrap_or(1)
     }
 
     pub fn add_structures(&mut self, paths: Vec<PathBuf>) {
@@ -176,6 +239,7 @@ impl Form {
         match Instrument::read(path) {
             Ok(instrument) => {
                 self.fields = Fields::of(instrument);
+                self.fields.told(&Told::default(), &self.told);
                 self.reason = None;
             }
             Err(reason) => self.reason = Some(reason),
@@ -211,8 +275,18 @@ impl Form {
             path: path.clone(),
             name: None,
         });
+        let frame = match self.frames() {
+            1 => None,
+            _ => Some(
+                self.frame
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Frame: give its number, from 1")?,
+            ),
+        };
         Ok(New {
             patterns: self.patterns.iter().map(|(path, _)| path.clone()).collect(),
+            frame,
             structures: structures.collect(),
             instrument: self.fields.read()?,
             wavelength: number("Wavelength", &self.wavelength)?,
@@ -341,6 +415,16 @@ impl Form {
             }
             if let Some(index) = gone {
                 drop(self.patterns.remove(index));
+                self.listen();
+            }
+            let frames = self.frames();
+            if frames > 1 {
+                ui.horizontal(|ui| {
+                    ui.label("Frame");
+                    field(ui, "Frame of the data files", "", &mut self.frame);
+                    let text = format!("of {frames}; Series refines the others one by one");
+                    ui.label(colored(text, colors.muted));
+                });
             }
             ui.horizontal(|ui| {
                 if ui.button("Choose data files…").clicked() {
@@ -418,7 +502,12 @@ impl Form {
                     }
                 }
                 _ => {
-                    ui.label(colored("not in a file of 2θ and intensity", colors.muted));
+                    let own = self.told.wavelength.map(|value| value.to_string());
+                    let text = match own.is_some_and(|own| own == self.wavelength) {
+                        true => FROM_FILE,
+                        false => "not in a file of 2θ and intensity",
+                    };
+                    ui.label(colored(text, colors.muted));
                 }
             }
         });
@@ -475,6 +564,12 @@ impl Form {
             without("axial divergence"),
             without("detector radius"),
         ];
+        let told = self.told;
+        let from_file = |ui: &mut Ui, is: bool| {
+            if is {
+                ui.label(colored(FROM_FILE, colors.muted));
+            }
+        };
         let fields = &mut self.fields;
 
         ui.label("Name");
@@ -488,6 +583,10 @@ impl Form {
             if fields.radiation.is_none() {
                 ui.label(colored(UNKNOWN, colors.critical));
             }
+            from_file(
+                ui,
+                told.radiation.is_some() && told.radiation == fields.radiation,
+            );
         });
         ui.end_row();
 
@@ -504,6 +603,8 @@ impl Form {
                 if fields.polarized == Polarized::Unknown {
                     ui.label(colored(UNKNOWN, colors.critical));
                 }
+                let own = fields.polarized == Polarized::Corrected;
+                from_file(ui, own && told.polarization.is_some());
             });
             ui.end_row();
         }
@@ -516,7 +617,11 @@ impl Form {
             ui.radio_value(&mut fields.points, Points::Bins, "the mean of a bin")
                 .on_hover_text("As from a position-sensitive detector");
             match fields.points {
-                Points::Bins => field(ui, "Bin width (°)", "width (°)", &mut fields.bin_width),
+                Points::Bins => {
+                    field(ui, "Bin width (°)", "width (°)", &mut fields.bin_width);
+                    let own = Fields::width_of(&told);
+                    from_file(ui, own.is_some_and(|own| own == fields.bin_width));
+                }
                 Points::Point => {}
                 Points::Unknown => {
                     ui.label(colored(UNKNOWN, colors.critical));

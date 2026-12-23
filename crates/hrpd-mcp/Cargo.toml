@@ -30,3 +30,4 @@ tokio-util = "0.7"
 
 [dev-dependencies]
 hrpd-cli = { path = "../hrpd-cli" }
+rust-hdf5.workspace = true

@@ -24,7 +24,7 @@ use crate::nexus::{self, Data, Group};
 use crate::{Author, Fit, Origin, ProjectError, Snapshot, container, results};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 23;
+pub const VERSION: u32 = 24;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.

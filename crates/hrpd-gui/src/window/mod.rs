@@ -73,6 +73,7 @@ pub enum Purpose {
     SearchList,
     Data {
         pattern: String,
+        frame: Option<usize>,
         min: Option<f64>,
         max: Option<f64>,
         other: Option<Other>,
@@ -411,7 +412,7 @@ impl App {
                 return;
             }
             Purpose::SequenceFiles => {
-                self.sequence.files = paths;
+                self.sequence.set_files(paths);
                 return;
             }
             Purpose::SequenceTable => {
@@ -424,6 +425,7 @@ impl App {
             }
             Purpose::Data {
                 pattern,
+                frame,
                 min,
                 max,
                 other,
@@ -444,6 +446,7 @@ impl App {
                 Some(Other::Times(bank)) => Command::LoadData {
                     pattern,
                     path,
+                    frame,
                     min,
                     max,
                     time_of_flight: Some(*bank),
@@ -451,6 +454,7 @@ impl App {
                 None => Command::LoadData {
                     pattern,
                     path,
+                    frame,
                     min,
                     max,
                     time_of_flight: None,

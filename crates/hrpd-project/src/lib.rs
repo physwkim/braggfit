@@ -3,6 +3,7 @@
 //! history.
 
 pub mod axis;
+pub mod azint;
 mod container;
 pub mod control;
 pub mod create;
@@ -34,11 +35,12 @@ use hrpd_engine::{
     Phase, RFactors, Radiation, Restrained, Restraint, Sampling, ScatteringLength, Setup, State,
     Status, TermSpec, Texture, TimeOfFlight, Value, Weighting,
 };
-use hrpd_io::{Intensities, Pattern, PatternError};
+use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
 
 use cut::Cuts;
 
+pub use azint::Frames;
 pub use file::{VERSION, is_project};
 pub use guard::{Panicked, guarded};
 pub use job::{End, Job, JobStatus, Kind};
@@ -347,6 +349,9 @@ pub enum Command {
     LoadData {
         pattern: String,
         path: PathBuf,
+        /// Of an area detector's file (NXazint1d), from 1. It may be left out if there is only one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<usize>,
         min: Option<f64>,
         max: Option<f64>,
         /// Makes the pattern that of this neutron bank. Of what it had, only the phases, its weight
@@ -591,7 +596,11 @@ struct Change {
 
 enum Content {
     None,
-    Data(Arc<Pattern>),
+    Data {
+        data: Arc<Pattern>,
+        /// The file is of angles, whatever they are.
+        angles: bool,
+    },
     List(Box<Intensities>),
     Text(String),
     Phase(Box<Phase>),
@@ -610,7 +619,17 @@ impl Change {
         let content = match &command {
             Command::LoadData { path, min, max, .. }
             | Command::LoadEnergies { path, min, max, .. } => {
-                let data = pattern(path)?;
+                let (data, angles) = match &command {
+                    Command::LoadData {
+                        frame,
+                        time_of_flight: None,
+                        ..
+                    } => {
+                        let loaded = Loaded::read(path, *frame).map_err(|e| failed(path, e))?;
+                        (loaded.pattern, loaded.azint.is_some())
+                    }
+                    _ => (pattern(path)?, false),
+                };
                 let (min, max) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
                 let data = data.window(min, max);
                 if data.two_theta.len() < 2 {
@@ -619,13 +638,19 @@ impl Change {
                         reason: "no data in this range".into(),
                     });
                 }
-                Content::Data(Arc::new(data))
+                Content::Data {
+                    data: Arc::new(data),
+                    angles,
+                }
             }
             Command::LoadIntensityList { path, list, .. } => {
                 let found = Intensities::read(path, list.format);
                 Content::List(Box::new(found.map_err(|error| failed(path, error))?))
             }
-            Command::LoadBackground { path, .. } => Content::Data(Arc::new(pattern(path)?)),
+            Command::LoadBackground { path, .. } => Content::Data {
+                data: Arc::new(pattern(path)?),
+                angles: false,
+            },
             Command::LoadResolution { path, .. } => {
                 Content::Text(std::fs::read_to_string(path).map_err(ProjectError::io(path))?)
             }
@@ -918,7 +943,7 @@ impl Project {
             Command::Refine { method } => {
                 self.start(caller, job::Task::Refine(method, caller.author))
             }
-            Command::Sequence(sequence) => self.start(caller, job::Task::Sequence(sequence)),
+            Command::Sequence(sequence) => self.start(caller, job::Task::sequence(sequence)),
             Command::Search(search) => self.start(caller, job::Task::Search(search)),
             Command::Job { id } => Ok(Reply::Job(self.owned().job(id)?.status())),
             Command::Cancel { id } => {
@@ -1028,9 +1053,9 @@ impl Project {
         }
         match &task {
             job::Task::Refine(..) => owned.current().need_data("a refinement")?,
-            job::Task::Sequence(sequence) => {
+            job::Task::Sequence(sequence, items) => {
                 owned.current().need_data("a sequence")?;
-                sequence.check(owned.current())?;
+                sequence.check(items, owned.current())?;
             }
             job::Task::Search(search) => search.check(owned.current())?,
         }
@@ -1275,7 +1300,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             set_background(&mut next, current, pattern, *terms, built, *filter)?;
         }
         Command::LoadBackground { pattern, .. } => {
-            let Content::Data(data) = &change.content else {
+            let Content::Data { data, .. } = &change.content else {
                 unreachable!("read before");
             };
             let setup = &member(&mut next, pattern)?.setup;
@@ -1293,7 +1318,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             time_of_flight: Some(bank),
             ..
         } => {
-            let Content::Data(data) = &change.content else {
+            let Content::Data { data, .. } = &change.content else {
                 unreachable!("read before");
             };
             let bank = TermSpec::TimeOfFlight(bank.clone());
@@ -1302,7 +1327,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
         Command::LoadEnergies {
             pattern, detector, ..
         } => {
-            let Content::Data(data) = &change.content else {
+            let Content::Data { data, .. } = &change.content else {
                 unreachable!("read before");
             };
             let detector = TermSpec::EnergyDispersive(detector.clone());
@@ -1340,7 +1365,7 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::LoadData { pattern, .. } => {
-            let Content::Data(data) = &change.content else {
+            let Content::Data { data, angles } = &change.content else {
                 unreachable!("read before");
             };
             let setup = &member(&mut next, pattern)?.setup;
@@ -1349,6 +1374,11 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
                     "this pattern is a list of intensities, whose place only another list or the \
                      data of a detector bank can take"
                         .into(),
+                ));
+            }
+            if *angles && is_of_bank(setup) {
+                return Err(EngineError::Unsupported(
+                    "the file is of angles, and this pattern is that of a detector bank".into(),
                 ));
             }
             let no_angles = data.two_theta.last().is_some_and(|last| *last > 180.0);

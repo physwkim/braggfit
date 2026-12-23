@@ -58,6 +58,11 @@ fn project(points: usize, max_iterations: usize) -> Project {
     Project::new(setup).unwrap()
 }
 
+#[path = "../../hrpd-io/tests/support/nxazint.rs"]
+mod nxazint;
+
+use nxazint::Azint;
+
 struct Place {
     root: PathBuf,
     http: Http,
@@ -83,6 +88,7 @@ impl Place {
                 project,
                 stages: Vec::new(),
                 search: None,
+                notes: Vec::new(),
             })
         };
         Self::serving(root, Server::new(project, folders, Arc::new(reader)))
@@ -2433,6 +2439,64 @@ fn a_new_project_is_what_an_input_of_the_same_content_is() {
     again["discard_unsaved"] = json!(false);
     let refused = client.raw("new_project", again).unwrap_err();
     assert!(refused.contains("no file holds"), "{refused}");
+}
+
+#[test]
+fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
+    let place = example("azint");
+    let folder = place.root.join("project");
+    let data = hrpd_io::Pattern::read(&folder.join("search.xy")).unwrap();
+    let times = |factor: f64| data.intensity.iter().map(|y| factor * y).collect();
+    let mut file = Azint::new(data.two_theta.clone(), [1.0, 1.1, 1.2].map(times).to_vec());
+    file.wavelength = Some(1.5);
+    file.write(&folder.join("frames.h5"));
+
+    let client = place.client();
+    let mut asked = json!({
+        "patterns": ["frames.h5"],
+        "structures": [{ "path": "search.cif", "name": "sulfate" }],
+        "weighting": "sqrt",
+    });
+    let refused = client.raw("new_project", asked.clone()).unwrap_err();
+    assert!(refused.contains("3 frames"), "{refused}");
+    asked["frame"] = json!(2);
+    let made = client.call("new_project", asked).unwrap();
+    let notes = made["notes"].to_string();
+    for note in [
+        "wavelength, 1.5 Å, is from the data file",
+        "bin width",
+        "corrected for polarization",
+        "normalised intensities are not",
+    ] {
+        assert!(notes.contains(note), "{note}: {notes}");
+    }
+
+    let load = |frame: Option<usize>| {
+        let asked =
+            json!({ "base_revision": made["revision"], "path": "frames.h5", "frame": frame });
+        client.call("load_data", asked)
+    };
+    assert!(load(None).unwrap_err().contains("3 frames"));
+    assert!(load(Some(4)).unwrap_err().contains("no frame 4"));
+    let loaded = load(Some(3)).unwrap();
+    assert!(
+        loaded["notes"].to_string().contains("normalised"),
+        "{loaded}"
+    );
+
+    let sequence = |frames: &str| {
+        let asked = json!({
+            "base_revision": loaded["revision"], "files": ["frames.h5"], "frames": frames,
+        });
+        client.call("run_sequence", asked)
+    };
+    assert!(sequence("some").unwrap_err().contains("2 to 9"));
+    let job = sequence("1 to 3 by 2").unwrap()["job"].as_u64().unwrap();
+    let status = client.until(job, |status| status["state"] != "running");
+    assert_eq!(status["file_count"], 2, "{status}");
+    assert_eq!(status["files"][1]["frame"], 3, "{status}");
+    assert!(status["files"][0]["notes"].is_array(), "{status}");
+    assert!(status["files"][1]["notes"].is_null(), "{status}");
 }
 
 #[test]

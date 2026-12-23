@@ -12,12 +12,12 @@ use hrpd_engine::{
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
 use hrpd_project::{
-    Command as Request, End, FileEnd, FileResult, JobStatus, Method, Project, Reply, Sequence,
-    Start, UNEXPLAINED,
+    Command as Request, End, FileEnd, Frames, JobStatus, Method, Project, Reply, Sequence, Start,
+    UNEXPLAINED,
 };
 
 use hrpd_cli::input::{Error, Input};
-use hrpd_cli::open;
+use hrpd_cli::{folder, open};
 
 #[derive(Parser)]
 #[command(
@@ -105,6 +105,10 @@ struct Files {
     input: PathBuf,
     #[arg(required = true)]
     files: Vec<PathBuf>,
+    /// Of each NXazint1d file with more than one frame: all (the default), 3, "2 to 9" or
+    /// "1 to 500 by 10".
+    #[arg(long)]
+    frames: Option<Frames>,
     /// Name of the pattern whose data the files replace, if there are several.
     #[arg(long)]
     pattern: Option<String>,
@@ -130,7 +134,7 @@ enum Begin {
 fn work(
     project: &Project,
     request: Request,
-    mut each: impl FnMut(usize, &FileResult),
+    mut each: impl FnMut(usize, &JobStatus),
 ) -> Result<JobStatus, Error> {
     let Reply::Started(job) = project.execute(request)? else {
         unreachable!("this request starts a job");
@@ -138,8 +142,8 @@ fn work(
     let mut seen = 0;
     loop {
         let status = job.wait_beyond(seen);
-        for (index, result) in status.files.iter().enumerate().skip(seen) {
-            each(index, result);
+        for index in seen..status.files.len() {
+            each(index, &status);
         }
         seen = status.files.len();
         if status.end.is_some() {
@@ -454,6 +458,11 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
     if let Some(path) = &args.stages {
         input = Some(Input::staged(input, path)?);
     }
+    if let Some(input) = &input {
+        for note in input.notes(folder(&args.input), &project) {
+            println!("note: {note}");
+        }
+    }
     if method == Method::Rietveld {
         note_missing_anomalous(&project);
     }
@@ -495,6 +504,7 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         method,
         pattern: args.pattern.clone(),
         files: args.files.clone(),
+        frames: args.frames,
         start: match args.start {
             Begin::Last => Start::Last,
             Begin::Initial => Start::Initial,
@@ -502,13 +512,12 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         table: args.table.clone(),
     });
     let mut accepted = 0;
-    let status = work(&project, request, |index, result| {
-        print!(
-            "{} of {}  {}: ",
-            index + 1,
-            args.files.len(),
-            result.path.display()
-        );
+    let status = work(&project, request, |index, status| {
+        let result = &status.files[index];
+        for note in &result.notes {
+            println!("note: {}: {note}", result.item);
+        }
+        print!("{} of {}  {}: ", index + 1, status.file_count, result.item);
         match &result.end {
             FileEnd::Accepted(fit) => {
                 accepted += 1;
@@ -535,8 +544,12 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         }
         _ => {}
     }
-    println!("{accepted} of {} files accepted", args.files.len());
-    Ok(if accepted == args.files.len() {
+    let what = match status.files.iter().any(|own| own.item.frame.is_some()) {
+        true => "patterns",
+        false => "files",
+    };
+    println!("{accepted} of {} {what} accepted", status.file_count);
+    Ok(if accepted == status.file_count {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)

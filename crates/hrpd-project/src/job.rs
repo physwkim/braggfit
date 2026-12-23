@@ -5,6 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use hrpd_engine::{Control, EngineError, Outcome, Params, Status, Step};
 use hrpd_search::Run;
 
+use crate::azint::{self, Item};
 use crate::guard::guarded;
 use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Sequence};
@@ -13,8 +14,16 @@ use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, refined};
 #[derive(Clone, Debug)]
 pub(crate) enum Task {
     Refine(Method, Author),
-    Sequence(Sequence),
+    Sequence(Sequence, Vec<Item>),
     Search(Box<Search>),
+}
+
+impl Task {
+    /// Looks into the files.
+    pub fn sequence(sequence: Sequence) -> Self {
+        let items = azint::items(&sequence.files, sequence.frames);
+        Self::Sequence(sequence, items)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,7 +118,7 @@ pub struct JobStatus {
     pub step: Option<Step>,
     /// Of a sequence, those done so far.
     pub files: Vec<Arc<FileResult>>,
-    /// How many files the sequence has; 0 for any other job.
+    /// How many patterns the sequence has, each a file or a frame of one; 0 for any other job.
     pub file_count: usize,
     /// Of a search, those done so far, as they ended.
     pub runs: Vec<Run>,
@@ -172,7 +181,8 @@ impl Job {
                 };
                 return (end, next);
             }
-            Task::Sequence(sequence) => sequence.run(
+            Task::Sequence(sequence, items) => sequence.run(
+                items,
                 &self.snapshot,
                 &self.control,
                 |snapshot| self.fit(sequence.method, snapshot),
@@ -226,7 +236,7 @@ impl Job {
     pub fn kind(&self) -> Kind {
         match self.task {
             Task::Refine(..) => Kind::Refinement,
-            Task::Sequence(_) => Kind::Sequence,
+            Task::Sequence(..) => Kind::Sequence,
             Task::Search(_) => Kind::Search,
         }
     }
@@ -276,20 +286,20 @@ impl Job {
             id: self.id,
             method: match &self.task {
                 Task::Refine(method, _) => *method,
-                Task::Sequence(sequence) => sequence.method,
+                Task::Sequence(sequence, _) => sequence.method,
                 Task::Search(_) => Method::LeBail,
             },
             snapshot: Arc::clone(&self.snapshot),
             step: self.control.step(),
             files: done.files.clone(),
             file_count: match &self.task {
-                Task::Sequence(sequence) => sequence.files.len(),
+                Task::Sequence(_, items) => items.len(),
                 Task::Refine(..) | Task::Search(_) => 0,
             },
             runs: done.runs.clone(),
             run_count: match &self.task {
                 Task::Search(search) => search.options.runs,
-                Task::Refine(..) | Task::Sequence(_) => 0,
+                Task::Refine(..) | Task::Sequence(..) => 0,
             },
             end: done.end.clone(),
         }

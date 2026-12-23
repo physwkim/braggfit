@@ -229,6 +229,7 @@ fn a_list_stays_with_its_data() {
     let other = reason(project.execute(Command::LoadData {
         pattern: "pattern".into(),
         path: data,
+        frame: None,
         min: None,
         max: None,
         time_of_flight: None,

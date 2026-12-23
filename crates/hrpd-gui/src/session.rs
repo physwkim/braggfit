@@ -17,7 +17,7 @@ use hrpd_project::create::New;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search, Sequence,
-    Snapshot, guarded,
+    Snapshot, azint, guarded,
 };
 use serde_json::Value;
 
@@ -629,6 +629,16 @@ impl Worker {
     fn change(&mut self, commands: Vec<Command>, caller: Caller) -> Result<Done, String> {
         let count = commands.len() as u64;
         let anew = commands.iter().any(view::makes_parameters_anew);
+        let loaded = commands.iter().filter_map(|command| match command {
+            Command::LoadData {
+                pattern,
+                path,
+                frame,
+                ..
+            } => Some((pattern.clone(), path.clone(), *frame)),
+            _ => None,
+        });
+        let loaded: Vec<_> = loaded.collect();
         let changed = self.project.change(caller, commands).map_err(words)?;
         let last = changed.revision;
         self.own.extend(last + 1 - count..=last);
@@ -636,6 +646,12 @@ impl Worker {
         if anew {
             let before = view::shown(&self.project, Some(last - count))?;
             done.notes = changed.lost_ties(&before);
+        }
+        for (pattern, path, frame) in loaded {
+            let mut patterns = changed.experiment.patterns.iter();
+            if let Some(own) = patterns.find(|own| own.name == pattern) {
+                done.notes.extend(azint::notes(&path, frame, &own.setup));
+            }
         }
         Ok(done)
     }
@@ -751,7 +767,8 @@ impl Worker {
         is_project: bool,
     ) -> Result<Done, String> {
         let search = opened.search.unwrap_or_default();
-        let (form, notes) = Form::of(search, &opened.project.snapshot());
+        let (form, mut notes) = Form::of(search, &opened.project.snapshot());
+        notes.extend(opened.notes);
         let taken = (self.project).take_over(self.caller(base), &opened.project, true);
         let revision = taken.map_err(words)?.revision;
         self.own.clear();

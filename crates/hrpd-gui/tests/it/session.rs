@@ -93,6 +93,7 @@ fn a_panic_ends_what_it_happened_in_and_nothing_else() {
             project: made.clone(),
             stages: Vec::new(),
             search: None,
+            notes: Vec::new(),
         })
     };
     let session = Session::start(folder("panic"), Arc::new(reader), || {}).unwrap();

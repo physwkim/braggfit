@@ -13,11 +13,23 @@ pub struct FileRow {
     pub chi2: Option<f64>,
     /// Why it was not accepted.
     pub reason: Option<String>,
+    /// What the files before it did not say already.
+    pub notes: Vec<String>,
+}
+
+/// What the results are of.
+pub fn what(status: &JobStatus) -> &'static str {
+    match status.files.iter().any(|file| file.item.frame.is_some()) {
+        true => "frames",
+        false => "files",
+    }
 }
 
 pub fn rows(status: &JobStatus) -> Vec<FileRow> {
     let row = |file: &FileResult| {
-        let name = file.path.file_name().unwrap_or(file.path.as_os_str());
+        let path = &file.item.path;
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let frame = file.item.frame.map(|frame| format!(" #{frame}"));
         let (accepted, fit, reason) = match &file.end {
             FileEnd::Accepted(fit) => (true, Some(fit), None),
             FileEnd::Rejected(fit) => {
@@ -28,11 +40,12 @@ pub fn rows(status: &JobStatus) -> Vec<FileRow> {
             FileEnd::Failed(reason) => (false, None, Some(reason.clone())),
         };
         FileRow {
-            name: name.to_string_lossy().into_owned(),
+            name: name.to_string_lossy().into_owned() + &frame.unwrap_or_default(),
             accepted,
             rwp_percent: fit.map(|fit| 100.0 * fit.report.factors.rwp),
             chi2: fit.map(|fit| fit.report.factors.chi2),
             reason,
+            notes: file.notes.clone(),
         }
     };
     status.files.iter().map(|file| row(file)).collect()

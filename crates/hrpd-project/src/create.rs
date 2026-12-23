@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use hrpd_engine::Weighting;
-use hrpd_io::Pattern;
+use hrpd_io::{Azint, Loaded};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -141,6 +141,8 @@ pub struct Structure {
 pub struct New {
     /// Several are refined together.
     pub patterns: Vec<PathBuf>,
+    /// Of the patterns with more than one, from 1.
+    pub frame: Option<usize>,
     pub structures: Vec<Structure>,
     pub instrument: Instrument,
     pub wavelength: Option<f64>,
@@ -172,26 +174,109 @@ fn stem(path: &Path) -> String {
 }
 
 /// What a file of data holds, for a person who chooses it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Data {
     pub points: usize,
     pub from: f64,
     pub to: f64,
     pub has_sigma: bool,
+    pub frames: usize,
+    pub told: Told,
 }
 
+/// The first frame of `path`.
 pub fn look(path: &Path) -> Result<Data, String> {
-    let data = Pattern::read(path).map_err(|error| error.to_string())?;
+    let read = Loaded::read(path, Some(1)).map_err(|error| error.to_string())?;
+    let (data, azint) = (read.pattern, read.azint);
     let end = |angle: Option<&f64>| *angle.expect("a pattern has points");
     Ok(Data {
         points: data.two_theta.len(),
         from: end(data.two_theta.first()),
         to: end(data.two_theta.last()),
         has_sigma: data.sigma.is_some(),
+        frames: azint.as_ref().map_or(1, |azint| azint.frames),
+        told: azint.as_ref().map(Told::of).unwrap_or_default(),
     })
 }
 
+/// What files of data themselves say of the experiment; those of text say nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Told {
+    pub wavelength: Option<f64>,
+    pub radiation: Option<Beam>,
+    pub polarization: Option<Polarization>,
+    pub sampling: Option<Sampling>,
+}
+
+impl Told {
+    fn of(azint: &Azint) -> Self {
+        let radiation = azint.probe.as_deref().and_then(|probe| match probe {
+            "x-ray" => Some(Beam::Xray),
+            "neutron" => Some(Beam::Neutron),
+            _ => None,
+        });
+        let corrected = azint.polarization_applied == Some(true);
+        Self {
+            wavelength: azint.wavelength,
+            radiation,
+            polarization: (corrected && radiation != Some(Beam::Neutron))
+                .then_some(Polarization::CORRECTED),
+            sampling: azint
+                .bin_width
+                .map(|bin_width| Sampling::Bins { bin_width }),
+        }
+    }
+
+    /// Only what every one of the files says, as one instrument is for them all.
+    pub fn by_all(files: impl IntoIterator<Item = Self>) -> Self {
+        fn same<T: PartialEq>(one: Option<T>, other: Option<T>) -> Option<T> {
+            if one == other { one } else { None }
+        }
+        let both = |one: Self, other: Self| Self {
+            wavelength: same(one.wavelength, other.wavelength),
+            radiation: same(one.radiation, other.radiation),
+            polarization: same(one.polarization, other.polarization),
+            sampling: same(one.sampling, other.sampling),
+        };
+        files.into_iter().reduce(both).unwrap_or_default()
+    }
+}
+
 impl New {
+    /// Takes what nobody gave from the files of data. What was taken, in words.
+    pub fn fill(&mut self) -> Vec<String> {
+        let files = self.patterns.iter();
+        let told =
+            Told::by_all(files.map(|path| look(path).map(|own| own.told).unwrap_or_default()));
+        let mut taken = Vec::new();
+        if let (None, Some(value)) = (self.wavelength, told.wavelength) {
+            self.wavelength = Some(value);
+            taken.push(format!("the wavelength, {value} Å, is from the data file"));
+        }
+        let own = &mut self.instrument;
+        if let (None, Some(value)) = (own.radiation, told.radiation) {
+            own.radiation = Some(value);
+            let word = match value {
+                Beam::Xray => "X-rays",
+                Beam::Neutron => "neutrons",
+            };
+            taken.push(format!("the radiation, {word}, is from the data file"));
+        }
+        if let (None, Some(value)) = (own.polarization, told.polarization) {
+            own.polarization = Some(value);
+            taken.push("the data file says that it is corrected for polarization".into());
+        }
+        if let (None, Some(value)) = (own.sampling, told.sampling) {
+            own.sampling = Some(value);
+            if let Sampling::Bins { bin_width } = value {
+                taken.push(format!(
+                    "the bin width, {bin_width:.5}°, is from the data file"
+                ));
+            }
+        }
+        taken
+    }
+
     /// What has to be known first.
     #[must_use]
     pub fn needed(&self) -> Vec<&'static str> {
@@ -252,7 +337,10 @@ impl New {
             .collect();
         let mut patterns = Vec::new();
         for path in &self.patterns {
-            let data = Pattern::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let fail = |error| format!("{}: {error}", path.display());
+            let count = hrpd_io::frames(path).map_err(fail)?;
+            let frame = self.frame.filter(|_| count > 1);
+            let data = Loaded::read(path, frame).map_err(fail)?.pattern;
             if data.sigma.is_none() && self.weighting.is_none() {
                 return Err(format!(
                     "{}: there is no σ in it: choose the weights",
@@ -261,7 +349,12 @@ impl New {
             }
             let weighting = self.weighting.filter(|_| data.sigma.is_none());
             patterns.push(json!({
-                "data": { "file": path, "sampling": instrument.sampling, "weighting": weighting },
+                "data": {
+                    "file": path,
+                    "frame": frame,
+                    "sampling": instrument.sampling,
+                    "weighting": weighting,
+                },
                 "instrument": read,
                 "specimen": specimen,
             }));

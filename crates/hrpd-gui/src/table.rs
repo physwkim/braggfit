@@ -283,6 +283,7 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
         Command::LoadData {
             pattern,
             path,
+            frame,
             time_of_flight,
             ..
         } => {
@@ -290,7 +291,8 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
                 Some(_) => "times of flight",
                 None => "data",
             };
-            format!("{what} of {pattern} from {}", path.display())
+            let frame = frame.map_or_else(String::new, |frame| format!(" frame {frame}"));
+            format!("{what} of {pattern} from {}{frame}", path.display())
         }
         Command::LoadEnergies { pattern, path, .. } => {
             format!("energies of {pattern} from {}", path.display())

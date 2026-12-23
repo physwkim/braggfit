@@ -19,6 +19,8 @@ use crate::model::{self, Background};
 pub struct Model {
     /// Range that new data are cut to.
     pub range: String,
+    /// Of a file with more than one, for new data.
+    frame: String,
     loads: Option<Loads>,
     bank: BankForm,
     /// The scattering angle of the detector of the energies to load.
@@ -316,6 +318,7 @@ impl Default for Model {
     fn default() -> Self {
         Self {
             range: String::new(),
+            frame: String::new(),
             loads: None,
             energies: String::new(),
             list: ListForm::default(),
@@ -420,6 +423,13 @@ impl Model {
                 let edit = edit.hint_text(hint).desired_width(150.0);
                 let response = ui.add(edit);
                 name(ui.ctx(), response.id, "range of new data");
+                if axis == Axis::Angle {
+                    let edit = egui::TextEdit::singleline(&mut self.frame);
+                    let response = ui.add(edit.hint_text("frame").desired_width(50.0));
+                    let about = "Which pattern of an NXazint1d file with more than one, from 1";
+                    let response = response.on_hover_text(about);
+                    name(ui.ctx(), response.id, "frame of new data");
+                }
             })
         });
         if matches!(axis, Axis::Angle | Axis::Number) {
@@ -464,11 +474,20 @@ impl Model {
                 // It is loaded whole, and with a list in use no range can be typed.
                 let whole = axis == Axis::Number || matches!(other, Some(Other::List { .. }));
                 let range = if whole { "" } else { &self.range };
-                Ok((other, model::range(range)?))
+                let frame = match self.frame.trim() {
+                    "" => None,
+                    _ if axis != Axis::Angle || other.is_some() => None,
+                    text => Some(
+                        text.parse()
+                            .map_err(|_| format!("frame: {text} is no number"))?,
+                    ),
+                };
+                Ok((other, frame, model::range(range)?))
             });
             requests.push(match wanted {
-                Ok((other, [min, max])) => Request::Files(Purpose::Data {
+                Ok((other, frame, [min, max])) => Request::Files(Purpose::Data {
                     pattern: member.name.clone(),
+                    frame,
                     min,
                     max,
                     other,

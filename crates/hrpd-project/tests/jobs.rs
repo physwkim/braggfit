@@ -51,6 +51,7 @@ fn sequence(files: &[PathBuf], start: Start) -> Sequence {
         method: Method::Rietveld,
         pattern: None,
         files: files.to_vec(),
+        frames: None,
         start,
         table: None,
     }
@@ -138,10 +139,10 @@ fn a_sequence_continues_after_a_failure_and_agrees_with_single_fits() {
     let table = std::fs::read_to_string(table).unwrap();
     let lines: Vec<&str> = table.lines().collect();
     assert_eq!(lines.len(), 6);
-    assert!(lines[0].starts_with("file,result,started_from,iterations,"));
+    assert!(lines[0].starts_with("file,frame,result,started_from,iterations,"));
     assert!(lines[0].contains(",g/scale,g/scale esd,"));
     let name = format!("\"{}\"", files[0].display());
-    assert!(lines[1].starts_with(&format!("{name},accepted,snapshot,")));
+    assert!(lines[1].starts_with(&format!("{name},,accepted,snapshot,")));
     assert!(lines[5].contains(&format!(",accepted,\"{}\",", files[1].display())));
     assert!(lines[4].contains(",failed,"));
     // Outside the quotes, every line has the commas of the header.
@@ -404,7 +405,7 @@ fn a_sequence_gets_through_extreme_data() {
         assert_eq!(status.files.len(), files.len());
         for result in &status.files {
             if let FileEnd::Failed(message) = &result.end {
-                let path = result.path.display();
+                let path = result.item.path.display();
                 assert!(!message.contains("panicked"), "{path}: {message}");
             }
         }

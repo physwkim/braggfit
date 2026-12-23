@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use egui::{ComboBox, Grid, ScrollArea, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
-use hrpd_project::{End, Method, Sequence as Order, Start};
+use hrpd_project::{End, Frames, Method, Sequence as Order, Start};
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
 use super::desk::{Desk, colored, long_name, name};
@@ -14,7 +14,11 @@ use crate::session::{Action, Subject};
 use crate::table;
 
 pub struct Sequence {
-    pub files: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    /// In the files together.
+    patterns: usize,
+    /// Of each file with more than one, as [`Frames`] reads them.
+    frames: String,
     pub pattern: Option<String>,
     pub method: Method,
     pub start: Start,
@@ -31,6 +35,8 @@ impl Sequence {
         trend.set_graph_x_label("file");
         Self {
             files: Vec::new(),
+            patterns: 0,
+            frames: String::new(),
             pattern: None,
             method: Method::Rietveld,
             start: Start::Last,
@@ -38,6 +44,21 @@ impl Sequence {
             parameter: None,
             trend,
             drawn: None,
+        }
+    }
+
+    pub fn set_files(&mut self, files: Vec<PathBuf>) {
+        // One that cannot be read fails in its turn.
+        let counts = files.iter().map(|path| hrpd_io::frames(path).unwrap_or(1));
+        self.patterns = counts.sum();
+        self.files = files;
+    }
+
+    fn chosen_frames(&self) -> Result<Option<Frames>, String> {
+        match self.frames.trim() {
+            _ if self.patterns == self.files.len() => Ok(None),
+            "" => Ok(None),
+            text => text.parse().map(Some),
         }
     }
 
@@ -73,6 +94,18 @@ impl Sequence {
                         .on_hover_text(list.join("\n"));
                 });
                 ui.end_row();
+                if self.patterns > self.files.len() {
+                    ui.label("Frames");
+                    ui.horizontal(|ui| {
+                        let edit = egui::TextEdit::singleline(&mut self.frames);
+                        let edit = edit.hint_text("all, or 1 to 500 by 10");
+                        let response = ui.add(edit.desired_width(150.0));
+                        name(ui.ctx(), response.id, "frames of the series");
+                        let count = format!("of {}", self.patterns);
+                        ui.label(colored(count, desk.colors.muted));
+                    });
+                    ui.end_row();
+                }
                 if patterns.len() > 1 {
                     ui.label("In place of");
                     let chosen = self.pattern.clone().unwrap_or_default();
@@ -118,15 +151,21 @@ impl Sequence {
                 });
                 ui.end_row();
             });
-        let ready = desk.view.running().is_none() && !self.files.is_empty();
-        if ui
-            .add_enabled(ready, egui::Button::new("Refine all files"))
-            .clicked()
-        {
+        let frames = self.chosen_frames();
+        if let Err(reason) = &frames {
+            ui.label(colored(format!("⚠ {reason}"), desk.colors.critical));
+        }
+        let ready = desk.view.running().is_none() && !self.files.is_empty() && frames.is_ok();
+        if let (true, Ok(frames)) = (
+            ui.add_enabled(ready, egui::Button::new("Refine all files"))
+                .clicked(),
+            frames,
+        ) {
             let order = Order {
                 method: self.method,
                 pattern: self.pattern.clone(),
                 files: self.files.clone(),
+                frames,
                 start: self.start,
                 table: self.table.clone(),
             };
@@ -144,9 +183,10 @@ impl Sequence {
         let rows = runs::rows(job);
         let accepted = rows.iter().filter(|row| row.accepted).count();
         let done = format!(
-            "{} of {} files, {accepted} accepted",
+            "{} of {} {}, {accepted} accepted",
             rows.len(),
-            job.file_count
+            job.file_count,
+            runs::what(job)
         );
         match &job.end {
             Some(End::Sequence {
@@ -230,6 +270,11 @@ impl Sequence {
                             let text = colored(format!("⚠ {reason}"), desk.colors.critical);
                             ui.add(egui::Label::new(text).truncate())
                                 .on_hover_text(reason);
+                        } else if !row.notes.is_empty() {
+                            let notes = row.notes.join("\n");
+                            let text = colored(notes.replace('\n', "; "), desk.colors.notice);
+                            ui.add(egui::Label::new(text).truncate())
+                                .on_hover_text(notes);
                         }
                     });
                 });

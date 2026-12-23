@@ -1823,6 +1823,7 @@ dependencies = [
  "hrpd-mcp",
  "hrpd-pcr",
  "hrpd-project",
+ "rust-hdf5",
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
@@ -1868,6 +1869,7 @@ dependencies = [
  "pollster 0.4.0",
  "rfd",
  "rsplot",
+ "rust-hdf5",
  "serde",
  "serde_json",
 ]
@@ -1876,6 +1878,7 @@ dependencies = [
 name = "hrpd-io"
 version = "0.1.0"
 dependencies = [
+ "rust-hdf5",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -1909,6 +1912,7 @@ dependencies = [
  "phasesmith-crystallography",
  "phasesmith-io",
  "rmcp",
+ "rust-hdf5",
  "serde",
  "serde_json",
  "subtle",

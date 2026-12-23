@@ -1,5 +1,6 @@
 //! One model refined against file after file.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write as _;
@@ -7,14 +8,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hrpd_engine::{Control, EngineError, Experiment, Outcome, Params, RFactors, State, Status};
-use hrpd_io::Pattern;
+use hrpd_io::Loaded;
 use serde::{Deserialize, Serialize};
 
+use crate::azint::{self, Frames, Item};
 use crate::guard::guarded;
 use crate::job::End;
 use crate::nexus::{self, Data, Group};
 use crate::{
-    Method, ProjectError, Report, Snapshot, UNEXPLAINED, container, refined, results, units,
+    Method, ProjectError, Report, Snapshot, UNEXPLAINED, container, is_of_bank, refined, results,
+    units,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -25,8 +28,12 @@ pub struct Sequence {
     pub pattern: Option<String>,
     /// Each is cut to the range of the data it replaces.
     pub files: Vec<PathBuf>,
+    /// Of files with more than one frame, each frame being a pattern as if it had its own file;
+    /// `None`: all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<Frames>,
     pub start: Start,
-    /// CSV file with a line for each file, written as soon as this is done. At the end the same
+    /// CSV file with a line for each pattern, written as soon as this is done. At the end the same
     /// goes into an HDF5 file at [`Sequence::beside`].
     pub table: Option<PathBuf>,
 }
@@ -43,10 +50,12 @@ pub enum Start {
 
 #[derive(Clone, Debug)]
 pub struct FileResult {
-    pub path: PathBuf,
-    /// Position of the file whose result it started from; `None`: the snapshot.
+    pub item: Item,
+    /// Position of the pattern whose result it started from; `None`: the snapshot.
     pub start: Option<usize>,
     pub end: FileEnd,
+    /// What the file says that a person has to know, unless the results before this one have it.
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -84,10 +93,14 @@ impl Sequence {
         }
     }
 
-    pub(crate) fn check(&self, snapshot: &Snapshot) -> Result<(), ProjectError> {
+    pub(crate) fn check(&self, items: &[Item], snapshot: &Snapshot) -> Result<(), ProjectError> {
         self.member(&snapshot.experiment)?;
         if self.files.is_empty() {
             return Err(ProjectError::Refused("a sequence needs files".into()));
+        }
+        if items.is_empty() {
+            let reason = "the files have none of the chosen frames";
+            return Err(ProjectError::Refused(reason.into()));
         }
         if let Some(table) = &self.table {
             let refuse = |path: &Path, reason: &str| {
@@ -113,6 +126,7 @@ impl Sequence {
 
     pub(crate) fn run(
         &self,
+        items: &[Item],
         snapshot: &Snapshot,
         control: &Control,
         fit: impl Fn(&Snapshot) -> Result<Outcome, EngineError>,
@@ -129,9 +143,9 @@ impl Sequence {
                 Err(error) => return End::Failed(error.to_string()),
             }
         }
-        let cancelled = self.each(snapshot, member, control, fit, |result| {
+        let cancelled = self.each(items, snapshot, member, control, fit, |result| {
             if let Some(table) = &mut table {
-                table.add(&result, &self.files);
+                table.add(&result, items);
             }
             report(result);
         });
@@ -144,6 +158,7 @@ impl Sequence {
     /// Whether it was cancelled.
     fn each(
         &self,
+        items: &[Item],
         snapshot: &Snapshot,
         member: usize,
         control: &Control,
@@ -151,7 +166,8 @@ impl Sequence {
         mut report: impl FnMut(FileResult),
     ) -> bool {
         let mut last: Option<(usize, Snapshot)> = None;
-        for (index, path) in self.files.iter().enumerate() {
+        let mut said = BTreeSet::new();
+        for (index, item) in items.iter().enumerate() {
             if control.is_cancelled() {
                 return true;
             }
@@ -159,8 +175,10 @@ impl Sequence {
                 (Some((position, from)), Start::Last) => (Some(*position), from),
                 _ => (None, snapshot),
             };
+            let mut notes = Vec::new();
             let result = guarded::<_, String>(|| {
-                let from = with_data(from, member, path)?;
+                let (from, own) = with_data(from, member, item)?;
+                notes = own;
                 let outcome = fit(&from).map_err(|error| error.to_string())?;
                 Ok((from, outcome))
             });
@@ -183,10 +201,12 @@ impl Sequence {
                     }
                 }
             };
+            notes.retain(|note| said.insert(note.clone()));
             let result = FileResult {
-                path: path.clone(),
+                item: item.clone(),
                 start,
                 end,
+                notes,
             };
             report(result);
         }
@@ -194,21 +214,31 @@ impl Sequence {
     }
 }
 
-fn with_data(from: &Snapshot, member: usize, path: &Path) -> Result<Snapshot, String> {
-    let read = Pattern::read(path).map_err(|error| error.to_string())?;
+fn with_data(
+    from: &Snapshot,
+    member: usize,
+    item: &Item,
+) -> Result<(Snapshot, Vec<String>), String> {
+    let read = Loaded::read(&item.path, item.frame).map_err(|error| error.to_string())?;
+    let setup = &from.experiment.patterns[member].setup;
+    if read.azint.is_some() && is_of_bank(setup) {
+        return Err("the file is of angles, and the pattern is that of a detector bank".into());
+    }
     let mut next = from.clone();
     let pattern = &from.experiment.patterns[member].name;
     let x = &from.measured(pattern).expect("a pattern of it").two_theta;
     // Half a step more, so that a grid moved by less than that keeps its number of points.
     let (first, last) = (0.5 * (x[1] - x[0]), 0.5 * (x[x.len() - 1] - x[x.len() - 2]));
-    let data = read.window(x[0] - first, x[x.len() - 1] + last);
+    let data = read.pattern.window(x[0] - first, x[x.len() - 1] + last);
     if data.two_theta.len() < 2 {
         return Err("no data in the range of the pattern".into());
     }
     let regions = from.excluded(pattern).to_vec();
     next.observe(pattern, Arc::new(data), regions)
         .map_err(|error| error.to_string())?;
-    Ok(next)
+    let setup = &next.experiment.patterns[member].setup;
+    let notes = read.azint.map(|azint| azint::all(&azint, setup));
+    Ok((next, notes.unwrap_or_default()))
 }
 
 /// The entry of the HDF5 file.
@@ -232,6 +262,7 @@ struct Table {
 /// What became of one file.
 struct Row {
     file: String,
+    frame: Option<usize>,
     result: &'static str,
     started_from: String,
     /// The number of iterations and the R values.
@@ -257,6 +288,7 @@ impl Table {
         }
         let mut names: Vec<String> = [
             "file",
+            "frame",
             "result",
             "started_from",
             "iterations",
@@ -305,8 +337,8 @@ impl Table {
         written.map_err(ProjectError::io(&self.path))
     }
 
-    fn add(&mut self, result: &FileResult, files: &[PathBuf]) {
-        let row = self.row(result, files);
+    fn add(&mut self, result: &FileResult, items: &[Item]) {
+        let row = self.row(result, items);
         if self.broken.is_none() {
             let written = self.line(&row.fields());
             self.broken = written.err().map(|error| error.to_string());
@@ -314,7 +346,7 @@ impl Table {
         self.done.push(row);
     }
 
-    fn row(&self, result: &FileResult, files: &[PathBuf]) -> Row {
+    fn row(&self, result: &FileResult, items: &[Item]) -> Row {
         let (kind, fit, message) = match &result.end {
             FileEnd::Accepted(fit) => ("accepted", Some(fit), String::new()),
             FileEnd::Rejected(fit) => {
@@ -340,11 +372,12 @@ impl Table {
             Some((found.value, found.esd))
         });
         Row {
-            file: result.path.display().to_string(),
+            file: result.item.path.display().to_string(),
+            frame: result.item.frame,
             result: kind,
             started_from: result
                 .start
-                .map_or_else(|| "snapshot".into(), |i| files[i].display().to_string()),
+                .map_or_else(|| "snapshot".into(), |i| items[i].to_string()),
             fit: report.map(|report| (report.iterations, report.factors)),
             values: values.chain(fractions).collect(),
             message,
@@ -422,8 +455,17 @@ impl Table {
         entry.add(data);
 
         let mut files = Group::new("files", "NXcollection");
-        files.attribute("description", "one line for each file in every column");
+        files.attribute(
+            "description",
+            "one line for each file, or frame of one, in every column",
+        );
         files.field("file", texts(|row| &row.file));
+        let about = "of a file with more than one, from 1".into();
+        files.described(
+            "frame",
+            numbers(&|row| Some(row.frame? as f64)),
+            vec![("description", about)],
+        );
         files.field("result", texts(|row| row.result));
         files.field("started_from", texts(|row| &row.started_from));
         files.field("message", texts(|row| &row.message));
@@ -446,6 +488,8 @@ impl Row {
     fn fields(&self) -> Vec<String> {
         let mut fields = vec![
             self.file.clone(),
+            self.frame
+                .map_or_else(String::new, |frame| frame.to_string()),
             self.result.to_owned(),
             self.started_from.clone(),
         ];
@@ -485,11 +529,13 @@ mod tests {
             method: Method::Rietveld,
             pattern: Some(snapshot.experiment.patterns[0].name.clone()),
             files: vec![file.clone(); 2],
+            frames: None,
             start: Start::Last,
             table: None,
         };
         let messages = RefCell::new(Vec::new());
         let end = sequence.run(
+            &azint::items(&sequence.files, None),
             &snapshot,
             &Control::default(),
             |_| match messages.borrow().len() {

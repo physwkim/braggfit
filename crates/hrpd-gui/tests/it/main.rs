@@ -1,3 +1,4 @@
+mod azint;
 mod common;
 mod create;
 mod energies;
@@ -16,3 +17,6 @@ mod steps;
 mod strip;
 mod times;
 mod window;
+
+#[path = "../../../hrpd-io/tests/support/nxazint.rs"]
+mod nxazint;

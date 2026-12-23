@@ -12,8 +12,8 @@ use hrpd_project::create::{Instrument, New, Structure};
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::units::NOTE;
 use hrpd_project::{
-    Author, Caller, Command, Method, Project, ProjectError, Reply, Sequence, Snapshot, Start,
-    forms, guarded,
+    Author, Caller, Command, Frames, Method, Project, ProjectError, Reply, Sequence, Snapshot,
+    Start, azint, forms, guarded,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -39,11 +39,15 @@ use crate::{Created, Opened, Server, Source, create, read_pcr};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewProject {
-    /// Files of 2theta, intensity and optional sigma. Several are refined together; a series of
-    /// measurements that are fitted one by one is for run_sequence.
+    /// Files of 2theta, intensity and optional sigma, or of an area detector (NXazint1d, HDF5).
+    /// Several are refined together; a series of measurements that are fitted one by one is for
+    /// run_sequence.
     patterns: Vec<PathBuf>,
+    /// The frame of the NXazint1d files with more than one, from 1; run_sequence does the others.
+    frame: Option<usize>,
     structures: Vec<CifFile>,
-    /// Angstrom.
+    /// Angstrom. An NXazint1d file has its own; it, the radiation, the bin width and whether the
+    /// data are corrected for polarization are then taken from the file where nobody gave them.
     wavelength: Option<f64>,
     /// The values of the instrument, unless they come from `instrument_file`.
     instrument: Option<InstrumentValues>,
@@ -170,8 +174,11 @@ struct LoadData {
     base_revision: u64,
     /// Text with the columns 2θ in degrees (for a time-of-flight pattern the time in µs, for an
     /// energy-dispersive one the energy in keV), intensity and, if known, its standard
-    /// uncertainty; or a list of intensities as `intensity_list` says.
+    /// uncertainty; or an NXazint1d file (HDF5) of an area detector, whose q is converted into 2θ
+    /// with its own wavelength; or a list of intensities as `intensity_list` says.
     path: PathBuf,
+    /// Of an NXazint1d file with more than one, from 1.
+    frame: Option<usize>,
     /// The pattern whose data these replace; not needed when there is only one.
     pattern: Option<String>,
     /// Leaves out the points below this 2θ, time or energy.
@@ -756,6 +763,9 @@ struct RunSequence {
     method: MethodName,
     /// The data files, in order.
     files: Vec<PathBuf>,
+    /// Of each NXazint1d file with more than one frame: "all" (the default), "3", "2 to 9" or
+    /// "1 to 500 by 10". Each frame is fitted like a file.
+    frames: Option<String>,
     /// The pattern whose data they replace; not needed when there is only one.
     pattern: Option<String>,
     /// Where each file starts: at the result of the last accepted one, or at the current values.
@@ -1221,6 +1231,7 @@ impl Server {
             })?;
             answer(&Changed {
                 stages: open_stages(&opened),
+                notes: opened.notes,
                 search: opened.search.map(search::arguments),
                 ..Changed::of(&snapshot)
             })
@@ -1251,15 +1262,23 @@ impl Server {
                 path: folders.input(&own.path),
                 name: own.name,
             });
-            let new = New {
+            let own = instrument.clone();
+            let mut new = New {
                 patterns: asked.patterns.iter().map(|p| folders.input(p)).collect(),
+                frame: asked.frame,
                 structures: structures.collect(),
                 instrument,
                 wavelength: asked.wavelength,
                 weighting: asked.weighting.map(Weighting::from),
                 mu_per_cm: asked.mu_per_cm,
             };
-            let Created { opened, mut notes } = create(&new, &server.reader)?;
+            let mut notes = new.fill();
+            let Created {
+                opened,
+                notes: more,
+            } = create(&new, &server.reader)?;
+            notes.extend(more);
+            notes.extend(opened.notes.iter().cloned());
             let place = || {
                 server.put(&opened, asked.base_revision, |project, caller| {
                     project.take_over(caller, &opened.project, asked.discard_unsaved)
@@ -1269,7 +1288,7 @@ impl Server {
                 None => place()?,
                 Some(path) => {
                     let (path, snapshot) = folders.write(path, |path| {
-                        std::fs::write(path, new.instrument.text())
+                        std::fs::write(path, own.text())
                             .map_err(|e| format!("{}: {e}", path.display()))?;
                         place()
                     })?;
@@ -1297,6 +1316,9 @@ impl Server {
             if let Some(list) = asked.intensity_list {
                 if asked.time_of_flight.is_some() || asked.energy_dispersive.is_some() {
                     return Err("a list of intensities has no detector".into());
+                }
+                if asked.frame.is_some() {
+                    return Err("a list of intensities has no frames".into());
                 }
                 if asked.min.is_some() || asked.max.is_some() {
                     return Err(
@@ -1328,8 +1350,12 @@ impl Server {
                 .and_then(|read| read.into_iter().next());
             let pattern = pattern_name(&snapshot, asked.pattern.as_deref())?;
             let path = server.folders.input(&asked.path);
+            let (at, read) = (pattern.clone(), path.clone());
             let (min, max) = (asked.min, asked.max);
             let command = match detector {
+                Some(TermSpec::EnergyDispersive(_)) if asked.frame.is_some() => {
+                    return Err("`frame` is for an NXazint1d file, which has angles".into());
+                }
                 Some(TermSpec::EnergyDispersive(detector)) => Command::LoadEnergies {
                     pattern,
                     path,
@@ -1340,6 +1366,7 @@ impl Server {
                 detector => Command::LoadData {
                     pattern,
                     path,
+                    frame: asked.frame,
                     min,
                     max,
                     time_of_flight: match detector {
@@ -1348,7 +1375,20 @@ impl Server {
                     },
                 },
             };
-            server.change(asked.base_revision, command)
+            let angles = matches!(command, Command::LoadData { .. });
+            let project = server.project()?;
+            let made = project.change(caller(asked.base_revision), vec![command]);
+            let snapshot = made.map_err(words)?;
+            let mut patterns = snapshot.experiment.patterns.iter();
+            let own = patterns.find(|own| own.name == at);
+            let notes = match own {
+                Some(own) if angles => azint::notes(&read, asked.frame, &own.setup),
+                _ => Vec::new(),
+            };
+            answer(&Changed {
+                notes,
+                ..Changed::of(&snapshot)
+            })
         })
         .await
     }
@@ -1998,7 +2038,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Refine the current model against one data file after another and return the job number at once. The project stays as it is; job_status has the results."
+        description = "Refine the current model against one data file after another, or the frames of an NXazint1d file, and return the job number at once. The project stays as it is; job_status has the results."
     )]
     async fn run_sequence(
         &self,
@@ -2006,11 +2046,13 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let files = asked.files.iter().map(|path| server.folders.input(path));
+            let frames: Option<Frames> = asked.frames.as_deref().map(str::parse).transpose()?;
             let sequence = |table: Option<PathBuf>| {
                 Command::Sequence(Sequence {
                     method: asked.method.into(),
                     pattern: asked.pattern.clone(),
                     files: files.clone().collect(),
+                    frames,
                     start: match asked.start {
                         StartName::Last => Start::Last,
                         StartName::Initial => Start::Initial,
