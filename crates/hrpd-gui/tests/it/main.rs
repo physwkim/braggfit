@@ -1,7 +1,10 @@
 mod azint;
+#[path = "../../../hrpd-index/tests/support/pattern.rs"]
+mod cell;
 mod common;
 mod create;
 mod energies;
+mod index;
 #[path = "../../../hrpd-mcp/tests/list/mod.rs"]
 mod list;
 mod lists;

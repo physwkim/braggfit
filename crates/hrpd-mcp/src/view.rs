@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub use crate::bodies::{Centre, Form, Gathered, bodies, body, examples as example_bodies};
+use crate::cells;
 use crate::cif;
 pub use crate::cif::{operation_text, with_esd};
 pub use crate::curves::{
@@ -492,7 +493,9 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         Some(End::Sequence { .. }) => Err(format!(
             "job {id} is a sequence: say which `file`, or see job_status"
         )),
-        Some(End::Search { .. }) => Err(format!("job {id} is a search: see job_status")),
+        Some(End::Search { .. } | End::Index { .. }) => {
+            Err(format!("job {id} is a search: see job_status"))
+        }
         Some(End::Refined { outcome, committed }) => {
             let (mut judged, curves) = of_fit(&status.snapshot, status.method, outcome);
             judged.job = Some(id);
@@ -806,7 +809,7 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
                 json!("no snapshot was made: see get_result"),
             ),
         },
-        Some(End::Search { cancelled, .. }) => {
+        Some(End::Search { cancelled, .. } | End::Index { cancelled, .. }) => {
             (if *cancelled { "cancelled" } else { "done" }, Value::Null)
         }
         Some(End::Sequence { cancelled, table }) => (
@@ -837,8 +840,10 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
         value["file_count"] = json!(status.file_count);
         value["files"] = json!(files);
     }
-    if status.run_count > 0 {
-        search::progress(status, &mut value);
+    match status.kind {
+        Kind::Search => search::progress(status, &mut value),
+        Kind::Index => cells::progress(status, &mut value),
+        Kind::Refinement | Kind::Sequence => {}
     }
     value
 }

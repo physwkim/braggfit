@@ -1,0 +1,180 @@
+//! The cell of an unknown phase, from the places of the peaks of a pattern.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use hrpd_engine::Control;
+pub use hrpd_index::{Assigned, Cell, Lattice, Method, Options, Stage, System};
+use hrpd_index::{IndexError, Line};
+use serde::{Deserialize, Serialize};
+
+use crate::axis::Axis;
+use crate::{ProjectError, Snapshot, peaks};
+
+/// What [`crate::Command::Index`] looks for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Index {
+    /// Whose list of peaks it is; the only one if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub options: Options,
+    /// 0 for all processors.
+    #[serde(default)]
+    pub threads: usize,
+    /// After which the search ends with what it has; 0 for no limit, [`Index::MINUTES`] if left
+    /// out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<f64>,
+}
+
+/// What a search for the cell found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub pattern: String,
+    /// The best first.
+    pub cells: Vec<Cell>,
+    /// How many of the first peaks in use the cells had to explain.
+    pub lines: usize,
+    /// The minutes after which the search ended before all was tried.
+    pub ended_after: Option<f64>,
+}
+
+/// Below it a cell is not to be relied on (de Wolff, J. Appl. Cryst. 1 (1968) 108).
+const TRUSTED: f64 = 10.0;
+/// A second cell this near to the first in rank may as well be the right one.
+const RIVAL: f64 = 0.7;
+
+impl Found {
+    /// What speaks against the best cell.
+    #[must_use]
+    pub fn doubts(&self) -> Vec<String> {
+        let mut doubts = Vec::new();
+        if let Some(minutes) = self.ended_after {
+            doubts.push(format!(
+                "the search ended after {minutes} min, before all was tried: allow more time, or \
+                 name fewer crystal systems"
+            ));
+        }
+        let Some(best) = self.cells.first() else {
+            doubts.push(
+                "no cell explains the peaks: leave out those that may be of another phase, allow \
+                 more lines left over, or a larger volume"
+                    .into(),
+            );
+            return doubts;
+        };
+        if best.m < TRUSTED {
+            doubts.push(format!(
+                "M({}) of the best cell is {:.1}: below {TRUSTED} a cell is often wrong",
+                best.explained, best.m
+            ));
+        }
+        if self.lines < 15 {
+            doubts.push(format!(
+                "it rests on {} peaks only: 20 make sure of a cell",
+                self.lines
+            ));
+        }
+        let rival = self.cells.get(1).filter(|c| c.rank > RIVAL * best.rank);
+        if rival.is_some() {
+            doubts.push("the second cell explains the peaks about as well".into());
+        }
+        doubts
+    }
+}
+
+impl Index {
+    /// Of a search that says nothing about its time.
+    pub const MINUTES: f64 = 5.0;
+
+    fn pattern<'a>(&'a self, snapshot: &'a Snapshot) -> Result<&'a str, String> {
+        let patterns = &snapshot.experiment.patterns;
+        match (&self.pattern, &patterns[..]) {
+            (Some(name), all) if all.iter().any(|own| own.name == *name) => Ok(name),
+            (Some(name), _) => Err(format!("there is no pattern {name}")),
+            (None, [only]) => Ok(&only.name),
+            (None, _) => Err("say of which pattern the peaks are".into()),
+        }
+    }
+
+    /// The peaks in use, for the search.
+    fn lines(&self, snapshot: &Snapshot) -> Result<Vec<Line>, String> {
+        let pattern = self.pattern(snapshot)?;
+        let mut patterns = snapshot.experiment.patterns.iter();
+        let member = patterns.find(|own| own.name == pattern);
+        let angles = member.is_some_and(|own| Axis::of(&own.setup) == Axis::Angle);
+        let places = peaks::places(snapshot, pattern)?;
+        let used = snapshot.peaks(pattern).iter().filter(|own| own.used);
+        let line = |own: &peaks::Listed| {
+            let at = own.peak.at;
+            let q = |at: f64| Some(places.spacing(places.unshifted(at))?.powi(-2));
+            let step = 0.1 * own.peak.fwhm;
+            let line = || {
+                Some(Line {
+                    place: at,
+                    q: q(at)?,
+                    slope: (q(at + step)? - q(at - step)?) / (2.0 * step),
+                    tolerance: own.peak.tolerance(angles),
+                })
+            };
+            line().ok_or_else(|| format!("{pattern}: the peak at {at} has no spacing"))
+        };
+        used.map(line).collect()
+    }
+
+    pub(crate) fn check(&self, snapshot: &Snapshot) -> Result<(), ProjectError> {
+        let check = || {
+            let words = |error: IndexError| error.to_string();
+            self.options.check().map_err(words)?;
+            if (self.minutes).is_some_and(|own| !(own >= 0.0 && own.is_finite())) {
+                return Err("the minutes are a number from 0, which is no limit".into());
+            }
+            let count = self.lines(snapshot)?.len();
+            if count < Options::LEAST_LINES {
+                return Err(format!(
+                    "a cell needs {} peaks at least, and the list has {count} in use: find or add \
+                     some",
+                    Options::LEAST_LINES
+                ));
+            }
+            Ok(())
+        };
+        check().map_err(ProjectError::Refused)
+    }
+
+    /// Whether it was cancelled, and what it had found by then.
+    pub(crate) fn run(
+        &self,
+        snapshot: &Snapshot,
+        control: &Control,
+        told: &mut dyn FnMut(Stage),
+    ) -> Result<(bool, Arc<Found>), String> {
+        let lines = self.lines(snapshot)?;
+        let threads = match self.threads {
+            0 => std::thread::available_parallelism().map_or(1, usize::from),
+            threads => threads,
+        };
+        let minutes = self.minutes.unwrap_or(Self::MINUTES);
+        let start = Instant::now();
+        let ended = AtomicBool::new(false);
+        let stop = || {
+            let late = minutes > 0.0 && start.elapsed().as_secs_f64() > 60.0 * minutes;
+            if late {
+                ended.store(true, Ordering::Relaxed);
+            }
+            late || control.is_cancelled()
+        };
+        let cells = hrpd_index::index(&lines, &self.options, threads, told, &stop)
+            .map_err(|error| error.to_string())?;
+        let found = Found {
+            pattern: self.pattern(snapshot)?.to_owned(),
+            cells,
+            lines: lines.len().min(self.options.lines),
+            ended_after: ended.into_inner().then_some(minutes),
+        };
+        Ok((control.is_cancelled(), Arc::new(found)))
+    }
+}
