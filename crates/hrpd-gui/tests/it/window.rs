@@ -1001,6 +1001,8 @@ fn files_come_in_and_go_out() {
         ("Report…", "out.txt"),
         ("Correlation matrix…", "correlations.txt"),
         ("Curves of pattern…", "curves.txt"),
+        ("Reflections of pattern…", "reflections.txt"),
+        ("Reflections of pattern…", "reflections.cif"),
         ("Data of pattern…", "out.xye"),
         ("CIF of g in pattern…", "out.cif"),
     ] {

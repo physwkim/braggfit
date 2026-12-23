@@ -23,6 +23,7 @@ pub mod moments;
 mod nexus;
 pub mod notes;
 pub mod numbers;
+mod reflections;
 mod results;
 pub mod search;
 mod sequence;
@@ -55,6 +56,7 @@ pub use file::{VERSION, is_project};
 pub use guard::{Panicked, guarded};
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
+pub use reflections::{Listed, Reflections};
 pub use search::{Search, Solved};
 pub use sequence::{
     FileEnd, FileFit, FileResult, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
@@ -529,6 +531,11 @@ pub enum Command {
     Calculate {
         revision: Option<u64>,
     },
+    /// The reflections of the current snapshot, or of an earlier one, with what the data say of
+    /// each.
+    Reflections {
+        revision: Option<u64>,
+    },
     /// The pattern `file`, from 1, of the sequence `id`, as if it had been refined alone. Reads its
     /// data again.
     OpenFile {
@@ -582,6 +589,11 @@ pub enum Reply {
     Calculated {
         snapshot: Arc<Snapshot>,
         patterns: Vec<Calculation>,
+    },
+    Reflections {
+        snapshot: Arc<Snapshot>,
+        /// By pattern.
+        patterns: Vec<Reflections>,
     },
     Opened {
         opened: Opened,
@@ -1045,6 +1057,11 @@ impl Project {
                     snapshot.extracted(),
                 )?;
                 Ok(Reply::Calculated { snapshot, patterns })
+            }
+            Command::Reflections { revision } => {
+                let snapshot = self.owned().at(revision)?;
+                let patterns = reflections::listed(&snapshot)?;
+                Ok(Reply::Reflections { snapshot, patterns })
             }
             Command::OpenFile { id, file } => {
                 let job = Arc::clone(self.owned().job(id)?);

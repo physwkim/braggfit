@@ -32,6 +32,7 @@ use crate::correlation::{self, Correlations};
 use crate::magnetic;
 use crate::modulated;
 use crate::plot::{Format, Plot, picture};
+use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::view::{
@@ -619,6 +620,23 @@ struct AskedCorrelations {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct AskedReflections {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// All if left out.
+    phase: Option<String>,
+    /// From this position, in the units of the pattern.
+    min: Option<f64>,
+    /// Up to this position.
+    max: Option<f64>,
+    /// At most this many, from the lowest position on; 50 if left out.
+    most: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Geometry {
     /// The current snapshot if left out.
     revision: Option<u64>,
@@ -898,9 +916,9 @@ struct Export {
     path: PathBuf,
     /// Of this snapshot instead of the current one; not for a project, which has its history.
     revision: Option<u64>,
-    /// For cif; not needed when there is only one.
+    /// For cif, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
-    /// For cif, xye and curves; not needed when there is only one.
+    /// For cif, xye, curves and reflections; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
     plot: Option<Plot>,
@@ -923,6 +941,9 @@ enum Kind {
     Report,
     /// The whole correlation matrix of the refined parameters.
     Correlations,
+    /// The reflections with d, position, F² observed and calculated, width, apparent size and
+    /// strain; the path ends in .cif for a CIF, else it is a table.
+    Reflections,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
     /// tree, or .json).
     Project,
@@ -1335,6 +1356,11 @@ impl Server {
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
             Kind::Report => report_text(&project, asked.revision)?,
             Kind::Correlations => Correlations::of(&snapshot)?.text(),
+            Kind::Reflections => {
+                let phase = asked.phase.as_deref();
+                let found = reflections::reflections(&project, asked.revision, pattern, phase)?;
+                reflections::file_text(&found, &asked.path)
+            }
         };
         let path = self.folders.write_text(&asked.path, &text)?;
         answer(&json!({ "path": path, "revision": snapshot.revision }))
@@ -2194,6 +2220,38 @@ impl Server {
                 told["matrix"] = json!(found.matrix);
             }
             answer(&told)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The reflections of a snapshot in the order of their positions: indices, d, position, width, |F|² observed and calculated, and the size and strain that the refined widths stand for. For a reflection that overlaps with others the observed value leans on the model. `count` is how many there are in the range; export writes all to a file.",
+        annotations(read_only_hint = true)
+    )]
+    async fn reflections(
+        &self,
+        Parameters(asked): Parameters<AskedReflections>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
+            let found = reflections::reflections(&project, asked.revision, pattern, phase)?;
+            let (min, max) = (
+                asked.min.unwrap_or(f64::NEG_INFINITY),
+                asked.max.unwrap_or(f64::INFINITY),
+            );
+            let inside = found.list.iter();
+            let inside: Vec<_> = inside
+                .filter(|own| (min..=max).contains(&own.position))
+                .collect();
+            let shown = inside.iter().take(asked.most.unwrap_or(50));
+            let shown = shown.map(|own| reflections::shown(found.axis, own));
+            answer(&json!({
+                "pattern": found.pattern,
+                "count": inside.len(),
+                "reflections": shown.collect::<Vec<_>>(),
+                "about": reflections::ABOUT,
+            }))
         })
         .await
     }

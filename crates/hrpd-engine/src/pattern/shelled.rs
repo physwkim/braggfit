@@ -61,6 +61,9 @@ impl Model<'_> {
     }
 
     /// The columns are those of [`P1ParameterLayout`], by the tensors and by the shells.
+    /// With the first one the real parts of the scattering factors alone make: the mean of F(hkl)
+    /// and the conjugate of F(-h-k-l), which is the Fourier coefficient of the density. This is for
+    /// phases without shells as well.
     pub(super) fn shelled(
         &self,
         p: usize,
@@ -69,7 +72,7 @@ impl Model<'_> {
         atoms: &Atoms,
         scattering: &ScatteringBatch,
         mates_apart: bool,
-    ) -> Result<Structure, EngineError> {
+    ) -> Result<(Structure, Vec<[f64; 2]>), EngineError> {
         let phase = &self.phases[p];
         let cell = self.cell(p, params)?;
         let metric = Metric::new(cell);
@@ -201,19 +204,22 @@ impl Model<'_> {
             (
                 multiplicity * product(sums, sums),
                 slopes.collect::<Vec<_>>(),
+                [sums[0].re, sums[0].im],
             )
         });
         let taken = |range: std::ops::Range<usize>| -> Vec<f64> {
-            let by_column = range.flat_map(|c| rows.iter().map(move |(_, row)| row[c]));
+            let by_column = range.flat_map(|c| rows.iter().map(move |(_, row, _)| row[c]));
             by_column.collect()
         };
         let anisotropic = phase.sites.iter().any(|site| site.tensors.is_some());
-        Ok(Structure {
-            intensity: rows.iter().map(|(intensity, _)| *intensity).collect(),
+        let factors = rows.iter().map(|(.., factor)| *factor).collect();
+        let structure = Structure {
+            intensity: rows.iter().map(|(intensity, ..)| *intensity).collect(),
             derivatives: taken(0..tensors),
             by_tensor: taken(tensors..if anisotropic { own } else { tensors }),
             by_own: taken(own..columns),
-        })
+        };
+        Ok((structure, factors))
     }
 }
 

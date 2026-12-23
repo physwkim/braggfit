@@ -886,6 +886,15 @@ impl App {
                         if ui.button(format!("Curves of {pattern}…")).clicked() {
                             self.ask(&ctx, Purpose::Export(curves));
                         }
+                        let text = format!("Reflections of {pattern}…");
+                        let about = "Positions, widths, F² observed and calculated, size and strain, \
+                                     as a table or as CIF";
+                        if ui.button(text).on_hover_text(about).clicked() {
+                            let reflections = Export::Reflections {
+                                pattern: pattern.clone(),
+                            };
+                            self.ask(&ctx, Purpose::Export(reflections));
+                        }
                         if ui.button(format!("Data of {pattern}…")).clicked() {
                             self.ask(&ctx, Purpose::Export(data));
                         }
@@ -1796,6 +1805,13 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Correlations) => {
             ask("Export the correlation matrix", new("-correlations.txt"))
         }
+        Purpose::Export(Export::Reflections { pattern }) => Question {
+            kinds: vec![("table", &["txt"]), ("CIF", &["cif"])],
+            ..ask(
+                "Export the reflections",
+                new(&format!("-{pattern}-reflections.txt")),
+            )
+        },
         Purpose::Export(Export::Curves { pattern }) => {
             ask("Export the curves", new(&format!("-{pattern}-curves.txt")))
         }

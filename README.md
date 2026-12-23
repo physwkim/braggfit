@@ -482,6 +482,12 @@ each with its own χ². They need weights with a scale, so not `weighting = "uni
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 `hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;
 over MCP it is `correlations`, in the window "Correlations" of the Result and Export.
+`hrpd reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data with d, position, width, |F|² observed and
+calculated and the real and imaginary part of F; as a table, or as a CIF by the name of the file. The observed values
+are Rietveld's partition of the data by the model. The size λ/(β cos θ) and the strain β/(4 tan θ) come from the integral
+breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
+of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
+MCP it is `reflections`, in the window Export ▸ Reflections.
 
 Mixtures print weight fractions. Their esds take the whole covariance of the fit, so those of two phases are equal.
 `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption

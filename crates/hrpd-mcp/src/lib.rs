@@ -21,6 +21,7 @@ mod models;
 pub mod modulated;
 mod pcr;
 pub mod plot;
+pub mod reflections;
 pub mod restraints;
 mod result;
 pub mod search;

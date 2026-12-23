@@ -186,7 +186,7 @@ fn lorentzian<const COUNT: usize>(k: f64, x: f64, h: f64) -> [Moment<1>; COUNT] 
 }
 
 /// e^(y²) erfc(y) for y >= 0.
-fn scaled_erfc(y: f64) -> f64 {
+pub(crate) fn scaled_erfc(y: f64) -> f64 {
     if y < 2.0 {
         // Σ of A&S eq. 7.1.6 for erf.
         let (mut term, mut sum, mut n) = (y, y, 1.0);

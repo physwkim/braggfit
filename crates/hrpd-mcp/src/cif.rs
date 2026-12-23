@@ -56,7 +56,7 @@ pub fn operation_text(operation: SymmetryOperation) -> String {
         .join(",")
 }
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "+-./".contains(c);
     if !text.is_empty() && text.chars().all(plain) {
         text.to_owned()

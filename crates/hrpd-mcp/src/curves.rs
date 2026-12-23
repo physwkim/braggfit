@@ -558,6 +558,9 @@ mod tests {
             width: None,
             calculated: 1.0,
             squared: None,
+            factor: None,
+            size: None,
+            strain: None,
             observed: None,
             measured: 1.0,
         };

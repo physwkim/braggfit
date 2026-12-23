@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Line, Observed, Params, Phase, Radiation, Reflection, Sampling, Setup, calculate,
-    initial_parameters, observed_intensities,
+    Line, Observed, Params, Phase, Radiation, Reflection, Sampling, Setup, SizeShape, TermSpec,
+    calculate, initial_parameters, observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -299,6 +299,9 @@ fn overlapping_reflections_count_as_one() {
         width: Some(0.1),
         calculated,
         squared: None,
+        factor: None,
+        size: None,
+        strain: None,
         observed: None,
         measured: 1.0,
     };
@@ -315,4 +318,143 @@ fn overlapping_reflections_count_as_one() {
     close(all, 3.0, 1.0e-12);
     let (_, phases) = hrpd_engine::effective_reflections(&lines, 0.25);
     assert_eq!(phases[0].1, 3.0);
+}
+
+/// B at (x, ½, ½) and its images about La at the origin, summed by hand with the lengths La
+/// 8.24 fm and B 5.30 fm (Sears 1992).
+#[test]
+fn the_structure_factor_is_the_sum_over_the_atoms() {
+    let (mut setup, params) = one();
+    let q2 = |r: &Reflection| (std::f64::consts::TAU / r.d).powi(2);
+    let lanthanum = |r: &Reflection| (-0.5 * 0.0045 * q2(r)).exp();
+    for r in &observed(&setup, &params).reflections {
+        let cos = |v: f64| (std::f64::consts::TAU * v).cos();
+        let ([h, k, l], x) = (r.hkl, 0.198);
+        let waves = 2.0
+            * (cos(x * h) * cos(0.5 * (k + l))
+                + cos(x * k) * cos(0.5 * (h + l))
+                + cos(x * l) * cos(0.5 * (h + k)));
+        let boron = (-0.5 * 0.0035 * q2(r)).exp() * waves;
+        let [real, imaginary] = r.factor.unwrap();
+        close(real, 8.24 * lanthanum(r) + 5.30 * boron, 1.0e-9);
+        assert!(imaginary.abs() < 1.0e-9 * real.abs());
+        close(r.squared.unwrap(), real * real, 1.0e-9);
+    }
+
+    // Absorption goes into the intensity, not into the coefficient of the density.
+    setup.radiation = Radiation::XRay { polarization: 0.5 };
+    let clear = observed(&setup, &params);
+    let sites = &mut setup.phases[0].anomalous.sites;
+    sites.insert("La".into(), vec![[0.0, 10.0]]);
+    let absorbing = observed(&setup, &params);
+    for (clear, r) in clear.reflections.iter().zip(&absorbing.reflections) {
+        let [real, _] = r.factor.unwrap();
+        close(real, clear.factor.unwrap()[0], 1.0e-12);
+        let square = real * real + (10.0 * lanthanum(r)).powi(2);
+        close(r.squared.unwrap(), square, 1.0e-9);
+    }
+}
+
+fn with(term: TermSpec) -> (Setup, Params) {
+    // The cell of the CIF, from which the terms have their start values.
+    let (mut setup, params) = made(&[("g", 1.0, 4.156)], vec![Line::sharp(1.5406)]);
+    let term = term.build(&setup.phases).unwrap();
+    setup.terms.push(term);
+    let mut all = initial_parameters(&setup).unwrap();
+    all.extend(params);
+    (setup, all)
+}
+
+/// The size and the strain that go into the widths come out of them again, whatever the widths of
+/// the instrument.
+#[test]
+fn apparent_size_and_strain_are_those_of_the_model() {
+    let size = |mixing| TermSpec::Size {
+        phase: 0,
+        diameter: 640.0,
+        mixing,
+        shape: SizeShape::Harmonics(0),
+        extra: Vec::new(),
+    };
+    for mixing in [0.0, 1.0] {
+        let (setup, params) = with(size(mixing));
+        for r in &observed(&setup, &params).reflections {
+            close(r.size.unwrap(), 640.0, 1.0e-9);
+            assert_eq!(r.strain, None);
+        }
+    }
+    // A Voigt function is narrower than its two parts side by side and broader than either.
+    let (setup, params) = with(size(0.5));
+    let mixed = observed(&setup, &params).reflections[0].size.unwrap();
+    assert!((641.0..1279.0).contains(&mixed), "{mixed}");
+
+    let rms = 1.5e-3;
+    for (mixing, breadth) in [
+        // Integral breadth of a Gaussian over its standard deviation, and of a Lorentzian whose
+        // FWHM is that of this Gaussian.
+        (0.0, std::f64::consts::TAU.sqrt()),
+        (
+            1.0,
+            0.5 * std::f64::consts::PI * (8.0 * std::f64::consts::LN_2).sqrt(),
+        ),
+    ] {
+        let (setup, params) = with(TermSpec::Strain {
+            phase: 0,
+            strain: rms,
+            mixing,
+        });
+        for r in &observed(&setup, &params).reflections {
+            close(r.strain.unwrap(), 0.5 * breadth * rms, 1.0e-9);
+            assert_eq!(r.size, None);
+        }
+    }
+}
+
+#[test]
+fn without_a_model_of_the_crystallites_there_is_no_size_and_no_strain() {
+    let (setup, params) = one();
+    let found = observed(&setup, &params);
+    assert!(
+        found
+            .reflections
+            .iter()
+            .all(|r| r.size.is_none() && r.strain.is_none())
+    );
+}
+
+/// With the widths of the instrument from a file, X / cos θ is of the size and Y tan θ of the
+/// strain. V and W could be of either.
+#[test]
+fn beside_a_resolution_file_the_widths_of_the_pattern_are_those_of_the_sample() {
+    let line = "0.0 0.0 0.004 0.0 0.0 0\n";
+    let (setup, mut params) = with(TermSpec::ResolutionFile {
+        text: format!("One line\n{line}{line}"),
+        res: 1,
+        bank: 0,
+        wavelengths: None,
+    });
+    for (name, value) in [("W", 0.0), ("X", 0.05), ("Y", 0.08)] {
+        params.get_mut(&format!("pattern/{name}")).unwrap().value = value;
+    }
+    let half_pi = 0.5 * std::f64::consts::PI;
+    for r in &observed(&setup, &params).reflections {
+        close(
+            r.size.unwrap(),
+            1.5406 / (half_pi * 0.05_f64.to_radians()),
+            1.0e-9,
+        );
+        close(
+            r.strain.unwrap(),
+            0.25 * half_pi * 0.08_f64.to_radians(),
+            1.0e-9,
+        );
+    }
+    params.get_mut("pattern/W").unwrap().value = 1.0e-3;
+    let found = observed(&setup, &params);
+    assert!(
+        found
+            .reflections
+            .iter()
+            .all(|r| r.size.is_none() && r.strain.is_none())
+    );
 }

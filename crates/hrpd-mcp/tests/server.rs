@@ -323,6 +323,7 @@ fn the_tools_are_those_of_the_design() {
             "point_at",
             "redo",
             "refine",
+            "reflections",
             "representations",
             "revert",
             "run_sequence",
@@ -918,6 +919,104 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
     let _ = shared.job().unwrap().wait();
     let result = client.call("get_result", json!({})).unwrap();
     assert!(result["patterns"][0].get("bragg_r").is_none(), "{result}");
+}
+
+/// The data are the calculated pattern of the parameters set here, so that every reflection is
+/// observed as it is calculated, and the area is scale × multiplicity × |F|² × its corrections
+/// also in a Le Bail fit.
+#[test]
+fn reflections_are_listed_and_written_as_a_table_and_as_a_cif() {
+    let shared = project(3000, 5);
+    let place = Place::new("reflections", Some(shared.clone()));
+    let client = place.client();
+    let a = shared.snapshot().params["g/a"].value;
+    let truth = json!([
+        { "name": "g/scale", "value": 2.0 },
+        { "name": "g/a", "value": a * 1.0002 },
+        { "name": "pattern/background/0", "value": 50.0 },
+    ]);
+    let revision = client.set(shared.snapshot().revision, truth).unwrap();
+    let found = client.call("reflections", json!({ "most": 100_000 }));
+    let found = found.unwrap();
+    let list = found["reflections"].as_array().unwrap();
+    assert_eq!(found["count"], json!(list.len()));
+    let number = |own: &Value, name: &str| own[name].as_f64().unwrap();
+    let mut before = 0.0;
+    for own in list {
+        let place = number(own, "two_theta");
+        assert!(place >= before, "{own}");
+        before = place;
+        let sine = 0.5 / number(own, "d");
+        let seen = (0.5 * place).to_radians().sin();
+        assert!((seen - sine).abs() < 1.0e-5, "{own}");
+        if own.get("f2_observed").is_some() && number(own, "measured") > 0.9 {
+            let (seen, model) = (number(own, "f2_observed"), number(own, "f2_calculated"));
+            assert!((seen - model).abs() < 1.0e-4 * model.max(1.0), "{own}");
+        }
+    }
+    let some = json!({ "min": 20.0, "max": 30.0, "most": 3 });
+    let some = client.call("reflections", some).unwrap();
+    let inside = list.iter().filter(|own| {
+        let place = number(own, "two_theta");
+        (20.0..=30.0).contains(&place)
+    });
+    let inside: Vec<_> = inside.collect();
+    assert_eq!(some["count"], json!(inside.len()));
+    assert_eq!(some["reflections"], json!(inside[..3]));
+
+    let write = |file: &str| {
+        let asked = json!({ "kind": "reflections", "path": file });
+        let told = client.call("export", asked).unwrap();
+        std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap()
+    };
+    let table = write("reflections.txt");
+    let lines: Vec<&str> = table
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(lines.len(), list.len());
+    let names = table.lines().find_map(|line| line.strip_prefix("# h k l"));
+    let columns = 3 + names.unwrap().split_whitespace().count();
+    assert!(lines.iter().all(|line| line.split(' ').count() == columns));
+
+    let cif = write("reflections.CIF");
+    let loops: Vec<&str> = cif.split("loop_\n").skip(1).collect();
+    assert_eq!(loops.len(), 2);
+    for part in &loops {
+        let (names, rows): (Vec<&str>, Vec<&str>) =
+            part.lines().partition(|line| line.starts_with('_'));
+        assert_eq!(rows.len(), list.len());
+        let count = |row: &&str| row.split(' ').count() == names.len();
+        assert!(rows.iter().all(count), "{part}");
+    }
+
+    let held = json!([
+        { "name": "g/scale", "refine": false },
+        { "name": "pattern/background/0", "refine": true },
+    ]);
+    let base = client.set(revision, held).unwrap();
+    let asked = json!({ "base_revision": base, "method": "le_bail" });
+    client.call("refine", asked).unwrap();
+    let _ = shared.job().unwrap().wait();
+    let fitted = client.call("reflections", json!({ "most": 100_000 }));
+    let fitted = fitted.unwrap();
+    let fitted = fitted["reflections"].as_array().unwrap();
+    let indices = |list: &[Value]| -> Vec<String> {
+        let mut all: Vec<_> = list.iter().map(|own| own["hkl"].to_string()).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(indices(fitted), indices(list));
+    // The first one stands alone and is all on the data.
+    let (own, model) = (&fitted[0], &list[0]);
+    assert_eq!(own["hkl"], model["hkl"]);
+    assert!(own.get("f2_calculated").is_none() && own.get("size").is_none());
+    let ratio = |name: &str| number(own, name) / number(model, name);
+    assert!((ratio("d") - 1.0).abs() < 1.0e-4, "{own} {model}");
+    assert!(
+        (ratio("area_observed") - 1.0).abs() < 1.0e-2,
+        "{own} {model}"
+    );
 }
 
 /// Scale and background are linear, so that their covariance is the inverse of a normal matrix

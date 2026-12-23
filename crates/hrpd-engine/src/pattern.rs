@@ -2821,7 +2821,8 @@ impl<'a> Model<'a> {
                 occupancy: &occupancy,
                 displacements: &displacements,
             };
-            return self.shelled(p, &s, params, &atoms, &scattering, mates_apart);
+            let found = self.shelled(p, &s, params, &atoms, &scattering, mates_apart);
+            return found.map(|(structure, _)| structure);
         }
         let by_tensor = match displacements
             .iter()

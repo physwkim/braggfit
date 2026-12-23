@@ -312,7 +312,7 @@ F = FullProf 사용자, G = GSAS-II 사용자. "걸림"은 제안대로 만들�
 | 비교 | History → 둘 고르기 → Overlay | 같음 | 없음 |
 | 불순물 상 | + Phase → CIF → Result의 wt % | 같음 | 없음 |
 | 연속 | 첫 파일 맞춤 → Series → 파일 고르기 → Refine all | 같음 | G: 파일마다 다른 변수를 켜는 표는 없다 |
-| 내보내기 | Export ▸ CIF/Curves/Report/Plot image | 같음 | F: `.prf` 형식은 없다 |
+| 내보내기 | Export ▸ CIF/Curves/Reflections/Report/Plot image | 같음 | F: `.prf` 형식은 없다 |
 
 ## 7. 순서
 

@@ -10,6 +10,7 @@ use hrpd_engine::{
     RFactors, Radiation, Setup, State, Status, Texture, TimeOfFlight,
 };
 use hrpd_mcp::correlation::{self, Correlations};
+use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::view::{carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
@@ -61,6 +62,18 @@ enum Action {
         /// The whole matrix instead
         #[arg(long)]
         matrix: bool,
+    },
+    /// List the reflections with d, position, width, F² observed and calculated, size and strain.
+    Reflections {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        pattern: Option<String>,
+        #[arg(long)]
+        phase: Option<String>,
+        /// Write a file instead, a CIF if its name ends in .cif
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Rietveld refinement.
     Rietveld(Refine),
@@ -674,6 +687,19 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match matrix {
                 true => print!("{}", found.text()),
                 false => print!("{}", found.pairs_text(*above)),
+            }
+        }
+        Action::Reflections {
+            input,
+            pattern,
+            phase,
+            out,
+        } => {
+            let project = open(input)?.1;
+            let found = reflections(&project, None, pattern.as_deref(), phase.as_deref())?;
+            match out {
+                Some(path) => std::fs::write(path, file_text(&found, path))?,
+                None => print!("{}", text(&found)),
             }
         }
         Action::Geometry { input, reach } => {

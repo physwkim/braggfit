@@ -1,0 +1,126 @@
+use hrpd_engine::Extracted;
+
+use crate::axis::Axis;
+use crate::bragg::partition;
+use crate::results::spacing;
+use crate::{Method, ProjectError, Snapshot};
+
+/// The reflections between the ends of a pattern, in the order of their positions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reflections {
+    pub pattern: String,
+    pub axis: Axis,
+    pub list: Vec<Listed>,
+}
+
+/// A reflection of a phase with its structure, or of one whose intensities a fit took from the
+/// data, which has nothing calculated, no size and no strain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub phase: String,
+    /// Whole numbers but for a satellite.
+    pub hkl: [f64; 3],
+    pub multiplicity: usize,
+    pub magnetic: bool,
+    pub d: f64,
+    pub position: f64,
+    /// FWHM
+    pub width: Option<f64>,
+    /// The areas of the reference line.
+    pub observed: Option<f64>,
+    pub esd: Option<f64>,
+    pub calculated: Option<f64>,
+    /// |F|² of one unit cell in e² or fm², the mean over the equivalents; of an extracted
+    /// intensity up to the scale of the phase.
+    pub squared_observed: Option<f64>,
+    pub squared_calculated: Option<f64>,
+    /// [`hrpd_engine::Reflection::factor`]
+    pub factor: Option<[f64; 2]>,
+    /// Å, [`hrpd_engine::Reflection::size`]
+    pub size: Option<f64>,
+    /// [`hrpd_engine::Reflection::strain`]
+    pub strain: Option<f64>,
+    /// How much of its profile lies on measured points, 0 to 1. Not known of an extracted one.
+    pub measured: Option<f64>,
+}
+
+impl Listed {
+    fn modelled(own: hrpd_engine::Reflection) -> Self {
+        Self {
+            squared_observed: own.squared_observed(),
+            phase: own.phase,
+            hkl: own.hkl,
+            multiplicity: own.multiplicity,
+            magnetic: own.magnetic,
+            d: own.d,
+            position: own.position,
+            width: own.width,
+            observed: own.observed,
+            esd: None,
+            calculated: Some(own.calculated),
+            squared_calculated: own.squared,
+            factor: own.factor,
+            size: own.size,
+            strain: own.strain,
+            measured: Some(own.measured),
+        }
+    }
+
+    fn extracted(own: &Extracted, cell: [f64; 6]) -> Self {
+        Self {
+            phase: own.phase.clone(),
+            hkl: own.hkl,
+            multiplicity: own.multiplicity,
+            magnetic: false,
+            d: spacing(cell, own.hkl),
+            position: own.position,
+            width: Some(own.width),
+            observed: Some(own.area),
+            esd: own.esd,
+            calculated: None,
+            squared_observed: (own.factor > 0.0).then(|| own.area / own.factor),
+            squared_calculated: None,
+            factor: None,
+            size: None,
+            strain: None,
+            measured: None,
+        }
+    }
+}
+
+pub(crate) fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectError> {
+    snapshot.need_data("a list of observed reflections")?;
+    let experiment = snapshot.as_fitted();
+    let extracted = snapshot.extracted();
+    let phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
+    if extracted.is_empty() && phases.clone().any(|phase| phase.lebail) {
+        return Err(ProjectError::Refused(
+            "the intensities of a Le Bail fit are not there: refine first".into(),
+        ));
+    }
+    let mut modelled = partition(&experiment, &snapshot.params, Method::Rietveld, extracted)
+        .map_err(ProjectError::Refused)?
+        .into_iter();
+    let patterns = experiment.patterns.iter().enumerate();
+    let patterns = patterns.map(|(index, member)| {
+        let own = modelled.next().map_or(Vec::new(), |own| own.reflections);
+        let mut list: Vec<Listed> = own.into_iter().map(Listed::modelled).collect();
+        for own in extracted.get(index).into_iter().flatten() {
+            let mut phases = member.setup.phases.iter();
+            if let Some(phase) = phases.find(|phase| phase.name == own.phase) {
+                list.push(Listed::extracted(own, phase.cell()));
+            }
+        }
+        let x = &member.setup.data.two_theta;
+        if let (Some(first), Some(last)) = (x.first(), x.last()) {
+            list.retain(|own| (*first..=*last).contains(&own.position));
+        }
+        list.sort_by(|a, b| a.position.total_cmp(&b.position));
+        Reflections {
+            pattern: member.name.clone(),
+            axis: Axis::of(&member.setup),
+            list,
+        }
+    });
+    Ok(patterns.collect())
+}

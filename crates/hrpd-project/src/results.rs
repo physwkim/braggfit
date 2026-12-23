@@ -425,7 +425,7 @@ fn extracted(entry: &mut Group, member: &Member, all: &[Extracted]) {
 }
 
 /// Å, from the lengths and angles of the direct cell.
-fn spacing([a, b, c, alpha, beta, gamma]: [f64; 6], [h, k, l]: [f64; 3]) -> f64 {
+pub(crate) fn spacing([a, b, c, alpha, beta, gamma]: [f64; 6], [h, k, l]: [f64; 3]) -> f64 {
     let [ca, cb, cg] = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
     let volume2 = 1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg;
     let [x, y, z] = [h / a, k / b, l / c];

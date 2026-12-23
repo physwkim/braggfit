@@ -67,6 +67,17 @@ pub struct Reflection {
     /// The calculated |F|² of one unit cell in e² or fm², the mean over the equivalents. `None`
     /// for a phase given as a list of areas.
     pub squared: Option<f64>,
+    /// The mean of F(hkl) and the conjugate of F(-h-k-l), real and imaginary part in e or fm, with
+    /// the origin of the space group: the Fourier coefficient of the density that scatters. An
+    /// absorbing part of the scattering factors adds to `squared` alone. `None` for a satellite and
+    /// where `squared` is.
+    pub factor: Option<[f64; 2]>,
+    /// The volume-weighted size λ / (β cos θ) in Å along the scattering vector that the integral
+    /// breadth β of the size broadening stands for: Scherrer's equation without a shape constant.
+    pub size: Option<f64>,
+    /// The strain β / (4 tan θ) that the integral breadth of the strain broadening stands for:
+    /// Stokes & Wilson, Proc. Phys. Soc. 56 (1944) 174.
+    pub strain: Option<f64>,
     /// The calculated one times the share it has, by Rietveld's partition, of what was observed
     /// above the background; below 0 where the data are. `None` without a measured point.
     pub observed: Option<f64>,

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use phasesmith_crystallography::ScatteringBatch;
 use serde::{Deserialize, Serialize};
 
-use super::{Column, Intensities, Model, PhaseModel, spacing, value};
+use super::{Atoms, Column, Intensities, Model, PhaseModel, spacing, value};
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
@@ -237,6 +237,7 @@ impl Model<'_> {
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
             let structures = self.structures(p, &d, params)?;
             let strengths = &structures[phase.set[0]].intensity;
+            let factors = self.factors(p, &d, params)?;
             let [mut bragg, mut amplitudes, mut magnetic] = [Misfit::default(); 3];
             for (r, (&hkl, d)) in indices.iter().zip(d).enumerate() {
                 let kind = self.kind(p, r);
@@ -264,6 +265,11 @@ impl Model<'_> {
                     }
                 }
                 let position = placed.position;
+                let sample = self.terms.sample(&placed.ray, &at.terms);
+                let theta = (0.5 * placed.ray.two_theta).to_radians();
+                let wavelength = placed.ray.line.wavelength;
+                let [size, strain] =
+                    [sample.size, sample.strain].map(|own| own.breadth().map(f64::to_radians));
                 let one = Reflection {
                     phase: name.clone(),
                     hkl,
@@ -275,6 +281,9 @@ impl Model<'_> {
                     calculated: area,
                     squared: (!phase.has_areas())
                         .then(|| strengths[r] / phase.multiplicity[r] as f64),
+                    factor: factors.get(r).copied(),
+                    size: size.map(|breadth| wavelength / (breadth * theta.cos())),
+                    strain: strain.map(|breadth| breadth / (4.0 * theta.tan())),
                     observed,
                     measured,
                 };
@@ -296,6 +305,23 @@ impl Model<'_> {
             own.share = own.share.map(|part| part / everything);
         }
         Ok(found)
+    }
+
+    /// [`Reflection::factor`] of the reflections of a phase that are no satellites.
+    fn factors(&self, p: usize, d: &[f64], params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
+        let phase = &self.phases[p];
+        if phase.has_areas() || phase.hkl.is_empty() {
+            return Ok(Vec::new());
+        }
+        let s: Vec<f64> = d[..phase.hkl.len()].iter().map(|d| 0.5 / d).collect();
+        let scattering = phase.amplitudes(&s, &phase.anomalous[phase.set[0]])?;
+        let atoms = Atoms {
+            xyz: &self.coordinates(p, params)?,
+            occupancy: &self.site_values(p, params, "occ")?,
+            displacements: &self.displacements(p, params)?,
+        };
+        let found = self.shelled(p, &s, params, &atoms, &scattering, false);
+        found.map(|(_, factors)| factors)
     }
 
     /// The areas of the extracted phases among `found`, in the order of their reflections.
