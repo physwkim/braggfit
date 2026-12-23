@@ -862,6 +862,35 @@ fn excluded_regions_leave_the_data_whole() {
 }
 
 #[test]
+fn dispersion_of_the_program_is_told_apart() {
+    let notes = project(SINGLE).notes();
+    let size = "5/3 of E_tot/mc²: that alone makes it lower by 0.064 for Zn, the heaviest";
+    assert!(notes.contains(size), "{notes}");
+    assert!(!notes.contains("Co Kα"));
+
+    let cobalt = with(SINGLE, " 1.540600 1.544400 ", " 1.789000 1.792900 ");
+    let notes = project(&cobalt).notes();
+    assert!(
+        notes.contains("takes f′ and f″ of Cu Kα for Co Kα"),
+        "{notes}"
+    );
+
+    let given = "zr     -0.18600    2.24500   2\n";
+    let all = "zr -0.18600 2.24500 2\nzn -1.6 0.7 2\no 0.05 0.03 2\ny -0.3 2.0 2\n";
+    let cobalt = with(&cobalt, given, all);
+    let cobalt = with(
+        &cobalt,
+        "   0   7   2   4   1   1 ",
+        "   0   7   2   4   1   4 ",
+    );
+    let notes = project(&cobalt).notes();
+    assert!(
+        !notes.contains("E_tot") && !notes.contains("Co Kα"),
+        "{notes}"
+    );
+}
+
+#[test]
 fn an_atom_can_have_a_form_factor_of_its_own() {
     let given = "zr     -0.18600    2.24500   2\n";
     let named = with(SINGLE, "Zr      ZR  ", "Zr      ZRX ");

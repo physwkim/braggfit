@@ -1387,11 +1387,12 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     } else {
         &[0, 2]
     };
-    if !own.contains(&control.jtyp) {
+    // Without a list the flag does nothing: a calculated curve is the same for any value.
+    let is_list = contribution.list.is_some();
+    if is_list && !own.contains(&control.jtyp) {
         let reason = format!("{}: not the radiation of the pattern", control.jtyp);
         log.fatal(line, "Jtyp", reason);
     }
-    let is_list = contribution.list.is_some();
     if is_list {
         // See `list::tables`.
     } else if control.irf != 0 && is_extracted(phase) {
@@ -1486,6 +1487,17 @@ fn exact(value: f64) -> f64 {
     } else {
         value
     }
+}
+
+/// E_tot/mc² of an atom: Lunney, Pearson & Thibault, Rev. Mod. Phys. 75 (2003) 1021, eq. (A4).
+fn binding(z: u8) -> f64 {
+    let z = f64::from(z);
+    (14.4381 * z.powf(2.39) + 1.55468e-6 * z.powf(5.35)) / 510_998.95
+}
+
+/// Kα1, Kα2 or their mean.
+fn is_cobalt(wavelength: f64) -> bool {
+    (1.785..1.796).contains(&wavelength)
 }
 
 /// `TI+4` is Ti4+ in the tables.
@@ -1773,8 +1785,11 @@ fn structure(
     let npr = peaks::function(setting, member.contribution);
     if contribution.list.is_none() {
         let axis = match &setting.pattern.flight {
-            Some(flight) => Some(Axis::Time(flight::per_degree(flight))),
-            None => (npr == 7).then_some(Axis::Degrees),
+            Some(_) => Some(Axis::Time),
+            None => {
+                let wavelength = setting.pattern.optics.item.lambda1.get();
+                (npr == 7).then_some(Axis::Degrees(wavelength))
+            }
         };
         for line in anisotropy(member, axis, group, &crystal, links, log) {
             toml.push_str(&line);
@@ -2232,6 +2247,7 @@ fn atoms(
         .starts_with('R')
         && cell.gamma_deg != 120.0;
     let mut anomalous = Vec::new();
+    let mut from_table: Option<(u8, String)> = None;
     let mut lengths = Vec::new();
     let mut forms = Vec::new();
     let mut tensor_loop = Vec::new();
@@ -2375,8 +2391,24 @@ fn atoms(
             anomalous.push(format!("{label} = [{real:?}, {imaginary:?}]"));
             forms.extend(form.map(|form| format!("{label} = {form}")));
         } else {
-            let reason = "f′ and f″ come from the table of the engine, not of the program";
-            log.note(setting.pattern.optics.line, "scattering factors", reason);
+            let element = kind.trim_end_matches(|c: char| !c.is_alphabetic());
+            let number = xray_species_metadata(element).map(|s| s.atomic_number);
+            from_table = from_table.max(number.map(|z| (z, element.to_owned())));
+        }
+    }
+    if let Some((z, element)) = from_table {
+        let line = setting.pattern.optics.line;
+        let reason = format!(
+            "f′ and f″ come from the table of the engine, not of the program, whose f′ has the \
+             older relativistic term, 5/3 of E_tot/mc²: that alone makes it lower by {:.3} for \
+             {element}, the heaviest such element of {name}",
+            2.0 / 3.0 * binding(z)
+        );
+        log.note(line, "scattering factors", reason);
+        if setting.wavelength().is_some_and(is_cobalt) {
+            let reason = "the program takes f′ and f″ of Cu Kα for Co Kα, the engine those of \
+                          the wavelength itself";
+            log.note(line, "scattering factors", reason);
         }
     }
     if !tensor_loop.is_empty() {

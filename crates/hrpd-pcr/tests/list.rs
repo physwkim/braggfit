@@ -152,6 +152,7 @@ fn what_a_list_cannot_say_is_refused_by_name() {
         ),
         ("  3.0000  0.0000    1 ", "  3.0000  1.0000    1 ", ""),
         ("  1.0000  3.0000", "  2.0000  3.0000", "RMua"),
+        ("  3.0000  0.0000    1 ", "  3.0000  0.0000    2 ", "Jtyp"),
     ] {
         let text = with(CRYSTAL, old, new);
         match convert(&text, Some(TWINNED), false) {

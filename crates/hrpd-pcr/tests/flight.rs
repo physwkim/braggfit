@@ -272,17 +272,39 @@ fn single_reflections_of_a_bank_have_widths_in_time() {
     let p = project(&text);
     let phase = &p.toml["phase"][0];
     assert_eq!(phase["single"].to_string(), "[[1, 1, 1], [2, 0, 0]]");
-    // By Bragg's law at 2θ = 150°.
-    let d = 3.524 / 3.0f64.sqrt();
-    let degree = 6000.0 * d / (2.0 * 75.0f64.to_radians().tan()) * PI / 180.0;
-    p.is("p1/Nickel_in_both/variance_1_1_1", 400.0 / degree.powi(2));
-    p.is("p1/Nickel_in_both/lorentzian_1_1_1", 30.0 / degree);
-    p.is("p1/Nickel_in_both/shift_1_1_1", 20.0 / degree);
+    p.is("p1/Nickel_in_both/variance_1_1_1", 400.0);
+    p.is("p1/Nickel_in_both/lorentzian_1_1_1", 30.0);
+    p.is("p1/Nickel_in_both/shift_1_1_1", -20.0);
     assert!(p.is_free("p1/Nickel_in_both/variance_1_1_1"));
     p.is("p1/Nickel_in_both/variance_2_0_0", 0.0);
     p.is("p2/Nickel_in_both/variance_1_1_1", 0.0);
-    let degree = 4500.0 * 1.762 / 2.0 * PI / 180.0;
-    p.is("p2/Nickel_in_both/variance_2_0_0", 900.0 / degree.powi(2));
+    p.is("p2/Nickel_in_both/variance_2_0_0", 900.0);
+    let pulse = "900.0 0 0 0 0 0 0.02 0 0 0";
+    let text = with(&text, "900.0 0 0 0 0 0 0 0 0 0", pulse);
+    assert!(refusal(&text).contains("the rise and the fall"));
+    dropping(&text).is("p2/Nickel_in_both/variance_2_0_0", 900.0);
+}
+
+#[test]
+fn the_fall_has_a_term_in_1_over_d_squared() {
+    let mut text = BANKS.to_owned();
+    for (old, new) in [
+        (
+            "    0.010000    0.000000    0.000000",
+            "    0.010000    0.000000   -0.002000",
+        ),
+        (
+            "      101.00        0.00        0.00        0.00",
+            "      101.00        0.00        0.00      141.00",
+        ),
+        ("      13    !", "      14    !"),
+    ] {
+        text = with(&text, old, new);
+    }
+    let p = project(&text);
+    p.is("p1/betaQ", -0.002);
+    assert!(p.is_free("p1/betaQ"));
+    p.is("p2/betaQ", 0.0);
 }
 
 #[test]
@@ -296,7 +318,6 @@ fn terms_without_a_counterpart_are_left_out_on_request() {
             "Sigma-Q",
         ),
         (pulse, "    0.010000    0.100000    0.000000", "alphQ"),
-        (pulse, "    0.010000    0.000000    0.100000", "betaQ"),
         (
             "   50.000        0.0000",
             "   50.000       -3.0000",
@@ -333,4 +354,14 @@ fn other_kinds_of_pattern_are_refused() {
                 1.0000        0.0000    0";
     let text = with(BANKS, size, &format!("{}1", &size[..size.len() - 1]));
     assert!(unread(&text).contains("Size-Model"));
+}
+
+#[test]
+fn the_radiation_of_a_phase_without_a_list_does_nothing() {
+    let own = "   0   9   -1      0      0\n     0.000  0.000  1.000  1.000";
+    let other = own.replace("-1", " 1");
+    let text = BANKS.replace(own, &other);
+    assert_ne!(text, BANKS);
+    let (as_is, changed) = (project(BANKS), project(&text));
+    assert_eq!(as_is.toml, changed.toml);
 }
