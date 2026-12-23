@@ -80,6 +80,12 @@ pub struct ModulatedMoment {
 }
 
 impl Modulated {
+    /// The labels of the sites with moments.
+    pub(crate) fn carriers(&self) -> Vec<&str> {
+        let atoms = self.atoms.iter().filter(|atom| atom.moment.is_some());
+        atoms.map(|atom| atom.site.as_str()).collect()
+    }
+
     /// The same but for the values that a refinement moves.
     pub(crate) fn same_structure(&self, other: &Self) -> bool {
         let still = |modulated: &Self| {

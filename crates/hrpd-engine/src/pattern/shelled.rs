@@ -32,6 +32,15 @@ impl PhaseModel {
             .collect()
     }
 
+    /// By site, as many as [`Self::shell_parameters`] has of it.
+    pub(super) fn shell_counts(&self) -> Vec<usize> {
+        let mut counts = vec![0; self.sites.len()];
+        for shell in &self.shells {
+            counts[shell.site] = shell.count();
+        }
+        counts
+    }
+
     /// The names after that of the phase, and the values they start from.
     pub(super) fn shell_parameters(&self, phase: &Phase) -> Vec<(String, f64)> {
         let of = |shell: &ShellModel| {
@@ -238,7 +247,8 @@ impl Model<'_> {
             intensity: rows.iter().map(|(intensity, _)| *intensity).collect(),
             derivatives: taken(0..tensors),
             by_tensor: taken(tensors..if anisotropic { own } else { tensors }),
-            by_own: taken(own..columns),
+            by_own: Vec::new(),
+            by_shell: taken(own..columns),
         })
     }
 }
@@ -246,7 +256,10 @@ impl Model<'_> {
 #[cfg(test)]
 mod tests {
     use super::super::integrated::tests::{list, some};
-    use super::super::tests::{absorbing, satellites_have_their_derivatives, scattering, setup};
+    use super::super::tests::{
+        absorbing, directional, modulated, satellites_have_their_derivatives, scattering, setup,
+        uneven,
+    };
     use super::*;
     use crate::{ListKind, Sampling, Shell, initial_parameters};
 
@@ -317,6 +330,88 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    fn structures(setup: &Setup) -> (Vec<[f64; 3]>, Vec<Structure>) {
+        let params = uneven(setup);
+        let model = Model::new(setup).unwrap();
+        let model = model.with_reflections(&params).unwrap();
+        let values = model.lattice_values(0, &params).unwrap();
+        let indices = model.indices(0, &params).unwrap();
+        let (d, _) = spacing(&model.phases[0], &values, &indices).unwrap();
+        let made = model.structures(0, &d, &params).unwrap();
+        (indices, made)
+    }
+
+    #[test]
+    fn a_shell_beside_waves_is_that_of_the_phase_without_them() {
+        let shells = [("S1", 1.3, 3)];
+        let magnetic = with(directional(&[[0.13, 0.21, 0.37]], true), &shells);
+        let mut still = with(modulated(Radiation::Neutron), &shells);
+        for atom in &mut still.phases[0].modulated.as_mut().unwrap().atoms {
+            atom.occupancy.clear();
+            atom.position.clear();
+            atom.moment = None;
+        }
+        for setup in [magnetic, still] {
+            let mut alone = setup.clone();
+            alone.phases[0].magnetic = None;
+            alone.phases[0].modulated = None;
+            let (known, alone) = structures(&alone);
+            let (indices, made) = structures(&setup);
+            assert!(!known.is_empty() && indices.len() > known.len());
+            let largest = alone[0].intensity.iter().fold(0.0_f64, |m, v| m.max(*v));
+            for (r, hkl) in known.iter().enumerate() {
+                // 2/m 2/m 2/m.
+                let same = |other: &[f64; 3]| {
+                    let pairs = other.iter().zip(hkl);
+                    pairs.fold(0.0_f64, |m, (a, b)| m.max((a.abs() - b.abs()).abs())) < 1.0e-9
+                };
+                let own = indices.iter().position(same).unwrap();
+                let (a, b) = (alone[0].intensity[r], made[0].intensity[own]);
+                assert!((a - b).abs() < 1.0e-9 * largest, "{hkl:?}: {a} {b}");
+            }
+        }
+    }
+
+    fn shell_beside(setup: Setup, parameters: usize) {
+        let mut setup = with(setup, &[("S1", 1.3, 3)]);
+        let data = std::sync::Arc::make_mut(&mut setup.data);
+        let first = data.two_theta[0];
+        let end = first + 0.3 * (data.two_theta.last().unwrap() - first);
+        let count = data.two_theta.partition_point(|x| *x < end);
+        data.two_theta.truncate(count);
+        data.intensity.truncate(count);
+        satellites_have_their_derivatives(&setup, parameters);
+    }
+
+    #[test]
+    fn shells_beside_moments_have_their_derivatives() {
+        shell_beside(directional(&[[0.13, 0.21, 0.37]], true), 54);
+    }
+
+    #[test]
+    fn shells_beside_waves_have_their_derivatives_for_neutrons() {
+        shell_beside(modulated(Radiation::Neutron), 69);
+    }
+
+    #[test]
+    fn shells_beside_waves_have_their_derivatives_for_x_rays() {
+        shell_beside(modulated(Radiation::XRay { polarization: 0.5 }), 60);
+    }
+
+    #[test]
+    fn an_atom_with_a_moment_is_no_shell() {
+        for setup in [
+            directional(&[[0.13, 0.21, 0.37]], true),
+            modulated(Radiation::Neutron),
+        ] {
+            let error = initial_parameters(&with(setup, &[("Pb1", 1.0, 0)])).unwrap_err();
+            assert!(
+                error.to_string().contains("no place for a moment"),
+                "{error}"
+            );
         }
     }
 

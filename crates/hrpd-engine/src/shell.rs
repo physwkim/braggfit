@@ -2,10 +2,10 @@
 
 use std::f64::consts::PI;
 
-use hrpd_magnetic::Complex64;
+use hrpd_magnetic::{Aspherical, Complex64};
 use serde::{Deserialize, Serialize};
 
-use crate::harmonics::{Basis, HIGHEST};
+use crate::harmonics::{Basis, HIGHEST, Metric};
 use crate::strain::Rotation;
 use crate::{EngineError, Phase, unsupported};
 
@@ -36,7 +36,9 @@ pub(crate) struct Spread {
     pub value: Complex64,
     /// By Q (Å).
     pub by_q: Complex64,
+    /// At constant Q, as `by_index`.
     pub by_cell: [Complex64; 6],
+    pub by_index: [Complex64; 3],
     /// By the radius and the coefficients.
     pub by_own: Vec<Complex64>,
 }
@@ -48,6 +50,7 @@ impl Spread {
             value: Complex64::new(1.0, 0.0),
             by_q: Complex64::default(),
             by_cell: [Complex64::default(); 6],
+            by_index: [Complex64::default(); 3],
             by_own: Vec::new(),
         }
     }
@@ -134,6 +137,7 @@ impl ShellModel {
             value: real(first),
             by_q: real(radius * slope),
             by_cell: [Complex64::default(); 6],
+            by_index: [Complex64::default(); 3],
             by_own: vec![real(q * slope)],
         };
         if values.len() == 1 {
@@ -155,8 +159,31 @@ impl ShellModel {
             for (total, by_cell) in spread.by_cell.iter_mut().zip(function.by_cell) {
                 *total += turn * (c * j * by_cell);
             }
+            for (total, by_index) in spread.by_index.iter_mut().zip(function.by_index) {
+                *total += turn * (c * j * by_index);
+            }
         }
         spread
+    }
+
+    /// The same with what a change of the indices and of the cell does to Q in it.
+    pub fn aspherical(
+        &self,
+        hkl: [f64; 3],
+        (cell, metric): ([f64; 6], &Metric),
+        values: &[f64],
+    ) -> Aspherical {
+        let (square, square_by_cell) = metric.q_squared(hkl);
+        let q = 2.0 * PI * square.sqrt();
+        let spread = self.at((hkl, q), cell, values, &self.radial(q, values));
+        let by_square = spread.by_q * (0.5 * q / square);
+        let square_by_index = metric.q_squared_by_index(hkl);
+        Aspherical {
+            value: spread.value,
+            by_index: std::array::from_fn(|i| spread.by_index[i] + by_square * square_by_index[i]),
+            by_cell: std::array::from_fn(|i| spread.by_cell[i] + by_square * square_by_cell[i]),
+            by_own: spread.by_own,
+        }
     }
 }
 

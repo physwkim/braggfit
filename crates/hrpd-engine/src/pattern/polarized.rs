@@ -40,7 +40,8 @@ impl Model<'_> {
         let sites = phase.sites.len();
         let layout = P1ParameterLayout { site_count: sites };
         let tensors = 6 + 5 * sites;
-        let first = tensors + 6 * sites;
+        let shells = tensors + 6 * sites;
+        let first = shells + phase.shell_counts().iter().sum::<usize>();
         let columns = first + phase.waves.as_ref().map_or(0, |waves| waves.own().len());
         let column = |by: By| match by {
             By::Cell(i) => i,
@@ -49,6 +50,7 @@ impl Model<'_> {
             By::Isotropic(s) => layout.u_iso(s),
             By::Tensor(s, c) => tensors + 6 * s + c,
             By::Own(i) => first + i,
+            By::Shell(i) => shells + i,
         };
         let spins = [
             flipping.polarization,
@@ -112,8 +114,9 @@ impl Model<'_> {
                     .map(|(sum, with, _)| sum + spin * with)
                     .collect(),
                 derivatives: taken(0..tensors),
-                by_tensor: taken(tensors..if anisotropic { first } else { tensors }),
+                by_tensor: taken(tensors..if anisotropic { shells } else { tensors }),
                 by_own: taken(first..columns),
+                by_shell: taken(shells..first),
             }
         };
         Ok(spins.map(state).into())

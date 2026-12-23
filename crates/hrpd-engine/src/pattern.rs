@@ -651,8 +651,10 @@ struct Structure {
     derivatives: Vec<f64>,
     /// By the six U_ij of every site, parameter-major; empty if all sites are isotropic.
     by_tensor: Vec<f64>,
-    /// By [`MagneticModel::own`] or by the shells, parameter-major.
+    /// By [`Waves::own`], parameter-major.
     by_own: Vec<f64>,
+    /// By [`PhaseModel::shell_parameters`], parameter-major.
+    by_shell: Vec<f64>,
 }
 
 /// The first of `reflections`, for a message.
@@ -793,9 +795,15 @@ impl PhaseModel {
         warnings.extend(adapted(phase)?);
         let waves = waves(phase, setup)?;
         let shells = ShellModel::all(phase, |xyz| Self::site_rotations(&lattice, xyz))?;
-        if !shells.is_empty() && waves.is_some() && !phase.lebail {
+        let carrier = (phase.magnetic.iter())
+            .flat_map(|own| own.carriers())
+            .chain(phase.modulated.iter().flat_map(|own| own.carriers()))
+            .find(|label| phase.shells.contains_key(*label));
+        if let Some(label) = carrier
+            && !phase.lebail
+        {
             return Err(unsupported(format!(
-                "{}: an atom that is a shell cannot be in a magnetic or modulated structure",
+                "{}/{label}: an atom that is a shell has no place for a moment",
                 phase.name
             )));
         }
@@ -2724,6 +2732,7 @@ impl<'a> Model<'a> {
                 derivatives: vec![0.0; 6 * d.len()],
                 by_tensor: Vec::new(),
                 by_own: Vec::new(),
+                by_shell: Vec::new(),
             }]);
         }
         if self.phases[p].sites.is_empty() {
@@ -2748,17 +2757,26 @@ impl<'a> Model<'a> {
             if self.setup.radiation == Radiation::Neutron {
                 self.check_magnetic_tables(p, d, params)?;
             }
+            let shells = self.shell_values(p, params)?;
+            let counts = phase.shell_counts();
+            let cell = self.cell(p, params)?;
+            let metric = Metric::new(cell);
             for (structure, set) in structures.iter_mut().zip(&phase.anomalous) {
                 let lengths = phase.amplitudes(&s, set)?;
                 let strengths = execution().map_ordered(satellites.len(), 16, |r| {
-                    let strength = now.evaluate(&satellites[r], |site, _| {
+                    let length = |site, _| {
                         let at = r * lengths.site_count + site;
                         let by = Complex64::new(lengths.d_real_d_s[at], lengths.d_imag_d_s[at]);
                         (
                             Complex64::new(lengths.real[at], lengths.imag[at]),
                             by / (2.0 * s[r]),
                         )
-                    });
+                    };
+                    let spread = |site, q| {
+                        let k = phase.shells.iter().position(|shell| shell.site == site)?;
+                        Some(phase.shells[k].aspherical(q, (cell, &metric), &shells[k]))
+                    };
+                    let strength = now.evaluate(&satellites[r], length, &counts, spread);
                     let by: Vec<_> = now.derivatives(&strength).collect();
                     (strength.intensity, by)
                 });
@@ -2798,6 +2816,8 @@ impl<'a> Model<'a> {
         }
         let own = phase.waves.as_ref().map_or(0, |w| w.own().len());
         structure.by_own = vec![0.0; own * count];
+        let shells = phase.shells.iter().map(ShellModel::count).sum::<usize>();
+        structure.by_shell = wider(&structure.by_shell, shells);
         for (r, (intensity, slopes)) in (nuclear..).zip(strengths) {
             structure.intensity.push(*intensity);
             for &(by, slope) in slopes {
@@ -2810,6 +2830,7 @@ impl<'a> Model<'a> {
                     By::Isotropic(s) => (&mut structure.derivatives, layout.u_iso(s)),
                     By::Tensor(s, c) => (&mut structure.by_tensor, 6 * s + c),
                     By::Own(i) => (&mut structure.by_own, i),
+                    By::Shell(i) => (&mut structure.by_shell, i),
                 };
                 values[column * count + r] += slope;
             }
@@ -2964,6 +2985,7 @@ impl<'a> Model<'a> {
             derivatives: result.d_intensity,
             by_tensor,
             by_own: Vec::new(),
+            by_shell: Vec::new(),
         })
     }
 
@@ -3815,8 +3837,11 @@ impl<'a> Model<'a> {
                         })
                         .sum()
                 }
-                Slot::Wave(_, i) | Slot::Moment(_, i) | Slot::Radius(_, i) | Slot::Shell(_, i) => {
+                Slot::Wave(_, i) | Slot::Moment(_, i) => {
                     own.map_or(0.0, |own| own.by_own[i * count + r])
+                }
+                Slot::Radius(_, i) | Slot::Shell(_, i) => {
+                    own.map_or(0.0, |own| own.by_shell[i * count + r])
                 }
                 _ => 0.0,
             }
@@ -6014,8 +6039,20 @@ mod tests {
         });
     }
 
+    /// Shells start from a uniform density, where nothing depends on a direction.
+    pub(super) fn uneven(setup: &Setup) -> Params {
+        let mut params = initial_parameters(setup).unwrap();
+        let coefficients = params
+            .iter_mut()
+            .filter(|(name, _)| name.contains("/shell_"));
+        for (i, (_, coefficient)) in coefficients.enumerate() {
+            coefficient.value = 0.3 * (1.7 * i as f64 + 0.4).sin();
+        }
+        params
+    }
+
     pub(super) fn satellites_have_their_derivatives(setup: &Setup, parameters: usize) {
-        let params = initial_parameters(setup).unwrap();
+        let params = uneven(setup);
         let model = Model::new(setup).unwrap();
         let model = model.with_reflections(&params).unwrap();
         let phase = &model.phases[0];
@@ -6051,8 +6088,11 @@ mod tests {
                 Slot::UAniso(_, s, k) => {
                     own.by_tensor[(6 * s + k) * count..(6 * s + k + 1) * count].to_vec()
                 }
-                Slot::Wave(_, i) | Slot::Moment(_, i) | Slot::Radius(_, i) | Slot::Shell(_, i) => {
+                Slot::Wave(_, i) | Slot::Moment(_, i) => {
                     own.by_own[i * count..(i + 1) * count].to_vec()
+                }
+                Slot::Radius(_, i) | Slot::Shell(_, i) => {
+                    own.by_shell[i * count..(i + 1) * count].to_vec()
                 }
                 _ => continue,
             };
