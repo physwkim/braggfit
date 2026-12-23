@@ -3460,6 +3460,46 @@ fn a_file_of_a_sequence_is_opened_with_the_value_it_was_given() {
     let status = client.until(job, |status| status["state"] != "running");
     assert_eq!(status["files"][2]["x_axis"], json!({ "field (T)": 2.5 }));
 
+    let ask = |against: Value| {
+        let asked = json!({ "job": job, "against": against });
+        client.call("job_status", asked)
+    };
+    let slope = |against: Value| {
+        let summary = ask(against).unwrap()["summary"].clone();
+        let all = summary["quantities"].as_array().unwrap().clone();
+        let own = all.into_iter().find(|own| own["name"] == "g/scale");
+        let own = own.unwrap();
+        assert_eq!(own["count"], 2);
+        let slope = own["trend"]["slope"].as_f64().unwrap();
+        (summary["against"].clone(), slope)
+    };
+    let (name, by_field) = slope(json!(null));
+    assert_eq!(name, "field (T)");
+    let (name, by_number) = slope(json!("file number"));
+    assert_eq!(name, "file number");
+    assert!((by_field * 2.5 / (by_number * 2.0) - 1.0).abs() < 1e-12);
+    assert!(ask(json!("time")).unwrap_err().contains("no time"));
+
+    let export = |more: Value| {
+        let mut asked = json!({ "kind": "series", "path": "after.csv" });
+        let more = more.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(more);
+        client.call("export", asked)
+    };
+    assert!(export(json!({})).unwrap_err().contains("`job`"));
+    let whole = export(json!({ "job": job, "pattern": "pattern" }));
+    assert!(whole.unwrap_err().contains("whole"));
+    let written = export(json!({ "job": job })).unwrap();
+    let text = std::fs::read_to_string(written["path"].as_str().unwrap()).unwrap();
+    assert_eq!(text.lines().count(), 4, "{text}");
+    assert!(
+        Path::new(written["hdf5"].as_str().unwrap())
+            .metadata()
+            .unwrap()
+            .len()
+            > 0
+    );
+
     let result = |asked: Value| client.call("get_result", asked);
     let scale = |file: usize| {
         let found = result(json!({ "job": job, "file": file })).unwrap();
@@ -4114,6 +4154,10 @@ fn every_command_has_a_tool() {
     let _ = shared.job().unwrap().wait();
     let first = json!({ "job": shared.job().unwrap().id(), "file": 1, "pattern": "second" });
     asked("open_file", "plot", first);
+    let table = json!({
+        "kind": "series", "path": "table.csv", "job": shared.job().unwrap().id(),
+    });
+    asked("write_table", "export", table);
     asked("refine", "refine", json!({ "base_revision": base }));
     let _ = shared.job().unwrap().wait();
     write("few.int", &few());

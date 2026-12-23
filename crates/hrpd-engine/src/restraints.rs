@@ -232,34 +232,63 @@ fn minus(a: Vector, b: Vector) -> Vector {
     std::array::from_fn(|i| a[i] - b[i])
 }
 
+/// The metric of a phase and its derivatives by each lattice parameter.
+fn lattice(phase: &Phase, params: &Params) -> Result<(Matrix, Vec<(String, Matrix)>), EngineError> {
+    let structure = &phase.structure;
+    let lattice = LatticeParameterization::new(structure.space_group.clone(), structure.cell)
+        .map_err(upstream)?;
+    let names: Vec<String> = (lattice.parameter_names().iter())
+        .map(|name| name.trim_end_matches("_angstrom").trim_end_matches("_deg"))
+        .map(|name| format!("{}/{name}", phase.name))
+        .collect();
+    let values = (names.iter())
+        .map(|name| value(params, name))
+        .collect::<Result<Vec<_>, _>>()?;
+    let cell = lattice.to_cell(&values).map_err(upstream)?;
+    cell.geometry().map_err(upstream)?;
+    let jacobian = lattice.cell_jacobian(&values).map_err(upstream)?;
+    let (metric, by_cell) = metric(crate::model::cell_array(&cell));
+    let count = names.len();
+    let strains = (names.into_iter().enumerate())
+        .map(|(k, name)| {
+            let mut sum = [[0.0; 3]; 3];
+            for (p, by) in by_cell.iter().enumerate() {
+                for (sum, by) in sum.as_flattened_mut().iter_mut().zip(by.as_flattened()) {
+                    *sum += jacobian[p * count + k] * by;
+                }
+            }
+            (name, sum)
+        })
+        .collect();
+    Ok((metric, strains))
+}
+
+/// Volume of the cell in Å³: the root of the determinant of the metric.
+pub(crate) fn volume(phase: &Phase, params: &Params) -> Result<Estimate, EngineError> {
+    let (g, strains) = lattice(phase, params)?;
+    let cofactors: Matrix = std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let (a, b, c, d) = ((i + 1) % 3, (i + 2) % 3, (j + 1) % 3, (j + 2) % 3);
+            g[a][c] * g[b][d] - g[a][d] * g[b][c]
+        })
+    });
+    let volume = dot(g[0], cofactors[0]).sqrt();
+    let slope = |by: &Matrix| {
+        let terms = by.as_flattened().iter().zip(cofactors.as_flattened());
+        terms.map(|(by, c)| by * c).sum::<f64>() / (2.0 * volume)
+    };
+    Ok(Estimate {
+        value: volume,
+        by: (strains.iter())
+            .map(|(name, by)| (name.clone(), slope(by)))
+            .collect(),
+    })
+}
+
 impl<'a> Frame<'a> {
     fn new(phase: &'a Phase, params: &Params) -> Result<Self, EngineError> {
         let structure = &phase.structure;
-        let lattice = LatticeParameterization::new(structure.space_group.clone(), structure.cell)
-            .map_err(upstream)?;
-        let names: Vec<String> = (lattice.parameter_names().iter())
-            .map(|name| name.trim_end_matches("_angstrom").trim_end_matches("_deg"))
-            .map(|name| format!("{}/{name}", phase.name))
-            .collect();
-        let values = (names.iter())
-            .map(|name| value(params, name))
-            .collect::<Result<Vec<_>, _>>()?;
-        let cell = lattice.to_cell(&values).map_err(upstream)?;
-        cell.geometry().map_err(upstream)?;
-        let jacobian = lattice.cell_jacobian(&values).map_err(upstream)?;
-        let (metric, by_cell) = metric(crate::model::cell_array(&cell));
-        let count = names.len();
-        let strains = (names.into_iter().enumerate())
-            .map(|(k, name)| {
-                let mut sum = [[0.0; 3]; 3];
-                for (p, by) in by_cell.iter().enumerate() {
-                    for (sum, by) in sum.as_flattened_mut().iter_mut().zip(by.as_flattened()) {
-                        *sum += jacobian[p * count + k] * by;
-                    }
-                }
-                (name, sum)
-            })
-            .collect();
+        let (metric, strains) = lattice(phase, params)?;
         let atoms = (structure.sites.iter())
             .map(|site| {
                 let model = SiteCoordinateModel::new(
@@ -926,6 +955,29 @@ pub(crate) mod tests {
                         "{file} {quantity:?} by {name}: {slope} {numeric}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn volumes_and_their_derivatives_are_those_of_the_cell() {
+        for file in ["oblique", "corundum", "wurtzite", "general", "fluorite"] {
+            let phase = phase(file);
+            let params = params(&phase);
+            let own = volume(&phase, &params).unwrap();
+            let expected = phase.structure.cell.geometry().unwrap().volume_angstrom3;
+            assert!((own.value / expected - 1.0).abs() < 1.0e-12, "{file}");
+            for (name, slope) in &own.by {
+                let at = |step: f64| {
+                    let mut moved = params.clone();
+                    moved.get_mut(name).unwrap().value += step;
+                    volume(&phase, &moved).unwrap().value
+                };
+                let numeric = (at(1.0e-4) - at(-1.0e-4)) / 2.0e-4;
+                assert!(
+                    (slope - numeric).abs() < 1.0e-5 * numeric.abs().max(1.0),
+                    "{name}"
+                );
             }
         }
     }

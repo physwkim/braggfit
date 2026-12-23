@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use egui::{ComboBox, Grid, ScrollArea, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
 use hrpd_mcp::view::parse_list;
-use hrpd_project::{End, FileEnd, Frames, Method, RWP_FACTOR, Sequence as Order, Start, XAxis};
+use hrpd_project::{
+    End, FileEnd, Frames, Method, NUMBER, RWP, RWP_FACTOR, Sequence as Order, Start, XAxis,
+};
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
 use super::desk::{Desk, colored, long_name, name};
@@ -15,9 +17,6 @@ use crate::plot;
 use crate::runs;
 use crate::session::{Action, Source, Subject};
 use crate::table;
-
-/// Drawn against the place in the series.
-const NUMBER: &str = "file number";
 
 pub struct Sequence {
     files: Vec<PathBuf>,
@@ -225,13 +224,20 @@ impl Sequence {
         }
         let ready = desk.view.running().is_none() && !self.files.is_empty() && frames.is_ok();
         let ready = ready && rwp_factor.is_ok() && x_axis.is_ok();
-        if let (true, Ok(frames), Ok(rwp_factor), Ok(x_axis)) = (
-            ui.add_enabled(ready, egui::Button::new("Refine all files"))
-                .clicked(),
-            frames,
-            rwp_factor,
-            x_axis,
-        ) {
+        let clicked = ui.horizontal(|ui| {
+            let refine = egui::Button::new("Refine all files");
+            let refine = ui.add_enabled(ready, refine).clicked();
+            let ended = desk.view.sequence.as_ref().filter(|job| job.end.is_some());
+            let save = ui.add_enabled(ended.is_some(), egui::Button::new("Save table…"));
+            let save = save.on_hover_text("The results on the right, as CSV and HDF5");
+            if let (true, Some(job)) = (save.clicked(), ended) {
+                requests.push(Request::Files(Purpose::TableOf { job: job.id }));
+            }
+            refine
+        });
+        if let (true, Ok(frames), Ok(rwp_factor), Ok(x_axis)) =
+            (clicked.inner, frames, rwp_factor, x_axis)
+        {
             let order = Order {
                 method: self.method,
                 pattern: self.pattern.clone(),
@@ -286,7 +292,7 @@ impl Sequence {
         let chosen = self.parameter.clone().or_else(|| names.first().cloned());
         let height = ui.available_height() - 28.0;
         // The Rwp has a column of its own.
-        let beside = chosen.as_deref().filter(|name| *name != runs::RWP);
+        let beside = chosen.as_deref().filter(|name| *name != RWP);
         let mut table = TableBuilder::new(ui)
             .id_salt(("files", beside.is_some()))
             .striped(true)
@@ -414,6 +420,18 @@ impl Sequence {
             name(ui.ctx(), response.response.id, "what to plot against");
         });
         let against = self.against.as_deref();
+        // By what is drawn, whatever was given.
+        let summary = job.summary(Some(against.unwrap_or(NUMBER)));
+        if let Ok(summary) = summary {
+            let mut all = summary.quantities.iter();
+            if let Some(own) = all.find(|own| own.name == chosen && own.count > 1) {
+                let text = own.scaled(shown.factor).text(&summary.against);
+                ui.label(colored(text, desk.colors.muted)).on_hover_text(
+                    "Of the accepted files. Chi2 near 1: the values scatter as their esds say, \
+                     as a constant or as a straight line.",
+                );
+            }
+        }
         let mut series = runs::series(job, &chosen, against);
         for value in series.value.iter_mut().chain(&mut series.esd) {
             *value = shown.value(*value);

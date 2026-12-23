@@ -140,4 +140,16 @@ fn a_sequence_takes_the_values_that_the_files_do_not_say() {
     let at = at.iter().position(|name| name == "field (T)").unwrap();
     let values: Vec<_> = lines.map(|line| line[at].clone()).collect();
     assert_eq!(values, ["-1.5", "0.5", "2"]);
+    assert!(text.contains("\nRwp (%): mean "), "{text}");
+    assert!(text.contains(" by field (T)\n"), "{text}");
+    let against = |quantity: &str| {
+        let asked = "sequence frames.toml frames.h5 --lebail --against";
+        let mut arguments: Vec<&str> = asked.split(' ').collect();
+        arguments.push(quantity);
+        hrpd(&arguments, &folder)
+    };
+    let (_, text) = against("sample/temperature (K)");
+    assert!(text.contains(" by sample/temperature (K)\n"), "{text}");
+    let (code, text) = against("field (T)");
+    assert!(code == 1 && text.contains("no field (T)"), "{text}");
 }

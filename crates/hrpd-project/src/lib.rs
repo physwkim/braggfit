@@ -31,6 +31,7 @@ pub mod search;
 mod sequence;
 mod simulate;
 pub mod steps;
+mod summary;
 mod tally;
 pub mod units;
 
@@ -67,6 +68,7 @@ pub use sequence::{
     FileEnd, FileFit, FileResult, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
 };
 pub use simulate::{Simulation, Steps};
+pub use summary::{Extreme, NUMBER, RWP, Summary, Summed, Trend};
 pub use tally::Tally;
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
@@ -593,6 +595,11 @@ pub enum Command {
         id: u64,
         file: usize,
     },
+    /// What [`Sequence::table`] gives, of the sequence `id` after its end.
+    WriteTable {
+        id: u64,
+        path: PathBuf,
+    },
     /// The distances up to `reach` (Å) from every atom of the current snapshot, or of an earlier
     /// one, and the angles between them; with esds where a fit ended.
     Geometry {
@@ -688,7 +695,7 @@ pub enum Reply {
     Job(JobStatus),
     /// Holds the history up to this snapshot.
     Saved(Arc<Snapshot>),
-    /// To [`Command::Focus`] and [`Command::Point`].
+    /// To [`Command::WriteTable`], [`Command::Focus`] and [`Command::Point`].
     Told,
 }
 
@@ -1173,6 +1180,11 @@ impl Project {
                     opened: job.open(file)?,
                     method: job.method(),
                 })
+            }
+            Command::WriteTable { id, path } => {
+                let job = Arc::clone(self.owned_by(caller)?.job(id)?);
+                job.write_table(&path)?;
+                Ok(Reply::Told)
             }
             Command::Geometry { revision, reach } => {
                 let snapshot = self.owned().at(revision)?;

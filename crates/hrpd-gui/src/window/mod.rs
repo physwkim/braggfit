@@ -83,6 +83,10 @@ pub enum Purpose {
     PcrIons,
     SequenceFiles,
     SequenceTable,
+    /// After its end.
+    TableOf {
+        job: u64,
+    },
     SearchList,
     Data {
         pattern: String,
@@ -494,6 +498,7 @@ impl App {
                 }
             },
             Purpose::Export(export) => Action::Export(export, path),
+            Purpose::TableOf { job } => Action::Table { job, path },
             Purpose::NewData => {
                 if let Some(form) = &mut self.new {
                     form.add_patterns(paths);
@@ -1972,7 +1977,9 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             many: true,
             ..ask("Choose the files of the series", None)
         },
-        Purpose::SequenceTable => ask("Write the results to", new("-sequence.csv")),
+        Purpose::SequenceTable | Purpose::TableOf { .. } => {
+            ask("Write the results to", new("-sequence.csv"))
+        }
         Purpose::Resolution { .. } => ask("Choose the resolution file", None),
         Purpose::Background { .. } => ask("Choose the measured background", None),
         Purpose::Intensities { .. } | Purpose::SearchList => {

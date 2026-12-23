@@ -1,5 +1,6 @@
 //! Long work, in a thread of its own.
 
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{Control, EngineError, Outcome, Params, Status, Step};
@@ -204,7 +205,7 @@ impl Job {
                 &self.control,
                 |snapshot| self.fit(sequence.method, snapshot),
                 |result| {
-                    self.done().files.push(Arc::new(result));
+                    self.done().files.push(result);
                     self.changed.notify_all();
                     project.owned().tell();
                 },
@@ -320,6 +321,24 @@ impl Job {
             }
         };
         opened.map_err(|reason| ProjectError::Refused(format!("job {}: {reason}", self.id)))
+    }
+
+    pub(crate) fn write_table(&self, path: &Path) -> Result<(), ProjectError> {
+        let refuse = |reason: &str| {
+            let text = format!("job {}: {reason}", self.id);
+            Err(ProjectError::Refused(text))
+        };
+        let Task::Sequence(sequence, items) = &self.task else {
+            return refuse("it is not a sequence");
+        };
+        let done = {
+            let done = self.done();
+            if done.end.is_none() {
+                return refuse("its table is written when it has ended");
+            }
+            done.files.clone()
+        };
+        sequence.write_table(path, items, &done, &self.snapshot)
     }
 
     /// Returns when more than `seen` files, runs or stages are there or the job has ended.

@@ -275,6 +275,11 @@ fn every_command_has_a_widget() {
     first.unwrap().click();
     screen.until("file", |s| s.sees("File 1 of the series"));
     reached.insert("open_file".into());
+    let table = folder.join("series.csv");
+    screen.pick(&table);
+    screen.click("Save table…");
+    screen.until("table", |_| table.exists());
+    reached.insert("write_table".into());
 
     let few = write("few.int", &few());
     quick(&mut screen, &few);

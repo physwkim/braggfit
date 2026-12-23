@@ -849,9 +849,20 @@ fn a_sequence_gives_a_table_and_a_trend() {
     screen.harness.run_steps(3);
     screen.settle();
     screen.picture("sequence");
+    let job = screen.session().view().sequence.clone().unwrap();
+    let summary = job.summary(None).unwrap();
+    let mut all = summary.quantities.iter();
+    let own = all.find(|own| own.name == "g/scale").unwrap();
+    assert!(own.lowest.file == 1 && own.highest.file == 4);
+    assert!(screen.sees(&own.text("file number")), "{own:?}");
     assert_eq!(screen.session().view().snapshot.revision, before);
     let lines = std::fs::read_to_string(table).unwrap();
     assert!(lines.contains("c.xye"), "{lines}");
+    let after = folder.join("after.csv");
+    screen.pick(&after);
+    screen.click("Save table…");
+    screen.until("second table", |s| s.sees("wrote"));
+    assert_eq!(std::fs::read_to_string(after).unwrap(), lines);
 }
 
 #[test]

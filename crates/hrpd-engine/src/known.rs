@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::experiment::Patterns;
 use crate::model::{Params, Phase, State};
-use crate::restraints::{Covariance, Estimate, Quantity, Restrained, Restraint, Soft, around};
+use crate::restraints::{
+    Covariance, Estimate, Quantity, Restrained, Restraint, Soft, around, volume,
+};
 use crate::rigid::Body;
 use crate::terms::Parameter;
 use crate::tie::Resolved;
@@ -282,6 +284,62 @@ pub fn geometry<'a>(
         }
     }
     Ok(found)
+}
+
+/// The volume of the cell of a phase.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Volume {
+    /// `<pattern>/<phase>` where the cell is that of one pattern among several.
+    pub phase: String,
+    /// In Å³.
+    pub value: f64,
+    pub esd: Option<f64>,
+}
+
+/// The volumes of the cells that a free parameter changes, with esds as [`geometry`] has them.
+pub fn volumes<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    covariance: Option<&Covariance>,
+) -> Result<Vec<Volume>, EngineError> {
+    let patterns = patterns.into();
+    let now = Known::new(&patterns)?.resolve(params)?;
+    let mut all: Vec<Volume> = Vec::new();
+    for (member, setup) in patterns.names().zip(patterns.setups()) {
+        for phase in &setup.phases {
+            let prefix = format!("{member}/");
+            let own = format!("{prefix}{}/", phase.name);
+            let mut local = now.params.clone();
+            for (name, param) in now.params.range(own.clone()..) {
+                if !name.starts_with(&own) {
+                    break;
+                }
+                local.insert(name[prefix.len()..].to_owned(), param.clone());
+            }
+            let Estimate { value, by } = volume(phase, &local)?;
+            let mut label = phase.name.clone();
+            let mut named = BTreeMap::new();
+            for (name, slope) in by {
+                let of_member = format!("{prefix}{name}");
+                if now.params.contains_key(&of_member) {
+                    label = own.trim_end_matches('/').to_owned();
+                    named.insert(of_member, slope);
+                } else {
+                    named.insert(name, slope);
+                }
+            }
+            let slopes = now.gradient(&named)?;
+            let moves = slopes.iter().any(|slope| *slope != 0.0);
+            if moves && all.iter().all(|other| other.phase != label) {
+                all.push(Volume {
+                    phase: label,
+                    value,
+                    esd: covariance.map(|own| own.esd(&now.free, &slopes)),
+                });
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// Restraints made of the distances and angles that [`geometry`] lists, each to its present value.

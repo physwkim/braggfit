@@ -906,6 +906,9 @@ struct Progress {
     /// Number of a cell that index found, from 1: then the peaks come with the indices that this
     /// one gives them, instead of those of the best.
     cell: Option<usize>,
+    /// Of a sequence, what the slopes in `summary` are by: "file number", or a name in `x_axis` or
+    /// `from_file`, such as "temperature (K)"; what is in `x_axis` if left out.
+    against: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -1029,6 +1032,8 @@ struct Export {
     plot: Option<Plot>,
     /// For density; a difference map if left out.
     map: Option<AskedMap>,
+    /// For series: the number of the job that run_sequence gave.
+    job: Option<u64>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
 }
@@ -1097,6 +1102,9 @@ enum Kind {
     /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
     /// or in .txt for its peaks.
     Density,
+    /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
+    /// with the summary in NAME-sequence.h5 beside it.
+    Series,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
     /// tree, or .json).
     Project,
@@ -1508,6 +1516,21 @@ impl Server {
         if asked.simulation.is_some() && asked.kind != Kind::Simulated {
             return Err("`simulation` is for the kind simulated".into());
         }
+        if asked.job.is_some() != (asked.kind == Kind::Series) {
+            return Err("the kind series needs `job`, and no other kind takes it".into());
+        }
+        if let Some(id) = asked.job {
+            if asked.revision.is_some() || asked.pattern.is_some() || asked.phase.is_some() {
+                return Err("a series is written whole: give only `job`".into());
+            }
+            let beside = Sequence::beside(&asked.path);
+            let (paths, ()) = self.folders.write_all(&[&asked.path, &beside], |paths| {
+                let path = paths[0].clone();
+                let written = project.execute_as(ANY, Command::WriteTable { id, path });
+                written.map(drop).map_err(words)
+            })?;
+            return answer(&json!({ "path": paths[0], "hdf5": paths[1] }));
+        }
         if asked.kind == Kind::Density {
             let map = asked.map.unwrap_or_default().synthesis();
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
@@ -1535,7 +1558,9 @@ impl Server {
         let snapshot = shown(&project, asked.revision)?;
         let pattern = asked.pattern.as_deref();
         let text = match asked.kind {
-            Kind::Plot | Kind::Project | Kind::Density => unreachable!("handled above"),
+            Kind::Plot | Kind::Project | Kind::Density | Kind::Series => {
+                unreachable!("handled above")
+            }
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
@@ -2306,7 +2331,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, and the cells that index found. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too.",
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, the solutions of a search, and the cells that index found. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too. `summary` has each refined quantity, share and cell volume over all accepted files: extremes, weighted mean, and slope; a `chi2` near 1 means that the values scatter as their esds say, as a constant or, in `trend`, as a straight line.",
         annotations(read_only_hint = true)
     )]
     async fn job_status(
@@ -2316,6 +2341,11 @@ impl Server {
         self.run(move |server| {
             let status = job_status(&server.project()?, asked.job)?;
             let mut value = progress(&status, asked.first_file);
+            let sequence = status.kind == hrpd_project::Kind::Sequence;
+            if asked.against.is_some() || sequence && status.tally().accepted > 1 {
+                let summary = status.summary(asked.against.as_deref()).map_err(words)?;
+                value["summary"] = json!(summary);
+            }
             if let Some(number) = asked.cell {
                 value["indexed"] = cells::assigned(&status, number)?;
             }

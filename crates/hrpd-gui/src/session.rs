@@ -92,6 +92,11 @@ pub enum Action {
         pattern: String,
     },
     Export(Export, PathBuf),
+    /// Writes that of a sequence that has ended.
+    Table {
+        job: u64,
+        path: PathBuf,
+    },
     Serve(u16),
     StopServing,
 }
@@ -1023,6 +1028,11 @@ impl Worker {
                     notes: given.notes,
                     ..said(format!("took the instrument of {}", path.display()))
                 });
+            }
+            Action::Table { job: id, path } => {
+                let text = format!("wrote {}", path.display());
+                let written = self.project.execute(Command::WriteTable { id, path });
+                return written.map(|_| said(text)).map_err(words);
             }
             Action::Export(export, path) => {
                 let file = self.exported(&export, &path)?;

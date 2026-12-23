@@ -21,9 +21,6 @@ pub struct FileRow {
     pub notes: Vec<String>,
 }
 
-/// Stands among the names of the parameters.
-pub const RWP: &str = "Rwp (%)";
-
 pub fn rows(status: &JobStatus) -> Vec<FileRow> {
     let row = |file: &FileResult| {
         let (accepted, fit, reason) = match &file.end {
@@ -49,21 +46,17 @@ pub fn rows(status: &JobStatus) -> Vec<FileRow> {
     status.files.iter().map(|file| row(file)).collect()
 }
 
-/// [`RWP`] and then the names that the fits have a value for.
+/// Of the quantities that the fits have a value for, [`hrpd_project::RWP`] first.
 pub fn names(status: &JobStatus) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for file in &status.files {
         if let FileEnd::Accepted(fit) | FileEnd::Rejected(fit) = &file.end {
-            let values = fit.report.values.iter();
-            for value in values {
-                if !names.contains(&value.name) {
-                    names.push(value.name.clone());
+            for (name, ..) in fit.quantities() {
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
         }
-    }
-    if !names.is_empty() {
-        names.insert(0, RWP.into());
     }
     names
 }
@@ -120,11 +113,7 @@ pub fn series(status: &JobStatus, name: &str, against: Option<&str>) -> Series {
         }
         let at = match against {
             None => Some(index as f64 + 1.0),
-            Some(name) => {
-                let mut values = file.quantities();
-                let own = values.find(|(quantity, _)| quantity.to_string() == name);
-                own.map(|(_, value)| *value)
-            }
+            Some(name) => file.given(name),
         };
         let Some(at) = at else {
             continue;
@@ -147,12 +136,9 @@ pub fn value(file: &FileResult, name: &str) -> Option<(f64, Option<f64>)> {
     let (FileEnd::Accepted(fit) | FileEnd::Rejected(fit)) = &file.end else {
         return None;
     };
-    if name == RWP {
-        return Some((100.0 * fit.report.factors.rwp, None));
-    }
-    let mut values = fit.report.values.iter();
-    let value = values.find(|value| value.name == name)?;
-    Some((value.value, value.esd))
+    let mut all = fit.quantities().into_iter();
+    all.find(|own| own.0 == name)
+        .map(|(_, value, esd)| (value, esd))
 }
 
 /// Limits of the axis of the values, with their esds.

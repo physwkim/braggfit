@@ -256,6 +256,10 @@ struct Files {
         allow_hyphen_values = true
     )]
     x_values: Option<String>,
+    /// What the slopes in the summary are by: "file number", or one of the values that the files
+    /// have, with its unit, such as "temperature (K)"; those of --x-values if left out.
+    #[arg(long, value_name = "QUANTITY")]
+    against: Option<String>,
     /// Name of these values, such as temperature.
     #[arg(long, value_name = "NAME", requires = "x_values")]
     x_name: Option<String>,
@@ -738,6 +742,12 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         _ => {}
     }
     let tally = status.tally();
+    let summary = status.summary(args.against.as_deref())?;
+    if tally.accepted > 1 {
+        for own in &summary.quantities {
+            println!("{}: {}", own.name, own.text(&summary.against));
+        }
+    }
     println!("{}", tally.verdict(status.file_count));
     Ok(if tally.accepted == status.file_count {
         ExitCode::SUCCESS

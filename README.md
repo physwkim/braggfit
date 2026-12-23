@@ -649,6 +649,13 @@ read, is recorded and the next one starts from the one before. Every frame of an
 data. The table is CSV and is written file by file. What an NXazint1d file says of each frame, such as `sample/temperature (K)`,
 is a column of it, and Series in the window can plot against it.
 
+At the end comes a summary of every refined quantity over the accepted files, with the shares of the phases and the volumes
+of the refined cells: lowest, highest, the mean weighted by the esds, and the slope of the straight line against the file
+number, the values given for the files, or `--against "sample/temperature (K)"`. Chi2 near 1 means that the values scatter as
+their esds say, as a constant or as a line. Without esds, as for Rwp, every file counts the same and the esd comes from the
+scatter. Series shows it above the plot, `job_status` has it in `summary` (`against`), and it is the group `summary` of the HDF5
+file. "Save table…" and `export` with the kind `series` write the table of a sequence that was run without one.
+
 A click on a file in Series shows its curves and its result, with its own refined values; the present model stays as it is.
 `plot` and `get_result` do the same with `job` and `file`. The data file is read again, and refused if it has changed.
 What the files do not say, such as the temperature of a `.xye` file, is pasted under "X axis" with its name and unit, one value

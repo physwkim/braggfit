@@ -73,7 +73,9 @@ pub use harmonics::{Distribution, Harmonics};
 pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
-pub use known::{Found, geometry, placed, resolve, restrained, restraints, valences};
+pub use known::{
+    Found, Volume, geometry, placed, resolve, restrained, restraints, valences, volumes,
+};
 pub use likelihood::{Counts, Maximum};
 pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
 pub use magnetic::{
