@@ -8,9 +8,10 @@ use std::sync::Arc;
 use hrpd_engine::{Line, Radiation, Sampling, Setup, Weighting};
 use hrpd_index::{Search, same_lattice};
 use hrpd_io::Pattern;
+use hrpd_project::compare::{Compared, Trial};
 use hrpd_project::index::{Found, Index, Lattice, Method, Options, System};
 use hrpd_project::peaks::PeakEdit;
-use hrpd_project::{Command, End, Job, Kind, Project, Reply};
+use hrpd_project::{AddCell, Command, Compare, End, Job, Kind, Method as Fit, Project, Reply};
 
 type Cell = ([f64; 6], Lattice);
 
@@ -18,10 +19,14 @@ const ZERO: f64 = 0.04;
 
 /// The pattern of a cell with a zero shift and two lines of something else, and its peaks.
 fn unknown((cell, lattice): Cell, foreign: &[f64]) -> Project {
+    measured(cell, |hkl| lattice.allows(hkl), foreign)
+}
+
+fn measured(cell: [f64; 6], allowed: impl Fn([i32; 3]) -> bool, foreign: &[f64]) -> Project {
     let two_theta: Vec<f64> = (0..11_000).map(|i| 3.0 + 0.005 * f64::from(i)).collect();
     let setup = Setup {
         data: Arc::new(Pattern {
-            intensity: pattern::counts(&two_theta, cell, |hkl| lattice.allows(hkl), ZERO, foreign),
+            intensity: pattern::counts(&two_theta, cell, allowed, ZERO, foreign),
             two_theta,
             sigma: None,
         }),
@@ -205,4 +210,183 @@ fn what_cannot_be_looked_for_is_refused_at_once() {
         .execute(Command::EditPeaks { pattern, edit })
         .unwrap();
     refused(two_threads(), "the list has 4 in use");
+}
+
+fn trial(system: System, (cell, lattice): Cell) -> Trial {
+    Trial {
+        system,
+        lattice,
+        cell,
+        zero: ZERO,
+    }
+}
+
+fn compare(project: &Project, cells: Vec<Trial>) -> Result<Arc<Compared>, String> {
+    let compare = Compare {
+        pattern: None,
+        cells,
+        threads: 2,
+    };
+    let started = project.execute(Command::Compare(Box::new(compare)));
+    let Reply::Started(job) = started.map_err(|e| e.to_string())? else {
+        panic!("this command starts a job");
+    };
+    match job.wait().end {
+        Some(End::Compare {
+            cancelled: false,
+            compared,
+        }) => Ok(compared),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The groups of the best row, which are those of the first cell.
+fn best(system: System, cell: Cell, allowed: impl Fn([i32; 3]) -> bool) -> Vec<String> {
+    let project = measured(cell.0, allowed, &[]);
+    let before = project.snapshot();
+    let compared = compare(&project, vec![trial(system, cell)]).unwrap();
+    assert!(Arc::ptr_eq(&project.snapshot(), &before));
+    let best = compared.best().unwrap();
+    assert_eq!(best.seen, []);
+    best.groups.iter().map(|own| own.symbol.clone()).collect()
+}
+
+const PBNM: Cell = ([5.40, 6.96, 8.48, 90.0, 90.0, 90.0], Lattice::P);
+
+fn pbnm([h, k, l]: [i32; 3]) -> bool {
+    (h != 0 || k % 2 == 0) && (k != 0 || (h + l) % 2 == 0)
+}
+
+#[test]
+fn the_absences_of_a_glide_and_a_diagonal_glide_are_found() {
+    let groups = best(System::Orthorhombic, PBNM, pbnm);
+    assert_eq!(groups, ["P b n m", "P b n 21"]);
+}
+
+#[test]
+fn the_settings_of_a_monoclinic_group_have_their_own_names() {
+    let cell = ([7.71, 8.66, 10.81, 90.0, 102.98, 90.0], Lattice::P);
+    for (group, glide) in [("c", [0, 1]), ("n", [1, 1]), ("a", [1, 0])] {
+        let groups = best(System::Monoclinic, cell, |[h, k, l]| {
+            (k != 0 || (glide[0] * h + glide[1] * l) % 2 == 0) && (h != 0 || l != 0 || k % 2 == 0)
+        });
+        assert_eq!(groups, [format!("P 21/{group}")]);
+    }
+}
+
+#[test]
+fn a_wrong_cell_falls_behind_the_right_one() {
+    let project = measured(PBNM.0, pbnm, &[15.5]);
+    let right = trial(System::Orthorhombic, PBNM);
+    let wrong = |edge: usize, factor: f64| {
+        let mut own = right;
+        own.cell[edge] *= factor;
+        own
+    };
+    let trials = vec![wrong(0, 0.5), right, wrong(2, 1.001), wrong(1, 2.0)];
+    let compared = compare(&project, trials).unwrap();
+    let best = compared.best().unwrap();
+    let names: Vec<&str> = best.groups.iter().map(|own| &*own.symbol).collect();
+    assert_eq!((best.cell, names), (1, vec!["P b n m", "P b n 21"]));
+    let doubts = compared.doubts();
+    let about = |text: &str| doubts.iter().any(|own| own.contains(text));
+    assert!(about("cell 3 was not compared"), "{doubts:?}");
+    assert!(about("the same as cell 2"), "{doubts:?}");
+    assert!(about("cell 2 leaves 1 peaks unexplained"), "{doubts:?}");
+    assert!(about("only the structure tells them apart"), "{doubts:?}");
+}
+
+#[test]
+fn a_peak_that_is_set_aside_is_not_laid_to_the_cell() {
+    // On the place of the forbidden 0 1 2.
+    let foreign = 15.86 + ZERO;
+    let project = measured(PBNM.0, pbnm, &[foreign]);
+    let peaks = project.snapshot();
+    let peaks = peaks.peaks("pattern").iter();
+    let place = peaks
+        .map(|own| own.peak.at)
+        .position(|at| (at - foreign).abs() < 0.02);
+    let edit = PeakEdit::Use {
+        peaks: vec![place.unwrap() + 1],
+        used: false,
+    };
+    let edit = Command::EditPeaks {
+        pattern: "pattern".into(),
+        edit,
+    };
+    project.execute(edit).unwrap();
+    let trials = vec![trial(System::Orthorhombic, PBNM)];
+    let compared = compare(&project, trials).unwrap();
+    assert_eq!(compared.best().unwrap().groups[0].symbol, "P b n m");
+    let cell = compared.cells[0].as_ref().unwrap();
+    assert_eq!(cell.foreign, Vec::<f64>::new());
+}
+
+#[test]
+fn cells_that_cannot_be_compared_are_refused() {
+    let project = unknown(CUBIC, &[]);
+    let refused = |cells: Vec<Trial>| compare(&project, cells).unwrap_err();
+    assert!(refused(Vec::new()).contains("there is no cell to compare"));
+    let right = trial(System::Cubic, CUBIC);
+    let nonsense = Trial {
+        cell: [8.0, 8.0, 8.0, 90.0, 90.0, 190.0],
+        ..right
+    };
+    assert!(refused(vec![right, nonsense]).contains("cell 2: no Cubic space group"));
+}
+
+fn add(name: &str, group: Option<&str>) -> Command {
+    Command::AddCell(Box::new(AddCell {
+        name: name.into(),
+        cell: trial(System::Orthorhombic, PBNM),
+        group: group.map(str::to_owned),
+        pattern: None,
+    }))
+}
+
+#[test]
+fn a_cell_goes_straight_to_a_le_bail_fit() {
+    let project = measured(PBNM.0, pbnm, &[]);
+    let before = project.snapshot().revision;
+    project.execute(add("new", Some("P b n m"))).unwrap();
+    assert_eq!(project.snapshot().revision, before + 1);
+    let started = project.execute(Command::Refine {
+        method: Fit::LeBail,
+    });
+    let Ok(Reply::Started(job)) = started else {
+        panic!("this command starts a job");
+    };
+    let Some(End::Refined { outcome, committed }) = job.wait().end else {
+        panic!("the end of a refinement");
+    };
+    assert!(committed.is_some());
+    assert!(outcome.factors.chi2 < 1.7, "{:?}", outcome.factors);
+    let now = project.snapshot();
+    for (name, known) in [
+        ("new/a", 5.40),
+        ("new/b", 6.96),
+        ("new/c", 8.48),
+        ("pattern/zero", ZERO),
+    ] {
+        let own = now.params[name].value;
+        assert!((own - known).abs() < 0.001, "{name} {own}");
+    }
+}
+
+#[test]
+fn a_cell_replaces_a_phase_without_atoms_and_needs_a_group_of_its_own() {
+    let project = measured(PBNM.0, pbnm, &[]);
+    let refused = |command: Command| project.execute(command).unwrap_err().to_string();
+    assert!(refused(add("new", Some("F m -3 m"))).contains("no space group F m -3 m"));
+    assert!(refused(add("new", Some("no such"))).contains("no such"));
+    project.execute(add("new", None)).unwrap();
+    let operations = || {
+        let snapshot = project.snapshot();
+        let phases = &snapshot.experiment.patterns[0].setup.phases;
+        assert_eq!(phases.len(), 1);
+        phases[0].space_group().operations().len()
+    };
+    assert_eq!(operations(), 8);
+    project.execute(add("new", Some("P b n 21"))).unwrap();
+    assert_eq!(operations(), 4);
 }

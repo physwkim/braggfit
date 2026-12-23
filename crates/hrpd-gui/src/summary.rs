@@ -44,6 +44,7 @@ pub fn progress(job: &JobStatus) -> String {
         Kind::Refinement | Kind::Sequence => "Refining…",
         Kind::Search => "Searching…",
         Kind::Index => "Looking for the cell…",
+        Kind::Compare => "Comparing the cells…",
     };
     if !job.runs.is_empty() {
         return format!("{what} ({} of {} runs done)", job.runs.len(), job.run_count);

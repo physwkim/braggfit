@@ -36,6 +36,9 @@ opt-level = 3
 [profile.dev.package.hrpd-engine]
 opt-level = 3
 
+[profile.dev.package.hrpd-magnetic]
+opt-level = 3
+
 [profile.dev.package.hrpd-search]
 opt-level = 3
 

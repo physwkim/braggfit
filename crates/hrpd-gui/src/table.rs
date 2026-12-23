@@ -335,6 +335,7 @@ fn describe(snapshot: &Snapshot, notation: Notation) -> String {
             format!("resolution of {pattern} from {}", path.display())
         }
         Command::AddPhase { name, path } => format!("phase {name} from {}", path.display()),
+        Command::AddCell(add) => format!("phase {} from its cell", add.name),
         Command::SetRestraints(restraints) => match restraints.len() {
             0 => "no restraints".into(),
             1 => format!("restraint {}", hrpd_mcp::restraints::text(&restraints[0])),

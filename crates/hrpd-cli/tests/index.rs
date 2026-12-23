@@ -43,6 +43,31 @@ fn the_cell_of_a_pattern_is_found() {
     assert_eq!(&words[10..13], ["90", "90", "120"], "{said}");
     assert_eq!(said.matches("not explained").count(), 1, "{said}");
 
+    let args = [
+        "index",
+        "a.toml",
+        "--systems",
+        "hexagonal,trigonal",
+        "--threads",
+        "2",
+        "--compare",
+        "2",
+        "--lebail",
+        "fit.json",
+        "--name",
+        "found",
+    ];
+    let fitted = hrpd(&folder, &args);
+    let said = String::from_utf8(fitted.stdout).unwrap();
+    assert!(fitted.status.success(), "{said}");
+    let mut after = said
+        .lines()
+        .skip_while(|line| !line.contains("space groups"));
+    let first = after.nth(1).unwrap();
+    assert!(first.contains("P 6/m m m"), "{said}");
+    let text = std::fs::read_to_string(folder.join("fit.json")).unwrap();
+    assert!(text.contains("found/a"), "{said}");
+
     let kept = hrpd(&folder, &["peaks", "a.toml", "--save", "p.json"]);
     assert!(kept.status.success());
     let one = ["index", "p.json", "--threads", "2", "--systems", "cubic"];
@@ -55,4 +80,20 @@ fn the_cell_of_a_pattern_is_found() {
     let wrong = hrpd(&folder, &["index", "p.json", "--systems", "round"]);
     let said = String::from_utf8_lossy(&wrong.stderr).into_owned();
     assert!(said.contains("one of cubic, hexagonal"), "{said}");
+
+    let args = [
+        "index",
+        "p.json",
+        "--systems",
+        "hexagonal",
+        "--threads",
+        "2",
+        "--lebail",
+        "no.json",
+        "--group",
+        "I a -3 d",
+    ];
+    let refused = hrpd(&folder, &args);
+    assert!(!refused.status.success());
+    assert!(!folder.join("no.json").exists());
 }

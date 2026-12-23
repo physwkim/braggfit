@@ -694,7 +694,15 @@ The cells are ranked by de Wolff's M(N), less for constants that were free and f
 and the indices of every line. M above 10 with 20 lines is mostly right; a `NOTE` says when it is not, or when the next
 cell is about as good. Each cell is tried against the smaller ones that explain the same lines. Without a clear answer in the
 high symmetries the low ones take long: the search ends after 5 minutes (`--minutes`) with what it has, and says so.
-Over MCP it is `index`, then `job_status` with `cell` for the indices of another cell; in the window Tools, Cell from the peaks.
+
+Then the first three cells (`--compare`, 0 for none) are fitted to the whole pattern without a structure, each with all space
+groups of its lattice. Groups that forbid the same reflections stand in one row, since only the structure tells them apart.
+`behind` is the ln of the odds of the best row against this one; below 5 the pattern does not decide, and a `NOTE` says so.
+A wrong cell falls behind because it leaves peaks unexplained or needs reflections where there is nothing.
+`--lebail fit.json` writes a project with a phase of that cell without atoms and its Le Bail fit; `--cell` and `--group`
+choose others than the best, `--name` names the phase.
+Over MCP these are `index`, `compare_cells` and `add_cell`, followed by `le_bail`; `job_status` with `cell` gives the indices of
+another cell. In the window: Tools, Cell from the peaks.
 
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not

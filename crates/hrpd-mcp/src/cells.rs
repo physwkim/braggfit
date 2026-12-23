@@ -1,8 +1,9 @@
-//! The tool that looks for the cell of an unknown phase, and what its job says.
+//! The tools that take an unknown phase from its peaks to a cell, and what their jobs say.
 
-use hrpd_project::index::{self, Cell, Found, Method, Options, Stage, System};
+use hrpd_project::compare::{Candidate, Compared, Group, Trial, Tried};
+use hrpd_project::index::{self, Cell, Found, Lattice, Method, Options, Stage, System};
 use hrpd_project::numbers::{number, with_esd};
-use hrpd_project::{End, JobStatus};
+use hrpd_project::{AddCell as Adding, Compare as Comparing, End, JobStatus, Kind, Project};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -100,6 +101,181 @@ impl From<Index> for index::Index {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+pub enum LatticeName {
+    P,
+    A,
+    B,
+    C,
+    I,
+    F,
+    R,
+}
+
+impl From<LatticeName> for Lattice {
+    fn from(name: LatticeName) -> Self {
+        match name {
+            LatticeName::P => Self::P,
+            LatticeName::A => Self::A,
+            LatticeName::B => Self::B,
+            LatticeName::C => Self::C,
+            LatticeName::I => Self::I,
+            LatticeName::F => Self::F,
+            LatticeName::R => Self::R,
+        }
+    }
+}
+
+/// A cell that no job found.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Given {
+    pub system: SystemName,
+    /// R is the lattice of a trigonal cell on hexagonal axes.
+    pub lattice: LatticeName,
+    /// a, b, c in Å, then alpha, beta, gamma in degrees.
+    pub constants: [f64; 6],
+    /// What to take off the places of the pattern, in the unit of its axis; 0 if left out.
+    #[serde(default)]
+    pub zero_shift: f64,
+}
+
+impl From<Given> for Trial {
+    fn from(given: Given) -> Self {
+        Self {
+            system: given.system.into(),
+            lattice: given.lattice.into(),
+            cell: given.constants,
+            zero: given.zero_shift,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompareCells {
+    pub base_revision: u64,
+    /// Of index, whose first cells are compared; the last such job if left out.
+    pub job: Option<u64>,
+    /// How many of its cells, 3 if left out.
+    pub count: Option<usize>,
+    /// Cells to compare in place of those of a job.
+    pub cells: Option<Vec<Given>>,
+    /// Not needed when there is only one, or for the cells of a job.
+    pub pattern: Option<String>,
+    /// Processors to use, all if left out.
+    pub threads: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddCell {
+    pub base_revision: u64,
+    /// Name of the new phase. A phase of this name without atoms gives way to it.
+    pub name: String,
+    /// Of index or compare_cells; the last such job if left out.
+    pub job: Option<u64>,
+    /// Number of a cell of that job, from 1. If left out, the best one of compare_cells or the
+    /// first of index.
+    pub cell: Option<usize>,
+    /// A cell in place of one of a job.
+    pub given: Option<Given>,
+    /// Hermann-Mauguin or Hall symbol. If left out, the first group of the best row of
+    /// compare_cells for this cell; without a comparison, the group of the highest symmetry that
+    /// forbids nothing but what the lattice does.
+    pub group: Option<String>,
+    /// Not needed when there is only one, or for the cells of a job.
+    pub pattern: Option<String>,
+}
+
+/// How many cells are compared if nothing says it.
+pub const FIRST: usize = 3;
+
+fn source(project: &Project, id: Option<u64>) -> Result<JobStatus, String> {
+    let status = match id {
+        Some(id) => crate::view::job_status(project, id)?,
+        None => {
+            let kinds = [Kind::Index, Kind::Compare].into_iter();
+            let last = kinds.filter_map(|kind| project.last(kind));
+            let last = last.max_by_key(|job| job.id());
+            last.ok_or("no job has looked for a cell: call index first, or give the cell")?
+                .status()
+        }
+    };
+    match &status.end {
+        Some(End::Index { .. } | End::Compare { .. }) => Ok(status),
+        None => Err(format!(
+            "job {} is still running: see job_status",
+            status.id
+        )),
+        Some(End::Failed(reason)) => Err(format!("job {} failed: {reason}", status.id)),
+        Some(_) => Err(format!("job {} has no cells", status.id)),
+    }
+}
+
+fn pattern_of(status: &JobStatus) -> Option<String> {
+    match &status.end {
+        Some(End::Index { found, .. }) => Some(found.pattern.clone()),
+        Some(End::Compare { compared, .. }) => Some(compared.pattern.clone()),
+        _ => None,
+    }
+}
+
+impl CompareCells {
+    pub fn of(self, project: &Project) -> Result<Comparing, String> {
+        let threads = self.threads.unwrap_or(0);
+        if let Some(cells) = self.cells {
+            return Ok(Comparing {
+                pattern: self.pattern,
+                cells: cells.into_iter().map(Trial::from).collect(),
+                threads,
+            });
+        }
+        let status = source(project, self.job)?;
+        let cells = status.cells().into_iter().flatten();
+        Ok(Comparing {
+            pattern: self.pattern.or_else(|| pattern_of(&status)),
+            cells: (cells.map(|(cell, _)| cell))
+                .take(self.count.unwrap_or(FIRST))
+                .collect(),
+            threads,
+        })
+    }
+}
+
+impl AddCell {
+    pub fn of(self, project: &Project) -> Result<Adding, String> {
+        if let Some(given) = self.given {
+            return Ok(Adding {
+                name: self.name,
+                cell: given.into(),
+                group: self.group,
+                pattern: self.pattern,
+            });
+        }
+        let status = source(project, self.job)?;
+        let best = match &status.end {
+            Some(End::Compare { compared, .. }) => compared.best().map_or(1, |own| own.cell + 1),
+            _ => 1,
+        };
+        let number = self.cell.unwrap_or(best);
+        let cells = status.cells();
+        let cell = number.checked_sub(1).and_then(|index| cells.get(index));
+        let cell = cell.ok_or_else(|| {
+            let (id, count) = (status.id, cells.len());
+            format!("job {id} has no cell {number}: it has {count}")
+        })?;
+        let (cell, group) = (cell.clone())
+            .ok_or_else(|| format!("job {} could not compare cell {number}", status.id))?;
+        Ok(Adding {
+            name: self.name,
+            cell,
+            group: self.group.or(group),
+            pattern: self.pattern.or_else(|| pattern_of(&status)),
+        })
+    }
+}
+
 /// a, b, c, α, β, γ of a cell, with the uncertainties of those that are free.
 pub fn constants(cell: &Cell) -> [String; 6] {
     std::array::from_fn(|index| {
@@ -191,6 +367,66 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
     if let Ok(best) = assigned(status, 1) {
         value["indexed"] = best;
     }
+}
+
+fn of_tried((index, tried): (usize, &Result<Tried, String>)) -> Value {
+    match tried {
+        Err(reason) => json!({ "cell": index + 1, "not_compared": reason }),
+        Ok(own) => json!({
+            "cell": index + 1,
+            "system": system(own.trial.system),
+            "lattice": own.trial.lattice.letter().to_string(),
+            "constants": own.trial.cell,
+            "zero_shift": own.trial.zero,
+            "rwp_all_reflections": own.rwp,
+            "reflections": own.reflections,
+            "peaks_not_explained": own.foreign,
+        }),
+    }
+}
+
+fn of_candidate(own: &Candidate) -> Value {
+    let group =
+        |own: &Group| json!({ "number": own.number, "symbol": own.symbol, "hall": own.hall });
+    let seen = own.seen.iter();
+    let seen = seen.map(|own| json!({ "hkl": own.hkl, "place": own.place, "signal": own.signal }));
+    json!({
+        "cell": own.cell + 1,
+        "groups": own.groups.iter().map(group).collect::<Vec<_>>(),
+        "rwp": own.rwp,
+        "reflections": own.reflections,
+        "behind": own.behind,
+        "forbidden_but_seen": seen.collect::<Vec<_>>(),
+    })
+}
+
+/// How many rows of a comparison are told.
+pub const ROWS: usize = 12;
+
+/// Those rows of a comparison that are worth a look, and how many there are beside them.
+pub fn rows(compared: &Compared) -> (&[Candidate], usize) {
+    let all = &compared.candidates;
+    let shown = all.len().min(ROWS);
+    (&all[..shown], all.len() - shown)
+}
+
+/// Adds what a comparison of cells did so far, and its answer, to the `value` of its job.
+pub fn comparison(status: &JobStatus, value: &mut Value) {
+    value["cells_done"] = json!(status.compared);
+    value["cell_count"] = json!(status.cell_count);
+    let Some(End::Compare { compared, .. }) = &status.end else {
+        return;
+    };
+    let doubts = compared.doubts();
+    let problems = doubts.iter().map(|text| json!({ "text": text }));
+    value["problems"] = problems.collect();
+    value["pattern"] = json!(compared.pattern);
+    value["range"] = json!(compared.range);
+    let cells = compared.cells.iter().enumerate().map(of_tried);
+    value["cells"] = cells.collect();
+    let (rows, left) = rows(compared);
+    value["candidates"] = rows.iter().map(of_candidate).collect();
+    value["candidates_not_shown"] = json!(left);
 }
 
 /// The cells that a job found, and one of them by its number from 1.
