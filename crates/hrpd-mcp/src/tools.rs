@@ -702,6 +702,14 @@ struct JobId {
     job: u64,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Progress {
+    job: u64,
+    /// Number of the first file of a sequence to show, from 1.
+    first_file: Option<usize>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Which {
@@ -1893,14 +1901,17 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search."
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `not_accepted` has the numbers of those that were not accepted. A note on the data comes only with the first file it is true of, so look at file 1 too."
     )]
     async fn job_status(
         &self,
-        Parameters(asked): Parameters<JobId>,
+        Parameters(asked): Parameters<Progress>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.run(move |server| answer(&progress(&job_status(&server.project()?, asked.job)?)))
-            .await
+        self.run(move |server| {
+            let status = job_status(&server.project()?, asked.job)?;
+            answer(&progress(&status, asked.first_file))
+        })
+        .await
     }
 
     #[tool(description = "Stop a job at its next iteration. The project stays as it was.")]

@@ -600,8 +600,14 @@ pub fn structure(
     one(found, phase, "phase", |(name, _)| name).map(|(_, text)| text)
 }
 
-pub fn progress(status: &JobStatus) -> Value {
-    let files = status.files.iter().map(|file| {
+/// The most files of a sequence in one answer.
+const FILES: usize = 20;
+
+/// Of a sequence at most [`FILES`] files in full, from the one numbered `first`, else the last ones.
+pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
+    let done = status.files.len();
+    let first = first.unwrap_or((done + 1).saturating_sub(FILES)).max(1);
+    let files = status.files.iter().skip(first - 1).take(FILES).map(|file| {
         let (end, fit) = match &file.end {
             FileEnd::Accepted(fit) => ("accepted", Ok(fit)),
             FileEnd::Rejected(fit) => ("rejected", Ok(fit)),
@@ -664,7 +670,14 @@ pub fn progress(status: &JobStatus) -> Value {
         "chi2": status.step.as_ref().map(|step| step.chi2),
     });
     if status.file_count > 0 {
-        value["files_done"] = json!(files.len());
+        let numbered = status.files.iter().zip(1..);
+        let not_accepted: Vec<usize> = numbered
+            .filter(|(file, _)| !matches!(file.end, FileEnd::Accepted(_)))
+            .map(|(_, number)| number)
+            .collect();
+        value["files_done"] = json!(done);
+        value["first_file"] = json!(first);
+        value["not_accepted"] = json!(not_accepted);
         value["file_count"] = json!(status.file_count);
         value["files"] = json!(files);
     }

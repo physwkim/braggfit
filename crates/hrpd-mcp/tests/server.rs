@@ -2497,6 +2497,30 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     assert_eq!(status["files"][1]["frame"], 3, "{status}");
     assert!(status["files"][0]["notes"].is_array(), "{status}");
     assert!(status["files"][1]["notes"].is_null(), "{status}");
+    // The atoms of the example are still to be searched for.
+    assert_eq!(status["not_accepted"], json!([1, 2]), "{status}");
+
+    std::fs::write(folder.join("none.xye"), "no numbers").unwrap();
+    let mut files = vec!["frames.h5"; 8];
+    files[0] = "none.xye";
+    let asked = json!({ "base_revision": loaded["revision"], "files": files });
+    let job = client.call("run_sequence", asked).unwrap()["job"].clone();
+    let last = client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    let count = |status: &Value| status["files"].as_array().unwrap().len();
+    assert_eq!((count(&last), &last["first_file"]), (20, &json!(3)));
+    assert_eq!(last["files_done"], 22);
+    assert_eq!(last["not_accepted"].as_array().unwrap().len(), 22);
+    let ask = |first: usize| {
+        let asked = json!({ "job": job, "first_file": first });
+        client.call("job_status", asked).unwrap()
+    };
+    let start = ask(1);
+    assert_eq!(
+        (count(&start), &start["files"][0]["end"]),
+        (20, &json!("failed"))
+    );
+    assert_eq!(count(&ask(22)), 1);
+    assert_eq!(count(&ask(23)), 0);
 }
 
 #[test]
