@@ -58,6 +58,7 @@ pub fn chooses(screen: &mut Screen, list: &str, item: &str) {
     changes(screen, item, |s| {
         s.reach(list);
         s.click(list);
+        s.reach(item);
         s.click(item);
     });
 }
@@ -460,6 +461,11 @@ fn every_correction_shape_and_background_has_a_widget() {
             if matches!(kind, "time_of_flight" | "energy_dispersive") || of_crystal {
                 continue;
             }
+            let needed = view::corrections().into_iter().next();
+            let needed = needed.filter(|_| kind == "line_absorption");
+            if let Some(needed) = &needed {
+                chooses(&mut screen, button, &example_name(needed));
+            }
             chooses(&mut screen, button, &example_name(&example));
             note(&screen);
             if matches!(kind, "single" | "march" | "line_widths") {
@@ -468,6 +474,9 @@ fn every_correction_shape_and_background_has_a_widget() {
                 screen.picture(&format!("correction-{kind}"));
             }
             removes(&mut screen, kind);
+            if needed.is_some() {
+                removes(&mut screen, "capillary");
+            }
         }
     }
     for (button, file, kind) in [

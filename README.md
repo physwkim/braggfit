@@ -170,6 +170,24 @@ low angles by Suortti (1972); `roughness = { c = 0.8, tau = 0.02 }` adds `patter
 the loss c (τ/sin θ)(1 − τ/sin θ) by Pitschke, Hermann and Mattern (1993), whose constant P₀ goes into the scale
 (times 1 − P₀) and c (divided by it). Without either the surface is smooth.
 
+A flat specimen can also be one of these, each the whole absorption of its pattern:
+
+```toml
+[specimen.fixed_incidence]                   # opaque, the beam fixed at 5° to the surface
+incidence = 5
+[specimen.transmission]                      # pattern/mu_t; the scattering vector stays in the plate,
+mu_t = 0.5                                   # or with incidence = 80 the beam is fixed at 80° to it
+[specimen.film]                              # single phases from the surface down: ZnO/mu_t, Si/mu_t
+layers = [{ phase = "ZnO", mu_t = 0.2 }, { phase = "Si", mu_t = 3 }]
+```
+
+`mu_t` counts attenuation lengths. These keys of `[instrument]` go with any of them: `variable_slit = true` for a slit that
+keeps the illuminated length (sin θ), `overflow_below = 20` for a plate shorter than the beam below that 2θ,
+`lorentz = "corrected"` for data already corrected for the Lorentz and polarization factors or `"in_plane"` for
+1/sin 2θ, and `intensity_curve = { points = [[10, 1], [90, 0.9]] }`, a factor over 2θ, or with `polynomial = [c₁, c₂, …]`
+or `maxwellian = [c₁, c₂, c₃, …]`, c₁ + c₂ exp(−c₃/x²)/x⁵ + c₄ exp(−c₅x²) + …. `mu_r = 0.4` under the second
+`[[instrument.line]]` or a later one gives that line its own absorption in the capillary, as `pattern/muR2` and so on.
+
 The peak shape is that of Thompson, Cox and Hastings, with the axial divergence of `axial`. Under `[instrument]`,
 `shape = { name = "pearson_vii", m = [2.0, 0, 0] }` takes another one; under `[[phase]]` it is that of one phase,
 and `shapes.<phase> = { … }` under `[[pattern]]` that of one phase in one pattern. The values are starting values of
@@ -221,6 +239,7 @@ shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
 b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
+own_shifts = true                            # PbSO4/zero + shift_cos_theta cos θ + shift_sin_2theta sin 2θ, degrees
 ```
 
 `b_overall` comes on top of the displacements of the atoms, is one parameter for each pattern (`<pattern>/PbSO4/b_overall`

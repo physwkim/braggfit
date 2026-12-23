@@ -1468,14 +1468,20 @@ fn add(
     fitted: impl Fn(&Value) -> Value,
     set: impl Fn(Vec<Value>) -> model::Commands,
 ) {
+    // More corrections than a small window is high.
+    let room = 0.8 * ui.ctx().content_rect().height();
     ui.menu_button(title, |ui| {
-        for example in examples {
-            if ui.button(model::example_name(example)).clicked()
-                && let Ok(commands) = set(model::added(all, &fitted(example)))
-            {
-                desk.change(commands);
-            }
-        }
+        egui::ScrollArea::vertical()
+            .max_height(room)
+            .show(ui, |ui| {
+                for example in examples {
+                    if ui.button(model::example_name(example)).clicked()
+                        && let Ok(commands) = set(model::added(all, &fitted(example)))
+                    {
+                        desk.change(commands);
+                    }
+                }
+            });
     });
 }
 

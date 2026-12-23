@@ -7,15 +7,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrpd_engine::{
-    Amount, Anomalous, BackgroundSpec, BeamAbsorption, Body, DirectedPart, EnergyAbsorption,
-    EnergyDispersive, ExtinctionModel, ExtraSize, Flipping, Formula, FourierMoment, Harmonic,
-    HklRule, HklShift, Image, IncidentSpectrum, IntensityFormat, IntensityList, Internal,
-    Interpolation, Line, Link, ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve,
-    MagneticFormFactor, Member, Modulated, ModulatedAtom, ModulatedMoment, Moments, Multipole,
-    OrbitalCoefficient, OrbitalRadial, Orbitals, Period, Phase, PulseShape, Quantity, RadialTerm,
-    Radiation, Restraint, SOrbital, Sampling, SizeShape, SlaterDensity, SlaterMultipole,
-    SpecimenShape, SpectrumCurve, State, StrainComponent, StrainLaw, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Weighting,
+    Amount, AngleCurve, Anomalous, BackgroundSpec, BeamAbsorption, Body, DirectedPart,
+    EnergyAbsorption, EnergyDispersive, ExtinctionModel, ExtraSize, Flipping, Formula,
+    FourierMoment, Harmonic, HklRule, HklShift, Image, IncidentSpectrum, IntensityFormat,
+    IntensityList, Internal, Interpolation, Line, Link, ListFile, Listed, Listing, LorentzLaw,
+    Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member, Modulated, ModulatedAtom,
+    ModulatedMoment, Moments, Multipole, OrbitalCoefficient, OrbitalRadial, Orbitals, Period,
+    Phase, PulseShape, Quantity, RadialTerm, Radiation, Restraint, SOrbital, Sampling, SizeShape,
+    SlaterDensity, SlaterMultipole, SpecimenShape, SpectrumCurve, State, StrainComponent,
+    StrainLaw, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -71,6 +71,15 @@ fn everything() -> Project {
     });
     let specs = [
         TermSpec::Capillary { mu_r: 0.3 },
+        TermSpec::LineAbsorption { line: 1, mu_r: 0.4 },
+        TermSpec::Overflow { two_theta: 20.0 },
+        TermSpec::Lorentz {
+            factor: LorentzLaw::InPlane,
+        },
+        TermSpec::IntensityCurve {
+            curve: AngleCurve::Points(vec![[1.0, 1.1], [20.0, 0.9]]),
+        },
+        TermSpec::PhaseShift { phase: 0 },
         TermSpec::Pitschke {
             c: 0.1 + 0.2,
             tau: 0.02,
@@ -150,6 +159,8 @@ fn everything() -> Project {
     let mut second = setup(40);
     second.phases[0].own_widths = true;
     second.weighting = Some(Weighting::Likelihood);
+    let slit = TermSpec::VariableSlit.build(&second.phases).unwrap();
+    second.terms.push(slit);
     second.phases[0].lengths = [
         ("O1".to_owned(), 5.803.into()),
         ("Pb1".to_owned(), [0.1 + 0.2, -13.82].into()),

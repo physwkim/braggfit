@@ -8,10 +8,12 @@ use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
 
 /// Transmission of a cylinder bathed in a parallel beam at right angles to its axis:
 /// A = 1/(πR²) ∫ exp(-μ (l_in + l_out)) dS, International Tables C, sec. 6.3.3. A(μR = 0) = 1.
-/// `pattern/muR` holds for every emission line.
+/// `pattern/muR` holds for every emission line without a [`LineAbsorption`].
 #[derive(Debug)]
 pub struct Capillary {
     mu_r: f64,
+    /// The lines that have one of their own.
+    except: Vec<usize>,
     /// For the last μR asked for.
     table: Mutex<Option<Arc<Cylinder>>>,
 }
@@ -21,7 +23,15 @@ impl Capillary {
     pub fn new(mu_r: f64) -> Self {
         Self {
             mu_r,
+            except: Vec::new(),
             table: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn except(self, lines: Vec<usize>) -> Self {
+        Self {
+            except: lines,
+            ..self
         }
     }
 
@@ -41,20 +51,71 @@ impl Term for Capillary {
     }
 
     fn parameters(&self) -> Vec<Parameter> {
-        vec![Parameter {
-            limits: [0.0, 20.0],
-            intensity_only: true,
-            caution: Some(
-                "pattern/muR is refined: over a limited range of angles it is hardly separable \
-                 from the scale and the displacement parameters; better fix it at a measured value"
-                    .into(),
-            ),
-            ..Parameter::new("pattern/muR", self.mu_r)
-        }]
+        vec![mu_r("pattern/muR", self.mu_r)]
     }
 
     fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
-        Some(self.table(values[0]).at(ray.two_theta))
+        let own = !self.except.contains(&ray.source);
+        own.then(|| self.table(values[0]).at(ray.two_theta))
+    }
+}
+
+fn mu_r(name: &str, default: f64) -> Parameter {
+    Parameter {
+        limits: [0.0, 20.0],
+        intensity_only: true,
+        caution: Some(format!(
+            "{name} is refined: over a limited range of angles it is hardly separable from the \
+             scale and the displacement parameters; better fix it at a measured value"
+        )),
+        ..Parameter::new(name, default)
+    }
+}
+
+/// `pattern/muR2`, the μR of a [`Capillary`] for the second of [`crate::Setup::lines`], `line` = 1,
+/// and so on.
+#[derive(Debug)]
+pub struct LineAbsorption {
+    line: usize,
+    own: Capillary,
+}
+
+impl LineAbsorption {
+    #[must_use]
+    pub fn new(line: usize, mu_r: f64) -> Self {
+        Self {
+            line,
+            own: Capillary::new(mu_r),
+        }
+    }
+
+    /// The lines that have one.
+    pub(crate) fn of(terms: &[Arc<dyn Term>]) -> Vec<usize> {
+        let specs = terms.iter().filter_map(|term| term.spec());
+        specs
+            .filter_map(|spec| match spec {
+                TermSpec::LineAbsorption { line, .. } => Some(line),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl Term for LineAbsorption {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::LineAbsorption {
+            line: self.line,
+            mu_r: self.own.mu_r,
+        })
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        let name = format!("pattern/muR{}", self.line + 1);
+        vec![mu_r(&name, self.own.mu_r)]
+    }
+
+    fn intensity(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        (ray.source == self.line).then(|| self.own.table(values[0]).at(ray.two_theta))
     }
 }
 

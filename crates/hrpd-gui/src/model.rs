@@ -135,6 +135,7 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
     let range = [angles.first(), angles.last()].map(|angle| angle.copied().unwrap_or(0.0));
     for places in [
         "/points/points",
+        "/intensity_curve/curve/points",
         "/time_of_flight/spectrum/table",
         "/energy_dispersive/spectrum",
         "/energy_dispersive/absorption/coefficients",
@@ -275,6 +276,9 @@ pub fn example_name(example: &Value) -> String {
     }
     if example["extinction"]["model"] == "anisotropic" {
         return format!("{kind}, anisotropic");
+    }
+    if let Some(curve) = example["intensity_curve"].get("curve") {
+        return format!("{kind}, {}", crate::forms::kind(curve));
     }
     match &example["size"]["shape"] {
         Value::Null => kind,

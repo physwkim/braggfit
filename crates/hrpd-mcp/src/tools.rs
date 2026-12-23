@@ -475,7 +475,15 @@ struct SetModel {
     /// uiso of all atoms freed with it. `line_wavelength` gives the second line or a later one a
     /// wavelength of its own (`line` 1 is `pattern/wavelength2`), which stays where
     /// `pattern/wavelength` moves the others, and `line_ratio` its intensity over that of the first
-    /// line, `pattern/ratio2`, in place of the ratio of their weights. `smallest_spacing` leaves the reflections of a phase
+    /// line, `pattern/ratio2`, in place of the ratio of their weights, and `line_absorption` its own μR
+    /// in the `capillary`, `pattern/muR2`. Of `capillary`, `plate`, `fixed_incidence` (an opaque plate, the
+    /// beam `incidence` degrees to its surface), `transmission` (`mu_t` attenuation lengths thick,
+    /// `incidence` null where the scattering vector stays in the plate) and `film` (layers of
+    /// single phases from the surface down, `<phase>/mu_t`) a pattern takes one. `variable_slit`
+    /// keeps the illuminated length, `overflow` says below which 2θ the plate is shorter than the
+    /// beam, `lorentz` is `corrected` for data without Lorentz and polarization factors or `in_plane`
+    /// for 1/sin 2θ, and `intensity_curve` a factor over 2θ. `phase_shift` moves the lines of one
+    /// phase by `<phase>/zero` + `shift_cos_theta` cos θ + `shift_sin_2theta` sin 2θ, in degrees. `smallest_spacing` leaves the reflections of a phase
     /// with a spacing below `d` (Å) out of this pattern. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and

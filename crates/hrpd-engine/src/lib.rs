@@ -13,6 +13,7 @@ mod extinction;
 mod fit;
 mod fixed;
 mod form_factors;
+mod geometry;
 mod harmonics;
 mod instrument;
 mod known;
@@ -49,7 +50,7 @@ mod texture;
 mod tie;
 mod tof;
 
-pub use absorption::Capillary;
+pub use absorption::{Capillary, LineAbsorption};
 pub use anomalous::Anomalous;
 pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
@@ -67,6 +68,10 @@ pub use experiment::{Experiment, Member, Patterns};
 pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};
 pub use form_factors::{FormFactor, form_factor};
+pub use geometry::{
+    AngleCurve, Film, FilmLayer, FixedIncidence, IntensityCurve, Lorentz, LorentzLaw, Overflow,
+    PhaseShift, Transmission, VariableSlit,
+};
 pub use harmonics::{Distribution, Harmonics};
 pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};

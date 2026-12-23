@@ -57,7 +57,16 @@ impl Axis {
             TermSpec::Single { pulse: true, .. } if axis != Self::Time => false,
             _ if axis == Self::Angle => true,
             TermSpec::Capillary { .. }
+            | TermSpec::LineAbsorption { .. }
             | TermSpec::Plate { .. }
+            | TermSpec::FixedIncidence { .. }
+            | TermSpec::Transmission { .. }
+            | TermSpec::Film { .. }
+            | TermSpec::VariableSlit
+            | TermSpec::Overflow { .. }
+            | TermSpec::Lorentz { .. }
+            | TermSpec::IntensityCurve { .. }
+            | TermSpec::PhaseShift { .. }
             | TermSpec::Roughness { .. }
             | TermSpec::Pitschke { .. }
             | TermSpec::Wavelength

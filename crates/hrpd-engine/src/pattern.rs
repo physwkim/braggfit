@@ -1146,6 +1146,10 @@ impl<'a> Model<'a> {
                 "a wavelength of its own is",
             ),
             (crate::LineRatio::of(setup), "a ratio to the first line is"),
+            (
+                crate::LineAbsorption::of(&setup.terms),
+                "an absorption of its own is",
+            ),
         ] {
             if let Some(line) = lines.iter().find(|line| !other.contains(line)) {
                 return Err(EngineError::Unsupported(format!(

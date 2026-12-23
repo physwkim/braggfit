@@ -151,7 +151,18 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
     });
     let unfit = |spec: &TermSpec| match spec {
         TermSpec::Capillary { .. } => Some("a capillary: use the absorption of the bank"),
-        TermSpec::Plate { .. } => Some("a flat plate: use the absorption of the bank"),
+        TermSpec::Plate { .. }
+        | TermSpec::FixedIncidence { .. }
+        | TermSpec::Transmission { .. }
+        | TermSpec::Film { .. }
+        | TermSpec::Overflow { .. } => Some("a flat plate: use the absorption of the bank"),
+        TermSpec::LineAbsorption { .. } => Some("an absorption of an emission line"),
+        TermSpec::VariableSlit => Some("a slit that follows the angle"),
+        TermSpec::Lorentz { .. } => Some("a Lorentz factor of an axis of angles"),
+        TermSpec::IntensityCurve { .. } => {
+            Some("a correction of the intensities over 2θ: use the spectrum")
+        }
+        TermSpec::PhaseShift { .. } => Some("shifts of a phase in degrees"),
         TermSpec::Roughness { .. } | TermSpec::Pitschke { .. } => Some("surface roughness"),
         TermSpec::Wavelength => Some("a refined wavelength: refine the calibration of the bank"),
         TermSpec::LineWavelength { .. } => Some("a wavelength of an emission line"),

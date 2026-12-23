@@ -2416,8 +2416,12 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     let of_crystal = |example: &Value| example["extinction"]["model"] == "anisotropic";
     let (of_crystal, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_crystal);
     for example in corrections {
-        let shown = set(json!({ "corrections": [example] }));
-        assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
+        let mut all = vec![example.clone()];
+        if kind(&example) == "line_absorption" {
+            all.insert(0, json!({ "capillary": { "mu_r": 0.5 } }));
+        }
+        let shown = set(json!({ "corrections": all }));
+        assert_eq!(shown["in_use"][0]["corrections"], json!(all));
         taken.insert(kind(&example));
     }
     let shown = set(json!({ "corrections": [], "resolution": { "path": "made.irf", "res": 1 } }));

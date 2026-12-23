@@ -18,12 +18,13 @@ use crate::shapes::{
 };
 use crate::tof::Bank;
 use crate::{
-    Capillary, Component, CorrelatedStrain, DirectedPart, DirectedStrain, Distribution,
-    EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize, Harmonics,
-    HklShift, HklShifts, Integrated, IntensityList, MagneticLines, March, Offset,
-    OverallDisplacement, Pitschke, Plate, PulseShape, Radiation, ResolutionFile, Roughness,
-    SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent, TextureAxis, TimeOfFlight,
-    upstream,
+    AngleCurve, Capillary, Component, CorrelatedStrain, DirectedPart, DirectedStrain, Distribution,
+    EnergyDispersive, EngineError, Extinction, ExtinctionModel, Extinguished, ExtraSize, Film,
+    FilmLayer, FixedIncidence, Harmonics, HklShift, HklShifts, Integrated, IntensityCurve,
+    IntensityList, LineAbsorption, Lorentz, LorentzLaw, MagneticLines, March, Offset,
+    OverallDisplacement, Overflow, PhaseShift, Pitschke, Plate, PulseShape, Radiation,
+    ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain, StrainComponent,
+    TextureAxis, TimeOfFlight, Transmission, VariableSlit, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -169,10 +170,47 @@ pub enum TermSpec {
     Capillary {
         mu_r: f64,
     },
+    /// [`LineAbsorption::new`]
+    LineAbsorption {
+        line: usize,
+        mu_r: f64,
+    },
     Plate {
         mu_per_cm: f64,
         thickness_mm: Option<f64>,
         radius_mm: Option<f64>,
+    },
+    /// [`FixedIncidence::new`]
+    FixedIncidence {
+        /// Degrees to the surface.
+        incidence: f64,
+    },
+    /// [`Transmission::new`]
+    Transmission {
+        mu_t: f64,
+        incidence: Option<f64>,
+    },
+    /// [`Film::new`]
+    Film {
+        layers: Vec<FilmLayer>,
+    },
+    /// [`crate::VariableSlit`]
+    VariableSlit,
+    /// [`Overflow::new`]
+    Overflow {
+        two_theta: f64,
+    },
+    /// [`crate::Lorentz`]
+    Lorentz {
+        factor: LorentzLaw,
+    },
+    /// [`IntensityCurve::new`]
+    IntensityCurve {
+        curve: AngleCurve,
+    },
+    /// [`PhaseShift::new`]
+    PhaseShift {
+        phase: usize,
     },
     Roughness {
         p: f64,
@@ -309,6 +347,15 @@ impl TermSpec {
         };
         Ok(match *self {
             Self::Capillary { mu_r } => Arc::new(Capillary::new(mu_r)),
+            Self::LineAbsorption { line, mu_r } => Arc::new(LineAbsorption::new(line, mu_r)),
+            Self::FixedIncidence { incidence } => Arc::new(FixedIncidence::new(incidence)?),
+            Self::Transmission { mu_t, incidence } => Arc::new(Transmission::new(mu_t, incidence)?),
+            Self::Film { ref layers } => Arc::new(Film::new(layers, phases)?),
+            Self::VariableSlit => Arc::new(VariableSlit),
+            Self::Overflow { two_theta } => Arc::new(Overflow::new(two_theta)?),
+            Self::Lorentz { factor } => Arc::new(Lorentz { factor }),
+            Self::IntensityCurve { ref curve } => Arc::new(IntensityCurve::new(curve.clone())?),
+            Self::PhaseShift { phase: index } => Arc::new(PhaseShift::new(index, phase(index)?)),
             Self::Plate {
                 mu_per_cm,
                 thickness_mm,
@@ -706,10 +753,14 @@ impl Terms {
             ));
         }
         no_pulse(setup)?;
-        let polarization = LorentzPolarization(match setup.radiation {
-            Radiation::XRay { polarization } => polarization,
-            Radiation::Neutron => 1.0,
-        });
+        crate::geometry::check(&setup.terms)?;
+        let polarization = LorentzPolarization {
+            polarization: match setup.radiation {
+                Radiation::XRay { polarization } => polarization,
+                Radiation::Neutron => 1.0,
+            },
+            law: LorentzLaw::of(&setup.terms),
+        };
         if let Some(list) = IntensityList::of(setup) {
             list.check(setup)?;
             let integrated = Arc::new(Integrated::new(&list, &setup.phases)?);
@@ -743,7 +794,13 @@ impl Terms {
         if let Some(radius_mm) = setup.radius_mm {
             terms.push(Arc::new(Displacement { radius_mm }));
         }
-        terms.extend(setup.terms.iter().cloned());
+        let except = LineAbsorption::of(&setup.terms);
+        terms.extend(setup.terms.iter().map(|term| match term.spec() {
+            Some(TermSpec::Capillary { mu_r }) if !except.is_empty() => {
+                Arc::new(Capillary::new(mu_r).except(except.clone()))
+            }
+            _ => term.clone(),
+        }));
         for line in LineRatio::of(setup) {
             let given = setup.lines[line].weight / setup.lines[0].weight;
             terms.push(Arc::new(Ratio { line, given }));
@@ -1048,9 +1105,13 @@ fn no_pulse(setup: &Setup) -> Result<(), EngineError> {
 pub(crate) const PER_DEGREE: f64 = 0.5 * std::f64::consts::PI / 180.0;
 
 /// (p + (1 - p) cos² 2θ) / (sin² θ cos θ), with p = 1/(1 + cos² 2θm) for a diffracted-beam
-/// monochromator: Cline et al., J. Res. NIST 120 (2015) 173, eqs. (5) and (6), normalized.
+/// monochromator: Cline et al., J. Res. NIST 120 (2015) 173, eqs. (5) and (6), normalized. A `law`
+/// takes the place of the Lorentz factor.
 #[derive(Debug)]
-struct LorentzPolarization(f64);
+struct LorentzPolarization {
+    polarization: f64,
+    law: Option<LorentzLaw>,
+}
 
 impl Term for LorentzPolarization {
     fn parameters(&self) -> Vec<Parameter> {
@@ -1060,10 +1121,15 @@ impl Term for LorentzPolarization {
     fn intensity(&self, ray: &Ray, _: &[f64]) -> Option<Effect> {
         let theta = (0.5 * ray.two_theta).to_radians();
         let (sin, cos) = theta.sin_cos();
-        let polarization = self.0 + (1.0 - self.0) * (2.0 * theta).cos().powi(2);
-        let lorentz = 1.0 / (sin * sin * cos);
-        let d_polarization = -2.0 * (1.0 - self.0) * (4.0 * theta).sin();
-        let d_lorentz = lorentz * (sin / cos - 2.0 * cos / sin);
+        let (lorentz, relative) = match self.law {
+            None => (1.0 / (sin * sin * cos), sin / cos - 2.0 * cos / sin),
+            Some(LorentzLaw::InPlane) => (0.5 / (sin * cos), sin / cos - cos / sin),
+            Some(LorentzLaw::Corrected) => return None,
+        };
+        let p = self.polarization;
+        let polarization = p + (1.0 - p) * (2.0 * theta).cos().powi(2);
+        let d_polarization = -2.0 * (1.0 - p) * (4.0 * theta).sin();
+        let d_lorentz = lorentz * relative;
         Some(Effect {
             value: polarization * lorentz,
             by_two_theta: (d_polarization * lorentz + polarization * d_lorentz) * PER_DEGREE,
@@ -1900,7 +1966,12 @@ pub(crate) mod tests {
         let ray = |two_theta| Ray { two_theta, ..RAY };
         for p in [0.0, 0.5, 0.8, 1.0] {
             check("polarization", &[], &|t, v| {
-                LorentzPolarization(p).intensity(&ray(t), v).unwrap()
+                LorentzPolarization {
+                    polarization: p,
+                    law: None,
+                }
+                .intensity(&ray(t), v)
+                .unwrap()
             });
         }
         check("zero", &[0.02], &|t, v| Zero.shift(&ray(t), v).unwrap());
@@ -2000,7 +2071,12 @@ pub(crate) mod tests {
             two_theta: 60.0,
             ..RAY
         };
-        let factor = LorentzPolarization(0.5).intensity(&ray, &[]).unwrap();
+        let factor = LorentzPolarization {
+            polarization: 0.5,
+            law: None,
+        }
+        .intensity(&ray, &[])
+        .unwrap();
         let expected = 0.625 / (0.25 * 0.75f64.sqrt());
         assert!((factor.value - expected).abs() < 1e-12);
     }

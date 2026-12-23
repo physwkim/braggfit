@@ -126,6 +126,14 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
     let owner = |phase: usize| phases.get(phase).map_or("", String::as_str);
     match term {
         TermSpec::Capillary { mu_r } => slots(pattern, [("muR", mu_r)]),
+        TermSpec::LineAbsorption { line, mu_r } => {
+            let name = format!("{pattern}/muR{}", *line + 1);
+            vec![Slot(name, mu_r, Unit::Times(1.0))]
+        }
+        TermSpec::Transmission { mu_t, .. } => slots(pattern, [("mu_t", mu_t)]),
+        TermSpec::Film { layers } => (layers.iter_mut())
+            .flat_map(|layer| slots(owner(layer.phase), [("mu_t", &mut layer.mu_t)]))
+            .collect(),
         TermSpec::Plate {
             mu_per_cm,
             thickness_mm,
@@ -212,6 +220,12 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
             slots(pattern, size)
         }
         TermSpec::Extinction { .. }
+        | TermSpec::FixedIncidence { .. }
+        | TermSpec::VariableSlit
+        | TermSpec::Overflow { .. }
+        | TermSpec::Lorentz { .. }
+        | TermSpec::IntensityCurve { .. }
+        | TermSpec::PhaseShift { .. }
         | TermSpec::Wavelength
         | TermSpec::LineWavelength { .. }
         | TermSpec::SmallestSpacing { .. }

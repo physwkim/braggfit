@@ -6,8 +6,8 @@ use hrpd_engine::{
     Amount, Anomalous, Asymmetry, BasisVector, Body, Capillary, Control, CorrelatedStrain,
     DirectedPart, DirectedStrain, EnergyAbsorption, EnergyDispersive, EngineError, Experiment,
     Extinction, ExtinctionModel, FormFactor, Formula, FourierMoment, Harmonic, Image, Internal,
-    Line, LineRatio, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
+    Line, LineAbsorption, LineRatio, LineWavelength, LineWidths, Link, Listed, Listing, Magnetic,
+    MagneticAtom, MagneticCurve, MagneticFormFactor, MagneticLines, MagneticSite, March, Modulated,
     ModulatedAtom, ModulatedMoment, Moments, Multipole, Numerical, Offset, OrbitalCoefficient,
     OrbitalRadial, Orbitals, Outcome, Params, PeakShape, Period, Phase, Pitschke, Plate,
     PulseShape, Quantity, RadialTerm, Radiation, Restraint, Roughness, Sampling, SatelliteSize,
@@ -71,7 +71,7 @@ fn start_offset(name: &str, truth: f64) -> f64 {
         "pattern/W" => 0.001,
         "pattern/X" | "pattern/Y" => 0.008,
         "g/extinction" => 0.5 * truth,
-        "pattern/muR" => 0.3,
+        "pattern/muR" | "pattern/muR2" | "pattern/mu_t" => 0.3,
         "pattern/mu" => 5.0,
         "pattern/zero" => -0.02,
         "pattern/offset_across" | "pattern/offset_along" => 0.1,
@@ -647,6 +647,55 @@ const PLATE: Case = Case {
         ("g/Pb1/x", 0.15),
         ("g/Pb1/uiso", 0.012),
         ("pattern/mu", 50.0),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// Half an attenuation length thick.
+const THROUGH: Case = Case {
+    prepare: |setup| {
+        let slit = TermSpec::Overflow { two_theta: 25.0 };
+        let plate = TermSpec::Transmission {
+            mu_t: 0.5,
+            incidence: Some(80.0),
+        };
+        let specs = [slit, plate, TermSpec::PhaseShift { phase: 0 }];
+        setup.terms = specs.map(|spec| spec.build(&setup.phases).unwrap()).into();
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/Pb1/x", 0.15),
+        ("g/zero", 0.02),
+        ("g/shift_cos_theta", -0.03),
+        ("g/shift_sin_2theta", 0.01),
+        ("pattern/mu_t", 0.5),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
+/// Both lines are absorbed by the capillary, the second more.
+const TWO_ABSORPTIONS: Case = Case {
+    prepare: |setup| {
+        let mut second = Line::sharp(1.3);
+        second.weight = 0.6;
+        setup.lines.push(second);
+        setup.terms = vec![
+            Arc::new(Capillary::new(0.8)),
+            Arc::new(LineAbsorption::new(1, 2.0)),
+        ];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/Pb1/x", 0.15),
+        ("pattern/muR", 0.8),
+        ("pattern/muR2", 2.0),
         ("pattern/W", 0.003),
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
@@ -1606,6 +1655,26 @@ fn plate_recovers_the_truth() {
 #[test]
 fn plate_pulls_are_standard_normal() {
     pulls_are_standard_normal(&PLATE, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn a_plate_in_transmission_recovers_the_truth() {
+    recovers_the_truth(&THROUGH);
+}
+
+#[test]
+fn transmission_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&THROUGH, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn an_absorption_by_line_recovers_the_truth() {
+    recovers_the_truth(&TWO_ABSORPTIONS);
+}
+
+#[test]
+fn absorption_by_line_pulls_are_standard_normal() {
+    pulls_are_standard_normal(&TWO_ABSORPTIONS, [0.432, 0.705, 1.316]);
 }
 
 #[test]

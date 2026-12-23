@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use common::{project, refine, setup, sqrt};
 use hrpd_engine::{
-    Asymmetry, BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, Formula,
-    Internal, Interpolation, Line, Member, PeakShape, Phase, PulseShape, Radiation, Setup,
+    Asymmetry, BackgroundSpec, BeamAbsorption, Body, Experiment, ExtinctionModel, FilmLayer,
+    Formula, Internal, Interpolation, Line, Member, PeakShape, Phase, PulseShape, Radiation, Setup,
     SizeShape, Split, State, StrainComponent, Symmetric, TermSpec, TextureAxis, TimeOfFlight,
     Triple,
 };
@@ -367,6 +367,32 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         &terms(vec![TermSpec::Pitschke { c: 0.1, tau: 0.05 }]),
         &["/roughness_"],
     );
+    let through = TermSpec::Transmission {
+        mu_t: 0.5,
+        incidence: None,
+    };
+    owned(&terms(vec![through]), &["/mu_t"]);
+    let layer = FilmLayer {
+        phase: 0,
+        mu_t: 0.2,
+    };
+    let film = TermSpec::Film {
+        layers: vec![layer],
+    };
+    owned(&terms(vec![film]), &["g/mu_t"]);
+    let two = with(&|setup| {
+        setup.lines.push(Line {
+            weight: 0.5,
+            ..Line::sharp(1.01)
+        });
+        setup.terms = [
+            TermSpec::Capillary { mu_r: 0.3 },
+            TermSpec::LineAbsorption { line: 1, mu_r: 0.4 },
+        ]
+        .map(|spec| spec.build(&setup.phases).unwrap())
+        .into();
+    });
+    owned(&two, &["/muR"]);
 
     let debye = BackgroundSpec::Debye {
         wavelength: 1.0,
