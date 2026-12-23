@@ -110,6 +110,10 @@ pub struct Links {
     values: BTreeMap<String, f64>,
     owned: BTreeMap<Owner, Vec<Link>>,
     count: usize,
+    /// What other values give, as the state in the project.
+    formulas: BTreeMap<String, String>,
+    /// Lines of the numbers that refine a smooth background, whose terms are not the program's.
+    smooth: BTreeMap<u32, usize>,
     /// The pattern whose values come, when there are several.
     scope: Option<String>,
     /// The phase whose values come, when an earlier pattern has given those they share.
@@ -133,6 +137,8 @@ impl Links {
             values: BTreeMap::new(),
             owned: BTreeMap::new(),
             count: 0,
+            formulas: BTreeMap::new(),
+            smooth: BTreeMap::new(),
             scope: None,
             known: None,
         }
@@ -280,6 +286,30 @@ impl Links {
         self.link(vec![(name.into(), unit)], param, Some(n), log);
     }
 
+    /// [`Links::refines`] for a coefficient of a smooth background.
+    pub fn refines_smooth(&mut self, param: Param) -> bool {
+        let refines = self.refines(param) && param.item.multiplier() != 0.0;
+        if refines && param.item.parameter() != 0 {
+            self.smooth.insert(param.item.parameter(), param.line);
+        }
+        refines
+    }
+
+    /// Give `name` the value Σ factor × term + `constant`.
+    pub fn follow(&mut self, name: String, terms: Vec<(f64, String)>, constant: f64) {
+        let mut text = format!("{constant:?}");
+        for (factor, term) in terms {
+            let Some(term) = self.placed(term) else {
+                return;
+            };
+            let sign = if factor < 0.0 { '-' } else { '+' };
+            write!(text, " {sign} {:?} * {{{term}}}", factor.abs()).expect("a String takes all");
+        }
+        if let Some(name) = self.placed(name) {
+            self.formulas.insert(name, format!("tie = \"{text}\""));
+        }
+    }
+
     /// Free `name` in a way of the project's own.
     pub fn free(&mut self, name: String, value: f64) {
         self.free_together(vec![name], value);
@@ -423,15 +453,21 @@ impl Links {
             );
             log.note(count, "codewords", reason);
         }
-        let mut states: BTreeMap<String, String> = BTreeMap::new();
+        for (number, line) in &self.smooth {
+            if let Some(links) = self.owned.get(&Owner::Number(*number)) {
+                let reason = format!("its tie to {} is left out", links[0].name);
+                log.note(*line, "background", reason);
+            }
+        }
+        let mut states = std::mem::take(&mut self.formulas);
         for limit in limits.iter().filter(|_| self.is_active()) {
             let number = u32::try_from(limit.item.parameter).unwrap_or(0);
             if !self.owned.contains_key(&Owner::Number(number)) {
-                log.note(
-                    limit.line,
-                    "limits",
-                    format!("nothing here is refined as number {number}"),
-                );
+                let reason = match self.smooth.contains_key(&number) {
+                    true => format!("those of number {number}, a background term, are left out"),
+                    false => format!("nothing here is refined as number {number}"),
+                };
+                log.note(limit.line, "limits", reason);
             }
         }
         for (owner, links) in std::mem::take(&mut self.owned) {

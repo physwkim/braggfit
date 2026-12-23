@@ -9,6 +9,73 @@ pub struct Series {
     /// Largest difference from the background over the range, zero when the series is the same
     /// function.
     pub deviation: f64,
+    /// Change of the coefficients with each of the moves.
+    pub moves: Vec<Vec<f64>>,
+}
+
+/// One term by others: Σ factor × term + `constant`.
+pub struct Tie {
+    pub terms: Vec<(f64, usize)>,
+    pub constant: f64,
+}
+
+pub enum Term {
+    Fixed,
+    Free,
+    Tied(Tie),
+}
+
+impl Series {
+    /// As many free terms as there are moves, and the others by them.
+    pub fn terms(&self) -> Vec<Term> {
+        // Each row is a combination of the moves that changes its own term by one and no other
+        // free term.
+        let mut rows: Vec<(usize, Vec<f64>)> = Vec::new();
+        let subtract = |from: &mut [f64], by: f64, row: &[f64]| {
+            from.iter_mut().zip(row).for_each(|(v, r)| *v -= by * r);
+        };
+        let largest = |row: &[f64]| {
+            let sizes = row.iter().map(|v| v.abs()).enumerate();
+            sizes.max_by(|a, b| a.1.total_cmp(&b.1))
+        };
+        for mut row in self.moves.clone() {
+            let Some((_, size)) = largest(&row) else {
+                continue;
+            };
+            for (term, other) in &rows {
+                let by = row[*term];
+                subtract(&mut row, by, other);
+            }
+            let Some((term, _)) = largest(&row).filter(|(_, left)| *left > SAME * size) else {
+                continue;
+            };
+            let pivot = row[term];
+            row.iter_mut().for_each(|v| *v /= pivot);
+            for (_, other) in &mut rows {
+                let by = other[term];
+                subtract(other, by, &row);
+            }
+            rows.push((term, row));
+        }
+        let of = |term: usize| {
+            if rows.iter().any(|(free, _)| *free == term) {
+                return Term::Free;
+            }
+            let terms: Vec<(f64, usize)> = (rows.iter())
+                .filter(|(_, row)| row[term].abs() > SAME)
+                .map(|(free, row)| (row[term], *free))
+                .collect();
+            if terms.is_empty() {
+                return Term::Fixed;
+            }
+            let sum: f64 = terms.iter().map(|(f, i)| f * self.coefficients[*i]).sum();
+            Term::Tied(Tie {
+                terms,
+                constant: self.coefficients[term] - sum,
+            })
+        };
+        (0..self.coefficients.len()).map(of).collect()
+    }
 }
 
 /// More terms than this follow the noise of a background given by points.
@@ -19,6 +86,8 @@ const CLOSE: f64 = 2.0e-3;
 /// as measured with the program; the manual says powers.
 const POWERS: usize = 9;
 const NODES: usize = 2000;
+/// Below this the change of a term comes from rounding.
+const SAME: f64 = 1.0e-10;
 
 fn chebyshev(coefficients: &[f64], t: f64) -> f64 {
     let (mut now, mut next) = (1.0, t);
@@ -47,7 +116,7 @@ fn used(parameters: &[Param]) -> usize {
 type Function = Box<dyn Fn(f64) -> f64>;
 
 impl Background {
-    /// Whether any coefficient of the part that becomes a series is refined.
+    /// The coefficients of the part that becomes a series.
     pub fn smooth(&self) -> &[Param] {
         match self {
             Self::Polynomial(v) | Self::Cosine(v) | Self::Chebyshev(v) => v,
@@ -58,10 +127,14 @@ impl Background {
 
     /// The function of 2θ and, where it is a polynomial, its number of terms. `scan` is the range
     /// of the data the program reads, `half` where the first cosine is −1.
-    fn function(&self, origin: f64, half: f64, scan: [f64; 2]) -> (Function, Option<usize>) {
-        let parameters = self.smooth();
-        let c = values(parameters);
-        let terms = used(parameters);
+    fn function(
+        &self,
+        c: Vec<f64>,
+        origin: f64,
+        half: f64,
+        scan: [f64; 2],
+    ) -> (Function, Option<usize>) {
+        let terms = used(self.smooth());
         match self {
             Self::Cosine(_) => {
                 let function = move |x: f64| {
@@ -87,43 +160,61 @@ impl Background {
         }
     }
 
-    /// Series over `range` of what is not a term of the engine by itself.
-    pub fn series(&self, origin: f64, half: f64, scan: [f64; 2], range: [f64; 2]) -> Series {
-        let (function, terms) = self.function(origin, half, scan);
+    /// Series over `range` of what is not a term of the engine by itself; each of the `moves` is
+    /// a change of the coefficients of the control file.
+    pub fn series(
+        &self,
+        moves: Vec<Vec<f64>>,
+        origin: f64,
+        half: f64,
+        scan: [f64; 2],
+        range: [f64; 2],
+    ) -> Series {
         let [low, high] = range;
-        let nodes: Vec<(f64, f64)> = (0..NODES)
-            .map(|i| {
-                let angle = PI * (i as f64 + 0.5) / NODES as f64;
-                let x = 0.5 * (low + high + (high - low) * angle.cos());
-                (angle, function(x))
-            })
+        let angles: Vec<f64> = (0..NODES)
+            .map(|i| PI * (i as f64 + 0.5) / NODES as f64)
             .collect();
-        let project = |k: usize| {
-            let sum: f64 = nodes.iter().map(|(a, y)| y * (k as f64 * a).cos()).sum();
+        let sampled = |c: Vec<f64>| {
+            let (function, terms) = self.function(c, origin, half, scan);
+            let at = |a: &f64| function(0.5 * (low + high + (high - low) * a.cos()));
+            (angles.iter().map(at).collect::<Vec<f64>>(), terms)
+        };
+        let project = |y: &[f64], k: usize| {
+            let terms = angles.iter().zip(y);
+            let sum: f64 = terms.map(|(a, y)| y * (k as f64 * a).cos()).sum();
             sum * if k == 0 { 1.0 } else { 2.0 } / NODES as f64
         };
-        let deviation = |c: &[f64]| {
-            (nodes.iter())
+        let expand = |y: &[f64], terms: usize| (0..terms).map(|k| project(y, k)).collect();
+        let deviation = |y: &[f64], c: &[f64]| {
+            (angles.iter().zip(y))
                 .map(|(a, y)| (chebyshev(c, a.cos()) - y).abs())
                 .fold(0.0, f64::max)
         };
+        let largest = |y: &[f64]| y.iter().fold(0.0, |m: f64, y| m.max(y.abs()));
+        let (whole, terms) = sampled(values(self.smooth()));
+        let moves: Vec<Vec<f64>> = moves.into_iter().map(|c| sampled(c).0).collect();
+        let series = |terms: usize| -> Series {
+            let coefficients: Vec<f64> = expand(&whole, terms);
+            Series {
+                deviation: deviation(&whole, &coefficients),
+                coefficients,
+                moves: moves.iter().map(|y| expand(y, terms)).collect(),
+            }
+        };
         if let Some(terms) = terms {
             return Series {
-                coefficients: (0..terms.max(1)).map(project).collect(),
                 deviation: 0.0,
+                ..series(terms.max(1))
             };
         }
-        let largest = nodes.iter().fold(0.0, |m: f64, (_, y)| m.max(y.abs()));
-        let mut coefficients = Vec::new();
-        loop {
-            coefficients.push(project(coefficients.len()));
-            let deviation = deviation(&coefficients);
-            if deviation <= CLOSE * largest || coefficients.len() == MOST_TERMS {
-                return Series {
-                    coefficients,
-                    deviation,
-                };
-            }
-        }
+        let close = |series: &Series| {
+            series.deviation <= CLOSE * largest(&whole)
+                && (moves.iter().zip(&series.moves))
+                    .all(|(y, c)| deviation(y, c) <= CLOSE * largest(y))
+        };
+        (1..=MOST_TERMS)
+            .map(series)
+            .find(close)
+            .unwrap_or_else(|| series(MOST_TERMS))
     }
 }

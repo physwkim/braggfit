@@ -35,6 +35,7 @@ use crate::model::{
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Crystal, anisotropy};
+use background::Term;
 use links::{Links, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use restraints::{restraints, restraints_of_moments};
@@ -1233,7 +1234,18 @@ fn background(
         Some(_) => data.scan[1],
         None => 180.0,
     };
-    let series = given.series(origin, half, data.scan, range);
+    let mut moves: BTreeMap<(u32, usize), Vec<f64>> = BTreeMap::new();
+    let coefficients = given.smooth();
+    for (i, param) in coefficients.iter().enumerate() {
+        if links.refines_smooth(*param) {
+            let number = param.item.parameter();
+            let own = if number == 0 { i } else { 0 };
+            let row = moves.entry((number, own));
+            row.or_insert_with(|| vec![0.0; coefficients.len()])[i] = param.item.multiplier();
+        }
+    }
+    let moves = moves.into_values().collect();
+    let series = given.series(moves, origin, half, data.scan, range);
     if series.deviation > 0.0 {
         let reason = format!(
             "fitted with {} Chebyshev terms, off by up to {:.3}",
@@ -1243,19 +1255,16 @@ fn background(
         log.note(line, "background", reason);
     }
     *terms = series.coefficients.len();
-    let refined = given.smooth().iter().any(|p| links.refines(*p));
-    if refined {
-        log.note(
-            line,
-            "background",
-            "all terms are refined, without the ties and limits of the control file",
-        );
-    }
-    for (i, value) in series.coefficients.into_iter().enumerate() {
-        let name = format!("pattern/background/{i}");
-        links.set(&name, value);
-        if refined {
-            links.free(name, value);
+    let name = |i: usize| format!("pattern/background/{i}");
+    for (i, (value, term)) in series.coefficients.iter().zip(series.terms()).enumerate() {
+        links.set(name(i), *value);
+        match term {
+            Term::Fixed => {}
+            Term::Free => links.free(name(i), *value),
+            Term::Tied(tie) => {
+                let terms = tie.terms.into_iter().map(|(f, i)| (f, name(i)));
+                links.follow(name(i), terms.collect(), tie.constant);
+            }
         }
     }
     keys
