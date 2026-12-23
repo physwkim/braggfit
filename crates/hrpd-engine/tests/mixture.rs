@@ -419,3 +419,44 @@ fn x_rays_extract_the_satellites_of_a_wave_without_moments() {
     let satellites = own.iter().filter(|own| own.hkl[2].fract() != 0.0);
     assert_eq!(alone.len(), satellites.count());
 }
+
+/// A wave without moments belongs to the centred lattice: G + k with h + k + l even in G.
+#[test]
+fn satellites_without_moments_keep_the_centring_of_the_lattice() {
+    let phase = |name: &str, wave: [f64; 3], operations: &[&str]| {
+        let text = format!(
+            "data_o\n_cell_length_a 5\n_cell_length_b 5.5\n_cell_length_c 8\n\
+             _cell_angle_alpha 88\n_cell_angle_beta 93\n_cell_angle_gamma 97\n\
+             _symmetry_space_group_name_H-M '{name}'\n"
+        );
+        let mut phase = Phase::from_cif_text("o", text.into()).unwrap();
+        phase.lebail = true;
+        phase.magnetic = Some(Magnetic {
+            nuclear: false,
+            waves: vec![wave],
+            operations: operations.iter().map(|&own| own.into()).collect(),
+            moments: Moments::Atoms(Vec::new()),
+        });
+        phase
+    };
+    let own = [0.5, 0.0, 0.5];
+    for wave in [own, [0.13, 0.0, 0.0], [0.0; 3]] {
+        let areas = satellites(Radiation::Neutron, &phase("I -1", wave, &[]), |_| {});
+        assert!(areas.len() > 20, "{wave:?}: {}", areas.len());
+        for hkl in areas.iter().map(|area| area.hkl) {
+            let is_of_lattice = |sign: f64| {
+                let sum: f64 = (0..3).map(|i| hkl[i] - sign * wave[i]).sum();
+                (0.5 * sum - (0.5 * sum).round()).abs() < 1.0e-6
+            };
+            assert!(is_of_lattice(1.0) || is_of_lattice(-1.0), "{hkl:?}");
+        }
+    }
+    let count = |name: &str, operations: &[&str]| {
+        satellites(Radiation::Neutron, &phase(name, own, operations), |_| {}).len()
+    };
+    let given = count("I -1", &["x+1/2,y+1/2,z+1/2,-1"]);
+    assert_eq!(count("I -1", &[]), given);
+    // The other sign puts them where G has h + k + l odd.
+    let other = count("I -1", &["x+1/2,y+1/2,z+1/2,1"]);
+    assert_eq!(given + other, count("P -1", &[]));
+}

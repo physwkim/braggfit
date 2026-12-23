@@ -30,7 +30,8 @@ pub struct Magnetic {
     /// Propagation vectors, one of each pair k and −k, in reciprocal lattice units.
     pub waves: Vec<[f64; 3]>,
     /// Generators of the magnetic group, as `x,-y+1/2,z,-1` with −1 for time reversal, or in the
-    /// superspace form `x1,-x2,x3,-x4+1/2,1`. Each is an operation of the space group.
+    /// superspace form `x1,-x2,x3,-x4+1/2,1`. Each is an operation of the space group. Without
+    /// moments the centring translations of the phase belong to them unless they say otherwise.
     #[serde(default)]
     pub operations: Vec<String>,
     pub moments: Moments,
@@ -919,6 +920,38 @@ impl Nuclear<'_> {
         Ok(operation)
     }
 
+    /// The centring translations `generators` say nothing of: k is a vector of the lattice they
+    /// belong to, so that a moment r + t from another one is that turned by 2π k·t.
+    fn add_lattice(
+        &self,
+        generators: &mut Vec<Operation>,
+        waves: &[[f64; 3]],
+    ) -> Result<(), EngineError> {
+        let identity = Operation::parse("x,y,z").map_err(refusal)?;
+        let mut members = close(generators, waves)?;
+        for (rotation, translation) in self.group.iter() {
+            let is_told = members.iter().any(|member| {
+                member.rotation == identity.rotation
+                    && (0..3)
+                        .all(|i| from_integer(member.translation[i] - translation[i]) < TOLERANCE)
+            });
+            if *rotation == identity.rotation && !is_told {
+                let along = magnetic::Fourth {
+                    index: [0; 3],
+                    sign: 1,
+                    translation: 0.0,
+                };
+                generators.push(Operation {
+                    translation: *translation,
+                    extra: vec![along; waves.len()],
+                    ..identity.clone()
+                });
+                members = close(generators, waves)?;
+            }
+        }
+        Ok(())
+    }
+
     fn carrier(
         &self,
         name: &str,
@@ -970,9 +1003,12 @@ impl MagneticModel {
         if !spec.waves.as_flattened().iter().all(|v| v.is_finite()) {
             return Err(unsupported("a propagation vector without numbers".into()));
         }
-        let generators: Vec<Operation> = (spec.operations.iter())
+        let mut generators: Vec<Operation> = (spec.operations.iter())
             .map(|text| nuclear.operation(text))
             .collect::<Result<_, _>>()?;
+        if !spec.has_moments() {
+            nuclear.add_lattice(&mut generators, &spec.waves)?;
+        }
         // Refuses what does not close or keeps no moment.
         magnetic::Structure::new(magnetic::Model {
             cell: nuclear.cell,
