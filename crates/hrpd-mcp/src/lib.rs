@@ -18,6 +18,7 @@ mod curves;
 pub mod density;
 mod folders;
 mod http;
+pub mod landscape;
 pub mod magnetic;
 mod models;
 pub mod modulated;

@@ -14,6 +14,7 @@ use crate::restraints::{
 use crate::rigid::Body;
 use crate::terms::Parameter;
 use crate::tie::Resolved;
+use crate::valence::landscape::{Landscape, Probe};
 use crate::valence::{BondValences, Valences};
 use crate::{EngineError, unsupported};
 
@@ -417,4 +418,19 @@ pub fn valences<'a>(
         atom.esd = covariance.map(|own| own.esd(&now.free, &slopes));
     }
     Ok(found)
+}
+
+/// What an ion meets at every place of the cell of a phase.
+pub fn landscape<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    phase: &str,
+    probe: &Probe,
+) -> Result<Landscape, EngineError> {
+    let patterns = patterns.into();
+    let mut known = Known::new(&patterns)?;
+    let now = known.resolve(params)?;
+    known.include_phases(&patterns);
+    let shared = known.shared(&now.params);
+    probe.map(known.with_atoms(phase)?, &shared.params)
 }

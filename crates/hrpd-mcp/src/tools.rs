@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use crate::cells::{self, AddCell, CompareCells, Index};
 use crate::correlation::{self, Correlations};
 use crate::density::{self, AskedSection};
+use crate::landscape;
 use crate::magnetic;
 use crate::modulated;
 use crate::peaks::{self, EditPeaks, FindPeaks};
@@ -1063,6 +1064,8 @@ struct Export {
     section: Option<AskedSection>,
     /// For series: the number of the job that run_sequence gave.
     job: Option<u64>,
+    /// For valence_map, which needs it: as for the tool of that name.
+    valence_map: Option<landscape::Asked>,
     /// For simulated; with the seed 1 and the points of the data if left out.
     simulation: Option<AskedSimulation>,
 }
@@ -1132,6 +1135,9 @@ enum Kind {
     /// or in .txt for its peaks. With `section` it is a plane of the map: .png or .svg for its
     /// contour lines, .txt for its values.
     Density,
+    /// The map that `valence_map` describes, over one cell; the path ends in .ccp4, .map or .mrc, or
+    /// in .txt for its minima and ways.
+    ValenceMap,
     /// The results of a sequence that has ended, in a table (CSV) with a line for each file, and
     /// with the summary in NAME-sequence.h5 beside it.
     Series,
@@ -1409,6 +1415,13 @@ impl Server {
         Ok(done.unwrap_or_else(|reason| CallToolResult::error(vec![ContentBlock::text(reason)])))
     }
 
+    fn with_table(&self, asked: landscape::Asked) -> landscape::Asked {
+        landscape::Asked {
+            table: asked.table.map(|table| self.folders.input(&table)),
+            ..asked
+        }
+    }
+
     fn change(&self, base: u64, command: Command) -> Answer {
         let project = self.project()?;
         let snapshot = project.change(caller(base), vec![command]).map_err(words)?;
@@ -1550,6 +1563,11 @@ impl Server {
         if asked.section.is_some() && asked.kind != Kind::Density {
             return Err("`section` is for the kind density".into());
         }
+        if asked.valence_map.is_some() != (asked.kind == Kind::ValenceMap) {
+            return Err(
+                "the kind valence_map needs `valence_map`, and no other kind takes it".into(),
+            );
+        }
         if asked.simulation.is_some() && asked.kind != Kind::Simulated {
             return Err("`simulation` is for the kind simulated".into());
         }
@@ -1589,6 +1607,18 @@ impl Server {
             let about = [found.title(), about].join("; ");
             return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
         }
+        if let Some(own) = &asked.valence_map {
+            if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
+                return Err("say of what the map is in `valence_map`".into());
+            }
+            let found = landscape::landscape(&project, &self.with_table(own.clone()))?;
+            let file = found.file(&asked.path)?;
+            let (path, ()) = self.folders.write(&asked.path, |path| {
+                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            let about = [vec![found.title()], found.summary()].concat().join("; ");
+            return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
+        }
         if asked.kind == Kind::Plot {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
                 return Err("say what is in a picture in `plot`".into());
@@ -1605,7 +1635,7 @@ impl Server {
         let snapshot = shown(&project, asked.revision)?;
         let pattern = asked.pattern.as_deref();
         let text = match asked.kind {
-            Kind::Plot | Kind::Project | Kind::Density | Kind::Series => {
+            Kind::Plot | Kind::Project | Kind::Density | Kind::ValenceMap | Kind::Series => {
                 unreachable!("handled above")
             }
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
@@ -2637,6 +2667,21 @@ impl Server {
                 "restraints": made.iter().map(restraints::text).collect::<Vec<_>>(),
                 "average_positions_of": modulated::phases(&snapshot),
             }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "What an ion meets at every place of the cell of a phase, by bond valences: |sum − charge| in valence units, or with `wells` its energy in eV (bonds as Morse potentials and a screened repulsion of like charges). Gives the minima with the nearest atom, the values at the ion's own atoms, the share of the cell near the minimum, and how far above the minimum the ion can first go without end along a, b and c and in one, two and three directions. These heights are for a rigid crystal: compare them between structures, they are not measured activation energies. Never take r0, distances of lowest energy or radii from memory: ask the person for them and where they are from. export writes the map.",
+        annotations(read_only_hint = true)
+    )]
+    async fn valence_map(
+        &self,
+        Parameters(asked): Parameters<landscape::Asked>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let asked = server.with_table(asked);
+            answer(&landscape::landscape(&server.project()?, &asked)?.shown())
         })
         .await
     }

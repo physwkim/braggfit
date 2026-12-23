@@ -321,6 +321,19 @@ impl<'a> Frame<'a> {
         })
     }
 
+    fn cell(&self) -> [f64; 6] {
+        let [a, b, c] = std::array::from_fn(|i| self.metric[i][i].sqrt());
+        let angle = |cos: f64| cos.acos().to_degrees();
+        [
+            a,
+            b,
+            c,
+            angle(self.metric[1][2] / (b * c)),
+            angle(self.metric[0][2] / (a * c)),
+            angle(self.metric[0][1] / (a * b)),
+        ]
+    }
+
     fn atom(&self, image: &Image) -> Result<&Atom, EngineError> {
         let sites = &self.phase.structure.sites;
         let found = sites.iter().position(|site| site.site_id == image.label);
@@ -416,20 +429,7 @@ impl<'a> Frame<'a> {
     fn neighbours(&self, centre: usize, reach: f64) -> Result<Vec<(f64, Image)>, EngineError> {
         let structure = &self.phase.structure;
         let origin = self.atoms[centre].xyz;
-        let values: Vec<f64> = (0..3).map(|i| self.metric[i][i].sqrt()).collect();
-        let angle = |i: usize, j: usize| {
-            let cos = self.metric[i][j] / (values[i] * values[j]);
-            cos.acos().to_degrees()
-        };
-        let cell = [
-            values[0],
-            values[1],
-            values[2],
-            angle(1, 2),
-            angle(0, 2),
-            angle(0, 1),
-        ];
-        let geometry = unit_cell(cell).geometry().map_err(upstream)?;
+        let geometry = unit_cell(self.cell()).geometry().map_err(upstream)?;
         let spans: Vector =
             std::array::from_fn(|i| reach * geometry.reciprocal_metric[i][i].sqrt());
         let mut operations = structure.space_group.operations().to_vec();
@@ -526,6 +526,22 @@ pub(crate) fn bonds(
                 .collect()
         })
         .collect()
+}
+
+/// The cell of a phase and the places of each of its atoms in it.
+pub(crate) fn contents(
+    phase: &Phase,
+    params: &Params,
+) -> Result<([f64; 6], Vec<Vec<Vector>>), EngineError> {
+    let frame = Frame::new(phase, params)?;
+    let group = &phase.structure.space_group;
+    let places = (frame.atoms.iter())
+        .map(|atom| {
+            let all = group.expand_sites(&[atom.xyz], COORDINATE_TOLERANCE);
+            Ok(all.map_err(upstream)?.fractional_xyz)
+        })
+        .collect::<Result<_, EngineError>>()?;
+    Ok((frame.cell(), places))
 }
 
 /// The distances up to `reach` (Å) from every atom of the list and the angles at it between two

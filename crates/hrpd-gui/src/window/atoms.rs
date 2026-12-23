@@ -6,14 +6,14 @@ use std::path::PathBuf;
 use egui::{TextEdit, Ui};
 use hrpd_engine::{Anomalous, Body, Coordination, Member, Phase, Radiation, Soft};
 use hrpd_mcp::view::{self, Form};
-use hrpd_mcp::{polyhedra, restraints, valence};
+use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::Command;
 use serde_json::{Value, json};
 
 use super::desk::{Desk, caption, colored, fact, heading, name};
 use super::{Purpose, Request};
 use crate::model::{self, NewBody};
-use crate::session::{Action, Geometry, Subject};
+use crate::session::{Action, Export, Geometry, Subject};
 use crate::{cells, curves};
 
 const FORMS: [(Form, &str); 3] = [
@@ -34,6 +34,10 @@ pub struct Atoms {
     phase: String,
     charges: String,
     pairs: String,
+    ion: String,
+    wells: String,
+    radii: String,
+    screening: String,
 }
 
 impl Default for Atoms {
@@ -48,6 +52,10 @@ impl Default for Atoms {
             phase: String::new(),
             charges: String::new(),
             pairs: String::new(),
+            ion: String::new(),
+            wells: String::new(),
+            radii: String::new(),
+            screening: String::new(),
         }
     }
 }
@@ -163,6 +171,7 @@ impl Atoms {
         self.restrain(ui, desk, requests);
         self.polyhedra(ui, desk, requests);
         self.valences(ui, desk, requests);
+        self.valence_map(ui, desk, requests);
     }
 
     fn polyhedra(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
@@ -280,6 +289,62 @@ impl Atoms {
             sums(ui, desk, summed);
         }
     }
+
+    fn valence_map(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        heading(ui, "Bond valence map");
+        for (label, hint, text) in [
+            ("ion", "Li+", &mut self.ion),
+            ("lowest energy", landscape::WELLS, &mut self.wells),
+            ("radii (Å)", landscape::RADII, &mut self.radii),
+            ("screening", "none", &mut self.screening),
+        ] {
+            ui.horizontal(|ui| {
+                caption(ui, desk.colors, label);
+                let field = TextEdit::singleline(text).hint_text(hint);
+                let response = ui.add(field.desired_width(320.0));
+                name(ui.ctx(), response.id, &format!("{label} of the map"));
+            });
+        }
+        let words = "what the ion meets in the whole cell, with the phase, charges, pairs and table \
+                     above; the last three are for a map of energy: counterion, distance (Å) and \
+                     depth (eV), radii of like charges, and over how much of their sum they repel";
+        ui.label(colored(words, desk.colors.muted));
+        let asked = || {
+            Ok::<_, String>(landscape::Asked {
+                phase: filled(&self.phase),
+                ion: self.ion.clone(),
+                charges: valence::charges(&self.charges)?,
+                pairs: vec![self.pairs.clone()],
+                table: self.table.clone(),
+                wells: landscape::wells(&self.wells),
+                radii: landscape::radii(&self.radii)?,
+                screening: filled(&self.screening)
+                    .map(|text| cells::parse_value(&text))
+                    .transpose()?,
+                ..landscape::Asked::default()
+            })
+        };
+        let place = desk.session.place();
+        ui.horizontal(|ui| {
+            if ui.button("Calculate valence map").clicked() {
+                match asked() {
+                    Ok(asked) => {
+                        let now = desk.view.snapshot.revision;
+                        let action = Action::ValenceMap(Box::new(asked));
+                        desk.session.send(action, now, Subject::Window);
+                    }
+                    Err(reason) => requests.push(Request::Refuse(reason)),
+                }
+            }
+            let button = egui::Button::new("Export valence map…");
+            if ui.add_enabled(place.landscape.is_some(), button).clicked() {
+                requests.push(Request::Files(Purpose::Export(Export::ValenceMap)));
+            }
+        });
+        if let Some(found) = &place.landscape {
+            ways(ui, desk, found);
+        }
+    }
 }
 
 fn is_of(ui: &mut Ui, desk: &Desk<'_>, of: u64) {
@@ -349,6 +414,28 @@ fn sums(ui: &mut Ui, desk: &Desk<'_>, summed: &valence::Summed) {
         let words = format!("{pair} ({})", valence::source(pair));
         ui.label(colored(words, desk.colors.muted));
     }
+}
+
+fn ways(ui: &mut Ui, desk: &Desk<'_>, mapped: &landscape::Mapped) {
+    let words = format!("{}, in snapshot {}", mapped.title(), mapped.revision);
+    ui.label(words);
+    is_of(ui, desk, mapped.revision);
+    for line in mapped.summary() {
+        ui.label(colored(line, desk.colors.muted));
+    }
+    if mapped.found.basins.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new("minima of the map").show(ui, |ui| {
+        for own in &mapped.found.basins {
+            let [x, y, z] = own.xyz;
+            let (label, distance) = &own.nearest;
+            ui.label(format!(
+                "{:.3} at {x:.4} {y:.4} {z:.4}, {distance:.3} Å from {label}",
+                own.value
+            ));
+        }
+    });
 }
 
 fn distances(ui: &mut Ui, desk: &Desk<'_>, geometry: &Geometry) {

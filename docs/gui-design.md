@@ -245,7 +245,7 @@ Converged · Rwp 8.4% · Chi2 2.1 · Bragg R 4.0% · ⚠ 2 problems ▸
 | `.instprm` 가져오기 | — | **없음** (창에도 없음): 공용 읽기 → `new_project`, `import_model` |
 | 파장, 방사선, 축 발산, 반지름, sampling, 제외 구간, 가중, 해상도 | `set_model` | 있음 |
 | 배경 항, 점 배경, 측정 배경 | `set_model` | 있음 (창의 점 찍기만 새로) |
-| 대칭, 산란 인자, 자기·변조 구조, 구속, 강체 | `set_model`, `representations`, `geometry`, `polyhedra`, `bond_valences` | 있음 |
+| 대칭, 산란 인자, 자기·변조 구조, 구속, 강체 | `set_model`, `representations`, `geometry`, `polyhedra`, `bond_valences`, `valence_map` | 있음 |
 | 변수 값, 고정, 정련, 식 | `list_parameters`, `set_parameters` | 있음 |
 | 단계별 보기·켜기·끄기 | — | **없음**: 두 도구에 `group` 인자 |
 | 정련, 진행, 취소 | `refine`, `job_status`, `cancel` | 있음. 사람이 시작한 작업의 번호를 AI가 알 길은 **없음** → `view_state` |

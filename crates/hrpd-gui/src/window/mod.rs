@@ -1928,6 +1928,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             kinds: vec![("map", &["ccp4", "map", "mrc"]), ("peaks", &["txt"])],
             ..ask("Export the density", new("-density.ccp4"))
         },
+        Purpose::Export(Export::ValenceMap) => Question {
+            kinds: vec![("map", &["ccp4", "map", "mrc"]), ("minima", &["txt"])],
+            ..ask("Export the bond valence map", new("-valence-map.ccp4"))
+        },
         Purpose::Export(Export::Section) => Question {
             kinds: vec![
                 ("PNG picture", &["png"]),

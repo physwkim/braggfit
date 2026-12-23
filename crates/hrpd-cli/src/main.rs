@@ -18,7 +18,7 @@ use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
-use hrpd_mcp::{polyhedra, restraints, valence};
+use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
 use hrpd_project::{
@@ -148,6 +148,52 @@ enum Action {
         /// Longest bond (Å), up to 6
         #[arg(long, default_value_t = Valences::default().reach)]
         reach: f64,
+    },
+    /// Map what an ion meets in the crystal by bond valences, and how far it has to rise to go through.
+    ValenceMap {
+        input: PathBuf,
+        /// The ion, such as Li+; atoms of its element and sign are left out
+        #[arg(long)]
+        ion: String,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// As for valences
+        #[arg(
+            long,
+            default_value = "",
+            hide_default_value = true,
+            allow_hyphen_values = true
+        )]
+        charges: String,
+        /// As for valences
+        #[arg(long)]
+        pair: Vec<String>,
+        /// As for valences
+        #[arg(long)]
+        table: Option<PathBuf>,
+        /// For energies: "O2- 2.07 0.5", counterion, distance of the lowest energy (Å) and its depth
+        /// (eV), calculated from the valences if left out; may be given again
+        #[arg(long)]
+        well: Vec<String>,
+        /// For energies: radii (Å) of the ion and of those with a charge of its sign, "Li=0.76, La=1.03"
+        #[arg(long, default_value = "", hide_default_value = true)]
+        radii: String,
+        /// For energies: like charges repel over this times the sum of their radii
+        #[arg(long)]
+        screening: Option<f64>,
+        /// Longest distance that counts (Å), up to 12 [default: 4.5, for energies 10]
+        #[arg(long)]
+        reach: Option<f64>,
+        /// Largest distance of grid points (Å)
+        #[arg(long, default_value_t = landscape::STEP)]
+        step: f64,
+        /// Count the share of the cell up to here above the minimum [default: 0.2, for energies 0.5]
+        #[arg(long)]
+        above: Option<f64>,
+        /// Write a file instead: the map as .ccp4, .map or .mrc, the minima as .txt
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// List the strong correlations of the fit that a saved project ends in.
     Correlations {
@@ -1005,6 +1051,41 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             let project = open(input)?.1;
             let found = valence::valences(&project, None, phase.as_deref(), asked)?;
             print!("{}", found.text());
+        }
+        Action::ValenceMap {
+            input,
+            ion,
+            phase,
+            charges,
+            pair,
+            table,
+            well,
+            radii,
+            screening,
+            reach,
+            step,
+            above,
+            out,
+        } => {
+            let asked = landscape::Asked {
+                revision: None,
+                phase: phase.clone(),
+                ion: ion.clone(),
+                charges: valence::charges(charges)?,
+                pairs: pair.clone(),
+                table: table.clone(),
+                wells: well.clone(),
+                radii: landscape::radii(radii)?,
+                screening: *screening,
+                reach: *reach,
+                step: Some(*step),
+                above: *above,
+            };
+            let found = landscape::landscape(&open(input)?.1, &asked)?;
+            match out {
+                Some(path) => std::fs::write(path, found.file(path)?)?,
+                None => print!("{}", found.text()),
+            }
         }
         Action::Rietveld(args) => return refine(Method::Rietveld, args),
         Action::Lebail(args) => return refine(Method::LeBail, args),

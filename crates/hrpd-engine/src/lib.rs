@@ -74,7 +74,8 @@ pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{
-    Found, Volume, geometry, placed, polyhedra, resolve, restrained, restraints, valences, volumes,
+    Found, Volume, geometry, landscape, placed, polyhedra, resolve, restrained, restraints,
+    valences, volumes,
 };
 pub use likelihood::{Counts, Maximum};
 pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
@@ -121,6 +122,7 @@ pub use terms::{
 pub use texture::{March, TextureAxis};
 pub use tie::{Formula, check_ties};
 pub use tof::{Bank, BeamAbsorption, IncidentSpectrum, PulseShape, TimeOfFlight};
+pub use valence::landscape::{Basin, Energies, Landscape, Probe, Well};
 pub use valence::{Bond, BondValences, Pair, Species, ValenceSum, Valences, read_pairs};
 
 #[derive(Debug, thiserror::Error)]

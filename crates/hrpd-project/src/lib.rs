@@ -45,10 +45,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hrpd_engine::{
     Amount, Anomalous, Background, BackgroundSpec, Body, BondValences, Calculation, Coordination,
     Covariance, Debye, Density, EnergyDispersive, EngineError, Experiment, Extracted, FormFactor,
-    Found, Fraction, IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated,
-    Outcome, Param, Params, PeakShape, Phase, Polyhedra, RFactors, Radiation, Restrained,
-    Restraint, Sampling, ScatteringLength, Setup, Shell, Soft, State, Status, Synthesis, TermSpec,
-    Texture, TimeOfFlight, Valences, Value, Weighting,
+    Found, Fraction, IntensityList, Landscape, Line, ListFile, Listing, Magnetic, Measured, Member,
+    Modulated, Outcome, Param, Params, PeakShape, Phase, Polyhedra, Probe, RFactors, Radiation,
+    Restrained, Restraint, Sampling, ScatteringLength, Setup, Shell, Soft, State, Status,
+    Synthesis, TermSpec, Texture, TimeOfFlight, Valences, Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -625,6 +625,12 @@ pub enum Command {
         phase: String,
         asked: Box<Valences>,
     },
+    /// What an ion meets at every place of the cell of a phase, by bond valences.
+    ValenceMap {
+        revision: Option<u64>,
+        phase: String,
+        asked: Box<Probe>,
+    },
     /// The coordination polyhedra of a phase; with esds where a fit ended.
     Polyhedra {
         revision: Option<u64>,
@@ -707,6 +713,10 @@ pub enum Reply {
     Valences {
         snapshot: Arc<Snapshot>,
         found: BondValences,
+    },
+    ValenceMap {
+        snapshot: Arc<Snapshot>,
+        found: Box<Landscape>,
     },
     Polyhedra {
         snapshot: Arc<Snapshot>,
@@ -1238,6 +1248,19 @@ impl Project {
                     &asked,
                 )?;
                 Ok(Reply::Valences { snapshot, found })
+            }
+            Command::ValenceMap {
+                revision,
+                phase,
+                asked,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let (experiment, params) = (&*snapshot.experiment, &snapshot.params);
+                let found = hrpd_engine::landscape(experiment, params, &phase, &asked)?;
+                Ok(Reply::ValenceMap {
+                    snapshot,
+                    found: Box::new(found),
+                })
             }
             Command::Polyhedra {
                 revision,

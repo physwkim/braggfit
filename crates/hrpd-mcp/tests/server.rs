@@ -344,6 +344,7 @@ fn the_tools_are_those_of_the_design() {
             "set_parameters",
             "take_solution",
             "undo",
+            "valence_map",
             "view_state",
         ]
     );
@@ -2008,6 +2009,54 @@ fn polyhedra_have_the_distances_of_the_geometry_at_every_snapshot() {
     assert_eq!(own, listed);
     let refused = client.call("polyhedra", json!({ "centre": "Xe" }));
     assert!(refused.unwrap_err().contains("no atom Xe"));
+}
+
+#[test]
+fn a_valence_map_and_its_files_are_those_of_the_project() {
+    let shared = project(500, 20);
+    let place = Place::new("valence-map", Some(shared.clone()));
+    let client = place.client();
+    let asked = json!({
+        "ion": "Pb2+",
+        "charges": { "Pb": 2, "S": 6, "O": -2 },
+        "pairs": ["Pb2+ O2- 2.112"],
+        "step": 0.5,
+    });
+    let told = client.call("valence_map", asked.clone()).unwrap();
+    let wanted: hrpd_mcp::landscape::Asked = serde_json::from_value(asked.clone()).unwrap();
+    let same = hrpd_mcp::landscape::landscape(&shared, &wanted).unwrap();
+    assert_eq!(told, same.shown());
+
+    let sums = json!({ "charges": asked["charges"], "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] });
+    let sums = client.call("bond_valences", sums).unwrap();
+    let lead = &sums["atoms"][0];
+    assert_eq!(lead["atom"], "Pb1");
+    let miss = (lead["sum"].as_f64().unwrap() - 2.0).abs();
+    let own = told["at_atoms_of_the_ion"]["Pb1"].as_f64().unwrap();
+    assert!((own - miss).abs() < 2.0e-4, "{own} {miss}");
+
+    for file in ["map.ccp4", "map.txt"] {
+        let export = json!({ "kind": "valence_map", "path": file, "valence_map": asked });
+        let written = client.call("export", export).unwrap();
+        let written = std::fs::read(written["path"].as_str().unwrap()).unwrap();
+        assert_eq!(written, same.file(file.as_ref()).unwrap(), "{file}");
+    }
+    for (asked, reason) in [
+        (
+            json!({ "ion": "Pb2+", "charges": { "Pb": 2, "S": 6, "O": -2 } }),
+            "Pb2+ O2-",
+        ),
+        (json!({ "ion": "Pb" }), "Pb"),
+        (
+            json!({ "ion": "Pb2+", "charges": { "Pb": 2, "S": 6, "O": -2 }, "pairs": ["Pb2+ O2- 2.112"], "wells": ["O2- 2.6"] }),
+            "the radius of S6+",
+        ),
+    ] {
+        let refused = client.call("valence_map", asked).unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+    let refused = client.call("export", json!({ "kind": "valence_map", "path": "m.ccp4" }));
+    assert!(refused.unwrap_err().contains("needs `valence_map`"));
 }
 
 #[test]
@@ -4488,6 +4537,11 @@ fn every_command_has_a_tool() {
             json!({ "charges": { "Pb": 2, "S": 6, "O": -2 }, "pairs": ["Pb2+ O2- 2.112", "S6+ O2- 1.624"] }),
         ),
         ("polyhedra", "polyhedra", json!({ "centre": "Pb" })),
+        (
+            "valence_map",
+            "valence_map",
+            json!({ "ion": "Pb2+", "charges": { "Pb": 2, "S": 6, "O": -2 }, "pairs": ["Pb2+ O2- 2.112"], "step": 0.6 }),
+        ),
         ("reflections", "reflections", json!({ "pattern": "first" })),
         ("density", "density", json!({ "pattern": "first" })),
         (
@@ -4701,6 +4755,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "point_at",
         "reflections",
         "representations",
+        "valence_map",
         "view_state",
     ];
     assert_eq!(others, reading.map(String::from).into());

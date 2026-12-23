@@ -19,7 +19,7 @@ use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
-use hrpd_mcp::{polyhedra, restraints, valence};
+use hrpd_mcp::{landscape, polyhedra, restraints, valence};
 use hrpd_project::beside::{self, Seen};
 use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::New;
@@ -71,6 +71,7 @@ pub enum Action {
         pairs: String,
         table: Option<PathBuf>,
     },
+    ValenceMap(Box<landscape::Asked>),
     /// The map of a phase in a pattern.
     Density {
         pattern: String,
@@ -130,6 +131,8 @@ pub enum Export {
     },
     /// The map in [`Place::density`], or its peaks, by the name of the file.
     Density,
+    /// The map in [`Place::landscape`], or its minima, by the name of the file.
+    ValenceMap,
     /// The plane in [`Place::section`]: its picture, or its values, by the name of the file.
     Section,
     Curves {
@@ -297,6 +300,7 @@ pub struct Place {
     pub geometry: Option<Arc<Geometry>>,
     pub polyhedra: Option<Arc<polyhedra::Shown>>,
     pub valences: Option<Arc<valence::Summed>>,
+    pub landscape: Option<Arc<landscape::Mapped>>,
     pub density: Option<Arc<Drawn>>,
     pub section: Option<Arc<Cut>>,
 }
@@ -995,6 +999,10 @@ impl Worker {
                 let found = valence::valences(&self.project, None, phase.as_deref(), asked)?;
                 self.place(|place| place.valences = Some(Arc::new(found)));
             }
+            Action::ValenceMap(asked) => {
+                let found = landscape::landscape(&self.project, &asked)?;
+                self.place(|place| place.landscape = Some(Arc::new(found)));
+            }
             Action::Density {
                 pattern,
                 phase,
@@ -1143,6 +1151,7 @@ impl Worker {
             place.geometry = None;
             place.polyhedra = None;
             place.valences = None;
+            place.landscape = None;
             place.density = None;
             place.section = None;
         });
@@ -1203,6 +1212,12 @@ impl Worker {
             Export::Density => {
                 let drawn = locked(&self.shared.place).density.clone();
                 return drawn.ok_or(NO_MAP)?.file(path);
+            }
+            Export::ValenceMap => {
+                let found = locked(&self.shared.place).landscape.clone();
+                return found
+                    .ok_or("no bond valence map was calculated yet")?
+                    .file(path);
             }
             Export::Section => {
                 let cut = locked(&self.shared.place).section.clone();

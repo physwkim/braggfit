@@ -541,6 +541,13 @@ the bonds to `--reach` (4.5 Å), with the esd of the distances, and the global i
 whose charge the CIF does not give; `--pair "Pb2+ O2- 2.112 0.37"` gives r0 and b by hand and goes before the table. No table
 comes with the program: the one of the IUCr (`bvparm*.cif`) may be passed on for non-profit purposes only, so name your own copy of
 it. Over MCP it is `bond_valences`, in the window "Distances, angles and bond valences" of the model.
+`hrpd valence-map lab6.h5 --ion Li+ --charges Li=1,O=-2 --pair "Li+ O2- 1.17 0.52"` takes the atoms of that ion out and gives |sum − charge| for one
+ion at every place of the cell: the share of the cell near the minimum, and how far above the minimum a way without end first
+opens along a, b and c and in one, two and three directions (percolation). With `--well "O2- 2.07"`, the distance of the lowest energy,
+it is an energy in eV instead, with a list of its minima: Morse potentials of the bonds and a repulsion of like charges, for which it needs `--radii` and
+`--screening` (Adams and Rao, 2011). `--out map.ccp4` writes the map, `--out map.txt` the list. The crystal is rigid in it, so
+the heights serve to compare structures and are no measured activation energies. No parameters come with the program. Over MCP it is
+`valence_map`, in the window below the sums.
 `hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;
 over MCP it is `correlations`, in the window "Correlations" of the Result and Export.
 `hrpd reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data with d, position, width, |F|² observed and
