@@ -7,7 +7,7 @@ use std::sync::Arc;
 use hrpd_engine::{
     Amount, BasisVector, FourierMoment, Line, Listed, Listing, Magnetic, MagneticAtom,
     MagneticFormFactor, MagneticSite, Moments, Phase, RadialTerm, Radiation, Sampling, Setup,
-    Weighting, calculate, initial_parameters,
+    Single, Weighting, calculate, initial_parameters,
 };
 use hrpd_io::Pattern;
 
@@ -408,6 +408,58 @@ fn an_antiferromagnet_follows_its_magnetic_group() {
         &pattern(magnetic, 1.0),
         &pattern(supercell(cell, &atoms, [0.0; 3], [1; 3], true), 1.0),
     );
+}
+
+/// Of P2₁2₁2₁, whose space group extinguishes h00, 0k0 and 00l of odd index.
+fn with_magnetic_axes(wave: [f64; 3], operations: &[&str]) -> Phase {
+    let mut magnetic = phase("general.cif");
+    let moment = [[1.7, -0.8, 2.4], [0.0; 3]];
+    magnetic.magnetic = Some(Magnetic {
+        nuclear: true,
+        waves: vec![wave],
+        operations: operations.iter().map(|text| text.to_string()).collect(),
+        moments: Moments::Atoms(vec![atom("one", "Pb1", "x,y,z", moment)]),
+    });
+    magnetic
+}
+
+#[test]
+fn a_reflection_of_the_magnetic_structure_alone_has_its_own_place() {
+    let own = ["-x+1/2,-y,z+1/2,-1", "-x,y+1/2,-z+1/2,1"];
+    let magnetic = with_magnetic_axes([0.0; 3], &own);
+    let single = Single::new(0, &magnetic, &[[0, 1, 0]]).unwrap();
+    let mut setup = setup(magnetic.clone());
+    setup.terms = vec![Arc::new(single)];
+    let mut params = initial_parameters(&setup).unwrap();
+    let before = calculate(&setup, &params).unwrap().calculated;
+    params.get_mut("g/shift_0_1_0").unwrap().value = 0.1;
+    let after = calculate(&setup, &params).unwrap().calculated;
+    // d = 7 Å; the next reflection is at 17.2°.
+    let place = 2.0 * (0.5_f64 * 1.8 / 7.0).asin().to_degrees();
+    let changed = |low: f64, high: f64| {
+        let points = setup.data.two_theta.iter().zip(before.iter().zip(&after));
+        let inside = points.filter(|(x, _)| (low..high).contains(*x));
+        inside.map(|(_, (a, b))| (a - b).abs()).fold(0.0, f64::max)
+    };
+    assert!(changed(place - 0.5, place + 0.5) > 0.0);
+    assert!(changed(20.0, 66.0) < 1.0e-3 * changed(place - 0.5, place + 0.5));
+
+    // The magnetic group extinguishes these two as well.
+    for hkl in [[1, 0, 0], [0, 0, 1]] {
+        let error = Single::new(0, &magnetic, &[hkl]).unwrap_err().to_string();
+        assert!(error.contains("is no reflection of this phase"), "{error}");
+    }
+    let nuclear = phase("general.cif");
+    for (phase, hkl) in [(&nuclear, [0, 1, 0]), (&magnetic, [0; 3])] {
+        let error = Single::new(0, phase, &[hkl]).unwrap_err().to_string();
+        assert!(error.contains("is no reflection of this phase"), "{error}");
+    }
+    // Along the wave: 0 0 0 + k.
+    let shifted = with_magnetic_axes([0.0, 1.0, 0.0], &[]);
+    Single::new(0, &shifted, &[[0, 1, 0], [1, 0, 0]]).unwrap();
+    // No whole index comes from half a wave.
+    let half = with_magnetic_axes([0.0, 0.5, 0.0], &[]);
+    Single::new(0, &half, &[[0, 1, 0]]).unwrap_err();
 }
 
 #[test]

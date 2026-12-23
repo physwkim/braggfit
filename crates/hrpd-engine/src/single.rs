@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
+use crate::harmonics::Metric;
+use crate::magnetic::MagneticModel;
 use crate::model::Phase;
+use crate::modulated::Waves;
 use crate::terms::{Effect, Parameter, Ray, Term, TermSpec, Widths};
 use crate::{EngineError, upstream};
 
@@ -10,6 +13,7 @@ use crate::{EngineError, upstream};
 /// equivalents, `<phase>/lorentzian_h_k_l` (degrees) to its Lorentzian FWHM and
 /// `<phase>/shift_h_k_l` (degrees) to its 2θ. The widths may be negative as long as those of the
 /// reflection are not in total. With [`Single::of_axis`] all three are in the unit of the axis.
+/// A reflection the space group extinguishes can be one of the magnetic structure.
 #[derive(Debug)]
 pub struct Single {
     spec: TermSpec,
@@ -30,10 +34,14 @@ impl Single {
             let [h, k, l] = hkl;
             let refuse =
                 |why: &str| EngineError::Unsupported(format!("{}: {h} {k} {l} {why}", phase.name));
-            if hkl == [0; 3] || group.is_systematically_absent(hkl).map_err(upstream)? {
+            let orbit = group.reflection_orbit(hkl, true).map_err(upstream)?;
+            let is_absent = hkl == [0; 3]
+                || (group.is_systematically_absent(hkl).map_err(upstream)?
+                    && !is_magnetic(phase, &orbit)?);
+            if is_absent {
                 return Err(refuse("is no reflection of this phase"));
             }
-            for member in group.reflection_orbit(hkl, true).map_err(upstream)? {
+            for member in orbit {
                 if chosen.insert(member, i).is_some_and(|other| other != i) {
                     return Err(refuse("is equivalent to another single reflection"));
                 }
@@ -107,6 +115,27 @@ impl Term for Single {
             lorentzian: self.effect(ray, values, 1)?,
         })
     }
+}
+
+/// Whether the symmetry of the magnetic structure lets one of these reflections, all at one
+/// d-spacing, have an intensity.
+fn is_magnetic(phase: &Phase, orbit: &[[i32; 3]]) -> Result<bool, EngineError> {
+    let Some(spec) = &phase.magnetic else {
+        return Ok(false);
+    };
+    let nuclear = phase.nuclear()?;
+    let waves = Waves::Magnetic(MagneticModel::new(spec, &nuclear)?);
+    let own: Vec<f64> = waves.own().iter().map(|own| own.default).collect();
+    let now = waves.at(nuclear.cell, &nuclear.sites, &own)?;
+    let (square, _) = Metric::new(nuclear.cell).q_squared(orbit[0].map(f64::from));
+    let found = now.reflections((1.0 - 1.0e-6) / square.sqrt())?;
+    Ok(found.iter().any(|satellite| {
+        let along = waves.along(satellite, &own);
+        let at = |hkl: &[i32; 3]| {
+            (0..3).all(|i| (f64::from(satellite.hkl[i] - hkl[i]) + along[i]).abs() < 1.0e-6)
+        };
+        waves.is_of_lattice(satellite, &own) && orbit.iter().any(at)
+    }))
 }
 
 /// What the magnetic reflections of a phase have beyond the widths and shifts of all its

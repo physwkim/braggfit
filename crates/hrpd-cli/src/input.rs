@@ -1439,9 +1439,20 @@ impl Input {
                 terms.push(Arc::new(HklShifts::new(index, phase, &entry.shifts)?));
             }
             if has_lines && !entry.single.is_empty() {
-                let single = Single::new(index, phase, &entry.single)?;
-                let of_axis = instrument.is_bank();
-                terms.push(Arc::new(if of_axis { single.of_axis() } else { single }));
+                let mut single = Single::new(index, phase, &entry.single)?;
+                let mut own = entry.single.clone();
+                if xray && !self.has_waves_alone(phase) {
+                    let mut bare = phase.clone();
+                    bare.magnetic = None;
+                    own.retain(|&hkl| Single::new(index, &bare, &[hkl]).is_ok());
+                    single = Single::new(index, &bare, &own)?;
+                }
+                if instrument.is_bank() {
+                    single = single.of_axis();
+                }
+                if !own.is_empty() {
+                    terms.push(Arc::new(single));
+                }
             }
             if let Some(b) = entry.b_overall {
                 terms.push(Arc::new(OverallDisplacement::new(index, phase, b)));
@@ -2752,6 +2763,36 @@ mod tests {
         let (x, n) = (&x.setup.phases[0], &n.setup.phases[0]);
         assert!(x.anomalous.table && x.lengths.is_empty());
         assert!(!n.anomalous.table && n.lengths["Pb1"] == 9.5.into());
+    }
+
+    #[test]
+    fn only_neutrons_have_a_single_reflection_of_the_magnetic_structure() {
+        let of = |single: &str, magnetic: &str| {
+            let input = format!("{TWO}\nsingle = {single}\n{magnetic}");
+            let input: Input = toml::from_str(&input).unwrap();
+            let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+            let snapshot = input.project(&directory)?.snapshot();
+            let names = snapshot
+                .params
+                .keys()
+                .filter(|name| name.contains("/shift_"));
+            Ok::<Vec<String>, Error>(names.cloned().collect())
+        };
+        let magnetic = "[phase.magnetic]\nwaves = [[0, 0, 0]]\n\
+                        operations = [\"-x+1/2,-y,z+1/2,-1\", \"-x,y+1/2,-z+1/2,1\"]\n\
+                        [[phase.magnetic.moments.atoms]]\nname = \"m\"\nsite = \"Pb1\"\n\
+                        form_factor = { table = [[0, 1], [0.5, 0.4], [2, 0.02]] }\n\
+                        moments = [{ real = [1, 0, 0] }]";
+        let both = of("[[0, 1, 0], [1, 1, 1]]", magnetic).unwrap();
+        assert_eq!(
+            both,
+            ["n/g/shift_0_1_0", "n/g/shift_1_1_1", "x/g/shift_1_1_1"]
+        );
+        assert_eq!(of("[[0, 1, 0]]", magnetic).unwrap(), ["n/g/shift_0_1_0"]);
+        for (single, magnetic) in [("[[1, 0, 0]]", magnetic), ("[[0, 1, 0]]", "")] {
+            let error = of(single, magnetic).unwrap_err().to_string();
+            assert!(error.contains("is no reflection of this phase"), "{error}");
+        }
     }
 
     const CRYSTAL: &str = r#"
