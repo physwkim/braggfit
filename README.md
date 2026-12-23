@@ -30,6 +30,12 @@ parameters of the chosen one on the right, and Result, History and Series open b
 refines those of its parameters that a first refinement takes, or fixes them; every parameter is in exactly one step, and the
 MCP tools list and free them by the same steps (`group`).
 
+While the server is on, a line below the menus says what the AI does, with "Stop" for a job of its own, and a click on it lists
+its last calls. What it changed since the last action of the person is counted there and marked "AI" in the lists; "Undo AI
+changes" goes back to how the person left it. With "Read only" every tool that changes or writes something is refused. An AI
+sees what is on the screen by `view_state`, and `point_at` marks a parameter or a range of a pattern with a few words, without
+moving the view: "Go there" does that.
+
 "New…" (Ctrl+N; over MCP `new_project`) starts a refinement from data files and CIF files, without an input file. Several data
 files are one joint refinement; a run of patterns against temperature or time belongs in Series. The values of the instrument
 are kept with "Save instrument…" in a named JSON file and chosen again next time. A value that is not known stays empty (`null`

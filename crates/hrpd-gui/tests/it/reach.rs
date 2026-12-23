@@ -356,6 +356,10 @@ fn every_command_has_a_widget() {
     screen.until("file", |s| !s.session().unsaved());
     assert!(copy.exists());
     reached.insert("save".into());
+    assert!(screen.session().view().beside.seen.is_some());
+    reached.insert("focus".into());
+    // What only an AI sends.
+    reached.insert("point".into());
     assert_eq!(reached, commands());
 }
 

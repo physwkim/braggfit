@@ -1,6 +1,6 @@
 //! What a project shows, in the form that every front end gives it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
@@ -725,14 +725,11 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
 
 /// What differs between two snapshots.
 pub fn compare(from: &Snapshot, to: &Snapshot) -> Value {
-    let names: BTreeSet<&String> = from.params.keys().chain(to.params.keys()).collect();
     let side = |params: &Params, name: &str| {
         let param = params.get(name);
         param.map(|p| json!({ "value": p.value, "state": state(&p.state) }))
     };
-    let changes: Vec<Value> = names
-        .into_iter()
-        .filter(|name| from.params.get(*name) != to.params.get(*name))
+    let changes: Vec<Value> = (to.parameters_since(from).iter())
         .map(|name| {
             let (a, b) = (side(&from.params, name), side(&to.params, name));
             json!({ "name": name, "from": a, "to": b })

@@ -2,6 +2,7 @@
 //! work out is in the modules next to this one.
 
 mod atoms;
+mod beside;
 mod create;
 pub mod desk;
 pub mod find;
@@ -27,6 +28,7 @@ use egui::{
 use hrpd_engine::{Amount, EnergyDispersive, ListFile, State, TimeOfFlight};
 use hrpd_mcp::Reader;
 use hrpd_mcp::view::{Axis, Grade};
+use hrpd_project::beside::{Pointed, Seen, Target};
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Method, Snapshot};
 
@@ -230,6 +232,8 @@ pub struct App {
     find: Option<Find>,
     /// The parameter that was found, and whether it still has to come into sight.
     found: Option<(String, bool)>,
+    /// What the project was last told is in sight.
+    seen: Option<Seen>,
 }
 
 pub fn method_choice(ui: &mut Ui, id: &str, method: &mut Method) {
@@ -304,6 +308,7 @@ impl App {
             home,
             find: None,
             found: None,
+            seen: None,
         })
     }
 
@@ -1185,6 +1190,14 @@ impl App {
             };
             ui.add(egui::Label::new(text).truncate());
         });
+        self.plot.pointed = match &view.beside.pointed {
+            Some(Pointed {
+                target: Target::Range { pattern, range },
+                words,
+                ..
+            }) if *pattern == patterns[self.plot.pattern].name => Some((*range, words.clone())),
+            _ => None,
+        };
         self.plot.show(ui, shown);
         if let Some(region) = self.plot.marked.take() {
             let snapshot = &view.snapshot;
@@ -1216,14 +1229,18 @@ impl App {
         self.requests(&ui.ctx().clone(), requests);
     }
 
+    fn title(&self) -> &'static str {
+        let tool = tools().find(|(tool, ..)| *tool == self.side);
+        match self.side {
+            Side::Step(step) => crate::steps::words(step).1,
+            Side::All => "Every parameter",
+            Side::Search | Side::Ai | Side::Part(_) => tool.map_or("", |(.., text)| text),
+        }
+    }
+
     fn side(&mut self, ui: &mut Ui, view: &View, place: &Place, colors: &Colors) {
         ui.horizontal(|ui| {
-            let tool = tools().find(|(tool, ..)| *tool == self.side);
-            ui.strong(match self.side {
-                Side::Step(step) => crate::steps::words(step).1,
-                Side::All => "Every parameter",
-                Side::Search | Side::Ai | Side::Part(_) => tool.map_or("", |(.., text)| text),
-            });
+            ui.strong(self.title());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let fold = ui.button("⏵");
                 name(ui.ctx(), fold.id, "Close the side");
@@ -1643,13 +1660,18 @@ impl eframe::App for App {
         egui::Panel::top("bar").show(ui, |ui| {
             ui.add_space(4.0);
             self.bar(ui, &view, &place, &colors);
+            self.ai(ui, &view, &place, &colors);
             self.state(ui, &view, shown.as_deref(), &colors);
             ui.add_space(2.0);
         });
-        if self.notice.is_some() || !self.notes.is_empty() {
+        let pointed = view.beside.pointed.is_some();
+        if pointed || self.notice.is_some() || !self.notes.is_empty() {
             let foot = egui::Panel::bottom("messages").resizable(false);
             foot.show(ui, |ui| {
                 ui.add_space(2.0);
+                if let Some(pointed) = &view.beside.pointed {
+                    self.pointed(ui, &view, pointed, &colors);
+                }
                 self.messages(ui, &colors);
                 ui.add_space(2.0);
             });
@@ -1722,6 +1744,7 @@ impl eframe::App for App {
             self.edits.leave();
         }
         self.edits.settle();
+        self.tell(&view, shown.is_some());
         if refine {
             self.send(Action::Refine(self.method));
         }

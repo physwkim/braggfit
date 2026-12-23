@@ -1,5 +1,6 @@
 use egui::{Ui, WidgetText};
 
+use super::beside::{calls, read_only};
 use super::desk::{Desk, colored, name};
 use crate::session::{Action, Place, Serving, Subject};
 
@@ -54,6 +55,10 @@ impl Server {
                 "Off: nobody else can reach the project.",
                 desk.colors.muted,
             ));
+            ui.add_space(6.0);
+            if desk.view.theirs.is_none() {
+                read_only(ui, desk.view, desk.session);
+            }
             return;
         };
         ui.label(colored(
@@ -75,6 +80,9 @@ impl Server {
             let action = Action::StopServing;
             desk.session.send(action, base, Subject::Window);
         }
+        ui.separator();
+        let scroll = egui::ScrollArea::vertical().auto_shrink(false);
+        scroll.show(ui, |ui| calls(ui, desk.view, desk.colors));
     }
 }
 

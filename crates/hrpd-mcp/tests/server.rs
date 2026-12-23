@@ -19,6 +19,7 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
+use hrpd_project::beside::{Seen, Target};
 use hrpd_project::{Author, Command, Method, Origin, Project, Reply};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -317,6 +318,7 @@ fn the_tools_are_those_of_the_design() {
             "new_project",
             "open_project",
             "plot",
+            "point_at",
             "redo",
             "refine",
             "representations",
@@ -327,6 +329,7 @@ fn the_tools_are_those_of_the_design() {
             "set_parameters",
             "take_solution",
             "undo",
+            "view_state",
         ]
     );
 }
@@ -3185,7 +3188,197 @@ fn every_command_has_a_tool() {
         "intensity_list": { "format": "columns", "kind": "crystal" },
     });
     asked("load_intensity_list", "load_data", load);
+    shared.execute(Command::Focus(seen())).unwrap();
+    asked("focus", "view_state", json!({}));
+    let point = json!({ "parameter": "g/a", "words": "this one" });
+    asked("point", "point_at", point);
     assert_eq!(reached, commands());
+}
+
+fn seen() -> Seen {
+    Seen {
+        step: "Scale & zero".into(),
+        pattern: Some("first".into()),
+        range: Some([20.0, 30.5]),
+        parameter: Some("g/a".into()),
+        notation: "names".into(),
+    }
+}
+
+#[test]
+fn a_client_sees_the_window_and_points_at_something_there() {
+    let shared = project(60, 5);
+    let place = Place::new("beside", Some(shared.clone()));
+    let client = place.client();
+    let state = || client.call("view_state", json!({})).unwrap();
+    assert_eq!(state()["window"], json!(null));
+    let a = json!({ "parameter": "g/a", "words": "too long for this space group" });
+    let refused = client.call("point_at", a.clone()).unwrap_err();
+    assert!(refused.contains("no window is open"), "{refused}");
+
+    shared.execute(Command::Focus(seen())).unwrap();
+    let now = state();
+    assert_eq!(now["window"]["step"], "Scale & zero");
+    assert_eq!(now["window"]["range"], json!([20.0, 30.5]));
+    assert_eq!(now["window"]["parameter"], "g/a");
+    assert_eq!(now["read_only"], false);
+    assert_eq!(now["running_job"], json!(null));
+
+    let revision = shared.snapshot().revision;
+    client.call("point_at", a).unwrap();
+    let first = shared.beside().pointed.unwrap();
+    assert_eq!(first.target, Target::Parameter("g/a".into()));
+    let range = json!({ "min": 20.0, "max": 21.0, "words": "a peak no phase explains" });
+    client.call("point_at", range).unwrap();
+    let second = shared.beside().pointed.unwrap();
+    assert!(matches!(&second.target, Target::Range { range, .. } if *range == [20.0, 21.0]));
+    assert!(second.number > first.number);
+    for (wrong, reason) in [
+        (
+            json!({ "parameter": "g/none", "words": "x" }),
+            "no parameter",
+        ),
+        (json!({ "words": "x" }), "either `parameter`"),
+        (json!({ "min": 20.0, "words": "x" }), "either `parameter`"),
+        (
+            json!({ "min": 21.0, "max": 20.0, "words": "x" }),
+            "runs upwards",
+        ),
+        (json!({ "parameter": "g/a", "words": " " }), "1 to 200"),
+        (
+            json!({ "parameter": "g/a", "words": "x".repeat(201) }),
+            "1 to 200",
+        ),
+    ] {
+        let refused = client.call("point_at", wrong.clone()).unwrap_err();
+        assert!(refused.contains(reason), "{wrong}: {refused}");
+    }
+    assert_eq!(shared.beside().pointed.unwrap(), second);
+    assert_eq!(shared.snapshot().revision, revision);
+
+    let calls = shared.beside().calls;
+    assert_eq!(calls[0].tool, "view_state");
+    assert_eq!((&*calls[1].tool, &*calls[1].about), ("point_at", "g/a"));
+    assert!(matches!(&calls[1].ended, Some(Err(reason)) if reason.contains("no window")));
+    assert_eq!(calls[3].ended, Some(Ok(())));
+}
+
+#[test]
+fn read_only_refuses_every_tool_that_changes_or_writes() {
+    let shared = project(60, 5);
+    let place = Place::new("read-only", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    shared
+        .execute(Command::Save {
+            path: folder.join("saved.json"),
+        })
+        .unwrap();
+    std::fs::write(folder.join("data.xye"), "10 5 1\n11 5 1\n12 5 1\n").unwrap();
+    let cif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-engine/tests/data/general.cif");
+    std::fs::copy(cif, folder.join("more.cif")).unwrap();
+    std::fs::write(folder.join("few.int"), few()).unwrap();
+    shared.execute(Command::Focus(seen())).unwrap();
+    let base = shared.snapshot().revision;
+    client
+        .set(base, json!([{ "name": "g/scale", "refine": true }]))
+        .unwrap();
+    let base = shared.snapshot().revision;
+    let search = json!({
+        "base_revision": base, "intensities": "few.int", "runs": 1, "cycles": 1, "temperatures": 2,
+    });
+    client.raw("search", search).unwrap();
+    let job = shared.job().unwrap().id();
+    let _ = shared.job().unwrap().wait();
+    shared.set_read_only(true);
+    let base = shared.snapshot().revision;
+    let before = std::fs::read_dir(&folder).unwrap().count();
+
+    let changing = [
+        (
+            "open_project",
+            json!({ "path": "saved.json", "discard_unsaved": true }),
+        ),
+        (
+            "new_project",
+            json!({
+                "patterns": ["data.xye"], "structures": [{ "path": "more.cif" }],
+                "wavelength": 1.0, "discard_unsaved": true, "save_instrument": "own.toml",
+                "instrument": {
+                    "name": "made up", "radiation": "xray", "geometry": "capillary",
+                    "polarization": 0.9, "sampling": { "bin_width": 0.02 },
+                },
+            }),
+        ),
+        ("load_data", json!({ "path": "data.xye" })),
+        (
+            "import_model",
+            json!({ "path": "more.cif", "name": "more" }),
+        ),
+        (
+            "set_parameters",
+            json!({ "changes": [{ "name": "g/a", "value": 6.0 }] }),
+        ),
+        ("set_model", json!({ "weighting": "unit" })),
+        ("refine", json!({})),
+        ("cancel", json!({ "job": job })),
+        ("take_solution", json!({ "job": job })),
+        ("revert", json!({ "revision": 0 })),
+        ("undo", json!({})),
+        ("redo", json!({})),
+        (
+            "run_sequence",
+            json!({ "files": ["data.xye"], "table": "table.csv" }),
+        ),
+        (
+            "search",
+            json!({ "intensities": "few.int", "runs": 1, "cycles": 1, "temperatures": 2 }),
+        ),
+        ("export", json!({ "kind": "report", "path": "report.txt" })),
+    ];
+    let mut others: BTreeSet<String> = BTreeSet::new();
+    let listed = client.message("tools/list", json!({}));
+    for tool in listed["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let Some((_, arguments)) = changing.iter().find(|(tool, _)| *tool == name) else {
+            others.insert(name.into());
+            continue;
+        };
+        let mut arguments = arguments.clone();
+        if !["cancel", "export"].contains(&name) {
+            arguments["base_revision"] = json!(base);
+        }
+        let refused = client.raw(name, arguments).unwrap_err();
+        assert!(refused.contains("Read only"), "{name}: {refused}");
+    }
+    let reading = [
+        "compare",
+        "geometry",
+        "get_result",
+        "job_status",
+        "list_models",
+        "list_parameters",
+        "list_snapshots",
+        "plot",
+        "point_at",
+        "representations",
+        "view_state",
+    ];
+    assert_eq!(others, reading.map(String::from).into());
+    assert_eq!(shared.snapshot().revision, base);
+    assert_eq!(shared.job().unwrap().id(), job);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), before);
+
+    client.raw("plot", json!({})).unwrap();
+    client.call("list_parameters", json!({})).unwrap();
+    let point = json!({ "parameter": "g/a", "words": "here" });
+    client.call("point_at", point).unwrap();
+    shared.execute(Command::Undo).unwrap();
+    shared.set_read_only(false);
+    let base = shared.snapshot().revision;
+    client
+        .call("redo", json!({ "base_revision": base }))
+        .unwrap();
 }
 
 #[test]

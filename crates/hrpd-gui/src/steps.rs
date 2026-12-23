@@ -113,6 +113,7 @@ mod tests {
             at_bound: false,
             held_by: Vec::new(),
             correlated: Vec::new(),
+            by_ai: false,
         }
     }
 

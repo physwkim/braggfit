@@ -29,6 +29,10 @@ impl Parameters {
         requests: &mut Vec<Request>,
     ) {
         let rows = &desk.view.rows;
+        let theirs = desk.view.theirs.is_some();
+        if self.only == Only::Ai && !theirs {
+            self.only = Only::All;
+        }
         ui.horizontal(|ui| {
             let edit = egui::TextEdit::singleline(&mut self.filter);
             let edit = edit.hint_text("name, or * pattern").desired_width(170.0);
@@ -43,6 +47,10 @@ impl Parameters {
                 (Only::Remarked, "⚠ remarks"),
             ] {
                 ui.selectable_value(&mut self.only, only, text);
+            }
+            if theirs {
+                let choice = ui.selectable_value(&mut self.only, Only::Ai, "by AI");
+                choice.on_hover_text("What an AI changed since your last action");
             }
         });
         let experiment = &desk.view.snapshot.experiment;
@@ -80,6 +88,7 @@ impl Parameters {
                 .position(|index| view.rows[*index].name == name)
         };
         let marked = desk.found.and_then(|(name, _)| at(name));
+        let pointed = desk.pointed().and_then(|(name, _)| at(name));
         let mut table = TableBuilder::new(ui);
         if let (Some(row), Some((_, true))) = (marked, desk.found) {
             table = table.scroll_to_row(row, Some(Align::Center));
@@ -110,7 +119,7 @@ impl Parameters {
             })
             .body(|body| {
                 body.rows(ROW, found.len(), |mut line| {
-                    line.set_selected(marked == Some(line.index()));
+                    line.set_selected([marked, pointed].contains(&Some(line.index())));
                     let row = &view.rows[found[line.index()]];
                     Self::row(&mut line, row, desk, place, requests);
                 });
@@ -175,6 +184,26 @@ impl Parameters {
             response.on_hover_text(words::LIMITS.text(desk.language));
         });
         line.col(|ui| {
+            if let Some((_, words)) = desk.pointed().filter(|(name, _)| *name == row.name) {
+                let label = egui::Label::new(colored(format!("AI: {words}"), desk.colors.notice));
+                ui.add(label.truncate()).on_hover_text(words);
+                return;
+            }
+            if let Some(theirs) = desk.view.theirs.as_ref().filter(|_| row.by_ai) {
+                let mark = ui.label(colored("AI", desk.colors.notice).strong());
+                mark.on_hover_text(match theirs.before.params.get(&row.name) {
+                    None => "An AI added this".to_owned(),
+                    Some(before) => {
+                        let value = cells::value(shown.value(before.value), None);
+                        let state = cells::limits(&shown.state(&before.state));
+                        let state = match before.state == row.state {
+                            true => String::new(),
+                            false => format!(", {state}"),
+                        };
+                        format!("An AI changed this. Before: {value}{state}")
+                    }
+                });
+            }
             let refused = [&value, &limits];
             let refused = refused.iter().find_map(|key| desk.edits.refused(key));
             let (text, color) = match refused {

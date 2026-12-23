@@ -7,6 +7,7 @@ use hrpd_engine::{
     Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation,
     Sampling, ScatteringLength, State, TermSpec, Weighting,
 };
+use hrpd_project::beside::Target;
 use hrpd_project::control::{Beside, Options};
 use hrpd_project::create::{New, Structure};
 use hrpd_project::groups::{self, Group, group};
@@ -16,9 +17,13 @@ use hrpd_project::{
     Author, Caller, Command, Frames, Method, Project, ProjectError, RWP_FACTOR, Reply, Sequence,
     Snapshot, Start, azint, forms, guarded,
 };
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock};
-use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, schemars, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -777,6 +782,21 @@ struct Plot {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct PointAt {
+    /// Its full name, as in list_parameters.
+    parameter: Option<String>,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// Lower end of the range: 2θ in degrees, time of flight in µs, energy in keV or number of a
+    /// reflection.
+    min: Option<f64>,
+    max: Option<f64>,
+    /// One line, at most 200 characters.
+    words: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Compare {
     from: u64,
     to: u64,
@@ -901,6 +921,56 @@ fn caller(base: u64) -> Caller {
         author: Author::Ai,
         base: Some(base),
     }
+}
+
+/// For what does not depend on the revision.
+const ANY: Caller = Caller {
+    author: Author::Ai,
+    base: None,
+};
+
+/// What a call is about, in a few words from its arguments.
+fn about(arguments: Option<&JsonObject>) -> String {
+    fn say(value: &Value) -> Option<String> {
+        match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            Value::Array(all) => {
+                let first = say(all.first()?)?;
+                Some(match all.len() {
+                    1 => first,
+                    count => format!("{first} and {} more", count - 1),
+                })
+            }
+            Value::Object(fields) => say(fields.get("name").or(fields.get("group"))?),
+            Value::Null | Value::Bool(_) => None,
+        }
+    }
+    let Some(arguments) = arguments else {
+        return String::new();
+    };
+    let named = [
+        ("changes", ""),
+        ("parameter", ""),
+        ("name", ""),
+        ("path", ""),
+        ("files", ""),
+        ("patterns", ""),
+        ("pattern", ""),
+        ("phase", ""),
+        ("kind", ""),
+        ("method", ""),
+        ("job", "job "),
+        ("revision", "revision "),
+        ("from", "from revision "),
+        ("to", "to revision "),
+    ];
+    let said = named.iter().filter_map(|(key, before)| {
+        let text = say(arguments.get(*key)?)?;
+        Some(format!("{before}{text}"))
+    });
+    let said: Vec<String> = said.collect();
+    said.join(", ").chars().take(120).collect()
 }
 
 impl Change {
@@ -1251,6 +1321,7 @@ impl Server {
 
     fn write_out(&self, asked: &Export) -> Answer {
         let project = self.project()?;
+        project.may_change(ANY).map_err(words)?;
         if asked.kind == Kind::Project {
             if asked.revision.is_some() {
                 return Err("a project is written with its whole history, not one revision".into());
@@ -1259,7 +1330,7 @@ impl Server {
                 let request = Command::Save {
                     path: path.to_owned(),
                 };
-                match project.execute(request).map_err(words)? {
+                match project.execute_as(ANY, request).map_err(words)? {
                     Reply::Saved(snapshot) => Ok(snapshot.revision),
                     _ => unreachable!("the reply to this request"),
                 }
@@ -1536,7 +1607,8 @@ impl Server {
     }
 
     #[tool(
-        description = "The parameters with their values and states: fixed, refined within bounds, or tied by a formula. `groups` counts those of each step of a refinement: data, scale, zero, cell, widths, atoms, more."
+        description = "The parameters with their values and states: fixed, refined within bounds, or tied by a formula. `groups` counts those of each step of a refinement: data, scale, zero, cell, widths, atoms, more.",
+        annotations(read_only_hint = true)
     )]
     async fn list_parameters(
         &self,
@@ -1595,7 +1667,8 @@ impl Server {
     }
 
     #[tool(
-        description = "The models that set_model can choose from and those in use. Places and widths on the axis of a time-of-flight pattern, such as the nodes of a background, are times in µs, and those of an energy-dispersive pattern energies in keV; those of a list of intensities are the numbers of its reflections from 1."
+        description = "The models that set_model can choose from and those in use. Places and widths on the axis of a time-of-flight pattern, such as the nodes of a background, are times in µs, and those of an energy-dispersive pattern energies in keV; those of a list of intensities are the numbers of its reflections from 1.",
+        annotations(read_only_hint = true)
     )]
     async fn list_models(&self) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
@@ -1991,7 +2064,8 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature. A note on the data comes only with the first file it is true of, so look at file 1 too."
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature. A note on the data comes only with the first file it is true of, so look at file 1 too.",
+        annotations(read_only_hint = true)
     )]
     async fn job_status(
         &self,
@@ -2011,14 +2085,15 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let request = Command::Cancel { id: asked.job };
-            server.project()?.execute(request).map_err(words)?;
+            (server.project()?.execute_as(ANY, request)).map_err(words)?;
             answer(&json!({ "job": asked.job, "cancel_requested": true }))
         })
         .await
     }
 
     #[tool(
-        description = "The result of a refinement. First a verdict in one sentence and what speaks against the result (not converged, iteration limit, parameters at bounds, negative displacements, large correlations, warnings), then R values, values with standard uncertainties, and the regions with the largest misfit. A low R value does not make up for a problem, and converged alone only means that the calculation ended. If it did not converge, last_freed names the parameters to fix again first."
+        description = "The result of a refinement. First a verdict in one sentence and what speaks against the result (not converged, iteration limit, parameters at bounds, negative displacements, large correlations, warnings), then R values, values with standard uncertainties, and the regions with the largest misfit. A low R value does not make up for a problem, and converged alone only means that the calculation ended. If it did not converge, last_freed names the parameters to fix again first.",
+        annotations(read_only_hint = true)
     )]
     async fn get_result(
         &self,
@@ -2031,14 +2106,16 @@ impl Server {
     }
 
     #[tool(
-        description = "A picture (PNG) of the observed and calculated patterns, their difference and the reflection marks of each phase, in a range of 2theta, time of flight or energy. Of a list of intensities it shows the observed against the calculated ones, for a range of reflection numbers."
+        description = "A picture (PNG) of the observed and calculated patterns, their difference and the reflection marks of each phase, in a range of 2theta, time of flight or energy. Of a list of intensities it shows the observed against the calculated ones, for a range of reflection numbers.",
+        annotations(read_only_hint = true)
     )]
     async fn plot(&self, Parameters(asked): Parameters<Plot>) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| server.picture(&asked)).await
     }
 
     #[tool(
-        description = "The history: every snapshot with who made it (human or ai) and by which command. Those marked same_step were made by the same call as the one before."
+        description = "The history: every snapshot with who made it (human or ai) and by which command. Those marked same_step were made by the same call as the one before.",
+        annotations(read_only_hint = true)
     )]
     async fn list_snapshots(&self) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
@@ -2055,7 +2132,10 @@ impl Server {
         .await
     }
 
-    #[tool(description = "What differs between two snapshots: parameters, models and R values.")]
+    #[tool(
+        description = "What differs between two snapshots: parameters, models and R values.",
+        annotations(read_only_hint = true)
+    )]
     async fn compare(
         &self,
         Parameters(asked): Parameters<Compare>,
@@ -2072,7 +2152,8 @@ impl Server {
     }
 
     #[tool(
-        description = "Distances and angles between the atoms of a snapshot, with uncertainties where a refinement ended. Each is written as set_model takes it for a restraint. Those of a modulated phase are between the average positions."
+        description = "Distances and angles between the atoms of a snapshot, with uncertainties where a refinement ended. Each is written as set_model takes it for a restraint. Those of a modulated phase are between the average positions.",
+        annotations(read_only_hint = true)
     )]
     async fn geometry(
         &self,
@@ -2094,7 +2175,8 @@ impl Server {
     }
 
     #[tool(
-        description = "What a propagation vector allows the magnetic moments of an atom to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`."
+        description = "What a propagation vector allows the magnetic moments of an atom to do: the star and whether −k is in it, the operations that keep k, and for each irreducible representation its characters and its basis vectors as complex components along a, b and c on every atom. The numbers are those of this program; compare characters with other tables. set_model takes a choice in `magnetic`.",
+        annotations(read_only_hint = true)
     )]
     async fn representations(
         &self,
@@ -2222,13 +2304,103 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| server.write_out(&asked)).await
     }
+
+    #[tool(
+        description = "What the person at the window sees now: the chosen step, the pattern and its range in the plot, the parameter being edited, how names are written, and whether \"Read only\" is on. `window` is null where there is none. Look here first when the person says \"this peak\" or \"this value\".",
+        annotations(read_only_hint = true)
+    )]
+    async fn view_state(&self) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let beside = project.beside();
+            let job = project.job().filter(|job| job.running());
+            answer(&json!({
+                "window": beside.seen,
+                "revision": project.snapshot().revision,
+                "running_job": job.map(|job| job.id()),
+                "read_only": beside.read_only,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Show the person at the window a parameter, or a range of a pattern, with a few words. It is highlighted there; the person decides whether to go to it. The project stays as it is. A new one takes the place of the last.",
+        annotations(read_only_hint = true)
+    )]
+    async fn point_at(
+        &self,
+        Parameters(asked): Parameters<PointAt>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let target = match (asked.parameter, asked.pattern, asked.min, asked.max) {
+                (Some(name), None, None, None) => Target::Parameter(name),
+                (None, pattern, Some(min), Some(max)) => Target::Range {
+                    pattern: pattern_name(&project.snapshot(), pattern.as_deref())?,
+                    range: [min, max],
+                },
+                _ => {
+                    let reason = "give either `parameter`, or `min` and `max` with the `pattern`";
+                    return Err(reason.into());
+                }
+            };
+            let request = Command::Point {
+                target,
+                words: asked.words,
+            };
+            project.execute_as(ANY, request).map_err(words)?;
+            answer(&json!({ "shown": true }))
+        })
+        .await
+    }
 }
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. A person may work in the same project at a window: view_state says what they see, point_at shows them something. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
 )]
-impl ServerHandler for Server {}
+impl ServerHandler for Server {
+    /// Tells the project of the call, so that a window can show what the client does.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let tool = request.name.to_string();
+        let about = about(request.arguments.as_ref());
+        let before = self.slot().clone();
+        let number = before
+            .as_ref()
+            .map(|project| project.called(&*tool, &*about));
+        let router = Self::tool_router();
+        let hints = router.get(&tool).and_then(|tool| tool.annotations.as_ref());
+        let reads = hints.is_some_and(|hints| hints.read_only_hint == Some(true));
+        let allowed = match &before {
+            Some(project) if !reads => project.may_change(ANY).map_err(words),
+            _ => Ok(()),
+        };
+        let answer = match allowed {
+            Ok(()) => {
+                let context = ToolCallContext::new(self, request, context);
+                router.call(context).await
+            }
+            Err(reason) => Ok(CallToolResult::error(vec![ContentBlock::text(reason)]).into()),
+        };
+        let end = match &answer {
+            Ok(CallToolResponse::Complete(result)) if result.is_error == Some(true) => {
+                let said = result.content.iter().find_map(|part| part.as_text());
+                Err(said.map_or_else(String::new, |text| text.text.clone()))
+            }
+            Ok(_) => Ok(()),
+            Err(error) => Err(error.message.to_string()),
+        };
+        if let (Some(project), Some(number)) = (before, number) {
+            project.call_ended(number, end);
+        }
+        answer
+    }
+}
 
 #[cfg(test)]
 mod tests {

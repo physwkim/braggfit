@@ -142,6 +142,154 @@ fn a_change_by_a_client_appears_without_input() {
 }
 
 #[test]
+fn a_person_sees_what_an_ai_does_and_takes_it_back() {
+    let path = folder("side-by-side").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    screen.click("7 Atoms");
+    screen.settle();
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    assert!(screen.sees("has not called yet"));
+    let left = screen.session().view().snapshot.params["g/a"].value;
+
+    let seen = client.call("view_state", json!({})).unwrap();
+    assert_eq!(seen["window"]["step"], "Atoms");
+    assert_eq!(seen["window"]["pattern"], "pattern");
+    screen.click("All parameters");
+    screen.typed("g/a value", "7.5");
+    until("the field", || {
+        let seen = client.call("view_state", json!({})).unwrap();
+        (seen["window"]["parameter"] == "g/a").then_some(())
+    });
+    screen.harness.key_press(egui::Key::Escape);
+    screen.harness.run_steps(2);
+
+    let height = |s: &Screen| s.harness.state().plot.areas[0].height();
+    let before = height(&screen);
+    let base = screen.session().view().snapshot.revision;
+    let changes = json!([{ "name": "g/a", "value": 7.25 }, { "name": "g/scale", "value": 1.5 }]);
+    let change = json!({ "base_revision": base, "changes": changes });
+    client.call("set_parameters", change).unwrap();
+    screen.until("banner", |s| {
+        s.sees("AI changed 2 parameters since your last action")
+    });
+    screen.settle();
+    assert_eq!(height(&screen), before);
+    screen.click("Show");
+    screen.settle();
+    screen.picture("ai-changed");
+    assert!(screen.sees("2 of "));
+    assert_eq!(screen.harness.query_all_by_label("AI").count(), 2);
+    screen.click("What the AI did");
+    assert!(screen.sees("set_parameters"));
+
+    let changed = screen.session().view().snapshot.revision;
+    screen.click("Undo AI changes");
+    screen.until("undone", |s| s.session().view().theirs.is_none());
+    let view = screen.session().view();
+    assert_eq!(view.snapshot.params["g/a"].value, left);
+    assert_eq!(view.snapshot.revision, changed + 1);
+    assert_eq!(view.snapshot.author, Author::Human);
+    screen.settle();
+    assert!(!screen.sees("Undo AI changes"));
+}
+
+#[test]
+fn undoing_an_ai_stops_its_job_first() {
+    let path = folder("ai-job").join("p.json");
+    save(&project(8000), &path);
+    let mut screen = open(&path);
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let base = screen.session().view().snapshot.revision;
+    let changes = json!([{ "name": "g/a", "value": 4.158, "refine": true }]);
+    let change = json!({ "base_revision": base, "changes": changes });
+    let base = client.call("set_parameters", change).unwrap()["revision"].clone();
+    client
+        .call("refine", json!({ "base_revision": base }))
+        .unwrap();
+    screen.session().send(Action::UndoAi, 0, Subject::Window);
+    screen.until("undone", |s| {
+        !s.session().pending() && s.session().view().theirs.is_none()
+    });
+    let view = screen.session().view();
+    assert!(view.running().is_none());
+    assert_eq!(view.snapshot.author, Author::Human);
+}
+
+#[test]
+fn an_ai_points_and_a_person_decides_to_look() {
+    let path = folder("points").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    screen.settle();
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    let revision = screen.session().view().snapshot.revision;
+    let (from, to) = screen.harness.state().range();
+    let (low, high) = (from + 0.4 * (to - from), from + 0.45 * (to - from));
+    let point = json!({
+        "pattern": "pattern", "min": low, "max": high, "words": "this peak is wider",
+    });
+    client.call("point_at", point).unwrap();
+    screen.until("words", |s| s.sees("AI: this peak is wider"));
+    screen.settle();
+    screen.picture("ai-range");
+    assert_eq!(screen.harness.state().range(), (from, to));
+    screen.click("Go there");
+    screen.settle();
+    let now = screen.harness.state().range();
+    assert!(now.0 <= low && now.1 >= high && now.1 - now.0 < 0.3 * (to - from));
+
+    let point = json!({ "parameter": "g/a", "words": "try 7.2 here" });
+    client.call("point_at", point).unwrap();
+    screen.until("words", |s| s.sees("AI: try 7.2 here"));
+    assert_eq!(screen.harness.state().side, hrpd_gui::window::Side::Ai);
+    screen.click("Go there");
+    screen.settle();
+    assert!(screen.harness.query_by_label("g/a value").is_some());
+    screen.picture("ai-parameter");
+    screen.click("Dismiss what the AI pointed at");
+    screen.until("nothing", |s| !s.sees("try 7.2 here"));
+    assert_eq!(screen.session().view().snapshot.revision, revision);
+}
+
+#[test]
+fn a_person_lets_an_ai_only_read() {
+    let path = folder("only-read").join("p.json");
+    save(&project(800), &path);
+    let mut screen = open(&path);
+    screen.tool("AI client");
+    screen.click("Read only");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    assert!(screen.session().view().beside.read_only);
+    let base = screen.session().view().snapshot.revision;
+    let change = |value: f64| {
+        let changes = json!([{ "name": "g/a", "value": value }]);
+        client.call(
+            "set_parameters",
+            json!({ "base_revision": base, "changes": changes }),
+        )
+    };
+    assert!(change(7.2).unwrap_err().contains("Read only"));
+    screen.until("the refusal", |s| s.sees("refused"));
+    screen.settle();
+    screen.picture("ai-read-only");
+    screen.click("Read only");
+    screen.until("the switch", |s| !s.session().view().beside.read_only);
+    change(7.2).unwrap();
+}
+
+#[test]
 fn of_two_changes_on_one_base_the_later_is_told() {
     let path = folder("later").join("p.json");
     save(&project(800), &path);

@@ -3,6 +3,7 @@
 use egui::{Color32, Id, Key, Response, RichText, Stroke, TextEdit, Ui};
 use hrpd_engine::Experiment;
 use hrpd_project::Command;
+use hrpd_project::beside::Target;
 use hrpd_project::units::unit;
 use serde_json::Value;
 
@@ -39,6 +40,15 @@ impl Desk<'_> {
     /// A parameter of the present model as it is shown.
     pub fn shown(&self, name: &str) -> Shown {
         self.notation.of(&self.view.snapshot.experiment, name)
+    }
+
+    /// The parameter that an AI points at, and its words.
+    pub fn pointed(&self) -> Option<(&str, &str)> {
+        let pointed = self.view.beside.pointed.as_ref()?;
+        match &pointed.target {
+            Target::Parameter(name) => Some((name, &pointed.words)),
+            Target::Range { .. } => None,
+        }
     }
 
     fn action(&self, commands: Vec<Command>) -> Action {

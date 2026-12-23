@@ -168,6 +168,8 @@ pub struct PatternPlot {
     from: Option<f64>,
     /// A region of [`Self::pattern`] that was marked, until it is taken.
     pub marked: Option<[f64; 2]>,
+    /// A range that an AI points at, and its words.
+    pub pointed: Option<([f64; 2], String)>,
     cursor: Option<f64>,
     pub readout: String,
     /// Where the curves and the difference are, within their axes.
@@ -201,6 +203,7 @@ impl PatternPlot {
             drag: Drag::default(),
             from: None,
             marked: None,
+            pointed: None,
             cursor: None,
             readout: String::new(),
             areas: [Rect::NOTHING; 2],
@@ -498,6 +501,21 @@ impl PatternPlot {
         }
         if let Some([low, high]) = self.mark(ui, &[&main, &below]) {
             shade(low, high, colors.shade);
+        }
+        if let Some(([low, high], words)) = &self.pointed {
+            shade(*low, *high, colors.notice.gamma_multiply(0.18));
+            let (from, to) = (to_x(*low), to_x(*high));
+            if to >= area.left() && from <= area.right() {
+                let text = format!("AI: {words}");
+                let font = egui::FontId::proportional(13.0);
+                let wide = area.width() / 2.0;
+                let text = ui.painter().layout(text, font, colors.notice, wide);
+                let left = from.clamp(area.left(), area.right() - text.size().x - 8.0);
+                let at = egui::pos2(left + 4.0, area.top() + 4.0);
+                let back = Rect::from_min_size(at, text.size()).expand(3.0);
+                ui.painter().rect_filled(back, 2.0, colors.surface);
+                ui.painter().galley(at, text, colors.notice);
+            }
         }
         draw_marks(ui, strip, marks, self.x, to_x, &colors);
 
