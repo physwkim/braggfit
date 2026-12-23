@@ -668,6 +668,14 @@ fn contribution(f: &mut Formatter, c: &Contribution) -> fmt::Result {
             Block::Coded(values) => coded(f, values)?,
             Block::Shifts(values, model) => coded_with(f, values, model.item)?,
             Block::Pairs(values) => line(f, pairs(values))?,
+            Block::Texture(highest, terms) => {
+                writeln!(f, " {} {}", highest.item, terms.len())?;
+                for term in terms {
+                    let [l, n] = term.degree.item;
+                    write!(f, " {l} {n}")?;
+                    line(f, pairs(&[term.coefficient]))?;
+                }
+            }
             Block::Special(hkl, own) => line(f, hkl.item.iter().copied().chain(pairs(own)))?,
         }
     }

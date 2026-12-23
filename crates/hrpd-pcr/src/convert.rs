@@ -24,6 +24,7 @@ mod spline;
 mod sums;
 mod superspace;
 mod symmetry;
+mod texture;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{LN_2, PI};
@@ -37,7 +38,7 @@ use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinate
 use crate::data::Data;
 use crate::model::{
     Atom, Background, Beta, Coded, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase,
-    Point, Symmetry,
+    Point, SERIES, Symmetry,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
@@ -533,6 +534,12 @@ impl Entry {
                 Some(before) if meaning(before) == meaning(&key) => {}
                 // The terms of a reflection are zero in the patterns that do not name it.
                 Some(before) if label == "single" => *before = united(before, &key),
+                Some(before) if label == "texture_order" => {
+                    let order = |key: &str| key.rsplit(' ').next()?.parse::<u32>().ok();
+                    if order(before) < order(&key) {
+                        *before = key;
+                    }
+                }
                 Some(_) => log.fatal(
                     line,
                     &label,
@@ -1151,7 +1158,8 @@ fn optics(
             "an absorption of its own for the second wavelength",
         );
     }
-    if mu_r > 0.0 || beside_axis {
+    let textured = texture::is_there(setting);
+    if mu_r > 0.0 || beside_axis || round && textured {
         let table = setting.table("specimen.capillary");
         writeln!(toml, "\n[{table}]").ok()?;
     }
@@ -1173,7 +1181,7 @@ fn optics(
                  cylinder here, a polynomial there"
             },
         );
-    } else if depth || rough.is_some() {
+    } else if depth || rough.is_some() || textured && !round {
         writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
     }
     if let Some(rough) = rough {
@@ -2120,7 +2128,7 @@ fn structure(
         toml.push_str("lebail = true\n");
     }
     let nor = setting.pattern.control.item.nor;
-    if let Some((axis, first)) = march(contribution, nor).filter(|_| !lebail) {
+    if let Some((axis, first)) = march(contribution, nor).filter(|_| !lebail && nor != SERIES) {
         let direction = axis.map(Number::get);
         let whole = direction
             .iter()
@@ -2203,6 +2211,13 @@ fn structure(
         info.hall_symbol
     )
     .ok()?;
+    if let Some(given) = contribution.texture().filter(|_| !lebail) {
+        let entries = own.as_ref().map_or(&[][..], |own| &own.entries);
+        let cell = std::array::from_fn(|i| value(cell.values()[i]));
+        let phase = (name.as_str(), cif.as_str(), entries);
+        let key = texture::series(setting, given, phase, (&crystal, cell), links, log);
+        toml.extend(key);
+    }
     let mut intensity = 1.0;
     let mut labels = Vec::new();
     let mut tables = Vec::new();

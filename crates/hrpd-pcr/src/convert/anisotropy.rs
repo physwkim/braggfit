@@ -387,7 +387,7 @@ fn normal(
 
 /// Rows of the lines of a phase about directions, in the order of the file.
 struct Reader<'a> {
-    blocks: std::slice::Iter<'a, Block>,
+    blocks: std::vec::IntoIter<&'a Block>,
 }
 
 impl<'a> Reader<'a> {
@@ -533,6 +533,11 @@ impl Covariance {
 }
 
 impl Crystal {
+    /// Of the Laue class.
+    pub fn rotations(&self) -> &[Rotation] {
+        &self.rotations
+    }
+
     /// `cell` is a, b, c, α, β, γ.
     pub fn new(group: &SpaceGroup, cell: [f64; 6]) -> Self {
         let mut rotations: Vec<Rotation> = Vec::new();
@@ -1368,7 +1373,11 @@ pub fn anisotropy(
     log: &mut Log,
 ) -> Vec<String> {
     let mut reader = Reader {
-        blocks: member.contribution.anisotropic.iter(),
+        blocks: member
+            .contribution
+            .broadening_blocks()
+            .collect::<Vec<_>>()
+            .into_iter(),
     };
     let by_strain = match axis {
         Some(Axis::Energy(gain)) => gain,
@@ -1399,6 +1408,7 @@ pub fn anisotropy(
             | Block::Shifts(params, _)
             | Block::Pairs(params)
             | Block::Special(_, params) => active(params).map(|p| p.line),
+            Block::Texture(..) => None,
         };
         if let Some(line) = line {
             log.drop(
