@@ -347,6 +347,18 @@ fn a_codeword_against_the_site_frees_nothing() {
 }
 
 #[test]
+fn a_moment_against_the_site_is_refused() {
+    let sine = "Mcos-Msin-1: 1.0 0.0 0.0 0.5 0.0 0.0\n 0.0 0.0 0.0 0.0 0.0 0.0\n";
+    let phase = Phase {
+        generators: INVERSION,
+        atoms: atom([0.0; 3], "0.0 0.0", &[sine]),
+        ..Phase::default()
+    };
+    let reason = phase.refusal();
+    assert!(reason.contains("where the site leaves"), "{reason}");
+}
+
+#[test]
 fn size_and_angle_together_are_two_components() {
     let wave = |codes: &str, theta: f64| {
         let line = format!("Mcos-Msin-1: 2.0 90.0 {theta} 0.0 0.0 90.0\n {codes} 0.0 0.0 0.0\n");

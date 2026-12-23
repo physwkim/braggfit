@@ -1044,6 +1044,27 @@ fn patterns_have_to_agree_on_a_form_factor() {
 }
 
 #[test]
+fn patterns_have_to_agree_on_the_overall_displacement() {
+    let text = joint("P m -3 m", "P m -3 m");
+    let own = |second: &str, code: &str| {
+        let text = with(
+            &text,
+            " 0.2000000E-01   0.00000   0.00000 ",
+            &format!(" 0.2000000E-01   0.00000   {second} "),
+        );
+        with(
+            &text,
+            "      51.00000     0.000     0.000 ",
+            &format!("      51.00000     0.000   {code} "),
+        )
+    };
+    for (second, code) in [("0.40000", "0.000"), ("0.00000", "31.00")] {
+        let refused = refusal(&own(second, code));
+        assert!(refused.contains("Bov"), "{refused}");
+    }
+}
+
+#[test]
 fn a_pattern_keeps_a_cell_of_its_own() {
     let given = "   3.524000   3.524000   3.524000  90.000000  90.000000  90.000000\n";
     let text = joint("P m -3 m", "P m -3 m");

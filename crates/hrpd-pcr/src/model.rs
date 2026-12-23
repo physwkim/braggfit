@@ -198,6 +198,18 @@ record! {
     }
 }
 record! {
+    /// The scales of the domains of integrated intensities.
+    DomainScales: Param {
+        sc1 "Sc1", sc2 "Sc2", sc3 "Sc3", sc4 "Sc4", sc5 "Sc5", sc6 "Sc6",
+    }
+}
+record! {
+    /// The extinction of integrated intensities.
+    ListExtinction: Param {
+        ext1 "Ext1", ext2 "Ext2", ext3 "Ext3", ext4 "Ext4", ext5 "Ext5", ext6 "Ext6", ext7 "Ext7",
+    }
+}
+record! {
     /// Line 25 of an atom.
     Site: Param {
         x "X", y "Y", z "Z", biso "Biso", occ "Occ",
@@ -240,6 +252,8 @@ pub struct Pcr {
     pub patterns: Vec<Pattern>,
     pub phases: Vec<Phase>,
     pub limits: Vec<At<Limit>>,
+    /// The settings of a search, there when `Cry` is 2 or 3.
+    pub search: Vec<At<Vec<Number>>>,
     /// The parts of the patterns to plot.
     pub plots: Vec<At<Vec<Number>>>,
 }
@@ -263,6 +277,7 @@ pub struct Pattern {
     pub flight: Option<Flight>,
     /// All zero when the file leaves it to the data.
     pub range: At<Range>,
+    /// Empty in a list.
     pub background: Background,
     pub excluded: Vec<At<[Number; 2]>>,
     pub scattering: Vec<At<Scattering>>,
@@ -270,6 +285,16 @@ pub struct Pattern {
     pub microabsorption: Option<Microabsorption>,
     /// `Iscale Idif`, there when `Ppl` is 1.
     pub plot: Option<At<Vec<i32>>>,
+    /// There when integrated intensities take the place of the pattern. `optics`, `shifts` and,
+    /// with several patterns, `range` are then zero.
+    pub list: Option<List>,
+}
+
+/// What line 4 of integrated intensities brings with it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct List {
+    /// The `WGHT` line after `Iwg` = 3.
+    pub weights: Option<At<String>>,
 }
 
 /// A detector bank at a pulsed neutron source.
@@ -519,6 +544,18 @@ pub struct Contribution {
     pub shape_more: Vec<Param>,
     /// Lines 34 to 38 and special reflections: shifts, sizes and strains that depend on hkl.
     pub anisotropic: Vec<Block>,
+    /// There in a list; of the other values it has only the cell.
+    pub list: Option<ListScale>,
+}
+
+/// What takes the place of the profile when the pattern is a list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListScale {
+    pub domains: DomainScales,
+    pub extinction: ListExtinction,
+    pub model: At<i32>,
+    /// `x-Lambda/2`, and up to four values without a meaning.
+    pub half_wavelength: Vec<Param>,
 }
 
 /// A line of numbers, or one of values and one of their codewords.

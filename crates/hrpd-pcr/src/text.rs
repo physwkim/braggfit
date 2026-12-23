@@ -9,6 +9,16 @@ pub struct At<T> {
     pub item: T,
 }
 
+impl<T> At<T> {
+    /// Something else that belongs to the same line.
+    pub(crate) fn at<U>(&self, item: U) -> At<U> {
+        At {
+            line: self.line,
+            item,
+        }
+    }
+}
+
 impl<T: PartialEq> PartialEq for At<T> {
     fn eq(&self, other: &Self) -> bool {
         self.item == other.item

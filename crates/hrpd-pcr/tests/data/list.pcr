@@ -1,0 +1,35 @@
+COMM Made-up tetragonal oxide, a crystal of two domains
+! Not from any program or data set.
+!Job Npr Nph Nba Nex Nsc Nor Dum Iwg Ilo Ias Res Ste Nre Cry Uni Cor Opt Aut
+   1   0   1   0   0   0   0   0   3   0   0   0   0   0   1   0   0   0   0
+WGHT 0.05 0.3 0.0 0.0 0.0 0.33333
+!Ipr Ppl Ioc Mat Pcr Ls1 Ls2 Ls3 NLI Prf Ins Rpa Sym Hkl Fou Sho Ana
+   0   0   1   0   1   0   4   0   0   0   0   0   0   0   0   0   0
+!NCY  Eps  R_at  R_an  R_pr  R_gl     Thmin       Step       Thmax    PSD    Sent0
+ 10  0.10  1.00  1.00  1.00  1.00      5.0000   0.050000   120.0000   0.000   0.000
+       6    !Number of refined parameters
+Oxide
+!Nat Dis Ang Pr1 Pr2 Pr3 Jbt Irf Isy Str Furth       ATZ    Nvk Npr More
+   2   0   0 0.0 0.0 1.0   0   4   0   0   0        0.000   0   0   1
+!Jvi Jdi Hel Sol Mom Ter  Brind   RMua    RMub    RMuc   Jtyp  Nsp_Ref Ph_Shift N_Domains
+   0   0   0   0   0   0  1.0000  1.0000  3.0000  0.0000    1      0      0      0
+P 4/m m m                <--Space group symbol
+!Atom   Typ       X        Y        Z     Biso       Occ     In Fin N_t Spc /Codes
+Ni      NI      0.00000  0.00000  0.00000  0.30000   0.06250   0   0   0    0
+                  0.00     0.00     0.00    11.00     0.00
+O       O       0.50000  0.00000  0.00000  0.50000   0.12500   0   0   0    0
+                  0.00     0.00     0.00    21.00     0.00
+!   Sc1        Sc2         Sc3         Sc4         Sc5         Sc6
+   3.000       1.000       0.000       0.000       0.000       0.000
+       31.00       41.00        0.00        0.00        0.00        0.00
+! Ext1       Ext2       Ext3       Ext4       Ext5       Ext6       Ext7   Ext-Model
+  0.500      0.000      0.000      0.000      0.000      0.000      0.000       1
+      51.00       0.00       0.00       0.00       0.00       0.00       0.00
+!     a          b         c        alpha      beta       gamma
+   4.100000   4.100000   5.200000  90.000000  90.000000  90.000000
+    0.00000    0.00000    0.00000    0.00000    0.00000    0.00000
+! x-Lambda/2  +          Not yet used parameters
+     0.00200     0.00000     0.00000     0.00000     0.00000
+       61.00        0.00        0.00        0.00        0.00
+!  2Th1/TOF1    2Th2/TOF2  Pattern to plot
+       5.000     120.000       1

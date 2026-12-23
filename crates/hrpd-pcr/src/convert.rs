@@ -6,6 +6,7 @@ mod cone;
 mod flight;
 mod images;
 mod links;
+mod list;
 mod magnetic;
 mod peaks;
 mod restraints;
@@ -52,6 +53,8 @@ pub struct Options {
 pub struct Input {
     /// May be missing when only a calculation is wanted.
     pub data: Option<Data>,
+    /// Text of the integrated intensities, in place of `data` where [`Pattern::list`] is there.
+    pub list: Option<String>,
     /// Text of the resolution file, whose name [`Pattern::resolution`] holds.
     pub resolution: Option<String>,
     /// The measured background, which has the name of the control file or the data, with `.bac`.
@@ -240,6 +243,13 @@ impl Setting<'_> {
         self.pattern.control.line
     }
 
+    fn wavelength(&self) -> Option<f64> {
+        match self.pattern.list {
+            Some(_) => list::wavelength(self.input.list.as_ref()?),
+            None => Some(self.pattern.optics.item.lambda1.get()),
+        }
+    }
+
     fn is_neutron(&self) -> bool {
         [1, 3].contains(&self.pattern.control.item.job.abs())
     }
@@ -385,7 +395,12 @@ fn files(
         )?);
     }
     if !scopes.is_empty() {
-        links.neutral(&scopes, taken.get(scopes.len()..)?);
+        let (lists, others): (Vec<_>, Vec<_>) =
+            (settings.iter()).partition(|setting| setting.pattern.list.is_some());
+        for alike in [lists, others] {
+            let scopes: Vec<String> = alike.iter().filter_map(|s| s.scope.clone()).collect();
+            links.neutral(&scopes, taken.get(settings.len()..)?);
+        }
     }
     let mut tables = String::new();
     for Entry {
@@ -433,6 +448,8 @@ struct Entry {
     scattering: [Option<Vec<String>>; 2],
     /// Cell of the first pattern with the phase.
     cell: Vec<Param>,
+    /// `Bov` of the first pattern with the phase; no pattern of a project has one of its own.
+    bov: Param,
     /// Tables of rigid bodies and restraints.
     tables: Vec<String>,
 }
@@ -486,14 +503,143 @@ fn pattern_tables(
     log: &mut Log,
 ) -> Option<String> {
     check_pattern(setting, log);
-    let data = observed(setting, setting.input.data.as_ref(), log)?;
     let lebail = is_lebail(setting, log)?;
     if lebail && setting.scope.is_some() {
         let reason = "profile matching of several patterns; choose one";
         log.fatal(setting.phases[0].phase.control.line, "Jbt", reason);
         return None;
     }
+    let (tables, list, intensity, terms) = match &setting.pattern.list {
+        Some(own) => {
+            let (tables, list, intensity) = list::tables(setting, own, files, log)?;
+            (tables, Some(list), intensity, None)
+        }
+        None => {
+            let (tables, intensity, terms) =
+                curve(setting, options, own_widths, files, links, log)?;
+            (tables, None, intensity, Some(terms))
+        }
+    };
+    let mut of_phases = String::new();
+    for member in &setting.phases {
+        let Member {
+            contribution, name, ..
+        } = member;
+        check_phase(setting, member, log);
+        let place = entries.iter().position(|entry| entry.name == *name);
+        let cell = contribution.cell.values().to_vec();
+        let line = cell[0].line;
+        links.reenter(place.map(|_| name.clone()));
+        let bov = contribution.sample.bov;
+        let first = place.map_or(bov, |i| entries[i].bov);
+        if !lebail && first.item != bov.item {
+            // The line is 0 in a list, which has no such value.
+            let line = if bov.line > 0 { bov.line } else { first.line };
+            let reason = "differs between the patterns, and a project has one for all";
+            log.fatal(line, "Bov", format!("{name}: {reason}"));
+        }
+        let before = place.map(|i| &entries[i].cell);
+        let is_same = |before: &Vec<Param>| before.iter().zip(&cell).all(|(a, b)| a.item == b.item);
+        let owner = match (&setting.scope, before) {
+            (Some(scope), Some(before)) if !is_same(before) => format!("{scope}/{name}"),
+            _ => name.clone(),
+        };
+        let Some(converted) = structure(setting, member, &owner, lebail, intensity, links, log)
+        else {
+            continue;
+        };
+        if list.is_none() && !lebail {
+            let scale = contribution.sample.scale;
+            let unit = Unit::scale(intensity * converted.intensity);
+            let name = format!("{name}/scale");
+            links.set(&name, unit.of(scale.item.value.get()));
+            links.refine(&name, scale, unit, log);
+        }
+        let shape = match (&setting.pattern.flight, &list) {
+            (Some(_), _) | (_, Some(_)) => None,
+            _ => peaks::shape(setting, member, links, log),
+        };
+        if own_widths && list.is_none() {
+            peaks::widths(setting, name, contribution, links, log);
+        }
+        let mut keys: Vec<String> = converted.toml.lines().map(str::to_owned).collect();
+        if let Some(list) = &list {
+            let unit = intensity * converted.intensity;
+            keys.extend(list::scale(setting, member, list, unit, links, log));
+        } else if !lebail {
+            let extinction = flight::extinction(member, converted.intensity, links, log);
+            keys.extend(extinction.map(str::to_owned));
+        }
+        if setting.scope.is_some() {
+            // What the pattern can hold need not agree with the others.
+            for key in keys.extract_if(.., |key| key.starts_with("anomalous = ")) {
+                let value = &key["anomalous = ".len()..];
+                writeln!(of_phases, "anomalous.{name} = {value}").ok()?;
+            }
+            if let Some(shape) = shape {
+                writeln!(of_phases, "shapes.{name} = {shape}").ok()?;
+            }
+        } else if let Some(shape) = shape {
+            keys.push(format!("shape = {shape}"));
+        }
+        match place {
+            Some(place) => entries[place].join(keys, setting.is_neutron(), line, log),
+            None => {
+                let mut scattering = [None, None];
+                scattering[usize::from(setting.is_neutron())] = Some(own_scattering(&keys));
+                entries.push(Entry {
+                    name: name.clone(),
+                    magnetic: converted.magnetic,
+                    tables: converted.tables,
+                    scattering,
+                    keys,
+                    cell,
+                    bov,
+                });
+                files.push((format!("{name}.cif"), converted.cif));
+                if listed(member.phase).is_some() {
+                    match setting.input.intensities.get(&member.number) {
+                        Some(text) => files.push((format!("{name}.int"), text.clone())),
+                        None => log.fatal(
+                            member.phase.control.line,
+                            "Irf",
+                            "the file of the intensities is missing",
+                        ),
+                    }
+                }
+            }
+        }
+    }
+    if list.is_none() {
+        peaks::second_widths(setting, links, log);
+    }
+    let Some(scope) = &setting.scope else {
+        return Some(tables);
+    };
+    let weight = setting
+        .pattern
+        .weight
+        .as_ref()
+        .map_or(1.0, |w| w.item.get());
+    let terms = terms.map_or(String::new(), |terms| {
+        format!("background_terms = {terms}\n")
+    });
+    Some(format!(
+        "[[pattern]]\nname = \"{scope}\"\nweight = {weight:?}\n{terms}{of_phases}\n{tables}\n"
+    ))
+}
 
+/// The tables of a pattern without its phases, by how much the program's intensities exceed ours at
+/// the same scale, and the number of background terms.
+fn curve(
+    setting: &Setting,
+    options: &Options,
+    own_widths: bool,
+    files: &mut Vec<(String, String)>,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<(String, f64, usize)> {
+    let data = observed(setting, setting.input.data.as_ref(), log)?;
     let measured = setting.file(DATA);
     let mut tables = format!(
         "[{}]\nfile = \"{measured}\"\nsampling = \"point\"\n",
@@ -549,97 +695,7 @@ fn pattern_tables(
     {
         files.push((setting.file(BACKGROUND), measured.text()));
     }
-    let mut of_phases = String::new();
-    for member in &setting.phases {
-        let Member {
-            contribution, name, ..
-        } = member;
-        check_phase(setting, member, log);
-        let place = entries.iter().position(|entry| entry.name == *name);
-        let cell = contribution.cell.values().to_vec();
-        let line = cell[0].line;
-        links.reenter(place.map(|_| name.clone()));
-        let before = place.map(|i| &entries[i].cell);
-        let is_same = |before: &Vec<Param>| before.iter().zip(&cell).all(|(a, b)| a.item == b.item);
-        let owner = match (&setting.scope, before) {
-            (Some(scope), Some(before)) if !is_same(before) => format!("{scope}/{name}"),
-            _ => name.clone(),
-        };
-        let Some(converted) = structure(setting, member, &owner, lebail, intensity, links, log)
-        else {
-            continue;
-        };
-        if !lebail {
-            let scale = contribution.sample.scale;
-            let unit = Unit::scale(intensity * converted.intensity);
-            let name = format!("{name}/scale");
-            links.set(&name, unit.of(scale.item.value.get()));
-            links.refine(&name, scale, unit, log);
-        }
-        let shape = match setting.pattern.flight {
-            Some(_) => None,
-            None => peaks::shape(setting, member, links, log),
-        };
-        if own_widths {
-            peaks::widths(setting, name, contribution, links, log);
-        }
-        let mut keys: Vec<String> = converted.toml.lines().map(str::to_owned).collect();
-        if !lebail {
-            let extinction = flight::extinction(member, converted.intensity, links, log);
-            keys.extend(extinction.map(str::to_owned));
-        }
-        if setting.scope.is_some() {
-            // What the pattern can hold need not agree with the others.
-            for key in keys.extract_if(.., |key| key.starts_with("anomalous = ")) {
-                let value = &key["anomalous = ".len()..];
-                writeln!(of_phases, "anomalous.{name} = {value}").ok()?;
-            }
-            if let Some(shape) = shape {
-                writeln!(of_phases, "shapes.{name} = {shape}").ok()?;
-            }
-        } else if let Some(shape) = shape {
-            keys.push(format!("shape = {shape}"));
-        }
-        match place {
-            Some(place) => entries[place].join(keys, setting.is_neutron(), line, log),
-            None => {
-                let mut scattering = [None, None];
-                scattering[usize::from(setting.is_neutron())] = Some(own_scattering(&keys));
-                entries.push(Entry {
-                    name: name.clone(),
-                    magnetic: converted.magnetic,
-                    tables: converted.tables,
-                    scattering,
-                    keys,
-                    cell,
-                });
-                files.push((format!("{name}.cif"), converted.cif));
-                if listed(member.phase).is_some() {
-                    match setting.input.intensities.get(&member.number) {
-                        Some(text) => files.push((format!("{name}.int"), text.clone())),
-                        None => log.fatal(
-                            member.phase.control.line,
-                            "Irf",
-                            "the file of the intensities is missing",
-                        ),
-                    }
-                }
-            }
-        }
-    }
-    peaks::second_widths(setting, links, log);
-    let Some(scope) = &setting.scope else {
-        return Some(tables);
-    };
-    let weight = setting
-        .pattern
-        .weight
-        .as_ref()
-        .map_or(1.0, |w| w.item.get());
-    Some(format!(
-        "[[pattern]]\nname = \"{scope}\"\nweight = {weight:?}\nbackground_terms = {terms}\n\
-         {of_phases}\n{tables}\n"
-    ))
+    Some((tables, intensity, terms))
 }
 
 fn is_lebail(setting: &Setting, log: &mut Log) -> Option<bool> {
@@ -1308,7 +1364,10 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         let reason = format!("{}: not the radiation of the pattern", control.jtyp);
         log.fatal(line, "Jtyp", reason);
     }
-    if control.irf != 0 && phase.control.item.jbt == 2 {
+    let is_list = contribution.list.is_some();
+    if is_list {
+        // See `list::tables`.
+    } else if control.irf != 0 && phase.control.item.jbt == 2 {
         let reason = "extraction starts from equal intensities, for all reflections of the group";
         log.note(line, "Irf", reason);
     } else if control.irf == -1 && is_magnetic(phase) {
@@ -1333,7 +1392,7 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         orientation.item.rmu_b,
         orientation.item.rmu_c,
     ];
-    if own.iter().any(|v| v.get() != 0.0) {
+    if !is_list && own.iter().any(|v| v.get() != 0.0) {
         log.drop(
             orientation.line,
             "RMua RMub RMuc",
@@ -1366,6 +1425,9 @@ fn listed(phase: &Phase) -> Option<&'static str> {
 
 /// Direction, G₁ and its line when the phase has a texture.
 fn march(contribution: &Contribution, nor: i32) -> Option<([Number; 3], Param)> {
+    if contribution.list.is_some() {
+        return None;
+    }
     let first = contribution.shape.pref1;
     let axis = contribution.orientation.item;
     let none = if nor == 0 { 0.0 } else { 1.0 };
@@ -1658,9 +1720,14 @@ fn structure(
     }
     let crystal = Crystal::new(group, std::array::from_fn(|i| value(cell.values()[i])));
     let npr = peaks::function(setting, member.contribution);
-    for line in anisotropy(member, npr, group, &crystal, links, log) {
-        toml.push_str(&line);
-        toml.push('\n');
+    if contribution.list.is_none() {
+        for line in anisotropy(member, npr, group, &crystal, links, log) {
+            toml.push_str(&line);
+            toml.push('\n');
+        }
+    } else if !contribution.anisotropic.is_empty() {
+        let reason = "special reflections of integrated intensities";
+        log.drop(contribution.control.line, "Nsp_Ref", reason);
     }
 
     let mut cif = format!("data_{name}\n");
@@ -1752,7 +1819,7 @@ fn structure(
         magnetic,
         sizes,
     };
-    let is_unweighted = setting.pattern.control.item.iwg == 2;
+    let is_unweighted = setting.pattern.list.is_none() && setting.pattern.control.item.iwg == 2;
     let first = phase.restraints.first().or(phase.sizes.first());
     if let Some(first) = first.filter(|_| is_unweighted) {
         let reason = "restraints with unit weights";

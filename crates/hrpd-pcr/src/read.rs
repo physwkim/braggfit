@@ -214,8 +214,8 @@ impl Pcr {
     ///
     /// # Errors
     ///
-    /// The first line that does not hold what belongs there, or that asks for something other
-    /// than a powder pattern of constant wavelength from nuclear or profile-matching phases.
+    /// The first line that does not hold what belongs there, or that asks for something the
+    /// structure cannot hold.
     pub fn parse(text: &str) -> std::result::Result<Reading, Issue> {
         let mut lines = Lines::new(text);
         let pcr = read(&mut lines)?;
@@ -240,15 +240,30 @@ struct Head {
     nba: i32,
     nex: usize,
     nsc: i32,
+    list: Option<List>,
 }
 
-fn head(row: &Row) -> Result<Head> {
+/// `alone` is whether a list is meant by `Cry` and not by `Int`.
+fn head(lines: &mut Lines, row: &Row, alone: bool) -> Result<Head> {
     let control = PatternControl::find(|name| row.int(name));
-    if control.int != 0 {
-        return Err(row.issue(
-            "Int",
-            "refinement of integrated intensities is not supported",
-        ));
+    let mut list = None;
+    if alone || control.int != 0 {
+        let lines_of = [("Nba", "background"), ("Nex", "excluded regions")];
+        for (name, what) in lines_of {
+            if row.int(name).unwrap_or(0) != 0 {
+                return Err(row.issue(name, format!("a list has no {what}")));
+            }
+        }
+        if control.uni != 0 {
+            return Err(row.issue("Uni", "a list has one wavelength"));
+        }
+        let given = lines.peek().is_some_and(|l| l.first_word() == "WGHT");
+        let weights = if given {
+            Some(text(lines, "WGHT")?)
+        } else {
+            None
+        };
+        list = Some(List { weights });
     }
     if control.uni == 1 {
         if ![-1, -3].contains(&control.job) {
@@ -281,6 +296,7 @@ fn head(row: &Row) -> Result<Head> {
         nba: row.int("Nba").unwrap_or(0),
         nex: row.count("Nex")?,
         nsc: row.int("Nsc").unwrap_or(0),
+        list,
     })
 }
 
@@ -314,15 +330,16 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
 
     let (common, heads) = if let Some(flags) = &flags {
         let common = row(lines, "line of Nph", LINE_4_COMMON, 2)?;
-        powder(&common)?;
+        job(&common)?;
         let heads = repeat(flags.len(), || {
-            head(&row(lines, "line of Job", LINE_4_PATTERN, 2)?)
+            let row = row(lines, "line of Job", LINE_4_PATTERN, 2)?;
+            head(lines, &row, false)
         })?;
         (common, heads)
     } else {
         let row = row(lines, "line of Job", LINE_4, 2)?;
-        powder(&row)?;
-        let head = head(&row)?;
+        let alone = job(&row)? != 0;
+        let head = head(lines, &row, alone)?;
         (row, vec![head])
     };
     let count = heads.len();
@@ -377,6 +394,10 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
 
     let mut optics = Vec::new();
     for head in &heads {
+        if head.list.is_some() {
+            optics.push((head.control.at(Optics::default()), None));
+            continue;
+        }
         let (what, names, optional) = if head.control.item.uni == 1 {
             ("line of Bkpos", FLIGHT_OPTICS, 0)
         } else {
@@ -414,10 +435,15 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         }
         Layout::Multi => {
             let common = row(lines, "line of NCY", Cycles::LABELS, 0)?;
-            let own = repeat(count, || {
-                let row = row(lines, "line of Thmin", Range::LABELS, 2)?;
-                Ok(row.at(Range::find(|name| row.real(name))))
-            })?;
+            let mut own = Vec::new();
+            for head in &heads {
+                own.push(if head.list.is_some() {
+                    head.control.at(Range::default())
+                } else {
+                    let row = row(lines, "line of Thmin", Range::LABELS, 2)?;
+                    row.at(Range::find(|name| row.real(name)))
+                });
+            }
             (common.at(Cycles::find(|name| common.real(name))), own)
         }
     };
@@ -473,6 +499,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         let (optics, absorption) = optics;
         let (shifts, flight, more) = match absorption {
             Some(iabscor) => (Shifts::default(), Some(flight(lines, iabscor)?), false),
+            None if head.list.is_some() => (Shifts::default(), None, false),
             None => {
                 let (shifts, more) = shifts(lines)?;
                 (shifts, None, more)
@@ -488,6 +515,11 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             None
         };
         let (points, excluded) = table;
+        let background = if head.list.is_some() {
+            Background::Polynomial(Vec::new())
+        } else {
+            background(lines, head.nba, points)?
+        };
         patterns.push(Pattern {
             active: flag.0,
             weight: flag.1,
@@ -499,17 +531,27 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
             optics,
             flight,
             range,
-            background: background(lines, head.nba, points)?,
+            background,
             excluded,
             scattering,
             shifts,
             microabsorption,
             plot: None,
+            list: head.list,
         });
     }
 
     let phases = repeat(nph, || phase(lines, layout, &patterns))?;
     let limits = repeat(nre, || limit(lines))?;
+    let search = match job(&common)? {
+        2 => &SEARCH[..1],
+        3 => &SEARCH[1..],
+        _ => &[],
+    };
+    let search = search
+        .iter()
+        .map(|(what, names, optional)| lines.numbers(what, names, *optional));
+    let search = search.collect::<Result<_>>()?;
     for pattern in &mut patterns {
         if pattern.output.item.ppl == 1 && lines.peek().is_some() {
             pattern.plot = Some(integers(lines, "line of Iscale", &["Iscale", "Idif"])?);
@@ -531,19 +573,39 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         patterns,
         phases,
         limits,
+        search,
         plots,
     })
 }
 
-fn powder(row: &Row) -> Result<()> {
-    if row.int("Cry").unwrap_or(0) != 0 {
-        return Err(row.issue(
-            "Cry",
-            "refinement of integrated intensities is not supported",
-        ));
+fn job(row: &Row) -> Result<i32> {
+    match row.int("Cry").unwrap_or(0) {
+        cry @ 0..=3 => Ok(cry),
+        cry => Err(row.issue("Cry", format!("{cry}: this kind of job is not supported"))),
     }
-    Ok(())
 }
+
+/// The line of a Monte Carlo search, and the three of simulated annealing.
+const SEARCH: [(&str, &[&str], usize); 4] = [
+    (
+        "line of Nconfg",
+        &["Nconfg", "Nsolu", "Num_Ref", "Nscalef"],
+        0,
+    ),
+    (
+        "line of T_ini",
+        &[
+            "T_ini", "Anneal", "Accept", "NumTemps", "NumThCyc", "InitConf", "Seed",
+        ],
+        1,
+    ),
+    (
+        "line of NCyclM",
+        &["NCyclM", "Nsolu", "Num_Ref", "Nscalef", "NAlgor"],
+        1,
+    ),
+    ("line of ISwap", &["ISwap", "Var-Real/Imag"], 0),
+];
 
 /// Whether a pattern takes part, and its weight.
 type Flag = (At<bool>, Option<At<Number>>);
@@ -815,7 +877,11 @@ fn phase(lines: &mut Lines, layout: Layout, patterns: &[Pattern]) -> Result<Phas
     } else {
         None
     };
-    let time_reversal = if control.isy == 0 && control.jbt.abs() == 10 {
+    // Flipping ratios with multipoles have the atoms at once, which `atom` refuses by name.
+    let multipoles = (lines.peek())
+        .and_then(|line| line.words().get(1).copied())
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("MULT"));
+    let time_reversal = if control.isy == 0 && control.jbt.abs() == 10 && !multipoles {
         Some(text(lines, "time reversal of the operators")?)
     } else {
         None
@@ -1372,6 +1438,13 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
             "form factors of spherical harmonics are not supported",
         ));
     }
+    if kind.eq_ignore_ascii_case("MULT") {
+        return Err(Issue::new(
+            line.number,
+            format!("atom {}", words[0]),
+            "magnetic form factors of a multipole expansion (MULT) are not supported",
+        ));
+    }
     let n_t = int(7)?;
     let known = matches!(n_t, 0 | 2) || magnetic && matches!(n_t, 1 | 3);
     if !known {
@@ -1567,6 +1640,9 @@ fn contribution(
         0 => pattern.control.item.npr,
         npr => npr,
     };
+    if pattern.list.is_some() {
+        return list_contribution(lines, control, orientation);
+    }
     if pattern.flight.is_some() {
         return flight_contribution(lines, control, orientation, phase, (npr, sol));
     }
@@ -1625,6 +1701,43 @@ fn contribution(
         second,
         shape_more,
         anisotropic,
+        list: None,
+    })
+}
+
+fn list_contribution(
+    lines: &mut Lines,
+    control: At<ContributionControl>,
+    orientation: At<Orientation>,
+) -> Result<Contribution> {
+    let domains = coded(lines, "scale", DomainScales::LABELS)?;
+    let own = ListExtinction::LABELS;
+    let (extinction, model) = coded_with(lines, "extinction", own, "Ext-Model")?;
+    let cell = coded(lines, "cell", Cell::LABELS)?;
+    let names = ["x-Lambda/2", "value 2", "value 3", "value 4", "value 5"];
+    let values = lines.numbers("line of x-Lambda/2", &names, 4)?;
+    let codes = codes(lines, "x-Lambda/2", &names[..values.item.len()])?;
+    Ok(Contribution {
+        control,
+        orientation,
+        sample: Sample::default(),
+        strain_model: control.at(0),
+        widths: Widths::default(),
+        size_model: control.at(0),
+        right: Vec::new(),
+        cell: Cell::find(lookup(Cell::LABELS, cell)),
+        shape: Shape::default(),
+        flight: None,
+        axial: false,
+        second: Vec::new(),
+        shape_more: Vec::new(),
+        anisotropic: special(lines, control.item.nsp_ref)?,
+        list: Some(ListScale {
+            domains: DomainScales::find(lookup(DomainScales::LABELS, domains)),
+            extinction: ListExtinction::find(lookup(own, extinction)),
+            model,
+            half_wavelength: join(values, codes),
+        }),
     })
 }
 
@@ -1697,6 +1810,7 @@ fn flight_contribution(
         second: Vec::new(),
         shape_more: Vec::new(),
         anisotropic: special(lines, control.item.nsp_ref)?,
+        list: None,
     })
 }
 

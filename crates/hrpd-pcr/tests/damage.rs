@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use hrpd_pcr::{Data, Options, Pcr, convert};
+use hrpd_pcr::{Data, Input, Options, Pcr, convert, convert_with};
 
 const REPLACEMENTS: &[&str] = &[
     "",
@@ -100,6 +100,30 @@ fn garble(text: &str) -> Vec<String> {
     (characters.zip(turn))
         .map(|((start, old), new)| [&text[..start], new, &text[start + old.len()..]].concat())
         .collect()
+}
+
+const LIST: &str = "Made up\n(3i4,i4,2f8.1,i4)\n 1.5000 0 1\n 1\n   1 0.5 0.0 0.0\n   \
+                    1   0   0   0   -90.0     3.0   1\n   \
+                    0   1   0   1    90.0     3.0   2\n";
+
+#[test]
+fn intensities() {
+    let text = include_str!("data/list.pcr");
+    read_all(&damage(text, 1));
+    read_all(&garble(text));
+    let pcr = Pcr::parse(text).unwrap().pcr;
+    let wide = "18446744073709551615";
+    let formats = [format!("(3i{wide},i4)"), format!("({wide}i4,f8.1)")];
+    let formats = formats.map(|format| LIST.replace("(3i4,i4,2f8.1,i4)", &format));
+    for list in [damage(LIST, 1), garble(LIST), formats.to_vec()].concat() {
+        let input = Input {
+            list: Some(list),
+            ..Input::default()
+        };
+        if let Err(reasons) = convert_with(&pcr, &[input], &Options::default()) {
+            assert!(!reasons.is_empty());
+        }
+    }
 }
 
 #[test]
