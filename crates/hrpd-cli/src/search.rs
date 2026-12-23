@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use hrpd_cli::input::{Error, Input};
-use hrpd_cli::{folder, open, search_of};
+use hrpd_cli::{open, open_to_search, search_of};
 use hrpd_project::search::Found;
 use hrpd_project::{Command as Request, End, Method, Project, Reply, Search};
 
@@ -29,8 +29,7 @@ pub struct Args {
     take: usize,
 }
 
-/// The project, whether it has a pattern of its own, and what to search.
-fn begin(args: &Args) -> Result<(Option<Input>, Project, bool, Search), Error> {
+fn begin(args: &Args) -> Result<(Option<Input>, Project, Search), Error> {
     let settings = |own: Option<Search>| -> Result<Search, Error> {
         let mut search = match &args.settings {
             None => search_of(&args.input, own.unwrap_or_default()),
@@ -48,17 +47,11 @@ fn begin(args: &Args) -> Result<(Option<Input>, Project, bool, Search), Error> {
     };
     if (args.input.extension()).is_none_or(|extension| extension != "json") {
         let search = settings(Input::read(&args.input)?.search)?;
-        if search.intensities.is_some()
-            && let Some(bare) = Input::read(&args.input)?.without_data()
-        {
-            let project = bare.project(folder(&args.input))?;
-            return Ok((None, project, false, search));
-        }
-        let (input, project) = open(&args.input)?;
-        return Ok((input, project, true, search));
+        let (input, project) = open_to_search(&args.input, Some(&search))?;
+        return Ok((Some(input), project, search));
     }
     let (_, project) = open(&args.input)?;
-    Ok((None, project, true, settings(None)?))
+    Ok((None, project, settings(None)?))
 }
 
 fn searched(project: &Project, search: Search) -> Result<std::sync::Arc<Found>, Error> {
@@ -88,8 +81,8 @@ fn searched(project: &Project, search: Search) -> Result<std::sync::Arc<Found>, 
 }
 
 pub fn run(args: &Args) -> Result<ExitCode, Error> {
-    let (input, project, measured, search) = begin(args)?;
-    if !measured && args.save.is_some() {
+    let (input, project, search) = begin(args)?;
+    if !project.snapshot().has_data() && args.save.is_some() {
         return Err("without [data] there is no project to save".into());
     }
     note_missing_anomalous(&project);

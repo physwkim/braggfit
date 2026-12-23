@@ -546,6 +546,7 @@ fn marks(snapshot: &Snapshot, params: &Params) -> Vec<(String, Result<Rows, Stri
         Ok(rows)
     };
     let members = snapshot.experiment.patterns.iter();
+    let members = members.filter(|_| snapshot.has_data());
     members.map(|m| (m.name.clone(), of(m))).collect()
 }
 

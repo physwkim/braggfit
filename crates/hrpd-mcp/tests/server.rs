@@ -2325,6 +2325,62 @@ fn the_search_of_an_input_is_given_to_the_tool() {
 }
 
 #[test]
+fn an_input_without_data_is_searched_and_the_rest_is_refused() {
+    let place = example("search-bare");
+    let folder = place.root.join("project");
+    std::fs::write(folder.join("few.int"), few()).unwrap();
+    let input = folder.join("search.toml");
+    let text = std::fs::read_to_string(&input).unwrap();
+    let (before, rest) = text.split_once("[data]").unwrap();
+    let (_, after) = rest.split_once("[instrument]").unwrap();
+    let bare = format!("{before}[instrument]{after}");
+    std::fs::write(&input, &bare).unwrap();
+    let client = place.client();
+    let open = || json!({ "path": "search.toml" });
+    let refused = client.raw("open_project", open()).unwrap_err();
+    assert!(refused.contains("[data]"), "{refused}");
+
+    let list = "intensities = \"few.int\"\n\
+                options = { runs = 1, cycles = 1, temperatures = 2 }";
+    std::fs::write(&input, bare.replace("options = { runs = 10 }", list)).unwrap();
+    let opened = client.call("open_project", open()).unwrap();
+    let model = client.call("list_models", json!({})).unwrap();
+    let pattern = &model["in_use"][0];
+    let none = "there are none: add [data]";
+    assert!(
+        pattern["data"].as_str().unwrap().contains(none),
+        "{pattern}"
+    );
+    for name in ["points", "two_theta", "weighting", "sampling"] {
+        assert!(pattern.get(name).is_none(), "{name}: {pattern}");
+    }
+
+    let mut search = opened["search"].clone();
+    search["base_revision"] = opened["revision"].clone();
+    let job = client.call("search", search).unwrap()["job"].clone();
+    let ended = client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    assert_eq!(ended["intensities"], 20, "{ended}");
+    let taken = json!({ "base_revision": opened["revision"], "job": job });
+    let taken = client.call("take_solution", taken).unwrap();
+    let now = &taken["revision"];
+    for (tool, arguments) in [
+        (
+            "refine",
+            json!({ "base_revision": now, "method": "rietveld" }),
+        ),
+        ("plot", json!({})),
+        ("export", json!({ "kind": "project", "path": "bare.json" })),
+        ("export", json!({ "kind": "xye", "path": "bare.xye" })),
+        ("export", json!({ "kind": "curves", "path": "bare.txt" })),
+    ] {
+        let refused = client.raw(tool, arguments).unwrap_err();
+        assert!(refused.contains(none), "{tool}: {refused}");
+    }
+    let structure = json!({ "kind": "cif", "path": "bare.cif" });
+    client.call("export", structure).unwrap();
+}
+
+#[test]
 fn the_example_is_solved_and_refined_with_the_tools() {
     let place = example("search");
     let client = place.client();

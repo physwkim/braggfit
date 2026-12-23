@@ -88,6 +88,7 @@ pub struct Calculated {
 
 impl Observed {
     pub fn of(snapshot: &Snapshot, pattern: &str) -> Option<Self> {
+        snapshot.measured(pattern)?;
         let mut members = snapshot.experiment.patterns.iter();
         let setup = &members.find(|member| member.name == pattern)?.setup;
         let data = &setup.data;

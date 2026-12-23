@@ -1292,11 +1292,11 @@ impl Input {
     }
 
     /// The input with a flat pattern in place of `[data]`, for work that does not look at it.
-    /// `None` if it has data.
+    /// As it is if it has data.
     #[must_use]
-    pub fn without_data(mut self) -> Option<Self> {
+    pub fn without_data(mut self) -> Self {
         if self.data.is_some() || !self.patterns.is_empty() {
-            return None;
+            return self;
         }
         self.data = Some(Data {
             file: PathBuf::new(),
@@ -1308,7 +1308,7 @@ impl Input {
             weighting: Some(Weighting::Unit),
             absent: true,
         });
-        Some(self)
+        self
     }
 
     fn setup(&self, own: &Own, phases: &[Phase], directory: &Path) -> Result<Setup, Error> {
@@ -1617,7 +1617,10 @@ impl Input {
         let excluded = (experiment.patterns.iter().zip(own))
             .map(|(member, data)| (member.name.clone(), data.excluded.clone()));
         let excluded = excluded.collect();
-        let project = Project::excluding(experiment, excluded)?;
+        let project = match &self.data {
+            Some(data) if data.absent => Project::without_data(experiment)?,
+            _ => Project::excluding(experiment, excluded)?,
+        };
         let snapshot = project.snapshot();
         let placed = hrpd_engine::placed(&*snapshot.experiment, &snapshot.params)?;
         // Entries that give a pattern its own value of a shared parameter.

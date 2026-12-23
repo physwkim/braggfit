@@ -347,7 +347,7 @@ impl Model {
         });
     }
 
-    fn data(
+    fn loading(
         &mut self,
         ui: &mut Ui,
         desk: &mut Desk<'_>,
@@ -355,14 +355,7 @@ impl Model {
         requests: &mut Vec<Request>,
     ) {
         let setup = &member.setup;
-        let pattern = || member.name.clone();
         let axis = Axis::of(setup);
-        let angles = &setup.data.two_theta;
-        if let (Some(first), Some(last)) = (angles.first(), angles.last()) {
-            let range = axis.named_range([*first, *last].map(|at| axis.round(at)));
-            let text = format!("{} points, {range}", angles.len());
-            fact(ui, desk.colors, "data in use", &text);
-        }
         let mut load = None;
         // In the place of a list comes another list or the data of a detector.
         let hint = match axis {
@@ -429,7 +422,7 @@ impl Model {
             });
             requests.push(match wanted {
                 Ok((other, [min, max])) => Request::Files(Purpose::Data {
-                    pattern: pattern(),
+                    pattern: member.name.clone(),
                     min,
                     max,
                     other,
@@ -437,7 +430,31 @@ impl Model {
                 Err(reason) => Request::Refuse(reason),
             });
         }
-        excluded(ui, desk, member);
+    }
+
+    fn data(
+        &mut self,
+        ui: &mut Ui,
+        desk: &mut Desk<'_>,
+        member: &Member,
+        requests: &mut Vec<Request>,
+    ) {
+        let setup = &member.setup;
+        let pattern = || member.name.clone();
+        let axis = Axis::of(setup);
+        let has_data = desk.view.snapshot.has_data();
+        let angles = &setup.data.two_theta;
+        if !has_data {
+            fact(ui, desk.colors, "data in use", "none");
+        } else if let (Some(first), Some(last)) = (angles.first(), angles.last()) {
+            let range = axis.named_range([*first, *last].map(|at| axis.round(at)));
+            let text = format!("{} points, {range}", angles.len());
+            fact(ui, desk.colors, "data in use", &text);
+        }
+        if has_data {
+            self.loading(ui, desk, member, requests);
+            excluded(ui, desk, member);
+        }
         let key = |what: &str| format!("{}: {what}", member.name);
         match axis {
             Axis::Angle => lines(ui, desk, member),
@@ -508,6 +525,9 @@ impl Model {
             });
             let hint = "of a Bragg-Brentano goniometer, brings in the displacement; empty without";
             ui.label(colored(hint, desk.colors.muted));
+        }
+        if !has_data {
+            return;
         }
         if axis != Axis::Number {
             let shown = match setup.sampling {

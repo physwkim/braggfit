@@ -177,6 +177,16 @@ pub fn model(snapshot: &Snapshot) -> Value {
         "background_filter",
     ];
 
+    const OF_DATA: [&str; 7] = [
+        "points",
+        "excluded",
+        "points_excluded",
+        "sampling",
+        "sigma_in_data",
+        "weighting",
+        "weight",
+    ];
+
     let all = snapshot.experiment.patterns.iter();
     let own = all.flat_map(|member| &member.setup.phases);
     let own = own.filter(|phase| phase.magnetic.is_some());
@@ -226,7 +236,7 @@ pub fn model(snapshot: &Snapshot) -> Value {
         });
         let measured = snapshot
             .measured(&member.name)
-            .map_or(0, |d| d.two_theta.len());
+            .map_or(two_theta.len(), |d| d.two_theta.len());
         let axis = Axis::of(setup);
         let mut shown = json!({
             "name": member.name,
@@ -261,6 +271,12 @@ pub fn model(snapshot: &Snapshot) -> Value {
         };
         if let Some(shown) = shown.as_object_mut() {
             shown.retain(|name, _| !idle.contains(&name.as_str()));
+            if let Err(none) = snapshot.need_data("a fit") {
+                let of_data =
+                    |name: &String| *name == axis.column() || OF_DATA.contains(&name.as_str());
+                shown.retain(|name, _| !of_data(name));
+                shown.insert("data".into(), json!(none.to_string()));
+            }
         }
         shown
     });
@@ -714,6 +730,7 @@ pub fn mark_rows(
 
 /// The observed data of a pattern as a file.
 pub fn data_text(snapshot: &Snapshot, pattern: Option<&str>) -> Result<String, String> {
+    snapshot.need_data("a data file").map_err(words)?;
     let name = pattern_name(snapshot, pattern)?;
     let mut members = snapshot.experiment.patterns.iter();
     let member = members.find(|member| member.name == name);

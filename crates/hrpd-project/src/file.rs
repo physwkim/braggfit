@@ -439,6 +439,7 @@ fn load(text: &str) -> Result<Vec<Arc<Snapshot>>, String> {
             cuts: Arc::clone(cuts),
             params: saved.params,
             fit: saved.fit.map(Arc::new),
+            no_data: false,
         }));
     }
     if history.is_empty() {
