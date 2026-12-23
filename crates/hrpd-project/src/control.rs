@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use hrpd_pcr::{Background, Data, Input, Issue, IssueKind, Pattern, Pcr, convert_with};
 
-pub use hrpd_pcr::Options;
+pub use hrpd_pcr::{Geometry, Options};
 
 /// What a control file does not name. The rest (`.irf`, `.bac`, `.shp`, `.hkl`) is looked for
 /// beside it.
@@ -17,6 +17,8 @@ pub struct Beside<'a> {
     pub magnetic_form_factors: Option<&'a Path>,
     /// How the user gives that table.
     pub table_with: &'a str,
+    /// How the specimen was held, where the user knows it; it holds for all patterns.
+    pub geometry: Option<Geometry>,
 }
 
 /// An input of hrpd made from a control file.
@@ -59,6 +61,7 @@ pub fn convert(
         let data = beside.data.get(place).map(PathBuf::as_path);
         Ok(Input {
             magnetic_form_factors: table.clone(),
+            geometry: beside.geometry,
             ..input(&pcr.patterns[index], pcr.phases.len(), path, data)?
         })
     });

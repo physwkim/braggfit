@@ -53,3 +53,31 @@ fn a_list_of_intensities_is_converted() {
     let input = hrpd_cli::open(&folder.join("out/project.toml"));
     assert!(input.is_ok());
 }
+
+#[test]
+fn the_user_can_say_how_the_specimen_was_held() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pcr-geometry");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mixture = include_str!("../../hrpd-pcr/tests/data/two-phases.pcr");
+    std::fs::write(folder.join("a.pcr"), mixture).unwrap();
+    for (geometry, of_an_axis) in [("plate", false), ("capillary", true)] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd-pcr"));
+        command.current_dir(&folder);
+        command.args([
+            "convert",
+            "a.pcr",
+            "--out",
+            geometry,
+            "--geometry",
+            geometry,
+        ]);
+        let done = command.output().unwrap();
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{said}");
+        let input = hrpd_cli::open(&folder.join(geometry).join("project.toml"));
+        assert!(input.is_ok());
+        let text = std::fs::read_to_string(folder.join(geometry).join("project.toml")).unwrap();
+        assert_eq!(text.contains("offset_across"), of_an_axis);
+    }
+}

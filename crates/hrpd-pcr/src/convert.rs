@@ -54,6 +54,14 @@ pub struct Options {
     pub drop_unsupported: bool,
 }
 
+/// How the specimen is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Geometry {
+    /// Flat, in symmetric reflection.
+    Plate,
+    Capillary,
+}
+
 /// What a pattern reads besides the control file.
 #[derive(Clone, Debug, Default)]
 pub struct Input {
@@ -74,6 +82,8 @@ pub struct Input {
     /// Table of the peak shape for `Npr` 8: the name of the control file with `.shp`, or
     /// `global.shp`.
     pub profile: Option<String>,
+    /// Without it, what the control file shows of it.
+    pub geometry: Option<Geometry>,
 }
 
 impl Options {
@@ -160,6 +170,10 @@ const BACKGROUND: &str = "background.xye";
 /// The program's intensities over ours for neutrons at the same scale.
 const NEUTRON: f64 = 0.005;
 
+fn is_rough(given: Microabsorption) -> bool {
+    [given.p0, given.cp].into_iter().any(is_active)
+}
+
 fn is_active(param: Param) -> bool {
     param.item.value.get() != 0.0 || param.item.is_refined()
 }
@@ -230,9 +244,24 @@ impl Setting<'_> {
         self.pattern.optics.item.ratio.get() < 0.0
     }
 
-    /// Whether the detector stands around the specimen, not in focusing geometry.
-    fn is_round(&self) -> bool {
+    /// Whether the program moves the peaks with cos 2θ for `SyCos`, as beside an axis, and not with
+    /// cos θ. `Ilo` 3 says so whatever the specimen is.
+    fn shifts_about_an_axis(&self) -> bool {
         self.is_neutron() || self.pattern.control.item.ilo == 3
+    }
+
+    /// The roughness of a plate or the absorption of a cylinder tells; if neither is there, the
+    /// user, or else the shifts of the program.
+    fn geometry(&self) -> Geometry {
+        let rough = self.pattern.microabsorption.is_some_and(is_rough);
+        let absorbs = self.pattern.optics.item.mu_r.get() != 0.0;
+        match (self.input.geometry, rough, absorbs) {
+            (None, true, false) => Geometry::Plate,
+            (None, _, true) => Geometry::Capillary,
+            (Some(given), ..) => given,
+            (None, false, false) if self.shifts_about_an_axis() => Geometry::Capillary,
+            (None, false, false) => Geometry::Plate,
+        }
     }
 
     fn line(&self) -> usize {
@@ -975,21 +1004,33 @@ fn optics(
             log.note(line, item, reason);
         }
     };
-    let [offset, depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !setting.is_round());
+    let round = setting.geometry() == Geometry::Capillary;
     // The sign chooses between two formulas for the same cylinder.
-    let mu_r = optics.mu_r.get().abs();
+    let mut mu_r = optics.mu_r.get().abs();
     let mut constant = 1.0;
-    let given = pattern.microabsorption;
-    let mut rough = given.filter(|m| [m.p0, m.cp].into_iter().any(is_active));
+    let mut rough = pattern.microabsorption.filter(|&given| is_rough(given));
     if let Some(ignored) = rough
-        && (setting.is_round() || mu_r > 0.0)
+        && round
     {
-        let reason = "microabsorption is that of a flat plate, not of a cylinder";
+        let reason = "this is the roughness of a flat plate, but the specimen is a capillary by \
+                      its absorption muR or by the choice of the user; without it the \
+                      intensities at low angles are too high";
         log.drop(ignored.p0.line, "P0 Cp Tau", reason);
         rough = None;
     }
-    let beside_axis = setting.is_round() && (is_active(shifts.sycos) || is_active(shifts.sysin));
-    if options.radius_mm.is_some() || offset || depth || beside_axis {
+    if mu_r > 0.0 && !round {
+        let reason = "this is the absorption of a capillary, but the specimen was given as a \
+                      flat plate";
+        log.drop(line, "muR", reason);
+        mu_r = 0.0;
+    }
+    let is_shifted = is_active(shifts.sycos) || is_active(shifts.sysin);
+    let [offset, depth] = [shifts.sycos, shifts.sysin].map(|p| is_active(p) && !round);
+    let beside_axis = round && is_shifted;
+    if is_shifted && !setting.is_neutron() {
+        shifted(setting, round, rough.is_some() || mu_r > 0.0, log);
+    }
+    if options.radius_mm.is_some() || is_shifted {
         writeln!(toml, "radius_mm = {radius:?}").ok()?;
         let unit = Unit::scale(-radius * PI / 360.0);
         let name = "pattern/displacement";
@@ -1000,17 +1041,15 @@ fn optics(
             assumed(log, shifts.sycos.line, "SyCos");
         }
     }
-    if setting.is_round() {
+    if beside_axis {
         let per_mm = radius * PI / 180.0;
         for (param, item, name, unit) in [
             (shifts.sycos, "SyCos", "pattern/offset_across", per_mm),
             (shifts.sysin, "SySin", "pattern/offset_along", -per_mm),
         ] {
-            if beside_axis {
-                let unit = Unit::scale(unit);
-                links.set(name, unit.of(param.item.value.get()));
-                links.refine(name, param, unit, log);
-            }
+            let unit = Unit::scale(unit);
+            links.set(name, unit.of(param.item.value.get()));
+            links.refine(name, param, unit, log);
             if is_active(param) {
                 assumed(log, param.line, item);
             }
@@ -1062,20 +1101,13 @@ fn optics(
                  the two give different intensities"
             },
         );
-        if depth {
-            log.drop(
-                shifts.sysin.line,
-                "SySin",
-                "transparency of a flat plate besides the absorption of a cylinder",
-            );
-        }
     } else if depth || rough.is_some() {
         writeln!(toml, "\n[{}]", setting.table("specimen.plate")).ok()?;
     }
     if let Some(rough) = rough {
         constant = roughness(rough, toml, links, log)?;
     }
-    if depth && mu_r == 0.0 {
+    if depth {
         let value = shifts.sysin.item.value.get();
         if value < 0.0 {
             let mu = 5.0f64.to_degrees() / (radius * -value);
@@ -1104,6 +1136,36 @@ fn optics(
         }
     }
     Some(intensity * constant)
+}
+
+/// Says which specimen the shifts of the peaks are taken for, and where the program moves them
+/// otherwise than that specimen does.
+fn shifted(setting: &Setting, round: bool, is_seen: bool, log: &mut Log) {
+    let shifts = setting.pattern.shifts;
+    let (specimen, other) = if round {
+        ("a capillary beside the axis", "a flat plate")
+    } else {
+        ("a flat plate off the axis", "a capillary")
+    };
+    if setting.input.geometry.is_none() && !is_seen {
+        let reason = format!(
+            "the file does not say how the specimen was held; the peak shifts are taken as those \
+             of {specimen}. If it was {other}, convert again with that geometry"
+        );
+        log.note(shifts.sycos.line, "SyCos SySin", reason);
+    }
+    let value = shifts.sycos.item.value.get();
+    if round != setting.shifts_about_an_axis() && value != 0.0 {
+        let end = setting.pattern.range.item.max.get();
+        let cos = |angle: f64| angle.to_radians().cos();
+        let apart = (value * (cos(end) - cos(end / 2.0))).abs();
+        let reason = format!(
+            "the peaks stand up to {apart:.4}° from those of the program until SyCos is refined \
+             again: with this Ilo it moves them by the rule for {other}, and the project by the \
+             rule for {specimen}"
+        );
+        log.note(shifts.sycos.line, "SyCos", reason);
+    }
 }
 
 /// The `roughness` of a plate. Returns the constant part of the factor, which a project has in the

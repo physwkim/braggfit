@@ -8,7 +8,7 @@ use hrpd_engine::{
     Sampling, ScatteringLength, State, TermSpec, Weighting,
 };
 use hrpd_project::beside::Target;
-use hrpd_project::control::{Beside, Options};
+use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::create::{New, Structure};
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
@@ -306,6 +306,8 @@ struct ImportModel {
     pattern: Option<usize>,
     /// PCR: goniometer radius in mm.
     radius_mm: Option<f64>,
+    /// PCR: how the specimen was held; without it, what the control file shows of it.
+    geometry: Option<GeometryName>,
     /// PCR: leave out, with a note, what a project cannot hold, instead of refusing the file.
     #[serde(default)]
     drop_unsupported: bool,
@@ -1210,6 +1212,10 @@ impl Server {
             data: data.as_slice(),
             magnetic_form_factors: table.as_deref(),
             table_with: "magnetic_form_factors",
+            geometry: asked.geometry.as_ref().map(|given| match given {
+                GeometryName::Plate => control::Geometry::Plate,
+                GeometryName::Capillary => control::Geometry::Capillary,
+            }),
         };
         let place = |opened: &Opened| {
             self.put(opened, asked.base_revision, |project, caller| {
@@ -1537,14 +1543,13 @@ impl Server {
                 asked.magnetic_form_factors.is_some(),
                 asked.pattern.is_some(),
                 asked.radius_mm.is_some(),
+                asked.geometry.is_some(),
                 asked.drop_unsupported,
             ];
             if pcr.contains(&true) {
-                return Err(
-                    "`data`, `magnetic_form_factors`, `pattern`, `radius_mm` and \
-                     `drop_unsupported` are for a PCR"
-                        .into(),
-                );
+                return Err("`data`, `magnetic_form_factors`, `pattern`, `radius_mm`, \
+                     `geometry` and `drop_unsupported` are for a PCR"
+                    .into());
             }
             let base = asked.base_revision.ok_or("give base_revision")?;
             if is_instrument {

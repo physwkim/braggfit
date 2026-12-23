@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use hrpd_pcr::{Conversion, Data, Input, Options, Pcr, convert_with};
+use hrpd_pcr::{Conversion, Data, Geometry, Input, Options, Pcr, convert_with};
 
 const SINGLE: &str = include_str!("data/two-phases.pcr");
 const MULTI: &str = include_str!("data/two-patterns.pcr");
@@ -1028,6 +1028,102 @@ fn the_sign_of_mu_r_does_not_change_the_absorption() {
     assert_eq!(above.toml, below.toml);
     assert_ne!(above.toml, project(SINGLE).toml);
     assert!(below.notes().contains("another formula"));
+}
+
+fn seen(sycos: &str, ilo: &str, mu_r: &str, rough: bool) -> String {
+    let text = with(
+        SINGLE,
+        "1   0   0   0   0   0   0   1",
+        &format!("1   0   0   {ilo}   0   0   0   1"),
+    );
+    let text = with(
+        &text,
+        "0.8000  0.0000   60.00",
+        &format!("0.8000  {mu_r}   60.00"),
+    );
+    let text = with(
+        &text,
+        " -0.03000   31.0  0.00000",
+        &format!(" {sycos}  0.0  0.00000"),
+    );
+    let text = with(&text, "     16    !", "     15    !");
+    let text = text
+        .replace(" 171.00\n", " 31.00\n")
+        .replace(" 181.00\n", " 0.00\n");
+    if !rough {
+        return text;
+    }
+    let more = "0.0 0.000000    0.00   0\n";
+    let line = "0.0 0.000000    0.00   1\n 0.0 0.0 0.2 0.0 0.05 0.0\n";
+    with(&text, more, line)
+}
+
+fn held(text: &str, geometry: Geometry) -> Result<Project, String> {
+    let input = Input {
+        geometry: Some(geometry),
+        ..Input::default()
+    };
+    supplied(text, &input, &Options::default())
+}
+
+fn is_plate(p: &Project) -> bool {
+    p.toml["parameters"].get("pattern/offset_across").is_none()
+}
+
+#[test]
+fn the_specimen_is_what_the_file_shows_whatever_the_polarization() {
+    for ilo in ["0", "3"] {
+        let p = project(&seen("-0.03", ilo, "0.0", true));
+        assert!(p.toml["specimen"]["plate"].get("roughness").is_some());
+        assert!(is_plate(&p));
+        assert!(!p.notes().contains("does not say how"), "{}", p.notes());
+        assert_eq!(p.notes().contains("refined again"), ilo == "3");
+
+        let p = project(&seen("-0.03", ilo, "0.5", false));
+        assert!(p.toml["specimen"]["capillary"].get("mu_r").is_some());
+        assert!(!is_plate(&p));
+        assert!(!p.notes().contains("does not say how"), "{}", p.notes());
+        assert_eq!(p.notes().contains("refined again"), ilo == "0");
+
+        let reason = refusal(&seen("0.0", ilo, "0.5", true));
+        assert!(reason.contains("P0 Cp Tau: this is the roughness"));
+    }
+}
+
+#[test]
+fn a_specimen_that_the_file_leaves_open_is_named_where_it_matters() {
+    for (ilo, plate) in [("0", true), ("3", false)] {
+        let p = project(&seen("-0.03", ilo, "0.0", false));
+        assert_eq!(is_plate(&p), plate);
+        assert!(p.notes().contains("does not say how the specimen was held"));
+        let p = project(&seen("0.0", ilo, "0.0", false));
+        assert!(!p.notes().contains("does not say how"), "{}", p.notes());
+        for (geometry, plate) in [(Geometry::Plate, true), (Geometry::Capillary, false)] {
+            let p = held(&seen("-0.03", ilo, "0.0", false), geometry)
+                .ok()
+                .unwrap();
+            assert_eq!(is_plate(&p), plate);
+            assert!(!p.notes().contains("does not say how"), "{}", p.notes());
+        }
+    }
+    let reason = held(&seen("0.0", "3", "0.5", false), Geometry::Plate)
+        .err()
+        .unwrap();
+    assert!(
+        reason.contains("muR: this is the absorption of a capillary"),
+        "{reason}"
+    );
+    let reason = held(&seen("0.0", "3", "0.0", true), Geometry::Capillary)
+        .err()
+        .unwrap();
+    assert!(reason.contains("P0 Cp Tau"), "{reason}");
+}
+
+#[test]
+fn the_distance_of_the_peaks_under_the_other_rule_is_told() {
+    let p = project(&seen("-0.03", "3", "0.0", true));
+    // 0.03 (cos 50° - cos 100°).
+    assert!(p.notes().contains("up to 0.0245°"), "{}", p.notes());
 }
 
 #[test]

@@ -1027,6 +1027,7 @@ impl Worker {
                 data: asked.data.as_slice(),
                 magnetic_form_factors: asked.magnetic_form_factors.as_deref(),
                 table_with: "“Choose table…”",
+                geometry: None,
             },
             &asked.options,
             &folders,
