@@ -579,6 +579,17 @@ enum AbsorptionEntry {
     Exponential {
         coefficient: f64,
     },
+    ExponentialLinear {
+        coefficient: f64,
+    },
+    /// `inner` is the inner radius by the outer one.
+    Annulus {
+        #[serde(default)]
+        mu_r: f64,
+        #[serde(default)]
+        per_angstrom: f64,
+        inner: f64,
+    },
 }
 
 impl BankEntry {
@@ -603,6 +614,18 @@ impl BankEntry {
             AbsorptionEntry::Exponential { coefficient } => {
                 BeamAbsorption::Exponential { coefficient }
             }
+            AbsorptionEntry::ExponentialLinear { coefficient } => {
+                BeamAbsorption::ExponentialLinear { coefficient }
+            }
+            AbsorptionEntry::Annulus {
+                mu_r,
+                per_angstrom,
+                inner,
+            } => BeamAbsorption::Annulus {
+                mu_r,
+                per_angstrom,
+                inner,
+            },
         });
         Ok(TimeOfFlight {
             relative_bins,
@@ -613,7 +636,10 @@ impl BankEntry {
     }
 
     fn texture_axis(&self) -> Option<TextureAxis> {
-        let cylinder = matches!(self.absorption, Some(AbsorptionEntry::Cylinder { .. }));
+        let cylinder = matches!(
+            self.absorption,
+            Some(AbsorptionEntry::Cylinder { .. } | AbsorptionEntry::Annulus { .. })
+        );
         cylinder.then_some(TextureAxis::Spindle)
     }
 }

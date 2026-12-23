@@ -98,6 +98,18 @@ fn intensities_match_finite_differences() {
             Some(BeamAbsorption::Exponential { coefficient: 0.1 }),
             vec![0.1],
         ),
+        (
+            Some(BeamAbsorption::ExponentialLinear { coefficient: 0.1 }),
+            vec![0.1],
+        ),
+        (
+            Some(BeamAbsorption::Annulus {
+                mu_r: 0.2,
+                per_angstrom: 0.3,
+                inner: 0.7,
+            }),
+            vec![0.2, 0.3],
+        ),
     ];
     let table = (0..40).map(|i| {
         let t = 1000.0 + 500.0 * f64::from(i);

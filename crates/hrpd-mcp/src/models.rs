@@ -81,6 +81,15 @@ pub fn corrections() -> Vec<Value> {
             } },
             "absorption": { "exponential": { "coefficient": 0.01 } },
         } }),
+        json!({ "time_of_flight": {
+            "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
+            "spectrum": null, "absorption": { "exponential_linear": { "coefficient": 0.01 } },
+        } }),
+        json!({ "time_of_flight": {
+            "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
+            "spectrum": null,
+            "absorption": { "annulus": { "mu_r": 0.1, "per_angstrom": 0.1, "inner": 0.8 } },
+        } }),
         json!({ "energy_dispersive": {
             "two_theta": 14.0,
             "spectrum": [[20.0, 100.0], [40.0, 1000.0], [80.0, 200.0]],

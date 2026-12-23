@@ -883,6 +883,20 @@ fn a_bank_of_times_survives() {
             BeamAbsorption::Exponential { coefficient: 0.1 },
             PulseShape::Crossover,
         ),
+        bank(
+            IncidentSpectrum::Table(vec![[4000.0, 700.0], [30000.0, 1.0]]),
+            BeamAbsorption::ExponentialLinear { coefficient: 0.1 },
+            PulseShape::BackToBack,
+        ),
+        bank(
+            IncidentSpectrum::Table(vec![[4000.0, 700.0], [30000.0, 1.0]]),
+            BeamAbsorption::Annulus {
+                mu_r: 0.2,
+                per_angstrom: 0.3,
+                inner: 0.9,
+            },
+            PulseShape::BackToBack,
+        ),
     ];
     setup.terms = vec![banks[0].build(&setup.phases).unwrap()];
     let project = Project::new(setup).unwrap();
@@ -1003,6 +1017,7 @@ versions! {
     version_36 36
     version_37 37
     version_38 38
+    version_39 39
 }
 
 #[test]
