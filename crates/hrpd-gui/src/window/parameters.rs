@@ -4,11 +4,13 @@ use hrpd_engine::State;
 use hrpd_project::Command;
 
 use super::Request;
-use super::desk::{Desk, colored, long_name, name};
+use super::desk::{Desk, colored, name, parameter_name};
 use crate::cells;
+use crate::notation::Notation;
 use crate::session::Place;
 use crate::steps::Turn;
 use crate::table::{self, Only, Row};
+use crate::words;
 
 #[derive(Default)]
 pub struct Parameters {
@@ -43,7 +45,8 @@ impl Parameters {
                 ui.selectable_value(&mut self.only, only, text);
             }
         });
-        let found = table::filter(rows, &self.filter, self.only);
+        let experiment = &desk.view.snapshot.experiment;
+        let found = table::filter(rows, &self.filter, self.only, experiment, desk.notation);
         ui.horizontal(|ui| {
             let free = |row: &&Row| matches!(row.state, State::Free { .. });
             let count = rows.iter().filter(free).count();
@@ -51,6 +54,9 @@ impl Parameters {
             ui.label(colored(text, desk.colors.muted));
             turn_all(ui, desk, place, &found, ["Refine shown", "Fix shown"]);
         });
+        if desk.notation != Notation::Hrpd {
+            head(ui, desk, desk.notation.widths());
+        }
         ui.add_space(4.0);
         let height = ui.available_height();
         Self::table(ui, desk, place, &found, "parameters", height, requests);
@@ -68,7 +74,17 @@ impl Parameters {
     ) {
         let view = desk.view;
         // The last column is the only one that grows with the panel.
-        TableBuilder::new(ui)
+        let at = |name: &str| {
+            found
+                .iter()
+                .position(|index| view.rows[*index].name == name)
+        };
+        let marked = desk.found.and_then(|(name, _)| at(name));
+        let mut table = TableBuilder::new(ui);
+        if let (Some(row), Some((_, true))) = (marked, desk.found) {
+            table = table.scroll_to_row(row, Some(Align::Center));
+        }
+        table
             .id_salt(salt)
             .striped(true)
             .auto_shrink([false, true])
@@ -94,6 +110,7 @@ impl Parameters {
             })
             .body(|body| {
                 body.rows(ROW, found.len(), |mut line| {
+                    line.set_selected(marked == Some(line.index()));
                     let row = &view.rows[found[line.index()]];
                     Self::row(&mut line, row, desk, place, requests);
                 });
@@ -107,7 +124,8 @@ impl Parameters {
         place: &Place,
         requests: &mut Vec<Request>,
     ) {
-        let parameter = &row.name;
+        let shown = desk.shown(&row.name);
+        let parameter = &shown.name;
         line.col(|ui| {
             if let State::Tied(formula) = &row.state {
                 ui.label("=").on_hover_text(format!("tied: = {formula}"));
@@ -116,50 +134,55 @@ impl Parameters {
             let mut free = matches!(row.state, State::Free { .. });
             let response = ui.checkbox(&mut free, "");
             name(ui.ctx(), response.id, &format!("refine {parameter}"));
-            if response.on_hover_text("refine").changed() {
+            if response
+                .on_hover_text(words::REFINE.text(desk.language))
+                .changed()
+            {
                 let next = match free {
-                    true => table::freed(&desk.view.history, &place.stages, parameter),
+                    true => table::freed(&desk.view.history, &place.stages, &row.name),
                     false => State::Fixed,
                 };
                 desk.change(vec![state(row, next)]);
             }
         });
         line.col(|ui| {
-            let response = long_name(ui, parameter, egui::Sense::click());
+            let response = parameter_name(ui, desk, &row.name, egui::Sense::click());
             response.context_menu(|ui| Self::menu(ui, row, desk, requests));
         });
-        let value = format!("{parameter} value");
-        let limits = format!("{parameter} limits");
+        // The key says which parameter it is, whatever it is called now.
+        let value = format!("{} value", row.name);
+        let limits = format!("{} limits", row.name);
         line.col(|ui| {
-            let shown = cells::value(row.value, row.esd);
-            desk.edit(ui, &value, &value, &shown, f32::INFINITY, |text| {
+            let label = format!("{parameter} value");
+            let text = cells::value(shown.value(row.value), shown.esd(row.esd));
+            desk.edit(ui, &value, &label, &text, f32::INFINITY, |text| {
                 Ok(vec![Command::Set {
-                    name: parameter.clone(),
-                    value: cells::parse_value(text)?,
+                    name: row.name.clone(),
+                    value: shown.ours(cells::parse_value(text)?),
                 }])
             });
         });
         line.col(|ui| {
-            ui.label(cells::uncertainty(row.esd));
+            ui.label(cells::uncertainty(shown.esd(row.esd)));
         });
         line.col(|ui| {
-            let shown = cells::limits(&row.state);
-            let response = desk.edit(ui, &limits, &limits, &shown, f32::INFINITY, |text| {
-                Ok(vec![state(row, cells::parse_limits(text, &row.state)?)])
+            let label = format!("{parameter} limits");
+            let text = cells::limits(&shown.state(&row.state));
+            let response = desk.edit(ui, &limits, &label, &text, f32::INFINITY, |text| {
+                let next = cells::parse_limits(text, &row.state)?;
+                Ok(vec![state(row, shown.our_state(&next))])
             });
-            response.on_hover_text(
-                "0 to 1, from 0 or to 1 limits the refined value.\n\
-                 A uiso stops at 0 unless it has a limit below it, as in from -0.02.\n\
-                 = 2 * {LaB6/a} + 1 ties it to other parameters.\n\
-                 Nothing takes the limits or the formula away.",
-            );
+            response.on_hover_text(words::LIMITS.text(desk.language));
         });
         line.col(|ui| {
             let refused = [&value, &limits];
             let refused = refused.iter().find_map(|key| desk.edits.refused(key));
             let (text, color) = match refused {
                 Some(refused) => (refused.reason.clone(), desk.colors.critical),
-                None => (row.remarks().join("; "), desk.colors.warning),
+                None => {
+                    let remarks = row.remarks(|name| desk.shown(name).name);
+                    (remarks.join("; "), desk.colors.warning)
+                }
             };
             if !text.is_empty() {
                 let label = egui::Label::new(colored(format!("⚠ {text}"), color)).truncate();
@@ -200,6 +223,14 @@ impl Parameters {
             }]);
             ui.close();
         }
+    }
+}
+
+/// The notation of the values below, and what it leaves as it is.
+pub fn head(ui: &mut Ui, desk: &Desk<'_>, text: &str) {
+    let label = ui.add(egui::Label::new(colored(text, desk.colors.muted)).wrap());
+    if let Some(texts) = desk.notation.texts() {
+        label.on_hover_text(texts);
     }
 }
 

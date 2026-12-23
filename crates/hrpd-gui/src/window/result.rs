@@ -1,10 +1,11 @@
 use egui::{Grid, ScrollArea, Ui};
 use hrpd_mcp::view::Judged;
 
-use super::desk::{Desk, colored, fact, heading};
+use super::desk::{Desk, colored, fact, heading, parameter_text};
 use crate::cells;
+use crate::notation::Notation;
 use crate::session::Shown;
-use crate::{summary, table};
+use crate::{summary, table, words};
 
 /// What speaks against the last refinement, then what it gave. True if a region is to be shown.
 pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(String, f64, f64)> {
@@ -62,9 +63,21 @@ fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
             .striped(true)
             .spacing([14.0, 4.0])
             .show(ui, |ui| {
-                let common = ["", "Rwp %", "Rp %", "Rexp %", "Chi2", "points", "refined"];
-                for text in common.into_iter().chain((lists > 0).then_some("R(F) %")) {
-                    ui.label(colored(text, desk.colors.muted));
+                let common = [
+                    ("", None),
+                    ("Rwp %", Some(&words::RWP)),
+                    ("Rp %", Some(&words::RP)),
+                    ("Rexp %", Some(&words::REXP)),
+                    ("Chi2", Some(&words::CHI2)),
+                    ("points", None),
+                    ("refined", None),
+                ];
+                let of_f = (lists > 0).then_some(("R(F) %", None));
+                for (text, about) in common.into_iter().chain(of_f) {
+                    let label = ui.label(colored(text, desk.colors.muted));
+                    if let Some(about) = about {
+                        label.on_hover_text(about.text(desk.language));
+                    }
                 }
                 ui.end_row();
                 let one = judged.patterns.len() == 1;
@@ -117,16 +130,30 @@ fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
 }
 
 fn values(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
+    // The model may have become another one since.
+    let refined = judged.revision.and_then(|revision| desk.view.at(revision));
+    let experiment = &refined.unwrap_or(&desk.view.snapshot).experiment;
     heading(ui, "Refined values");
+    if desk.notation != Notation::Hrpd {
+        let text = format!("{} notation", desk.notation.word());
+        ui.label(colored(text, desk.colors.muted))
+            .on_hover_text(desk.notation.widths());
+    }
     Grid::new("values")
         .striped(true)
         .spacing([18.0, 4.0])
         .show(ui, |ui| {
             for value in &judged.values {
-                ui.label(&value.name);
-                ui.label(cells::value(value.value, value.esd));
-                ui.label(match value.esd {
-                    Some(_) => format!("± {}", cells::uncertainty(value.esd)),
+                let shown = desk.notation.of(experiment, &value.name);
+                let esd = shown.esd(value.esd);
+                let about = |ui: &mut Ui| {
+                    let (notation, language) = (desk.notation, desk.language);
+                    ui.label(parameter_text(experiment, &value.name, notation, language));
+                };
+                ui.label(shown.spaced()).on_hover_ui(about);
+                ui.label(cells::value(shown.value(value.value), esd));
+                ui.label(match esd {
+                    Some(_) => format!("± {}", cells::uncertainty(esd)),
                     None => String::new(),
                 });
                 if !value.held_by.is_empty() {
@@ -186,6 +213,9 @@ fn problems(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
         return;
     }
     heading(ui, "Problems");
+    if let Some(texts) = desk.notation.texts() {
+        ui.label(colored(texts, desk.colors.muted));
+    }
     for problem in &judged.problems {
         ui.label(colored(format!("⚠ {problem}"), desk.colors.critical));
     }

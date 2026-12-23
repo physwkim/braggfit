@@ -3,6 +3,7 @@
 
 mod atoms;
 pub mod desk;
+pub mod find;
 pub mod history;
 mod magnetic;
 pub mod model;
@@ -29,11 +30,15 @@ use hrpd_project::{Command, Method, Snapshot};
 
 use crate::edits::Edits;
 use crate::files::{self, Chooser, Question};
+use crate::notation::Notation;
 use crate::picture::Scale;
 use crate::plot::{Colors, Drag, PatternPlot, colors};
 use crate::session::{Action, Export, Pcr, Place, Session, Shown, Source, Subject, View};
+use crate::settings::{self, Settings};
+use crate::words::{self, Language};
 use crate::{cells, summary, table};
 use desk::{Desk, colored, name};
+use find::{Find, Go};
 
 /// Data that are not angles.
 #[derive(Clone, Debug, PartialEq)]
@@ -126,8 +131,14 @@ const KEYS: [Key; 7] = [
     Key::Num7,
 ];
 
+/// The curves keep at least this much where the window allows it.
+const PLOT_HEIGHT: f32 = 330.0;
+const DRAWER_HEIGHT: f32 = 130.0;
+/// What the lower part needs; below it, it scrolls.
+const DRAWER_CONTENT: f32 = 230.0;
+
 /// What can be opened below the curves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Drawer {
     Result,
     History,
@@ -181,6 +192,8 @@ pub struct App {
     /// What the last action came to: whether it failed, and the words.
     notice: Option<(bool, String)>,
     notes: Vec<String>,
+    /// Why the settings could not be read, for the notes of the project of the command line.
+    unread: Option<String>,
     pcr: Option<PcrForm>,
     /// Waits until what was sent is done, as that may change the project.
     wish: Option<Leaving>,
@@ -191,6 +204,12 @@ pub struct App {
     /// Goes on once the project is saved.
     after_save: Option<Leaving>,
     closing: bool,
+    settings: Settings,
+    /// The folder of the settings; without one they are forgotten.
+    home: Option<PathBuf>,
+    find: Option<Find>,
+    /// The parameter that was found, and whether it still has to come into sight.
+    found: Option<(String, bool)>,
 }
 
 pub fn method_choice(ui: &mut Ui, id: &str, method: &mut Method) {
@@ -211,6 +230,7 @@ impl App {
         folder: PathBuf,
         reader: Reader,
         chooser: Chooser,
+        home: Option<PathBuf>,
     ) -> Result<Self, String> {
         let render = cc.wgpu_render_state.as_ref();
         let render = render.ok_or("the window has no graphics device")?;
@@ -226,6 +246,11 @@ impl App {
             session.send(Action::Open(input), 0, Subject::Window);
         }
         let (picks, picked) = channel();
+        let (settings, unread) = match home.as_deref().map(settings::read) {
+            None => (Settings::default(), None),
+            Some(Ok(settings)) => (settings, None),
+            Some(Err(reason)) => (Settings::default(), Some(reason)),
+        };
         Ok(Self {
             session,
             chooser,
@@ -245,13 +270,18 @@ impl App {
             server: server::Server::default(),
             method: Method::Rietveld,
             notice: None,
-            notes: Vec::new(),
+            notes: unread.iter().cloned().collect(),
+            unread,
             pcr: None,
             wish: None,
             asking: None,
             problems: false,
             after_save: None,
             closing: false,
+            settings,
+            home,
+            find: None,
+            found: None,
         })
     }
 
@@ -444,7 +474,7 @@ impl App {
                     if let Some(form) = done.opened {
                         self.search.form = *form;
                         self.edits.clear();
-                        self.notes.clear();
+                        self.notes = self.unread.take().into_iter().collect();
                         self.history = history::History::default();
                         self.session.show(Source::Current);
                     }
@@ -511,6 +541,90 @@ impl App {
     fn look_into(&mut self, side: Side) {
         self.side = side;
         self.folded = false;
+        self.found = None;
+    }
+
+    fn set(&mut self, settings: Settings) {
+        if settings == self.settings {
+            return;
+        }
+        if settings.notation != self.settings.notation {
+            // What was typed is in the notation of before.
+            self.edits.clear();
+        }
+        self.settings = settings;
+        let kept = (self.home.as_deref()).map(|home| settings::write(home, &self.settings));
+        if let Some(Err(reason)) = kept {
+            self.notice = Some((true, reason));
+        }
+    }
+
+    fn go(&mut self, ctx: &egui::Context, view: &View, go: Go) {
+        match go {
+            Go::Open => self.wish = Some(Leaving::Open),
+            Go::Save => self.save(ctx),
+            Go::SaveAs => self.ask(ctx, Purpose::SaveAs),
+            Go::Pcr => self.ask(ctx, Purpose::Pcr),
+            Go::Refine => self.send(Action::Refine(self.method)),
+            Go::Cancel => self.session.cancel(),
+            Go::Undo => self.send(Action::Undo),
+            Go::Redo => self.send(Action::Redo),
+            Go::Whole => self.plot.whole(),
+            Go::Side(side) => self.look_into(side),
+            Go::Drawer(drawer) => {
+                self.drawer = drawer;
+                self.drawer_open = true;
+            }
+            Go::Notation(notation) => self.set(Settings {
+                notation,
+                ..self.settings.clone()
+            }),
+            Go::Language(language) => self.set(Settings {
+                language,
+                ..self.settings.clone()
+            }),
+            Go::Parameter(name) => {
+                if let Some(row) = view.rows.iter().find(|row| row.name == name) {
+                    self.look_into(Side::Step(row.group));
+                    self.found = Some((name, true));
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn finding(&mut self, ctx: &egui::Context, view: &View, colors: &Colors) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        let words = (self.settings.notation, self.settings.language);
+        let (chosen, open) = find.show(ctx, view, words, colors);
+        if !open {
+            self.find = None;
+        }
+        if let Some(go) = chosen {
+            self.go(ctx, view, go);
+        }
+    }
+
+    fn notation(&mut self, ui: &mut Ui) {
+        let mut settings = self.settings.clone();
+        let text = format!("Notation: {}", settings.notation.word());
+        let menu = ui.menu_button(text, |ui| {
+            for notation in Notation::ALL {
+                let choice = ui.radio_value(&mut settings.notation, notation, notation.word());
+                choice.on_hover_text(notation.widths());
+            }
+            ui.label("Files and the AI client keep hrpd.");
+            ui.separator();
+            ui.label("Explanations in");
+            for language in Language::ALL {
+                ui.radio_value(&mut settings.language, language, language.word());
+            }
+        });
+        let about = "Names and units of the values on the screen";
+        menu.response.on_hover_text(about);
+        self.set(settings);
     }
 
     fn bar(&mut self, ui: &mut Ui, view: &View, place: &Place, colors: &Colors) {
@@ -595,8 +709,11 @@ impl App {
                     Action::Undo => "Ctrl+Z",
                     _ => "Ctrl+Shift+Z",
                 };
-                let about = line.map_or("", |line| &line.all);
-                let button = button.on_hover_text(format!("{word} ({keys}): {about}"));
+                let button = button.on_hover_ui(|ui| {
+                    let about = line.map(|line| line.all(self.settings.notation));
+                    let about = about.unwrap_or_default();
+                    ui.label(format!("{word} ({keys}): {about}"));
+                });
                 if button.clicked() {
                     self.send(action);
                 }
@@ -621,6 +738,13 @@ impl App {
                     });
                 });
             }
+            let find = ui.button("Find").on_hover_text(
+                "Parameters and commands by any name, also those of FullProf and GSAS-II (Ctrl+K)",
+            );
+            if find.clicked() {
+                self.find = Some(Find::default());
+            }
+            self.notation(ui);
             ui.menu_button("Tools", |ui| {
                 for (tool, text, _) in TOOLS {
                     if ui.button(text).clicked() {
@@ -693,13 +817,18 @@ impl App {
                 list(ui, &count, color);
             }
             let (rwp, chi2) = summary::values(judged);
-            ui.label(format!("· {rwp}"));
+            let language = self.settings.language;
+            ui.label(format!("· {rwp}"))
+                .on_hover_text(words::RWP.text(language));
             if let Some(chi2) = chi2 {
                 ui.label(format!("· {chi2}"))
-                    .on_hover_text(summary::ABOUT_CHI2);
+                    .on_hover_text(words::CHI2.text(language));
             }
         });
         if self.problems {
+            if let Some(texts) = self.settings.notation.texts() {
+                ui.label(colored(texts, colors.muted));
+            }
             for problem in &judged.problems {
                 ui.label(format!("• {problem}"));
             }
@@ -708,7 +837,8 @@ impl App {
 
     /// True if a refinement is to start, once the fields have sent what was typed.
     fn shortcuts(&mut self, ctx: &egui::Context, view: &View) -> bool {
-        if self.asking.is_some() || self.pcr.is_some() || egui::Popup::is_any_open(ctx) {
+        let asked = self.asking.is_some() || self.pcr.is_some() || self.find.is_some();
+        if asked || egui::Popup::is_any_open(ctx) {
             return false;
         }
         let some = !view.snapshot.experiment.patterns.is_empty();
@@ -719,6 +849,9 @@ impl App {
         }
         if pressed(Modifiers::COMMAND, Key::O) {
             self.wish = Some(Leaving::Open);
+        }
+        if pressed(Modifiers::COMMAND, Key::K) {
+            self.find = Some(Find::default());
         }
         for (step, key) in crate::steps::NUMBERED.into_iter().zip(KEYS) {
             if pressed(Modifiers::COMMAND, key) {
@@ -775,6 +908,7 @@ impl App {
                 ui.strong("Notes");
                 if ui.button("Close the notes").clicked() {
                     self.notes.clear();
+                    self.unread = None;
                 }
             });
             let scroll = egui::ScrollArea::vertical().max_height(110.0);
@@ -916,7 +1050,13 @@ impl App {
                 };
                 if !freed.is_empty() && view.running().is_none() {
                     let button = ui.button("Fix the last freed parameters");
-                    if button.on_hover_text(freed.join("\n")).clicked() {
+                    let button = button.on_hover_ui(|ui| {
+                        let experiment = &view.snapshot.experiment;
+                        let shown = |name| self.settings.notation.of(experiment, name).name;
+                        let names: Vec<String> = freed.iter().map(|name| shown(name)).collect();
+                        ui.label(names.join("\n"));
+                    });
+                    if button.clicked() {
                         let fix = freed.into_iter().map(|name| Command::SetState {
                             name,
                             state: State::Fixed,
@@ -961,10 +1101,14 @@ impl App {
             edits: &mut self.edits,
             view,
             colors,
+            notation: self.settings.notation,
+            language: self.settings.language,
+            found: self.found.as_ref().map(|(name, new)| (&**name, *new)),
         };
         let mut requests = Vec::new();
         if steps::list(ui, &desk, place, &mut self.side, &mut requests) {
             self.folded = false;
+            self.found = None;
         }
         self.requests(&ui.ctx().clone(), requests);
     }
@@ -989,6 +1133,9 @@ impl App {
             edits: &mut self.edits,
             view,
             colors,
+            notation: self.settings.notation,
+            language: self.settings.language,
+            found: self.found.as_ref().map(|(name, new)| (&**name, *new)),
         };
         let mut requests = Vec::new();
         match self.side {
@@ -1000,6 +1147,9 @@ impl App {
             Side::All => self.parameters.show(ui, &mut desk, place, &mut requests),
             Side::Search => self.search.show(ui, &desk, &mut requests),
             Side::Ai => self.server.show(ui, &desk, place),
+        }
+        if let Some((_, new)) = &mut self.found {
+            *new = false;
         }
         self.requests(&ui.ctx().clone(), requests);
     }
@@ -1023,6 +1173,9 @@ impl App {
             edits: &mut self.edits,
             view,
             colors,
+            notation: self.settings.notation,
+            language: self.settings.language,
+            found: self.found.as_ref().map(|(name, new)| (&**name, *new)),
         };
         let mut requests = Vec::new();
         match self.drawer {
@@ -1322,15 +1475,21 @@ impl eframe::App for App {
                 closed.show(ui, |ui| self.drawers(ui));
             }
             true => {
+                let most = (ui.available_height() - PLOT_HEIGHT).max(DRAWER_HEIGHT);
                 let open = egui::Panel::bottom("drawer").resizable(true);
-                open.default_size(290.0).min_size(170.0).show(ui, |ui| {
+                let open = open.default_size(290.0).size_range(DRAWER_HEIGHT..=most);
+                open.show(ui, |ui| {
                     self.drawers(ui);
                     ui.separator();
                     // What is in it must not change its height.
                     let rest = ui.available_rect_before_wrap();
                     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rest));
                     inner.shrink_clip_rect(rest);
-                    self.drawer(&mut inner, &view, shown.as_ref(), &colors);
+                    let scroll = egui::ScrollArea::vertical().id_salt(self.drawer);
+                    scroll.auto_shrink(false).show(&mut inner, |ui| {
+                        ui.set_max_height(rest.height().max(DRAWER_CONTENT));
+                        self.drawer(ui, &view, shown.as_ref(), &colors);
+                    });
                     ui.advance_cursor_after_rect(rest);
                 });
             }
@@ -1367,6 +1526,7 @@ impl eframe::App for App {
         });
         self.import(&ctx, &colors);
         self.question(&ctx);
+        self.finding(&ctx, &view, &colors);
 
         let focused = ctx.memory(|memory| memory.focused());
         if let Some(key) = self.edits.typing()

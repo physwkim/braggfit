@@ -1,21 +1,29 @@
 //! What every panel works with: fields that send what was typed.
 
 use egui::{Color32, Id, Key, Response, RichText, Stroke, TextEdit, Ui};
+use hrpd_engine::Experiment;
 use hrpd_project::Command;
+use hrpd_project::units::unit;
 use serde_json::Value;
 
 use crate::edits::{Edit, Edits};
 use crate::forms;
 use crate::model::{self, Commands};
+use crate::notation::{Notation, Shown};
 use crate::plot::Colors;
 use crate::session::{Action, Session, Subject, View};
 use crate::table;
+use crate::words::{self, Language};
 
 pub struct Desk<'a> {
     pub session: &'a Session,
     pub edits: &'a mut Edits,
     pub view: &'a View,
     pub colors: &'a Colors,
+    pub notation: Notation,
+    pub language: Language,
+    /// The parameter that was found, and whether it still has to come into sight.
+    pub found: Option<(&'a str, bool)>,
 }
 
 /// The name that a test and a screen reader find a widget by.
@@ -28,6 +36,11 @@ pub fn field_id(key: &str) -> Id {
 }
 
 impl Desk<'_> {
+    /// A parameter of the present model as it is shown.
+    pub fn shown(&self, name: &str) -> Shown {
+        self.notation.of(&self.view.snapshot.experiment, name)
+    }
+
     fn action(&self, commands: Vec<Command>) -> Action {
         match commands.iter().any(model::composed) {
             true => Action::Replace {
@@ -277,22 +290,67 @@ pub fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).strong());
 }
 
+/// What stands under the pointer at the name of a parameter: its name in hrpd, what it is, and the
+/// unit it is shown in.
+pub fn parameter_text(
+    experiment: &Experiment,
+    name: &str,
+    notation: Notation,
+    language: Language,
+) -> String {
+    let mut text = name.to_owned();
+    match (unit(experiment, name), notation.of(experiment, name).unit()) {
+        (_, Some(unit)) => text += &format!("  ({unit})"),
+        (Some(unit), None) if !unit.is_empty() => text += &format!("  ({unit})"),
+        _ => {}
+    }
+    if let Some(about) = words::parameter(experiment, name) {
+        text += &format!("\n{}", about.text(language));
+    }
+    text
+}
+
+/// The name of a parameter in the room that there is, with [`parameter_text`] under the pointer.
+pub fn parameter_name(ui: &mut Ui, desk: &Desk<'_>, name: &str, sense: egui::Sense) -> Response {
+    let shown = desk.shown(name).name;
+    let response = shortened(ui, &shown, sense, |text| text.replace('/', " ▸ ")).0;
+    response.on_hover_ui(|ui| {
+        let experiment = &desk.view.snapshot.experiment;
+        ui.label(parameter_text(
+            experiment,
+            name,
+            desk.notation,
+            desk.language,
+        ));
+    })
+}
+
 /// A name in the room that there is, without its middle if that is too little; the whole then
 /// shows under the pointer.
 pub fn long_name(ui: &mut Ui, whole: &str, sense: egui::Sense) -> Response {
+    match shortened(ui, whole, sense, str::to_owned) {
+        (response, true) => response,
+        (response, false) => response.on_hover_text(whole),
+    }
+}
+
+/// With whether the whole name is there.
+fn shortened(
+    ui: &mut Ui,
+    whole: &str,
+    sense: egui::Sense,
+    drawn: impl Fn(&str) -> String,
+) -> (Response, bool) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let room = ui.available_width();
     let fits = |text: &str| {
-        let line = (ui.painter()).layout_no_wrap(text.into(), font.clone(), Color32::PLACEHOLDER);
+        let line = (ui.painter()).layout_no_wrap(drawn(text), font.clone(), Color32::PLACEHOLDER);
         line.size().x <= room
     };
     let shown = table::shortened(whole, fits);
-    let response = ui.add(egui::Label::new(shown.as_ref()).truncate().sense(sense));
+    let response = ui.add(egui::Label::new(drawn(&shown)).truncate().sense(sense));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, whole));
-    match shown == whole {
-        true => response,
-        false => response.on_hover_text(whole),
-    }
+    (response, shown == whole)
 }
 
 pub fn colored(text: impl Into<String>, color: Color32) -> RichText {

@@ -62,7 +62,7 @@ impl History {
                     let cells = [
                         line.revision.to_string(),
                         table::author(line.author).into(),
-                        line.what.clone(),
+                        line.what(desk.notation),
                         number(line.rwp_percent),
                         number(line.chi2),
                     ];
@@ -78,7 +78,12 @@ impl History {
                         let selected = line.revision == chosen;
                         WidgetInfo::selected(Role::Row, true, selected, label)
                     });
-                    if response.on_hover_text(&line.all).clicked() {
+                    if response
+                        .on_hover_ui(|ui| {
+                            ui.label(line.all(desk.notation));
+                        })
+                        .clicked()
+                    {
                         self.chosen = (line.revision != current).then_some(line.revision);
                     }
                 });
@@ -121,7 +126,7 @@ impl History {
         let (Some(from), Some(to)) = (desk.view.at(against), desk.view.at(chosen)) else {
             return;
         };
-        let differences = table::differences(from, to);
+        let differences = table::differences(from, to, desk.notation);
         if differences.is_empty() {
             ui.label(colored("no difference", desk.colors.muted));
             return;

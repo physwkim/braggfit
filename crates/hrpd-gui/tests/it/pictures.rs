@@ -17,7 +17,7 @@ use crate::screen::{SIZES, Screen};
 const SMALL: [f32; 2] = [960.0, 600.0];
 
 /// egui writes over the window where two parts of it have the same id.
-fn no_clash(screen: &Screen) {
+pub fn no_clash(screen: &Screen) {
     for clipped in &screen.harness.output().shapes {
         if let egui::Shape::Text(text) = &clipped.shape {
             let text = text.galley.text();

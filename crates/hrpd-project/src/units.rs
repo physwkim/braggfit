@@ -9,6 +9,11 @@ const DEGREE2: &str = "degree^2";
 const ANGSTROM2: &str = "angstrom^2";
 const MOMENT: &str = "bohr_magneton";
 
+/// The units that matter most, for whoever only sees numbers.
+pub const NOTE: &str = "names and values are those of hrpd: U V W are Gaussian variances in deg^2 \
+    (not FWHM^2), X (1/cos theta) and Y (tan theta) Lorentzian FWHM in deg, uiso is in angstrom^2 \
+    (Biso = 8 pi^2 uiso)";
+
 /// What a parameter belongs to, and the rest of its name.
 pub(crate) enum Owner<'a> {
     Pattern(&'a Member, &'a str),
@@ -69,6 +74,7 @@ pub(crate) fn numbered(name: &str, start: &str) -> bool {
 
 /// Widths and shifts, which a phase can have of its own.
 fn of_line(name: &str, axis: Axis) -> Option<&'static str> {
+    let name = name.strip_prefix("magnetic_").unwrap_or(name);
     let is = |letters: &[&str]| {
         letters
             .iter()

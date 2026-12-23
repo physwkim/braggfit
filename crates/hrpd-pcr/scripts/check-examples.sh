@@ -5,6 +5,6 @@ set -euo pipefail
 directory=$(realpath -- "$1")
 cd "$(dirname "$0")/.."
 status=0
-cargo run --release --quiet --bin hrpd-pcr -- check "$directory" || status=$?
+cargo run --release --quiet -p hrpd-cli --bin hrpd-pcr -- check "$directory" || status=$?
 HRPD_PCR_EXAMPLES=$directory cargo test --release --quiet --test damage -- --ignored --nocapture
 exit $status
