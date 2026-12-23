@@ -334,7 +334,8 @@ sequence do not have these checks.
   large, its scale is that of the nuclear phase / n². Such a phase has no weight fraction and is not in X-ray patterns.
 - Of an incommensurate wave the data do not determine the common phase angle: fix one component, such as `my` for a helix
   along c.
-- `extinction` treats nuclear and magnetic reflections at the same place separately.
+- `extinction` takes the nuclear and the magnetic |F|² at one place together, also for a list of a crystal that names the
+  magnetic part of a wave k = 0 alone.
 
 A phase can have waves of occupancy, position and moment along one vector k, in X-ray and neutron patterns; X-rays do not
 see the moments. It has main reflections at h and satellites at h ± n k. `[phase.magnetic]` cannot stand beside it:

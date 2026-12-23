@@ -15,6 +15,9 @@ pub(super) struct Part {
     component: Component,
     /// Of the nuclear or main reflection, and of the satellites that come with it.
     rows: Vec<usize>,
+    /// The nuclear reflection of the ray, where only a magnetic one at its place is listed: it
+    /// has no part in the sum, but the ray is weakened by both.
+    beside: Option<usize>,
     /// At the place of `component`, by λ/2.
     is_half: bool,
 }
@@ -23,7 +26,12 @@ pub(super) struct Part {
 type Key = ([i32; 3], usize, i32, u32, [u64; 2]);
 
 /// What a [`Part`] is made of before the number of main reflections is known.
-type Found = (Component, Vec<(usize, usize)>, bool);
+struct Found {
+    component: Component,
+    rows: Vec<(usize, usize)>,
+    beside: Option<(usize, usize)>,
+    is_half: bool,
+}
 
 impl Model<'_> {
     pub(crate) fn is_list(&self) -> bool {
@@ -55,20 +63,29 @@ impl Model<'_> {
         for &number in &self.setup.data.two_theta {
             let mut own = Vec::new();
             for &component in list.components(number)? {
-                let keys = self.keys(&component, list.kind, params)?.into_iter();
-                let rows: Vec<_> = keys
-                    .map(|(kind, key)| row(component.phase, kind, key))
-                    .collect();
-                own.push((component, rows, false));
+                let mut add = |of: &Component, is_half: bool| -> Result<(), EngineError> {
+                    let keys = self.keys(of, list.kind, params)?.into_iter();
+                    let rows = keys.map(|(kind, key)| row(of.phase, kind, key)).collect();
+                    let beside = match self.nuclear_beside(of, params)? {
+                        None => None,
+                        Some(main) => (self.keys(&main, list.kind, params)?.into_iter())
+                            .find(|(kind, _)| *kind == 0)
+                            .map(|(kind, key)| row(main.phase, kind, key)),
+                    };
+                    own.push(Found {
+                        component,
+                        rows,
+                        beside,
+                        is_half,
+                    });
+                    Ok(())
+                };
+                add(&component, false)?;
                 if !list.half_wavelength {
                     continue;
                 }
                 if let Some(twice) = self.twice(&component, params)? {
-                    let keys = self.keys(&twice, list.kind, params)?;
-                    let rows: Vec<_> = (keys.into_iter())
-                        .map(|(kind, key)| row(twice.phase, kind, key))
-                        .collect();
-                    own.push((component, rows, true));
+                    add(&twice, true)?;
                 }
             }
             parts.push(own);
@@ -94,18 +111,21 @@ impl Model<'_> {
                 .collect();
             if phase.waves.is_none() {
                 let own = parts.iter().flatten();
-                let own = own.filter(|(component, _, is_half)| component.phase == p && !is_half);
-                let own: BTreeSet<_> = own.map(|(component, ..)| component.hkl).collect();
+                let own = own.filter(|found| found.component.phase == p && !found.is_half);
+                let own: BTreeSet<_> = own.map(|found| found.component.hkl).collect();
                 self.note_absent(p, &own)?;
             }
         }
         let phases = &self.phases;
-        let part = |(component, rows, is_half): Found| Part {
-            component,
-            rows: (rows.into_iter())
-                .map(|(kind, place)| kind * phases[component.phase].hkl.len() + place)
-                .collect(),
-            is_half,
+        let part = |found: Found| {
+            let main = phases[found.component.phase].hkl.len();
+            let place = |(kind, place): (usize, usize)| kind * main + place;
+            Part {
+                component: found.component,
+                rows: found.rows.into_iter().map(place).collect(),
+                beside: found.beside.map(place),
+                is_half: found.is_half,
+            }
         };
         self.observed = (parts.into_iter())
             .map(|own| own.into_iter().map(part).collect())
@@ -173,6 +193,29 @@ impl Model<'_> {
             }
             None => None,
         })
+    }
+
+    /// The main reflection at the place of a magnetic one that is listed without it.
+    fn nuclear_beside(
+        &self,
+        component: &Component,
+        params: &Params,
+    ) -> Result<Option<Component>, EngineError> {
+        let (p, number) = (component.phase, component.satellite);
+        let Some(waves @ Waves::Magnetic(_)) = &self.phases[p].waves else {
+            return Ok(None);
+        };
+        if number == 0 || !waves.nuclear() {
+            return Ok(None);
+        }
+        let wave = number.unsigned_abs() as usize - 1;
+        let along = waves.along(&satellite(wave, number.signum()), &self.own(p, params)?);
+        let is_whole = along.iter().all(|c| (c - c.round()).abs() < 1.0e-9);
+        Ok(is_whole.then(|| Component {
+            hkl: std::array::from_fn(|i| component.hkl[i] + along[i].round() as i32),
+            satellite: 0,
+            ..*component
+        }))
     }
 
     fn note_absent(&mut self, p: usize, own: &BTreeSet<[i32; 3]>) -> Result<(), EngineError> {
@@ -326,7 +369,7 @@ impl Model<'_> {
     fn part_arms(&self, part: &Part, r: usize, indices: &[[f64; 3]]) -> Vec<Arm> {
         let phase = &self.phases[part.component.phase];
         let is_main = |&&r: &&usize| r < phase.hkl.len();
-        let Some(&main) = part.rows.iter().find(is_main) else {
+        let Some(main) = part.rows.iter().find(is_main).copied().or(part.beside) else {
             return Vec::new();
         };
         let arm = |share: f64, other: usize, of: usize| Arm {
@@ -761,6 +804,43 @@ mod tests {
                 let components = some(&[0, 1, -1, -2]).into_iter().map(|c| vec![c]).collect();
                 check(&list(modulated(radiation), kind, components), &[]);
             }
+        }
+    }
+
+    /// Extinction weakens both parts of a ray alike, so that it leaves the share of the magnetic one
+    /// as it is.
+    #[test]
+    fn a_magnetic_part_listed_alone_is_weakened_by_the_whole_ray() {
+        for kind in [ListKind::Crystal, ListKind::Powder] {
+            let sums = |satellites: &[i32], extinction: f64| {
+                let each = some(&[0]).into_iter();
+                let all = each.map(|own| {
+                    let of = |&satellite: &i32| Component { satellite, ..own };
+                    satellites.iter().map(of).collect()
+                });
+                let own = list(directional(&[[0.0; 3]], true), kind, all.collect());
+                let own = with_extinction(own, extinction);
+                let mut params = initial_parameters(&own).unwrap();
+                params.get_mut("g/scale").unwrap().value = 1.0;
+                calculate(&own, &params).unwrap().calculated
+            };
+            let share = |extinction| {
+                let whole = sums(&[0], extinction);
+                let alone = sums(&[1], extinction);
+                (whole.iter().zip(alone))
+                    .map(|(whole, alone)| (alone / whole, *whole))
+                    .collect::<Vec<_>>()
+            };
+            let (free, weak) = (share(0.0), share(0.02));
+            assert!(free.iter().any(|(share, _)| *share > 0.01 && *share < 0.99));
+            assert!(free.iter().zip(&weak).any(|(a, b)| b.1 < 0.9 * a.1));
+            if kind == ListKind::Crystal {
+                let shares = |all: &[(f64, f64)]| all.iter().map(|own| own.0).collect::<Vec<_>>();
+                same(&shares(&weak), &shares(&free));
+            }
+            let components = some(&[1, -1]).into_iter().map(|c| vec![c]).collect();
+            let own = list(directional(&[[0.0; 3]], true), kind, components);
+            check(&with_extinction(own, 0.02), &[("g/extinction", 0.02)]);
         }
     }
 
