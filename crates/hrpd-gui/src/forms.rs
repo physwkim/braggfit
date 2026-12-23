@@ -169,6 +169,7 @@ pub fn choices(label: &str) -> &'static [&'static str] {
         "factor" => &["corrected", "in_plane"],
         "kind" => &["crystal", "powder"],
         "model" => &["sabine", "empirical", "anisotropic"],
+        "stacking" => &["a", "b", "c"],
         "pulse" => &["back_to_back", "ikeda_carpenter", "crossover"],
         "interpolation" => &["linear", "spline"],
         "law" => &[
