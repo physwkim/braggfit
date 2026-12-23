@@ -4148,11 +4148,15 @@ mod tests {
             ("sigma0", 5.0),
             ("sigma1", 25.0),
             ("sigma2", 1.0),
+            ("sigmaQ", 3.0),
             ("gamma0", 1.0),
             ("gamma1", 2.0),
             ("gamma2", 0.3),
         ] {
             set(&format!("pattern/{name}"), value);
+        }
+        if pulse == PulseShape::BackToBack {
+            set("pattern/betaQ", 0.02);
         }
         if pulse == PulseShape::Crossover {
             set("pattern/zero_e", 7.0);

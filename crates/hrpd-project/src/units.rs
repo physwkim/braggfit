@@ -114,6 +114,7 @@ fn of_line(name: &str, axis: Axis) -> Option<&'static str> {
             "sigma0" => "us^2",
             "sigma1" => "us^2/angstrom^2",
             "sigma2" => "us^2/angstrom^4",
+            "sigmaQ" => "us^2 angstrom^2",
             "gamma0" => "us",
             "gamma1" => "us/angstrom",
             "gamma2" => "us/angstrom^2",

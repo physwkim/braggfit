@@ -825,6 +825,14 @@ fn can_still_be_read(version: u32) {
             r#""centre":[0.375,0.2,0.4],"angles":[40.5,"#,
             1,
         );
+    // The earlier versions had no such widths of a pulse: they are added as fixed zeros.
+    let mut new = new;
+    if version < 28 {
+        for name in ["pattern/sigmaQ", "pattern/betaQ", "two/sigmaQ", "two/betaQ"] {
+            let zero = format!(r#""{name}":{{"value":0.0,"state":"fixed"}},"#);
+            new = new.replace(&zero, "");
+        }
+    }
     assert!(old == new, "the format has changed since version {version}");
 }
 
@@ -870,6 +878,7 @@ versions! {
     version_25 25
     version_26 26
     version_27 27
+    version_28 28
 }
 
 #[test]

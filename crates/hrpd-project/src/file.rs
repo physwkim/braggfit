@@ -24,7 +24,7 @@ use crate::nexus::{self, Data, Group};
 use crate::{Author, Fit, Origin, ProjectError, Snapshot, container, results};
 
 /// Of the files this version writes. It has to grow with every change of what they hold.
-pub const VERSION: u32 = 27;
+pub const VERSION: u32 = 28;
 const FORMAT: &str = "hrpd-project";
 
 /// What a file of any version starts with.
@@ -449,8 +449,16 @@ fn build(mut saved: Saved) -> Result<Vec<Arc<Snapshot>>, String> {
         return Err(format!("experiment {index} is missing"));
     }
     let mut history = Vec::new();
-    for (revision, saved) in saved.history.into_iter().enumerate() {
-        let (experiment, cuts, needed) = at(&experiments, saved.experiment, "experiment")?;
+    for (revision, mut snapshot) in saved.history.into_iter().enumerate() {
+        let (experiment, cuts, needed) = at(&experiments, snapshot.experiment, "experiment")?;
+        if saved.format_version < 28 {
+            let since = |name: &str| name.ends_with("/sigmaQ") || name.ends_with("/betaQ");
+            for (name, param) in needed.iter().filter(|(name, _)| since(name)) {
+                let params = &mut snapshot.params;
+                params.entry(name.clone()).or_insert_with(|| param.clone());
+            }
+        }
+        let saved = snapshot;
         if let Some(name) = needed.keys().find(|name| !saved.params.contains_key(*name)) {
             return Err(format!("revision {revision} has no {name}"));
         }

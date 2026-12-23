@@ -28,7 +28,8 @@ pub(crate) const FALL: f64 = 12.0;
 #[serde(rename_all = "snake_case")]
 pub enum PulseShape {
     /// Back-to-back exponentials, Von Dreele, Jorgensen & Windsor, J. Appl. Cryst. 15 (1982) 581:
-    /// rise α = alpha0 + alpha1/d, fall β = beta0 + beta1/d⁴.
+    /// rise α = alpha0 + alpha1/d, fall β = beta0 + beta1/d⁴ + betaQ/d². The last term as in
+    /// FullProf, whose manual gives none for its alphQ.
     BackToBack,
     /// Ikeda & Carpenter, Nucl. Instrum. Methods A 239 (1985) 536: 1/α = alpha0 + alpha1 λ,
     /// 1/β = beta0 (µs), slow share R = exp(-81.799/(kappa λ²)).
@@ -69,8 +70,9 @@ pub enum BeamAbsorption {
 /// then times (µs), and the only one of [`Setup::lines`] is not used.
 ///
 /// Position t = zero + difC d + difA d² + difB/d; Gaussian variance sigma0 + sigma1 d² +
-/// sigma2 d⁴ (µs²) and Lorentzian FWHM gamma0 + gamma1 d + gamma2 d² (µs), to which size and
-/// strain add Δt = difC Δd; all these under `pattern/`.
+/// sigma2 d⁴ + sigmaQ/d² (µs²; the last of Huq et al., J. Appl. Cryst. 52 (2019) 1189, eq. (7))
+/// and Lorentzian FWHM gamma0 + gamma1 d + gamma2 d² (µs), to which size and strain add
+/// Δt = difC Δd; all these under `pattern/`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimeOfFlight {
     /// Scattering angle of the bank (degrees).
@@ -316,8 +318,8 @@ pub struct Bank {
 /// Positions among the parameters: the time, the variance, the Lorentzian width, then those of
 /// the pulse, then those of the absorption.
 const SIGMA: usize = 4;
-const GAMMA: usize = 7;
-const PULSE: usize = 10;
+const GAMMA: usize = 8;
+const PULSE: usize = 11;
 
 impl Bank {
     /// # Errors
@@ -478,6 +480,7 @@ impl Bank {
                 ("alpha1", 1.0),
                 ("beta0", 0.03),
                 ("beta1", 0.01),
+                ("betaQ", 0.0),
             ]),
             PulseShape::IkedaCarpenter => {
                 let mut all = named(&[
@@ -577,6 +580,7 @@ impl Term for Bank {
             Parameter::new("pattern/sigma0", 0.0),
             Parameter::new("pattern/sigma1", sigma1),
             Parameter::new("pattern/sigma2", 0.0),
+            Parameter::new("pattern/sigmaQ", 0.0),
             Parameter::new("pattern/gamma0", 0.0),
             Parameter::new("pattern/gamma1", 0.0),
             Parameter::new("pattern/gamma2", 0.0),
@@ -631,11 +635,11 @@ impl Term for Bank {
             let d = low * (high / low).powf(f64::from(i) / f64::from(INTERVALS));
             let square = d * d;
             add(
-                "Gaussian variance (sigma0, sigma1, sigma2)",
+                "Gaussian variance (sigma0, sigma1, sigma2, sigmaQ)",
                 d,
                 1.0e-9,
                 SIGMA,
-                &[1.0, square, square * square],
+                &[1.0, square, square * square, 1.0 / square],
             );
             add(
                 "Lorentzian width (gamma0, gamma1, gamma2)",
@@ -650,8 +654,8 @@ impl Term for Bank {
             match self.spec.pulse {
                 PulseShape::BackToBack => {
                     add(rate, d, 0.0, PULSE, &[1.0, 1.0 / d]);
-                    let fall = "rate of fall (beta0, beta1)";
-                    add(fall, d, 0.0, PULSE + 2, &[1.0, d.powi(-4)]);
+                    let fall = "rate of fall (beta0, beta1, betaQ)";
+                    add(fall, d, 0.0, PULSE + 2, &[1.0, d.powi(-4), d.powi(-2)]);
                 }
                 PulseShape::IkedaCarpenter => {
                     add(rate, d, 0.0, PULSE, &[1.0, self.wavelength(d)]);
@@ -694,9 +698,9 @@ impl Term for Bank {
 
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
         let d = self.spacing(ray);
-        let sum = |first: usize, factors: [f64; 3], powers: [f64; 3]| {
+        let sum = |first: usize, factors: &[f64], powers: &[f64]| {
             let mut effect = Effect::constant(0.0, values.len());
-            for (i, factor) in factors.into_iter().enumerate() {
+            for (i, &factor) in factors.iter().enumerate() {
                 let part = values[first + i] * factor;
                 effect.value += part;
                 effect.by_wavelength += powers[i] * part;
@@ -705,8 +709,12 @@ impl Term for Bank {
             effect.not_negative(1.0e-9)
         };
         Some(Widths {
-            variance: sum(SIGMA, [1.0, d * d, d.powi(4)], [0.0, 2.0, 4.0]),
-            lorentzian: sum(GAMMA, [1.0, d, d * d], [0.0, 1.0, 2.0]),
+            variance: sum(
+                SIGMA,
+                &[1.0, d * d, d.powi(4), d.powi(-2)],
+                &[0.0, 2.0, 4.0, -2.0],
+            ),
+            lorentzian: sum(GAMMA, &[1.0, d, d * d], &[0.0, 1.0, 2.0]),
         })
     }
 
@@ -714,9 +722,9 @@ impl Term for Bank {
         let d = self.spacing(ray);
         let own = &values[PULSE..];
         // From a sum over consecutive parameters.
-        let linear = |first: usize, factors: [f64; 2], powers: [f64; 2]| {
+        let linear = |first: usize, factors: &[f64], powers: &[f64]| {
             let mut effect = Effect::constant(0.0, values.len());
-            for i in 0..2 {
+            for i in 0..factors.len() {
                 let part = own[first + i] * factors[i];
                 effect.value += part;
                 effect.by_wavelength += powers[i] * part;
@@ -727,8 +735,8 @@ impl Term for Bank {
         let none = Effect::constant(0.0, values.len());
         Some(match self.spec.pulse {
             PulseShape::BackToBack => Tails {
-                rise: linear(0, [1.0, 1.0 / d], [0.0, -1.0]),
-                fall: linear(2, [1.0, d.powi(-4)], [0.0, -4.0]),
+                rise: linear(0, &[1.0, 1.0 / d], &[0.0, -1.0]),
+                fall: linear(2, &[1.0, d.powi(-4), d.powi(-2)], &[0.0, -4.0, -2.0]),
                 share: none,
             },
             PulseShape::IkedaCarpenter => {
@@ -743,7 +751,7 @@ impl Term for Bank {
                 share.by_wavelength = 2.0 * exponent * share.value;
                 share.by_parameters[PULSE + 3] = exponent / kappa * share.value;
                 Tails {
-                    rise: linear(0, [1.0, ray.line.wavelength], [0.0, 1.0]).inverse(),
+                    rise: linear(0, &[1.0, ray.line.wavelength], &[0.0, 1.0]).inverse(),
                     fall,
                     share,
                 }
@@ -759,8 +767,8 @@ impl Term for Bank {
                 rest.value += 1.0;
                 let all = 0..values.len();
                 let mean = |first: usize| {
-                    let cold = linear(first + 2, [1.0, -1.0 / d], [0.0, -1.0]);
-                    let mut time = linear(first, [1.0, d], [0.0, 1.0]).times(&mix, &all);
+                    let cold = linear(first + 2, &[1.0, -1.0 / d], &[0.0, -1.0]);
+                    let mut time = linear(first, &[1.0, d], &[0.0, 1.0]).times(&mix, &all);
                     time.add(&cold.times(&rest, &all), &all);
                     time.inverse()
                 };

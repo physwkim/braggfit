@@ -503,11 +503,11 @@ spectrum = { file = "vanadium.dat" }          # of data not divided by it; or { 
 absorption = { cylinder = { mu_r = 0.0, per_angstrom = 0.16 } }   # or plate, exponential
 ```
 
-The time is zero + difC d + difA d² + difB/d, the Gaussian variance sigma0 + sigma1 d² + sigma2 d⁴ and the Lorentzian
-FWHM gamma0 + gamma1 d + gamma2 d², all under `pattern/`. The pulse rises with alpha0 + alpha1/d and falls with
-beta0 + beta1/d⁴ (back to back), or has the alpha0, alpha1, beta0 and kappa of Ikeda and Carpenter; `crossover` has a
-second set for epithermal neutrons, whose names end in `_e`. Start with sigma1 and the rates near those of the
-instrument: a peak below a third of a bin is refused. GSAS files of times are not read.
+The time is zero + difC d + difA d² + difB/d, the Gaussian variance sigma0 + sigma1 d² + sigma2 d⁴ + sigmaQ/d² and the
+Lorentzian FWHM gamma0 + gamma1 d + gamma2 d², all under `pattern/`. The pulse rises with alpha0 + alpha1/d and falls
+with beta0 + beta1/d⁴ + betaQ/d² (back to back), or has the alpha0, alpha1, beta0 and kappa of Ikeda and Carpenter;
+`crossover` has a second set for epithermal neutrons, whose names end in `_e`. Start with sigma1 and the rates near
+those of the instrument: a peak below a third of a bin is refused. GSAS files of times are not read.
 
 White X-rays with a detector that measures energies at a fixed angle have energies (keV) in place of angles
 (`load_energies` in a project):
