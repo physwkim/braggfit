@@ -120,13 +120,14 @@ fn middle(points: impl ExactSizeIterator<Item = Vector>) -> Vector {
 
 /// The faces of the convex hull, each with its corners in turn round it.
 fn faces(points: &[Vector]) -> Vec<Vec<usize>> {
-    let mut all: Vec<Vec<usize>> = Vec::new();
+    let mut planes: Vec<Vec<usize>> = Vec::new();
+    let mut all = Vec::new();
     let count = points.len();
     for i in 0..count {
         for j in i + 1..count {
             for k in j + 1..count {
-                let known = |face: &Vec<usize>| [i, j, k].iter().all(|own| face.contains(own));
-                if all.iter().any(known) {
+                let known = |plane: &Vec<usize>| [i, j, k].iter().all(|own| plane.contains(own));
+                if planes.iter().any(known) {
                     continue;
                 }
                 let normal = cross(minus(points[j], points[i]), minus(points[k], points[i]));
@@ -142,7 +143,9 @@ fn faces(points: &[Vector]) -> Vec<Vec<usize>> {
                     continue;
                 }
                 let within = (0..count).filter(|&p| height(&points[p]).abs() <= FLAT);
-                all.push(round(points, within.collect(), normal));
+                let within: Vec<usize> = within.collect();
+                all.push(round(points, within.clone(), normal));
+                planes.push(within);
             }
         }
     }
@@ -152,7 +155,9 @@ fn faces(points: &[Vector]) -> Vec<Vec<usize>> {
 /// The corners of a flat face in turn, without those inside it or on its edges.
 fn round(points: &[Vector], mut face: Vec<usize>, normal: Vector) -> Vec<usize> {
     let centre = middle(face.iter().map(|&p| points[p]));
-    let first = minus(points[face[0]], centre);
+    let from = face.iter().map(|&p| minus(points[p], centre));
+    let first = from.max_by(|a, b| dot(*a, *a).total_cmp(&dot(*b, *b)));
+    let first = first.expect("a face has corners");
     let second = cross(normal, first);
     let size = dot(normal, normal).sqrt();
     let angle = |p: usize| {
@@ -498,13 +503,16 @@ mod tests {
         let mut points: Vec<Vector> = (0..8)
             .map(|n| [n & 1, n >> 1 & 1, n >> 2].map(f64::from))
             .collect();
+        let flat = points[..4].to_vec();
         points.extend([[0.5, 0.5, 0.0], [0.5, 0.0, 0.0], [0.4, 0.5, 0.6]]);
-        let faces = faces(&points);
-        assert_eq!(faces.len(), 6);
-        assert!(faces.iter().all(|face| face.len() == 4), "{faces:?}");
-        close(enclosed(&points, &faces).0, 1.0);
-        let flat = &points[..4];
-        assert!(super::faces(flat).is_empty());
+        for _ in 0..points.len() {
+            points.rotate_left(1);
+            let faces = faces(&points);
+            assert_eq!(faces.len(), 6);
+            assert!(faces.iter().all(|face| face.len() == 4), "{faces:?}");
+            close(enclosed(&points, &faces).0, 1.0);
+        }
+        assert!(faces(&flat).is_empty());
     }
 
     #[test]
