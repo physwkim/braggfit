@@ -23,6 +23,8 @@ const SCREW: [&str; 9] = [
 ];
 /// Where the point on the z axis of a body is, beyond all its atoms.
 const FAR: f64 = 1000.0;
+/// Å; coordinates have five decimals.
+const ROUNDING: f64 = 1.0e-5;
 
 /// Where the bodies put an atom.
 #[derive(Clone, Copy)]
@@ -479,6 +481,18 @@ impl Builder<'_, '_> {
             self.refine(format!("{name}/{label}/torsion"), own[1], unit);
             return;
         }
+        // With x and y in a fixed ratio the atom may stay on a mirror, which each alone would leave.
+        if let Some(gain) = self.straight(&own) {
+            let across = values[0].hypot(values[1]);
+            let phi = values[1].atan2(values[0]).to_degrees();
+            shape.push(label, place, &[across, 90.0, -phi], &[foot, up, side]);
+            self.refine(
+                format!("{name}/{label}/distance"),
+                own[0],
+                Unit::scale(gain),
+            );
+            return;
+        }
         // A distance along x and then one along y, with a far point to hold the direction of x.
         let [x, y, _] = values;
         let (far, corner) = (foot + 1, foot + 2);
@@ -491,6 +505,17 @@ impl Builder<'_, '_> {
             Unit::scale(1.0),
         );
         self.refine(format!("{name}/{label}/distance"), own[1], Unit::scale(1.0));
+    }
+
+    /// The distance from the z axis over x, where x and y move as one number in their own ratio.
+    fn straight(&self, own: &[Param; 3]) -> Option<f64> {
+        let [x, y] = [own[0], own[1]].map(|p| p.item.value.get());
+        let [by_x, by_y] = [own[0], own[1]].map(|p| p.item.multiplier());
+        let number = own[0].item.parameter();
+        let as_one = number != 0
+            && number == own[1].item.parameter()
+            && (by_y * x - by_x * y).abs() <= ROUNDING * (by_x.abs() + by_y.abs());
+        (as_one && x != 0.0).then(|| x.hypot(y) / x)
     }
 
     /// The atoms as a Z-matrix about three points on the axes of the body.
