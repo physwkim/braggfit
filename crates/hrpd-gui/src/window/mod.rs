@@ -411,7 +411,8 @@ impl App {
                     }
                 }
                 (Subject::Form | Subject::Window, Ok(done)) => {
-                    if done.opened {
+                    if let Some(form) = done.opened {
+                        self.search.form = *form;
                         self.edits.clear();
                         self.notes.clear();
                         self.history = history::History::default();

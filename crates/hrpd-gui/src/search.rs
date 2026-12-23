@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use hrpd_engine::{Body, Experiment, IntensityList, Params, Phase, State};
+use hrpd_engine::{Body, Experiment, IntensityList, Member, Params, Phase, State};
 use hrpd_mcp::search::positions;
 use hrpd_project::search::Candidate;
 use hrpd_project::{Command, Origin, Search, Snapshot, Solved};
@@ -45,6 +45,33 @@ impl Near {
             atoms: Default::default(),
             least: String::new(),
             sigma: "0.1".into(),
+        }
+    }
+
+    fn from(contact: Contact) -> Self {
+        match contact {
+            Contact::Nearest {
+                atom,
+                to,
+                number,
+                distance,
+                sigma,
+            } => Self::Nearest {
+                atom,
+                number: number.to_string(),
+                to: to.join(" "),
+                distance: distance.to_string(),
+                sigma: sigma.to_string(),
+            },
+            Contact::Apart {
+                atoms,
+                least,
+                sigma,
+            } => Self::Apart {
+                atoms,
+                least: least.to_string(),
+                sigma: sigma.to_string(),
+            },
         }
     }
 
@@ -112,6 +139,8 @@ pub struct Form {
     pub same_within: String,
     pub overlap_within: String,
     pub overlap_error: String,
+    /// Those of the input, in place of the rigid bodies of the model.
+    pub bodies: Option<Vec<Body>>,
     /// Bodies of the model whose atoms are searched one by one.
     pub apart: BTreeSet<String>,
     /// Limits by name of a position.
@@ -137,6 +166,7 @@ impl Default for Form {
             same_within: options.same_within.to_string(),
             overlap_within: overlap.within.to_string(),
             overlap_error: overlap.error.to_string(),
+            bodies: None,
             apart: BTreeSet::new(),
             limits: BTreeMap::new(),
             fixed: BTreeSet::new(),
@@ -146,6 +176,61 @@ impl Default for Form {
 }
 
 impl Form {
+    /// `search` as if it had been typed, and what it names that is not in the model.
+    pub fn of(search: Search, snapshot: &Snapshot) -> (Self, Vec<String>) {
+        let experiment = &snapshot.experiment;
+        let (options, overlap) = (search.options, search.overlap);
+        let has = |member: &&Member| {
+            let mut phases = member.setup.phases.iter();
+            (search.phase.as_ref()).is_none_or(|name| phases.any(|phase| phase.name == *name))
+        };
+        let of_phase = || experiment.patterns.iter().find(has);
+        let own = |member: &Member| member.name.clone();
+        let pattern = search.pattern.clone().or_else(|| of_phase().map(own));
+        let mut form = Self {
+            phase: search.phase.clone().unwrap_or_default(),
+            pattern: pattern.unwrap_or_default(),
+            list: search.intensities,
+            runs: options.runs.to_string(),
+            cycles: options.cycles.to_string(),
+            seed: options.seed.to_string(),
+            threads: options.threads.to_string(),
+            cooling: options.cooling.to_string(),
+            temperatures: options.temperatures.to_string(),
+            contact_weight: options.contact_weight.to_string(),
+            same_within: options.same_within.to_string(),
+            overlap_within: overlap.within.to_string(),
+            overlap_error: overlap.error.to_string(),
+            bodies: search.bodies,
+            apart: BTreeSet::new(),
+            limits: (search.limits.into_iter())
+                .map(|(name, [low, high])| (name, format!("{low} to {high}")))
+                .collect(),
+            fixed: search.fixed.into_iter().collect(),
+            contacts: search.contacts.into_iter().map(Near::from).collect(),
+        };
+        form.follow(experiment);
+        let asked = [
+            ("pattern", search.pattern, &form.pattern),
+            ("phase", search.phase, &form.phase),
+        ];
+        let mut notes = Vec::new();
+        for (what, asked, taken) in asked {
+            if let Some(asked) = asked.filter(|asked| asked != taken) {
+                notes.push(format!("[search]: no {what} is named {asked}"));
+            }
+        }
+        match form.positions(snapshot) {
+            Err(reason) => notes.push(format!("[search]: {reason}")),
+            Ok(known) => notes.extend(
+                (form.limits.keys().chain(&form.fixed))
+                    .filter(|name| !known.contains_key(*name))
+                    .map(|name| format!("[search]: {name} is not a position of the phase")),
+            ),
+        }
+        (form, notes)
+    }
+
     /// Takes the first pattern and phase in the place of what there is not.
     pub fn follow(&mut self, experiment: &Experiment) {
         let patterns = &experiment.patterns;
@@ -176,6 +261,9 @@ impl Form {
     }
 
     fn bodies(&self, experiment: &Experiment) -> Vec<Body> {
+        if let Some(bodies) = &self.bodies {
+            return bodies.clone();
+        }
         let kept = |body: &&Body| body.phase != self.phase || !self.apart.contains(&body.name);
         experiment.bodies.iter().filter(kept).cloned().collect()
     }
@@ -239,7 +327,7 @@ impl Form {
             phase: Some(self.phase.clone()),
             pattern: Some(self.pattern.clone()),
             intensities: self.list.clone(),
-            bodies: (bodies.len() < experiment.bodies.len()).then_some(bodies),
+            bodies: (bodies != experiment.bodies).then_some(bodies),
             limits: limits.collect::<Result<_, String>>()?,
             fixed: self.fixed.iter().filter(|n| known(n)).cloned().collect(),
             contacts: (self.contacts.iter())
@@ -546,6 +634,61 @@ mod tests {
         form.apart.insert("so4".into());
         assert_eq!(form.positions(&snapshot).unwrap().len(), 18);
         assert_eq!(form.read(&snapshot).unwrap().bodies, Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_search_that_fills_the_form_is_asked_for_again() {
+        let snapshot = example();
+        let body = snapshot.experiment.bodies[0].clone();
+        let search = Search {
+            phase: Some("sulfate".into()),
+            pattern: Some("pattern".into()),
+            intensities: Some("a list.int".into()),
+            bodies: Some(vec![Body {
+                centre: [0.25, 0.0, 0.0],
+                ..body
+            }]),
+            limits: [("sulfate/so4/theta".to_owned(), [0.0, 90.5])].into(),
+            fixed: vec!["sulfate/Pb/x".into()],
+            contacts: vec![
+                Contact::Nearest {
+                    atom: "S".into(),
+                    to: vec!["O1".into(), "O2".into()],
+                    number: 4,
+                    distance: 1.47,
+                    sigma: 0.05,
+                },
+                Contact::Apart {
+                    atoms: ["Pb".into(), "S".into()],
+                    least: 3.1,
+                    sigma: 0.2,
+                },
+            ],
+            overlap: Overlap {
+                within: 0.6,
+                error: 0.04,
+            },
+            options: Options {
+                seed: 7,
+                runs: 3,
+                threads: 2,
+                cycles: 50,
+                cooling: 0.9,
+                temperatures: 60,
+                contact_weight: 0.1,
+                same_within: 0.4,
+            },
+        };
+        let (form, notes) = Form::of(search.clone(), &snapshot);
+        assert_eq!(form.read(&snapshot).unwrap(), search);
+        assert_eq!(notes, Vec::<String>::new());
+
+        let other = Search {
+            phase: Some("sulphate".into()),
+            ..search
+        };
+        let (_, notes) = Form::of(other, &snapshot);
+        assert_eq!(notes, ["[search]: no phase is named sulphate"]);
     }
 
     #[test]

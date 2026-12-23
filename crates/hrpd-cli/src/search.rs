@@ -1,10 +1,10 @@
 //! `hrpd search`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use hrpd_cli::input::{Error, Input};
-use hrpd_cli::open;
+use hrpd_cli::{folder, open, search_of};
 use hrpd_project::search::Found;
 use hrpd_project::{Command as Request, End, Method, Project, Reply, Search};
 
@@ -29,26 +29,19 @@ pub struct Args {
     take: usize,
 }
 
-fn folder(path: &Path) -> &Path {
-    path.parent().unwrap_or_else(|| Path::new("."))
-}
-
 /// The project, whether it has a pattern of its own, and what to search.
 fn begin(args: &Args) -> Result<(Option<Input>, Project, bool, Search), Error> {
     let settings = |own: Option<Search>| -> Result<Search, Error> {
-        let (mut search, folder) = match &args.settings {
-            None => (own.unwrap_or_default(), folder(&args.input)),
+        let mut search = match &args.settings {
+            None => search_of(&args.input, own.unwrap_or_default()),
             Some(path) => {
                 let of_file =
                     |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
                 let text = std::fs::read_to_string(path).map_err(|error| of_file(&error))?;
                 let search = toml::from_str(&text).map_err(|error| of_file(&error))?;
-                (search, folder(path))
+                search_of(path, search)
             }
         };
-        if let Some(list) = &mut search.intensities {
-            *list = folder.join(&*list);
-        }
         search.options.runs = args.runs.unwrap_or(search.options.runs);
         search.options.seed = args.seed.unwrap_or(search.options.seed);
         Ok(search)

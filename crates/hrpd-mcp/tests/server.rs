@@ -74,8 +74,11 @@ impl Place {
         let folders = Folders::new(&root.join("project"), None).unwrap();
         let reader = |path: &Path| {
             let project = Project::open(path).map_err(|error| error.to_string())?;
-            let stages = Vec::new();
-            Ok(Opened { project, stages })
+            Ok(Opened {
+                project,
+                stages: Vec::new(),
+                search: None,
+            })
         };
         Self::serving(root, Server::new(project, folders, Arc::new(reader)))
     }
@@ -2231,6 +2234,41 @@ fn example(name: &str) -> Place {
 }
 
 #[test]
+fn the_search_of_an_input_is_given_to_the_tool() {
+    let place = example("search-asked");
+    let folder = place.root.join("project");
+    std::fs::write(folder.join("few.int"), few()).unwrap();
+    let input = folder.join("search.toml");
+    let text = std::fs::read_to_string(&input).unwrap();
+    let asked = "intensities = \"few.int\"\nfixed = [\"sulfate/Pb/x\"]\n\
+                 limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\noverlap = { error = 0.05 }\n\
+                 options = { runs = 1, cycles = 1, temperatures = 2, seed = 4 }\n\
+                 [[search.bodies]]\nname = \"own\"\nphase = \"sulfate\"\natoms = [\"S\", \"O1\"]\n\
+                 internal = { cartesian = [[0, 0, 0], [0, 0, 1.48]] }\ncentre = [0.1, 0.2, 0.3]\n\
+                 angles = [0, 0, 0]\n";
+    std::fs::write(&input, text.replace("options = { runs = 10 }", asked)).unwrap();
+    let client = place.client();
+    let opened = json!({ "path": "search.toml" });
+    let opened = client.call("open_project", opened).unwrap();
+    let mut search = opened["search"].clone();
+    for (name, value) in [
+        ("fixed", json!(["sulfate/Pb/x"])),
+        ("limits", json!({ "sulfate/Pb/z": [0.1, 0.6] })),
+        ("overlap_error", json!(0.05)),
+        ("seed", json!(4)),
+    ] {
+        assert_eq!(search[name], value, "{search}");
+    }
+    search["base_revision"] = opened["revision"].clone();
+    let job = client.call("search", search).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let ended = client.until(job, |status| status["state"] != "running");
+    assert_eq!(ended["intensities"], 20, "{ended}");
+    assert_eq!(ended["run_count"], 1);
+}
+
+#[test]
 fn the_example_is_solved_and_refined_with_the_tools() {
     let place = example("search");
     let client = place.client();
@@ -2257,7 +2295,11 @@ fn the_example_is_solved_and_refined_with_the_tools() {
         started["job"].as_u64().unwrap()
     };
     let apart = json!([{ "apart": { "atoms": ["Pb", "Pb"], "least": 3.5, "sigma": 0.1 } }]);
-    let job = begin(json!({ "base_revision": base, "runs": 2, "contacts": apart }));
+    assert_eq!(opened["search"], json!({ "contacts": apart }));
+    let mut search = opened["search"].clone();
+    search["base_revision"] = json!(base);
+    search["runs"] = json!(2);
+    let job = begin(search);
     let early = json!({ "base_revision": base, "job": job });
     let early = client.raw("take_solution", early).unwrap_err();
     assert!(early.contains("still running"), "{early}");

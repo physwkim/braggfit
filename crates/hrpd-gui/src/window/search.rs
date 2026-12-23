@@ -210,7 +210,22 @@ impl Search {
 
         heading(ui, "Positions");
         let bodies = &snapshot.experiment.bodies;
-        for body in bodies.iter().filter(|body| body.phase == form.phase) {
+        if let Some(own) = &form.bodies {
+            let names: Vec<&str> = own.iter().map(|body| body.name.as_str()).collect();
+            let text = match names.is_empty() {
+                true => "every atom is moved for itself, as the input file says".into(),
+                false => format!("rigid bodies of the input file: {}", names.join(", ")),
+            };
+            ui.label(text);
+            if ui.button("Use the rigid bodies of the model").clicked() {
+                form.bodies = None;
+            }
+        }
+        let own = form.bodies.is_some();
+        for body in bodies
+            .iter()
+            .filter(|body| !own && body.phase == form.phase)
+        {
             let mut whole = !form.apart.contains(&body.name);
             let label = format!("move {} as one rigid body", body.name);
             if ui.checkbox(&mut whole, label).changed() {

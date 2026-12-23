@@ -104,6 +104,45 @@ fn pictures(screen: &mut Screen, name: &str) {
     screen.harness.run_steps(4);
 }
 
+/// With `[search]` replaced by one of few steps from a list beside the input.
+fn asking(name: &str, more: &str) -> PathBuf {
+    let input = example(name);
+    std::fs::write(input.with_file_name("few.int"), few()).unwrap();
+    let text = std::fs::read_to_string(&input).unwrap();
+    let options = "options = { runs = 1, cycles = 1, temperatures = 2 }";
+    let asked = format!("intensities = \"few.int\"\n{options}\n{more}");
+    std::fs::write(&input, text.replace("options = { runs = 10 }", &asked)).unwrap();
+    input
+}
+
+#[test]
+fn the_search_of_an_input_fills_the_form() {
+    let more = "bodies = []\nfixed = [\"sulfate/Pb/x\", \"sulfate/Pn/y\"]\n\
+                limits = { \"sulfate/Pb/z\" = [0.1, 0.6] }\n";
+    let input = asking("search-asked", more);
+    for size in SIZES {
+        let mut screen = Screen::opened("", &input, size);
+        let note = "[search]: sulfate/Pn/y is not a position of the phase";
+        screen.until("note", |s| s.sees(note));
+        screen.click("Search");
+        screen.settle();
+        screen.click("More about the search");
+        screen.until("the rest of the form", |s| s.sees("few.int"));
+        screen.harness.run_steps(20);
+        assert!(screen.sees("every atom is moved for itself, as the input file says"));
+        screen.picture("search-asked");
+        assert!(search(&mut screen).end.is_some());
+        assert!(screen.sees("20 intensities of the list"));
+
+        let saved = input.with_file_name("saved.json");
+        save(&hrpd_cli::open(&input).unwrap().1, &saved);
+        screen.pick(&saved);
+        screen.click("Open…");
+        screen.until("no list", |s| s.sees("the Le Bail fit of the pattern"));
+        assert!(!screen.sees("few.int"));
+    }
+}
+
 #[test]
 fn the_example_is_solved_and_refined_in_the_window() {
     let mut screen = Screen::opened("", &example("search"), SIZES[0]);
@@ -122,15 +161,18 @@ fn the_example_is_solved_and_refined_in_the_window() {
     screen.harness.run_steps(20);
     pictures(&mut screen, "search-more");
     screen.typed("runs of the search", "2");
+    // Its [search] has the first distance.
+    screen.reach("length of distance 1");
+    assert!(!screen.sees("length of distance 2"));
     screen.reach("Add a least distance");
     screen.click("Add a least distance");
     screen.harness.run_steps(3);
-    for list in ["atom of distance 1", "other atom of distance 1"] {
+    for list in ["atom of distance 2", "other atom of distance 2"] {
         screen.reach(list);
         screen.click(list);
-        screen.click("Pb");
+        screen.click("S");
     }
-    screen.typed("length of distance 1", "3.5");
+    screen.typed("length of distance 2", "3");
     pictures(&mut screen, "search-distance");
     screen.reach("More about the search");
     screen.click("More about the search");

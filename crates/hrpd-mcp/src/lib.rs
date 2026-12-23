@@ -35,6 +35,8 @@ pub struct Opened {
     pub project: Project,
     /// The parameters that each stage of the input frees, with their bounds.
     pub stages: Vec<Vec<(String, State)>>,
+    /// What the input asks of a search, with the full path of a list.
+    pub search: Option<hrpd_project::Search>,
 }
 
 /// Reads the input files of the program that runs the server.

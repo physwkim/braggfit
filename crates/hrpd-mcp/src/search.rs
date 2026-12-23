@@ -8,15 +8,16 @@ use hrpd_project::search::{Candidate, Found};
 use hrpd_project::{End, JobStatus, Snapshot, Solved};
 use hrpd_search::Contact;
 use rmcp::schemars::{self, JsonSchema};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::folders::Folders;
 use crate::view::{Factors, bodies};
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Search {
+    #[serde(skip_serializing)]
     pub base_revision: u64,
     /// Not needed when there is only one.
     phase: Option<String>,
@@ -64,7 +65,7 @@ pub struct Search {
     overlap_error: Option<f64>,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Near {
     /// The `number` nearest of the atoms `to` are at `distance` (Å) from `atom`.
@@ -112,6 +113,70 @@ impl From<Near> for Contact {
             },
         }
     }
+}
+
+impl From<Contact> for Near {
+    fn from(contact: Contact) -> Self {
+        match contact {
+            Contact::Nearest {
+                atom,
+                to,
+                number,
+                distance,
+                sigma,
+            } => Self::Nearest {
+                atom,
+                to,
+                number,
+                distance,
+                sigma,
+            },
+            Contact::Apart {
+                atoms,
+                least,
+                sigma,
+            } => Self::Apart {
+                atoms,
+                least,
+                sigma,
+            },
+        }
+    }
+}
+
+/// The arguments of the tool that ask for `search`, without `base_revision` and what is usual.
+pub fn arguments(search: hrpd_project::Search) -> Value {
+    fn unusual<T: PartialEq>(value: T, usual: T) -> Option<T> {
+        (value != usual).then_some(value)
+    }
+    let usual = hrpd_project::Search::default();
+    let (options, overlap) = (search.options, search.overlap);
+    let asked = Search {
+        base_revision: 0,
+        phase: search.phase,
+        pattern: search.pattern,
+        intensities: search.intensities,
+        bodies: (search.bodies).map(|bodies| bodies.iter().map(|body| json!(body)).collect()),
+        limits: search.limits,
+        fixed: search.fixed,
+        contacts: search.contacts.into_iter().map(Near::from).collect(),
+        runs: unusual(options.runs, usual.options.runs),
+        cycles: unusual(options.cycles, usual.options.cycles),
+        seed: unusual(options.seed, usual.options.seed),
+        threads: unusual(options.threads, usual.options.threads),
+        cooling: unusual(options.cooling, usual.options.cooling),
+        temperatures: unusual(options.temperatures, usual.options.temperatures),
+        contact_weight: unusual(options.contact_weight, usual.options.contact_weight),
+        same_within: unusual(options.same_within, usual.options.same_within),
+        overlap_within: unusual(overlap.within, usual.overlap.within),
+        overlap_error: unusual(overlap.error, usual.overlap.error),
+    };
+    let mut asked = json!(asked);
+    if let Value::Object(fields) = &mut asked {
+        let empty = [Value::Null, json!([]), json!({})];
+        fields.retain(|name, value| name == "bodies" && !value.is_null() || !empty.contains(value));
+    }
+    asked
 }
 
 fn put<T>(place: &mut T, asked: Option<T>) {

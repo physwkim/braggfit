@@ -756,6 +756,9 @@ struct Changed {
     /// Each stage as the changes to give to set_parameters before a refinement.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stages: Vec<Vec<Change>>,
+    /// What the input asks of a search, as the arguments of that tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search: Option<Value>,
     /// Positions of a solution, which no refinement moves until they are freed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     fixed: Vec<String>,
@@ -769,6 +772,7 @@ impl Changed {
             model: model(snapshot),
             together: Together::of(snapshot),
             stages: Vec::new(),
+            search: None,
             fixed: Vec::new(),
         }
     }
@@ -850,6 +854,7 @@ impl Server {
         answer(&Changed {
             notes: read.notes,
             stages: open_stages(&read.opened),
+            search: read.opened.search.map(search::arguments),
             ..Changed::of(&read.placed)
         })
     }
@@ -968,7 +973,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Open a saved project (.json) or an input file of hrpd (.toml). The stages it returns are the changes for set_parameters before each refinement of a staged fit."
+        description = "Open a saved project (.json) or an input file of hrpd (.toml). The stages it returns are the changes for set_parameters before each refinement of a staged fit; the `search` it returns are the arguments of the tool search that the input gives, base_revision aside."
     )]
     async fn open_project(
         &self,
@@ -982,6 +987,7 @@ impl Server {
             })?;
             answer(&Changed {
                 stages: open_stages(&opened),
+                search: opened.search.map(search::arguments),
                 ..Changed::of(&snapshot)
             })
         })

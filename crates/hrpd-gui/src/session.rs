@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use crate::edits::Edit;
 use crate::picture::Rows;
+use crate::search::Form;
 use crate::table::{self, Line, Row};
 
 /// How often a running job is looked at.
@@ -89,7 +90,8 @@ pub struct Done {
     pub words: Option<String>,
     /// Of an import, by line.
     pub notes: Vec<String>,
-    pub opened: bool,
+    /// The search that a file which was opened asks for.
+    pub opened: Option<Box<Form>>,
 }
 
 /// What the watcher last saw of the project.
@@ -712,8 +714,11 @@ impl Worker {
             self.place(|place| place.server = None);
             self.serve(port, token)?;
         }
+        let search = opened.search.unwrap_or_default();
+        let (form, notes) = Form::of(search, &opened.project.snapshot());
         Ok(Done {
-            opened: true,
+            opened: Some(Box::new(form)),
+            notes,
             ..said(format!("opened {}", path.display()))
         })
     }

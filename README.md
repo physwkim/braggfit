@@ -504,8 +504,8 @@ cell, the zero and the displacement comes along. The positions stay fixed until 
 `hrpd rietveld solved.json --stages FILE` takes a TOML file with only `[[stage]]`.
 
 Over MCP `search` starts it and `take_solution` takes a solution over. The stages are not run there: do that with `refine`
-first, else the intensities come from a profile that does not fit. The `[search]` of an input is not read there either;
-give its fields to the tool.
+first, else the intensities come from a profile that does not fit. `open_project` returns the `[search]` of an input as the
+arguments for the tool, and in the window it fills the form. Both need an input with `[data]`.
 
 The solutions of a search are kept until the next search, so the second can be taken after the first was refined. A saved
 project does not have them: take over what you want to keep, `list_snapshots` and the tab History lead back to it.
