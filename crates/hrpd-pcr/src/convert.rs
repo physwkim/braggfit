@@ -1491,6 +1491,13 @@ fn structure(
         name,
         ..
     } = member;
+    let control = &phase.control;
+    let moments = matches!(control.item.jbt.abs(), 1 | 5 | 7 | 10);
+    if control.item.nvk != 0 && !moments {
+        let reason =
+            "the satellites of a phase without moments; only a magnetic structure has them";
+        log.drop(control.line, "Nvk", reason);
+    }
     let symbol = &phase.space_group;
     let wave = phase.superspace.as_ref();
     let average = match wave.map(|wave| superspace::average(wave, &symbol.item)) {

@@ -918,7 +918,11 @@ fn supported(row: &Row, control: &PhaseControl) -> Result<()> {
     }
     let moments = matches!(control.jbt.abs(), 1 | 5 | 7 | 10);
     if control.isy.abs() == 2 && !moments {
-        return Err(row.issue("Isy", format!("{} belongs to magnetic phases", control.isy)));
+        let reason = format!(
+            "{}: this group without moments is not supported",
+            control.isy
+        );
+        return Err(row.issue("Isy", reason));
     }
     if control.jbt.abs() == 7 && control.isy != 2 {
         let reason = format!("{}: a phase in superspace has 2", control.isy);

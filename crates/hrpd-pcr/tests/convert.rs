@@ -1061,6 +1061,19 @@ fn a_term_of_one_pattern_has_no_effect_in_the_other() {
 }
 
 #[test]
+fn satellites_of_a_phase_without_moments_are_named() {
+    let end = "   161.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\n";
+    let text = with(SINGLE, HEXAGONAL, "0.000   1   7   0\nP 63 m c");
+    let text = with(
+        &text,
+        end,
+        &format!("{end} 0.0 0.0 0.25\n 0.00 0.00 0.00\n"),
+    );
+    let refused = refusal(&text);
+    assert!(refused.contains("Nvk: the satellites"), "{refused}");
+}
+
+#[test]
 fn profile_matching_needs_no_atoms_and_has_no_scale() {
     let atoms = SINGLE.find("Zn      ZN").unwrap();
     let after = SINGLE.find(" 0.3000000E-03").unwrap();
