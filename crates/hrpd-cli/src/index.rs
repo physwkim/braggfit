@@ -39,7 +39,7 @@ pub struct Args {
     /// the widths.
     #[arg(long)]
     zero: Option<f64>,
-    /// The largest volume of a cell in Å³. Without it, it is found from the number of peaks.
+    /// The largest volume of a cell in Å³. Without it, it is found from where the peaks are densest.
     #[arg(long)]
     volume: Option<f64>,
     /// The least M(N) of a cell in the list.

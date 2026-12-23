@@ -38,9 +38,15 @@ fn line(place: f64, tolerance: f64) -> Line {
     }
 }
 
-/// Twenty lines with a scatter of 0.007°, one in ten of the reflections missing, and `foreign`
-/// lines of something else among them.
-fn lines((cell, lattice): Cell, zero: f64, foreign: usize, seed: u64) -> Vec<Line> {
+/// Twenty lines with a scatter of 0.007°, `foreign` lines of something else among them. `missing`
+/// is the share of the reflections that are not seen after so many lines.
+fn lines(
+    (cell, lattice): Cell,
+    zero: f64,
+    foreign: usize,
+    seed: u64,
+    missing: fn(usize) -> f64,
+) -> Vec<Line> {
     let mut scatter = Scatter(seed);
     let mut all = Vec::new();
     for h in -9..=9 {
@@ -56,7 +62,7 @@ fn lines((cell, lattice): Cell, zero: f64, foreign: usize, seed: u64) -> Vec<Lin
     all.dedup_by(|b, a| *b - *a < 1.0e-9);
     let mut found: Vec<[f64; 2]> = Vec::new();
     for q in all {
-        if scatter.next() < 0.1 {
+        if scatter.next() < missing(found.len()) {
             continue;
         }
         let place = 2.0 * (0.5 * WAVELENGTH * q.sqrt()).asin().to_degrees();
@@ -120,7 +126,7 @@ fn cells(system: System) -> [Cell; 2] {
 fn first(system: System, methods: &[Method], foreign: usize, zero: Option<f64>) {
     let shift = if zero == Some(0.0) { 0.0 } else { 0.05 };
     for (n, cell) in cells(system).into_iter().enumerate() {
-        let lines = lines(cell, shift, foreign, 20 + n as u64);
+        let lines = lines(cell, shift, foreign, 20 + n as u64, |_| 0.1);
         // Dichotomy alone takes minutes for all of the lower systems.
         let low = methods == [Method::Dichotomy] && system.size() > 2;
         let systems = if low {
@@ -213,9 +219,29 @@ fn dichotomy_alone_finds_a_triclinic_cell() {
 }
 
 #[test]
+fn the_largest_volume_holds_where_most_of_the_later_lines_are_missing() {
+    let few = |n| if n < 8 { 0.2 } else { 0.9 };
+    for (n, cell) in cells(System::Monoclinic).into_iter().enumerate() {
+        let lines = lines(cell, 0.0, 0, 40 + n as u64, few);
+        let options = Options {
+            systems: vec![System::Monoclinic],
+            ..Options::default()
+        };
+        let found = index(&lines, &options, 2, &mut |_| {}, &|| false).unwrap();
+        let best = found.first().expect("a cell is found");
+        assert!(
+            same_lattice((best.cell, best.lattice), cell, 5.0e-3),
+            "{:?} {:?} for {cell:?}",
+            best.cell,
+            best.lattice
+        );
+    }
+}
+
+#[test]
 fn a_search_is_told_of_and_stops() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let lines = lines(cells(System::Triclinic)[1], 0.05, 2, 21);
+    let lines = lines(cells(System::Triclinic)[1], 0.05, 2, 21, |_| 0.1);
     let stop = AtomicBool::new(false);
     let mut stages = Vec::new();
     let begun = std::time::Instant::now();
@@ -236,7 +262,7 @@ fn a_search_is_told_of_and_stops() {
 
 #[test]
 fn what_makes_no_sense_is_refused_in_words() {
-    let lines = lines(cells(System::Cubic)[0], 0.0, 0, 1);
+    let lines = lines(cells(System::Cubic)[0], 0.0, 0, 1, |_| 0.1);
     let refused = |lines: &[Line], options: Options| {
         let answer = index(lines, &options, 1, &mut |_| {}, &|| false);
         let IndexError(text) = answer.unwrap_err();

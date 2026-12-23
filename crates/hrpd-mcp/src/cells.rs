@@ -67,7 +67,7 @@ pub struct Index {
     /// The largest zero shift, in the unit of the axis; 0 for none, and found from the widths if
     /// left out.
     pub zero: Option<f64>,
-    /// The largest volume of a cell in Å³; found from the number of peaks if left out.
+    /// The largest volume of a cell in Å³; found from where the peaks are densest if left out.
     pub volume: Option<f64>,
     /// The least M(N) of a cell that is told, 5 if left out.
     pub merit: Option<f64>,

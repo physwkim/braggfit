@@ -63,7 +63,7 @@ pub struct Options {
     /// tolerance of a line if it is not given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zero: Option<f64>,
-    /// The largest volume in Å³; found from the number of lines if it is not given.
+    /// The largest volume in Å³; found from where the lines are densest if it is not given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<f64>,
     /// The least M(N) of a cell that is told.
@@ -258,17 +258,20 @@ impl Hunt<'_, '_> {
         }
     }
 
+    /// The volume at which the asymptotic number of places is that of the lines, where the lines
+    /// are densest: at higher angles more and more of them are weak or merged, and the last ones
+    /// say how far the data go, not how large the cell is.
+    fn even(&self, system: System) -> f64 {
+        let sphere = 4.0 / 3.0 * std::f64::consts::PI;
+        let counted = self.lines.iter().zip(1..).skip(Options::LEAST_LINES - 1);
+        counted
+            .map(|(line, n)| f64::from(n) * system.multiplicity() / (sphere * line.q.powf(1.5)))
+            .fold(0.0, f64::max)
+    }
+
     fn search(&mut self, method: Method, system: System, spare: usize) {
-        let last = self.lines[self.lines.len() - 1].q;
-        // The volume at which the asymptotic number of places is that of the lines.
-        let even = self.lines.len() as f64 * system.multiplicity()
-            / (4.0 / 3.0 * std::f64::consts::PI * last.powf(1.5));
-        let missing = match system {
-            System::Triclinic | System::Monoclinic => 2.5,
-            System::Orthorhombic => 3.0,
-            _ => 5.0,
-        };
-        let largest = even * missing * system.centred();
+        let even = self.even(system);
+        let largest = even / system.seen() * system.centred();
         let largest = self.options.volume.unwrap_or(largest);
         let largest = match self.cells.first() {
             Some(cell) if cell.rank >= GOOD && spare > cell.lines.len() - cell.explained => {

@@ -806,6 +806,8 @@ polarization = 0.95      # 0.5 for an unpolarized tube without monochromator
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
 Up to two of them may belong to another phase (`--impurities`), and the places may have a zero shift. Two methods look for
 themselves, trial of small indices and dichotomy of the cell edges; the second then only confirms a good cell of the first.
+The largest volume (`--volume`) comes from the stretch where the lines are densest, with at least 40 % of the places seen there in
+the triclinic and monoclinic systems, 33 % in the orthorhombic and 20 % in the others; give it where more are missing.
 The cells are ranked by de Wolff's M(N), less for constants that were free and for lines left over, and told with M, F of Smith and Snyder
 and the indices of every line. M above 10 with 20 lines is mostly right; a `NOTE` says when it is not, or when the next
 cell is about as good. Each cell is tried against the smaller ones that explain the same lines. Without a clear answer in the
