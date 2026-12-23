@@ -494,24 +494,34 @@ fn stepped(lines: &[Numbered], rows: usize) -> Result<Data, Issue> {
 fn headed_columns(lines: &[Numbered]) -> Result<Data, Issue> {
     let (header, body) = lines.split_at(COLUMNS_HEADER.min(lines.len()));
     let mut factors = [1.0, 1.0];
+    let mut step = None;
     if header
         .first()
         .is_some_and(|(_, t)| t.trim_start().starts_with("XYDATA"))
     {
-        for (number, text) in header {
+        for (_, text) in header {
             let Some(rest) = text.trim_start().strip_prefix("INTER") else {
                 continue;
             };
-            if let [x, y, interpolate, ..] = numbers(rest)[..] {
-                if interpolate == 1.0 {
-                    let reason = "data to be interpolated to a constant step are not supported";
-                    return Err(Issue::new(*number, "Interpol", reason));
-                }
+            let values = numbers(rest);
+            if let [x, y, interpolate, ..] = values[..] {
+                step = (values.get(3).copied()).filter(|_| interpolate != 0.0);
                 factors = [x, y].map(|f| if f == 0.0 { 1.0 } else { f });
             }
         }
     }
-    columns(body, factors)
+    let mut data = columns(body, factors)?;
+    let is_off = |step: f64| {
+        let first = data.two_theta.first().copied().unwrap_or_default();
+        let places = (0..).map(|i| first + step * f64::from(i));
+        (data.two_theta.iter().zip(places)).any(|(x, place)| (x - place).abs() > 0.1 * step)
+    };
+    if step.is_some_and(is_off) {
+        let remark = "the points stay as measured; the program would take heights at a constant \
+                      step for them, but calculate at the places in the file";
+        data.remarks.push(remark.into());
+    }
+    Ok(data)
 }
 
 fn is_bank(line: &Numbered) -> bool {

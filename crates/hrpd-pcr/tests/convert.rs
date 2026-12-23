@@ -1711,6 +1711,12 @@ fn data_formats() {
     let data = Data::parse(xy, 10).unwrap();
     assert_eq!(data.intensity, [50.0, 60.0]);
     assert_eq!(data.sigma, Some(vec![5.0, 6.0]));
+    assert!(data.remarks.is_empty());
+    let stepped = Data::parse(&xy.replace("10.0 0", "10.0 1 0.05"), 10).unwrap();
+    assert_eq!(stepped.intensity, data.intensity);
+    assert!(stepped.remarks[0].contains("as measured"));
+    let same = Data::parse(&xy.replace("10.0 0", "10.0 2 0.1"), 10).unwrap();
+    assert!(same.remarks.is_empty());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "0.9 6.0 0.6"), 10).is_err());
     assert!(Data::parse(&xy.replace("1.1 6.0 0.6", "1.1 6.0"), 10).is_err());
     assert!(Data::parse(xy, 9).unwrap_err().to_string().contains("Ins"));
