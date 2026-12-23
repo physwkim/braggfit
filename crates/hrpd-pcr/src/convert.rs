@@ -31,8 +31,8 @@ use phasesmith_workflows::{LatticeError, LatticeParameterization, SiteCoordinate
 
 use crate::data::Data;
 use crate::model::{
-    Atom, Background, Beta, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase, Point,
-    Symmetry,
+    Atom, Background, Beta, Coded, Contribution, Form, Microabsorption, Param, Pattern, Pcr, Phase,
+    Point, Symmetry,
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
@@ -1283,6 +1283,69 @@ fn background(
     keys
 }
 
+/// A corner of the background: `height` and, by its `share`, the height of the `next` point.
+struct Knot {
+    at: f64,
+    height: Param,
+    next: Param,
+    share: f64,
+}
+
+impl Knot {
+    fn new(at: f64, height: Param) -> Self {
+        Self {
+            at,
+            height,
+            next: height,
+            share: 0.0,
+        }
+    }
+}
+
+/// By calculations with the program it goes through the points as they are written and takes the
+/// line to the next once a position is reached. A point not beyond those before it thus makes a
+/// step at the farthest of them, down or up to the line from this point to the next.
+fn walk(points: &[Point]) -> Vec<Knot> {
+    const STEP: f64 = 1e-9;
+    let mut knots = vec![Knot::new(points[0].two_theta.get(), points[0].value)];
+    let mut is_behind = false;
+    for (i, point) in points.iter().enumerate().skip(1) {
+        let (at, farthest) = (point.two_theta.get(), knots[knots.len() - 1].at);
+        if at <= farthest {
+            is_behind = true;
+            if i + 1 < points.len() {
+                continue;
+            }
+        }
+        if is_behind {
+            let last = knots.len() - 1;
+            knots[last].at -= STEP * farthest.abs();
+            let from = if at <= farthest {
+                point
+            } else {
+                &points[i - 1]
+            };
+            let start = from.two_theta.get();
+            let share = if at <= farthest {
+                0.0
+            } else {
+                (farthest - start) / (at - start)
+            };
+            knots.push(Knot {
+                at: farthest,
+                height: from.value,
+                next: point.value,
+                share,
+            });
+            is_behind = false;
+        }
+        if at > farthest {
+            knots.push(Knot::new(at, point.value));
+        }
+    }
+    knots
+}
+
 fn through_points(
     given: &Background,
     points: &[Point],
@@ -1291,49 +1354,57 @@ fn through_points(
     log: &mut Log,
 ) -> String {
     let line = given.line();
-    let mut knots: Vec<(f64, Param)> = Vec::new();
-    for point in points {
-        let at = point.two_theta.get();
-        if knots.last().is_some_and(|last| last.0 >= at) {
-            let reason = format!("the point at {at} is not beyond the one before it");
-            log.drop(line, "background", reason);
-        } else {
-            knots.push((at, point.value));
-        }
-    }
-    if knots.len() < 2 {
+    let is_spline = matches!(given, Background::Spline(_));
+    let is_in_order = (points.windows(2)).all(|w| w[0].two_theta.get() < w[1].two_theta.get());
+    if points.len() < 2 || is_spline && !is_in_order {
         log.fatal(line, "background", "it needs two points in order");
         return String::new();
     }
-    let is_spline = matches!(given, Background::Spline(_));
-    let (first, last) = (knots[0], knots[knots.len() - 1]);
-    let (before, after) = (range[0] < first.0, range[1] > last.0);
+    let mut knots = walk(points);
+    let (first, last) = (points[0].value, points[points.len() - 1].value);
+    let (before, after) = (range[0] < knots[0].at, range[1] > knots[knots.len() - 1].at);
     if is_spline && (before || after) {
         let reason = "beyond its points the spline goes on as a straight line";
         log.note(line, "background", reason);
     } else {
         // The program keeps the outer heights, the engine goes on with the slope.
         if before {
-            knots.insert(0, (range[0], first.1));
+            knots.insert(0, Knot::new(range[0], first));
         }
         if after {
-            knots.push((range[1], last.1));
+            knots.push(Knot::new(range[1], last));
         }
     }
     let mut list = Vec::new();
-    let mut heights: Vec<(Param, Vec<String>)> = Vec::new();
-    for (i, (two_theta, height)) in knots.into_iter().enumerate() {
+    let mut heights: Vec<(Param, Vec<(String, Unit)>)> = Vec::new();
+    for (i, knot) in knots.into_iter().enumerate() {
         let name = format!("pattern/background/point{}", i + 1);
-        links.set(&name, height.item.value.get());
-        list.push(format!("[{two_theta:?}, {:?}]", height.item.value.get()));
+        let of = |param: Param| param.item.value.get();
+        let (own, next) = (1.0 - knot.share, knot.share);
+        let value = own * of(knot.height) + next * of(knot.next);
+        links.set(&name, value);
+        list.push(format!("[{:?}, {value:?}]", knot.at));
+        let (param, unit) = if next == 0.0 {
+            (knot.height, Unit::scale(1.0))
+        } else if links.refines(knot.height) {
+            let number = knot.height.item.parameter();
+            let bearers = points.iter().filter(|p| p.value.item.parameter() == number);
+            if links.refines(knot.next) && number != 0 && bearers.count() > 1 {
+                let reason = "a point out of order shares its number with another; it stays fixed";
+                log.drop(knot.height.line, "background", reason);
+                continue;
+            }
+            (knot.height, Unit::meeting(own, of(knot.height), value))
+        } else {
+            (knot.next, Unit::meeting(next, of(knot.next), value))
+        };
         match heights.last_mut() {
-            Some((param, names)) if *param == height => names.push(name),
-            _ => heights.push((height, vec![name])),
+            Some((last, names)) if *last == param => names.push((name, unit)),
+            _ => heights.push((param, vec![(name, unit)])),
         }
     }
     for (height, names) in heights {
-        let names = names.into_iter().map(|n| (n, Unit::scale(1.0)));
-        links.refine_together(names.collect(), height, log);
+        links.refine_together(names, height, log);
     }
     let kind = if is_spline { "spline" } else { "linear" };
     format!(
@@ -1434,7 +1505,13 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     for command in &phase.commands {
         let mut reason = format!("{:?}", command.item);
         let keyword = command.item.split_whitespace().next().unwrap_or_default();
-        if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.to_uppercase().as_str()) {
+        let keyword = keyword.to_uppercase();
+        if keyword == "SAVE_MAG_STRF" {
+            reason += " only writes the magnetic structure factors to a file";
+            log.note(command.line, "command", reason);
+            continue;
+        }
+        if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.as_str()) {
             reason += ", the phase as a single layer; a pattern of the three-dimensional crystal \
                        cannot be compared with FullProf's";
         }
@@ -1468,15 +1545,25 @@ fn march(contribution: &Contribution, nor: i32) -> Option<([Number; 3], Param)> 
     (!is_none || first.item.is_refined()).then_some(([axis.pr1, axis.pr2, axis.pr3], first))
 }
 
-fn nonnegative(value: f64, line: usize, item: &str, log: &mut Log) -> f64 {
-    if value < 0.0 {
-        log.drop(
-            line,
-            item,
-            format!("{value} is negative; zero takes its place"),
-        );
+/// `param` for a quantity that the engine refuses below zero: held there, without its codeword.
+fn nonnegative(param: Param, item: &str, links: &Links, log: &mut Log) -> Param {
+    let given = param.item.value.get();
+    if given >= 0.0 {
+        return param;
     }
-    value.max(0.0)
+    let mut reason = format!("{given} is negative; zero takes its place");
+    if links.can_move(param) {
+        reason += match param.item.parameter() {
+            0 => " and stays fixed".to_owned(),
+            number => format!(", without its tie to the other values of number {number}"),
+        }
+        .as_str();
+    }
+    log.drop(param.line, item, reason);
+    At {
+        line: param.line,
+        item: Coded::default(),
+    }
 }
 
 /// A coordinate cut off after a few digits, where symmetry needs the fraction itself.
@@ -2304,9 +2391,10 @@ fn atoms(
         }
 
         let occ = Unit::scale(per_occ / unit);
-        let occupancy = nonnegative(occ.of(site.occ.item.value.get()), site.occ.line, "Occ", log);
+        let given_occ = nonnegative(site.occ, &format!("Occ of {label}"), links, log);
+        let occupancy = occ.of(given_occ.item.value.get());
         links.set(format!("{prefix}/occ"), occupancy);
-        links.refine(format!("{prefix}/occ"), site.occ, occ, log);
+        links.refine(format!("{prefix}/occ"), given_occ, occ, log);
 
         let tensor = place.and_then(|place| place.tensor);
         if let Some(tensor) = tensor {

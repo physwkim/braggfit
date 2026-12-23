@@ -351,7 +351,6 @@ fn widths_of_a_single_reflection_that_follow_its_angle() {
 #[test]
 fn single_reflections_the_engine_would_refuse_are_left_out() {
     for (line, reason) in [
-        ("0 0 1 0 0.02 0 0 0 0 0 0 0 0 0", "absent"),
         ("1 0 1 1 0.02 0 0 0 0 0 0 0 0 0", "satellite"),
         ("40 0 0 0 0 0 0 0 0 0 0.1 0 0 0", "Del_U"),
     ] {
@@ -371,6 +370,16 @@ fn single_reflections_count_with_npr_7_only() {
     let (phase, _, dropped) = single(5, &[line]);
     assert!(!phase.contains_key("single"));
     assert!(dropped.contains("Npr"), "{dropped}");
+}
+
+#[test]
+fn an_absent_reflection_has_no_effect() {
+    let line = "0 0 1 0 0.02 0 0 0 0 0 0 0 0 0";
+    let (phase, _, dropped) = single(7, &[line]);
+    assert!(!phase.contains_key("single"));
+    assert_eq!(dropped, "");
+    let notes = with_special(7, &[line]).notes;
+    assert!((notes.iter()).any(|n| n.to_string().contains("absent in the space group")));
 }
 
 #[test]

@@ -84,7 +84,8 @@ pub fn axial(setting: &Setting, toml: &mut String, links: &mut Links, log: &mut 
         let [s, h] = pair.map(|p| value(p).max(0.0));
         writeln!(toml, "axial = [{s:?}, {h:?}]").expect("a String takes all");
         for ((name, param), label) in names.into_iter().zip(pair).zip(["S_L", "D_L"]) {
-            links.set(name, nonnegative(value(param), param.line, label, log));
+            let param = nonnegative(param, label, links, log);
+            links.set(name, value(param));
             links.refine(name, param, one, log);
         }
     }

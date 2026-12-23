@@ -390,6 +390,30 @@ fn a_code_against_the_site_symmetry_is_noted() {
 }
 
 #[test]
+fn an_occupancy_below_zero_is_held_there_without_its_tie() {
+    let coded = |occ: &str, code: &str| {
+        let zinc = "0.50000   0.16667   0   0   0    0\n                  0.00     0.00     0.00   121.00     0.00";
+        let oxygen = "0.70000   0.16667   0   0   0    0\n                  0.00     0.00   131.00     0.00     0.00";
+        let text = with(
+            SINGLE,
+            zinc,
+            &zinc.replace("121.00     0.00", "121.00   271.00"),
+        );
+        let new = (oxygen.replace("0.16667", occ)).replace("131.00     0.00     0.00", code);
+        with(&text, oxygen, &new)
+    };
+    let tied = |p: &Project| p.toml["parameters"]["Hexagonal/O/occ"].get("tie").is_some();
+    let p = project(&coded("0.01000", "131.00     0.00  -271.00"));
+    assert!(tied(&p));
+    let text = coded("-0.01000", "131.00     0.00  -271.00");
+    assert!(refusal(&text).contains("without its tie to the other values of number 27"));
+    let p = dropping(&text);
+    assert_eq!(p.value("Hexagonal/O/occ"), 0.0);
+    assert!(!tied(&p) && !p.is_free("Hexagonal/O/occ"));
+    assert!(p.is_free("Hexagonal/Zn/occ"));
+}
+
+#[test]
 fn occupancies_in_any_unit() {
     let occ = |cation: &str, oxygen: &str| {
         let text = SINGLE.replace("0.16667   0   0   0    0", "OCC   0   0   0    0");
@@ -463,19 +487,31 @@ fn polarization_and_wavelengths_in_the_scale() {
     near(p.value("Cubic/scale"), 1.2e-3 * 0.5);
 }
 
-/// The fixture with this kind of background and these rows of it.
-/// The program passes over such a point, except from the one before it to the one after.
+fn with_point(before: &str, own: &str) -> Project {
+    let text = with(SINGLE, before, &format!("{own}\n{before}"));
+    project(&with(&text, "2   4   1   1   1", "2   5   1   1   1"))
+}
+
+/// By calculations with the program, which goes through the points as they are written.
 #[test]
-fn a_point_of_the_background_out_of_order_is_left_out() {
+fn a_point_of_the_background_behind_the_one_before_it_makes_a_step() {
     let last = "      100.0000        75.0000";
-    let text = with(
-        SINGLE,
-        last,
-        &format!("       30.0000        50.0000\n{last}"),
-    );
-    let text = with(&text, "2   4   1   1   1", "2   5   1   1   1");
-    assert!(refusal(&text).contains("is not beyond the one before it"));
-    assert_eq!(dropping(&text).points(), project(SINGLE).points());
+    let name = |i| format!("pattern/background/point{i}");
+    let plain = project(SINGLE);
+    let p = with_point(last, "       30.0000        50.0000        471.00");
+    let points = p.points();
+    assert_eq!(points.len(), 5);
+    assert!(points[2] < 60.0 && points[2] > 59.999_99);
+    assert_eq!(points[3], 60.0);
+    near(p.value(&name(3)), plain.value(&name(3)));
+    near(p.value(&name(4)), 50.0 + 25.0 * 30.0 / 70.0);
+    near(p.value(&name(5)), 75.0);
+    assert!(p.is_free(&name(4)));
+
+    let twice = with_point(last, "       60.0000        50.0000          0.00");
+    assert_eq!(twice.points()[3], 60.0);
+    near(twice.value(&name(4)), 50.0);
+    assert!(!twice.is_free(&name(4)));
 }
 
 /// The phase of zinc oxide in a group with free positions, and with modes.
@@ -596,6 +632,7 @@ fn background(kind: &str, rows: &str) -> Project {
     project(&with_background(kind, rows))
 }
 
+/// The fixture with this kind of background and these rows of it.
 fn with_background(kind: &str, rows: &str) -> String {
     let text = with(
         SINGLE,
