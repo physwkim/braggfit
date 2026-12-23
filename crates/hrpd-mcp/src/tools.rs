@@ -30,15 +30,14 @@ use serde_json::{Value, json};
 
 use crate::magnetic;
 use crate::modulated;
-use crate::plot::{Figure, draw};
+use crate::plot::{Format, Plot, picture};
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::view::{
-    Entry, REACH, Together, background_parts, bodies, compare, corrections, curves, curves_text,
-    data_text, example_bodies, example_form_factors, example_restraints,
-    example_scattering_lengths, found, geometry, history, job_status, makes_parameters_anew,
-    mark_rows, matches, model, of_job, one, parts, pattern_name, progress, report_text, shapes,
-    shown, structure, terms, words,
+    Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
+    example_bodies, example_form_factors, example_restraints, example_scattering_lengths, found,
+    geometry, history, job_status, makes_parameters_anew, matches, model, one, parts, pattern_name,
+    progress, report_text, shapes, shown, structure, terms, words,
 };
 use crate::{Created, Opened, Server, Source, create, read_pcr};
 
@@ -760,28 +759,6 @@ struct Which {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Plot {
-    /// Not needed when there is only one.
-    pattern: Option<String>,
-    /// Lowest 2θ in degrees, time of flight in µs, energy in keV or number of a reflection.
-    min: Option<f64>,
-    /// Highest 2θ in degrees, time of flight in µs, energy in keV or number of a reflection.
-    max: Option<f64>,
-    /// Square roots of the intensities, to see weak peaks beside strong ones.
-    #[serde(default)]
-    square_root: bool,
-    /// The result of this refinement, also when it did not converge.
-    job: Option<u64>,
-    /// This snapshot. Without `job` and `revision` it is the current one.
-    revision: Option<u64>,
-    /// In pixels, 480 to 3000.
-    width: Option<u32>,
-    /// In pixels, 400 to 3000, to which the rows of the reflection marks are added.
-    height: Option<u32>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct PointAt {
     /// Its full name, as in list_parameters.
     parameter: Option<String>,
@@ -871,6 +848,8 @@ struct Export {
     phase: Option<String>,
     /// For cif, xye and curves; not needed when there is only one.
     pattern: Option<String>,
+    /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
+    plot: Option<Plot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -883,6 +862,9 @@ enum Kind {
     Xye,
     /// 2θ, time, energy or number, observed, calculated, background, difference.
     Curves,
+    /// The picture that the tool plot shows; the path ends in .png, or in .svg for a drawing made of
+    /// lines and text.
+    Plot,
     /// The result, all parameters and the history as text.
     Report,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
@@ -1240,81 +1222,10 @@ impl Server {
     }
 
     fn picture(&self, asked: &Plot) -> Answer {
-        let project = self.project()?;
-        let (snapshot, params, all, title) = match (asked.job, asked.revision) {
-            (Some(_), Some(_)) => return Err("give `job` or `revision`, not both".into()),
-            (Some(id), None) => {
-                let found = of_job(&job_status(&project, id)?)?;
-                let title = match found.judged.converged {
-                    true => format!("job {id}"),
-                    false => format!("job {id}, NOT CONVERGED"),
-                };
-                (found.snapshot, found.params, found.curves, title)
-            }
-            (None, revision) => {
-                let snapshot = shown(&project, revision)?;
-                let curves = curves(&project, &snapshot)?;
-                let title = format!("snapshot {}", snapshot.revision);
-                (
-                    Arc::clone(&snapshot),
-                    snapshot.params.clone(),
-                    curves,
-                    title,
-                )
-            }
-        };
-        let curves = one(all, asked.pattern.as_deref(), "pattern", |c| &c.pattern)?;
-        let ends = [
-            curves.two_theta.first().copied().unwrap_or_default(),
-            curves.two_theta.last().copied().unwrap_or_default(),
-        ];
-        let range = [
-            asked.min.unwrap_or(ends[0]).max(ends[0]),
-            asked.max.unwrap_or(ends[1]).min(ends[1]),
-        ];
-        let start = curves.two_theta.partition_point(|t| *t < range[0]);
-        let end = curves.two_theta.partition_point(|t| *t <= range[1]);
-        if range[0] >= range[1] || end < start + 2 {
-            return Err(format!(
-                "fewer than two points in this range: the pattern goes from {}",
-                curves.axis.range(ends)
-            ));
-        }
-        let size = |asked: Option<u32>, least: u32, usual: u32| {
-            let size = asked.unwrap_or(usual);
-            match (least..=3000).contains(&size) {
-                true => Ok(size),
-                false => Err(format!("{size} pixels are not within {least} to 3000")),
-            }
-        };
-        let (width, height) = (size(asked.width, 480, 1200)?, size(asked.height, 400, 760)?);
-        let members = &snapshot.experiment.patterns;
-        let rows = mark_rows(&snapshot, &params, &curves.pattern, range)?;
-        let title = match members.len() {
-            1 => title,
-            _ => format!("{}, {title}", curves.pattern),
-        };
-        let png = draw(&Figure {
-            title: &title,
-            range,
-            axis: curves.axis,
-            two_theta: &curves.two_theta[start..end],
-            observed: &curves.observed[start..end],
-            calculated: &curves.calculated[start..end],
-            background: &curves.background[start..end],
-            marks: &rows,
-            square_root: asked.square_root,
-            width,
-            height,
-        })?;
-        let words = format!(
-            "{title}: {}, {} points",
-            curves.axis.named_range(range),
-            end - start
-        );
-        let png = base64::engine::general_purpose::STANDARD.encode(png);
+        let picture = picture(&self.project()?, asked, Format::Png)?;
+        let png = base64::engine::general_purpose::STANDARD.encode(picture.file);
         Ok(CallToolResult::success(vec![
-            ContentBlock::text(words),
+            ContentBlock::text(picture.words),
             ContentBlock::image(png, "image/png"),
         ]))
     }
@@ -1322,6 +1233,9 @@ impl Server {
     fn write_out(&self, asked: &Export) -> Answer {
         let project = self.project()?;
         project.may_change(ANY).map_err(words)?;
+        if asked.plot.is_some() && asked.kind != Kind::Plot {
+            return Err("`plot` is for the kind plot".into());
+        }
         if asked.kind == Kind::Project {
             if asked.revision.is_some() {
                 return Err("a project is written with its whole history, not one revision".into());
@@ -1337,10 +1251,23 @@ impl Server {
             })?;
             return answer(&json!({ "path": path, "revision": revision }));
         }
+        if asked.kind == Kind::Plot {
+            if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
+                return Err("say what is in a picture in `plot`".into());
+            }
+            let look = asked.plot.clone().unwrap_or_default();
+            let made = picture(&project, &look, Format::of(&asked.path)?)?;
+            let (path, ()) = self.folders.write(&asked.path, |path| {
+                std::fs::write(path, &made.file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            return answer(
+                &json!({ "path": path, "shows": made.words, "revision": made.revision }),
+            );
+        }
         let snapshot = shown(&project, asked.revision)?;
         let pattern = asked.pattern.as_deref();
         let text = match asked.kind {
-            Kind::Project => unreachable!("handled above"),
+            Kind::Plot | Kind::Project => unreachable!("handled above"),
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
@@ -2296,7 +2223,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

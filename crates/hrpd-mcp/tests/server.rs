@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use hrpd_engine::{
     Amount, BackgroundSpec, Body, Experiment, FormFactor, Interpolation, Line, Listed, Listing,
     Member, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, State,
@@ -1043,6 +1044,58 @@ fn a_sequence_says_where_its_rwp_rises() {
         verdict.ends_with("3 accepted, none with a warning"),
         "{verdict}"
     );
+}
+
+#[test]
+fn a_plot_is_written_as_a_picture_or_as_a_drawing() {
+    let place = Place::new("export-plot", Some(project(1500, 50)));
+    let client = place.client();
+    let folder = place.root.join("project");
+    let write = |path: &str, plot: Value| {
+        let asked = json!({ "kind": "plot", "path": path, "plot": plot });
+        client.call("export", asked)
+    };
+    let done = write("a.png", json!({ "min": 30, "max": 40 })).unwrap();
+    assert!(
+        done["shows"].as_str().unwrap().contains("30 to 40"),
+        "{done}"
+    );
+    let png = std::fs::read(folder.join("a.png")).unwrap();
+    let asked = json!({ "name": "plot", "arguments": { "min": 30, "max": 40 } });
+    let shown = client.message("tools/call", asked);
+    let shown = shown["result"]["content"][1]["data"].as_str().unwrap();
+    let shown = base64::engine::general_purpose::STANDARD.decode(shown);
+    assert!(shown.unwrap() == png);
+
+    write(
+        "a.svg",
+        json!({ "min": 30, "max": 40, "intensities": [0, 50] }),
+    )
+    .unwrap();
+    let svg = std::fs::read_to_string(folder.join("a.svg")).unwrap();
+    assert!(
+        svg.starts_with("<svg ") && svg.ends_with("</svg>\n"),
+        "{svg}"
+    );
+    assert!(!svg.contains("<image"));
+    // Points are dots, curves are lines and words are words.
+    assert!(svg.matches("<circle").count() > 100);
+    assert!(svg.contains("<polyline") && svg.contains(">2θ (°)</text>"));
+    // What is higher than the picture is cut and does not lie over the title.
+    assert_eq!(svg.matches("<g clip-path=").count(), 1);
+    assert_eq!(svg.matches("<g").count(), svg.matches("</g>").count());
+
+    let refused = write("a.jpg", json!({})).unwrap_err();
+    assert!(refused.contains(".png or .svg"), "{refused}");
+    assert!(!folder.join("a.jpg").exists());
+    let refused = write("b.png", json!({ "intensities": [5, 5] })).unwrap_err();
+    assert!(refused.contains("from 5 to 5"), "{refused}");
+    for other in [
+        json!({ "kind": "plot", "path": "b.png", "revision": 0 }),
+        json!({ "kind": "xye", "path": "b.xye", "plot": {} }),
+    ] {
+        client.call("export", other).unwrap_err();
+    }
 }
 
 #[test]

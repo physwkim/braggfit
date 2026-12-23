@@ -729,6 +729,49 @@ fn files_come_in_and_go_out() {
 }
 
 #[test]
+fn the_plot_goes_out_as_it_is_seen_and_as_the_tool_draws_it() {
+    let folder = folder("plot-image");
+    let mut screen = open(&input(&folder));
+    steps(&mut screen);
+    screen.click("√ scale");
+    screen.harness.state_mut().plot.zoom(30.0, 45.0);
+    screen.harness.run_steps(3);
+    screen.settle();
+    let export = |screen: &mut Screen, file: &str| {
+        screen.pick(&folder.join(file));
+        screen.click("Export");
+        screen.click("Plot image…");
+        screen.until(file, |s| {
+            s.sees(&format!("wrote {}", folder.join(file).display()))
+        });
+        std::fs::read(folder.join(file)).unwrap()
+    };
+    screen.click("Export");
+    screen.picture("export-menu");
+    screen.click("Export");
+    let png = export(&mut screen, "window.png");
+    let svg = export(&mut screen, "window.svg");
+
+    let plot = &screen.harness.state().plot;
+    let (min, max) = plot.range();
+    let (low, high) = plot.heights().unwrap();
+    let square = |height: f64| height * height.abs();
+    let same = json!({
+        "min": min, "max": max, "square_root": true, "intensities": [square(low), square(high)],
+    });
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    for (file, own) in [("tool.png", &png), ("tool.svg", &svg)] {
+        let _ = std::fs::remove_file(folder.join(file));
+        let asked = json!({ "kind": "plot", "path": file, "plot": same });
+        client.call("export", asked).unwrap();
+        assert!(&std::fs::read(folder.join(file)).unwrap() == own, "{file}");
+    }
+}
+
+#[test]
 fn a_pcr_file_is_imported_with_its_notes() {
     let folder = folder("가루 회절");
     let source = Path::new(env!("CARGO_MANIFEST_DIR"));

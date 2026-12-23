@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use hrpd_engine::{Experiment, Found, Member, Params, State};
+use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
 use hrpd_project::beside::{self, Seen};
@@ -81,9 +82,18 @@ pub struct Pcr {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Export {
     Report,
-    Curves { pattern: String },
-    Data { pattern: String },
-    Structure { pattern: String, phase: String },
+    Curves {
+        pattern: String,
+    },
+    Data {
+        pattern: String,
+    },
+    Structure {
+        pattern: String,
+        phase: String,
+    },
+    /// PNG or SVG, by the name of the file.
+    Plot(Plot),
 }
 
 /// Where an answer is shown.
@@ -824,8 +834,8 @@ impl Worker {
                 });
             }
             Action::Export(export, path) => {
-                let text = self.exported(&export)?;
-                std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+                let file = self.exported(&export, &path)?;
+                std::fs::write(&path, file).map_err(|e| format!("{}: {e}", path.display()))?;
                 return Ok(said(format!("wrote {}", path.display())));
             }
             Action::Serve(port) => {
@@ -939,9 +949,13 @@ impl Worker {
         })
     }
 
-    fn exported(&self, export: &Export) -> Result<String, String> {
+    fn exported(&self, export: &Export, path: &Path) -> Result<Vec<u8>, String> {
         let snapshot = self.project.snapshot();
-        match export {
+        let text = match export {
+            Export::Plot(plot) => {
+                let picture = picture(&self.project, plot, Format::of(path)?)?;
+                return Ok(picture.file);
+            }
             Export::Report => view::report_text(&self.project, None),
             Export::Curves { pattern } => {
                 view::curves_text(&self.project, &snapshot, Some(pattern))
@@ -950,7 +964,8 @@ impl Worker {
             Export::Structure { pattern, phase } => {
                 view::structure(&snapshot, Some(pattern), Some(phase))
             }
-        }
+        };
+        text.map(String::into_bytes)
     }
 
     fn serve(&mut self, port: u16, token: String) -> Result<(), String> {

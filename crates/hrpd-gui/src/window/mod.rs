@@ -765,6 +765,16 @@ impl App {
                     if ui.button("Report…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Report));
                     }
+                    let shown = self.session.shown();
+                    let seen = shown.as_ref().and_then(|shown| self.plot.seen(shown));
+                    let button = ui.add_enabled(seen.is_some(), egui::Button::new("Plot image…"));
+                    let about =
+                        "The pattern, range and scale that the plot shows now, as PNG or SVG";
+                    if button.on_hover_text(about).clicked()
+                        && let Some(seen) = seen
+                    {
+                        self.ask(&ctx, Purpose::Export(Export::Plot(seen)));
+                    }
                     for member in patterns {
                         let pattern = &member.name;
                         ui.separator();
@@ -1578,6 +1588,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Structure { phase, .. }) => {
             ask("Export the structure", new(&format!("-{phase}.cif")))
         }
+        Purpose::Export(Export::Plot(_)) => Question {
+            kinds: vec![("PNG picture", &["png"]), ("SVG drawing", &["svg"])],
+            ..ask("Export the plot", new("-plot.png"))
+        },
         Purpose::NewData => Question {
             many: true,
             ..ask("Choose the data", None)

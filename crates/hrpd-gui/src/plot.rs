@@ -5,6 +5,7 @@ use std::sync::Arc;
 use egui::{
     Align2, Color32, FontId, Key, PointerButton, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
+use hrpd_mcp::plot::Plot;
 use hrpd_mcp::view::{Axis, MarkRow, Places, Scattering};
 use rsplot::widget::chrome::axis_text;
 use rsplot::{
@@ -13,7 +14,7 @@ use rsplot::{
 };
 
 use crate::picture::{self, Observed, Scale};
-use crate::session::Shown;
+use crate::session::{Shown, Source};
 use crate::table::shortened;
 
 pub struct Colors {
@@ -217,6 +218,32 @@ impl PatternPlot {
     /// From where to where the intensities are drawn, on their scale.
     pub fn heights(&self) -> Option<(f64, f64)> {
         self.main.y_limits(YAxis::Left)
+    }
+
+    /// What asks for the picture of what is seen.
+    pub fn seen(&self, shown: &Shown) -> Option<Plot> {
+        shown.curves.as_ref().ok()?;
+        let member = shown.snapshot.experiment.patterns.get(self.pattern)?;
+        let judged = shown
+            .judged
+            .as_ref()
+            .and_then(|judged| judged.as_ref().ok());
+        let job = judged.and_then(|judged| judged.job);
+        let job = job.filter(|_| shown.wanted.source == Source::Fit);
+        let mut plot = Plot {
+            pattern: Some(member.name.clone()),
+            square_root: self.scale == Scale::SquareRoot,
+            job,
+            revision: job.is_none().then_some(shown.snapshot.revision),
+            ..Plot::default()
+        };
+        // The axes of a list are other quantities than its picture is asked by.
+        if self.data.list.is_none() {
+            (plot.min, plot.max) = (Some(self.x.0), Some(self.x.1));
+            plot.intensities =
+                (self.heights()).map(|(low, high)| [self.scale.undo(low), self.scale.undo(high)]);
+        }
+        Some(plot)
     }
 
     pub fn whole(&mut self) {

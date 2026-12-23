@@ -1,11 +1,20 @@
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::Arc;
+
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PremultipliedColorU8, Rect,
-    Stroke, Transform,
+    Color, FillRule, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PremultipliedColorU8,
+    Rect, Stroke, Transform,
 };
 
-use crate::curves::{MarkRow, Scattering};
+use hrpd_project::Project;
 use hrpd_project::axis::Axis;
+use rmcp::schemars::{self, JsonSchema};
+use serde::Deserialize;
+
+use crate::curves::{MarkRow, Scattering};
+use crate::view::{curves, job_status, mark_rows, of_job, one, shown};
 
 const INK: [u8; 3] = [0x19, 0x19, 0x19];
 const SECOND_INK: [u8; 3] = [0x66, 0x66, 0x66];
@@ -30,51 +39,63 @@ const TITLE: f32 = 24.0;
 /// What a picture shows; the curves are those inside the range. Of a list of intensities it is the
 /// observed ones and the differences against the calculated ones.
 #[derive(Debug)]
-pub struct Figure<'a> {
-    pub title: &'a str,
-    pub range: [f64; 2],
-    pub axis: Axis,
-    pub two_theta: &'a [f64],
-    pub observed: &'a [f64],
-    pub calculated: &'a [f64],
-    pub background: &'a [f64],
-    pub marks: &'a [MarkRow],
+struct Figure<'a> {
+    title: &'a str,
+    range: [f64; 2],
+    axis: Axis,
+    two_theta: &'a [f64],
+    observed: &'a [f64],
+    calculated: &'a [f64],
+    background: &'a [f64],
+    marks: &'a [MarkRow],
     /// Square roots of the intensities, which show weak peaks beside strong ones.
-    pub square_root: bool,
-    pub width: u32,
-    pub height: u32,
+    square_root: bool,
+    /// The lowest and highest intensity in the picture; chosen for the curves if left out.
+    heights: Option<[f64; 2]>,
+    width: u32,
+    height: u32,
+}
+
+/// What is drawn, in the order of drawing. A PNG and an SVG are made of the same shapes.
+enum Shape {
+    Line {
+        points: Vec<(f32, f32)>,
+        color: [u8; 3],
+        width: f32,
+    },
+    Dots {
+        points: Vec<(f32, f32)>,
+        color: [u8; 3],
+        radius: f32,
+    },
+    Bars {
+        bars: Vec<Rect>,
+        color: [u8; 3],
+    },
+    /// From its left end on the baseline.
+    Text {
+        text: String,
+        at: (f32, f32),
+        color: [u8; 3],
+    },
+    /// Of the shapes that follow, only what is inside is drawn.
+    Clip(Option<Rect>),
 }
 
 struct Canvas<'a> {
-    pixels: Pixmap,
+    size: (u32, u32),
     font: FontRef<'a>,
-}
-
-fn paint(color: [u8; 3]) -> Paint<'static> {
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(color[0], color[1], color[2], 255);
-    paint
+    shapes: Vec<Shape>,
 }
 
 impl Canvas<'_> {
     fn line(&mut self, points: impl IntoIterator<Item = (f32, f32)>, color: [u8; 3], width: f32) {
-        let mut path = PathBuilder::new();
-        for (index, (x, y)) in points.into_iter().enumerate() {
-            match index {
-                0 => path.move_to(x, y),
-                _ => path.line_to(x, y),
-            }
-        }
-        let stroke = Stroke {
+        let points = points.into_iter().collect();
+        self.shapes.push(Shape::Line {
+            points,
+            color,
             width,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Stroke::default()
-        };
-        if let Some(path) = path.finish() {
-            let (paint, at) = (paint(color), Transform::identity());
-            self.pixels.stroke_path(&path, &paint, &stroke, at, None);
-        }
+        });
     }
 
     /// A line for each run of neighbouring points; `runs` are their lengths.
@@ -87,14 +108,12 @@ impl Canvas<'_> {
     }
 
     fn dots(&mut self, points: impl IntoIterator<Item = (f32, f32)>, color: [u8; 3], radius: f32) {
-        let mut path = PathBuilder::new();
-        for (x, y) in points {
-            path.push_circle(x, y, radius);
-        }
-        if let Some(path) = path.finish() {
-            let (paint, at) = (paint(color), Transform::identity());
-            (self.pixels).fill_path(&path, &paint, FillRule::Winding, at, None);
-        }
+        let points = points.into_iter().collect();
+        self.shapes.push(Shape::Dots {
+            points,
+            color,
+            radius,
+        });
     }
 
     fn width(&self, text: &str) -> f32 {
@@ -104,6 +123,92 @@ impl Canvas<'_> {
 
     /// `text` from `x`, on the baseline `y`.
     fn text(&mut self, text: &str, x: f32, y: f32, color: [u8; 3]) {
+        self.shapes.push(Shape::Text {
+            text: text.to_owned(),
+            at: (x, y),
+            color,
+        });
+    }
+
+    fn text_right(&mut self, text: &str, x: f32, y: f32, color: [u8; 3]) {
+        self.text(text, x - self.width(text), y, color);
+    }
+
+    /// `text` cut to what fits in `room`.
+    fn fitted(&self, text: &str, room: f32) -> String {
+        if self.width(text) <= room {
+            return text.to_owned();
+        }
+        let mut cut: String = text.to_owned();
+        while cut.pop().is_some() && self.width(&cut) + self.width("…") > room {}
+        cut + "…"
+    }
+
+    fn png(&self) -> Result<Vec<u8>, String> {
+        let (width, height) = self.size;
+        let mut pixels = Pixmap::new(width, height).ok_or("no picture of this size")?;
+        pixels.fill(Color::WHITE);
+        let at = Transform::identity();
+        let mut mask = None;
+        for shape in &self.shapes {
+            let mut path = PathBuilder::new();
+            match shape {
+                Shape::Line {
+                    points,
+                    color,
+                    width,
+                } => {
+                    for (index, (x, y)) in points.iter().enumerate() {
+                        match index {
+                            0 => path.move_to(*x, *y),
+                            _ => path.line_to(*x, *y),
+                        }
+                    }
+                    let stroke = Stroke {
+                        width: *width,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    };
+                    if let Some(path) = path.finish() {
+                        pixels.stroke_path(&path, &paint(*color), &stroke, at, mask.as_ref());
+                    }
+                    continue;
+                }
+                Shape::Dots { points, radius, .. } => {
+                    for (x, y) in points {
+                        path.push_circle(*x, *y, *radius);
+                    }
+                }
+                Shape::Bars { bars, .. } => bars.iter().for_each(|bar| path.push_rect(*bar)),
+                Shape::Text {
+                    text,
+                    at: (x, y),
+                    color,
+                } => self.write(&mut pixels, text, (*x, *y), *color),
+                Shape::Clip(inside) => {
+                    mask = match inside {
+                        None => None,
+                        Some(inside) => {
+                            let mut mask = Mask::new(width, height).ok_or("no picture")?;
+                            let path = PathBuilder::from_rect(*inside);
+                            mask.fill_path(&path, FillRule::Winding, true, at);
+                            Some(mask)
+                        }
+                    }
+                }
+            }
+            if let Shape::Dots { color, .. } | Shape::Bars { color, .. } = shape
+                && let Some(path) = path.finish()
+            {
+                let rule = FillRule::Winding;
+                pixels.fill_path(&path, &paint(*color), rule, at, mask.as_ref());
+            }
+        }
+        pixels.encode_png().map_err(|error| error.to_string())
+    }
+
+    fn write(&self, pixels: &mut Pixmap, text: &str, (x, y): (f32, f32), color: [u8; 3]) {
         let scale = PxScale::from(TEXT);
         let mut pen = x;
         for c in text.chars() {
@@ -114,8 +219,8 @@ impl Canvas<'_> {
                 continue;
             };
             let bounds = outline.px_bounds();
-            let (width, height) = (self.pixels.width(), self.pixels.height());
-            let pixels = self.pixels.pixels_mut();
+            let (width, height) = (pixels.width(), pixels.height());
+            let pixels = pixels.pixels_mut();
             outline.draw(|dx, dy, coverage| {
                 let (px, py) = (bounds.min.x + dx as f32, bounds.min.y + dy as f32);
                 if px < 0.0 || py < 0.0 || px >= width as f32 || py >= height as f32 {
@@ -139,19 +244,131 @@ impl Canvas<'_> {
         }
     }
 
-    fn text_right(&mut self, text: &str, x: f32, y: f32, color: [u8; 3]) {
-        self.text(text, x - self.width(text), y, color);
+    /// Text stays text, so that a drawing program can change it.
+    fn svg(&self) -> String {
+        let (width, height) = self.size;
+        let mut out = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
+             viewBox=\"0 0 {width} {height}\">\n\
+             <rect width=\"{width}\" height=\"{height}\" fill=\"#ffffff\"/>\n"
+        );
+        let mut clips = 0;
+        let mut clipped = false;
+        for shape in &self.shapes {
+            let _ = match shape {
+                Shape::Line { points, .. } if points.is_empty() => Ok(()),
+                Shape::Line {
+                    points,
+                    color,
+                    width,
+                } => {
+                    let color = hex(*color);
+                    let points: Vec<_> = points
+                        .iter()
+                        .map(|(x, y)| format!("{x:.2},{y:.2}"))
+                        .collect();
+                    writeln!(
+                        out,
+                        "<polyline fill=\"none\" stroke=\"{color}\" stroke-width=\"{width}\" \
+                         stroke-linecap=\"round\" stroke-linejoin=\"round\" points=\"{}\"/>",
+                        points.join(" ")
+                    )
+                }
+                Shape::Dots {
+                    points,
+                    color,
+                    radius,
+                } => {
+                    let _ = writeln!(out, "<g fill=\"{}\">", hex(*color));
+                    for (x, y) in points {
+                        let _ =
+                            writeln!(out, "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{radius}\"/>");
+                    }
+                    writeln!(out, "</g>")
+                }
+                Shape::Bars { bars, color } => {
+                    let _ = write!(out, "<path fill=\"{}\" d=\"", hex(*color));
+                    for bar in bars {
+                        let (x, y) = (bar.x(), bar.y());
+                        let (width, height) = (bar.width(), bar.height());
+                        let _ = write!(out, "M{x:.2} {y:.2}h{width:.2}v{height:.2}h-{width:.2}z");
+                    }
+                    writeln!(out, "\"/>")
+                }
+                Shape::Text {
+                    text,
+                    at: (x, y),
+                    color,
+                } => writeln!(
+                    out,
+                    "<text x=\"{x:.2}\" y=\"{y:.2}\" fill=\"{}\" font-size=\"{:.2}\" \
+                     font-family=\"Hack, 'DejaVu Sans Mono', monospace\" textLength=\"{:.2}\" \
+                     xml:space=\"preserve\">{}</text>",
+                    hex(*color),
+                    self.em(),
+                    self.width(text),
+                    escaped(text)
+                ),
+                Shape::Clip(inside) => {
+                    if std::mem::replace(&mut clipped, inside.is_some()) {
+                        out.push_str("</g>\n");
+                    }
+                    match inside {
+                        None => Ok(()),
+                        Some(inside) => {
+                            clips += 1;
+                            writeln!(
+                                out,
+                                "<clipPath id=\"inside{clips}\"><rect x=\"{:.2}\" y=\"{:.2}\" \
+                                 width=\"{:.2}\" height=\"{:.2}\"/></clipPath>\n\
+                                 <g clip-path=\"url(#inside{clips})\">",
+                                inside.x(),
+                                inside.y(),
+                                inside.width(),
+                                inside.height()
+                            )
+                        }
+                    }
+                }
+            };
+        }
+        if clipped {
+            out.push_str("</g>\n");
+        }
+        out.push_str("</svg>\n");
+        out
     }
 
-    /// `text` cut to what fits in `room`.
-    fn fitted(&self, text: &str, room: f32) -> String {
-        if self.width(text) <= room {
-            return text.to_owned();
-        }
-        let mut cut: String = text.to_owned();
-        while cut.pop().is_some() && self.width(&cut) + self.width("…") > room {}
-        cut + "…"
+    /// The size of the letters as SVG counts it: [`TEXT`] is the height of a line.
+    fn em(&self) -> f32 {
+        let units = self.font.units_per_em().unwrap_or(1.0);
+        TEXT * units / self.font.height_unscaled()
     }
+}
+
+fn paint(color: [u8; 3]) -> Paint<'static> {
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(color[0], color[1], color[2], 255);
+    paint
+}
+
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Letters that XML has a use for, and those that it cannot hold.
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Round numbers from `low` to `high`, at most `count` or so.
@@ -191,22 +408,167 @@ impl Scale {
     }
 }
 
-/// The PNG of a figure.
-pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
+/// What is in the picture of a pattern.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plot {
+    /// Not needed when there is only one.
+    pub pattern: Option<String>,
+    /// Lowest 2θ in degrees, time of flight in µs, energy in keV or number of a reflection.
+    pub min: Option<f64>,
+    /// Highest 2θ in degrees, time of flight in µs, energy in keV or number of a reflection.
+    pub max: Option<f64>,
+    /// Square roots of the intensities, to see weak peaks beside strong ones.
+    #[serde(default)]
+    pub square_root: bool,
+    /// The lowest and the highest intensity in the picture, themselves and not their square roots;
+    /// chosen for the curves if left out.
+    pub intensities: Option<[f64; 2]>,
+    /// The result of this refinement, also when it did not converge.
+    pub job: Option<u64>,
+    /// This snapshot. Without `job` and `revision` it is the current one.
+    pub revision: Option<u64>,
+    /// In pixels, 480 to 3000.
+    pub width: Option<u32>,
+    /// In pixels, 400 to 3000, to which the rows of the reflection marks are added.
+    pub height: Option<u32>,
+}
+
+#[derive(Debug)]
+pub struct Picture {
+    pub file: Vec<u8>,
+    /// What it shows.
+    pub words: String,
+    pub revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Png,
+    Svg,
+}
+
+impl Format {
+    /// By the ending of the name.
+    pub fn of(path: &Path) -> Result<Self, String> {
+        let ending = path.extension().map(|e| e.to_ascii_lowercase());
+        match ending.as_ref().and_then(|ending| ending.to_str()) {
+            Some("png") => Ok(Self::Png),
+            Some("svg") => Ok(Self::Svg),
+            _ => Err(format!(
+                "{}: the name of a picture ends in .png or .svg",
+                path.display()
+            )),
+        }
+    }
+}
+
+/// The one way to a picture, for the tools and for the window.
+pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Picture, String> {
+    let (snapshot, params, all, title) = match (asked.job, asked.revision) {
+        (Some(_), Some(_)) => return Err("give `job` or `revision`, not both".into()),
+        (Some(id), None) => {
+            let found = of_job(&job_status(project, id)?)?;
+            let title = match found.judged.converged {
+                true => format!("job {id}"),
+                false => format!("job {id}, NOT CONVERGED"),
+            };
+            (found.snapshot, found.params, found.curves, title)
+        }
+        (None, revision) => {
+            let snapshot = shown(project, revision)?;
+            let curves = curves(project, &snapshot)?;
+            let title = format!("snapshot {}", snapshot.revision);
+            let params = snapshot.params.clone();
+            (Arc::clone(&snapshot), params, curves, title)
+        }
+    };
+    let curves = one(all, asked.pattern.as_deref(), "pattern", |c| &c.pattern)?;
+    let ends = [
+        curves.two_theta.first().copied().unwrap_or_default(),
+        curves.two_theta.last().copied().unwrap_or_default(),
+    ];
+    let range = [
+        asked.min.unwrap_or(ends[0]).max(ends[0]),
+        asked.max.unwrap_or(ends[1]).min(ends[1]),
+    ];
+    let start = curves.two_theta.partition_point(|t| *t < range[0]);
+    let end = curves.two_theta.partition_point(|t| *t <= range[1]);
+    if range[0] >= range[1] || end < start + 2 {
+        return Err(format!(
+            "fewer than two points in this range: the pattern goes from {}",
+            curves.axis.range(ends)
+        ));
+    }
+    if let Some([low, high]) = asked.intensities
+        && !(low.is_finite() && high.is_finite() && low < high)
+    {
+        return Err(format!("intensities from {low} to {high}"));
+    }
+    let size = |asked: Option<u32>, least: u32, usual: u32| {
+        let size = asked.unwrap_or(usual);
+        match (least..=3000).contains(&size) {
+            true => Ok(size),
+            false => Err(format!("{size} pixels are not within {least} to 3000")),
+        }
+    };
+    let (width, height) = (size(asked.width, 480, 1200)?, size(asked.height, 400, 760)?);
+    let rows = mark_rows(&snapshot, &params, &curves.pattern, range)?;
+    let title = match snapshot.experiment.patterns.len() {
+        1 => title,
+        _ => format!("{}, {title}", curves.pattern),
+    };
+    let figure = Figure {
+        title: &title,
+        range,
+        axis: curves.axis,
+        two_theta: &curves.two_theta[start..end],
+        observed: &curves.observed[start..end],
+        calculated: &curves.calculated[start..end],
+        background: &curves.background[start..end],
+        marks: &rows,
+        square_root: asked.square_root,
+        heights: asked.intensities,
+        width,
+        height,
+    };
+    Ok(Picture {
+        file: draw(&figure, format)?,
+        words: format!(
+            "{title}: {}, {} points",
+            curves.axis.named_range(range),
+            end - start
+        ),
+        revision: snapshot.revision,
+    })
+}
+
+/// The file of a figure.
+fn draw(figure: &Figure, format: Format) -> Result<Vec<u8>, String> {
+    let canvas = canvas(figure)?;
+    match format {
+        Format::Png => canvas.png(),
+        Format::Svg => Ok(canvas.svg().into_bytes()),
+    }
+}
+
+fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     if figure.two_theta.len() < 2 {
         return Err("fewer than two points in this range".into());
     }
     let root = |value: f64| match figure.square_root {
-        true => value.max(0.0).sqrt(),
+        true => value.signum() * value.abs().sqrt(),
         false => value,
     };
     let marks = MARK_ROW * figure.marks.len() as f32;
     let (width, height) = (figure.width as f32, figure.height as f32 + marks);
     let font = FontRef::try_from_slice(epaint_default_fonts::HACK_REGULAR)
         .map_err(|error| error.to_string())?;
-    let pixels = Pixmap::new(figure.width, height as u32).ok_or("no picture of this size")?;
-    let mut canvas = Canvas { pixels, font };
-    canvas.pixels.fill(Color::WHITE);
+    let mut canvas = Canvas {
+        size: (figure.width, height as u32),
+        font,
+        shapes: Vec::new(),
+    };
 
     let x = Scale {
         values: figure.range,
@@ -234,7 +596,10 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
     }
     let spread = (high - low).max(1e-9 * high.abs()).max(1e-9);
     let y = Scale {
-        values: [low - 0.02 * spread, high + 0.04 * spread],
+        values: match figure.heights {
+            Some(heights) => heights.map(root),
+            None => [low - 0.02 * spread, high + 0.04 * spread],
+        },
         pixels: [marks_top - GAP, TOP],
     };
     let x = match is_list {
@@ -305,6 +670,10 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
     let runs: Vec<usize> = (figure.two_theta.chunk_by(|a, b| b - a <= 10.0 * usual))
         .map(<[f64]>::len)
         .collect();
+    if figure.heights.is_some() {
+        let area = Rect::from_ltrb(LEFT, TOP, width - RIGHT, y.pixels[0]);
+        canvas.shapes.push(Shape::Clip(area));
+    }
     let rooted = |values: &[f64]| values.iter().map(|v| root(*v)).collect::<Vec<_>>();
     if !is_list {
         let background = points(y, rooted(figure.background));
@@ -319,6 +688,9 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
         canvas.dots(observed, OBSERVED, 2.0);
         let calculated = points(y, rooted(figure.calculated));
         canvas.runs(&calculated, &runs, CALCULATED, 1.5);
+    }
+    if figure.heights.is_some() {
+        canvas.shapes.push(Shape::Clip(None));
     }
     let zero = difference.at(0.0);
     canvas.line([(LEFT, zero), (width - RIGHT, zero)], AXIS, 1.0);
@@ -337,17 +709,11 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
             Scattering::Nuclear => SECOND_INK,
             Scattering::Magnetic | Scattering::Satellites => MAGNETIC,
         };
-        let mut path = PathBuilder::new();
-        for mark in &shown.marks {
-            let bar = Rect::from_xywh(x.at(mark.two_theta) - 0.75, top + 3.0, 1.5, MARK_ROW - 6.0);
-            if let Some(bar) = bar {
-                path.push_rect(bar);
-            }
-        }
-        if let Some(path) = path.finish() {
-            let (paint, at) = (paint(color), Transform::identity());
-            (canvas.pixels).fill_path(&path, &paint, FillRule::Winding, at, None);
-        }
+        let bars = shown.marks.iter().filter_map(|mark| {
+            Rect::from_xywh(x.at(mark.two_theta) - 0.75, top + 3.0, 1.5, MARK_ROW - 6.0)
+        });
+        let bars = bars.collect();
+        canvas.shapes.push(Shape::Bars { bars, color });
     }
 
     let title = canvas.fitted(figure.title, width - 32.0);
@@ -390,10 +756,7 @@ pub fn draw(figure: &Figure) -> Result<Vec<u8>, String> {
     };
     let middle = 0.5 * (LEFT + width - RIGHT - canvas.width(label));
     canvas.text(label, middle, height - 12.0, SECOND_INK);
-    canvas
-        .pixels
-        .encode_png()
-        .map_err(|error| error.to_string())
+    Ok(canvas)
 }
 
 #[cfg(test)]
@@ -418,7 +781,7 @@ mod tests {
             row(Scattering::Magnetic, 40.0),
         ];
         let count = |marks: &[MarkRow]| {
-            let png = draw(&Figure {
+            let figure = Figure {
                 title: "",
                 range: [10.0, 50.0],
                 axis: Axis::Angle,
@@ -428,9 +791,11 @@ mod tests {
                 background: &[0.0, 0.0],
                 marks,
                 square_root: false,
+                heights: None,
                 width: 640,
                 height: 480,
-            });
+            };
+            let png = draw(&figure, Format::Png);
             let picture = Pixmap::decode_png(&png.unwrap()).unwrap();
             let [r, g, b] = MAGNETIC;
             let magnetic = |p: &&PremultipliedColorU8| [p.red(), p.green(), p.blue()] == [r, g, b];

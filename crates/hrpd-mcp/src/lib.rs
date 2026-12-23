@@ -19,7 +19,7 @@ pub mod magnetic;
 mod models;
 pub mod modulated;
 mod pcr;
-mod plot;
+pub mod plot;
 pub mod restraints;
 mod result;
 pub mod search;

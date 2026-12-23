@@ -43,6 +43,9 @@ in the file): the form names it, and does not create the refinement as long as t
 "From file…" also reads the instrument parameters of GSAS-II (`.instprm`) and a resolution file of FullProf (`.irf`), and says
 what it converted and what it left out; "Import" (`import_model`) puts such a file onto a pattern of the open project.
 
+Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
+name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
+
 A project saved as `.h5` is also its result, a NeXus-style HDF5 file that silx, h5py and any other HDF5 reader open: an entry for
 each pattern with the axis, observed, σ, calculated, background, difference and one curve per phase (`data`), the reflections
 of each phase, and an entry `refinement` with the values, esds, units, covariance, R values and whether the fit converged.
