@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use hrpd_engine::{Experiment, Extracted, Observed, Outcome, Params};
 
 use crate::{Method, guarded};
@@ -20,6 +22,18 @@ pub fn partition(
         hrpd_engine::observed_intensities(experiment, params, &areas)
             .map_err(|error| error.to_string())
     })
+}
+
+/// The experiment as a fit by `method` saw it: Le Bail's takes the intensities of every phase from
+/// the data, which the experiment itself does not say.
+pub(crate) fn as_fitted(experiment: &Arc<Experiment>, method: Method) -> Arc<Experiment> {
+    let mut experiment = Arc::clone(experiment);
+    if method == Method::LeBail {
+        let patterns = &mut Arc::make_mut(&mut experiment).patterns;
+        let phases = patterns.iter_mut().flat_map(|own| &mut own.setup.phases);
+        phases.for_each(|phase| phase.lebail = true);
+    }
+    experiment
 }
 
 /// The intensities that a fit took from the data, by pattern.

@@ -21,6 +21,9 @@ pub struct Judged {
     pub revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job: Option<u64>,
+    /// Of a sequence, from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub verdict: Verdict,
@@ -301,6 +304,7 @@ impl Judged {
         Self {
             revision: None,
             job: None,
+            file: None,
             note: None,
             verdict: Verdict::new(report, problems.len(), relative_weights),
             converged: report.status == Status::Converged,

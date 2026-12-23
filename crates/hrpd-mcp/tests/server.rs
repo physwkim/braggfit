@@ -2930,6 +2930,105 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
 }
 
 #[test]
+fn a_file_of_a_sequence_is_opened_with_the_value_it_was_given() {
+    let shared = project(1500, 50);
+    let free = State::Free {
+        min: None,
+        max: None,
+    };
+    let (name, state) = ("g/scale".into(), free);
+    shared.execute(Command::SetState { name, state }).unwrap();
+    let place = Place::new("one-file", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    let own = shared.snapshot();
+    let data = own.measured("pattern").unwrap();
+    for (name, factor) in [("a.xye", 1.0), ("b.xye", 1.2)] {
+        let points = data.two_theta.iter().zip(&data.intensity);
+        let points = points.map(|(x, y)| format!("{x} {} {}\n", factor * y, y.sqrt()));
+        std::fs::write(folder.join(name), points.collect::<String>()).unwrap();
+    }
+    std::fs::write(folder.join("none.xye"), "no numbers").unwrap();
+    let sequence = |axis: Value| {
+        let asked = json!({
+            "base_revision": shared.snapshot().revision,
+            "files": ["a.xye", "none.xye", "b.xye"], "x_axis": axis,
+        });
+        client.call("run_sequence", asked)
+    };
+    let refused = sequence(json!({ "name": "field", "unit": "T", "values": [0, 1] }));
+    assert!(refused.unwrap_err().contains("2 values for 3 patterns"));
+    let started = sequence(json!({ "name": "field", "unit": "T", "values": [0, 1, 2.5] }));
+    let job = started.unwrap()["job"].as_u64().unwrap();
+    let status = client.until(job, |status| status["state"] != "running");
+    assert_eq!(status["files"][2]["x_axis"], json!({ "field (T)": 2.5 }));
+
+    let result = |asked: Value| client.call("get_result", asked);
+    let scale = |file: usize| {
+        let found = result(json!({ "job": job, "file": file })).unwrap();
+        assert_eq!(
+            (&found["job"], &found["file"]),
+            (&json!(job), &json!(file)),
+            "{found}"
+        );
+        let all = found["values"].as_array().unwrap();
+        let scale = all.iter().find(|own| own["name"] == "g/scale").unwrap();
+        scale["value"].as_f64().unwrap()
+    };
+    let ratio = scale(3) / scale(1);
+    assert!((ratio - 1.2).abs() < 0.01, "{ratio}");
+    let text = |asked: Value| {
+        let shown = client.raw("plot", asked).unwrap();
+        assert!(shown.contains(&format!("job {job}, file 3")), "{shown}");
+    };
+    text(json!({ "job": job, "file": 3 }));
+
+    for (asked, reason) in [
+        (json!({ "job": job }), "is a sequence"),
+        (json!({ "job": job, "file": 2 }), "file 2 failed"),
+        (json!({ "job": job, "file": 4 }), "1 to 3 are done"),
+        (json!({ "file": 3 }), "give its `job` too"),
+        (json!({ "job": job, "file": 3, "revision": 0 }), "not both"),
+    ] {
+        for tool in ["get_result", "plot"] {
+            let refused = client.raw(tool, asked.clone()).unwrap_err();
+            assert!(refused.contains(reason), "{tool} {asked}: {refused}");
+        }
+    }
+}
+
+#[test]
+fn what_is_left_out_of_the_fit_is_shaded_in_the_picture() {
+    let shared = project(1500, 50);
+    let place = Place::new("shaded", Some(shared.clone()));
+    let client = place.client();
+    let draw = |range: Value| {
+        let asked = json!({ "kind": "plot", "path": "a.svg", "plot": range });
+        client.call("export", asked).unwrap();
+        std::fs::read_to_string(place.root.join("project/a.svg")).unwrap()
+    };
+    // Each region is in the pattern and in the difference.
+    let shaded = |svg: &str| {
+        let shades = svg.lines().filter(|line| line.contains("fill=\"#e0e0e0\""));
+        let count: usize = shades.map(|line| line.matches('M').count()).sum();
+        (count, svg.contains(">excluded<"))
+    };
+    assert_eq!(shaded(&draw(json!({}))), (0, false));
+    let start = shared.snapshot();
+    let x = &start.measured("pattern").unwrap().two_theta;
+    let regions = json!([[x[500], x[600]], [x[1400], x[1499]]]);
+    let asked = json!({ "base_revision": start.revision, "excluded": regions });
+    client.call("set_model", asked).unwrap();
+    assert_eq!(shaded(&draw(json!({}))), (4, true));
+    let part = draw(json!({ "min": x[550], "max": x[700] }));
+    assert_eq!(shaded(&part), (2, true));
+    assert_eq!(
+        shaded(&draw(json!({ "min": x[650], "max": x[1300] }))),
+        (0, false)
+    );
+}
+
+#[test]
 fn an_input_without_data_is_searched_and_the_rest_is_refused() {
     let place = example("search-bare");
     let folder = place.root.join("project");
@@ -3485,16 +3584,24 @@ fn every_command_has_a_tool() {
         answer.unwrap_or_else(|error| panic!("{tool}: {error}"));
         reached.insert(command.to_owned());
     };
+    let (name, min, max) = ("second/g/scale".into(), None, None);
+    let state = State::Free { min, max };
+    shared.execute(Command::SetState { name, state }).unwrap();
     let base = shared.snapshot().revision;
     let sequence = json!({ "base_revision": base, "pattern": "second", "files": files });
-    asked("sequence", "run_sequence", sequence);
+    asked("sequence", "run_sequence", sequence.clone());
     let job = json!({ "job": shared.job().unwrap().id() });
     asked("cancel", "cancel", job.clone());
     let _ = shared.job().unwrap().wait();
     asked("job", "job_status", job);
+    asked("sequence", "run_sequence", sequence);
+    let _ = shared.job().unwrap().wait();
+    let first = json!({ "job": shared.job().unwrap().id(), "file": 1, "pattern": "second" });
+    asked("open_file", "plot", first);
     asked("refine", "refine", json!({ "base_revision": base }));
     let _ = shared.job().unwrap().wait();
     write("few.int", &few());
+    let base = shared.snapshot().revision;
     let search = json!({
         "base_revision": base, "pattern": "first", "intensities": "few.int",
         "runs": 1, "cycles": 1, "temperatures": 2,

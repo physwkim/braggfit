@@ -106,6 +106,9 @@ fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged, wanted: &mut Option<
         }
     });
     ui.add_space(6.0);
+    if let Some(file) = judged.file {
+        fact(ui, desk.colors, "file of the series", &file.to_string());
+    }
     if let Some(method) = judged.method {
         fact(ui, desk.colors, "method", table::method(method));
     }

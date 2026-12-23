@@ -55,7 +55,9 @@ pub use guard::{Panicked, guarded};
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
 pub use search::{Search, Solved};
-pub use sequence::{FileEnd, FileFit, FileResult, RWP_FACTOR, Rise, Sequence, Start};
+pub use sequence::{
+    FileEnd, FileFit, FileResult, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
+};
 pub use tally::Tally;
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
@@ -516,6 +518,12 @@ pub enum Command {
     Calculate {
         revision: Option<u64>,
     },
+    /// The pattern `file`, from 1, of the sequence `id`, as if it had been refined alone. Reads its
+    /// data again.
+    OpenFile {
+        id: u64,
+        file: usize,
+    },
     /// The distances up to `reach` (Å) from every atom of the current snapshot, or of an earlier
     /// one, and the angles between them; with esds where a fit ended.
     Geometry {
@@ -563,6 +571,10 @@ pub enum Reply {
     Calculated {
         snapshot: Arc<Snapshot>,
         patterns: Vec<Calculation>,
+    },
+    Opened {
+        opened: Opened,
+        method: Method,
     },
     Geometry {
         snapshot: Arc<Snapshot>,
@@ -1017,6 +1029,13 @@ impl Project {
                 snapshot.need_data("a calculated pattern")?;
                 let patterns = hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params)?;
                 Ok(Reply::Calculated { snapshot, patterns })
+            }
+            Command::OpenFile { id, file } => {
+                let job = Arc::clone(self.owned().job(id)?);
+                Ok(Reply::Opened {
+                    opened: job.open(file)?,
+                    method: job.method(),
+                })
             }
             Command::Geometry { revision, reach } => {
                 let snapshot = self.owned().at(revision)?;

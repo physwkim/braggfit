@@ -68,10 +68,10 @@ pub fn names(status: &JobStatus) -> Vec<String> {
     names
 }
 
-/// What the files say of themselves, as the axis to plot against.
+/// What was given for the files and what they say of themselves, as the axis to plot against.
 pub fn given(status: &JobStatus) -> Vec<String> {
     let mut names = Vec::new();
-    for (quantity, _) in status.files.iter().flat_map(|file| &file.values) {
+    for (quantity, _) in status.files.iter().flat_map(|file| file.quantities()) {
         let name = quantity.to_string();
         if !names.contains(&name) {
             names.push(name);
@@ -121,7 +121,7 @@ pub fn series(status: &JobStatus, name: &str, against: Option<&str>) -> Series {
         let at = match against {
             None => Some(index as f64 + 1.0),
             Some(name) => {
-                let mut values = file.values.iter();
+                let mut values = file.quantities();
                 let own = values.find(|(quantity, _)| quantity.to_string() == name);
                 own.map(|(_, value)| *value)
             }

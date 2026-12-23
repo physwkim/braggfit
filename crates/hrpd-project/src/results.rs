@@ -11,7 +11,7 @@ use hrpd_engine::{
 use hrpd_io::Pattern;
 
 use crate::axis::Axis;
-use crate::bragg::{areas, partition};
+use crate::bragg::{areas, as_fitted, partition};
 use crate::guard::guarded;
 use crate::nexus::{Data, Group};
 use crate::{Method, Origin, PatternReport, Report, Snapshot, mirror, units};
@@ -30,19 +30,10 @@ struct Curves {
 /// The entry of each pattern, in their order, and then the one of the refinement.
 pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Group> {
     let mut notes = Vec::new();
-    let le_bail = matches!(
-        snapshot.origin,
-        Origin::Refined {
-            method: Method::LeBail,
-            ..
-        }
-    );
-    let mut experiment = Arc::clone(&snapshot.experiment);
-    if le_bail {
-        let patterns = &mut Arc::make_mut(&mut experiment).patterns;
-        let phases = patterns.iter_mut().flat_map(|own| &mut own.setup.phases);
-        phases.for_each(|phase| phase.lebail = true);
-    }
+    let experiment = match snapshot.origin {
+        Origin::Refined { method, .. } => as_fitted(&snapshot.experiment, method),
+        _ => Arc::clone(&snapshot.experiment),
+    };
     let experiment = &*experiment;
     let every = || (experiment.patterns.iter()).flat_map(|own| &own.setup.phases);
     let extracts = every().any(|phase| phase.lebail);

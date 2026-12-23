@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use egui::{ComboBox, Grid, ScrollArea, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
-use hrpd_project::{End, Frames, Method, RWP_FACTOR, Sequence as Order, Start};
+use hrpd_project::{End, FileEnd, Frames, Method, RWP_FACTOR, Sequence as Order, Start, XAxis};
 use rsplot::{CurveSpec, ErrorBars, LineStyle, Plot1D, Symbol, YAxis};
 
 use super::desk::{Desk, colored, long_name, name};
@@ -12,7 +12,7 @@ use crate::notation::Notation;
 use crate::picture::span;
 use crate::plot;
 use crate::runs;
-use crate::session::{Action, Subject};
+use crate::session::{Action, Source, Subject};
 use crate::table;
 
 /// Drawn against the place in the series.
@@ -29,10 +29,12 @@ pub struct Sequence {
     pub start: Start,
     /// As it is typed.
     rwp_factor: String,
+    /// Name, unit and values of what the files do not say, as they are typed.
+    x_axis: [String; 3],
     pub table: Option<PathBuf>,
     /// Drawn against the number of the file.
     pub parameter: Option<String>,
-    /// What the files say, in place of that number.
+    /// What the files say or was given for them, in place of that number.
     pub against: Option<String>,
     trend: Plot1D,
     drawn: Option<(u64, usize, [String; 2], Notation, bool)>,
@@ -49,6 +51,7 @@ impl Sequence {
             method: Method::Rietveld,
             start: Start::Last,
             rwp_factor: RWP_FACTOR.to_string(),
+            x_axis: Default::default(),
             table: None,
             parameter: None,
             against: None,
@@ -70,6 +73,27 @@ impl Sequence {
             "" => Ok(None),
             text => text.parse().map(Some),
         }
+    }
+
+    fn typed_axis(&self) -> Result<Option<XAxis>, String> {
+        let [name, unit, values] = self.x_axis.each_ref().map(|text| text.trim());
+        if [name, unit, values].iter().all(|text| text.is_empty()) {
+            return Ok(None);
+        }
+        let values = cells::parse_list(values)?;
+        // The project counts those of chosen frames.
+        if self.frames.trim().is_empty() && values.len() != self.patterns {
+            let (own, all) = (values.len(), self.patterns);
+            return Err(format!("the x axis has {own} values for {all} patterns"));
+        }
+        if name.is_empty() {
+            return Err("the x axis needs a name".into());
+        }
+        Ok(Some(XAxis {
+            name: name.into(),
+            unit: (!unit.is_empty()).then(|| unit.into()),
+            values,
+        }))
     }
 
     pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
@@ -147,6 +171,24 @@ impl Sequence {
                     ui.label("times the lowest Rwp so far");
                 });
                 ui.end_row();
+                ui.label("X axis");
+                ui.horizontal(|ui| {
+                    let [quantity, unit, values] = &mut self.x_axis;
+                    for (text, hint, width, about) in [
+                        (quantity, "temperature", 96.0, "name of the x axis"),
+                        (unit, "K", 28.0, "unit of the x axis"),
+                        (values, "paste values", 130.0, "values of the x axis"),
+                    ] {
+                        let edit = egui::TextEdit::singleline(text).hint_text(hint);
+                        let response = ui.add(edit.desired_width(width));
+                        name(ui.ctx(), response.id, about);
+                        response.on_hover_text(
+                            "What the files do not say of themselves: name, unit, and a value for \
+                             each file in their order",
+                        );
+                    }
+                });
+                ui.end_row();
                 ui.label("Table");
                 ui.horizontal(|ui| {
                     if ui.button("Write to…").clicked() {
@@ -171,17 +213,23 @@ impl Sequence {
             });
         let frames = self.chosen_frames();
         let rwp_factor = cells::parse_value(&self.rwp_factor);
-        let faults = [frames.as_ref().err(), rwp_factor.as_ref().err()];
+        let x_axis = self.typed_axis();
+        let faults = [
+            frames.as_ref().err(),
+            rwp_factor.as_ref().err(),
+            x_axis.as_ref().err().filter(|_| !self.files.is_empty()),
+        ];
         for reason in faults.into_iter().flatten() {
             ui.label(colored(format!("⚠ {reason}"), desk.colors.critical));
         }
         let ready = desk.view.running().is_none() && !self.files.is_empty() && frames.is_ok();
-        let ready = ready && rwp_factor.is_ok();
-        if let (true, Ok(frames), Ok(rwp_factor)) = (
+        let ready = ready && rwp_factor.is_ok() && x_axis.is_ok();
+        if let (true, Ok(frames), Ok(rwp_factor), Ok(x_axis)) = (
             ui.add_enabled(ready, egui::Button::new("Refine all files"))
                 .clicked(),
             frames,
             rwp_factor,
+            x_axis,
         ) {
             let order = Order {
                 method: self.method,
@@ -190,6 +238,7 @@ impl Sequence {
                 frames,
                 start: self.start,
                 rwp_factor,
+                x_axis,
                 table: self.table.clone(),
             };
             let base = desk.view.snapshot.revision;
@@ -266,6 +315,11 @@ impl Sequence {
                 body.rows(20.0, rows.len(), |mut line| {
                     let index = line.index();
                     let row = &rows[index];
+                    let source = Source::File {
+                        job: job.id,
+                        file: index + 1,
+                    };
+                    line.set_selected(desk.session.wanted().source == source);
                     let number = |value: Option<f64>| {
                         value.map_or_else(String::new, |value| format!("{value:.2}"))
                     };
@@ -273,7 +327,16 @@ impl Sequence {
                         ui.label((index + 1).to_string());
                     });
                     line.col(|ui| {
-                        long_name(ui, &row.name, egui::Sense::hover());
+                        if let FileEnd::Failed(_) = job.files[index].end {
+                            long_name(ui, &row.name, egui::Sense::hover());
+                            return;
+                        }
+                        let file = long_name(ui, &row.name, egui::Sense::click());
+                        let file = file.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let about = "A click shows its curves and its result";
+                        if file.on_hover_text(about).clicked() {
+                            desk.session.show(source);
+                        }
                     });
                     line.col(|ui| {
                         let text = egui::RichText::new(number(row.rwp_percent));

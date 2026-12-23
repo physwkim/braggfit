@@ -513,6 +513,7 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
             Begin::Initial => Start::Initial,
         },
         rwp_factor: args.rwp_factor,
+        x_axis: None,
         table: args.table.clone(),
     });
     let status = work(&project, request, |index, status| {

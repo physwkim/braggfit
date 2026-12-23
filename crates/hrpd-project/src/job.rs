@@ -8,13 +8,13 @@ use hrpd_search::Run;
 use crate::azint::{self, Item};
 use crate::guard::guarded;
 use crate::search::{Found, Search};
-use crate::sequence::{FileResult, Sequence};
+use crate::sequence::{FileResult, Opened, Sequence};
 use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, Tally, refined};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Task {
     Refine(Method),
-    Sequence(Sequence, Vec<Item>),
+    Sequence(Box<Sequence>, Vec<Item>),
     Search(Box<Search>),
 }
 
@@ -22,7 +22,7 @@ impl Task {
     /// Looks into the files.
     pub fn sequence(sequence: Sequence) -> Self {
         let items = azint::items(&sequence.files, sequence.frames);
-        Self::Sequence(sequence, items)
+        Self::Sequence(Box::new(sequence), items)
     }
 }
 
@@ -275,6 +275,26 @@ impl Job {
         self.report(&self.done())
     }
 
+    pub(crate) fn method(&self) -> Method {
+        match &self.task {
+            Task::Refine(method) => *method,
+            Task::Sequence(sequence, _) => sequence.method,
+            Task::Search(_) => Method::LeBail,
+        }
+    }
+
+    /// The pattern `number`, from 1, of a sequence. Reads its file again.
+    pub fn open(&self, number: usize) -> Result<Opened, ProjectError> {
+        let opened = match &self.task {
+            Task::Sequence(sequence, _) => {
+                let done = self.done().files.clone();
+                sequence.open(number, &done, &self.snapshot)
+            }
+            Task::Refine(_) | Task::Search(_) => Err("it is not a sequence".into()),
+        };
+        opened.map_err(|reason| ProjectError::Refused(format!("job {}: {reason}", self.id)))
+    }
+
     /// Returns when more than `seen` files or runs are done or the job has ended.
     #[must_use]
     pub fn wait_beyond(&self, seen: usize) -> JobStatus {
@@ -294,11 +314,7 @@ impl Job {
         JobStatus {
             id: self.id,
             author: self.author,
-            method: match &self.task {
-                Task::Refine(method) => *method,
-                Task::Sequence(sequence, _) => sequence.method,
-                Task::Search(_) => Method::LeBail,
-            },
+            method: self.method(),
             snapshot: Arc::clone(&self.snapshot),
             step: self.control.step(),
             files: done.files.clone(),

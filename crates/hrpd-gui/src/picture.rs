@@ -38,7 +38,7 @@ pub struct Excluded {
 
 impl Excluded {
     fn of(snapshot: &Snapshot, pattern: &str) -> Self {
-        let regions = joined(snapshot.excluded(pattern));
+        let regions = view::excluded(snapshot, pattern);
         let Some(all) = snapshot.measured(pattern) else {
             return Self::default();
         };
@@ -57,20 +57,6 @@ impl Excluded {
         let mut regions = self.regions.iter();
         regions.any(|[low, high]| (*low..=*high).contains(&two_theta))
     }
-}
-
-/// The same angles by regions that do not touch.
-fn joined(regions: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    let mut sorted = regions.to_vec();
-    sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let mut out: Vec<[f64; 2]> = Vec::new();
-    for [low, high] in sorted {
-        match out.last_mut() {
-            Some(last) if low <= last[1] => last[1] = last[1].max(high),
-            _ => out.push([low, high]),
-        }
-    }
-    out
 }
 
 /// What a drag from one place to another marks.
@@ -393,13 +379,6 @@ mod tests {
         assert_eq!(breaks(&angles, &[[3.0, 4.0]]), [2]);
         assert_eq!(breaks(&angles, &[[6.2, 6.4], [0.0, 0.5], [8.0, 9.0]]), [4]);
         assert_eq!(breaks(&angles, &[[3.0, 3.1], [4.0, 4.1]]), [2]);
-    }
-
-    #[test]
-    fn regions_that_touch_are_drawn_as_one() {
-        let regions = [[5.0, 6.0], [1.0, 4.0], [2.0, 3.0], [4.0, 4.5]];
-        assert_eq!(joined(&regions), [[1.0, 4.5], [5.0, 6.0]]);
-        assert!(joined(&[]).is_empty());
     }
 
     #[test]

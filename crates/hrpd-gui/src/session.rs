@@ -170,6 +170,11 @@ pub enum Source {
     Revision(u64),
     /// The last refinement, whether or not it converged.
     Fit,
+    /// One of a sequence, from 1.
+    File {
+        job: u64,
+        file: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -629,7 +634,7 @@ fn calculate(project: &Project, shared: &Shared) {
 }
 
 fn draw(project: &Project, wanted: Wanted) -> Shown {
-    let found = match view::found(project, None, None) {
+    let found = match view::found(project, None, None, None) {
         Err(_) if wanted.ended.is_none() && !refined(project) => None,
         found => Some(found),
     };
@@ -638,22 +643,37 @@ fn draw(project: &Project, wanted: Wanted) -> Shown {
         let curves = view::curves(project, &snapshot)?;
         Ok(Overlay { snapshot, curves })
     });
+    let fitted = |found: view::Found, overlay| Shown {
+        wanted,
+        marks: marks(&found.snapshot, &found.params),
+        snapshot: found.snapshot,
+        curves: Ok(found.curves),
+        overlay,
+        judged: Some(Ok(found.judged)),
+        lacks_length: false,
+    };
     if wanted.source == Source::Fit
         && let Some(Ok(found)) = found
     {
-        return Shown {
-            wanted,
-            marks: marks(&found.snapshot, &found.params),
-            snapshot: found.snapshot,
-            curves: Ok(found.curves),
-            overlay,
-            judged: Some(Ok(found.judged)),
-            lacks_length: false,
+        return fitted(found, overlay);
+    }
+    if let Source::File { job, file } = wanted.source {
+        return match view::found(project, Some(job), Some(file), None) {
+            Ok(found) => fitted(found, overlay),
+            Err(reason) => Shown {
+                wanted,
+                curves: Err(reason),
+                overlay,
+                marks: Vec::new(),
+                judged: None,
+                lacks_length: false,
+                snapshot: project.snapshot(),
+            },
         };
     }
     let revision = match wanted.source {
         Source::Revision(revision) => Some(revision),
-        Source::Current | Source::Fit => None,
+        Source::Current | Source::Fit | Source::File { .. } => None,
     };
     let snapshot = view::shown(project, revision).unwrap_or_else(|_| project.snapshot());
     Shown {

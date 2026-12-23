@@ -289,12 +289,13 @@ fn a_sequence_leaves_the_regions_out_of_every_file() {
             frames: None,
             start: Start::Last,
             rwp_factor: RWP_FACTOR,
+            x_axis: None,
             table: None,
         };
         let started = project.execute(Command::Sequence(sequence)).unwrap();
         let files = started.job().unwrap().wait().files;
         let fits = files.into_iter().map(|file| match &file.end {
-            FileEnd::Accepted(fit) => (fit.report.clone(), fit.params.clone()),
+            FileEnd::Accepted(fit) => (fit.report.clone(), fit.params().clone()),
             other => panic!("{other:?}"),
         });
         fits.collect::<Vec<_>>()

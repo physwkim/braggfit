@@ -50,6 +50,7 @@ Over MCP they are the part `points` of the background in `set_model`.
 
 Export > "Plot image…" writes the pattern, range and scale on the screen as a PNG, or as an SVG made of lines and text if the
 name ends in `.svg`. The tools `plot` and `export` (kind `plot`) draw the same picture from the same numbers.
+Regions that are left out of the fit are shaded in it.
 
 "Overlay" beside a line of History lays the calculated curve of that snapshot, and its difference, under those that are
 shown. `plot` does the same with `against`.
@@ -530,6 +531,12 @@ read, is recorded and the next one starts from the one before. Every frame of an
 `--frames 3`, `--frames "2 to 9"` or `--frames "1 to 500 by 10"` picks some. The files are cut to the range of the input's
 data. The table is CSV and is written file by file. What an NXazint1d file says of each frame, such as `sample/temperature (K)`,
 is a column of it, and Series in the window can plot against it.
+
+A click on a file in Series shows its curves and its result, with its own refined values; the present model stays as it is.
+`plot` and `get_result` do the same with `job` and `file`. The data file is read again, and refused if it has changed.
+What the files do not say, such as the temperature of a `.xye` file, is pasted under "X axis" with its name and unit, one value
+for each file in their order (`x_axis` in `run_sequence`). It is a column of the table, and the parameters can be plotted
+against it. `hrpd sequence` does not take such values.
 
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
 gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.

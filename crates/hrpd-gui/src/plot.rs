@@ -263,11 +263,16 @@ impl PatternPlot {
             .as_ref()
             .and_then(|judged| judged.as_ref().ok());
         let job = judged.and_then(|judged| judged.job);
-        let job = job.filter(|_| shown.wanted.source == Source::Fit);
+        let (job, file) = match shown.wanted.source {
+            Source::Fit => (job, None),
+            Source::File { job, file } => (Some(job), Some(file)),
+            Source::Current | Source::Revision(_) => (None, None),
+        };
         let mut plot = Plot {
             pattern: Some(member.name.clone()),
             square_root: self.scale == Scale::SquareRoot,
             job,
+            file,
             revision: job.is_none().then_some(shown.snapshot.revision),
             against: self.other.as_ref().map(|(revision, _)| *revision),
             ..Plot::default()

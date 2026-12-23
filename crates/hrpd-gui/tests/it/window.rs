@@ -876,6 +876,86 @@ fn a_rise_of_rwp_is_marked_in_the_series() {
 }
 
 #[test]
+fn a_file_of_a_series_opens_as_the_tool_draws_it() {
+    let folder = folder("one-file");
+    let mut screen = open(&input(&folder));
+    steps(&mut screen);
+    screen.tool("AI client");
+    screen.click("Let an AI client in");
+    screen.until("server", |s| s.session().place().server.is_some());
+    let client = Client::new(screen.session().place().server.as_ref().unwrap());
+    screen.click("Close the side");
+    let base = screen.session().view().snapshot.revision;
+    let asked = json!({ "base_revision": base, "excluded": [[30.0, 32.0]] });
+    client.call("set_model", asked).unwrap();
+    screen.until("regions", |s| s.session().view().snapshot.revision > base);
+
+    let text = std::fs::read_to_string(folder.join("data.xye")).unwrap();
+    let files: Vec<_> = (0..8)
+        .map(|i| {
+            let line = |line: &str| {
+                let v: Vec<f64> = line.split(' ').map(|v| v.parse().unwrap()).collect();
+                format!("{} {} {}\n", v[0], (1.0 + 0.1 * f64::from(i)) * v[1], v[2])
+            };
+            let path = folder.join(format!("{}.xye", i + 1));
+            std::fs::write(&path, text.lines().map(line).collect::<String>()).unwrap();
+            path
+        })
+        .collect();
+    screen.drawer("Series");
+    screen.picks.lock().unwrap().push(files);
+    screen.click("Choose files…");
+    screen.until("files", |s| s.sees("8 chosen"));
+    screen.typed("name of the x axis", "temperature");
+    screen.typed("unit of the x axis", "K");
+    screen.typed("values of the x axis", "300 290 280");
+    screen.harness.run_steps(3);
+    assert!(screen.sees("3 values for 8 patterns"));
+    screen.typed("values of the x axis", "300 290 280 270 260 250 240 230");
+    screen.harness.run_steps(3);
+    screen.click("Refine all files");
+    screen.until("sequence", |s| {
+        let view = s.session().view();
+        let end = view.job.as_ref().and_then(|job| job.end.as_ref());
+        matches!(end, Some(End::Sequence { .. }))
+    });
+    let job = screen.session().view().job.as_ref().unwrap().id;
+    screen.click("what to plot against");
+    screen.click("temperature (K)");
+    screen.click("parameter to plot");
+    let shown = screen
+        .harness
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "g/scale");
+    shown.last().unwrap().click();
+    screen.harness.run_steps(3);
+
+    screen.click("7.xye");
+    screen.until("file", |s| s.sees("File 7 of the series"));
+    screen.harness.state_mut().plot.fit_height();
+    screen.settle();
+    screen.picture("one-file");
+    let plot = &screen.harness.state().plot;
+    let (min, max) = plot.range();
+    let (low, high) = plot.heights().unwrap();
+    screen.pick(&folder.join("window.svg"));
+    screen.click("Export");
+    screen.click("Plot image…");
+    screen.until("picture", |s| s.sees("wrote"));
+    let same = json!({
+        "job": job, "file": 7, "min": min, "max": max, "intensities": [low, high],
+    });
+    let asked = json!({ "kind": "plot", "path": "tool.svg", "plot": same });
+    client.call("export", asked).unwrap();
+    let read = |file: &str| std::fs::read_to_string(folder.join(file)).unwrap();
+    let drawn = read("window.svg");
+    assert!(drawn == read("tool.svg"));
+    assert!(drawn.contains(&format!("job {job}, file 7")));
+    assert!(drawn.contains(">excluded<"));
+    let png = json!({ "kind": "plot", "path": "tool.png", "plot": same });
+    client.call("export", png).unwrap();
+}
+
+#[test]
 fn files_come_in_and_go_out() {
     let folder = folder("files");
     let mut screen = open(&input(&folder));
@@ -1102,6 +1182,7 @@ fn a_command_with_a_calculation_does_not_hold_the_window() {
         frames: None,
         start: hrpd_project::Start::Last,
         rwp_factor: 1.5,
+        x_axis: None,
         table: Some(held.clone()),
     };
     let session = screen.session();

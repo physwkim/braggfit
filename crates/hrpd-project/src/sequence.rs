@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use hrpd_io::{Loaded, Quantity, quantities};
 use serde::{Deserialize, Serialize};
 
 use crate::azint::{self, Frames, Item};
+use crate::bragg::{areas, as_fitted};
 use crate::guard::guarded;
 use crate::job::End;
 use crate::nexus::{self, Data, Group};
@@ -46,9 +48,61 @@ pub struct Sequence {
     /// An accepted pattern gets a warning if its Rwp is above the lowest one before it times this.
     #[serde(default = "rwp_factor")]
     pub rwp_factor: f64,
+    /// For files that do not say it themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_axis: Option<XAxis>,
     /// CSV file with a line for each pattern, written as soon as this is done. At the end the same
     /// goes into an HDF5 file at [`Sequence::beside`].
     pub table: Option<PathBuf>,
+}
+
+/// A quantity of which someone gives the value for every pattern of a sequence, such as the
+/// temperature.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XAxis {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// In the order of the patterns.
+    pub values: Vec<f64>,
+}
+
+impl XAxis {
+    fn quantity(&self) -> Quantity {
+        Quantity {
+            name: self.name.clone(),
+            unit: self.unit.clone(),
+        }
+    }
+
+    fn check(&self, items: &[Item], files: &[PathBuf]) -> Result<(), String> {
+        let name = &self.name;
+        if name.trim().is_empty() {
+            return Err("the values for the x axis need a name".into());
+        }
+        if self.values.len() != items.len() {
+            return Err(format!(
+                "{name} has {} values for {} patterns",
+                self.values.len(),
+                items.len()
+            ));
+        }
+        if let Some(at) = self.values.iter().position(|value| !value.is_finite()) {
+            return Err(format!("value {} of {name} is not a number", at + 1));
+        }
+        let own = self.quantity().to_string();
+        let of_files = files
+            .iter()
+            .flat_map(|file| quantities(file).unwrap_or_default());
+        let mut taken = of_files.map(|quantity| quantity.to_string());
+        if COLUMNS.contains(&&*own) || taken.any(|name| name == own) {
+            return Err(format!(
+                "the table has {own} already: give the values for the x axis another name"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Where the refinement of a file starts.
@@ -69,6 +123,8 @@ pub struct FileResult {
     pub end: FileEnd,
     /// What the file says of this pattern beside the points, such as the temperature.
     pub values: Vec<(Quantity, f64)>,
+    /// That of [`Sequence::x_axis`].
+    pub x: Option<(Quantity, f64)>,
     /// Of an accepted pattern that has another one before it.
     pub rise: Option<Rise>,
     /// What the file says that a person has to know, unless the results before this one have it.
@@ -102,6 +158,11 @@ impl Rise {
 }
 
 impl FileResult {
+    /// What it can be plotted against.
+    pub fn quantities(&self) -> impl Iterator<Item = &(Quantity, f64)> {
+        self.x.iter().chain(&self.values)
+    }
+
     /// Those of an accepted pattern that a limit holds.
     pub fn at_bounds(&self) -> impl Iterator<Item = &Value> {
         let fit = match &self.end {
@@ -147,7 +208,74 @@ pub enum FileEnd {
 #[derive(Clone, Debug)]
 pub struct FileFit {
     pub report: Report,
-    pub params: Params,
+    /// Without the calculated curves, which take far more room than the rest: [`Self::open`]
+    /// makes them again.
+    outcome: Arc<Outcome>,
+    /// Of the data it was fitted to.
+    data: u64,
+}
+
+/// A pattern of a sequence as if it had been refined alone.
+#[derive(Clone, Debug)]
+pub struct Opened {
+    /// That of the sequence with the data and the values of this pattern.
+    pub snapshot: Arc<Snapshot>,
+    pub outcome: Outcome,
+}
+
+impl FileFit {
+    fn new(mut outcome: Outcome, data: u64) -> Self {
+        for fitted in &mut outcome.patterns {
+            fitted.calculated = Vec::new();
+            fitted.background = Vec::new();
+        }
+        Self {
+            report: (&outcome).into(),
+            outcome: Arc::new(outcome),
+            data,
+        }
+    }
+
+    #[must_use]
+    pub fn params(&self) -> &Params {
+        &self.outcome.params
+    }
+
+    fn open(&self, item: &Item, sequence: &Sequence, about: &Snapshot) -> Result<Opened, String> {
+        let member = sequence.member(&about.experiment);
+        let member = member.map_err(|error| error.to_string())?;
+        let read = Loaded::read(&item.path, item.frame).map_err(|error| error.to_string())?;
+        let (from, _) = with_data(about, about, member, read)?;
+        if of_data(&from, member) != self.data {
+            return Err(format!("{item} was changed since it was refined"));
+        }
+        let mut outcome = Outcome::clone(&self.outcome);
+        let snapshot = refined(&from, sequence.method, &outcome);
+        let areas = areas(Some(&outcome), |_| true);
+        let experiment = as_fitted(&snapshot.experiment, sequence.method);
+        let curves = hrpd_engine::calculate_extracted(&*experiment, &snapshot.params, &areas)
+            .map_err(|error| error.to_string())?;
+        for (fitted, own) in outcome.patterns.iter_mut().zip(curves) {
+            fitted.calculated = own.calculated;
+            fitted.background = own.background;
+        }
+        Ok(Opened {
+            snapshot: Arc::new(snapshot),
+            outcome,
+        })
+    }
+}
+
+/// Tells whether data are the same.
+fn of_data(snapshot: &Snapshot, member: usize) -> u64 {
+    let data = &snapshot.experiment.patterns[member].setup.data;
+    let mut hasher = DefaultHasher::new();
+    let sigma = data.sigma.as_deref().unwrap_or_default();
+    for values in [&data.two_theta, &data.intensity, sigma] {
+        values.len().hash(&mut hasher);
+        values.iter().for_each(|v| v.to_bits().hash(&mut hasher));
+    }
+    hasher.finish()
 }
 
 impl Sequence {
@@ -187,6 +315,10 @@ impl Sequence {
             let reason = "the files have none of the chosen frames";
             return Err(ProjectError::Refused(reason.into()));
         }
+        if let Some(x_axis) = &self.x_axis {
+            let checked = x_axis.check(items, &self.files);
+            checked.map_err(ProjectError::Refused)?;
+        }
         if let Some(table) = &self.table {
             let refuse = |path: &Path, reason: &str| {
                 let text = format!("{} {reason}", path.display());
@@ -207,6 +339,26 @@ impl Sequence {
             }
         }
         Ok(())
+    }
+
+    /// The pattern `number`, from 1, of those done.
+    pub(crate) fn open(
+        &self,
+        number: usize,
+        done: &[Arc<FileResult>],
+        about: &Snapshot,
+    ) -> Result<Opened, String> {
+        let file = number.checked_sub(1).and_then(|index| done.get(index));
+        let file = file.ok_or_else(|| match done.len() {
+            0 => "it has no file done yet".to_owned(),
+            count => format!("it has no file {number}: 1 to {count} are done"),
+        })?;
+        match &file.end {
+            FileEnd::Accepted(fit) | FileEnd::Rejected(fit) => {
+                guarded(|| fit.open(&file.item, self, about))
+            }
+            FileEnd::Failed(reason) => Err(format!("file {number} failed: {reason}")),
+        }
     }
 
     pub(crate) fn run(
@@ -279,16 +431,15 @@ impl Sequence {
                     return true;
                 }
                 Ok((from, outcome)) => {
-                    let fitted = FileFit {
-                        report: (&outcome).into(),
-                        params: outcome.params.clone(),
-                    };
                     let explained = outcome.factors.unexplained <= UNEXPLAINED;
-                    if outcome.status == Status::Converged && explained {
+                    let accepted = outcome.status == Status::Converged && explained;
+                    if accepted {
                         last = Some((index, refined(&from, self.method, &outcome)));
-                        FileEnd::Accepted(fitted)
-                    } else {
-                        FileEnd::Rejected(fitted)
+                    }
+                    let fitted = FileFit::new(outcome, of_data(&from, member));
+                    match accepted {
+                        true => FileEnd::Accepted(fitted),
+                        false => FileEnd::Rejected(fitted),
                     }
                 }
             };
@@ -316,6 +467,7 @@ impl Sequence {
                 start,
                 end,
                 values,
+                x: (self.x_axis.as_ref()).map(|x| (x.quantity(), x.values[index])),
                 rise,
                 notes,
             };
@@ -354,6 +506,21 @@ fn with_data(
     Ok((next, notes.unwrap_or_default()))
 }
 
+/// Those of the CSV file that every table has before the quantities and the parameters.
+const COLUMNS: [&str; 11] = [
+    "file",
+    "frame",
+    "result",
+    "started_from",
+    "iterations",
+    "Rp_percent",
+    "Rwp_percent",
+    "Rexp_percent",
+    "chi2",
+    "Rwp_over_lowest",
+    "warning",
+];
+
 /// The entry of the HDF5 file.
 const ENTRY: &str = "sequence";
 
@@ -364,8 +531,9 @@ struct Table {
     file: File,
     path: PathBuf,
     method: Method,
-    /// What the files say of each pattern.
+    /// [`Sequence::x_axis`] and then what the files say of each pattern.
     given: Vec<Quantity>,
+    has_x_axis: bool,
     values: Vec<String>,
     /// Pattern and phase.
     fractions: Vec<(String, String)>,
@@ -414,7 +582,8 @@ impl Table {
                 }
             }
         }
-        let mut given = Vec::new();
+        let mut given: Vec<Quantity> = Vec::new();
+        given.extend(sequence.x_axis.iter().map(XAxis::quantity));
         for file in &sequence.files {
             // One that cannot be read fails in its turn.
             for quantity in quantities(file).unwrap_or_default() {
@@ -423,26 +592,14 @@ impl Table {
                 }
             }
         }
-        let mut names: Vec<String> = [
-            "file",
-            "frame",
-            "result",
-            "started_from",
-            "iterations",
-            "Rp_percent",
-            "Rwp_percent",
-            "Rexp_percent",
-            "chi2",
-            "Rwp_over_lowest",
-            "warning",
-        ]
-        .map(str::to_owned)
-        .into();
+        let mut names: Vec<String> = COLUMNS.map(str::to_owned).into();
+
         let mut table = Self {
             file: File::create(path).map_err(ProjectError::io(path))?,
             path: path.to_owned(),
             method,
             given,
+            has_x_axis: sequence.x_axis.is_some(),
             values,
             fractions,
             done: Vec::new(),
@@ -527,7 +684,7 @@ impl Table {
             values: values.chain(fractions).collect(),
             given: (self.given.iter())
                 .map(|wanted| {
-                    let mut own = result.values.iter();
+                    let mut own = result.quantities();
                     Some(own.find(|(quantity, _)| quantity == wanted)?.1)
                 })
                 .collect(),
@@ -602,9 +759,13 @@ impl Table {
             names.push(name);
         }
         for (index, quantity) in self.given.iter().enumerate() {
+            let source = match index {
+                0 if self.has_x_axis => "given for the patterns by hand",
+                _ => "from the files of the patterns",
+            };
             let mut about = vec![
                 ("long_name", quantity.to_string()),
-                ("description", "from the files of the patterns".into()),
+                ("description", source.into()),
             ];
             if let Some(unit) = &quantity.unit {
                 about.push(("units", unit.clone()));
@@ -720,6 +881,7 @@ mod tests {
             frames: None,
             start: Start::Last,
             rwp_factor: RWP_FACTOR,
+            x_axis: None,
             table: None,
         };
         let messages = RefCell::new(Vec::new());

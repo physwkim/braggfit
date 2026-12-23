@@ -226,11 +226,16 @@ fn every_command_has_a_widget() {
     reached.insert("refine".into());
 
     screen.drawer("Series");
-    screen.picks.lock().unwrap().push(vec![data.clone(); 500]);
+    let series = folder.join("series.xye");
+    std::fs::copy(&data, &series).unwrap();
+    screen.picks.lock().unwrap().push(vec![series; 500]);
     screen.click("Choose files…");
     screen.until("files", |s| s.sees("500 chosen"));
     screen.click("Refine all files");
-    screen.until("progress", |s| s.harness.query_by_label("Cancel").is_some());
+    screen.until("progress", |s| {
+        let job = s.session().view().job.clone();
+        s.harness.query_by_label("Cancel").is_some() && job.is_some_and(|job| job.tally().done > 0)
+    });
     reached.extend(["sequence", "job"].map(str::to_owned));
     screen.click("Cancel");
     screen.until("cancellation", |s| {
@@ -246,6 +251,10 @@ fn every_command_has_a_widget() {
         })
     });
     reached.insert("cancel".into());
+    let first = screen.harness.query_all_by_label("series.xye").next();
+    first.unwrap().click();
+    screen.until("file", |s| s.sees("File 1 of the series"));
+    reached.insert("open_file".into());
 
     let few = write("few.int", &few());
     quick(&mut screen, &few);

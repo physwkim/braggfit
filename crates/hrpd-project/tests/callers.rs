@@ -59,6 +59,7 @@ fn nothing_happens_on_a_base_that_is_not_current() {
         frames: None,
         start: Start::Last,
         rwp_factor: RWP_FACTOR,
+        x_axis: None,
         table: None,
     };
     for base in [now - 1, now + 1] {

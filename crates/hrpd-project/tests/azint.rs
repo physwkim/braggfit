@@ -111,6 +111,7 @@ fn frames_are_a_sequence() {
         frames: frames.map(|text| text.parse().unwrap()),
         start: Start::Last,
         rwp_factor: RWP_FACTOR,
+        x_axis: None,
         table: Some(table.clone()),
     };
     let run = |sequence| {
@@ -123,7 +124,7 @@ fn frames_are_a_sequence() {
     assert_eq!(status.file_count, 4);
     let scales: Vec<f64> = (status.files.iter())
         .filter_map(|own| match &own.end {
-            FileEnd::Accepted(fit) => Some(fit.params.get("g/scale").unwrap().value),
+            FileEnd::Accepted(fit) => Some(fit.params().get("g/scale").unwrap().value),
             FileEnd::Failed(_) => None,
             FileEnd::Rejected(fit) => panic!("{:?}", fit.report.status),
         })

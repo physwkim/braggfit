@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use hrpd_engine::{State, Status, Weighting};
 use hrpd_project::{
-    Command, End, FileEnd, FileFit, JobStatus, Method, Origin, Project, ProjectError, RWP_FACTOR,
-    Reply, Sequence, Start,
+    Command, End, FileEnd, FileFit, JobStatus, Method, Opened, Origin, Project, ProjectError,
+    RWP_FACTOR, Reply, Sequence, Start, XAxis,
 };
 
 use rust_hdf5::H5File;
@@ -54,6 +54,7 @@ fn sequence(files: &[PathBuf], start: Start) -> Sequence {
         frames: None,
         start,
         rwp_factor: RWP_FACTOR,
+        x_axis: None,
         table: None,
     }
 }
@@ -82,6 +83,165 @@ fn a_short_file_does_not_cut_those_after_it() {
     let expected = |fit: &FileFit| fit.report.factors.rexp;
     let (after, alone) = (expected(accepted(&after, 1)), expected(accepted(&alone, 0)));
     assert!((after / alone - 1.0).abs() < 1e-3, "{after} {alone}");
+}
+
+/// Eight files, of which the fifth cannot be read.
+fn eight(project: &Project, directory: &Path) -> Vec<PathBuf> {
+    let files: Vec<PathBuf> = (1..=8)
+        .map(|i| directory.join(format!("{i}.xye")))
+        .collect();
+    for (index, path) in files.iter().enumerate() {
+        data(project, path, 1.0 + 0.1 * index as f64, 7 + index as u64);
+    }
+    std::fs::write(&files[4], "no numbers\n").unwrap();
+    files
+}
+
+fn open(project: &Project, id: u64, file: usize) -> Result<Opened, String> {
+    match project.execute(Command::OpenFile { id, file }) {
+        Ok(Reply::Opened { opened, .. }) => Ok(opened),
+        Ok(other) => panic!("{other:?}"),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[test]
+fn the_seventh_file_of_a_sequence_is_opened_as_if_refined_alone() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let files = eight(&project, &directory("seventh"));
+    let alone = common::project(50);
+    alone.execute(sqrt()).unwrap();
+    alone
+        .execute(Command::LoadData {
+            pattern: "pattern".into(),
+            path: files[6].clone(),
+            frame: None,
+            min: None,
+            max: None,
+            time_of_flight: None,
+        })
+        .unwrap();
+    for method in [Method::Rietveld, Method::LeBail] {
+        if method == Method::LeBail {
+            let (name, state) = ("g/scale".to_owned(), State::Fixed);
+            let fix = Command::SetState { name, state };
+            project.execute(fix.clone()).unwrap();
+            alone.execute(fix).unwrap();
+        }
+        let sequence = Sequence {
+            method,
+            ..sequence(&files, Start::Initial)
+        };
+        let status = run(&project, sequence);
+        let opened = open(&project, status.id, 7).unwrap();
+        assert_eq!(&opened.outcome.params, accepted(&status, 6).params());
+        assert_eq!(opened.snapshot.params, opened.outcome.params);
+        assert_ne!(opened.outcome.params, project.snapshot().params);
+
+        let single = alone.execute(Command::Refine { method }).unwrap();
+        let single = single.job().unwrap().wait();
+        let Some(End::Refined { outcome, committed }) = &single.end else {
+            panic!("{:?}", single.end);
+        };
+        let own = &committed.as_ref().unwrap().experiment.patterns[0].setup;
+        assert_eq!(opened.snapshot.experiment.patterns[0].setup.data, own.data);
+        assert_eq!(opened.outcome.params, outcome.params);
+        let (a, b) = (&opened.outcome.patterns[0], &outcome.patterns[0]);
+        for (a, b) in [
+            (&a.calculated, &b.calculated),
+            (&a.background, &b.background),
+        ] {
+            assert_eq!(a.len(), b.len());
+            let near = |(a, b): (&f64, &f64)| (a - b).abs() <= 1e-9 * b.abs();
+            let worst = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| (a / b - 1.0).abs())
+                .fold(0.0, f64::max);
+            assert!(a.iter().zip(b).all(near), "{method:?} {worst}");
+        }
+        if method == Method::Rietveld {
+            let curve = hrpd_engine::calculate(own, accepted(&status, 6).params()).unwrap();
+            assert_eq!(a.calculated, curve.calculated);
+        }
+        alone.execute(Command::Undo).unwrap();
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_opened_says_why() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let files = eight(&project, &directory("unopened"));
+    let status = run(&project, sequence(&files, Start::Last));
+    let refused = |file| open(&project, status.id, file).unwrap_err();
+    assert!(refused(5).contains("file 5 failed"), "{}", refused(5));
+    for file in [0, 9] {
+        assert!(refused(file).contains("1 to 8 are done"), "{file}");
+    }
+    data(&project, &files[1], 1.1, 99);
+    assert!(refused(2).contains("changed since"), "{}", refused(2));
+    std::fs::remove_file(&files[2]).unwrap();
+    assert!(refused(3).contains("3.xye"), "{}", refused(3));
+    open(&project, status.id, 4).unwrap();
+
+    let unknown = project.execute(Command::OpenFile { id: 99, file: 1 });
+    assert!(matches!(unknown, Err(ProjectError::NoJob(99))));
+    refine(&project, Method::Rietveld);
+    let single = project.job().unwrap().id();
+    let refused = open(&project, single, 1).unwrap_err();
+    assert!(refused.contains("not a sequence"), "{refused}");
+}
+
+#[test]
+fn values_given_for_the_files_are_in_the_results_and_in_the_table() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let directory = directory("x-axis");
+    let files: Vec<PathBuf> = ["a", "none", "c"]
+        .map(|name| directory.join(format!("{name}.xye")))
+        .into();
+    for index in [0, 2] {
+        data(&project, &files[index], 1.0, 7);
+    }
+    let table = directory.join("table.csv");
+    let given = |name: &str, values: &[f64]| Sequence {
+        x_axis: Some(XAxis {
+            name: name.into(),
+            unit: Some("K".into()),
+            values: values.into(),
+        }),
+        table: Some(table.clone()),
+        ..sequence(&files, Start::Last)
+    };
+    let refused = |sequence| {
+        let refused = project.execute(Command::Sequence(sequence));
+        refused.unwrap_err().to_string()
+    };
+    let text = refused(given("temperature", &[300.0, 290.0]));
+    assert!(text.contains("2 values for 3 patterns"), "{text}");
+    let text = refused(given("temperature", &[300.0, f64::NAN, 280.0]));
+    assert!(text.contains("value 2 of temperature"), "{text}");
+    assert!(refused(given(" ", &[1.0, 2.0, 3.0])).contains("need a name"));
+    let mut taken = given("file", &[1.0, 2.0, 3.0]);
+    taken.x_axis.as_mut().unwrap().unit = None;
+    assert!(refused(taken).contains("another name"));
+
+    let status = run(&project, given("temperature", &[300.0, 290.0, 280.0]));
+    let values = status.files.iter().map(|file| file.x.as_ref().unwrap().1);
+    assert_eq!(values.collect::<Vec<_>>(), [300.0, 290.0, 280.0]);
+    let text = std::fs::read_to_string(&table).unwrap();
+    let column = text.lines().next().unwrap().split(',');
+    let column = column.clone().position(|name| name == "temperature (K)");
+    let cells = text.lines().skip(1);
+    let cells = cells.map(|line| line.split(',').nth(column.unwrap()).unwrap());
+    assert_eq!(cells.collect::<Vec<_>>(), ["300", "290", "280"]);
+    let made = H5File::open(Sequence::beside(&table)).unwrap();
+    let field = made.dataset("sequence/data/temperature").unwrap();
+    assert_eq!(field.read_raw::<f64>().unwrap(), [300.0, 290.0, 280.0]);
+    let about = field.attr("description").unwrap().read_string().unwrap();
+    assert!(about.contains("by hand"), "{about}");
 }
 
 #[test]

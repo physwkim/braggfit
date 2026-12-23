@@ -399,32 +399,79 @@ pub struct Found {
     pub curves: Vec<Curves>,
 }
 
+/// What a fit of the data in `snapshot` found.
+fn of_fit(
+    snapshot: &Snapshot,
+    method: Method,
+    outcome: &hrpd_engine::Outcome,
+) -> (Judged, Vec<Curves>) {
+    let experiment = &snapshot.experiment;
+    let curves = of_outcome(experiment, outcome);
+    let of_moments = match method {
+        Method::Rietveld => moments::problems_of(outcome),
+        Method::LeBail => Vec::new(),
+    };
+    let mut judged = Judged::new(&Report::from(outcome), experiment, of_moments);
+    judged.method = Some(method);
+    judged.look_at(&curves);
+    judged.partitioned(partition(
+        experiment,
+        &outcome.params,
+        method,
+        Some(outcome),
+    ));
+    (judged, curves)
+}
+
+/// Of the pattern `file`, from 1, of a sequence.
+pub fn of_file(project: &Project, id: u64, file: usize) -> Result<Found, String> {
+    let Reply::Opened { opened, method } =
+        (project.execute(Command::OpenFile { id, file })).map_err(words)?
+    else {
+        unreachable!("the reply to this request");
+    };
+    let (mut judged, curves) = of_fit(&opened.snapshot, method, &opened.outcome);
+    judged.job = Some(id);
+    judged.file = Some(file);
+    Ok(Found {
+        judged,
+        snapshot: opened.snapshot,
+        params: opened.outcome.params,
+        curves,
+    })
+}
+
+/// The excluded regions of a pattern, in order and apart from each other.
+pub fn excluded(snapshot: &Snapshot, pattern: &str) -> Vec<[f64; 2]> {
+    joined(snapshot.excluded(pattern))
+}
+
+fn joined(regions: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut sorted = regions.to_vec();
+    sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    for [low, high] in sorted {
+        match out.last_mut() {
+            Some(last) if low <= last[1] => last[1] = last[1].max(high),
+            _ => out.push([low, high]),
+        }
+    }
+    out
+}
+
 pub fn of_job(status: &JobStatus) -> Result<Found, String> {
     let id = status.id;
     match &status.end {
         None => Err(format!("job {id} is still running: see job_status")),
         Some(End::Failed(reason)) => Err(format!("job {id} failed: {reason}")),
-        Some(End::Sequence { .. }) => Err(format!("job {id} is a sequence: see job_status")),
+        Some(End::Sequence { .. }) => Err(format!(
+            "job {id} is a sequence: say which `file`, or see job_status"
+        )),
         Some(End::Search { .. }) => Err(format!("job {id} is a search: see job_status")),
         Some(End::Refined { outcome, committed }) => {
-            let curves = of_outcome(&status.snapshot.experiment, outcome);
-            let of_moments = match status.method {
-                Method::Rietveld => moments::problems_of(outcome),
-                Method::LeBail => Vec::new(),
-            };
-            let report = Report::from(&**outcome);
-            let mut judged = Judged::new(&report, &status.snapshot.experiment, of_moments);
+            let (mut judged, curves) = of_fit(&status.snapshot, status.method, outcome);
             judged.job = Some(id);
             judged.revision = committed.as_ref().map(|snapshot| snapshot.revision);
-            judged.method = Some(status.method);
-            judged.look_at(&curves);
-            let experiment = &status.snapshot.experiment;
-            judged.partitioned(partition(
-                experiment,
-                &outcome.params,
-                status.method,
-                Some(outcome),
-            ));
             Ok(Found {
                 judged,
                 snapshot: Arc::clone(committed.as_ref().unwrap_or(&status.snapshot)),
@@ -497,6 +544,9 @@ pub fn overlay<'a>(
     }
 }
 
+pub const ONE_OF: &str = "give `job` or `revision`, not both";
+pub const FILE_ALONE: &str = "`file` is one of a sequence: give its `job` too";
+
 /// As [`of_job`], with what was freed last before a refinement that did not converge.
 fn ended(project: &Project, status: &JobStatus) -> Result<Found, String> {
     let mut found = of_job(status)?;
@@ -508,13 +558,20 @@ fn ended(project: &Project, status: &JobStatus) -> Result<Found, String> {
     Ok(found)
 }
 
-/// A refinement by its job or by the snapshot it made; without either the last one.
-pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Result<Found, String> {
-    if job.is_some() && revision.is_some() {
-        return Err("give `job` or `revision`, not both".into());
-    }
-    if let Some(id) = job {
-        return ended(project, &job_status(project, id)?);
+/// A refinement by its job, with `file` that of one pattern of a sequence; or by the snapshot it
+/// made; without either the last one.
+pub fn found(
+    project: &Project,
+    job: Option<u64>,
+    file: Option<usize>,
+    revision: Option<u64>,
+) -> Result<Found, String> {
+    match (job, file, revision) {
+        (Some(_), _, Some(_)) => return Err(ONE_OF.into()),
+        (None, Some(_), _) => return Err(FILE_ALONE.into()),
+        (Some(id), Some(file), None) => return of_file(project, id, file),
+        (Some(id), None, None) => return ended(project, &job_status(project, id)?),
+        (None, None, _) => {}
     }
     let history = history(project)?;
     let current = match revision {
@@ -699,6 +756,9 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
         };
         if let Some(frame) = file.item.frame {
             own["frame"] = json!(frame);
+        }
+        if let Some((quantity, value)) = &file.x {
+            own["x_axis"] = json!({ quantity.to_string(): value });
         }
         if !file.values.is_empty() {
             let values = file.values.iter();
@@ -892,7 +952,7 @@ pub fn curves_text(
 
 /// The report on the last refinement, or on that which made `revision`.
 pub fn report_text(project: &Project, revision: Option<u64>) -> Result<String, String> {
-    let found = found(project, None, revision)?;
+    let found = found(project, None, None, revision)?;
     let lines: Vec<String> = history(project)?
         .iter()
         .map(|snapshot| {
@@ -914,6 +974,13 @@ mod tests {
     use hrpd_engine::{FormFactor, PeakShape, ScatteringLength};
 
     use super::*;
+
+    #[test]
+    fn regions_that_touch_are_drawn_as_one() {
+        let regions = [[5.0, 6.0], [1.0, 4.0], [2.0, 3.0], [4.0, 4.5]];
+        assert_eq!(joined(&regions), [[1.0, 4.5], [5.0, 6.0]]);
+        assert!(joined(&[]).is_empty());
+    }
 
     #[test]
     fn a_star_stands_for_any_text() {

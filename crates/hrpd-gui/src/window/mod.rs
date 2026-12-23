@@ -1196,6 +1196,7 @@ impl App {
                 Source::Current => None,
                 Source::Revision(revision) => Some(format!("Snapshot {revision}")),
                 Source::Fit => Some("The last refinement".into()),
+                Source::File { file, .. } => Some(format!("File {file} of the series")),
             };
             if let Some(source) = source {
                 ui.label(colored(

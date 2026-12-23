@@ -15,7 +15,7 @@ use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::units::NOTE;
 use hrpd_project::{
     Author, Caller, Command, Frames, Method, Project, ProjectError, RWP_FACTOR, Reply, Sequence,
-    Snapshot, Start, azint, forms, guarded,
+    Snapshot, Start, XAxis, azint, forms, guarded,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -757,6 +757,8 @@ struct Which {
     /// Of this refinement, also when it did not converge. The last one is kept, and the last
     /// that made a snapshot.
     job: Option<u64>,
+    /// With `job`, that of a sequence: the number of one of its files, from 1.
+    file: Option<usize>,
     /// Of this snapshot. Without `job` and `revision` it is the last refinement.
     revision: Option<u64>,
 }
@@ -816,9 +818,23 @@ struct RunSequence {
     /// An accepted file gets a warning if its Rwp is above the lowest before it times this; 1.5 if
     /// left out.
     rwp_factor: Option<f64>,
+    /// What was different from file to file and is not in the files, such as the temperature. It
+    /// comes back with each file and is a column of the table, to plot the parameters against.
+    x_axis: Option<ValuesOfFiles>,
     /// Also write a CSV file with a line for each file. At the end the same values go into an
     /// HDF5 (NeXus) file beside it, whose name is in the answer.
     table: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ValuesOfFiles {
+    /// Such as "temperature".
+    name: String,
+    /// Such as "K".
+    unit: Option<String>,
+    /// One for each file, or for each chosen frame, in their order.
+    values: Vec<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -2012,7 +2028,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature. A note on the data comes only with the first file it is true of, so look at file 1 too.",
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature, and `x_axis` the value that was given with run_sequence. get_result and plot open one file with `file`. A note on the data comes only with the first file it is true of, so look at file 1 too.",
         annotations(read_only_hint = true)
     )]
     async fn job_status(
@@ -2040,7 +2056,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The result of a refinement. First a verdict in one sentence and what speaks against the result (not converged, iteration limit, parameters at bounds, negative displacements, large correlations, warnings), then notes, which only tell what the result rests on and ask for nothing, then R values, values with standard uncertainties, and the regions with the largest misfit. A low R value does not make up for a problem, and converged alone only means that the calculation ended. If it did not converge, last_freed names the parameters to fix again first.",
+        description = "The result of a refinement. First a verdict in one sentence and what speaks against the result (not converged, iteration limit, parameters at bounds, negative displacements, large correlations, warnings), then notes, which only tell what the result rests on and ask for nothing, then R values, values with standard uncertainties, and the regions with the largest misfit. A low R value does not make up for a problem, and converged alone only means that the calculation ended. If it did not converge, last_freed names the parameters to fix again first. `job` with `file` gives that of one file of a sequence.",
         annotations(read_only_hint = true)
     )]
     async fn get_result(
@@ -2048,13 +2064,13 @@ impl Server {
         Parameters(asked): Parameters<Which>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            with_units(&found(&server.project()?, asked.job, asked.revision)?.judged)
+            with_units(&found(&server.project()?, asked.job, asked.file, asked.revision)?.judged)
         })
         .await
     }
 
     #[tool(
-        description = "A picture (PNG) of the observed and calculated patterns, their difference and the reflection marks of each phase, in a range of 2theta, time of flight or energy. Of a list of intensities it shows the observed against the calculated ones, for a range of reflection numbers. `against` lays the calculated curve of a second snapshot over it, to see where two models differ.",
+        description = "A picture (PNG) of the observed and calculated patterns, their difference and the reflection marks of each phase, in a range of 2theta, time of flight or energy. Of a list of intensities it shows the observed against the calculated ones, for a range of reflection numbers. `against` lays the calculated curve of a second snapshot over it, to see where two models differ. `job` with `file` shows one file of a sequence with its own values. Regions that are left out of the fit are shaded.",
         annotations(read_only_hint = true)
     )]
     async fn plot(&self, Parameters(asked): Parameters<Plot>) -> Result<CallToolResult, ErrorData> {
@@ -2189,6 +2205,11 @@ impl Server {
                         StartName::Initial => Start::Initial,
                     },
                     rwp_factor: asked.rwp_factor.unwrap_or(RWP_FACTOR),
+                    x_axis: asked.x_axis.as_ref().map(|given| XAxis {
+                        name: given.name.clone(),
+                        unit: given.unit.clone(),
+                        values: given.values.clone(),
+                    }),
                     table,
                 })
             };

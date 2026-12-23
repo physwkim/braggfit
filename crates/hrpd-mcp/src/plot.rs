@@ -14,11 +14,16 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
 use crate::curves::{MarkRow, Scattering};
-use crate::view::{curves, job_status, mark_rows, of_job, one, overlay, shown};
+use crate::view::{
+    FILE_ALONE, ONE_OF, curves, excluded, job_status, mark_rows, of_file, of_job, one, overlay,
+    shown,
+};
 
 const INK: [u8; 3] = [0x19, 0x19, 0x19];
 const SECOND_INK: [u8; 3] = [0x66, 0x66, 0x66];
 const GRID: [u8; 3] = [0xe7, 0xe7, 0xe7];
+/// Behind what is left out of the fit.
+const EXCLUDED: [u8; 3] = [0xe0, 0xe0, 0xe0];
 const AXIS: [u8; 3] = [0xc2, 0xc2, 0xc2];
 const OBSERVED: [u8; 3] = [0x25, 0x7d, 0xe0];
 const CALCULATED: [u8; 3] = [0xf4, 0x72, 0x30];
@@ -50,6 +55,8 @@ struct Figure<'a> {
     calculated: &'a [f64],
     background: &'a [f64],
     marks: &'a [MarkRow],
+    /// Regions left out of the fit, apart from each other.
+    excluded: &'a [[f64; 2]],
     /// Of another snapshot, drawn below that of this one.
     other: Option<Other<'a>>,
     /// Square roots of the intensities, which show weak peaks beside strong ones.
@@ -438,6 +445,9 @@ pub struct Plot {
     pub intensities: Option<[f64; 2]>,
     /// The result of this refinement, also when it did not converge.
     pub job: Option<u64>,
+    /// With `job`, that of a sequence: the number of one of its files, from 1, whose own data and
+    /// refined values are drawn.
+    pub file: Option<usize>,
     /// This snapshot. Without `job` and `revision` it is the current one.
     pub revision: Option<u64>,
     /// Also draws the calculated curve of this snapshot, and its difference from the data.
@@ -479,17 +489,24 @@ impl Format {
 
 /// The one way to a picture, for the tools and for the window.
 pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Picture, String> {
-    let (snapshot, params, all, title) = match (asked.job, asked.revision) {
-        (Some(_), Some(_)) => return Err("give `job` or `revision`, not both".into()),
-        (Some(id), None) => {
-            let found = of_job(&job_status(project, id)?)?;
+    let (snapshot, params, all, title) = match (asked.job, asked.file, asked.revision) {
+        (Some(_), _, Some(_)) => return Err(ONE_OF.into()),
+        (None, Some(_), _) => return Err(FILE_ALONE.into()),
+        (Some(id), file, None) => {
+            let (found, title) = match file {
+                None => (of_job(&job_status(project, id)?)?, format!("job {id}")),
+                Some(file) => (
+                    of_file(project, id, file)?,
+                    format!("job {id}, file {file}"),
+                ),
+            };
             let title = match found.judged.converged {
-                true => format!("job {id}"),
-                false => format!("job {id}, NOT CONVERGED"),
+                true => title,
+                false => format!("{title}, NOT CONVERGED"),
             };
             (found.snapshot, found.params, found.curves, title)
         }
-        (None, revision) => {
+        (None, None, revision) => {
             let snapshot = shown(project, revision)?;
             let curves = curves(project, &snapshot)?;
             let title = format!("snapshot {}", snapshot.revision);
@@ -498,9 +515,17 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
         }
     };
     let curves = one(all, asked.pattern.as_deref(), "pattern", |c| &c.pattern)?;
+    // Reflections stand at their intensity, where a region of their numbers has no place.
+    let excluded = match curves.axis {
+        Axis::Number => Vec::new(),
+        _ => excluded(&snapshot, &curves.pattern),
+    };
+    let measured = snapshot.measured(&curves.pattern);
+    let measured = measured.filter(|_| !excluded.is_empty());
+    let places = measured.map_or(&curves.two_theta, |data| &data.two_theta);
     let ends = [
-        curves.two_theta.first().copied().unwrap_or_default(),
-        curves.two_theta.last().copied().unwrap_or_default(),
+        places.first().copied().unwrap_or_default(),
+        places.last().copied().unwrap_or_default(),
     ];
     let range = [
         asked.min.unwrap_or(ends[0]).max(ends[0]),
@@ -571,6 +596,7 @@ pub fn picture(project: &Project, asked: &Plot, format: Format) -> Result<Pictur
         calculated: &curves.calculated[start..end],
         background: &curves.background[start..end],
         marks: &rows,
+        excluded: &excluded,
         other,
         square_root: asked.square_root,
         heights: asked.intensities,
@@ -703,6 +729,27 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
         pixels: [bottom, difference_top],
     };
 
+    let [first, last] = x.values;
+    let seen = figure.excluded.iter();
+    let seen = seen.filter(|[low, high]| *low <= last && *high >= first);
+    let shades: Vec<Rect> = seen
+        .flat_map(|[low, high]| {
+            let (from, to) = (x.at(low.max(first)), x.at(high.min(last)));
+            // One excluded point has no width.
+            let wider = ((2.0 - (to - from)) / 2.0).max(0.0);
+            let parts = [(TOP, marks_top + marks), (difference_top, bottom)];
+            parts.map(|(top, end)| Rect::from_ltrb(from - wider, top, to + wider, end))
+        })
+        .flatten()
+        .collect();
+    let shaded = !shades.is_empty();
+    if shaded {
+        canvas.shapes.push(Shape::Bars {
+            bars: shades,
+            color: EXCLUDED,
+        });
+    }
+
     let (across, decimals) = ticks(x.values[0], x.values[1], f64::from(width) / 110.0);
     for value in &across {
         let at = x.at(*value);
@@ -811,7 +858,8 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
     );
     let mut pen = width - RIGHT;
     let named = beside.iter().map(|name| (&**name, OTHER));
-    for (name, color) in named.chain([
+    let shaded = shaded.then_some(("excluded", EXCLUDED));
+    for (name, color) in named.chain(shaded).chain([
         ("background", BACKGROUND),
         ("calculated", CALCULATED),
         ("observed", OBSERVED),
@@ -828,6 +876,7 @@ fn canvas(figure: &Figure) -> Result<Canvas<'static>, String> {
             _ if name == "observed" || is_list && color == OTHER => {
                 canvas.dots([(pen - 10.0, 47.0)], color, 4.0)
             }
+            "excluded" => canvas.line([(pen - 14.0, 47.0), (pen - 6.0, 47.0)], color, 12.0),
             _ => canvas.line([(pen - 20.0, 47.0), (pen, 47.0)], color, 2.0),
         }
         pen -= 40.0;
@@ -873,6 +922,7 @@ mod tests {
                 calculated: &[1.0, 2.0],
                 background: &[0.0, 0.0],
                 marks,
+                excluded: &[],
                 other: None,
                 square_root: false,
                 heights: None,
