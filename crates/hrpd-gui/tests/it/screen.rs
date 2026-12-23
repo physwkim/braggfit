@@ -230,13 +230,17 @@ impl Screen {
         self.harness.run_steps(2);
     }
 
-    /// Scrolls to something on the right, and goes through the steps if it is in another one.
+    /// Scrolls to something on the right, and goes through the steps and then the tools if it is in
+    /// another one.
     #[track_caller]
     pub fn reach(&mut self, label: &str) {
         let start = Instant::now();
         let here = self.harness.state().side;
         let steps = hrpd_gui::steps::NUMBERED.map(Side::Step);
-        let mut sides = [here].into_iter().chain(steps).chain([Side::All]).cycle();
+        let sides = [here].into_iter().chain(steps).chain([Side::All]);
+        let mut sides = sides
+            .chain(hrpd_gui::window::Part::TOOLS.map(Side::Part))
+            .cycle();
         while self.harness.query_all_by_label(label).next().is_none()
             && start.elapsed() < Duration::from_secs(10)
         {

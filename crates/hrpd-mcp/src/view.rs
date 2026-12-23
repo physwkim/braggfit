@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation};
+use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
     Report, Snapshot, moments,
@@ -208,7 +208,12 @@ pub fn model(snapshot: &Snapshot) -> Value {
         let two_theta = &setup.data.two_theta;
         let phases = setup.phases.iter().map(|phase| {
             let atoms = phase.sites().len();
-            let mut shown = json!({ "name": phase.name, "atoms": atoms, "own_shape": phase.shape });
+            let mut shown = json!({
+                "name": phase.name,
+                "space_group": cif::space_group(phase),
+                "atoms": atoms,
+                "own_shape": phase.shape,
+            });
             if !phase.symmetry().is_empty() {
                 shown["symmetry"] = json!(phase.symmetry());
             }
@@ -548,6 +553,29 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
         });
     }
     Err("nothing was refined yet".into())
+}
+
+/// A phase of a pattern where the parameters have it.
+pub struct PhaseNow {
+    pub pattern: String,
+    pub name: String,
+    pub space_group: String,
+    pub cell: [f64; 6],
+    pub sites: Vec<Site>,
+}
+
+pub fn phases(snapshot: &Snapshot) -> Result<Vec<PhaseNow>, String> {
+    let all = structures(snapshot)?.into_iter();
+    let all = all.flat_map(|(pattern, phases)| {
+        phases.into_iter().map(move |phase| PhaseNow {
+            pattern: pattern.clone(),
+            space_group: cif::space_group(&phase),
+            cell: phase.cell(),
+            sites: phase.sites(),
+            name: phase.name,
+        })
+    });
+    Ok(all.collect())
 }
 
 /// The CIF of a phase, of `pattern` where the patterns do not agree on it.

@@ -5,7 +5,7 @@ use std::path::Path;
 use egui::{Rect, pos2};
 use egui_kittest::Harness;
 use hrpd_gui::plot::{colors, draw_marks};
-use hrpd_gui::window::Side;
+use hrpd_gui::window::{Part, Side};
 use hrpd_mcp::view::{Added, Mark, MarkRow, Scattering};
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Method};
@@ -35,7 +35,8 @@ fn panels(screen: &mut Screen, name: &str) {
         (Side::Ai, "ai"),
     ];
     let others = others.map(|(side, word)| (side, word.to_owned()));
-    for (side, word) in steps.into_iter().chain(others) {
+    let parts = Part::TOOLS.map(|part| (Side::Part(part), format!("tool-{part:?}")));
+    for (side, word) in steps.into_iter().chain(others).chain(parts) {
         screen.harness.state_mut().side = side;
         screen.harness.run_steps(3);
         no_clash(screen);

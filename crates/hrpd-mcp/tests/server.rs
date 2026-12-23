@@ -1220,6 +1220,8 @@ fn a_phase_restraints_and_bodies_are_those_of_the_project() {
     let answer = answer.unwrap();
     let phase = &answer["model"][0]["phases"][0];
     assert_eq!(phase["symmetry"], p1);
+    // The symbol in the CIF is not that of the symmetry given instead.
+    assert_eq!(phase["space_group"], "2 operations");
     assert_eq!(phase["form_factors"]["O1"], curve);
     assert_eq!(answer["restraints"], json!([distance, sum]));
     let body = answer["bodies"][0].clone();

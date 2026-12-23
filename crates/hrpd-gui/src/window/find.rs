@@ -4,6 +4,7 @@ use egui::{Align, Key, Layout, Modifiers, TextEdit, Ui};
 use hrpd_project::groups::Group;
 
 use super::desk::{colored, name, parameter_text};
+use super::model::Part;
 use super::{Drawer, Side};
 use crate::notation::Notation;
 use crate::plot::Colors;
@@ -97,9 +98,27 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
     }
     let every = ["list", "table", "tie", "constraint", "codeword"];
     add(true, "All parameters", "", Go::Side(Side::All), &every);
-    for (tool, text, _) in super::TOOLS {
+    for (tool, text, _) in super::tools() {
         let others: &[&'static str] = match tool {
             Side::Search => &["annealing", "solve"],
+            Side::Part(part) => match part {
+                Part::OtherData => &["tof", "time of flight", "energy dispersive", "hkl", "shelx"],
+                Part::Corrections => &["absorption", "texture", "march", "extinction"],
+                Part::Own => &[
+                    "shape",
+                    "widths",
+                    "symmetry",
+                    "intensities",
+                    "microabsorption",
+                ],
+                Part::Scattering => &["form factor", "anomalous", "scattering length"],
+                Part::Magnetic => &["moment", "propagation vector", "neutrons"],
+                Part::Modulated => &["wave", "incommensurate", "superspace"],
+                Part::Restraints => &["distance", "angle", "soft"],
+                Part::Bodies => &["rigid", "tls"],
+                Part::Geometry => &["bond", "angle"],
+                _ => &[],
+            },
             _ => &["mcp", "server", "claude"],
         };
         add(true, text, "Tools", Go::Side(tool), others);

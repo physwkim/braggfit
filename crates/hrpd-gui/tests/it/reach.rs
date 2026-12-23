@@ -152,7 +152,6 @@ fn magnetic(screen: &mut Screen) {
 fn modulated(screen: &mut Screen) {
     screen.settle();
     screen.reach("Modulation of g");
-    screen.click("Modulation of g");
     let k = "wave vector k of the waves of g";
     screen.reach(k);
     screen.typed(k, "0 0 0.31");
@@ -528,6 +527,7 @@ fn a_body_a_curve_and_distances_are_shown() {
                 .bodies
                 .is_empty()
         );
+        screen.tool("Distances and angles");
         assert!(screen.sees("the project has changed since"));
         changes(&mut screen, "removal", |s| {
             s.reach("Remove curve of O1 in g");

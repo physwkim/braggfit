@@ -41,6 +41,7 @@ use crate::words::{self, Language};
 use crate::{cells, summary, table};
 use desk::{Desk, colored, name};
 use find::{Find, Go};
+pub use model::Part;
 
 /// Data that are not angles.
 #[derive(Clone, Debug, PartialEq)]
@@ -125,13 +126,17 @@ pub enum Side {
     All,
     Search,
     Ai,
+    /// What a step does not show until it is used.
+    Part(Part),
 }
 
 /// What not every refinement needs: the word in the menu, and the one above the panel.
-const TOOLS: [(Side, &str, &str); 2] = [
-    (Side::Search, "Search for a structure", "Search"),
-    (Side::Ai, "AI client", "AI"),
-];
+fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
+    let parts = Part::TOOLS.map(|part| (Side::Part(part), part.title(), part.title()));
+    let first = (Side::Search, "Search for a structure", "Search");
+    let last = (Side::Ai, "AI client", "AI");
+    [first].into_iter().chain(parts).chain([last])
+}
 
 const KEYS: [Key; 7] = [
     Key::Num1,
@@ -837,7 +842,7 @@ impl App {
             }
             self.notation(ui);
             ui.menu_button("Tools", |ui| {
-                for (tool, text, _) in TOOLS {
+                for (tool, text, _) in tools() {
                     if ui.button(text).clicked() {
                         self.look_into(tool);
                     }
@@ -1213,11 +1218,11 @@ impl App {
 
     fn side(&mut self, ui: &mut Ui, view: &View, place: &Place, colors: &Colors) {
         ui.horizontal(|ui| {
-            let tool = TOOLS.iter().find(|(tool, ..)| *tool == self.side);
+            let tool = tools().find(|(tool, ..)| *tool == self.side);
             ui.strong(match self.side {
                 Side::Step(step) => crate::steps::words(step).1,
                 Side::All => "Every parameter",
-                Side::Search | Side::Ai => tool.map_or("", |(.., text)| text),
+                Side::Search | Side::Ai | Side::Part(_) => tool.map_or("", |(.., text)| text),
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let fold = ui.button("⏵");
@@ -1245,6 +1250,10 @@ impl App {
             Side::All => self.parameters.show(ui, &mut desk, place, &mut requests),
             Side::Search => self.search.show(ui, &desk, &mut requests),
             Side::Ai => self.server.show(ui, &desk, place),
+            Side::Part(part) => {
+                let (pattern, model) = (self.plot.pattern, &mut self.model);
+                steps::part(ui, &mut desk, part, model, pattern, &mut requests);
+            }
         }
         if let Some((_, new)) = &mut self.found {
             *new = false;

@@ -1009,7 +1009,6 @@ fn type_waves(size: [f32; 2]) {
     let mut screen = Screen::opened("", &path, size);
     screen.click("1 Data");
     screen.reach("Modulation of g");
-    screen.click("Modulation of g");
     let k = "wave vector k of the waves of g";
     screen.reach(k);
     screen.typed(k, "0 0 0.31");
