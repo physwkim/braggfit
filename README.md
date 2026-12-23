@@ -518,6 +518,9 @@ arguments for the tool, and in the window it fills the form. Without `[data]` a 
 The solutions of a search are kept until the next search, so the second can be taken after the first was refined. A saved
 project does not have them: take over what you want to keep, `list_snapshots` and the tab History lead back to it.
 
+Undo and Redo (Ctrl+Z, Ctrl+Shift+Z; over MCP `undo` and `redo`) take back and bring back all that one call or one click
+changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project.
+
 The curves of a Le Bail fit are kept until a later refinement makes a snapshot. One that is cancelled or does not
 converge leaves them.
 

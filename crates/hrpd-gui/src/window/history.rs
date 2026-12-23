@@ -37,7 +37,7 @@ impl History {
             .column(Column::exact(58.0))
             .column(Column::exact(58.0))
             .header(20.0, |mut header| {
-                for text in ["", "by", "what", "Rwp %", "χ²"] {
+                for text in ["", "by", "what", "Rwp %", "Chi2"] {
                     header.col(|ui| {
                         ui.label(colored(text, desk.colors.muted));
                     });
@@ -71,7 +71,7 @@ impl History {
                         let selected = line.revision == chosen;
                         WidgetInfo::selected(Role::Row, true, selected, label)
                     });
-                    if response.on_hover_text(&line.what).clicked() {
+                    if response.on_hover_text(&line.all).clicked() {
                         self.chosen = (line.revision != current).then_some(line.revision);
                     }
                 });

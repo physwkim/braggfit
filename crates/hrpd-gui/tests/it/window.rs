@@ -87,9 +87,9 @@ fn window_command_line_and_client_make_the_same_snapshots() {
     let folder = folder("same");
     let mut screen = all_three_agree(&input(&folder), &folder);
     screen.settle();
-    assert!(screen.sees("converged"));
-    // The start, five parameters freed one by one and two refinements.
-    assert_eq!(screen.session().view().lines.len(), 7);
+    assert!(screen.sees("Converged"));
+    // The start, then twice the parameters freed in one step and the refinement.
+    assert_eq!(screen.session().view().lines.len(), 5);
 }
 
 #[test]

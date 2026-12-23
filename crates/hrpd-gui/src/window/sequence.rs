@@ -178,7 +178,7 @@ impl Sequence {
             .column(Column::remainder().clip(true))
             .header(20.0, |mut header| {
                 let parameter = chosen.as_deref().unwrap_or("");
-                for text in ["", "file", "Rwp %", "χ²", parameter, ""] {
+                for text in ["", "file", "Rwp %", "Chi2", parameter, ""] {
                     header.col(|ui| {
                         let text = colored(text, desk.colors.muted);
                         ui.add(egui::Label::new(text).truncate());

@@ -204,11 +204,13 @@ pub fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-/// The file at `path` without who made its snapshots.
+/// The file at `path` without who made its snapshots and in how many calls.
 pub fn anonymous(path: &Path) -> Value {
     let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     for entry in saved["history"].as_array_mut().unwrap() {
-        entry.as_object_mut().unwrap().remove("author");
+        let entry = entry.as_object_mut().unwrap();
+        entry.remove("author");
+        entry.remove("same_step");
     }
     saved
 }

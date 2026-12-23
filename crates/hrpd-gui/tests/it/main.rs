@@ -10,5 +10,6 @@ mod search;
 mod session;
 #[path = "../../../hrpd-mcp/tests/setup/mod.rs"]
 mod setup;
+mod strip;
 mod times;
 mod window;

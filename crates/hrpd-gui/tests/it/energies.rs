@@ -107,7 +107,7 @@ fn a_pattern_of_energies_is_one_everywhere() {
         screen.click("Refine");
         screen.settle();
         screen.harness.state_mut().tab = Tab::Result;
-        screen.until("result", |s| s.sees("Where the misfit is"));
+        screen.until("result", |s| s.sees("Worst regions"));
         screen.settle();
         assert!(screen.sees(" keV"));
         of_energies(&screen);

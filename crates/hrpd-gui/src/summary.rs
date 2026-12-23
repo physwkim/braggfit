@@ -1,58 +1,64 @@
 //! The line that stays in sight: what is wrong first, then how well it fits.
 
-use hrpd_mcp::view::Judged;
+use egui::Color32;
+use hrpd_mcp::view::{Grade, Judged, counted};
 use hrpd_project::JobStatus;
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Summary {
-    pub problem: Option<String>,
-    /// Of a refinement without problems.
-    pub good: Option<&'static str>,
-    pub values: Option<String>,
+use crate::plot::Colors;
+
+/// What stands behind the verdict, for whoever points at Chi2.
+pub const ABOUT_CHI2: &str = "Chi2 is (Rwp / Rexp)². With many counts Rexp is very small, so that a \
+    small defect of the model makes Chi2 large: a large Chi2 alone does not say that the model is \
+    wrong. Look at the difference curve and at Worst regions in the tab Result.";
+
+/// Red is for a result that is not one; that a calculation came to an end is no praise.
+pub fn color(kind: Grade, colors: &Colors) -> Color32 {
+    match kind {
+        Grade::NotConverged | Grade::NotASolution => colors.critical,
+        Grade::Problems => colors.warning,
+        Grade::AboveNoise | Grade::BelowNoise => colors.notice,
+        Grade::Converged => colors.ink,
+    }
 }
 
-pub fn summary(judged: Option<&Result<Judged, String>>) -> Summary {
-    let judged = match judged {
-        None => return Summary::default(),
-        Some(Err(reason)) => {
-            return Summary {
-                problem: Some(reason.clone()),
-                ..Summary::default()
-            };
-        }
-        Some(Ok(judged)) => judged,
-    };
-    let problem = judged
-        .problems
-        .first()
-        .map(|first| match judged.problems.len() {
-            1 => first.clone(),
-            count => format!("{first} (and {} more)", count - 1),
-        });
+/// How many problems there are, where the verdict does not say it.
+pub fn count(judged: &Judged) -> Option<String> {
+    let count = judged.problems.len();
+    let said = judged.verdict.kind == Grade::Problems;
+    (count > 0 && !said).then(|| format!("⚠ {}", counted(count, "problem")))
+}
+
+/// Rwp, and Chi2 where the verdict does not say it.
+pub fn values(judged: &Judged) -> (String, Option<String>) {
     let factors = &judged.factors;
-    Summary {
-        good: problem.is_none().then_some("converged"),
-        problem,
-        values: Some(format!(
-            "Rwp {:.2} %, χ² {:.2}",
-            factors.rwp_percent, factors.chi2
-        )),
-    }
+    let chi2 = match judged.verdict.kind {
+        Grade::AboveNoise | Grade::BelowNoise => None,
+        _ if judged.relative_weights => Some("Chi2 n/a (relative weights)".into()),
+        _ => Some(format!("Chi2 {:.2}", factors.chi2)),
+    };
+    (format!("Rwp {:.2} %", factors.rwp_percent), chi2)
 }
 
 pub fn progress(job: &JobStatus) -> String {
-    if job.run_count > 0 && !job.runs.is_empty() {
-        return format!("{} of {} runs done", job.runs.len(), job.run_count);
+    let what = match job.run_count {
+        0 => "Refining…",
+        _ => "Searching…",
+    };
+    if !job.runs.is_empty() {
+        return format!("{what} ({} of {} runs done)", job.runs.len(), job.run_count);
     }
-    let mut text = match job.file_count {
-        0 => String::new(),
-        count => format!("file {} of {count}, ", (job.files.len() + 1).min(count)),
-    };
-    text += &match job.step {
-        None => "starting".to_owned(),
-        Some(step) => format!("iteration {}, χ² {:.3}", step.iteration, step.chi2),
-    };
-    text
+    let mut parts = Vec::new();
+    if job.file_count > 0 {
+        let at = (job.files.len() + 1).min(job.file_count);
+        parts.push(format!("file {at} of {}", job.file_count));
+    }
+    if let Some(step) = job.step {
+        parts.push(format!("iteration {}", step.iteration));
+    }
+    match parts.is_empty() {
+        true => what.into(),
+        false => format!("{what} ({})", parts.join(", ")),
+    }
 }
 
 /// Names of a step of the input file, as short as they can be told apart.
@@ -78,13 +84,5 @@ mod tests {
         assert_eq!(step(&[]), "nothing new");
         assert_eq!(step(&["a", "b", "c"]), "a, b, c");
         assert_eq!(step(&["a", "b", "c", "d"]), "a, b, … (4 parameters)");
-    }
-
-    #[test]
-    fn a_failure_is_the_problem_and_has_no_values() {
-        assert_eq!(summary(None), Summary::default());
-        let failed = summary(Some(&Err("it failed".into())));
-        assert_eq!(failed.problem.as_deref(), Some("it failed"));
-        assert_eq!((failed.good, failed.values), (None, None));
     }
 }

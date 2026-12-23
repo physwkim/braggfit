@@ -435,7 +435,7 @@ impl Search {
         let from = match &found.factors {
             None => format!("{} intensities of the list", found.observed),
             Some(fit) => format!(
-                "{} intensities of a Le Bail fit with Rwp {:.2} %, χ² {:.2}",
+                "{} intensities of a Le Bail fit with Rwp {:.2} %, Chi2 {:.2}",
                 found.observed,
                 100.0 * fit.rwp,
                 fit.chi2

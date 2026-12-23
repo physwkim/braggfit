@@ -4,7 +4,7 @@ use hrpd_mcp::view::Judged;
 use super::desk::{Desk, colored, fact, heading};
 use crate::cells;
 use crate::session::Shown;
-use crate::table;
+use crate::{summary, table};
 
 /// What speaks against the last refinement, then what it gave. True if a region is to be shown.
 pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(String, f64, f64)> {
@@ -46,7 +46,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
             .striped(true)
             .spacing([14.0, 4.0])
             .show(ui, |ui| {
-                let common = ["", "Rwp %", "Rp %", "Rexp %", "χ²", "points", "refined"];
+                let common = ["", "Rwp %", "Rp %", "Rexp %", "Chi2", "points", "refined"];
                 for text in common.into_iter().chain((lists > 0).then_some("R(F) %")) {
                     ui.label(colored(text, desk.colors.muted));
                 }
@@ -130,7 +130,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
             );
             ui.label(text);
         }
-        heading(ui, "Where the misfit is");
+        heading(ui, "Worst regions");
         for region in &judged.worst_regions {
             ui.horizontal(|ui| {
                 let ends = [region.from, region.to].map(|end| (end * 100.0).round() / 100.0);
@@ -151,8 +151,12 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
 }
 
 fn problems(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
+    let verdict = &judged.verdict;
+    ui.label(colored(
+        &verdict.text,
+        summary::color(verdict.kind, desk.colors),
+    ));
     if judged.problems.is_empty() {
-        ui.label(colored("✔ converged, no problem found", desk.colors.good));
         return;
     }
     heading(ui, "Problems");

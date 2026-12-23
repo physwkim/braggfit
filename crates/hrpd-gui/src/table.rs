@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{Body, Sampling, State};
 use hrpd_mcp::view::{self, Entry, Together};
+use hrpd_project::steps::grouped;
 use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot, guarded};
 use serde_json::Value;
 
@@ -165,19 +166,33 @@ pub fn is_own(snapshot: &Snapshot, name: &str) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct Line {
+    /// The last snapshot of the step.
     pub revision: u64,
     pub author: Author,
     pub what: String,
+    /// What each command of the call did.
+    pub all: String,
     pub rwp_percent: Option<f64>,
     pub chi2: Option<f64>,
 }
 
-pub fn line(snapshot: &Snapshot) -> Line {
-    let entry = Entry::new(snapshot);
+/// One line for each step, the oldest first.
+pub fn lines(history: &[Arc<Snapshot>]) -> Vec<Line> {
+    grouped(history).map(line).collect()
+}
+
+fn line(step: &[Arc<Snapshot>]) -> Line {
+    let entry = Entry::new(step.last().expect("never empty"));
+    let each: Vec<String> = step.iter().map(|s| describe(&s.origin)).collect();
+    let what = match each.len() {
+        1 => each[0].clone(),
+        count => format!("{} (and {} more)", each[0], count - 1),
+    };
     Line {
         revision: entry.revision,
         author: entry.author,
-        what: describe(&snapshot.origin),
+        what,
+        all: each.join("\n"),
         rwp_percent: entry.rwp_percent,
         chi2: entry.chi2,
     }

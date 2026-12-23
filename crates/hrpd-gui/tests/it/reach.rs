@@ -206,6 +206,10 @@ fn every_command_has_a_widget() {
         s.click("snapshot 1");
         s.click("Go back to it");
     });
+    for (button, command) in [("Undo", "undo"), ("Redo", "redo")] {
+        changes(&mut screen, command, |s| s.click(button));
+        reached.insert(command.into());
+    }
     screen.click("Parameters");
     changes(&mut screen, "state", |s| {
         s.enter("filter", "g/a");

@@ -60,7 +60,7 @@ fn a_list_is_plotted_against_what_is_calculated() {
         screen.click("Refine");
         screen.settle();
         screen.harness.state_mut().tab = Tab::Result;
-        screen.until("result", |s| s.sees("Where the misfit is"));
+        screen.until("result", |s| s.sees("Worst regions"));
         screen.settle();
         of_a_list(&screen);
         assert!(screen.sees("R(F) %"));
