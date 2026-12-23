@@ -327,11 +327,10 @@ fn derivatives_are_those_of_the_pattern() {
             BROADENING,
             &own,
         );
-        let derivatives = &found.accumulation.derivatives;
-        let global = derivatives.global.as_ref().unwrap();
+        let Accumulation { global, local, .. } = &found.accumulation;
         assert_eq!((found.broadening, found.own), (0, 2));
-        assert_eq!(global.parameter_count, 2 + own.len());
         let points = x.len();
+        assert_eq!(global.len(), (2 + own.len()) * points);
         let mut steps = vec![1.0, 1.0e-4, 1.0e-3, 1.0e-8, 1.0e-6];
         steps.extend(shape.parameters().iter().map(|p| match p.name.as_str() {
             "pattern/m" => 1.0e-3,
@@ -345,12 +344,11 @@ fn derivatives_are_those_of_the_pattern() {
         for (i, step) in steps.into_iter().enumerate() {
             let column: Vec<f64> = if i < LOCAL {
                 let mut column = vec![0.0; points];
-                for (k, pair) in derivatives.local.values.chunks(LOCAL).enumerate() {
-                    column[derivatives.local.starts[0] + k] = pair[i];
-                }
+                let slopes = &local[0].slopes[i];
+                column[local[0].start..][..slopes.len()].copy_from_slice(slopes);
                 column
             } else {
-                global.values[(i - LOCAL) * points..(i - LOCAL + 1) * points].to_vec()
+                global[(i - LOCAL) * points..(i - LOCAL + 1) * points].to_vec()
             };
             let [a, b, c, d] = [-2.0, -1.0, 1.0, 2.0].map(|n: f64| y(&|all| all[i] += n * step));
             let largest = column.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
@@ -424,10 +422,11 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
         }
     };
     near(&ours.y, &theirs.y);
-    near(
-        &ours.derivatives.local.values,
-        &theirs.derivatives.local.values,
-    );
+    for (ours, theirs) in ours.local.iter().zip(&theirs.local) {
+        for (ours, theirs) in ours.slopes.iter().zip(&theirs.slopes) {
+            near(ours, theirs);
+        }
+    }
     let w = widths(48.0, BROADENING);
     assert!(
         (shape.fwhm(90.0, &w, &[]).unwrap()[0] - engine.fwhm(90.0, &w, &[]).unwrap()[0]).abs()
@@ -507,7 +506,7 @@ fn a_pattern_is_the_sum_of_its_peaks() {
                 .collect();
             let own = values(&shape);
             let all = profile(&shape, &x, &peaks, BROADENING, &own).accumulation;
-            assert_eq!(all.derivatives.local.offsets.len(), count + 1);
+            assert_eq!(all.local.len(), count);
             let mut sum = vec![0.0; x.len()];
             for peak in &peaks {
                 let one = profile(&shape, &x, &[*peak], BROADENING, &own).accumulation;

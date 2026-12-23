@@ -3,11 +3,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use phasesmith_core::{Accumulation, SupportJacobian};
-
 use crate::EngineError;
 use crate::TimeOfFlight;
 use crate::model::{Sampling, Setup};
+use crate::shapes::Accumulation;
 
 /// Largest quadrature error of a bin mean, as a fraction of the peak height.
 const ACCURACY: f64 = 2.0e-5;
@@ -174,22 +173,19 @@ impl Nodes {
         if self.one_each() {
             return values;
         }
-        self.mean_from(0, 1, &values).1
+        self.mean_from(0, &values).1
     }
 
-    /// The same for `stride` interleaved quantities from node `first` on; also returns the first
-    /// point. Nodes outside `values` count as zero.
-    fn mean_from(&self, first: usize, stride: usize, values: &[f64]) -> (usize, Vec<f64>) {
-        let owner = &self.owner[first..first + values.len() / stride];
+    /// The same for the nodes from `first` on; also returns the first point. Nodes outside
+    /// `values` count as zero.
+    fn mean_from(&self, first: usize, values: &[f64]) -> (usize, Vec<f64>) {
+        let owner = &self.owner[first..first + values.len()];
         let (Some(&(start, _)), Some(&(last, _))) = (owner.first(), owner.last()) else {
             return (0, Vec::new());
         };
-        let mut means = vec![0.0; (last + 1 - start) * stride];
-        for (&(point, weight), value) in owner.iter().zip(values.chunks_exact(stride)) {
-            let mean = &mut means[(point - start) * stride..];
-            for (m, v) in mean.iter_mut().zip(value) {
-                *m += weight * v;
-            }
+        let mut means = vec![0.0; last + 1 - start];
+        for (&(point, weight), value) in owner.iter().zip(values) {
+            means[point - start] += weight * value;
         }
         (start, means)
     }
@@ -200,31 +196,14 @@ impl Nodes {
             return fine;
         }
         fine.y = self.mean(fine.y);
-        fine.sample_count = self.points;
-        if let Some(global) = &mut fine.derivatives.global {
-            global.values = global
-                .values
-                .chunks_exact(self.x.len())
-                .flat_map(|row| self.mean_from(0, 1, row).1)
-                .collect();
-            global.sample_count = self.points;
+        let rows = fine.global.chunks_exact(self.x.len());
+        fine.global = rows.flat_map(|row| self.mean_from(0, row).1).collect();
+        for local in &mut fine.local {
+            let first = local.start;
+            for slopes in &mut local.slopes {
+                (local.start, *slopes) = self.mean_from(first, slopes);
+            }
         }
-        let local = &fine.derivatives.local;
-        let stride = local.parameter_count;
-        let mut means = SupportJacobian {
-            starts: Vec::with_capacity(local.starts.len()),
-            offsets: vec![0],
-            values: Vec::with_capacity(stride * local.starts.len() * self.points),
-            parameter_count: stride,
-        };
-        for (peak, &first) in local.starts.iter().enumerate() {
-            let active = stride * local.offsets[peak]..stride * local.offsets[peak + 1];
-            let (start, values) = self.mean_from(first, stride, &local.values[active]);
-            means.starts.push(start);
-            means.values.extend(values);
-            means.offsets.push(means.values.len() / stride);
-        }
-        fine.derivatives.local = means;
         fine
     }
 }

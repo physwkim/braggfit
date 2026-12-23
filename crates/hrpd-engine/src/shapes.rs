@@ -3,8 +3,7 @@
 use std::f64::consts::{LN_2, PI};
 use std::sync::Arc;
 
-use phasesmith_core::profile::{DenseJacobian, PatternDerivatives, SupportJacobian};
-use phasesmith_core::{Accumulation, TchShape, TchWidths};
+use phasesmith_core::{TchShape, TchWidths};
 use serde::{Deserialize, Serialize};
 
 use crate::background::{curvature, increasing, spline};
@@ -848,13 +847,19 @@ impl Symmetric {
 /// Local derivatives of a peak: by intensity, by position and by Bragg angle.
 pub(crate) const LOCAL: usize = 3;
 
-/// What a run of peaks adds to a pattern.
-struct Part {
-    y: Vec<f64>,
-    global: Vec<f64>,
-    starts: Vec<usize>,
-    /// Of every peak: its value and slopes by position and by angle at every point of its support.
-    local: Vec<Vec<f64>>,
+/// Slopes of a pattern by the [`LOCAL`] numbers of one peak at the points from `start` on, zero
+/// elsewhere.
+pub(crate) struct Local {
+    pub start: usize,
+    pub slopes: [Vec<f64>; LOCAL],
+}
+
+/// The sum of a run of peaks and its derivatives.
+pub(crate) struct Accumulation {
+    pub y: Vec<f64>,
+    /// All points for the first global parameter, then for the next.
+    pub global: Vec<f64>,
+    pub local: Vec<Local>,
 }
 
 /// One peak of unit area at the points from `start` on, with its slopes by N numbers.
@@ -878,10 +883,9 @@ pub(crate) fn accumulate<const N: usize>(
 ) -> Result<Accumulation, EngineError> {
     let count = intensity.len();
     let parts = execution().map_ordered(count.div_ceil(CHUNK), 1, |chunk| {
-        let mut part = Part {
+        let mut part = Accumulation {
             y: vec![0.0; points],
             global: vec![0.0; rows * points],
-            starts: Vec::new(),
             local: Vec::new(),
         };
         for peak in chunk * CHUNK..((chunk + 1) * CHUNK).min(count) {
@@ -905,44 +909,28 @@ pub(crate) fn accumulate<const N: usize>(
             for (row, chain) in &drawn.chains {
                 add(&mut part.global[row * points..][support.clone()], chain);
             }
-            part.starts.push(support.start);
-            let rows = drawn.value.iter().zip(&by_position).zip(&by_angle);
-            part.local
-                .push(rows.flat_map(|((a, b), c)| [*a, *b, *c]).collect());
+            part.local.push(Local {
+                start: support.start,
+                slopes: [drawn.value, by_position, by_angle],
+            });
         }
         Ok(part)
     });
-    let mut y = vec![0.0; points];
-    let mut global = vec![0.0; rows * points];
-    let mut local = SupportJacobian {
-        starts: Vec::with_capacity(count),
-        offsets: vec![0],
-        values: Vec::new(),
-        parameter_count: LOCAL,
+    let mut sum = Accumulation {
+        y: vec![0.0; points],
+        global: vec![0.0; rows * points],
+        local: Vec::with_capacity(count),
     };
     for part in parts {
-        let part: Part = part?;
-        y.iter_mut().zip(part.y).for_each(|(a, b)| *a += b);
-        let sum = global.iter_mut().zip(part.global);
-        sum.for_each(|(a, b)| *a += b);
-        local.starts.extend(part.starts);
-        for values in part.local {
-            local.values.extend(values);
-            local.offsets.push(local.values.len() / LOCAL);
-        }
+        let part = part?;
+        let add = |sum: &mut [f64], part: Vec<f64>| {
+            sum.iter_mut().zip(part).for_each(|(a, b)| *a += b);
+        };
+        add(&mut sum.y, part.y);
+        add(&mut sum.global, part.global);
+        sum.local.extend(part.local);
     }
-    Ok(Accumulation {
-        y,
-        derivatives: PatternDerivatives {
-            local,
-            global: Some(DenseJacobian {
-                values: global,
-                parameter_count: rows,
-                sample_count: points,
-            }),
-        },
-        sample_count: points,
-    })
+    Ok(sum)
 }
 
 impl Shape for Analytic {

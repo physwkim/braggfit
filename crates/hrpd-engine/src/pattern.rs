@@ -3036,24 +3036,16 @@ impl<'a> Model<'a> {
             profiles.push((profile, first_broadening, own, start..end));
             start = end;
         }
-        let global = |k: usize, row: usize| {
-            let rows = &profiles[k].0.derivatives.global;
-            let values = &rows.as_ref().expect("instrument rows").values;
-            &values[row * points..(row + 1) * points]
-        };
-        let samples = |peak: usize| {
+        let global = |k: usize, row: usize| &profiles[k].0.global[row * points..(row + 1) * points];
+        let samples = |peak: usize| -> (usize, [&[f64]; LOCAL]) {
             if let Some(&point) = peaks.point.get(peak) {
-                return (point, [1.0, 0.0, 0.0].as_slice());
+                return (point, [&[1.0], &[0.0], &[0.0]]);
             }
             let mut profiles = profiles.iter();
             let found = profiles.find(|(.., run)| run.contains(&peak));
             let (profile, .., run) = found.expect("every peak has a shape");
-            let (local, i) = (&profile.derivatives.local, peak - run.start);
-            let active = local.offsets[i]..local.offsets[i + 1];
-            (
-                local.starts[i],
-                &local.values[LOCAL * active.start..LOCAL * active.end],
-            )
+            let local = &profile.local[peak - run.start];
+            (local.start, local.slopes.each_ref().map(Vec::as_slice))
         };
 
         let mut background = vec![0.0; points];
@@ -3120,13 +3112,6 @@ impl<'a> Model<'a> {
                 _ => 0.0,
             }
         };
-        // Most columns change only the intensities, and need one of every LOCAL samples.
-        let mut heights = Vec::new();
-        let mut begins = Vec::with_capacity(peaks.owner.len());
-        for peak in 0..peaks.owner.len() {
-            begins.push(heights.len());
-            heights.extend(samples(peak).1.as_chunks::<LOCAL>().0.iter().map(|s| s[0]));
-        }
         let accumulate = |of: usize, chain: &dyn Fn(usize, usize, usize) -> [f64; LOCAL]| {
             let mut values = vec![0.0; points];
             for (peak, &(p, r)) in peaks.owner.iter().enumerate() {
@@ -3137,17 +3122,17 @@ impl<'a> Model<'a> {
                 if by == [0.0; LOCAL] {
                     continue;
                 }
-                let (start, samples) = samples(peak);
-                let samples = samples.as_chunks::<LOCAL>().0;
-                let values = &mut values[start..start + samples.len()];
+                let (start, [heights, by_position, by_angle]) = samples(peak);
+                let values = &mut values[start..start + heights.len()];
                 if [d_position, d_angle] == [0.0; 2] {
-                    for (v, height) in values.iter_mut().zip(&heights[begins[peak]..]) {
+                    for (v, height) in values.iter_mut().zip(heights) {
                         *v += d_intensity * height;
                     }
                     continue;
                 }
-                for (v, s) in values.iter_mut().zip(samples) {
-                    *v += d_intensity * s[0] + d_position * s[1] + d_angle * s[2];
+                let slopes = heights.iter().zip(by_position).zip(by_angle);
+                for (v, ((height, by_position), by_angle)) in values.iter_mut().zip(slopes) {
+                    *v += d_intensity * height + d_position * by_position + d_angle * by_angle;
                 }
             }
             values
@@ -3296,19 +3281,16 @@ impl<'a> Model<'a> {
             }
             reflections = execution().map_ordered(count, 2, |k| {
                 let spans = owned[k].iter().map(|&peak| {
-                    let (start, samples) = samples(peak);
-                    (start, start + samples.len() / LOCAL)
+                    let (start, [heights, ..]) = samples(peak);
+                    (start, start + heights.len())
                 });
                 let start = spans.clone().map(|s| s.0).min().unwrap_or(0);
                 let end = spans.map(|s| s.1).max().unwrap_or(0).max(start);
                 let mut values = vec![0.0; end - start];
                 for &peak in &owned[k] {
-                    let (first, samples) = samples(peak);
-                    for (v, s) in values[first - start..]
-                        .iter_mut()
-                        .zip(samples.as_chunks::<LOCAL>().0)
-                    {
-                        *v += peaks.factor[peak].value * s[0];
+                    let (first, [heights, ..]) = samples(peak);
+                    for (v, height) in values[first - start..].iter_mut().zip(heights) {
+                        *v += peaks.factor[peak].value * height;
                     }
                 }
                 Column { start, values }

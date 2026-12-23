@@ -6,14 +6,16 @@ use std::fmt::Debug;
 use std::ops::Range;
 use std::sync::Arc;
 
-use phasesmith_core::{Accumulation, GridView, TchShape, TchWidths};
+use phasesmith_core::{GridView, TchShape, TchWidths};
 use serde::{Deserialize, Serialize};
 
 use crate::axial::{self, Axial};
 use crate::energy::EnergyDetector;
 use crate::list::ListKind;
 use crate::model::{Line, Phase, Setup};
-use crate::shapes::{Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings};
+use crate::shapes::{
+    Accumulation, Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings,
+};
 use crate::tof::Bank;
 use crate::{
     Capillary, Component, CorrelatedStrain, Distribution, EnergyDispersive, EngineError,
@@ -1235,8 +1237,10 @@ pub(crate) struct Peaks<'a> {
     pub broadening: &'a [Vec<Broadening>],
 }
 
+/// Points of a peak that are calculated at a time, so that they stay in the fastest cache.
+const BLOCK: usize = 256;
+
 pub(crate) struct Profile {
-    /// Its local derivatives are by intensity, by position and by Bragg angle.
     pub accumulation: Accumulation,
     /// First global row by the broadening parameters, and by the shape's own.
     pub broadening: usize,
@@ -1436,30 +1440,37 @@ impl PseudoVoigt {
                 }
                 (own + i, chain(all))
             });
-            let points = Axial::new(position, [angle, end], heights, fwhm[0], eta[0]).at(x);
-            let points = x.iter().zip(points).map(|(x, point)| {
-                let mut all = [0.0; 9];
-                all[..7].copy_from_slice(&point);
-                if self.asymmetry.is_some() {
-                    let z = (x - position) / fwhm[0];
-                    let [factor, by_z, by_a, by_b] = asymmetry_factor(z, a, b);
-                    all.iter_mut().for_each(|slope| *slope *= factor);
-                    all[1] -= point[0] * by_z / fwhm[0];
-                    all[5] -= point[0] * by_z * z / fwhm[0];
-                    all[7] = point[0] * by_a;
-                    all[8] = point[0] * by_b;
-                }
-                all
-            });
-            let points: Vec<[f64; 9]> = points.collect();
-            Ok(Drawn {
+            let mut drawn = Drawn {
                 start: 0,
-                value: points.iter().map(|point| point[0]).collect(),
-                slopes: std::array::from_fn(|i| points.iter().map(|point| point[i + 1]).collect()),
+                value: Vec::with_capacity(x.len()),
+                slopes: std::array::from_fn(|_| Vec::with_capacity(x.len())),
                 by_position: chain([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
                 by_angle: chain([0.0, 1.0, 0.0, 0.0, by_fwhm, by_eta, a_by_angle, b_by_angle]),
                 chains: broadening.chain(shape).collect(),
-            })
+            };
+            let axial = Axial::new(position, [angle, end], heights, fwhm[0], eta[0]);
+            for x in x.chunks(BLOCK) {
+                let points = x.iter().zip(axial.at(x)).map(|(x, point)| {
+                    let mut all = [0.0; 9];
+                    all[..7].copy_from_slice(&point);
+                    if self.asymmetry.is_some() {
+                        let z = (x - position) / fwhm[0];
+                        let [factor, by_z, by_a, by_b] = asymmetry_factor(z, a, b);
+                        all.iter_mut().for_each(|slope| *slope *= factor);
+                        all[1] -= point[0] * by_z / fwhm[0];
+                        all[5] -= point[0] * by_z * z / fwhm[0];
+                        all[7] = point[0] * by_a;
+                        all[8] = point[0] * by_b;
+                    }
+                    all
+                });
+                let points: Vec<[f64; 9]> = points.collect();
+                drawn.value.extend(points.iter().map(|point| point[0]));
+                for (i, slopes) in drawn.slopes.iter_mut().enumerate() {
+                    slopes.extend(points.iter().map(|point| point[i + 1]));
+                }
+            }
+            Ok(drawn)
         })?;
         Ok(Profile {
             accumulation,
