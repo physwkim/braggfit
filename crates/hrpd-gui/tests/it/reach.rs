@@ -224,7 +224,7 @@ fn every_command_has_a_widget() {
     });
     reached.insert("refine".into());
 
-    screen.click("Sequence");
+    screen.tool("Series of files");
     screen.picks.lock().unwrap().push(vec![data.clone(); 500]);
     screen.click("Choose files…");
     screen.until("files", |s| s.sees("500 chosen"));

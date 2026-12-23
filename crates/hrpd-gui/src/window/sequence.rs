@@ -71,7 +71,7 @@ impl Sequence {
                             ui.selectable_value(&mut self.pattern, value, &member.name);
                         }
                     });
-                    name(ui.ctx(), response.response.id, "pattern of the sequence");
+                    name(ui.ctx(), response.response.id, "pattern of the series");
                     ui.end_row();
                 }
                 ui.label("Method");
@@ -128,7 +128,7 @@ impl Sequence {
 
     fn results(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
         let Some(job) = &desk.view.sequence else {
-            ui.label(colored("No sequence was refined yet.", desk.colors.muted));
+            ui.label(colored("No series was refined yet.", desk.colors.muted));
             return;
         };
         let rows = runs::rows(job);

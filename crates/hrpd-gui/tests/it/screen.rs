@@ -192,6 +192,12 @@ impl Screen {
         self.harness.run_steps(2);
     }
 
+    #[track_caller]
+    pub fn tool(&mut self, label: &str) {
+        self.click("Tools");
+        self.click(label);
+    }
+
     /// The only one whose name has `part` in it.
     #[track_caller]
     pub fn click_part(&mut self, part: &str) {

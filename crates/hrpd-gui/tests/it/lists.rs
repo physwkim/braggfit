@@ -77,7 +77,7 @@ fn a_list_is_plotted_against_what_is_calculated() {
             assert!(!screen.sees(text), "{text}");
         }
 
-        screen.click("Search");
+        screen.tool("Search for a structure");
         screen.settle();
         screen.click("More about the search");
         screen.until("the rest of the form", |s| {

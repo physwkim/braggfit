@@ -110,14 +110,18 @@ pub enum Tab {
     Ai,
 }
 
-const TABS: [(Tab, &str); 7] = [
+const TABS: [(Tab, &str); 4] = [
     (Tab::Parameters, "Parameters"),
     (Tab::Model, "Model"),
     (Tab::Result, "Result"),
     (Tab::History, "History"),
-    (Tab::Sequence, "Sequence"),
-    (Tab::Search, "Search"),
-    (Tab::Ai, "AI"),
+];
+
+/// What not every refinement needs: the word in the menu, and the one above the panel.
+const TOOLS: [(Tab, &str, &str); 3] = [
+    (Tab::Sequence, "Series of files", "Series"),
+    (Tab::Search, "Search for a structure", "Search"),
+    (Tab::Ai, "AI client", "AI"),
 ];
 
 /// What would lose the project that is open.
@@ -162,9 +166,9 @@ pub struct App {
     wish: Option<Leaving>,
     /// Asks what to do with changes that no file holds.
     asking: Option<Leaving>,
-    /// Goes on once the project is saved.
     /// All problems are listed below the verdict.
     problems: bool,
+    /// Goes on once the project is saved.
     after_save: Option<Leaving>,
     closing: bool,
 }
@@ -589,6 +593,13 @@ impl App {
                     });
                 });
             }
+            ui.menu_button("Tools", |ui| {
+                for (tool, text, _) in TOOLS {
+                    if ui.button(text).clicked() {
+                        self.tab = tool;
+                    }
+                }
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (text, color) = match &place.server {
                     None => ("AI: off".to_owned(), colors.muted),
@@ -913,6 +924,10 @@ impl App {
             for (tab, text) in TABS {
                 ui.selectable_value(&mut self.tab, tab, text);
             }
+            if let Some((_, _, text)) = TOOLS.iter().find(|(tool, ..)| *tool == self.tab) {
+                ui.separator();
+                let _ = ui.selectable_label(true, *text);
+            }
         });
         ui.separator();
         let colors = colors(ui.visuals().dark_mode);
@@ -1172,7 +1187,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::PcrData | Purpose::Data { .. } => ask("Choose the data", None),
         Purpose::SequenceFiles => Question {
             many: true,
-            ..ask("Choose the files of the sequence", None)
+            ..ask("Choose the files of the series", None)
         },
         Purpose::SequenceTable => ask("Write the results to", new("-sequence.csv")),
         Purpose::Resolution { .. } => ask("Choose the resolution file", None),

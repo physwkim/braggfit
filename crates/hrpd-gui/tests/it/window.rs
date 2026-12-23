@@ -117,7 +117,7 @@ fn a_change_by_a_client_appears_without_input() {
     let path = folder("appears").join("p.json");
     save(&project(800), &path);
     let mut screen = open(&path);
-    screen.click("AI");
+    screen.tool("AI client");
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
     screen.settle();
@@ -151,7 +151,7 @@ fn of_two_changes_on_one_base_the_later_is_told() {
     let path = folder("later").join("p.json");
     save(&project(800), &path);
     let mut screen = open(&path);
-    screen.click("AI");
+    screen.tool("AI client");
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
     screen.click("Parameters");
@@ -189,7 +189,7 @@ fn a_message_that_goes_moves_nothing_away_from_the_pointer() {
     let path = folder("message").join("p.json");
     save(&project(800), &path);
     let mut screen = open(&path);
-    screen.click("AI");
+    screen.tool("AI client");
     assert!(screen.sees("opened "));
     screen.node("Let an AI client in").click();
     screen.harness.step();
@@ -461,7 +461,7 @@ fn a_sequence_gives_a_table_and_a_trend() {
         let lines: String = text.lines().map(line).collect();
         std::fs::write(folder.join(format!("{name}.xye")), lines).unwrap();
     }
-    screen.click("Sequence");
+    screen.tool("Series of files");
     let mut files: Vec<_> = ["a", "b", "none", "c"]
         .iter()
         .map(|name| folder.join(format!("{name}.xye")))

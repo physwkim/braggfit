@@ -24,8 +24,8 @@ python3 -I scripts/validate-public.py <dir> [set …]  # published real patterns
 `hrpd mcp [input] --folder DIR [--export DIR]` serves a project to an AI client over stdio; `--http PORT` serves
 it on localhost with the token in `HRPD_MCP_TOKEN`, or a random one printed on stderr.
 
-`hrpd-gui [input]` opens the project in a window. Its tab AI switches on the same server for the project in the window,
-and shows the address and the token.
+`hrpd-gui [input]` opens the project in a window. "AI client" in its menu Tools switches on the same server for the
+project in the window, and shows the address and the token.
 
 A project saved as `.h5` is also its result, a NeXus-style HDF5 file that silx, h5py and any other HDF5 reader open: an entry for
 each pattern with the axis, observed, σ, calculated, background, difference and one curve per phase (`data`), the reflections
@@ -524,8 +524,8 @@ changed. They only add snapshots: nothing leaves the history, and it still works
 The curves of a Le Bail fit are kept until a later refinement makes a snapshot. One that is cancelled or does not
 converge leaves them.
 
-In the window the tab Search does the same: choose phase and pattern and start it. It draws each solution and warns when
-one run alone found the best. The solution is one step in the tab History, and a button then frees its positions.
+In the window "Search for a structure" in the menu Tools does the same: choose phase and pattern and start it. It draws each
+solution and warns when one run alone found the best. The solution is one step in the tab History, and a button then frees its positions.
 
 A saved project is JSON with the data, the CIF texts and the whole history. It has a format version, and one from a
 newer version is refused. Saving replaces the old file only when the new one is complete.

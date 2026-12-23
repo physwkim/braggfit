@@ -124,7 +124,7 @@ fn the_search_of_an_input_fills_the_form() {
         let mut screen = Screen::opened("", &input, size);
         let note = "[search]: sulfate/Pn/y is not a position of the phase";
         screen.until("note", |s| s.sees(note));
-        screen.click("Search");
+        screen.tool("Search for a structure");
         screen.settle();
         screen.click("More about the search");
         screen.until("the rest of the form", |s| s.sees("few.int"));
@@ -154,7 +154,7 @@ fn the_example_is_solved_and_refined_in_the_window() {
             s.click_part(&format!("{step}: "));
         });
     }
-    screen.click("Search");
+    screen.tool("Search for a structure");
     screen.harness.run_steps(3);
     pictures(&mut screen, "search-form");
     screen.click("More about the search");
@@ -206,7 +206,7 @@ fn the_example_is_solved_and_refined_in_the_window() {
     screen.harness.run_steps(3);
     click(&mut screen, "Go back to it");
     assert_eq!(screen.session().view().snapshot.params, before.params);
-    screen.click("Search");
+    screen.tool("Search for a structure");
     screen.harness.run_steps(3);
     assert!(!screen.sees("Free the 9 positions"));
     click(&mut screen, "Take over solution 1");
@@ -223,7 +223,7 @@ fn the_example_is_solved_and_refined_in_the_window() {
     };
     free(&mut screen, "sulfate/scale");
     refines(&mut screen, |s| s.click("Refine"));
-    screen.click("Search");
+    screen.tool("Search for a structure");
     screen.harness.run_steps(3);
     // The solutions stay in sight after a refinement.
     assert!(screen.sees("Take over solution 1"));
@@ -234,7 +234,7 @@ fn the_example_is_solved_and_refined_in_the_window() {
     let chi2 = refines(&mut screen, |s| s.click("Refine"));
     assert!(chi2 < 1.1, "{chi2}");
 
-    screen.click("Search");
+    screen.tool("Search for a structure");
     screen.harness.run_steps(3);
     click(&mut screen, "Take over solution 1");
     let again = screen.session().view().snapshot.clone();
@@ -304,7 +304,7 @@ fn an_input_without_data_is_searched_in_the_window() {
         screen.reach("data in use");
         assert!(!screen.sees("points, 2θ") && !screen.sees("excluded (°)"));
         screen.picture("search-bare");
-        screen.click("Search");
+        screen.tool("Search for a structure");
         screen.settle();
         assert!(search(&mut screen).end.is_some());
         assert!(screen.sees("20 intensities of the list"));
