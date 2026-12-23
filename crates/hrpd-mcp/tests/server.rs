@@ -331,8 +331,8 @@ fn the_tools_are_those_of_the_design() {
             "new_project",
             "open_project",
             "plot",
-            "polyhedra",
             "point_at",
+            "polyhedra",
             "redo",
             "refine",
             "reflections",
@@ -3937,7 +3937,10 @@ fn an_input_without_data_is_searched_and_the_rest_is_refused() {
     let list = "intensities = \"few.int\"\n\
                 options = { runs = 1, cycles = 1, temperatures = 2 }";
     std::fs::write(&input, bare.replace("options = { runs = 10 }", list)).unwrap();
-    let opened = client.call("open_project", open()).unwrap();
+    let mut again = open();
+    again["discard_unsaved"] = json!(true);
+    again["base_revision"] = opened["revision"].clone();
+    let opened = client.call("open_project", again).unwrap();
     let model = client.call("list_models", json!({})).unwrap();
     let pattern = &model["in_use"][0];
     let none = "there are none: add [data]";
@@ -4789,8 +4792,8 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "list_peaks",
         "list_snapshots",
         "plot",
-        "polyhedra",
         "point_at",
+        "polyhedra",
         "reflections",
         "representations",
         "valence_map",

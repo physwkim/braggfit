@@ -1115,7 +1115,14 @@ impl Worker {
 
     fn create(&mut self, new: &New, base: u64) -> Result<Done, String> {
         let Created { opened, notes } = hrpd_mcp::create(new, &self.reader)?;
-        let done = self.take_over(opened, base, &new.patterns[0], false)?;
+        let mut files = new
+            .patterns
+            .iter()
+            .chain(new.structures.iter().map(|one| &one.path));
+        let beside = files
+            .next()
+            .ok_or("neither data nor a structure was given")?;
+        let done = self.take_over(opened, base, beside, false)?;
         Ok(Done {
             words: Some("made a new refinement, which is not saved yet".into()),
             notes: done.notes.into_iter().chain(notes).collect(),

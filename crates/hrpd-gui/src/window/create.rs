@@ -788,10 +788,10 @@ impl Form {
                     let own = Fields::width_of(&told);
                     from_file(ui, own.is_some_and(|own| own == fields.bin_width));
                 }
-                Points::Point => {}
-                Points::Unknown => {
+                Points::Unknown if !self.patterns.is_empty() => {
                     ui.label(colored(UNKNOWN, colors.critical));
                 }
+                Points::Point | Points::Unknown => {}
             }
         });
         ui.end_row();
