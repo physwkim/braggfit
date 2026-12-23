@@ -86,6 +86,19 @@ enum Action {
         #[arg(long, requires = "from")]
         step: Option<f64>,
     },
+    /// Write the structure of a phase as CIF, with esds when a saved project ends in a fit.
+    Cif {
+        input: PathBuf,
+        /// Needed only when the phase is not the same in every pattern
+        #[arg(long)]
+        pattern: Option<String>,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// Write a file instead
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// List distances and angles, with esds when a saved project ends in a fit.
     Geometry {
         input: PathBuf,
@@ -976,6 +989,19 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match out {
                 Some(path) => std::fs::write(path, file_text(&found, path))?,
                 None => print!("{}", text(&found)),
+            }
+        }
+        Action::Cif {
+            input,
+            pattern,
+            phase,
+            out,
+        } => {
+            let snapshot = open(input)?.1.snapshot();
+            let text = hrpd_mcp::view::structure(&snapshot, pattern.as_deref(), phase.as_deref())?;
+            match out {
+                Some(path) => std::fs::write(path, text)?,
+                None => print!("{text}"),
             }
         }
         Action::Geometry { input, reach } => {
