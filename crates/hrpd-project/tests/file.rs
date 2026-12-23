@@ -312,6 +312,7 @@ fn everything() -> Project {
             pattern: "two".into(),
             terms: vec![
                 TermSpec::MagneticLines { phase: 0 },
+                TermSpec::SmallestMagneticSpacing { phase: 0, d: 1.25 },
                 TermSpec::SatelliteSize { phase: 0 },
                 TermSpec::CorrelatedStrain {
                     phase: 0,
@@ -1052,6 +1053,7 @@ versions! {
     version_37 37
     version_38 38
     version_39 39
+    version_40 40
 }
 
 #[test]

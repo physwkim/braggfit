@@ -14,10 +14,10 @@ use hrpd_engine::{
     MagneticLines, March, Measured, Member, Modulated, Offset, Oriented, OverallDisplacement,
     Overflow, PeakShape, Phase, PhaseShift, Pitschke, Plate, Points, PoleDensity, PoleShare, Poles,
     PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize,
-    ScatteringLength, Setup, Single, Size, SizeShape, SmallestSpacing, SpecimenShape,
-    SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec,
-    TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, VariableSlit, Wavelength,
-    Weighting,
+    ScatteringLength, Setup, Single, Size, SizeShape, SmallestMagneticSpacing, SmallestSpacing,
+    SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term,
+    TermSpec, TextureAxis, TextureMixture, TimeOfFlight, Tls, Transmission, VariableSlit,
+    Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_project::magnetic::{form_factor, multipoles};
@@ -392,6 +392,8 @@ struct Data {
     excluded: Vec<[f64; 2]>,
     /// Å, of all phases or by phase: the reflections with a smaller one are left out of the pattern.
     smallest_d: Option<SmallestD>,
+    /// The same for what the moments scatter, while the nuclei keep all of their reflections.
+    smallest_magnetic_d: Option<SmallestD>,
     /// `"sqrt"`, `"unit"`, `"likelihood"` or `{ shelx = { a = …, b = …, f = … } }`.
     weighting: Option<Weighting>,
     /// See [`Input::without_data`].
@@ -1481,6 +1483,7 @@ impl Input {
             excluded: Vec::new(),
             weighting: Some(Weighting::Unit),
             smallest_d: None,
+            smallest_magnetic_d: None,
             absent: true,
         });
         self
@@ -1688,16 +1691,29 @@ impl Input {
             if has_lines && entry.satellite_widths && !without {
                 terms.push(Arc::new(SatelliteSize::new(index, phase)?));
             }
+            let least = match &own.data.smallest_magnetic_d {
+                Some(SmallestD::All(_)) if phase.magnetic.is_none() => None,
+                given => given.as_ref().and_then(|given| given.of(&entry.name)),
+            };
+            if let Some(d) = least {
+                terms.push(Arc::new(SmallestMagneticSpacing::new(index, phase, d)?));
+            }
         }
-        if let Some(given) = &own.data.smallest_d {
+        for (field, given) in [
+            ("smallest_d", &own.data.smallest_d),
+            ("smallest_magnetic_d", &own.data.smallest_magnetic_d),
+        ] {
+            let Some(given) = given else { continue };
             if list.is_some() {
-                return Err("smallest_d is for a pattern, not for a list of intensities".into());
+                return Err(
+                    format!("{field} is for a pattern, not for a list of intensities").into(),
+                );
             }
             if let SmallestD::ByPhase(given) = given
                 && let Some(name) =
                     (given.keys()).find(|name| !phases.iter().any(|phase| phase.name == **name))
             {
-                return Err(format!("smallest_d: no phase is named {name}").into());
+                return Err(format!("{field}: no phase is named {name}").into());
             }
         }
         for name in own.anomalous.into_iter().flat_map(BTreeMap::keys) {
@@ -2565,6 +2581,42 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(error.starts_with(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn magnetic_reflections_have_a_smallest_d_of_their_own() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let text = std::fs::read_to_string(directory.join("tiny.toml")).unwrap();
+        let polarization = text.lines().find(|l| l.starts_with("polarization"));
+        let text = text.replace(polarization.unwrap(), "radiation = \"neutron\"");
+        let magnetic = "[phase.magnetic]\nwaves = [[0.5, 0, 0]]\n\
+                        [[phase.magnetic.moments.atoms]]\nname = \"m\"\nsite = \"Pb1\"\n\
+                        form_factor = { table = \"made_up_ions.txt\", ion = \"MX2\", c2 = 0.5 }\n\
+                        moments = [{ real = [0, 0, 3] }]";
+        let given = |entry: &str, phase: &str| {
+            let entry = format!("[data]\nsmallest_magnetic_d = {entry}");
+            let text = text.replacen("[data]", &entry, 1);
+            let input: Input = toml::from_str(&format!("{text}\n{phase}"))?;
+            let snapshot = input.project(&directory)?.snapshot();
+            let terms = &snapshot.experiment.patterns[0].setup.terms;
+            let least = TermSpec::SmallestMagneticSpacing { phase: 0, d: 1.5 };
+            Ok::<_, Error>(
+                terms
+                    .iter()
+                    .any(|term| term.spec().as_ref() == Some(&least)),
+            )
+        };
+        for entry in ["1.5", "{ g = 1.5 }"] {
+            assert!(given(entry, magnetic).unwrap(), "{entry}");
+        }
+        assert!(!given("1.5", "").unwrap());
+        for (entry, wanted) in [
+            ("{ g = 1.5 }", "without a magnetic structure"),
+            ("{ h = 1.5 }", "smallest_magnetic_d: no phase is named h"),
+        ] {
+            let told = given(entry, "").unwrap_err().to_string();
+            assert!(told.contains(wanted), "{told}");
         }
     }
 

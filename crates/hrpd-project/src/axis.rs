@@ -81,7 +81,9 @@ impl Axis {
             | TermSpec::ResolutionFile { .. } => false,
             TermSpec::HklShifts { shifts, .. } => !shifts.iter().any(in_degrees),
             // X-rays have none.
-            TermSpec::MagneticLines { .. } => axis != Self::Energy,
+            TermSpec::MagneticLines { .. } | TermSpec::SmallestMagneticSpacing { .. } => {
+                axis != Self::Energy
+            }
             _ => true,
         }
     }

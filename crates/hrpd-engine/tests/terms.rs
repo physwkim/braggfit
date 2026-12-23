@@ -232,6 +232,7 @@ fn a_term_gives_back_what_it_was_made_from() {
             pulse: true,
         },
         TermSpec::MagneticLines { phase: 0 },
+        TermSpec::SmallestMagneticSpacing { phase: 0, d: 1.5 },
         TermSpec::SatelliteSize { phase: 0 },
         TermSpec::OverallDisplacement { phase: 0, b: -0.3 },
         TermSpec::Extinction {

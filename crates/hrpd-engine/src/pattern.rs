@@ -42,8 +42,8 @@ use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric};
 use crate::shell::ShellModel;
 use crate::terms::{
     Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
-    PseudoVoigt, Ray, RayKind, Shape, SmallestSpacing, Tails, Term, TermSpec, Terms, Widths,
-    beyond,
+    PseudoVoigt, Ray, RayKind, Shape, SmallestMagneticSpacing, SmallestSpacing, Tails, Term,
+    TermSpec, Terms, Widths, beyond,
 };
 use crate::tof::{FALL, Pulsed};
 use crate::{
@@ -1755,26 +1755,35 @@ impl<'a> Model<'a> {
             }
             self.phases[p].arms = self.arms(p, params)?;
         }
-        if (0..self.phases.len()).any(|p| SmallestSpacing::of(self.setup, p).is_some()) {
+        let limits = (0..self.phases.len()).map(|p| self.least_spacings(p));
+        if limits.flatten().any(|limit| limit.is_some()) {
             let keep: Vec<_> = (0..self.phases.len()).map(|p| self.wanted(p)).collect();
             self.retain(&keep);
         }
         Ok(())
     }
 
-    /// The reflections that a [`SmallestSpacing`] leaves in. The cell and the waves are those
+    /// Of the main reflections and of the satellites. Those of moments are satellites even at a
+    /// main reflection.
+    fn least_spacings(&self, p: usize) -> [Option<f64>; 2] {
+        let all = SmallestSpacing::of(self.setup, p);
+        let magnetic = SmallestMagneticSpacing::of(self.setup, p);
+        [all, all.into_iter().chain(magnetic).reduce(f64::max)]
+    }
+
+    /// The reflections that the smallest spacings leave in. The cell and the waves are those
     /// given, for with refined ones a reflection near the limit could come and go.
     fn wanted(&self, p: usize) -> Vec<bool> {
         let phase = &self.phases[p];
-        let Some(d) = SmallestSpacing::of(self.setup, p) else {
-            return vec![true; phase.count()];
-        };
+        let most =
+            (self.least_spacings(p)).map(|d| d.map_or(f64::INFINITY, |d| (1.0 + 1.0e-9) / (d * d)));
         let metric = Metric::new(self.setup.phases[p].cell());
         let own = phase.waves.iter().flat_map(|waves| waves.own());
         let own: Vec<f64> = own.map(|own| own.default).collect();
-        let most = (1.0 + 1.0e-9) / (d * d);
-        let indices = phase.indices(&own).into_iter();
-        indices.map(|hkl| metric.q_squared(hkl).0 <= most).collect()
+        let indices = phase.indices(&own).into_iter().enumerate();
+        indices
+            .map(|(r, hkl)| metric.q_squared(hkl).0 <= most[usize::from(r >= phase.hkl.len())])
+            .collect()
     }
 
     fn arms(&self, p: usize, params: &Params) -> Result<Vec<Vec<Arm>>, EngineError> {

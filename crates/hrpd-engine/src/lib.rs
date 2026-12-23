@@ -119,7 +119,7 @@ pub use symmetry::{
 };
 pub use terms::{
     Condition, Depth, Effect, LineRatio, LineWavelength, LineWidths, Parameter, Ray, RayKind,
-    SmallestSpacing, Tails, Term, TermSpec, Wavelength, Widths,
+    SmallestMagneticSpacing, SmallestSpacing, Tails, Term, TermSpec, Wavelength, Widths,
 };
 pub use texture::{March, Oriented, PoleDensity, PoleShare, Poles, TextureAxis, TextureMixture};
 pub use tie::{Formula, check_ties};

@@ -240,6 +240,11 @@ pub enum TermSpec {
         phase: usize,
         d: f64,
     },
+    /// [`SmallestMagneticSpacing::new`]
+    SmallestMagneticSpacing {
+        phase: usize,
+        d: f64,
+    },
     /// `pattern/U2`, `pattern/V2` and `pattern/W2`, which add to U, V and W for the second of
     /// [`Setup::lines`], `line` = 1, and so on.
     LineWidths {
@@ -382,6 +387,9 @@ impl TermSpec {
             Self::LineWavelength { line } => Arc::new(LineWavelength { line }),
             Self::SmallestSpacing { phase: index, d } => {
                 Arc::new(SmallestSpacing::new(index, phase(index)?, d)?)
+            }
+            Self::SmallestMagneticSpacing { phase: index, d } => {
+                Arc::new(SmallestMagneticSpacing::new(index, phase(index)?, d)?)
             }
             Self::LineWidths { line } => Arc::new(LineWidths { line }),
             Self::LineRatio { line } => Arc::new(LineRatio { line }),
@@ -1381,6 +1389,16 @@ impl Term for Ratio {
     }
 }
 
+fn check_spacing(phase: &Phase, d: f64) -> Result<(), EngineError> {
+    if d.is_finite() && d > 0.0 {
+        return Ok(());
+    }
+    Err(EngineError::Unsupported(format!(
+        "{}: a smallest d of {d} Å; it has to be above zero",
+        phase.name
+    )))
+}
+
 /// Leaves the reflections of a phase with a spacing below `d` (Å) out of the pattern.
 #[derive(Debug)]
 pub struct SmallestSpacing {
@@ -1391,12 +1409,7 @@ pub struct SmallestSpacing {
 impl SmallestSpacing {
     /// `index` is the position of `phase` in [`Setup::phases`].
     pub fn new(index: usize, phase: &Phase, d: f64) -> Result<Self, EngineError> {
-        if !(d.is_finite() && d > 0.0) {
-            return Err(EngineError::Unsupported(format!(
-                "{}: a smallest d of {d} Å; it has to be above zero",
-                phase.name
-            )));
-        }
+        check_spacing(phase, d)?;
         Ok(Self { phase: index, d })
     }
 
@@ -1419,6 +1432,51 @@ impl Term for SmallestSpacing {
 
     fn spec(&self) -> Option<TermSpec> {
         Some(TermSpec::SmallestSpacing {
+            phase: self.phase,
+            d: self.d,
+        })
+    }
+}
+
+/// Leaves what the moments of a phase scatter at a spacing below `d` (Å) out of the pattern, and
+/// what its nuclei scatter in.
+#[derive(Debug)]
+pub struct SmallestMagneticSpacing {
+    phase: usize,
+    d: f64,
+}
+
+impl SmallestMagneticSpacing {
+    /// `index` is the position of `phase` in [`Setup::phases`].
+    pub fn new(index: usize, phase: &Phase, d: f64) -> Result<Self, EngineError> {
+        check_spacing(phase, d)?;
+        if phase.magnetic.is_none() {
+            return Err(EngineError::Unsupported(format!(
+                "{}: a smallest d of the magnetic reflections without a magnetic structure whose \
+                 reflections are apart from those of the nuclei",
+                phase.name
+            )));
+        }
+        Ok(Self { phase: index, d })
+    }
+
+    pub(crate) fn of(setup: &Setup, index: usize) -> Option<f64> {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        let own = specs.filter_map(|spec| match spec {
+            TermSpec::SmallestMagneticSpacing { phase, d } if phase == index => Some(d),
+            _ => None,
+        });
+        own.reduce(f64::max)
+    }
+}
+
+impl Term for SmallestMagneticSpacing {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::SmallestMagneticSpacing {
             phase: self.phase,
             d: self.d,
         })

@@ -494,7 +494,8 @@ struct SetModel {
     /// `harmonics` is `scattering_vector`, `spindle` or `beam`, for an anvil cell pressed along the
     /// beam. `oriented` leaves of a phase only the reflections parallel to `direction`.
     /// `smallest_spacing` leaves the reflections of a phase
-    /// with a spacing below `d` (Å) out of this pattern. `single` with `of_axis` true has its shift and
+    /// with a spacing below `d` (Å) out of this pattern, and `smallest_magnetic_spacing` only what
+    /// its moments scatter there. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. With `pulse` true too, in a time-of-flight pattern, it has `rise_h_k_l` and
     /// `fall_h_k_l` (1/µs), which add to the rates of the pulse. A `form` of `correlated_strain`
