@@ -29,6 +29,9 @@ project in the window, and shows the address and the token. The steps of a refin
 parameters of the chosen one on the right, and Result, History and Series open below the plot (Ctrl+J). The box of a step
 refines those of its parameters that a first refinement takes, or fixes them; every parameter is in exactly one step, and the
 MCP tools list and free them by the same steps (`group`).
+If the window ends without being closed, by a fault of its own or because the display is gone, it leaves what was not saved
+in `recovered/` of its settings folder (`~/.config/hrpd`), and the next window offers to open it. A process that is killed
+cannot do that.
 
 While the server is on, a line below the menus says what the AI does, with "Stop" for a job of its own, and a click on it lists
 its last calls. What it changed since the last action of the person is counted there and marked "AI" in the lists; "Undo AI
@@ -539,7 +542,7 @@ A click on a file in Series shows its curves and its result, with its own refine
 `plot` and `get_result` do the same with `job` and `file`. The data file is read again, and refused if it has changed.
 What the files do not say, such as the temperature of a `.xye` file, is pasted under "X axis" with its name and unit, one value
 for each file in their order (`x_axis` in `run_sequence`). It is a column of the table, and the parameters can be plotted
-against it. `hrpd sequence` does not take such values.
+against it. The command line takes it as `--x-name temperature --x-unit K --x-values "300 290 280"`.
 
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
 gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.

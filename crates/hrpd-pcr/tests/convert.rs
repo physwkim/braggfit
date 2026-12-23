@@ -291,15 +291,28 @@ fn a_gaussian_size_adds_to_u_and_w() {
 }
 
 #[test]
-fn an_overall_displacement_adds_to_every_atom() {
-    let text = with(
-        SINGLE,
-        " 0.1200000E-02   0.00000   0.00000",
-        " 0.1200000E-02   0.00000   0.20000",
-    );
-    let p = project(&text);
-    near(p.value("Cubic/Zr/uiso"), 0.6 * B_TO_U);
-    near(p.value("Hexagonal/O/uiso"), 0.7 * B_TO_U);
+fn an_overall_displacement_stands_beside_those_of_the_atoms() {
+    let own = |b: &str, code: &str| {
+        let text = with(
+            SINGLE,
+            " 0.1200000E-02   0.00000   0.00000",
+            &format!(" 0.1200000E-02   0.00000   {b}"),
+        );
+        let codes = "      11.00000     0.000     0.000";
+        with(&text, codes, &codes.replace("  0.000     0.000", code))
+    };
+    let p = project(&own("0.20000", "  0.000     0.000"));
+    near(p.value("Cubic/b_overall"), 0.2);
+    near(p.value("Cubic/Zr/uiso"), 0.4 * B_TO_U);
+    assert!(!p.is_free("Cubic/b_overall") && !p.has("Hexagonal/b_overall"));
+
+    // Number 4 is Biso of Zr, here with half its shift.
+    let p = project(&own("-0.30000", "  0.000    40.500"));
+    let (master, factor) = p.tie("Cubic/b_overall");
+    assert_eq!(master, "Cubic/Zr/uiso");
+    near(factor, 0.5 / B_TO_U);
+    let p = project(&own("0.00000", "  0.000   901.000"));
+    assert!(p.is_free("Cubic/b_overall") && p.is_free("Cubic/Zr/uiso"));
 }
 
 /// `beta` for the zinc of the hexagonal phase, on a threefold axis.
@@ -351,14 +364,12 @@ fn beta_becomes_a_displacement_tensor() {
 }
 
 #[test]
-fn an_overall_displacement_is_isotropic_in_a_tensor() {
+fn an_overall_displacement_leaves_a_tensor_alone() {
     let none = " 0 0 0 0 0 0";
-    let p = project(&anisotropic("0 0 0 0 0 0", none, "0.80000"));
-    let u = 0.8 * B_TO_U;
-    // The angle between a* and b* is 60°.
-    for (got, expected) in tensor(&p).into_iter().zip([u, u, u, 0.0, 0.0, 0.5 * u]) {
-        near(got, expected);
-    }
+    let p = project(&anisotropic("0.02 0.02 0.006 0.01 0 0", none, "0.80000"));
+    let without = project(&anisotropic("0.02 0.02 0.006 0.01 0 0", none, "0.00000"));
+    assert_eq!(tensor(&p), tensor(&without));
+    near(p.value("Hexagonal/b_overall"), 0.8);
 }
 
 #[test]
@@ -729,6 +740,20 @@ fn a_resolution_file_goes_along() {
     assert_eq!(resolution["wavelengths"].as_array().unwrap().len(), 2);
     let file = resolution["file"].as_str().unwrap();
     assert_eq!(Some(p.file(file)), input.resolution.as_deref());
+}
+
+/// The program refines the first wavelength alone.
+#[test]
+fn a_second_wavelength_stays_beside_a_refined_one() {
+    let shifts = "0.00000    0.0 0.000000    0.00";
+    let text = with(SINGLE, shifts, "0.00000    0.0 1.541000  901.00");
+    let p = project(&text);
+    assert!(p.is_free("pattern/wavelength") && !p.is_free("pattern/wavelength2"));
+    near(p.value("pattern/wavelength"), 1.541);
+    near(p.value("pattern/wavelength2"), 1.5444);
+    let lines = p.toml["instrument"]["line"].as_array().unwrap();
+    assert!(lines[0].get("own_wavelength").is_none());
+    assert_eq!(lines[1]["own_wavelength"].as_bool(), Some(true));
 }
 
 #[test]
@@ -1183,7 +1208,7 @@ fn patterns_have_to_agree_on_a_form_factor() {
 }
 
 #[test]
-fn patterns_have_to_agree_on_the_overall_displacement() {
+fn an_overall_displacement_is_of_one_pattern() {
     let text = joint("P m -3 m", "P m -3 m");
     let own = |second: &str, code: &str| {
         let text = with(
@@ -1197,9 +1222,14 @@ fn patterns_have_to_agree_on_the_overall_displacement() {
             &format!("      51.00000     0.000   {code} "),
         )
     };
-    for (second, code) in [("0.40000", "0.000"), ("0.00000", "31.00")] {
-        let refused = refusal(&own(second, code));
-        assert!(refused.contains("Bov"), "{refused}");
+    for (second, code) in [("0.40000", " 0.000"), ("0.00000", "901.00")] {
+        let p = project(&own(second, code));
+        let names = ["p1", "p2"].map(|p| format!("{p}/Cubic_in_both/b_overall"));
+        let values = names.each_ref().map(|name| p.value(name));
+        near(values[0] + values[1], second.parse().unwrap());
+        assert!(values.contains(&0.0));
+        let free = names.iter().filter(|name| p.is_free(name)).count();
+        assert_eq!(free, usize::from(code == "901.00"));
     }
 }
 
@@ -1371,9 +1401,11 @@ fn scans_with_a_number_of_detectors() {
     assert_eq!(temperature(&format!("{header}{wide}")), None);
     let end = " 0 -1000\n";
     let header = "title\n       1       0   0.100       1\n   5.000\n   2000.   1000.\n";
-    let [x, y, variance] = scan(&format!("{header}{points}{end}"), 6);
-    assert_eq!([x, y], expected[..2]);
-    assert_eq!(variance, [100.0, 100.0, 2.0, 100.0, 2000.0]);
+    for unused in [" 1     7\n".to_owned(), " 1     7".repeat(10) + "\n"] {
+        let [x, y, variance] = scan(&format!("{header}{points}{unused}{end}"), 6);
+        assert_eq!([x, y], expected[..2]);
+        assert_eq!(variance, [100.0, 100.0, 2.0, 100.0, 2000.0]);
+    }
 }
 
 #[test]
@@ -1497,6 +1529,31 @@ fn linear_restraints_in_the_units_of_a_project() {
     let halved = project(&with(&text, "131.00", "130.50"));
     assert!(halved.notes().contains("the multiplier 0.5"));
     near(off_target(&halved, 0), 0.382 - 0.390);
+}
+
+/// The program restrains the first value in the file, here Pref2 of the cubic phase.
+#[test]
+fn a_restraint_of_a_value_that_is_not_converted_takes_no_other() {
+    let text = with_sums(SINGLE, "Shift 1 0.390 0.004\n 1.0 13\n");
+    let orientation = "  1.00000  0.00000  0.00000  0.00000  0.00000  0.00000  0.02000";
+    let codes = "     0.00     0.00     0.00     0.00     0.00     0.00     0.00     0.00\nHex";
+    let text = with(
+        &text,
+        orientation,
+        &orientation.replacen("0.00000  0.0", "0.30000  0.0", 1),
+    );
+    let text = with(
+        &text,
+        codes,
+        &codes.replacen("     0.00     0.00", "     0.00   131.00", 1),
+    );
+    let refused = refusal(&text);
+    assert!(
+        refused.contains("first value with the number 13"),
+        "{refused}"
+    );
+    let p = dropping(&text);
+    assert!(p.toml.get("restraint").is_none());
 }
 
 #[test]

@@ -112,3 +112,41 @@ fn a_moment_can_be_given_by_its_size_and_angles() {
         assert!(error.contains(reason), "{error}");
     }
 }
+
+#[test]
+fn a_note_of_the_engine_is_no_warning() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let general = data.join("../../../hrpd-engine/tests/data/general.cif");
+    let cif = std::fs::read_to_string(general).unwrap();
+    let cif = cif.replace("Pb1 Pb ", "Pb1 Ho ");
+    std::fs::write(folder.join("holmium.cif"), cif).unwrap();
+    let text = std::fs::read_to_string(data.join("tiny.toml")).unwrap();
+    let text = text
+        .replace("tiny.xye", data.join("tiny.xye").to_str().unwrap())
+        .replace("../../../hrpd-engine/tests/data/general.cif", "holmium.cif")
+        .replace("polarization = 0.5", "radiation = \"neutron\"");
+    let input = folder.join("holmium.toml");
+    let free = "\n[parameters]\n\"*background*\" = { refine = true }\n";
+    std::fs::write(&input, text + free).unwrap();
+    let out = folder.join("holmium.xy");
+    for arguments in [
+        vec!["rietveld", input.to_str().unwrap()],
+        vec![
+            "calc",
+            input.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    ] {
+        let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+            .args(&arguments)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(done.stdout).unwrap();
+        let said = "the neutron scattering length of Ho is taken as";
+        let lines: Vec<&str> = text.lines().filter(|line| line.contains(said)).collect();
+        assert_eq!(lines.len(), 1, "{arguments:?}: {text}");
+        assert!(lines[0].starts_with("note: g/Pb1: "), "{text}");
+    }
+}

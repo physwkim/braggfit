@@ -10,7 +10,7 @@ use egui::pos2;
 use egui_kittest::kittest::Queryable as _;
 use hrpd_gui::session::{Action, Session, Subject};
 use hrpd_project::background;
-use hrpd_project::{Author, End, Origin, Project};
+use hrpd_project::{Author, Command, End, Origin, Project};
 use serde_json::json;
 
 use crate::common::{
@@ -911,6 +911,10 @@ fn a_file_of_a_series_opens_as_the_tool_draws_it() {
     screen.typed("values of the x axis", "300 290 280");
     screen.harness.run_steps(3);
     assert!(screen.sees("3 values for 8 patterns"));
+    screen.typed("values of the x axis", "300,5 290,5 280,5 270,5");
+    screen.harness.run_steps(3);
+    assert!(screen.sees("“300,5” has a decimal comma: write 300.5"));
+    screen.picture("series-comma");
     screen.typed("values of the x axis", "300 290 280 270 260 250 240 230");
     screen.harness.run_steps(3);
     screen.click("Refine all files");
@@ -1851,4 +1855,79 @@ fn the_curves_and_their_difference_line_up() {
             screen.picture(&format!("counts-{counts:e}"));
         }
     }
+}
+
+#[test]
+fn a_panic_of_a_frame_loses_no_work() {
+    let path = folder("panic").join("p.json");
+    save(&project(400), &path);
+    let before = std::fs::read(&path).unwrap();
+    let kept = path.parent().unwrap().join("settings/recovered");
+    let weight = |screen: &Screen| screen.session().view().snapshot.experiment.patterns[0].weight;
+    let change = |screen: &mut Screen, weight| {
+        let command = Command::SetWeight {
+            pattern: screen.session().view().snapshot.experiment.patterns[0]
+                .name
+                .clone(),
+            weight,
+        };
+        let session = screen.session();
+        let base = session.view().snapshot.revision;
+        session.send(Action::Change(vec![command]), base, Subject::Window);
+        screen.until("change", |s| {
+            s.session().view().snapshot.experiment.patterns[0].weight == weight
+        });
+    };
+    let fall = |mut screen: Screen| {
+        let picks = screen.picks.clone();
+        // The next question for a file panics in the frame that asks it.
+        let poison = std::thread::spawn(move || {
+            let _held = picks.lock().unwrap();
+            panic!("a forced defect");
+        });
+        poison.join().unwrap_err();
+        let frame = std::panic::AssertUnwindSafe(move || screen.click("Save as…"));
+        std::panic::catch_unwind(frame).unwrap_err();
+    };
+    let count = || std::fs::read_dir(&kept).map_or(0, |files| files.count());
+
+    let screen = open(&path);
+    fall(screen);
+    assert_eq!(count(), 0, "nothing was unsaved");
+
+    let mut screen = open(&path);
+    change(&mut screen, 3.0);
+    fall(screen);
+    assert_eq!(count(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    let mut screen = open(&path);
+    assert!(screen.sees("“p” is kept"), "{}", screen.names());
+    screen.picture("kept");
+    screen.click("Open what was kept");
+    screen.until("what was kept", |s| weight(s) == 3.0);
+    assert!(screen.session().unsaved());
+    assert_eq!(screen.session().file(), None);
+    // Neither does a second one, before or after another change.
+    change(&mut screen, 5.0);
+    fall(screen);
+    assert_eq!(count(), 1);
+
+    let mut screen = open(&path);
+    screen.click("Open what was kept");
+    screen.until("what was kept", |s| weight(s) == 5.0);
+    let saved = path.with_file_name("saved.json");
+    save_as(&mut screen, &saved);
+    assert_eq!(count(), 0);
+    drop(screen);
+    assert_eq!(weight(&open(&saved)), 5.0);
+
+    let mut screen = open(&path);
+    assert!(!screen.sees("is kept"));
+    change(&mut screen, 7.0);
+    screen.close_button();
+    screen.click("Do not save");
+    assert!(screen.closes());
+    drop(screen);
+    assert_eq!(count(), 0, "it was given up");
 }

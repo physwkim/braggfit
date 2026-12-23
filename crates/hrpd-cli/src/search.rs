@@ -8,7 +8,7 @@ use hrpd_cli::{open, open_to_search, print, println, search_of};
 use hrpd_project::search::Found;
 use hrpd_project::{Command as Request, End, Method, Project, Reply, Search};
 
-use crate::{factors, note_missing_anomalous, stages};
+use crate::{factors, note_missing_anomalous, of_engine, stages};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -92,9 +92,7 @@ pub fn run(args: &Args) -> Result<ExitCode, Error> {
         return Ok(ExitCode::from(2));
     }
     let found = searched(&project, search)?;
-    for warning in &found.warnings {
-        println!("warning: {warning}");
-    }
+    of_engine(&found.warnings, &project.snapshot().experiment);
     if let Some(of_fit) = &found.factors {
         print!("Le Bail fit: ");
         factors(of_fit);

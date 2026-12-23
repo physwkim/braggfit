@@ -31,16 +31,6 @@ pub fn parse_optional(text: &str) -> Result<Option<f64>, String> {
     }
 }
 
-/// A column or a line of numbers. A decimal comma makes two of one: the caller has to know how many
-/// there are.
-pub fn parse_list(text: &str) -> Result<Vec<f64>, String> {
-    let words = text.split(|c: char| c.is_whitespace() || c == ';' || c == ',');
-    words
-        .filter(|word| !word.is_empty())
-        .map(parse_value)
-        .collect()
-}
-
 pub fn parse_whole(text: &str) -> Result<usize, String> {
     let text = text.trim();
     text.parse()
@@ -118,20 +108,6 @@ mod tests {
         assert_eq!(number(1.5e-7), "1.5e-7");
         assert_eq!(uncertainty(Some(3.14159e-3)), "0.0031");
         assert_eq!(uncertainty(None), "");
-    }
-
-    #[test]
-    fn a_list_is_read_as_it_was_copied() {
-        for text in [
-            "300 290.5 1e2",
-            "300\n290.5\r\n1e2\n",
-            "300, 290.5,1e2",
-            "300;290.5; 1e2",
-        ] {
-            assert_eq!(parse_list(text), Ok(vec![300.0, 290.5, 100.0]), "{text:?}");
-        }
-        assert_eq!(parse_list(" "), Ok(vec![]));
-        assert!(parse_list("300 K").is_err());
     }
 
     #[test]

@@ -114,6 +114,18 @@ static WAVELENGTH: About = about(
     "파장입니다. 격자 상수처럼 피크를 옮기므로 격자를 아는 시료에서만 정련하십시오.",
     &["wavelength", "lambda", "lam", "energy"],
 );
+static LINE_WAVELENGTH: About = about(
+    "Wavelength of this emission line alone. It stays where the wavelength of the first line moves \
+     the others: refine it for a line whose peaks stand off those of the first.",
+    "이 방출선만의 파장입니다. 첫 번째 선의 파장을 옮겨도 이 값은 그대로입니다. 이 선의 피크가 \
+     첫 번째 선의 피크와 어긋날 때 정련하십시오.",
+    &["wavelength", "lambda", "lam2", "k alpha 2", "ka2", "line"],
+);
+static HALF_WAVELENGTH: About = about(
+    "Share of λ/2 in the beam, which adds the intensity of the reflection 2h 2k 2l to that of h k l.",
+    "빔에 섞인 λ/2의 비율로, 반사 h k l의 세기에 2h 2k 2l의 세기를 더합니다.",
+    &["half wavelength", "lambda/2", "harmonic"],
+);
 static SCALE: About = about(
     "Scale of the phase: how strong its peaks are.",
     "상의 스케일입니다. 그 상의 피크 전체의 세기를 정합니다.",
@@ -238,6 +250,23 @@ static ANISOTROPIC: About = about(
         "debye-waller",
     ],
 );
+static OVERALL: About = about(
+    "B of the whole phase, in Å², on top of what its atoms have: every |F|² is multiplied by \
+     exp(-2B sin²θ/λ²). It is negative where the atoms were given too much. With the uiso of every \
+     atom free it cannot be told from them. FullProf: Bov.",
+    "상 전체에 걸리는 B로, Å² 단위이며 원자마다의 값에 더해집니다. 모든 |F|²에 \
+     exp(-2B sin²θ/λ²)를 곱합니다. 원자에 준 값이 너무 크면 음수가 됩니다. 모든 원자의 uiso를 \
+     함께 정련하면 서로 구별되지 않습니다. FullProf의 Bov입니다.",
+    &[
+        "bov",
+        "b overall",
+        "overall",
+        "biso",
+        "thermal",
+        "displacement",
+        "debye-waller",
+    ],
+);
 
 /// What a parameter is, where it is of a kind that other programs have too.
 pub fn parameter(experiment: &Experiment, name: &str) -> Option<&'static About> {
@@ -245,7 +274,9 @@ pub fn parameter(experiment: &Experiment, name: &str) -> Option<&'static About> 
     let last = last.strip_prefix("magnetic_").unwrap_or(last);
     let letters = last.trim_end_matches(|c: char| c.is_ascii_digit());
     Some(match (group(experiment, name), letters) {
-        (Group::Data, _) => &WAVELENGTH,
+        (Group::Data, "half_wavelength") => &HALF_WAVELENGTH,
+        (Group::Data, _) if last == "wavelength" => &WAVELENGTH,
+        (Group::Data, _) => &LINE_WAVELENGTH,
         (Group::Scale, "scale") => &SCALE,
         (Group::Scale, _) => &BACKGROUND,
         (Group::Zero, "zero") => &ZERO,
@@ -260,6 +291,7 @@ pub fn parameter(experiment: &Experiment, name: &str) -> Option<&'static About> 
         (Group::Atoms, "x" | "y" | "z") => &POSITION,
         (Group::Atoms, "occ") => &OCCUPANCY,
         (Group::Atoms, "uiso") => &THERMAL,
+        (Group::Atoms, "b_overall") => &OVERALL,
         (Group::Atoms, _) => &ANISOTROPIC,
         _ => return None,
     })

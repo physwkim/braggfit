@@ -250,7 +250,8 @@ fn several_scans(lines: &[Numbered]) -> Result<Data, Issue> {
 }
 
 /// `Ins` = 6: the step in the second line, the first angle in the third and in the fourth the
-/// monitor counts the intensities are for and were measured with.
+/// monitor counts the intensities are for and were measured with. The program never uses the line
+/// of points before the one that ends the file, full or not.
 fn detectors(lines: &[Numbered]) -> Result<Data, Issue> {
     let step = field(line(lines, 1)?, 16, 8, 3)?;
     let first = field(line(lines, 2)?, 0, 8, 3)?;
@@ -260,7 +261,12 @@ fn detectors(lines: &[Numbered]) -> Result<Data, Issue> {
         return Err(Issue::new(2, "header", "no step in columns 17 to 24"));
     }
     let norm = if measured < 1.0 { 1.0 } else { now / measured };
-    let means = pairs(&lines[4..], [2, 6])?;
+    let ends = |line: &Numbered| field(line, 2, 6, 0).is_ok_and(|y| (y + 1000.0).abs() < 1.0e-3);
+    let mut body = &lines[4..];
+    if let Some(end) = body.iter().position(ends) {
+        body = &body[..end.saturating_sub(1)];
+    }
+    let means = pairs(body, [2, 6])?;
     Ok(averaged(first, step, &means, norm))
 }
 

@@ -1,6 +1,8 @@
 //! What the window remembers from one time to the next.
 
+use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +27,27 @@ pub fn folder() -> Option<PathBuf> {
     };
     let base = base.filter(|base| base.is_absolute());
     base.map(|base| base.join("hrpd"))
+}
+
+/// Where a window that ends without being closed leaves what was not saved.
+pub fn recovered(folder: &Path) -> PathBuf {
+    folder.join("recovered")
+}
+
+/// What lies there, the newest first.
+pub fn kept(folder: &Path) -> Vec<(PathBuf, SystemTime)> {
+    let entries = std::fs::read_dir(recovered(folder)).into_iter().flatten();
+    let mut found: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|kind| kind == "json"))
+        .filter_map(|path| {
+            let written = path.metadata().and_then(|about| about.modified()).ok()?;
+            Some((path, written))
+        })
+        .collect();
+    found.sort_by_key(|(_, written)| Reverse(*written));
+    found
 }
 
 fn file(folder: &Path) -> PathBuf {

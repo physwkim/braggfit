@@ -59,6 +59,8 @@ pub enum Action {
     Sequence(Sequence),
     Search(Box<Search>),
     Open(PathBuf),
+    /// A file of [`Session::rescue`], which goes once its project is saved or given up.
+    Recover(PathBuf),
     New(Box<New>),
     Save(PathBuf),
     Pcr(Pcr),
@@ -212,6 +214,8 @@ pub struct Shown {
 pub struct Place {
     /// With a revision of the project it is of: a client can open another one.
     file: Option<(PathBuf, u64)>,
+    /// What the project was recovered from, as long as no other file holds it.
+    recovered: Option<PathBuf>,
     pub folder: PathBuf,
     pub stages: Vec<Vec<(String, State)>>,
     /// The snapshot that the stages were read with.
@@ -484,6 +488,29 @@ impl Session {
         self.view().at(*revision).map(|_| path.clone())
     }
 
+    /// Writes what no file holds into `folder`, for a window that ends without being closed.
+    pub fn rescue(&self, folder: &Path) -> Option<Result<PathBuf, String>> {
+        let project = self.project.as_ref().filter(|project| project.unsaved())?;
+        let place = self.place();
+        let path = place.recovered.clone().unwrap_or_else(|| {
+            let file = place.file.as_ref().and_then(|(path, _)| path.file_stem());
+            let name = file.map_or("unnamed".into(), |stem| stem.to_string_lossy());
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+            folder.join(format!("{name}-{}.json", now.as_nanos()))
+        });
+        let write = || {
+            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+            let command = Command::Save { path: path.clone() };
+            project.execute(command).map_err(words)
+        };
+        Some(write().map(|_| path.clone()))
+    }
+
+    /// For a project that the person gives up.
+    pub fn forget_recovered(&self) {
+        forget(&mut locked(&self.shared.place));
+    }
+
     /// Cancels what runs and waits until every thread is done.
     pub fn close(&mut self) {
         let Some(project) = self.project.take() else {
@@ -512,6 +539,13 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+fn forget(place: &mut Arc<Place>) {
+    if let Some(path) = Arc::make_mut(place).recovered.take() {
+        // One that stays is only offered again.
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -862,6 +896,17 @@ impl Worker {
             Action::Sequence(sequence) => return self.start(Command::Sequence(sequence), base),
             Action::Search(search) => return self.start(Command::Search(search), base),
             Action::Open(path) => return self.open(&path, base),
+            Action::Recover(path) => {
+                let opened = (self.reader)(From::File(&path))?;
+                opened.project.without_file();
+                let beside = self.folder().join("recovered");
+                let done = self.take_over(opened, base, &beside, false)?;
+                self.place(|place| place.recovered = Some(path));
+                return Ok(Done {
+                    words: Some("opened what was kept, which is not saved yet".into()),
+                    ..done
+                });
+            }
             Action::New(new) => return self.create(&new, base),
             Action::Save(path) => {
                 let saved = self.project.execute(Command::Save { path: path.clone() });
@@ -869,6 +914,7 @@ impl Worker {
                     self.place(|place| {
                         place.file = Some((path.clone(), snapshot.revision));
                     });
+                    forget(&mut locked(&self.shared.place));
                 }
                 return Ok(said(format!("saved {}", path.display())));
             }
@@ -950,6 +996,7 @@ impl Worker {
             _ => PathBuf::from("."),
         };
         let moved = folder != self.folder();
+        forget(&mut locked(&self.shared.place));
         self.place(|place| {
             place.file = is_project.then(|| (path.to_owned(), revision));
             place.folder = folder;

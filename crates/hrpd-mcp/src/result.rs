@@ -245,6 +245,31 @@ pub fn parse_value(text: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("“{text}” is not a number"))
 }
 
+/// A column or a line of numbers, separated by white space, commas or semicolons. A comma that may
+/// be a decimal one is refused, as it would make two numbers of one.
+pub fn parse_list(text: &str) -> Result<Vec<f64>, String> {
+    let words = text.split(|c: char| c.is_whitespace() || c == ';');
+    let words = words.map(|word| word.trim_matches(','));
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    let decimal = |word: &&&str| {
+        word.matches(',').count() == 1
+            && !word.contains('.')
+            && parse_value(&word.replace(',', ".")).is_ok()
+    };
+    if words.len() > 1
+        && let Some(word) = words.iter().find(decimal)
+    {
+        return Err(format!(
+            "“{word}” has a decimal comma: write {}, or {} if these are two numbers",
+            word.replace(',', "."),
+            word.replace(',', ", ")
+        ));
+    }
+    let words = words.iter().flat_map(|word| word.split(','));
+    let words = words.filter(|word| !word.is_empty());
+    words.map(parse_value).collect()
+}
+
 fn not_converged(report: &Report) -> Option<String> {
     match &report.status {
         Status::Converged => None,

@@ -245,3 +245,37 @@ fn a_step_shows_what_is_used() {
     screen.click("2 Phases");
     screen.until("in its step", |s| s.sees("Remove restraint 1"));
 }
+
+/// B of the whole phase and the wavelength of the second line, added, found in their steps with
+/// what they are, and freed there.
+#[test]
+fn an_overall_b_and_the_wavelength_of_a_line_stand_in_their_steps() {
+    let path = folder("overall").join("p.json");
+    save(&project(300), &path);
+    let mut screen = Screen::opened("overall", &path, SIZES[0]);
+    screen.click("1 Data");
+    enters(&mut screen, "another line pattern: line", "1.0025, 0.5");
+    screen.tool("Corrections");
+    for kind in ["overall displacement", "line wavelength"] {
+        changes(&mut screen, "correction", |s| {
+            s.reach("Add correction");
+            s.click("Add correction");
+            s.click(kind);
+        });
+    }
+    screen.settle();
+    screen.picture("overall-corrections");
+    for (step, name, about) in [
+        ("7 Atoms", "g/b_overall", "FullProf: Bov"),
+        ("1 Data", "pattern/wavelength2", "this emission line alone"),
+    ] {
+        screen.click(step);
+        let label = format!("refine {name}");
+        changes(&mut screen, "state", |s| s.click(&label));
+        assert!(refined(&screen).contains(&name.to_owned()));
+        let shown = screen.harness.query_all_by_label(name).next().unwrap();
+        shown.hover();
+        screen.until("what it is", |s| s.sees(about));
+        screen.picture(&format!("overall-{}", &step[2..]));
+    }
+}

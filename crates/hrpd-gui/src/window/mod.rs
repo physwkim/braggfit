@@ -21,6 +21,7 @@ pub mod steps;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::SystemTime;
 
 use egui::{
     Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, Ui,
@@ -177,6 +178,8 @@ const DRAWERS: [(Drawer, &str); 3] = [
 enum Leaving {
     Close,
     Open,
+    /// The first of what was kept.
+    Recover,
     New,
 }
 
@@ -229,6 +232,8 @@ pub struct App {
     after_save: Option<Leaving>,
     closing: bool,
     settings: Settings,
+    /// What other windows could not save, with the time of it.
+    kept: Vec<(PathBuf, SystemTime)>,
     /// The folder of the settings; without one they are forgotten.
     home: Option<PathBuf>,
     find: Option<Find>,
@@ -307,6 +312,7 @@ impl App {
             after_save: None,
             closing: false,
             settings,
+            kept: home.as_deref().map(settings::kept).unwrap_or_default(),
             home,
             find: None,
             found: None,
@@ -593,6 +599,10 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             Leaving::Open => self.ask(ctx, Purpose::Open),
+            Leaving::Recover => {
+                let (path, _) = self.kept.remove(0);
+                self.send(Action::Recover(path));
+            }
             Leaving::New => self.new = Some(create::Form::new(self.home.as_deref())),
         }
     }
@@ -1034,6 +1044,27 @@ impl App {
                     false => colored(words, colors.muted),
                 };
                 ui.add(egui::Label::new(text).wrap());
+            });
+        }
+        if let Some((path, written)) = self.kept.first() {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let name = name.rsplit_once('-').map_or(&*name, |(name, _)| name);
+            let text = format!(
+                "hrpd ended without being closed {}. What was not saved of “{name}” is kept.",
+                ago(*written)
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(colored(format!("⚠ {text}"), colors.warning));
+                if ui.button("Open what was kept").clicked() {
+                    self.wish = Some(Leaving::Recover);
+                }
+                let later = ui.button("Later");
+                if later
+                    .on_hover_text("It is offered again at the next start.")
+                    .clicked()
+                {
+                    self.kept.remove(0);
+                }
             });
         }
         if !self.notes.is_empty() {
@@ -1560,6 +1591,7 @@ impl App {
             ui.heading(match leaving {
                 Leaving::Close => "Close hrpd?",
                 Leaving::Open => "Open another project?",
+                Leaving::Recover => "Open what was kept?",
                 Leaving::New => "Start a new refinement?",
             });
             if let Some(job) = self.session.view().running() {
@@ -1764,7 +1796,7 @@ impl eframe::App for App {
             ui.add_space(2.0);
         });
         let pointed = view.beside.pointed.is_some();
-        if pointed || self.notice.is_some() || !self.notes.is_empty() {
+        if pointed || self.notice.is_some() || !self.kept.is_empty() || !self.notes.is_empty() {
             let foot = egui::Panel::bottom("messages").resizable(false);
             foot.show(ui, |ui| {
                 ui.add_space(2.0);
@@ -1855,6 +1887,45 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.part();
         self.session.close();
+    }
+}
+
+impl App {
+    /// Nothing unsaved goes unless the person gave it up.
+    fn part(&self) {
+        if self.closing {
+            return self.session.forget_recovered();
+        }
+        let folder = match &self.home {
+            Some(home) => settings::recovered(home),
+            None => self.session.place().folder.clone(),
+        };
+        match self.session.rescue(&folder) {
+            None => {}
+            Some(Ok(path)) => eprintln!(
+                "hrpd-gui: what was not saved is in {}; the next window offers it",
+                path.display()
+            ),
+            Some(Err(reason)) => eprintln!("hrpd-gui: what was not saved is lost: {reason}"),
+        }
+    }
+}
+
+/// The window owns the project, so a panic of a frame, wherever it is drawn, comes by here.
+impl Drop for App {
+    fn drop(&mut self) {
+        self.part();
+    }
+}
+
+fn ago(time: SystemTime) -> String {
+    let minutes = time.elapsed().unwrap_or_default().as_secs() / 60;
+    match minutes {
+        0 => "just now".into(),
+        1..60 => format!("{minutes} min ago"),
+        60..1440 => format!("{} h ago", minutes / 60),
+        _ => format!("{} days ago", minutes / 1440),
     }
 }

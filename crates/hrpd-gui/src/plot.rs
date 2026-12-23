@@ -77,10 +77,22 @@ const BOTTOM: f32 = 40.0;
 /// Below the curves, whose axis has no title.
 const SHORT: f32 = 22.0;
 const MARKS: f32 = 16.0;
+/// The least height of the difference between its margins, where the numbers of zero and of one
+/// more tick do not touch.
+const DIFFERENCE: f32 = 56.0;
 
 /// The height of a row of marks; many phases leave room for the curves.
 fn mark_height(rows: usize, height: f32) -> f32 {
     MARKS.min(0.3 * height / rows.max(1) as f32)
+}
+
+/// The end of a symmetric axis that holds `far`. A round one, as the ticks next to zero then lie at
+/// two thirds of it or further out, or are themselves followed by such a tick.
+fn round_end(far: f64) -> f64 {
+    let power = 10f64.powf(far.log10().floor());
+    let ends = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.5];
+    let mut ends = ends.into_iter().map(|end| end * power);
+    ends.find(|end| *end >= far).unwrap_or(10.0 * power)
 }
 
 /// `left` and `bottom` in points.
@@ -335,7 +347,7 @@ impl PatternPlot {
             self.main.set_graph_y_limits(low, high, YAxis::Left);
         }
         if let Some((low, high)) = picture::span(&differences) {
-            let far = high.abs().max(low.abs());
+            let far = round_end(high.abs().max(low.abs()));
             self.lower.set_graph_y_limits(-far, far, YAxis::Left);
         }
     }
@@ -570,7 +582,7 @@ impl PatternPlot {
         let size = ui.available_size();
         let pitch = mark_height(marks.len(), size.y);
         let strip = pitch * marks.len() as f32 + 6.0;
-        let lower = ((size.y - strip) * 0.26).max(90.0);
+        let lower = ((size.y - strip) * 0.26).max(TOP + DIFFERENCE + BOTTOM);
         let upper = (size.y - strip - lower).max(80.0);
         ui.spacing_mut().item_spacing.y = 0.0;
 
@@ -883,6 +895,9 @@ pub fn shorten(text: &str, most: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use rsplot::core::ticklayout::adaptive_n_ticks;
+    use rsplot::widget::chrome::nice_ticks;
+
     use super::*;
 
     #[test]
@@ -890,5 +905,28 @@ mod tests {
         assert_eq!(mark_height(0, 700.0), MARKS);
         assert_eq!(mark_height(2, 700.0), MARKS);
         assert!(40.0 * mark_height(40, 700.0) <= 211.0);
+    }
+
+    /// A plot leaves out the numbers that touch the last one drawn, from the lowest on.
+    #[test]
+    fn the_difference_axis_numbers_zero_and_one_more_tick() {
+        const NUMBER: f64 = 18.0;
+        for height in [56.0, 80.0, 130.0, 200.0, 400.0_f64] {
+            let count = adaptive_n_ticks(height, 96.0);
+            for i in 0..400 {
+                let far = 10f64.powf(f64::from(i) / 100.0 - 1.0);
+                let end = round_end(far);
+                assert!(far <= end && end <= 1.7 * far, "{far} {end}");
+                let mut drawn: Vec<f64> = Vec::new();
+                for tick in nice_ticks(-end, end, count).0 {
+                    let apart = |last: &f64| (tick - last) / (2.0 * end) * height;
+                    if drawn.last().is_none_or(|last| apart(last) >= NUMBER) {
+                        drawn.push(tick);
+                    }
+                }
+                let zero = drawn.iter().any(|tick| tick.abs() < 1e-9 * end);
+                assert!(zero && drawn.len() > 1, "{height} {far}: {drawn:?}");
+            }
+        }
     }
 }
