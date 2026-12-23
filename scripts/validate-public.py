@@ -178,7 +178,7 @@ class Fit:
         self.fraction = {name: float(value) for name, value in re.findall(r"^weight fraction (\S+) +(\S+)%", last, re.M)}
         self.brindley = {name: float(value) for name, value in re.findall(r"^weight fraction (\S+) .*Brindley factor (\S+)$", last, re.M)}
         self.rwp = float((re.findall(r"Rwp (\S+)%", last) or ["nan"])[0])
-        self.chi2 = float((re.findall(r"chi2 (\S+)", last) or ["nan"])[0])
+        self.chi2 = float((re.findall(r"^Rp .*  chi2 (\S+)", last, re.M) or ["nan"])[0])
         self.rexp = float((re.findall(r"Rexp (\S+)%", last) or ["nan"])[0])
         self.points = int((re.findall(r"\((\d+) points", last) or [0])[0])
         # R(F²), wR(F²) and R(F) of a list.
