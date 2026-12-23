@@ -250,9 +250,9 @@ impl Setting<'_> {
     }
 
     /// Whether the program moves the peaks with cos 2θ for `SyCos`, as beside an axis, and not with
-    /// cos θ. `Ilo` 3 says so whatever the specimen is.
+    /// cos θ. `Ilo` 3 and −2 say so whatever the specimen is.
     fn shifts_about_an_axis(&self) -> bool {
-        self.is_neutron() || self.pattern.control.item.ilo == 3
+        self.is_neutron() || matches!(self.pattern.control.item.ilo, 3 | -2)
     }
 
     /// The roughness of a plate or the absorption of a cylinder tells; if neither is there, the
@@ -1227,9 +1227,17 @@ fn polarization(setting: &Setting, toml: &mut String, log: &mut Log) -> Option<f
     let ilo = pattern.control.item.ilo;
     let (constant, cosine) = match ilo {
         0 => (0.5, 0.5 * monochromator),
-        3 => (0.5 * (1.0 - k), 0.5 * k),
+        // By calculations with the program −2 is 3 in all but its purpose.
+        3 | -2 => {
+            if ilo == -2 && k == 0.0 {
+                let reason = "0 leaves the intensities without polarization, as in the program; \
+                              an X-ray tube without a monochromator has 0.5";
+                log.note(line, "Rpolarz", reason);
+            }
+            (0.5 * (1.0 - k), 0.5 * k)
+        }
         _ => {
-            let reason = format!("{ilo}: only 0 and 3 are supported");
+            let reason = format!("{ilo}: only 0, 3 and -2 are supported");
             log.fatal(pattern.control.line, "Ilo", reason);
             return None;
         }

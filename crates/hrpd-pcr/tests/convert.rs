@@ -1091,6 +1091,22 @@ fn the_specimen_is_what_the_file_shows_whatever_the_polarization() {
 }
 
 #[test]
+fn an_x_ray_tube_beside_a_capillary_is_read_as_a_synchrotron() {
+    let fraction = "60.00    0.0000";
+    for (fraction_given, polarization, noted) in [("0.5", 0.5, false), ("0.0", 1.0, true)] {
+        let with_ilo = |ilo| {
+            let text = seen("-0.03", ilo, "0.5", false);
+            project(&with(&text, fraction, &format!("60.00  {fraction_given}")))
+        };
+        let (p, other) = (with_ilo("-2"), with_ilo("3"));
+        assert_eq!(p.toml, other.toml);
+        near(number(&p.toml["instrument"]["polarization"]), polarization);
+        assert_eq!(p.notes().contains("an X-ray tube"), noted);
+    }
+    assert!(refusal(&seen("0.0", "2", "0.0", false)).contains("only 0, 3 and -2"));
+}
+
+#[test]
 fn a_specimen_that_the_file_leaves_open_is_named_where_it_matters() {
     for (ilo, plate) in [("0", true), ("3", false)] {
         let p = project(&seen("-0.03", ilo, "0.0", false));
