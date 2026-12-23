@@ -632,6 +632,123 @@ fn background(kind: &str, rows: &str) -> Project {
     project(&with_background(kind, rows))
 }
 
+/// The fixture with its points replaced by a spline through these.
+fn with_spline(points: &[(f64, f64, f64)]) -> String {
+    let rows = |points: &[(f64, f64, f64)]| -> String {
+        let row = |(x, y, code): &(f64, f64, f64)| format!("  {x}  {y}  {code}\n");
+        points.iter().map(row).collect()
+    };
+    let text = with(
+        SINGLE,
+        "2   4   1   1   1",
+        &format!("2   -{}   1   1   1", points.len()),
+    );
+    let from = text.find("       20.0000       100.0000").unwrap();
+    let to = text.find("! Excluded regions").unwrap();
+    [&text[..from], &rows(points), &text[to..]].concat()
+}
+
+fn heights(p: &Project) -> Vec<f64> {
+    let number = 1..=p.points().len();
+    let name = |i| format!("pattern/background/point{i}");
+    number.map(|i| p.value(&name(i))).collect()
+}
+
+fn between(p: &Project, x: f64) -> f64 {
+    let (at, y) = (p.points(), heights(p));
+    let i = at.partition_point(|at| *at < x).max(1) - 1;
+    y[i] + (x - at[i]) / (at[i + 1] - at[i]) * (y[i + 1] - y[i])
+}
+
+/// By calculations with the program, which takes the last height at the end of the data too.
+#[test]
+fn a_spline_ends_at_the_last_height_with_the_data() {
+    let rows = [
+        (20.0, 100.0, 0.0),
+        (40.0, 90.0, 0.0),
+        (45.0, 80.0, 0.0),
+        (55.0, 80.0, 0.0),
+        (60.0, 78.0, 0.0),
+        (70.0, 75.0, 471.0),
+    ];
+    let p = project(&with_spline(&rows));
+    assert_eq!(p.points(), [20.0, 40.0, 45.0, 55.0, 60.0, 70.0, 100.0]);
+    let kind = &p.toml["background"]["interpolation"];
+    assert_eq!(kind.as_str(), Some("spline"));
+    let (master, factor) = p.tie("pattern/background/point7");
+    assert_eq!((master, factor), ("pattern/background/point6", 1.0));
+}
+
+#[test]
+fn a_spline_through_points_that_are_not_in_order_moves_as_its_heights() {
+    let text = |height: f64| {
+        with_spline(&[
+            (30.0, 100.0, 0.0),
+            (50.0, 90.0, 0.0),
+            (40.0, height, 471.0),
+            (60.0, 70.0, 0.0),
+            (80.0, 75.0, 0.0),
+            (100.0, 80.0, 0.0),
+        ])
+    };
+    let (p, higher) = (project(&text(95.0)), project(&text(105.0)));
+    assert!(p.points().windows(2).all(|w| w[0] < w[1]));
+    assert!((between(&p, 25.0) - 100.0).abs() < 1.0e-9);
+    assert!((between(&p, 80.0) - 75.0).abs() < 1.0e-6);
+    assert!(p.notes().contains("the spline of the program"));
+
+    let name = |i: usize| format!("pattern/background/point{i}");
+    let points = p.points();
+    let free: Vec<usize> = (1..=points.len())
+        .filter(|i| p.is_free(&name(*i)))
+        .collect();
+    let [master] = free[..] else {
+        panic!("{free:?}")
+    };
+    let gain = |x: f64| between(&higher, x) - between(&p, x);
+    let step = gain(points[master - 1]);
+    assert!(step.abs() >= 10.0 - 0.2, "{step}");
+    let mut followers = 0;
+    for (i, x) in points.iter().enumerate() {
+        let name = name(i + 1);
+        if i + 1 == master || p.entry(&name).get("tie").is_none() {
+            continue;
+        }
+        followers += 1;
+        let tie = p.entry(&name)["tie"].as_str().unwrap();
+        let (_, term) = tie.split_once(' ').unwrap();
+        let term = term.replacen("+ ", "", 1).replacen("- ", "-", 1);
+        let (factor, tied_to) = term.split_once(" * ").unwrap();
+        let factor: f64 = factor.parse().unwrap();
+        assert_eq!(tied_to, format!("{{pattern/background/point{master}}}"));
+        // Both are straight lines within 0.1 % of their curves.
+        assert!((factor * step - gain(*x)).abs() < 0.3, "{factor} at {x}");
+    }
+    assert!(followers > 10, "{followers}");
+}
+
+#[test]
+fn a_spline_that_starts_above_the_data_is_level_up_to_there() {
+    let rows = [30.0, 40.0, 55.0, 60.0, 80.0, 100.0].map(|x| (x, 120.0 - x, 0.0));
+    let p = project(&with_spline(&rows));
+    assert!((between(&p, 25.0) - 90.0).abs() < 1.0e-9);
+    assert!((between(&p, 47.0) - 73.0).abs() < 0.1);
+}
+
+#[test]
+fn a_spline_with_two_points_at_one_place_is_refused() {
+    let rows = [
+        (20.0, 100.0, 0.0),
+        (45.0, 80.0, 0.0),
+        (45.0, 70.0, 0.0),
+        (60.0, 70.0, 0.0),
+        (80.0, 70.0, 0.0),
+        (100.0, 75.0, 0.0),
+    ];
+    let reason = refusal(&with_spline(&rows));
+    assert!(reason.contains("at one place"), "{reason}");
+}
+
 /// The fixture with this kind of background and these rows of it.
 fn with_background(kind: &str, rows: &str) -> String {
     let text = with(
