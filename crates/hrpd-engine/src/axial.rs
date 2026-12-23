@@ -20,16 +20,17 @@ const SHORT: f64 = 0.2;
 const DISTANT: f64 = 8.0;
 const LANES: usize = 4;
 
-/// Value, and slopes by position, S/L, H/L, FWHM and η.
-pub(crate) type Row = [f64; 6];
+/// Value, and slopes by position, by Bragg angle, S/L, H/L, FWHM and η. That by the angle is at
+/// constant position.
+pub(crate) type Row = [f64; 7];
 
-/// Where a peak appears along the arc, and the share of its area there. Slopes are by position, S/L
-/// and H/L.
+/// Where a peak appears along the arc, and the share of its area there. Slopes are by the Bragg
+/// angle, S/L and H/L.
 struct Nodes {
     at: Vec<f64>,
     share: Vec<f64>,
     share_by: [Vec<f64>; 3],
-    /// share × slope of `at` by position; S/L and H/L move no node.
+    /// share × slope of `at` by the Bragg angle at constant position; S/L and H/L move no node.
     moved: Vec<f64>,
 }
 
@@ -53,8 +54,8 @@ fn rule(n: usize) -> &'static (Vec<f64>, Vec<f64>) {
     })
 }
 
-/// Where the arc of a peak at `position` ends, eq. (4) at h = S + H, and at 0 or 180° where the slit
-/// is as high as the whole cone.
+/// Where the arc of a peak at its Bragg angle `position` ends, eq. (4) at h = S + H, and at 0 or
+/// 180° where the slit is as high as the whole cone.
 pub(crate) fn end(position: f64, [s, h]: [f64; 2]) -> f64 {
     let cosine = position.to_radians().cos() * 1.0f64.hypot(s + h);
     cosine.clamp(-1.0, 1.0).acos().to_degrees()
@@ -144,7 +145,8 @@ impl Nodes {
                 *by = (*by - share * total) / area;
             }
         }
-        moved.iter_mut().zip(&share).for_each(|(by, w)| *by *= w);
+        let along = moved.iter_mut().zip(&share);
+        along.for_each(|(by, w)| *by = (*by - 1.0) * w);
         Self {
             at,
             share,
@@ -158,7 +160,7 @@ impl Nodes {
             at: vec![position],
             share: vec![1.0],
             share_by: std::array::from_fn(|_| vec![0.0]),
-            moved: vec![1.0],
+            moved: vec![0.0],
         }
     }
 
@@ -168,26 +170,36 @@ impl Nodes {
 }
 
 impl Axial {
-    /// `end` is where the arc of a peak at `position` ends; S/L and H/L are `heights`.
-    pub fn new(position: f64, end: f64, heights: [f64; 2], fwhm: f64, eta: f64) -> Self {
-        let span = (end - position).abs();
+    /// The arc belongs to the Bragg `angle` and ends at `end` there; it is drawn from `position`
+    /// on. S/L and H/L are `heights`.
+    pub fn new(
+        position: f64,
+        [angle, end]: [f64; 2],
+        heights: [f64; 2],
+        fwhm: f64,
+        eta: f64,
+    ) -> Self {
+        let span = (end - angle).abs();
+        let shift = position - angle;
+        let arc = |n: usize| {
+            let mut nodes = Nodes::new(angle, heights, n);
+            nodes.at.iter_mut().for_each(|at| *at += shift);
+            nodes
+        };
         let total = heights[0] + heights[1];
         let long = span > SHORT * fwhm;
         let (nodes, few) = if total == 0.0 {
             (Nodes::single(position), None)
         } else if long {
             let n = if span > LONG * fwhm { MOST } else { MANY };
-            (
-                Nodes::new(position, heights, n),
-                Some(Nodes::new(position, heights, FEW)),
-            )
+            (arc(n), Some(arc(FEW)))
         } else {
-            (Nodes::new(position, heights, FEW), None)
+            (arc(FEW), None)
         };
         Self {
             nodes,
             few,
-            ends: [position.min(end), position.max(end)],
+            ends: [angle.min(end) + shift, angle.max(end) + shift],
             clear: (DISTANT * span).max(GAUSSIAN_REACH * fwhm),
             fwhm,
             eta,
@@ -222,6 +234,7 @@ impl Axial {
         let share_by = nodes.share_by.each_ref().map(|by| &by[..n]);
         let moved = &nodes.moved[..n];
         let mut value = [0.0; LANES];
+        let mut by_position = [0.0; LANES];
         let mut by = [[0.0; LANES]; 3];
         let mut squares = [0.0; LANES];
         for k in 0..n {
@@ -231,6 +244,7 @@ impl Axial {
                 let slope = -4.0 * inverse * u * fall * fall;
                 value[lane] += share[k] * fall;
                 squares[lane] += share[k] * fall * fall;
+                by_position[lane] -= share[k] * slope;
                 for i in 0..3 {
                     by[i][lane] += share_by[i][k] * fall;
                 }
@@ -241,6 +255,7 @@ impl Axial {
             let part = self.eta * height;
             [
                 part * value[lane],
+                part * by_position[lane],
                 part * by[0][lane],
                 part * by[1][lane],
                 part * by[2][lane],
@@ -255,7 +270,8 @@ impl Axial {
         let nodes = &self.nodes;
         let inverse = 1.0 / self.fwhm;
         let height = 2.0 * (LN_2 / PI).sqrt() * inverse;
-        let (mut value, mut by, mut by_fwhm) = (0.0, [0.0; 3], 0.0);
+        let (mut value, mut by_position) = (0.0, 0.0);
+        let (mut by, mut by_fwhm) = ([0.0; 3], 0.0);
         for k in 0..nodes.len() {
             let u = (x - nodes.at[k]) * inverse;
             if u.abs() >= GAUSSIAN_REACH {
@@ -264,6 +280,7 @@ impl Axial {
             let g = height * (-4.0 * LN_2 * u * u).exp();
             let slope = -8.0 * LN_2 * u * inverse * g;
             value += nodes.share[k] * g;
+            by_position -= nodes.share[k] * slope;
             by_fwhm += nodes.share[k] * g * inverse * (8.0 * LN_2 * u * u - 1.0);
             for (by, share_by) in by.iter_mut().zip(&nodes.share_by) {
                 *by += share_by[k] * g;
@@ -271,10 +288,11 @@ impl Axial {
             by[0] -= nodes.moved[k] * slope;
         }
         let part = 1.0 - self.eta;
-        for (sum, add) in sums.iter_mut().zip([value, by[0], by[1], by[2], by_fwhm]) {
+        let all = [value, by_position, by[0], by[1], by[2], by_fwhm];
+        for (sum, add) in sums.iter_mut().zip(all) {
             *sum += part * add;
         }
-        sums[5] -= value;
+        sums[6] -= value;
     }
 }
 
@@ -312,8 +330,9 @@ mod tests {
                     .map(|i| f64::from(i) * 0.001)
                     .map(|u| position + if u.abs() < 1.0 { u } else { u.powi(3) })
                     .collect();
-                let rows = Axial::new(position, end, heights, shape.total_fwhm, shape.eta).at(&x);
-                let expected: Vec<Row> = x
+                let arc = [position, end];
+                let rows = Axial::new(position, arc, heights, shape.total_fwhm, shape.eta).at(&x);
+                let expected: Vec<[f64; 6]> = x
                     .iter()
                     .map(|x| {
                         let p = full.evaluate(*x);
@@ -327,11 +346,11 @@ mod tests {
                         ]
                     })
                     .collect();
-                let found = rows.iter().map(|&[v, p, s, h, by_fwhm, by_eta]| {
+                let found = rows.iter().map(|&[v, p, angle, s, h, by_fwhm, by_eta]| {
                     let by = |a: f64, b: f64| by_fwhm * a + by_eta * b;
                     [
                         v,
-                        p,
+                        p + angle,
                         s,
                         h,
                         by(
@@ -344,7 +363,7 @@ mod tests {
                         ),
                     ]
                 });
-                let mut largest: Row = std::array::from_fn(|i| {
+                let mut largest: [f64; 6] = std::array::from_fn(|i| {
                     expected.iter().map(|row| row[i].abs()).fold(0.0, f64::max)
                 });
                 // The slopes by S and H are what is left of shares × 1/(S + H), and vanish at 90°.
@@ -405,11 +424,18 @@ mod tests {
         nodes
     }
 
-    fn in_full(x: &[f64], position: f64, heights: [f64; 2], fwhm: f64, eta: f64) -> Vec<f64> {
-        let arc = arc(position, heights);
+    fn in_full(
+        x: &[f64],
+        [position, angle]: [f64; 2],
+        heights: [f64; 2],
+        fwhm: f64,
+        eta: f64,
+    ) -> Vec<f64> {
+        let shift = position - angle;
+        let arc = arc(angle, heights);
         let at = |x: &f64| {
             let part = |[at, share]: &[f64; 2]| {
-                let t = 2.0 * (x - at) / fwhm;
+                let t = 2.0 * (x - at - shift) / fwhm;
                 let gauss = (LN_2 * PI).sqrt() * (-LN_2 * t * t).exp();
                 share * (eta / (1.0 + t * t) + (1.0 - eta) * gauss)
             };
@@ -418,26 +444,40 @@ mod tests {
         x.iter().map(at).collect()
     }
 
-    /// The largest difference of the value and every slope, over the largest itself.
-    fn off(position: f64, heights: [f64; 2], fwhm: f64) -> Row {
+    /// The largest difference of the value and every slope, over the largest itself, of a peak that
+    /// lies off its Bragg angle.
+    fn off(angle: f64, heights: [f64; 2], fwhm: f64) -> Row {
         let eta = 0.4;
+        let position = angle + 0.25;
         let x: Vec<f64> = (-40..=40)
             .map(|i| position + 0.3 * fwhm * f64::from(i))
             .collect();
-        let rows = Axial::new(position, end(position, heights), heights, fwhm, eta).at(&x);
-        let steps = [0.0, 1.0e-5, 1.0e-6, 1.0e-6, 1.0e-5, 1.0e-4];
-        let value = in_full(&x, position, heights, fwhm, eta);
+        let rows = Axial::new(position, [angle, end(angle, heights)], heights, fwhm, eta).at(&x);
+        // That by the angle with the place moving along.
+        let rows = rows.into_iter().map(|mut row| {
+            row[2] += row[1];
+            row
+        });
+        let rows: Vec<Row> = rows.collect();
+        let steps = [0.0, 1.0e-5, 1.0e-5, 1.0e-6, 1.0e-6, 1.0e-5, 1.0e-4];
+        let value = in_full(&x, [position, angle], heights, fwhm, eta);
         let highest = value.iter().copied().fold(0.0, f64::max);
         std::array::from_fn(|i| {
             let side = |sign: f64| {
                 let d = |of: usize| if i == of { sign * steps[i] } else { 0.0 };
-                let heights = [heights[0] + d(2), heights[1] + d(3)];
-                in_full(&x, position + d(1), heights, fwhm + d(4), eta + d(5))
+                let heights = [heights[0] + d(3), heights[1] + d(4)];
+                in_full(
+                    &x,
+                    [position + d(1) + d(2), angle + d(2)],
+                    heights,
+                    fwhm + d(5),
+                    eta + d(6),
+                )
             };
             let (expected, least) = match i {
                 0 => (value.clone(), highest),
                 // No slit has less than no height.
-                2 | 3 if heights[i - 2] == 0.0 => {
+                3 | 4 if heights[i - 3] == 0.0 => {
                     let sides = value.iter().zip(side(1.0)).zip(side(2.0));
                     let slope = sides
                         .map(|((at, one), two)| (4.0 * one - 3.0 * at - two) / (2.0 * steps[i]));
@@ -447,7 +487,7 @@ mod tests {
                     let both = side(1.0).into_iter().zip(side(-1.0));
                     let slope = both.map(|(up, down)| (up - down) / (2.0 * steps[i]));
                     // A slit that reaches past the cone changes nothing.
-                    let least = [2, 3]
+                    let least = [3, 4]
                         .contains(&i)
                         .then(|| highest / (heights[0] + heights[1]));
                     (slope.collect(), least.unwrap_or(0.0))
@@ -484,7 +524,7 @@ mod tests {
                         // A difference across the border itself is no slope: there they turn
                         // vertically.
                         let border = (position.min(180.0 - position) - border).abs() < 1.0e-6;
-                        let tested = if border { 1 } else { 6 };
+                        let tested = if border { 2 } else { 7 };
                         assert!(
                             off[..tested].iter().all(|off| *off < 1.0e-4),
                             "{position}° {heights:?} {fwhm}: {off:?}"
@@ -505,8 +545,8 @@ mod tests {
                 let x: Vec<f64> = (-10..=210)
                     .map(|i| position + (end - position) * 0.005 * f64::from(i))
                     .collect();
-                let rows = Axial::new(position, end, heights, fwhm, 1.0).at(&x);
-                let full = in_full(&x, position, heights, fwhm, 1.0);
+                let rows = Axial::new(position, [position, end], heights, fwhm, 1.0).at(&x);
+                let full = in_full(&x, [position; 2], heights, fwhm, 1.0);
                 let highest = full.iter().copied().fold(0.0, f64::max);
                 for (full, row) in full.iter().zip(&rows) {
                     let off = (full - row[0]).abs() / highest;
@@ -523,8 +563,8 @@ mod tests {
                 let end = end(position, heights);
                 let span = (end - position).abs();
                 let x = [-9.0, 9.0, 40.0].map(|far| position + far * span);
-                let rows = Axial::new(position, end, heights, span, 1.0).at(&x);
-                let full = in_full(&x, position, heights, span, 1.0);
+                let rows = Axial::new(position, [position, end], heights, span, 1.0).at(&x);
+                let full = in_full(&x, [position; 2], heights, span, 1.0);
                 for (full, row) in full.iter().zip(&rows) {
                     let off = (row[0] / full - 1.0).abs();
                     assert!(off < 1.0e-8, "{position}° {heights:?}: {off:e}");

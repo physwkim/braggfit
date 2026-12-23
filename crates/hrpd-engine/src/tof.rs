@@ -862,6 +862,7 @@ impl Shape for Pulsed {
                 value: points.iter().map(|point| point[0]).collect(),
                 slopes: std::array::from_fn(|i| points.iter().map(|point| point[i + 1]).collect()),
                 by_position: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                by_angle: [0.0; 6],
                 chains: chains.collect(),
             })
         })?;

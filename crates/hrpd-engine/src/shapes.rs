@@ -402,7 +402,7 @@ type Five = [f64; 5];
 struct Quantities {
     value: Five,
     /// At constant widths.
-    by_position: Five,
+    by_angle: Five,
     by_variance: Five,
     by_lorentzian: Five,
     by_own: Vec<Five>,
@@ -657,14 +657,14 @@ impl Analytic {
 
     fn quantities(
         &self,
-        position: f64,
+        angle: f64,
         widths: &Widths,
         values: &[f64],
     ) -> Result<Quantities, EngineError> {
         let (v, l) = (self.variance(widths), widths.lorentzian.value);
         let mut q = Quantities {
             value: [0.0; 5],
-            by_position: [0.0; 5],
+            by_angle: [0.0; 5],
             by_variance: [0.0; 5],
             by_lorentzian: [0.0; 5],
             by_own: vec![[0.0; 5]; values.len()],
@@ -685,21 +685,21 @@ impl Analytic {
                     }
                     _ => {
                         width(0, single_width(v, l)?);
-                        symmetric.own(position, values, &mut q)?
+                        symmetric.own(angle, values, &mut q)?
                     }
                 };
                 if let Some(asymmetry) = asymmetry {
-                    let [factors, slopes] = asymmetry.factors(position);
+                    let [factors, slopes] = asymmetry.factors(angle);
                     for (i, p) in values[own..].iter().enumerate() {
                         let (over, of) = (i / 2, 2 + i % 2);
                         q.value[of] += p * factors[over];
-                        q.by_position[of] += p * slopes[over];
+                        q.by_angle[of] += p * slopes[over];
                         q.by_own[own + i][of] = factors[over];
                     }
                 }
             }
             PeakShape::Split(_) => {
-                let (sin, cos) = (0.5 * position).to_radians().sin_cos();
+                let (sin, cos) = (0.5 * angle).to_radians().sin_cos();
                 let tan = sin / cos;
                 let d_tan = 0.5f64.to_radians() / (cos * cos);
                 let powers = [tan * tan, tan, 1.0];
@@ -707,35 +707,35 @@ impl Analytic {
                 width(0, single_width(v, l)?);
                 let right = single_width(v + wider, l)?;
                 width(2, right);
-                q.by_position[2] = right[1] * (2.0 * values[4] * tan + values[5]) * d_tan;
+                q.by_angle[2] = right[1] * (2.0 * values[4] * tan + values[5]) * d_tan;
                 for (i, power) in powers.into_iter().enumerate() {
                     q.by_own[4 + i][2] = right[1] * power;
                 }
                 for (of, i) in [(1, 0), (3, 2)] {
-                    q.value[of] = values[i] + values[i + 1] * position;
-                    q.by_position[of] = values[i + 1];
+                    q.value[of] = values[i] + values[i + 1] * angle;
+                    q.by_angle[of] = values[i + 1];
                     q.by_own[i][of] = 1.0;
-                    q.by_own[i + 1][of] = position;
+                    q.by_own[i + 1][of] = angle;
                 }
             }
             PeakShape::Numerical(numerical) => {
                 width(0, single_width(v, l)?);
-                [q.value[1], q.by_position[1]] = numerical.place(position);
+                [q.value[1], q.by_angle[1]] = numerical.place(angle);
             }
             PeakShape::Triple(_) => {
-                let (sin, cos) = (0.5 * position).to_radians().sin_cos();
+                let (sin, cos) = (0.5 * angle).to_radians().sin_cos();
                 width(0, single_width(v, l)?);
-                q.value[1] = values[0] + values[1] * position;
-                q.by_position[1] = values[1];
+                q.value[1] = values[0] + values[1] * angle;
+                q.by_angle[1] = values[1];
                 q.by_own[0][1] = 1.0;
-                q.by_own[1][1] = position;
+                q.by_own[1][1] = angle;
                 for i in [2, 3] {
                     q.value[1 + i] = values[i];
                     q.by_own[i][1 + i] = 1.0;
                 }
                 let by_offset = (2.0 * sin / cos).to_degrees();
                 q.value[2] = values[4] * by_offset;
-                q.by_position[2] = values[4] / (cos * cos);
+                q.by_angle[2] = values[4] / (cos * cos);
                 q.by_own[4][2] = by_offset;
             }
         }
@@ -818,25 +818,25 @@ impl Symmetric {
     }
 
     /// Puts η or m in its place, and returns how many of `values` it took.
-    fn own(self, position: f64, values: &[f64], q: &mut Quantities) -> Result<usize, EngineError> {
+    fn own(self, angle: f64, values: &[f64], q: &mut Quantities) -> Result<usize, EngineError> {
         let (powers, slopes) = match self {
-            Self::PseudoVoigt { .. } => (vec![1.0, position], vec![0.0, 1.0]),
+            Self::PseudoVoigt { .. } => (vec![1.0, angle], vec![0.0, 1.0]),
             Self::PearsonVii { .. } => {
-                let t = 1.0 / position;
+                let t = 1.0 / angle;
                 (vec![1.0, t, t * t], vec![0.0, -t * t, -2.0 * t * t * t])
             }
             _ => return Ok(0),
         };
         for (i, (power, slope)) in powers.iter().zip(slopes).enumerate() {
             q.value[1] += values[i] * power;
-            q.by_position[1] += values[i] * slope;
+            q.by_angle[1] += values[i] * slope;
             q.by_own[i][1] = *power;
         }
         if matches!(self, Self::PearsonVii { .. })
             && q.value[1].partial_cmp(&0.5).is_none_or(|o| o.is_le())
         {
             return Err(EngineError::Unsupported(format!(
-                "the exponent of the Pearson VII function is {:.3} at {position:.3}°; at ½ and \
+                "the exponent of the Pearson VII function is {:.3} at {angle:.3}°; at ½ and \
                  below it has no area",
                 q.value[1]
             )));
@@ -845,12 +845,15 @@ impl Symmetric {
     }
 }
 
+/// Local derivatives of a peak: by intensity, by position and by Bragg angle.
+pub(crate) const LOCAL: usize = 3;
+
 /// What a run of peaks adds to a pattern.
 struct Part {
     y: Vec<f64>,
     global: Vec<f64>,
     starts: Vec<usize>,
-    /// Of every peak: its value and slope by position at every point of its support.
+    /// Of every peak: its value and slopes by position and by angle at every point of its support.
     local: Vec<Vec<f64>>,
 }
 
@@ -859,8 +862,10 @@ pub(crate) struct Drawn<const N: usize> {
     pub start: usize,
     pub value: Vec<f64>,
     pub slopes: [Vec<f64>; N],
-    /// Slopes of the N numbers by the position, and by the global parameters they depend on.
+    /// Slopes of the N numbers by the position, by the Bragg angle, and by the global parameters they
+    /// depend on.
     pub by_position: [f64; N],
+    pub by_angle: [f64; N],
     pub chains: Vec<(usize, [f64; N])>,
 }
 
@@ -892,14 +897,18 @@ pub(crate) fn accumulate<const N: usize>(
             for (y, value) in part.y[support.clone()].iter_mut().zip(&drawn.value) {
                 *y += intensity * value;
             }
-            let mut by_position = vec![0.0; support.len()];
-            add(&mut by_position, &drawn.by_position);
+            let [by_position, by_angle] = [drawn.by_position, drawn.by_angle].map(|chain| {
+                let mut slope = vec![0.0; support.len()];
+                add(&mut slope, &chain);
+                slope
+            });
             for (row, chain) in &drawn.chains {
                 add(&mut part.global[row * points..][support.clone()], chain);
             }
             part.starts.push(support.start);
-            let pairs = drawn.value.iter().zip(&by_position);
-            part.local.push(pairs.flat_map(|(a, b)| [*a, *b]).collect());
+            let rows = drawn.value.iter().zip(&by_position).zip(&by_angle);
+            part.local
+                .push(rows.flat_map(|((a, b), c)| [*a, *b, *c]).collect());
         }
         Ok(part)
     });
@@ -909,7 +918,7 @@ pub(crate) fn accumulate<const N: usize>(
         starts: Vec::with_capacity(count),
         offsets: vec![0],
         values: Vec::new(),
-        parameter_count: 2,
+        parameter_count: LOCAL,
     };
     for part in parts {
         let part: Part = part?;
@@ -919,7 +928,7 @@ pub(crate) fn accumulate<const N: usize>(
         local.starts.extend(part.starts);
         for values in part.local {
             local.values.extend(values);
-            local.offsets.push(local.values.len() / 2);
+            local.offsets.push(local.values.len() / LOCAL);
         }
     }
     Ok(Accumulation {
@@ -983,17 +992,12 @@ impl Shape for Analytic {
         parameters
     }
 
-    fn end(&self, position: f64, _values: &[f64]) -> Option<f64> {
-        (position > 0.0 && position < 180.0).then_some(position)
+    fn end(&self, angle: f64, _values: &[f64]) -> Option<f64> {
+        (angle > 0.0 && angle < 180.0).then_some(angle)
     }
 
-    fn fwhm(
-        &self,
-        position: f64,
-        widths: &Widths,
-        values: &[f64],
-    ) -> Result<[f64; 2], EngineError> {
-        let q = self.quantities(position, widths, values)?.value;
+    fn fwhm(&self, angle: f64, widths: &Widths, values: &[f64]) -> Result<[f64; 2], EngineError> {
+        let q = self.quantities(angle, widths, values)?.value;
         Ok(match self.shape {
             PeakShape::Symmetric(..) | PeakShape::Triple(_) | PeakShape::Numerical(_) => [q[0]; 2],
             PeakShape::Split(_) => [q[0], q[2]],
@@ -1003,13 +1007,13 @@ impl Shape for Analytic {
     fn excess(
         &self,
         distance: f64,
-        position: f64,
+        angle: f64,
         widths: &Widths,
         values: &[f64],
     ) -> Result<f64, EngineError> {
-        let [low, high] = self.fwhm(position, widths, values)?;
+        let [low, high] = self.fwhm(angle, widths, values)?;
         let half = 0.25 * (low + high);
-        let shape = self.at(&self.quantities(position, widths, values)?.value);
+        let shape = self.at(&self.quantities(angle, widths, values)?.value);
         let ratio = |x: f64| shape(x).value * PI * (x * x + half * half) / half;
         Ok(match distance == 0.0 {
             true => ratio(0.0).min(1.0),
@@ -1024,17 +1028,17 @@ impl Shape for Analytic {
     fn profile(&self, x: &[f64], peaks: &Peaks, values: &[f64]) -> Result<Profile, EngineError> {
         let rows = peaks.broadening.len() + values.len();
         let accumulation = accumulate::<6>(x.len(), peaks.intensity, rows, |peak| {
-            let position = peaks.position[peak];
+            let (position, angle) = (peaks.position[peak], peaks.angle[peak]);
             let widths = &peaks.widths[peak];
-            let q = self.quantities(position, widths, values)?;
+            let q = self.quantities(angle, widths, values)?;
             let by_widths = |by_variance: f64, by_lorentzian: f64| -> Five {
                 std::array::from_fn(|i| {
                     q.by_variance[i] * by_variance + q.by_lorentzian[i] * by_lorentzian
                 })
             };
-            let mut by_position =
+            let mut by_angle =
                 by_widths(widths.variance.by_two_theta, widths.lorentzian.by_two_theta);
-            for (total, slope) in by_position.iter_mut().zip(q.by_position) {
+            for (total, slope) in by_angle.iter_mut().zip(q.by_angle) {
                 *total += slope;
             }
             let broadening = peaks.broadening.iter().map(|slopes| {
@@ -1049,7 +1053,8 @@ impl Shape for Analytic {
                 start: support.start,
                 value: Vec::with_capacity(support.len()),
                 slopes: std::array::from_fn(|_| Vec::with_capacity(support.len())),
-                by_position: with(by_position, -1.0),
+                by_position: with([0.0; 5], -1.0),
+                by_angle: with(by_angle, 0.0),
                 chains: broadening
                     .chain(q.by_own.iter().copied())
                     .map(|chain| with(chain, 0.0))

@@ -165,7 +165,7 @@ impl Model<'_> {
                 let Some(placed) = ray.and_then(|ray| self.place(ray, &at)) else {
                     continue;
                 };
-                let halves = self.fwhm(&self.shifted(&placed.ray, placed.position), &at)?;
+                let halves = self.fwhm(&placed.ray, &at)?;
                 let number = phase.first + r;
                 numbers.push(number);
                 found.push(Extracted {

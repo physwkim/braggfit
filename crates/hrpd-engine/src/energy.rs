@@ -499,7 +499,7 @@ impl Shape for Plain {
             let (position, widths) = (peaks.position[peak], &peaks.widths[peak]);
             let [fwhm, eta] =
                 thompson_cox_hastings(widths.variance.value + self.floor, widths.lorentzian.value)?;
-            let points = Axial::new(position, position, [0.0; 2], fwhm[0], eta[0]).at(x);
+            let points = Axial::new(position, [position; 2], [0.0; 2], fwhm[0], eta[0]).at(x);
             let chains = peaks.broadening.iter().enumerate().map(|(row, slopes)| {
                 let [by_variance, by_lorentzian, ..] = slopes[peak];
                 let [by_fwhm, by_eta] =
@@ -510,8 +510,9 @@ impl Shape for Plain {
             Ok(Drawn {
                 start: 0,
                 value: slope(0),
-                slopes: [slope(1), slope(4), slope(5)],
+                slopes: [slope(1), slope(5), slope(6)],
                 by_position: [1.0, 0.0, 0.0],
+                by_angle: [0.0; 3],
                 chains: chains.collect(),
             })
         })?;

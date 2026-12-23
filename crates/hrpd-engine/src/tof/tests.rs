@@ -201,6 +201,7 @@ fn a_line_ends_below_the_rounding_error() {
         }];
         let peaks = Peaks {
             position: &position,
+            angle: &[90.0],
             intensity: &[1.0],
             widths: &widths,
             tails: &tails,

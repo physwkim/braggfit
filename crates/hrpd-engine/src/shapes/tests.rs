@@ -96,6 +96,7 @@ fn widths(position: f64, [a, b]: [f64; 2]) -> Widths {
 
 const BROADENING: [f64; 2] = [1.0e-6, 4.0e-4];
 
+/// Of peaks that lie at their Bragg angles.
 fn profile(
     shape: &dyn Shape,
     x: &[f64],
@@ -103,8 +104,21 @@ fn profile(
     broadening: [f64; 2],
     values: &[f64],
 ) -> Profile {
-    let [position, intensity] = [0, 1].map(|i| peaks.iter().map(|p| p[i]).collect::<Vec<_>>());
-    let widths: Vec<Widths> = position.iter().map(|p| widths(*p, broadening)).collect();
+    let peaks: Vec<_> = peaks.iter().map(|&[at, i]| [i, at, at]).collect();
+    moved(shape, x, &peaks, broadening, values)
+}
+
+/// Of peaks given by intensity, position and Bragg angle.
+fn moved(
+    shape: &dyn Shape,
+    x: &[f64],
+    peaks: &[[f64; 3]],
+    broadening: [f64; 2],
+    values: &[f64],
+) -> Profile {
+    let [intensity, position, angle] =
+        [0, 1, 2].map(|i| peaks.iter().map(|p| p[i]).collect::<Vec<_>>());
+    let widths: Vec<Widths> = angle.iter().map(|p| widths(*p, broadening)).collect();
     let slopes = [0, 1].map(|i| {
         let of = |w: &Widths| {
             let [variance, lorentzian] =
@@ -115,6 +129,7 @@ fn profile(
     });
     let peaks = Peaks {
         position: &position,
+        angle: &angle,
         intensity: &intensity,
         widths: &widths,
         tails: &[],
@@ -293,24 +308,31 @@ fn shapes_follow_their_definitions() {
 #[test]
 fn derivatives_are_those_of_the_pattern() {
     for shape in every() {
-        let (position, intensity) = (37.0, 250.0);
+        let (intensity, position, angle) = (250.0, 37.4, 37.0);
         let own = values(&shape);
         let x = grid(position, 0.017, 60);
         let y = |change: &dyn Fn(&mut [f64])| {
-            let mut all = vec![intensity, position, BROADENING[0], BROADENING[1]];
+            let mut all = vec![intensity, position, angle, BROADENING[0], BROADENING[1]];
             all.extend(&own);
             change(&mut all);
-            profile(&shape, &x, &[[all[1], all[0]]], [all[2], all[3]], &all[4..])
+            let (peak, own) = ([all[0], all[1], all[2]], &all[5..]);
+            moved(&shape, &x, &[peak], [all[3], all[4]], own)
                 .accumulation
                 .y
         };
-        let found = profile(&shape, &x, &[[position, intensity]], BROADENING, &own);
+        let found = moved(
+            &shape,
+            &x,
+            &[[intensity, position, angle]],
+            BROADENING,
+            &own,
+        );
         let derivatives = &found.accumulation.derivatives;
         let global = derivatives.global.as_ref().unwrap();
         assert_eq!((found.broadening, found.own), (0, 2));
         assert_eq!(global.parameter_count, 2 + own.len());
         let points = x.len();
-        let mut steps = vec![1.0, 1.0e-4, 1.0e-8, 1.0e-6];
+        let mut steps = vec![1.0, 1.0e-4, 1.0e-3, 1.0e-8, 1.0e-6];
         steps.extend(shape.parameters().iter().map(|p| match p.name.as_str() {
             "pattern/m" => 1.0e-3,
             "pattern/m_1" => 1.0e-2,
@@ -321,14 +343,14 @@ fn derivatives_are_those_of_the_pattern() {
             _ => 1.0e-3,
         }));
         for (i, step) in steps.into_iter().enumerate() {
-            let column: Vec<f64> = if i < 2 {
+            let column: Vec<f64> = if i < LOCAL {
                 let mut column = vec![0.0; points];
-                for (k, pair) in derivatives.local.values.chunks(2).enumerate() {
+                for (k, pair) in derivatives.local.values.chunks(LOCAL).enumerate() {
                     column[derivatives.local.starts[0] + k] = pair[i];
                 }
                 column
             } else {
-                global.values[(i - 2) * points..(i - 1) * points].to_vec()
+                global.values[(i - LOCAL) * points..(i - LOCAL + 1) * points].to_vec()
             };
             let [a, b, c, d] = [-2.0, -1.0, 1.0, 2.0].map(|n: f64| y(&|all| all[i] += n * step));
             let largest = column.iter().fold(0.0, |m: f64, v| m.max(v.abs()));

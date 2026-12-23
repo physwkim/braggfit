@@ -34,7 +34,7 @@ use crate::model::{
 use crate::modulated::{ModulatedModel, Satellite, Waves};
 use crate::reflections::{reflections, smallest_spacing};
 use crate::sampling::{self, Bins, Nodes};
-use crate::shapes::{Analytic, PeakShape, Symmetric};
+use crate::shapes::{Analytic, LOCAL, PeakShape, Symmetric};
 use crate::terms::{
     Broadening, Condition, Effect, FixedAngle, Parameter, Peaks as ShapePeaks, Profile,
     PseudoVoigt, Ray, RayKind, Shape, Tails, Term, TermSpec, Terms, Widths,
@@ -1894,17 +1894,6 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// `ray` at its observed place, as its widths need it.
-    fn shifted(&self, ray: &Ray, position: f64) -> Ray {
-        Ray {
-            two_theta: match self.terms.bank() {
-                None => position,
-                Some(_) => ray.two_theta,
-            },
-            ..ray.clone()
-        }
-    }
-
     /// First and last time of the pulse around a line's position.
     fn pulse_span(&self, pulse: PulseShape, ray: &Ray, values: &Values) -> Option<[f64; 2]> {
         pulse.span(&self.terms.tails(ray, &values.terms)?)
@@ -1921,8 +1910,11 @@ impl<'a> Model<'a> {
         }
         let inside = position > 0.0 && position < 180.0;
         let k = self.shape_of[ray.phase];
-        let end = inside.then(|| self.shapes[k].end(position, &values.shapes[k]));
-        (end.flatten()).map(|end| [position.min(end), position.max(end)])
+        let end = inside.then(|| self.shapes[k].end(ray.two_theta, &values.shapes[k]));
+        (end.flatten()).map(|end| {
+            let end = position + (end - ray.two_theta);
+            [position.min(end), position.max(end)]
+        })
     }
 
     /// Of a line at the angle of `ray`, from all terms together: one alone may be negative.
@@ -1964,7 +1956,7 @@ impl<'a> Model<'a> {
             ..
         } = placed;
         let depth = self.terms.depth(&ray, &values.terms);
-        let fwhm = self.fwhm(&self.shifted(&ray, position), values)?;
+        let fwhm = self.fwhm(&ray, values)?;
         let narrow = fwhm[0].min(fwhm[1]);
         Ok(Arc {
             position,
@@ -2491,9 +2483,8 @@ impl<'a> Model<'a> {
                         };
                         peaks.d_bragg_d_spacing.push(d_bragg);
                         peaks.d_wave_d_spacing.push(d_wave);
-                        let shifted = self.shifted(&ray, position);
-                        peaks.widths.push(self.widths(&shifted, &at)?);
-                        peaks.tails.extend(self.terms.tails(&shifted, &at.terms));
+                        peaks.widths.push(self.widths(&ray, &at)?);
+                        peaks.tails.extend(self.terms.tails(&ray, &at.terms));
                         peaks.position.push(position);
                         peaks.shift.push(shift);
                         peaks.intensity.push(scale * factor.value * strength);
@@ -2564,8 +2555,7 @@ impl<'a> Model<'a> {
                         self.terms.intensity(&own, &at.terms).value
                     }
                 };
-                let shifted = self.shifted(&ray, peaks.position[peak]);
-                let widths = self.terms.widths(&shifted, &at.terms);
+                let widths = self.terms.widths(&ray, &at.terms);
                 [
                     match given {
                         true => 1.0,
@@ -3016,6 +3006,7 @@ impl<'a> Model<'a> {
             })
             .collect();
         let values = self.values(params)?;
+        let angles: Vec<f64> = peaks.ray.iter().map(|ray| ray.two_theta).collect();
         let mut profiles = Vec::new();
         let mut start = 0;
         for ((shape, values), &end) in self.shapes.iter().zip(&values.shapes).zip(&peaks.ends) {
@@ -3030,6 +3021,7 @@ impl<'a> Model<'a> {
                 &self.nodes.x,
                 &ShapePeaks {
                     position: &peaks.position[start..end],
+                    angle: &angles[start..end],
                     intensity: &peaks.intensity[start..end],
                     widths: &peaks.widths[start..end],
                     tails: match peaks.tails.as_slice() {
@@ -3051,7 +3043,7 @@ impl<'a> Model<'a> {
         };
         let samples = |peak: usize| {
             if let Some(&point) = peaks.point.get(peak) {
-                return (point, [1.0, 0.0].as_slice());
+                return (point, [1.0, 0.0, 0.0].as_slice());
             }
             let mut profiles = profiles.iter();
             let found = profiles.find(|(.., run)| run.contains(&peak));
@@ -3060,7 +3052,7 @@ impl<'a> Model<'a> {
             let active = local.offsets[i]..local.offsets[i + 1];
             (
                 local.starts[i],
-                &local.values[2 * active.start..2 * active.end],
+                &local.values[LOCAL * active.start..LOCAL * active.end],
             )
         };
 
@@ -3128,19 +3120,22 @@ impl<'a> Model<'a> {
                 _ => 0.0,
             }
         };
-        let accumulate = |of: usize, chain: &dyn Fn(usize, usize, usize) -> (f64, f64)| {
+        let accumulate = |of: usize, chain: &dyn Fn(usize, usize, usize) -> [f64; LOCAL]| {
             let mut values = vec![0.0; points];
             for (peak, &(p, r)) in peaks.owner.iter().enumerate() {
                 if of != usize::MAX && of != p {
                     continue;
                 }
-                let (d_intensity, d_position) = chain(peak, p, r);
-                if d_intensity == 0.0 && d_position == 0.0 {
+                let by @ [d_intensity, d_position, d_angle] = chain(peak, p, r);
+                if by == [0.0; LOCAL] {
                     continue;
                 }
                 let (start, samples) = samples(peak);
-                for (v, s) in values[start..].iter_mut().zip(samples.as_chunks::<2>().0) {
-                    *v += d_intensity * s[0] + d_position * s[1];
+                for (v, s) in values[start..]
+                    .iter_mut()
+                    .zip(samples.as_chunks::<LOCAL>().0)
+                {
+                    *v += d_intensity * s[0] + d_position * s[1] + d_angle * s[2];
                 }
             }
             values
@@ -3159,10 +3154,11 @@ impl<'a> Model<'a> {
                 Slot::Term(i) => {
                     let mut values = accumulate(usize::MAX, &|peak, p, _| {
                         let factor = peaks.factor[peak].by_parameters[i];
-                        (
+                        [
                             peaks.scale[p] * peaks.strength[peak] * factor,
                             peaks.shift[peak].by_parameters[i],
-                        )
+                            0.0,
+                        ]
                     });
                     widen(&mut values, w);
                     values
@@ -3173,11 +3169,12 @@ impl<'a> Model<'a> {
                         let (factor, shift) = (&peaks.factor[peak], &peaks.shift[peak]);
                         let d_bragg = -peaks.d_bragg_d_spacing[peak] * spacings[p][r];
                         let d_factor = factor.by_wavelength + factor.by_two_theta * d_bragg;
-                        (
+                        [
                             peaks.scale[p] * peaks.strength[peak] * d_factor / wavelength,
                             (d_bragg * (1.0 + shift.by_two_theta) + shift.by_wavelength)
                                 / wavelength,
-                        )
+                            d_bragg / wavelength,
+                        ]
                     });
                     widen(&mut values, w);
                     values
@@ -3186,7 +3183,7 @@ impl<'a> Model<'a> {
                 Slot::Background(i) => self.chebyshev(i),
                 Slot::BackgroundPart(k, i) => parts[k].by_parameters[i].clone(),
                 Slot::Scale(p) => accumulate(p, &|peak, _, _| {
-                    (peaks.factor[peak].value * peaks.strength[peak], 0.0)
+                    [peaks.factor[peak].value * peaks.strength[peak], 0.0, 0.0]
                 }),
                 Slot::Lattice(p, j) => {
                     let independent = self.phases[p].lattice_names.len();
@@ -3211,14 +3208,15 @@ impl<'a> Model<'a> {
                         let d_factor = by_lattice(&factor.by_cell, p, j)
                             + factor.by_two_theta * d_bragg
                             + factor.by_wavelength * d_wave;
-                        (
+                        [
                             peaks.scale[p]
                                 * (d_factor * peaks.strength[peak]
                                     + factor.value * peaks.gain[peak] * structure),
                             d_bragg * (1.0 + shift.by_two_theta)
                                 + shift.by_wavelength * d_wave
                                 + by_lattice(&shift.by_cell, p, j),
-                        )
+                            d_bragg,
+                        ]
                     });
                     widen(&mut values, w);
                     values
@@ -3233,14 +3231,15 @@ impl<'a> Model<'a> {
                             + factor.by_two_theta * d_bragg
                             + factor.by_wavelength * d_wave;
                         let structure = structural(peak, p, r, slot);
-                        (
+                        [
                             peaks.scale[p]
                                 * (d_factor * peaks.strength[peak]
                                     + factor.value * peaks.gain[peak] * structure),
                             d_bragg * (1.0 + shift.by_two_theta)
                                 + shift.by_wavelength * d_wave
                                 + turn.shift,
-                        )
+                            d_bragg,
+                        ]
                     });
                     widen(&mut values, w);
                     values
@@ -3250,20 +3249,20 @@ impl<'a> Model<'a> {
                 | Slot::UIso(p, _)
                 | Slot::UAniso(p, ..) => accumulate(p, &|peak, p, r| {
                     let factor = peaks.scale[p] * peaks.factor[peak].value * peaks.gain[peak];
-                    (factor * structural(peak, p, r, slot), 0.0)
+                    [factor * structural(peak, p, r, slot), 0.0, 0.0]
                 }),
                 Slot::Moment(p, _) => {
                     let factor =
                         |peak: usize| peaks.scale[p] * peaks.factor[peak].value * peaks.gain[peak];
                     let values = accumulate(p, &|peak, p, r| {
-                        (factor(peak) * structural(peak, p, r, slot), 0.0)
+                        [factor(peak) * structural(peak, p, r, slot), 0.0, 0.0]
                     });
                     // An angle that a powder does not tell leaves the rounding of what cancels,
                     // and the refinement would follow it.
                     let parts = accumulate(p, &|peak, p, r| {
                         let whole = peaks.scale[p] * peaks.factor[peak].value;
                         let slope = factor(peak) * structural(peak, p, r, slot);
-                        (slope.abs() + (whole * peaks.strength[peak]).abs(), 0.0)
+                        [slope.abs() + (whole * peaks.strength[peak]).abs(), 0.0, 0.0]
                     });
                     let largest =
                         |values: &[f64]| values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
@@ -3286,7 +3285,7 @@ impl<'a> Model<'a> {
             reflections = execution().map_ordered(count, 2, |k| {
                 let spans = owned[k].iter().map(|&peak| {
                     let (start, samples) = samples(peak);
-                    (start, start + samples.len() / 2)
+                    (start, start + samples.len() / LOCAL)
                 });
                 let start = spans.clone().map(|s| s.0).min().unwrap_or(0);
                 let end = spans.map(|s| s.1).max().unwrap_or(0).max(start);
@@ -3295,7 +3294,7 @@ impl<'a> Model<'a> {
                     let (first, samples) = samples(peak);
                     for (v, s) in values[first - start..]
                         .iter_mut()
-                        .zip(samples.as_chunks::<2>().0)
+                        .zip(samples.as_chunks::<LOCAL>().0)
                     {
                         *v += peaks.factor[peak].value * s[0];
                     }
@@ -3408,6 +3407,7 @@ mod tests {
                 .unwrap()
                 .value = 1.0;
         }
+        params.get_mut("pattern/zero").unwrap().value = 0.25;
         params.get_mut("pattern/displacement").unwrap().value = 0.1;
         params.get_mut("pattern/W").unwrap().value = 0.01;
         params.get_mut("g/made/k").unwrap().value = 0.3;
