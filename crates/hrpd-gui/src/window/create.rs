@@ -254,16 +254,19 @@ impl Form {
             });
             ui.separator();
             let new = self.read();
-            let needed = match &new {
+            let mut needed = match &new {
                 Ok(new) => new.needed(),
                 Err(_) => Vec::new(),
             };
+            if self.weighting.is_none() && self.has_no_sigma() {
+                needed.push("weights");
+            }
             let trouble = match &new {
                 Err(reason) => Some(reason.clone()),
                 Ok(_) => self.reason.clone(),
             };
             if let Some(reason) = trouble {
-                ui.label(colored(format!("⚠ {reason}"), colors.critical));
+                refusal(ui, &format!("⚠ {reason}"), colors);
             }
             if !needed.is_empty() {
                 let text = format!("Missing: {}", needed.join(", "));
@@ -320,8 +323,8 @@ impl Form {
                             );
                             ui.label(colored(text, colors.muted));
                         }
-                        Err(reason) => {
-                            ui.label(colored(format!("⚠ {reason}"), colors.critical));
+                        Err(_) => {
+                            ui.label(colored("⚠ not read", colors.critical));
                         }
                     }
                     let button = ui.small_button("Remove");
@@ -330,6 +333,11 @@ impl Form {
                         gone = Some(index);
                     }
                 });
+                if let Err(reason) = data {
+                    let place = format!("{}: ", path.display());
+                    let reason = reason.strip_prefix(&place).unwrap_or(reason);
+                    refusal(ui, reason, colors);
+                }
             }
             if let Some(index) = gone {
                 drop(self.patterns.remove(index));
@@ -576,4 +584,12 @@ fn field(ui: &mut Ui, label: &str, hint: &str, text: &mut String) {
     let edit = egui::TextEdit::singleline(text).hint_text(hint);
     let response = ui.add(edit.desired_width(width));
     name(ui.ctx(), response.id, label);
+}
+
+/// One may hold a path, which is longer than the window is wide.
+fn refusal(ui: &mut Ui, reason: &str, colors: &Colors) {
+    ui.scope(|ui| {
+        ui.set_max_width(480.0);
+        ui.add(egui::Label::new(colored(reason, colors.critical)).wrap());
+    });
 }
