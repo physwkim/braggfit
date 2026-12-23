@@ -87,6 +87,8 @@ pub struct Amplitude {
 
 /// A value of the control file by those of the project: Σ factor × parameter + `constant`.
 pub struct Sum {
+    /// The value at the start.
+    pub given: f64,
     pub terms: Vec<(f64, String)>,
     pub constant: f64,
     pub multiplier: f64,
@@ -109,6 +111,8 @@ pub struct Links {
     numbered: BTreeMap<u32, Param>,
     values: BTreeMap<String, f64>,
     owned: BTreeMap<Owner, Vec<Link>>,
+    /// Values with the number of the amplitude of a mode.
+    led: Vec<(u32, Link)>,
     count: usize,
     /// What other values give, as the state in the project.
     formulas: BTreeMap<String, String>,
@@ -136,6 +140,7 @@ impl Links {
             numbered: BTreeMap::new(),
             values: BTreeMap::new(),
             owned: BTreeMap::new(),
+            led: Vec::new(),
             count: 0,
             formulas: BTreeMap::new(),
             smooth: BTreeMap::new(),
@@ -304,16 +309,12 @@ impl Links {
 
     /// Give `name` the value Σ factor × term + `constant`.
     pub fn follow(&mut self, name: String, terms: Vec<(f64, String)>, constant: f64) {
-        let mut text = format!("{constant:?}");
-        for (factor, term) in terms {
-            let Some(term) = self.placed(term) else {
-                return;
-            };
-            let sign = if factor < 0.0 { '-' } else { '+' };
-            write!(text, " {sign} {:?} * {{{term}}}", factor.abs()).expect("a String takes all");
-        }
+        let placed = |(factor, term)| Some((factor, self.placed(term)?));
+        let Some(terms) = terms.into_iter().map(placed).collect::<Option<Vec<_>>>() else {
+            return;
+        };
         if let Some(name) = self.placed(name) {
-            self.formulas.insert(name, format!("tie = \"{text}\""));
+            self.formulas.insert(name, formula(constant, terms));
         }
     }
 
@@ -365,10 +366,21 @@ impl Links {
         if !self.refines(param) || coded.multiplier() == 0.0 {
             return;
         }
+        let given = coded.value.get();
+        let link = |(name, unit): (String, Unit)| Link {
+            line: param.line,
+            name,
+            multiplier: coded.multiplier(),
+            given,
+            gain: unit.gain,
+            value: unit.of(given.powi(power.unwrap_or(1))),
+            shift: unit.shift,
+            power,
+        };
         let owner = match coded.parameter() {
             number if self.amplitudes.contains_key(&number) => {
-                let reason = format!("{first} has the number {number} of an amplitude of a mode");
-                log.drop(param.line, "codeword", reason);
+                let links = names.into_iter().map(|named| (number, link(named)));
+                self.led.extend(links);
                 return;
             }
             0 => {
@@ -378,26 +390,136 @@ impl Links {
             number => Owner::Number(number),
         };
         let links = self.owned.entry(owner).or_default();
-        let given = coded.value.get();
-        for (name, unit) in names {
-            if links.iter().any(|link| link.name == name) {
+        for named in names {
+            if !links.iter().any(|link| link.name == named.0) {
+                links.push(link(named));
+            }
+        }
+    }
+
+    /// Whether more than one number moves this value.
+    fn is_sum(&self, name: &str) -> bool {
+        let movers = self.owned.values();
+        let movers = movers.filter(|links| links.iter().any(|link| link.name == name));
+        movers.count() > 1
+    }
+
+    /// Take out the numbers that add in one value, with all that these move, and give the states:
+    /// as many of the values are free as the numbers can move apart, the others follow from them.
+    fn sums(&mut self, limits: &[At<Limit>], states: &mut BTreeMap<String, String>, log: &mut Log) {
+        let names = self.owned.values().flatten().map(|link| link.name.clone());
+        let names: BTreeSet<String> = names.collect();
+        for name in names {
+            if !self.is_sum(&name) {
                 continue;
             }
-            links.push(Link {
-                line: param.line,
-                name,
-                multiplier: coded.multiplier(),
-                given,
-                gain: unit.gain,
-                value: unit.of(given.powi(power.unwrap_or(1))),
-                shift: unit.shift,
-                power,
+            let mut together = BTreeSet::from([name]);
+            let mut owners: BTreeSet<Owner> = BTreeSet::new();
+            loop {
+                let more = (self.owned.iter())
+                    .filter(|(_, links)| links.iter().any(|link| together.contains(&link.name)));
+                let more: BTreeSet<Owner> = more.map(|(owner, _)| *owner).collect();
+                if more == owners {
+                    break;
+                }
+                owners = more;
+                let links = owners.iter().flat_map(|owner| &self.owned[owner]);
+                together.extend(links.map(|link| link.name.clone()));
+            }
+            let moved: Vec<Vec<Link>> = (owners.iter())
+                .filter_map(|owner| self.owned.remove(owner))
+                .collect();
+            for (owner, links) in owners.iter().zip(&moved) {
+                let is_own = |limit: &&At<Limit>| {
+                    u32::try_from(limit.item.parameter).is_ok_and(|n| *owner == Owner::Number(n))
+                };
+                if let Some(limit) = limits.iter().find(is_own) {
+                    let reason =
+                        format!("{} is a sum; those of one part are left out", links[0].name);
+                    log.note(limit.line, "limits", reason);
+                }
+                if let Some(link) = links.iter().find(|link| link.power != Some(1)) {
+                    let reason = format!("{} is no multiple of what adds to it", link.name);
+                    log.drop(link.line, "codeword", reason);
+                }
+            }
+            let slope = |name: &str, links: &Vec<Link>| {
+                let link = links.iter().find(|link| link.name == name);
+                let link = link.filter(|link| link.power == Some(1));
+                link.map_or(0.0, |link| link.gain * link.multiplier)
+            };
+            // Each row with its first column that is not zero, and how it is made of the free ones.
+            let mut rows: Vec<(usize, Vec<f64>, Vec<f64>)> = Vec::new();
+            let mut free: Vec<(String, f64)> = Vec::new();
+            for name in together {
+                let mut row: Vec<f64> = moved.iter().map(|links| slope(&name, links)).collect();
+                let size = row.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
+                let mut of = vec![0.0; free.len()];
+                for (column, other, made) in &rows {
+                    let by = row[*column] / other[*column];
+                    row.iter_mut().zip(other).for_each(|(a, b)| *a -= by * b);
+                    of.iter_mut().zip(made).for_each(|(a, b)| *a += by * b);
+                }
+                let link = moved.iter().flatten().find(|link| link.name == name);
+                let Some(link) = link.filter(|_| size > 0.0) else {
+                    continue;
+                };
+                self.values.entry(name.clone()).or_insert(link.value);
+                if let Some(column) = row.iter().position(|v| v.abs() > 1.0e-9 * size) {
+                    of.iter_mut().for_each(|v| *v = -*v);
+                    of.push(1.0);
+                    rows.push((column, row, of));
+                    states.insert(name.clone(), format!("refine = true{}", unlimited(link)));
+                    free.push((name, link.value));
+                    continue;
+                }
+                let constant = (of.iter().zip(&free))
+                    .fold(link.value, |sum, (by, (_, start))| sum - by * start);
+                let terms = of.iter().zip(&free).filter(|(by, _)| by.abs() > 1.0e-9);
+                let terms = terms.map(|(by, (name, _))| (*by, name.clone()));
+                states.insert(name, formula(constant, terms));
+            }
+        }
+    }
+
+    /// The states of what has the number of an amplitude of a mode.
+    fn leads(&mut self, states: &mut BTreeMap<String, String>, log: &mut Log) {
+        for (number, link) in std::mem::take(&mut self.led) {
+            let sum = self.moved(number).and_then(|sum| match link.power {
+                Some(1) => Ok(sum),
+                _ => Err(format!("{} is no multiple of number {number}", link.name)),
             });
+            self.values.entry(link.name.clone()).or_insert(link.value);
+            match sum {
+                Ok(sum) => {
+                    let by = link.gain * link.multiplier / sum.multiplier;
+                    let constant = link.value - by * (sum.given - sum.constant);
+                    let terms = sum.terms.into_iter();
+                    let terms = terms.map(|(factor, name)| (by * factor, name));
+                    states.insert(link.name, formula(constant, terms));
+                }
+                Err(reason) => log.drop(link.line, "codeword", reason),
+            }
         }
     }
 
     /// The value that the program restrains under this number: the first in the file that has it.
     pub fn sum(&self, number: u32) -> Result<Sum, String> {
+        let sum = self.moved(number)?;
+        if let Some(first) = self.numbered.get(&number)
+            && (first.item.value.get(), first.item.multiplier()) != (sum.given, sum.multiplier)
+        {
+            return Err(format!(
+                "the first value with the number {number}, {} on line {}, is not converted, and \
+                 the restraint is of that one",
+                first.item.value, first.line
+            ));
+        }
+        Ok(sum)
+    }
+
+    /// The first value converted with this number.
+    fn moved(&self, number: u32) -> Result<Sum, String> {
         let links = |number| self.owned.get(&Owner::Number(number));
         let (given, multiplier, by) = if let Some(amplitude) = self.amplitudes.get(&number) {
             let Amplitude {
@@ -422,16 +544,8 @@ impl Links {
                 first.ok_or_else(|| format!("nothing here is refined as number {number}"))?;
             (link.given, link.multiplier, vec![(1.0, link)])
         };
-        if let Some(first) = self.numbered.get(&number)
-            && (first.item.value.get(), first.item.multiplier()) != (given, multiplier)
-        {
-            return Err(format!(
-                "the first value with the number {number}, {} on line {}, is not converted, and \
-                 the restraint is of that one",
-                first.item.value, first.line
-            ));
-        }
         let mut sum = Sum {
+            given,
             terms: Vec::new(),
             constant: given,
             multiplier,
@@ -442,6 +556,9 @@ impl Links {
                     "{}, number {number}, is no multiple of the program's value",
                     link.name
                 ));
+            }
+            if self.is_sum(&link.name) {
+                return Err(format!("{} moves with another number too", link.name));
             }
             let factor = by / link.gain;
             sum.terms.push((factor, link.name.clone()));
@@ -477,6 +594,8 @@ impl Links {
                 log.note(limit.line, "limits", reason);
             }
         }
+        self.leads(&mut states, log);
+        self.sums(limits, &mut states, log);
         for (owner, links) in std::mem::take(&mut self.owned) {
             let place = links.iter().position(|l| l.multiplier == 1.0).unwrap_or(0);
             let limit = (limits.iter())
@@ -531,6 +650,16 @@ impl Links {
         }
         text
     }
+}
+
+/// The state of a value that is Σ factor × another + `constant`.
+fn formula(constant: f64, terms: impl IntoIterator<Item = (f64, String)>) -> String {
+    let mut text = format!("tie = \"{constant:?}");
+    for (factor, name) in terms {
+        let sign = if factor < 0.0 { '-' } else { '+' };
+        write!(text, " {sign} {:?} * {{{name}}}", factor.abs()).expect("a String takes all");
+    }
+    text + "\""
 }
 
 /// Limits of the program hold for the first value that moves one to one with the parameter.

@@ -232,3 +232,18 @@ fn radians_with_five_decimals_are_the_angle_they_round() {
     let diagonal = (1.0 / 3.0_f64.sqrt()).acos().to_degrees();
     near("Ma/Ma3/angle", 180.0 - diagonal);
 }
+
+#[test]
+fn a_marker_scatters_nothing() {
+    let atom = "Zm1     C       0.00000  0.00000  0.00000  1.00000  1.00000";
+    let p = attempt(&with(BODIES, atom, &atom.replace(" C ", "ZE "))).unwrap();
+    let plain = attempt(BODIES).unwrap();
+    let line = |p: &Project| {
+        let mut lines = p.cif.lines().filter(|line| line.starts_with("Zm1 "));
+        lines.next().unwrap().to_owned()
+    };
+    assert_ne!(line(&p), line(&plain));
+    assert_eq!(p.numbers("Zm1", 0)[..3], plain.numbers("Zm1", 0)[..3]);
+    assert_eq!(p.entry("Zm1/occ")["value"].as_float(), Some(0.0));
+    assert_eq!(p.toml["phase"], plain.toml["phase"]);
+}

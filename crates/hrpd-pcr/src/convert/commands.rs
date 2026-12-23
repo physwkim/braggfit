@@ -29,6 +29,7 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
     let global = std::mem::take(&mut table.pcr.commands);
     let mut late = Vec::new();
     let mut early = Vec::new();
+    let mut species = Vec::new();
     for index in 0..table.pcr.phases.len() {
         let mut steps = Vec::new();
         let lines = std::mem::take(&mut table.pcr.phases[index].commands);
@@ -50,6 +51,8 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
                 table.idle(&command);
             } else if matches!(verb, Verb::Vary | Verb::Fix) {
                 steps.push((verb == Verb::Vary, command));
+            } else if matches!(verb, Verb::OneDisplacement | Verb::FixSpecies) {
+                species.push((index, verb, command));
             } else {
                 late.push((index, verb, command));
             }
@@ -71,6 +74,16 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
     for (index, steps) in early.iter().enumerate() {
         table.phase(index, steps);
     }
+    for (index, _, command) in species.iter().filter(|s| s.1 == Verb::OneDisplacement) {
+        table.one_displacement(
+            *index,
+            command,
+            is_fixed_b(&table.pcr.phases[*index], &early[*index]),
+        );
+    }
+    for (index, _, command) in species.iter().filter(|s| s.1 == Verb::FixSpecies) {
+        table.fix_species(*index, command);
+    }
     for (index, verb, command) in &late {
         match verb {
             Verb::ShareInPatterns => table.share_in_patterns(*index, command),
@@ -78,7 +91,7 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
             Verb::Equal => table.equal(command),
             Verb::VaryListed => table.vary_listed(command),
             Verb::FixListed => table.fix_listed(command),
-            Verb::Vary | Verb::Fix => {}
+            Verb::Vary | Verb::Fix | Verb::OneDisplacement | Verb::FixSpecies => {}
         }
     }
     Some(pcr)
@@ -93,6 +106,10 @@ enum Verb {
     Equal,
     VaryListed,
     FixListed,
+    /// One displacement parameter for all atoms of an element.
+    OneDisplacement,
+    /// All of the atoms of an element.
+    FixSpecies,
 }
 
 impl Verb {
@@ -106,6 +123,8 @@ impl Verb {
             "EQUAL" => Self::Equal,
             "MVARY" => Self::VaryListed,
             "MFIX" => Self::FixListed,
+            "SAME_BISO" => Self::OneDisplacement,
+            "FIX_SPC" => Self::FixSpecies,
             _ => return None,
         })
     }
@@ -350,6 +369,13 @@ fn target(word: &str, phase: &Phase, patterns: usize) -> Word {
             None => return Word::Unknown,
         },
     })
+}
+
+/// Whether the phase has a `FIX` of all displacements, which holds over [`Verb::OneDisplacement`].
+fn is_fixed_b(phase: &Phase, steps: &[(bool, At<String>)]) -> bool {
+    let is_named = NameLine::read(&phase.name.item).is_some_and(|own| own.fix.b);
+    let mut fixes = steps.iter().filter(|(is_vary, _)| !is_vary);
+    is_named || fixes.any(|(_, command)| words(&command.item).contains(&"b"))
 }
 
 fn is_free(param: &Param) -> bool {
@@ -650,6 +676,68 @@ impl Table<'_> {
                 continue;
             }
             self.act(index, is_vary, line, &target);
+        }
+    }
+
+    /// Elements and values in turn: a negative value takes the place of those of the atoms, and any
+    /// value makes one free parameter of them.
+    fn one_displacement(&mut self, index: usize, command: &At<String>, is_fixed: bool) {
+        let words = words(&command.item);
+        let mut done = Vec::new();
+        for pair in words.chunks(2) {
+            let (&[kind, value], line) = (pair, command.line) else {
+                self.nothing(command.line, pair[0], "it has no value behind it");
+                continue;
+            };
+            let Some(value) = number(value).and_then(Number::new) else {
+                self.unknown(line, value);
+                continue;
+            };
+            if done.contains(&kind) {
+                self.nothing(line, kind, "the first value of an element counts");
+                continue;
+            }
+            done.push(kind);
+            let code = 10.0 * f64::from(self.fresh()) + 1.0;
+            let atoms = self.pcr.phases[index].atoms.iter_mut();
+            let own: Vec<&mut Atom> = atoms.filter(|atom| atom.kind == kind).collect();
+            if own.is_empty() {
+                self.nothing(line, kind, "no atom of the phase has this scattering type");
+            } else if own.iter().any(|atom| atom.beta.is_some()) {
+                let reason = format!("one displacement for {kind}, of which an atom has a tensor");
+                self.log.drop(line, "command", reason);
+            } else {
+                for atom in own {
+                    if value.get() < 0.0 {
+                        atom.site.biso.item.value = Number::new(-value.get()).unwrap_or_default();
+                    }
+                    put(&mut atom.site.biso, if is_fixed { FIXED } else { code });
+                }
+            }
+        }
+    }
+
+    fn fix_species(&mut self, index: usize, command: &At<String>) {
+        for kind in words(&command.item) {
+            let atoms = self.pcr.phases[index].atoms.iter_mut();
+            let own: Vec<&mut Atom> = atoms.filter(|atom| atom.kind == kind).collect();
+            if own.is_empty() {
+                let why = "no atom of the phase has this scattering type";
+                self.nothing(command.line, kind, why);
+                continue;
+            }
+            for atom in own {
+                displacement(atom, false);
+                let site = &mut atom.site;
+                for param in [&mut site.x, &mut site.y, &mut site.z, &mut site.occ] {
+                    put(param, FIXED);
+                }
+                let moment = atom.moment.iter().flat_map(|moment| &moment.values);
+                if moment.into_iter().any(is_free) {
+                    let reason = format!("{}: its moment stays free", atom.label);
+                    self.log.note(command.line, "command", reason);
+                }
+            }
         }
     }
 

@@ -175,6 +175,8 @@ const OTHER_CURVES: [&str; 5] = ["H", "H1-", "O2-", "Ru4+", "Bi5+"];
 
 const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";
+/// The type of an atom that is a mere place.
+const MARKER: &str = "ZE";
 const RESOLUTION: &str = "resolution.irf";
 const BACKGROUND: &str = "background.xye";
 /// The program's intensities over ours for neutrons at the same scale.
@@ -364,6 +366,8 @@ fn files(
     }
     let commanded = commands::applied(pcr, log);
     let pcr = commanded.as_ref().unwrap_or(pcr);
+    let emptied = without_scattering(pcr, log);
+    let pcr = emptied.as_ref().unwrap_or(pcr);
     let (without_modes, amplitudes) = modes::applied(pcr, log).unzip();
     let pcr = without_modes.as_ref().unwrap_or(pcr);
     let listed = shubnikov::listed(pcr, log);
@@ -857,6 +861,13 @@ struct Observed {
 fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Observed> {
     let range = setting.pattern.range;
     let [min, step, max] = [range.item.min, range.item.step, range.item.max].map(Number::get);
+    let simulates = setting.pattern.control.item.job > 1 && Data::blank(min, step, max).is_some();
+    if simulates && data.is_some() {
+        let reason = "the program simulates a pattern and does not read the data; neither does \
+                      the project";
+        log.note(setting.pattern.control.line, "Job", reason);
+    }
+    let data = data.filter(|_| !simulates);
     let is_given = data.is_some();
     let data = match data {
         Some(data) => data.clone(),
@@ -1713,8 +1724,16 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
         let mut reason = format!("{:?}", command.item);
         let keyword = command.item.split_whitespace().next().unwrap_or_default();
         let keyword = keyword.to_uppercase();
-        if keyword == "SAVE_MAG_STRF" {
-            reason += " only writes the magnetic structure factors to a file";
+        const WRITES: [(&str, &str); 5] = [
+            ("SAVE_MAG_STRF", "the magnetic structure factors"),
+            ("MAG_MERGE", "a merged list of magnetic reflections"),
+            ("MULTCELL", "the magnetic structure in a supercell"),
+            ("CONTENT", "the input of another program"),
+            ("GENERATE_NEW_IRF", "a resolution file"),
+        ];
+        if let Some((_, what)) = WRITES.iter().find(|(word, _)| *word == keyword) {
+            reason += " only writes ";
+            reason += what;
             log.note(command.line, "command", reason);
             continue;
         }
@@ -1798,6 +1817,27 @@ fn binding(z: u8) -> f64 {
 /// Kα1, Kα2 or their mean.
 fn is_cobalt(wavelength: f64) -> bool {
     (1.785..1.796).contains(&wavelength)
+}
+
+/// The file with each atom of type `ZE`, which marks a place and scatters nothing, as an empty
+/// site, or none without any.
+fn without_scattering(pcr: &Pcr, log: &mut Log) -> Option<Pcr> {
+    let named = pcr.patterns.iter().flat_map(|pattern| &pattern.scattering);
+    if (named.clone()).any(|own| own.item.name.eq_ignore_ascii_case(MARKER)) {
+        return None;
+    }
+    let mut pcr = pcr.clone();
+    let atoms = pcr.phases.iter_mut().flat_map(|phase| &mut phase.atoms);
+    let mut found = false;
+    for atom in atoms.filter(|atom| atom.kind.eq_ignore_ascii_case(MARKER)) {
+        let reason = "scatters nothing; it is written as carbon that fills none of its site";
+        log.note(atom.numbers.line, &atom.label, reason);
+        atom.kind = "C".into();
+        atom.site.occ.item = Coded::default();
+        atom.site.biso.item.code = Number::default();
+        found = true;
+    }
+    found.then_some(pcr)
 }
 
 /// `TI+4` is Ti4+ in the tables.
