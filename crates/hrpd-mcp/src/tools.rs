@@ -496,7 +496,8 @@ struct SetModel {
     /// `harmonics` is `scattering_vector`, `spindle` or `beam`, for an anvil cell pressed along the
     /// beam. `oriented` leaves of a phase only the reflections parallel to `direction`.
     /// `hkl_factors` multiplies the intensities of the reflections in a list and of their
-    /// equivalents, for a texture that was measured on its own; `hkl` is not whole for a satellite.
+    /// equivalents, for a texture that was measured on its own, and with `only_listed` true leaves
+    /// the others out of the pattern; `hkl` is not whole for a satellite.
     /// `turbostratic` is for layers lying on each other at random: the cell is `layers` layer
     /// spacings long along `stacking` (`a`, `b` or `c`) and holds one layer. Give the phase widths
     /// above the steps of its rods.

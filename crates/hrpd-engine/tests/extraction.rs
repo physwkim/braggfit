@@ -391,6 +391,20 @@ fn a_reflection_that_a_factor_takes_away_is_not_extracted() {
         assert_eq!(one.held, one.hkl == gone, "{one:?}");
         assert!((one.area - truth.area).abs() < 0.1, "{one:?}");
     }
+
+    let factors: Vec<_> = (truth.iter().step_by(3))
+        .map(|one| HklFactor {
+            hkl: one.hkl,
+            value: 1.0,
+        })
+        .collect();
+    let known = HklFactors::new(0, &setup.phases[0], &factors).unwrap();
+    setup.terms = vec![Arc::new(known.with_only_listed())];
+    let found = fit(&setup, &start).patterns.remove(0).extracted;
+    for one in &found {
+        let listed = factors.iter().any(|own| own.hkl == one.hkl);
+        assert_eq!(one.held, !listed, "{one:?}");
+    }
 }
 
 #[test]

@@ -3425,7 +3425,13 @@ impl<'a> Model<'a> {
     /// those without a factor that others have.
     pub fn left_out(&self, params: &Params) -> Result<Vec<String>, EngineError> {
         if self.terms.list().is_some() {
-            return Ok(Vec::new());
+            let mut found = Vec::new();
+            for p in 0..self.phases.len() {
+                let mut own = self.indices(p, params)?;
+                own.retain(|&hkl| self.terms.unlisted(p, hkl));
+                found.extend(self.without_factor(p, &own));
+            }
+            return Ok(found);
         }
         let at = self.values(params)?;
         let lines = self.lines(params)?;
@@ -3476,16 +3482,21 @@ impl<'a> Model<'a> {
                     ));
                 }
             }
-            if !unlisted.is_empty() {
-                found.push(format!(
-                    "{name}: {} of the reflections have no factor in the list for them and keep \
-                     their intensity: {}",
-                    unlisted.len(),
-                    listed(&unlisted)
-                ));
-            }
+            found.extend(self.without_factor(p, &unlisted));
         }
         Ok(found)
+    }
+
+    fn without_factor(&self, p: usize, unlisted: &[[f64; 3]]) -> Option<String> {
+        (!unlisted.is_empty()).then(|| {
+            format!(
+                "{}: {} of the reflections have no factor in the list for them and keep their \
+                 intensity: {}",
+                self.setup.phases[p].name,
+                unlisted.len(),
+                listed(unlisted)
+            )
+        })
     }
 
     fn has_place(&self, ray: &Ray, at: &Values) -> bool {

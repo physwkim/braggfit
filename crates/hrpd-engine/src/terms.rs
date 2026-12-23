@@ -278,6 +278,9 @@ pub enum TermSpec {
     HklFactors {
         phase: usize,
         factors: Vec<HklFactor>,
+        /// [`HklFactors::with_only_listed`]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        only_listed: bool,
     },
     /// [`Turbostratic`]
     Turbostratic {
@@ -433,7 +436,14 @@ impl TermSpec {
             Self::HklFactors {
                 phase: index,
                 ref factors,
-            } => Arc::new(HklFactors::new(index, phase(index)?, factors)?),
+                only_listed,
+            } => {
+                let term = HklFactors::new(index, phase(index)?, factors)?;
+                match only_listed {
+                    true => Arc::new(term.with_only_listed()),
+                    false => Arc::new(term),
+                }
+            }
             Self::Turbostratic {
                 phase: index,
                 stacking,

@@ -124,6 +124,7 @@ fn everything() -> Project {
                 hkl: [1.0, 0.0, 1.0],
                 value: 1.25,
             }],
+            only_listed: true,
         },
         TermSpec::Turbostratic {
             phase: 0,
