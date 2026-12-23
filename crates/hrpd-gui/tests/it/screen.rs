@@ -89,9 +89,18 @@ impl Screen {
 
     #[track_caller]
     pub fn until(&mut self, what: &str, mut check: impl FnMut(&Self) -> bool) {
-        let start = Instant::now();
+        let mut start = Instant::now();
+        let mut before = None;
         loop {
             self.harness.step();
+            // How long a refinement takes is up to the computer; it is only not to stand still.
+            let now = self.session().view().running().map(|job| {
+                let iteration = job.step.as_ref().map(|step| step.iteration);
+                (job.id, iteration, job.files.len(), job.runs.len())
+            });
+            if now != before {
+                (start, before) = (Instant::now(), now);
+            }
             if check(self) {
                 // The state may have come after this frame was drawn.
                 self.harness.step();

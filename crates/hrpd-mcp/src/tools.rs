@@ -8,7 +8,7 @@ use hrpd_engine::{
     Sampling, ScatteringLength, Shell, State, TermSpec, Weighting,
 };
 use hrpd_project::beside::Target;
-use hrpd_project::control::{self, Beside, Options};
+use hrpd_project::control::{self, Beside, Options, Place};
 use hrpd_project::create::{New, Structure};
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::instrument::{Choice, Given, Second};
@@ -1225,6 +1225,7 @@ impl Server {
             data: data.as_slice(),
             magnetic_form_factors: table.as_deref(),
             table_with: "magnetic_form_factors",
+            place: Place::Before,
             geometry: asked.geometry.as_ref().map(|given| match given {
                 GeometryName::Plate => control::Geometry::Plate,
                 GeometryName::Capillary => control::Geometry::Capillary,

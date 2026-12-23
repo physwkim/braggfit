@@ -287,3 +287,60 @@ fn a_file_of_magnetic_structure_factors_is_not_missed() {
     assert_eq!(p.free(""), ["Hexagonal/scale"]);
     assert!(p.notes().contains("only writes"), "{}", p.notes());
 }
+
+#[test]
+fn a_smallest_spacing_belongs_to_a_phase_in_a_pattern() {
+    let named = |name: &str, commands: &str| {
+        let block = format!("\nNickel{name}\nCOMMANDS\nVARY scale\n{commands}\nEND_COMMANDS\n");
+        with(BANKS, "\nNickel in both\n", &block)
+    };
+    let least = |p: &Project| {
+        let toml: toml::Table = p.conversion.files[0].1.parse().unwrap();
+        let patterns = toml["pattern"].as_array().unwrap().clone();
+        let one = |pattern: &toml::Value| {
+            let of_phases = pattern["data"].get("smallest_d")?.as_table()?;
+            let mut all = of_phases.iter();
+            let (name, d) = all.next()?;
+            assert!(name.starts_with("Nickel") && all.next().is_none());
+            d.as_float()
+        };
+        [one(&patterns[0]), one(&patterns[1])]
+    };
+    let of = |name: &str, commands: &str| least(&project(&named(name, commands)));
+    assert_eq!(of("", "FIX cell"), [None, None]);
+    assert_eq!(of("", "DLIM 1 0.9  DLIM 2 1.1"), [Some(0.9), Some(1.1)]);
+    assert_eq!(of("", "dlim 2 1.1"), [None, Some(1.1)]);
+    assert_eq!(of(" DLIM 1 0.9", "FIX cell"), [Some(0.9), None]);
+    assert_eq!(of(" MDLIM 1 0.9", "FIX cell"), [Some(0.9), None]);
+    assert_eq!(of(" DLIM 1 0.9", "DLIM 1 1.2"), [Some(1.2), None]);
+    assert_eq!(
+        of(" DLIM 1 1.2", "DLIM 1 1.1\nDLIM 1 0.9"),
+        [Some(0.9), None]
+    );
+    assert_eq!(of("", "DLIM 7 1.2"), [None, None]);
+
+    let p = project(&named("", "DLIM 1.2"));
+    assert_eq!(least(&p), [None, None]);
+    assert!(p.notes().contains("\"DLIM 1.2\" has no effect"));
+    let reasons = refusal(&named("", "MDLIM 1 1.2"));
+    assert!(
+        reasons.contains("for the magnetic reflections alone"),
+        "{reasons}"
+    );
+}
+
+#[test]
+fn a_smallest_spacing_by_a_command_needs_automatic_codewords() {
+    let block = "\nHexagonal DLIM 1 0.9\nCOMMANDS\nDLIM 1 1.2\nEND COMMANDS\n";
+    let text = with(SINGLE, "\nHexagonal\n", block);
+    let least = |p: &Project| {
+        let toml: toml::Table = p.conversion.files[0].1.parse().unwrap();
+        let of_phases = toml["data"]["smallest_d"].as_table().unwrap().clone();
+        of_phases.values().next().unwrap().as_float().unwrap()
+    };
+    assert_eq!(least(&project(&text)), 1.2);
+    let idle = with(&text, "0   0   0   0   1\n!Ipr", "0   0   0   0   0\n!Ipr");
+    let p = project(&idle);
+    assert_eq!(least(&p), 0.9);
+    assert!(p.notes().contains("\"DLIM 1 1.2\" acts with Aut = 1 only"));
+}

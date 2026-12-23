@@ -20,7 +20,7 @@ pub mod steps;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::SystemTime;
 
 use egui::{
@@ -32,6 +32,7 @@ use hrpd_mcp::Reader;
 use hrpd_mcp::view::{Axis, Grade, counted};
 use hrpd_project::background;
 use hrpd_project::beside::{Pointed, Seen, Target};
+use hrpd_project::control::{self, Beside, Geometry, Options, Questions};
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Method, Snapshot};
 
@@ -190,9 +191,92 @@ struct PcrForm {
     ions: Option<PathBuf>,
     pattern: String,
     radius: String,
+    geometry: Option<Geometry>,
+    temperature: String,
     drop_unsupported: bool,
+    open: Questions,
+    asked: Option<Asked>,
+    asking: Option<Receiver<Questions>>,
     reason: Option<String>,
     sent: bool,
+}
+
+/// What the questions of a file depend on: the data, the table, the pattern and the radius.
+type Asked = (Option<PathBuf>, Option<PathBuf>, Option<usize>, Option<f64>);
+
+impl PcrForm {
+    fn options(&self) -> Result<Options, String> {
+        let pattern = match self.pattern.trim() {
+            "" => None,
+            text => Some(cells::parse_whole(text)?),
+        };
+        Ok(Options {
+            pattern,
+            radius_mm: optional(&self.radius)?,
+            drop_unsupported: self.drop_unsupported,
+        })
+    }
+
+    /// What is to be sent. An answer to a question that is no longer open does not count.
+    fn pcr(&self) -> Result<Pcr, String> {
+        let temperature = match self.open.temperature.is_empty() {
+            true => None,
+            false => optional(&self.temperature)?,
+        };
+        Ok(Pcr {
+            path: self.path.clone(),
+            data: self.data.clone(),
+            magnetic_form_factors: self.ions.clone(),
+            geometry: self.geometry.filter(|_| !self.open.geometry.is_empty()),
+            temperature,
+            options: self.options()?,
+        })
+    }
+
+    /// Looks again for what the file leaves open if something it depends on is new.
+    fn ask(&mut self, ctx: &egui::Context) {
+        if let Some(asking) = &self.asking {
+            match asking.try_recv() {
+                Ok(open) => self.open = open,
+                Err(TryRecvError::Empty) => return,
+                // Why a file cannot be read is told when it is imported.
+                Err(TryRecvError::Disconnected) => self.open = Questions::default(),
+            }
+            self.asking = None;
+        }
+        let Ok(options) = self.options() else {
+            return;
+        };
+        let (data, ions) = (self.data.clone(), self.ions.clone());
+        let now = Some((data, ions, options.pattern, options.radius_mm));
+        if self.asked == now {
+            return;
+        }
+        self.asked = now;
+        let (sender, receiver) = channel();
+        self.asking = Some(receiver);
+        let (path, data, ions) = (self.path.clone(), self.data.clone(), self.ions.clone());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let beside = Beside {
+                data: data.as_slice(),
+                magnetic_form_factors: ions.as_deref(),
+                ..Beside::default()
+            };
+            if let Ok(open) = control::questions(&path, beside, &options) {
+                let _ = sender.send(open);
+            }
+            drop(sender);
+            ctx.request_repaint();
+        });
+    }
+}
+
+fn optional(text: &str) -> Result<Option<f64>, String> {
+    match text.trim() {
+        "" => Ok(None),
+        text => cells::parse_value(text).map(Some),
+    }
 }
 
 pub struct App {
@@ -1448,10 +1532,11 @@ impl App {
         let Some(mut form) = self.pcr.take() else {
             return;
         };
+        form.ask(ctx);
         let mut open = true;
         let mut wanted = None;
         let modal = egui::Modal::new(egui::Id::unique("pcr")).show(ctx, |ui| {
-            ui.set_width(440.0);
+            ui.set_width(520.0);
             ui.heading("Import a FullProf PCR file");
             ui.label(form.path.display().to_string());
             egui::Grid::new("pcr form")
@@ -1495,6 +1580,37 @@ impl App {
                         name(ui.ctx(), response.id, label);
                         ui.end_row();
                     }
+                    let remarks = |ui: &mut Ui, remarks: &[String]| {
+                        for remark in remarks {
+                            ui.label("");
+                            ui.add(egui::Label::new(colored(remark, colors.muted)).wrap());
+                            ui.end_row();
+                        }
+                    };
+                    if !form.open.geometry.is_empty() {
+                        ui.label("How the sample was held");
+                        ui.horizontal(|ui| {
+                            for (geometry, text) in [
+                                (None, "not given"),
+                                (Some(Geometry::Plate), "flat plate"),
+                                (Some(Geometry::Capillary), "capillary"),
+                            ] {
+                                ui.radio_value(&mut form.geometry, geometry, text);
+                            }
+                        });
+                        ui.end_row();
+                        remarks(ui, &form.open.geometry);
+                    }
+                    if !form.open.temperature.is_empty() {
+                        let label = "Sample temperature (K)";
+                        ui.label(label);
+                        let edit = egui::TextEdit::singleline(&mut form.temperature);
+                        let edit = edit.hint_text("not given").desired_width(100.0);
+                        let response = ui.add(edit);
+                        name(ui.ctx(), response.id, label);
+                        ui.end_row();
+                        remarks(ui, &form.open.temperature);
+                    }
                 });
             ui.checkbox(
                 &mut form.drop_unsupported,
@@ -1508,18 +1624,12 @@ impl App {
                     .add_enabled(!form.sent, Button::new("Import file"))
                     .clicked()
                 {
-                    match options(&form) {
-                        Ok(options) => {
+                    match form.pcr() {
+                        Ok(pcr) => {
                             form.sent = true;
                             form.reason = None;
-                            let action = Action::Pcr(Pcr {
-                                path: form.path.clone(),
-                                data: form.data.clone(),
-                                magnetic_form_factors: form.ions.clone(),
-                                options,
-                            });
                             let base = self.session.view().snapshot.revision;
-                            self.session.send(action, base, Subject::Form);
+                            self.session.send(Action::Pcr(pcr), base, Subject::Form);
                         }
                         Err(reason) => form.reason = Some(reason),
                     }
@@ -1657,22 +1767,6 @@ fn rejected(job: &hrpd_project::JobStatus) -> bool {
             ..
         })
     )
-}
-
-fn options(form: &PcrForm) -> Result<hrpd_project::control::Options, String> {
-    let pattern = match form.pattern.trim() {
-        "" => None,
-        text => Some(cells::parse_whole(text)?),
-    };
-    let radius_mm = match form.radius.trim() {
-        "" => None,
-        text => Some(cells::parse_value(text)?),
-    };
-    Ok(hrpd_project::control::Options {
-        pattern,
-        radius_mm,
-        drop_unsupported: form.drop_unsupported,
-    })
 }
 
 fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question {

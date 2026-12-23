@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hrpd_pcr::{Background, Data, Input, Issue, IssueKind, Pattern, Pcr, convert_with};
+use hrpd_pcr::{Background, Data, Input, Issue, IssueKind, Pattern, Pcr, Reading, convert_with};
 
 pub use hrpd_pcr::{Geometry, Options};
 
@@ -17,10 +17,28 @@ pub struct Beside<'a> {
     pub magnetic_form_factors: Option<&'a Path>,
     /// How the user gives that table.
     pub table_with: &'a str,
+    /// Whether the file and the line of a remark come before its words or, as people read it, the
+    /// line behind them.
+    pub place: Place,
     /// How the specimen was held, where the user knows it; it holds for all patterns.
     pub geometry: Option<Geometry>,
     /// Of the sample, in K, where the user knows it; without it, that of the data.
     pub temperature: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Place {
+    #[default]
+    Before,
+    Behind,
+}
+
+/// What a control file leaves open and only the user can know, by the remarks on it. Each is empty
+/// where the answer would change nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Questions {
+    pub geometry: Vec<String>,
+    pub temperature: Vec<String>,
 }
 
 /// An input of hrpd made from a control file.
@@ -44,41 +62,155 @@ pub fn convert(
     {
         return Err(format!("a temperature of {kelvin} K is not above 0"));
     }
-    let listed = |issues: &[Issue]| -> Vec<String> {
+    let source = Source { path, name, beside };
+    let (reading, inputs) = source.read(options)?;
+    let done = convert_with(&reading.pcr, &inputs, options)
+        .map_err(|issues| source.listed(&issues).join("\n"))?;
+    Ok(Converted {
+        files: done.files,
+        notes: source.listed(&[reading.remarks, done.notes].concat()),
+    })
+}
+
+/// What is to be asked before the control file at `path` is converted, whatever `beside` says of
+/// it. As long as the conversion fails for other reasons, some of it is not known.
+pub fn questions(path: &Path, beside: Beside<'_>, options: &Options) -> Result<Questions, String> {
+    let beside = Beside {
+        geometry: None,
+        temperature: None,
+        ..beside
+    };
+    let source = Source {
+        path,
+        name: &path.file_name().unwrap_or_default().to_string_lossy(),
+        beside,
+    };
+    let (reading, inputs) = source.read(options)?;
+    let converted = |drop_unsupported, geometry, temperature| {
+        let options = Options {
+            drop_unsupported,
+            ..*options
+        };
+        let inputs = inputs.iter().map(|input| Input {
+            geometry,
+            temperature,
+            ..input.clone()
+        });
+        convert_with(&reading.pcr, &inputs.collect::<Vec<_>>(), &options)
+    };
+    let notes = |geometry| converted(true, geometry, None).map_or_else(|_| Vec::new(), |d| d.notes);
+    let refused = |temperature| {
+        converted(false, None, temperature)
+            .err()
+            .unwrap_or_default()
+    };
+
+    let mut geometry = notes(None);
+    for known in [Geometry::Plate, Geometry::Capillary] {
+        if !geometry.is_empty() {
+            let left = notes(Some(known));
+            geometry.retain(|issue| !left.contains(issue));
+        }
+    }
+    let mut temperature = refused(None);
+    if !temperature.is_empty() {
+        // Any will do: whether a restraint acts at it is no question.
+        let left = refused(Some(300.0));
+        temperature.retain(|issue| !left.contains(issue));
+    }
+    let geometry = grouped(&geometry)
+        .map(|(items, reason, lines)| sentence(&format!("{reason} ({items}, {lines})")));
+    let temperature = grouped(&temperature)
+        .map(|(items, reason, lines)| sentence(&format!("{items}: {reason} ({lines})")));
+    Ok(Questions {
+        geometry: geometry.collect(),
+        temperature: temperature.collect(),
+    })
+}
+
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
+/// The items, the reason and the lines of those with the same reason.
+fn grouped(issues: &[Issue]) -> impl Iterator<Item = (String, &str, String)> {
+    let mut groups: Vec<(&str, Vec<&str>, Vec<String>)> = Vec::new();
+    for issue in issues {
+        let place = groups.iter().position(|group| group.0 == issue.reason);
+        let place = place.unwrap_or_else(|| {
+            groups.push((&issue.reason, Vec::new(), Vec::new()));
+            groups.len() - 1
+        });
+        let (_, items, lines) = &mut groups[place];
+        if !items.contains(&&*issue.item) {
+            items.push(&issue.item);
+        }
+        lines.push(issue.line.to_string());
+    }
+    groups.into_iter().map(|(reason, items, lines)| {
+        let word = if lines.len() > 1 { "lines" } else { "line" };
+        (
+            items.join(", "),
+            reason,
+            format!("{word} {}", lines.join(", ")),
+        )
+    })
+}
+
+struct Source<'a> {
+    path: &'a Path,
+    name: &'a str,
+    beside: Beside<'a>,
+}
+
+impl Source<'_> {
+    fn listed(&self, issues: &[Issue]) -> Vec<String> {
         let lines = issues.iter().map(|issue| {
             let remedy = match issue.kind {
                 IssueKind::FormFactorTableMissing => "; give it with ",
                 IssueKind::FormFactorTableUnfit => ", given with ",
-                IssueKind::Other => return format!("{name}: {issue}"),
+                IssueKind::Other => "",
             };
-            format!("{name}: {issue}{remedy}{}", beside.table_with)
+            let with = match issue.kind {
+                IssueKind::Other => "",
+                _ => self.beside.table_with,
+            };
+            match self.beside.place {
+                Place::Before => format!("{}: {issue}{remedy}{with}", self.name),
+                Place::Behind => format!(
+                    "{}: {}{remedy}{with} (line {})",
+                    issue.item, issue.reason, issue.line
+                ),
+            }
         });
         lines.collect()
-    };
-    let one = |issue| listed(&[issue]).join("\n");
-    let reading = Pcr::parse(&read(path)?).map_err(one)?;
-    let pcr = &reading.pcr;
-    let chosen = options.patterns(pcr).map_err(one)?;
-    let (given, wanted) = (beside.data.len(), chosen.len());
-    if given > wanted {
-        return Err(format!("{name}: {given} data files for {wanted} patterns"));
     }
-    let table = beside.magnetic_form_factors.map(read).transpose()?;
-    let inputs = chosen.iter().enumerate().map(|(place, &index)| {
-        let data = beside.data.get(place).map(PathBuf::as_path);
-        Ok(Input {
-            magnetic_form_factors: table.clone(),
-            geometry: beside.geometry,
-            temperature: beside.temperature,
-            ..input(&pcr.patterns[index], pcr.phases.len(), path, data)?
-        })
-    });
-    let inputs = inputs.collect::<Result<Vec<_>, String>>()?;
-    let done = convert_with(pcr, &inputs, options).map_err(|issues| listed(&issues).join("\n"))?;
-    Ok(Converted {
-        files: done.files,
-        notes: listed(&[reading.remarks, done.notes].concat()),
-    })
+
+    fn read(&self, options: &Options) -> Result<(Reading, Vec<Input>), String> {
+        let (path, name, beside) = (self.path, self.name, self.beside);
+        let one = |issue| self.listed(&[issue]).join("\n");
+        let reading = Pcr::parse(&read(path)?).map_err(one)?;
+        let pcr = &reading.pcr;
+        let chosen = options.patterns(pcr).map_err(one)?;
+        let (given, wanted) = (beside.data.len(), chosen.len());
+        if given > wanted {
+            return Err(format!("{name}: {given} data files for {wanted} patterns"));
+        }
+        let table = beside.magnetic_form_factors.map(read).transpose()?;
+        let inputs = chosen.iter().enumerate().map(|(place, &index)| {
+            let data = beside.data.get(place).map(PathBuf::as_path);
+            Ok(Input {
+                magnetic_form_factors: table.clone(),
+                geometry: beside.geometry,
+                temperature: beside.temperature,
+                ..input(&pcr.patterns[index], pcr.phases.len(), path, data)?
+            })
+        });
+        let inputs = inputs.collect::<Result<Vec<_>, String>>()?;
+        Ok((reading, inputs))
+    }
 }
 
 fn read(path: &Path) -> Result<String, String> {

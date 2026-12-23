@@ -16,6 +16,7 @@ mod peaks;
 mod restraints;
 mod rigid;
 mod shubnikov;
+mod spline;
 mod sums;
 mod superspace;
 mod symmetry;
@@ -36,11 +37,12 @@ use crate::model::{
 };
 use crate::text::{At, Issue, Number};
 use anisotropy::{Axis, Crystal, anisotropy};
-use background::Term;
+use background::{Series, Term};
 use links::{Links, Unit};
 use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
+use spline::{Corners, Spline};
 use superspace::superspace;
 use symmetry::{centred_triclinic, closure, own_group};
 
@@ -206,6 +208,8 @@ fn set(labels: &[&str], values: &[i32]) -> Vec<String> {
 struct Setting<'a> {
     pcr: &'a Pcr,
     pattern: &'a Pattern,
+    /// Of the pattern in the control file, from 1.
+    number: usize,
     input: &'a Input,
     /// The phases in the pattern.
     phases: Vec<Member<'a>>,
@@ -250,9 +254,9 @@ impl Setting<'_> {
     }
 
     /// Whether the program moves the peaks with cos 2θ for `SyCos`, as beside an axis, and not with
-    /// cos θ. `Ilo` 3 says so whatever the specimen is.
+    /// cos θ. `Ilo` 3 and −2 say so whatever the specimen is.
     fn shifts_about_an_axis(&self) -> bool {
-        self.is_neutron() || self.pattern.control.item.ilo == 3
+        self.is_neutron() || matches!(self.pattern.control.item.ilo, 3 | -2)
     }
 
     /// The roughness of a plate or the absorption of a cylinder tells; if neither is there, the
@@ -390,6 +394,7 @@ fn files(
         let setting = Setting {
             pcr,
             pattern: &pcr.patterns[index],
+            number: index + 1,
             input: inputs.get(place).unwrap_or(&none),
             phases: phases.collect(),
             scope: scopes.get(place).cloned(),
@@ -701,6 +706,14 @@ fn curve(
     );
     if !data.regions.is_empty() {
         writeln!(tables, "excluded = {:?}", data.regions).ok()?;
+    }
+    let least = setting.phases.iter().filter_map(|member| {
+        let d = commands::smallest_spacing(member.phase, setting.number)?;
+        Some(format!("{} = {d:?}", member.name))
+    });
+    let least: Vec<String> = least.collect();
+    if !least.is_empty() {
+        writeln!(tables, "smallest_d = {{ {} }}", least.join(", ")).ok()?;
     }
     let control = &setting.pattern.control;
     if control.item.iwg == 1 && data.kept.intensity.iter().any(|y| *y < 0.0) {
@@ -1227,9 +1240,17 @@ fn polarization(setting: &Setting, toml: &mut String, log: &mut Log) -> Option<f
     let ilo = pattern.control.item.ilo;
     let (constant, cosine) = match ilo {
         0 => (0.5, 0.5 * monochromator),
-        3 => (0.5 * (1.0 - k), 0.5 * k),
+        // By calculations with the program −2 is 3 in all but its purpose.
+        3 | -2 => {
+            if ilo == -2 && k == 0.0 {
+                let reason = "0 leaves the intensities without polarization, as in the program; \
+                              an X-ray tube without a monochromator has 0.5";
+                log.note(line, "Rpolarz", reason);
+            }
+            (0.5 * (1.0 - k), 0.5 * k)
+        }
         _ => {
-            let reason = format!("{ilo}: only 0 and 3 are supported");
+            let reason = format!("{ilo}: only 0, 3 and -2 are supported");
             log.fatal(pattern.control.line, "Ilo", reason);
             return None;
         }
@@ -1275,7 +1296,7 @@ fn background(
     match given {
         Background::Linear(points) | Background::Spline(points) => {
             no_polynomial(terms, links);
-            return through_points(given, points, range, links, log);
+            return through_points(given, points, data.scan, range, links, log);
         }
         Background::File(_) | Background::Filter(_) => {
             no_polynomial(terms, links);
@@ -1328,17 +1349,13 @@ fn background(
         Some(_) => data.scan[1],
         None => 180.0,
     };
-    let mut moves: BTreeMap<(u32, usize), Vec<f64>> = BTreeMap::new();
     let coefficients = given.smooth();
-    for (i, param) in coefficients.iter().enumerate() {
-        if links.refines_smooth(*param) {
-            let number = param.item.parameter();
-            let own = if number == 0 { i } else { 0 };
-            let row = moves.entry((number, own));
-            row.or_insert_with(|| vec![0.0; coefficients.len()])[i] = param.item.multiplier();
-        }
-    }
-    let moves = moves.into_values().collect();
+    let unit = |i: usize| {
+        let mut row = vec![0.0; coefficients.len()];
+        row[i] = 1.0;
+        row
+    };
+    let moves = moves(coefficients.iter().copied().enumerate(), unit, links);
     let series = given.series(moves, origin, half, data.scan, range);
     if series.deviation > 0.0 {
         let reason = format!(
@@ -1349,7 +1366,35 @@ fn background(
         log.note(line, "background", reason);
     }
     *terms = series.coefficients.len();
-    let name = |i: usize| format!("pattern/background/{i}");
+    set_series(&series, |i| format!("pattern/background/{i}"), links);
+    keys
+}
+
+/// What a refinement can change: for each number the sum over its bearers of the multiplier times
+/// `effect`, for a parameter refined without a number its own.
+fn moves(
+    params: impl IntoIterator<Item = (usize, Param)>,
+    effect: impl Fn(usize) -> Vec<f64>,
+    links: &mut Links,
+) -> Vec<Vec<f64>> {
+    let mut moves: BTreeMap<(u32, usize), Vec<f64>> = BTreeMap::new();
+    for (i, param) in params {
+        if !links.refines_smooth(param) {
+            continue;
+        }
+        let number = param.item.parameter();
+        let effect = effect(i);
+        let own = if number == 0 { i } else { 0 };
+        let row = moves.entry((number, own));
+        let row = row.or_insert_with(|| vec![0.0; effect.len()]);
+        for (sum, one) in row.iter_mut().zip(effect) {
+            *sum += param.item.multiplier() * one;
+        }
+    }
+    moves.into_values().collect()
+}
+
+fn set_series(series: &Series, name: impl Fn(usize) -> String, links: &mut Links) {
     for (i, (value, term)) in series.coefficients.iter().zip(series.terms()).enumerate() {
         links.set(name(i), *value);
         match term {
@@ -1361,7 +1406,6 @@ fn background(
             }
         }
     }
-    keys
 }
 
 /// A corner of the background: `height` and, by its `share`, the height of the `next` point.
@@ -1430,29 +1474,36 @@ fn walk(points: &[Point]) -> Vec<Knot> {
 fn through_points(
     given: &Background,
     points: &[Point],
+    scan: [f64; 2],
     range: [f64; 2],
     links: &mut Links,
     log: &mut Log,
 ) -> String {
     let line = given.line();
     let is_spline = matches!(given, Background::Spline(_));
-    let is_in_order = (points.windows(2)).all(|w| w[0].two_theta.get() < w[1].two_theta.get());
-    if points.len() < 2 || is_spline && !is_in_order {
-        log.fatal(line, "background", "it needs two points in order");
+    if points.len() < 2 {
+        log.fatal(line, "background", "it needs two points");
         return String::new();
     }
-    let mut knots = walk(points);
     let (first, last) = (points[0].value, points[points.len() - 1].value);
-    let (before, after) = (range[0] < knots[0].at, range[1] > knots[knots.len() - 1].at);
-    if is_spline && (before || after) {
-        let reason = "beyond its points the spline goes on as a straight line";
-        log.note(line, "background", reason);
+    let mut knots;
+    if is_spline {
+        // By calculations with the program the last height is also that at the end of the data,
+        // and below the first point the background is level.
+        knots = Vec::from_iter(points.iter().map(|p| Knot::new(p.two_theta.get(), p.value)));
+        if knots[knots.len() - 1].at < scan[1] {
+            knots.push(Knot::new(scan[1], last));
+        }
+        if range[0] < knots[0].at || !knots.windows(2).all(|w| w[0].at < w[1].at) {
+            return through_corners(&knots, range, line, links, log);
+        }
     } else {
+        knots = walk(points);
         // The program keeps the outer heights, the engine goes on with the slope.
-        if before {
+        if range[0] < knots[0].at {
             knots.insert(0, Knot::new(range[0], first));
         }
-        if after {
+        if range[1] > knots[knots.len() - 1].at {
             knots.push(Knot::new(range[1], last));
         }
     }
@@ -1490,6 +1541,59 @@ fn through_points(
     let kind = if is_spline { "spline" } else { "linear" };
     format!(
         "points = [{}]\ninterpolation = \"{kind}\"\n",
+        list.join(", ")
+    )
+}
+
+/// A spline that the engine does not draw, by straight lines.
+fn through_corners(
+    points: &[Knot],
+    range: [f64; 2],
+    line: usize,
+    links: &mut Links,
+    log: &mut Log,
+) -> String {
+    let at: Vec<f64> = points.iter().map(|p| p.at).collect();
+    let heights: Vec<f64> = (points.iter().map(|p| p.height.item.value.get())).collect();
+    let Some(spline) = Spline::new(&at) else {
+        let reason = "two points of the spline are at one place, for which there is no curve";
+        log.fatal(line, "background", reason);
+        return String::new();
+    };
+    let Corners { at, shares } = spline.corners(&heights, range);
+    let height =
+        |knot: usize| -> f64 { shares.iter().zip(&heights).map(|(s, y)| s[knot] * y).sum() };
+    // The height at the end of the data is that of the last point.
+    let mut effects: Vec<(Param, Vec<f64>)> = Vec::new();
+    for (point, shares) in points.iter().zip(&shares) {
+        match effects.last_mut() {
+            Some((param, sum)) if *param == point.height => {
+                sum.iter_mut().zip(shares).for_each(|(sum, s)| *sum += s);
+            }
+            _ => effects.push((point.height, shares.clone())),
+        }
+    }
+    let params = effects.iter().map(|(param, _)| *param).enumerate();
+    let series = Series {
+        coefficients: (0..at.len()).map(height).collect(),
+        deviation: 0.0,
+        moves: moves(params, |i| effects[i].1.clone(), links),
+    };
+    let reason = format!(
+        "the spline of the program, whose points are not in order or begin above the data, as \
+         straight lines between {} points",
+        at.len()
+    );
+    log.note(line, "background", reason);
+    set_series(
+        &series,
+        |i| format!("pattern/background/point{}", i + 1),
+        links,
+    );
+    let list = at.iter().zip(&series.coefficients);
+    let list: Vec<String> = list.map(|(x, y)| format!("[{x:?}, {y:?}]")).collect();
+    format!(
+        "points = [{}]\ninterpolation = \"linear\"\n",
         list.join(", ")
     )
 }
@@ -1591,6 +1695,12 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
             reason += " only writes the magnetic structure factors to a file";
             log.note(command.line, "command", reason);
             continue;
+        }
+        if keyword == "DLIM" && !is_list {
+            continue;
+        }
+        if keyword == "MDLIM" {
+            reason += ", a smallest spacing for the magnetic reflections alone";
         }
         if ["LAYER_A", "LAYER_B", "LAYER_C"].contains(&keyword.as_str()) {
             reason += ", the phase as a single layer; a pattern of the three-dimensional crystal \
