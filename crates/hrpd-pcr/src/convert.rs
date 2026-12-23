@@ -711,7 +711,16 @@ fn curve(
     write!(tables, "\n[{}]\n", setting.table("instrument")).ok()?;
     let intensity = match &setting.pattern.flight {
         Some(flight) => flight::optics(setting, flight, &mut tables, links, log)?,
-        None => optics(setting, options, &mut tables, links, log)?,
+        None => {
+            let angles = &data.kept.two_theta;
+            let ends: Vec<f64> = [angles.first(), angles.get(angles.len() / 2), angles.last()]
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect();
+            peaks::cut(setting, &ends, log);
+            optics(setting, options, &mut tables, links, log)?
+        }
     };
     let mut terms = 1;
     let parts = background(setting, &data, &mut terms, links, log);

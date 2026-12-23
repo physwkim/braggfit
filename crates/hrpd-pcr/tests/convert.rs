@@ -2164,3 +2164,26 @@ fn an_angle_with_the_codeword_of_an_edge_does_not_follow_it() {
     );
     assert!(refusal(&other).contains("shares its codeword with an edge"));
 }
+
+/// Outside ±20 widths a Lorentzian curve holds 1 − 2/π·atan 40 of its area, and that to the power
+/// 3/2 the share 1 − t/√(1 + t²) with t = 40·√(2^⅔ − 1).
+#[test]
+fn the_tails_that_the_program_leaves_out_are_told_with_their_size() {
+    let of = |npr: &str| {
+        let text = with(SINGLE, "   0   7   2", &format!("   0   {npr}   2"));
+        let text = text.replace("0.000   0   7   0", "0.000   0   0   0");
+        dropping(&text).notes()
+    };
+    let line = |notes: String| {
+        let line = notes.lines().find(|l| l.contains("Wdt"));
+        line.map(str::to_owned)
+    };
+    let lorentzian = line(of("1")).unwrap();
+    assert!(lorentzian.contains("at 20 times its width"), "{lorentzian}");
+    assert!(lorentzian.contains("1.6 % of the area"), "{lorentzian}");
+    let modified = line(of("3")).unwrap();
+    assert!(modified.contains(" 0.053 % of the area"), "{modified}");
+    let mixed = line(of("7")).unwrap();
+    assert!(mixed.contains("% of the area"), "{mixed}");
+    assert_eq!(line(of("0")), None);
+}
