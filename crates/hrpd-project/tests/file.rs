@@ -13,8 +13,8 @@ use hrpd_engine::{
     IncidentSpectrum, IntensityFormat, IntensityList, Internal, Interpolation, Line, Link,
     ListFile, Listed, Listing, Magnetic, MagneticAtom, MagneticCurve, MagneticFormFactor, Member,
     Modulated, ModulatedAtom, ModulatedMoment, Moments, Period, PulseShape, Quantity, RadialTerm,
-    Radiation, Restraint, Sampling, SizeShape, SpecimenShape, State, StrainComponent, TermSpec,
-    TextureAxis, TimeOfFlight, Tls, Weighting,
+    Radiation, Restraint, Sampling, SizeShape, SpecimenShape, SpectrumCurve, State,
+    StrainComponent, TermSpec, TextureAxis, TimeOfFlight, Tls, Weighting,
 };
 use hrpd_project::{
     Author, Caller, Command, End, Method, Project, ProjectError, Reply, Snapshot, VERSION,
@@ -354,6 +354,10 @@ fn everything() -> Project {
     project.execute(Command::Restore { revision }).unwrap();
     let detector = EnergyDispersive {
         spectrum: Some(vec![[10.0, 700.0], [30.0, 1000.0 / 3.0]]),
+        curve: Some(SpectrumCurve {
+            range: [10.0, 0.1 + 29.9],
+            terms: 2,
+        }),
         absorption: Some(EnergyAbsorption {
             shape: SpecimenShape::Plate,
             size_mm: 0.1 + 0.2,

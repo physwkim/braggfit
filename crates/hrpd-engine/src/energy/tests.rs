@@ -9,6 +9,10 @@ fn detector(shape: SpecimenShape) -> EnergyDispersive {
             [60.0, 700.0],
             [150.0, 20.0],
         ]),
+        curve: Some(SpectrumCurve {
+            range: [5.0, 150.0],
+            terms: 4,
+        }),
         absorption: Some(EnergyAbsorption {
             shape,
             size_mm: 0.3,
@@ -18,8 +22,8 @@ fn detector(shape: SpecimenShape) -> EnergyDispersive {
     }
 }
 
-const VALUES: [f64; 9] = [
-    0.04, 1.003, 2.0e-5, 4.0e-3, 3.0e-4, 2.0e-3, 0.01, 1.0e-3, 0.3,
+const VALUES: [f64; 13] = [
+    0.04, 1.003, 2.0e-5, 4.0e-3, 3.0e-4, 2.0e-3, 0.01, 1.0e-3, 0.3, 0.4, -0.7, 0.2, -0.1,
 ];
 
 #[test]
@@ -43,6 +47,34 @@ fn effects_match_finite_differences() {
                 detector.widths(ray, v).unwrap().lorentzian
             });
         }
+    }
+}
+
+/// T₁ to T₄ in full, and the same value beyond an end as at it.
+#[test]
+fn the_curve_is_an_exponential_of_chebyshev_polynomials() {
+    let detector = EnergyDetector::new(&detector(SpecimenShape::Plate)).unwrap();
+    let c = &VALUES[9..];
+    let at = |x: f64| {
+        let [square, all] = [x * x, x];
+        let sum = c[0] * all
+            + c[1] * (2.0 * square - 1.0)
+            + c[2] * (4.0 * square - 3.0) * x
+            + c[3] * (8.0 * square * (square - 1.0) + 1.0);
+        sum.exp()
+    };
+    for (energy, x) in [
+        (2.0, -1.0),
+        (5.0, -1.0),
+        (41.25, -0.5),
+        (150.0, 1.0),
+        (160.0, 1.0),
+    ] {
+        let value = detector.curve(energy, &VALUES).unwrap().value;
+        assert!((value / at(x) - 1.0).abs() < 1.0e-13, "{energy}: {value}");
+    }
+    for energy in [2.0, 160.0] {
+        assert_eq!(detector.curve(energy, &VALUES).unwrap().by_wavelength, 0.0);
     }
 }
 
@@ -124,6 +156,17 @@ fn what_has_no_meaning_is_refused() {
     refused(
         &|spec| spec.absorption.as_mut().unwrap().coefficients.truncate(3),
         "goes from 5.000 to 29.200 keV and the data from 10 to 100 keV",
+    );
+    let curve = |range: [f64; 2], terms: usize| {
+        move |spec: &mut EnergyDispersive| spec.curve = Some(SpectrumCurve { range, terms })
+    };
+    refused(&curve([100.0, 10.0], 3), "a range of growing energies");
+    refused(&curve([0.0, 100.0], 3), "a range of growing energies");
+    refused(&curve([5.0, 150.0], 0), "1 to 8 terms");
+    refused(&curve([5.0, 150.0], 9), "1 to 8 terms");
+    refused(
+        &curve([20.0, 100.0], 3),
+        "the curve of the incident spectrum goes from 20.000",
     );
     refused(
         &|spec| spec.spectrum.as_mut().unwrap()[0][0] = 11.0,

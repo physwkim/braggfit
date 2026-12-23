@@ -1060,10 +1060,27 @@ impl<'a> Model<'a> {
     /// What the terms say about the parameters that are not fixed.
     pub fn cautions(&self, params: &Params) -> Vec<String> {
         let parameters = self.terms.parameters.iter();
-        parameters
-            .filter(|p| params[&p.name].state != State::Fixed)
-            .filter_map(|p| p.caution.clone())
-            .collect()
+        let mut refined = parameters.filter(|p| params[&p.name].state != State::Fixed);
+        let mut found: Vec<String> = refined.clone().filter_map(|p| p.caution.clone()).collect();
+        let mut structure = self.entries.iter().filter(|(name, entry)| {
+            let of_intensities = matches!(
+                entry.slot,
+                Slot::Coordinate(..) | Slot::Occupancy(..) | Slot::UIso(..) | Slot::UAniso(..)
+            );
+            of_intensities && params[*name].state != State::Fixed
+        });
+        if self.setup.phases.len() == 1
+            && refined.any(|p| p.name.starts_with(crate::energy::SPECTRUM))
+            && let Some((name, _)) = structure.next()
+        {
+            found.push(format!(
+                "the incident spectrum is refined together with the structure ({name}) of the only \
+                 phase of the pattern: it can take up the intensities, and from two terms on an \
+                 overall displacement parameter looks just like it; better refine it on a \
+                 standard of known structure and fix it"
+            ));
+        }
+        found
     }
 
     pub fn textures(&self, params: &Params) -> Result<Vec<Texture>, EngineError> {
@@ -3621,7 +3638,30 @@ mod tests {
             (Sampling::Point, crate::SpecimenShape::Cylinder),
             (Sampling::Bins { width: 0.02 }, crate::SpecimenShape::Plate),
         ] {
-            let (setup, params) = energies(sampling, shape);
+            let (mut setup, mut params) = energies(sampling, shape);
+            let mut detector = EnergyDispersive::of(&setup).unwrap();
+            detector.curve = Some(crate::SpectrumCurve {
+                range: [11.0, 27.0],
+                terms: 3,
+            });
+            let spec = TermSpec::EnergyDispersive(detector);
+            let of_energy =
+                |term: &Arc<dyn Term>| matches!(term.spec(), Some(TermSpec::EnergyDispersive(_)));
+            let place = setup.terms.iter().position(of_energy).unwrap();
+            setup.terms[place] = spec.build(&setup.phases).unwrap();
+            for (i, value) in [(1, 0.5), (2, -0.3), (3, 0.1)] {
+                let name = format!("pattern/spectrum/{i}");
+                params.insert(
+                    name,
+                    crate::Param {
+                        value,
+                        state: State::Free {
+                            min: None,
+                            max: None,
+                        },
+                    },
+                );
+            }
             check_params(&setup, params, &Intensities::Structure, true, 1.0e-6);
         }
         let (setup, params) = energies(Sampling::Point, crate::SpecimenShape::Plate);

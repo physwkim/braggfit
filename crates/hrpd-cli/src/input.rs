@@ -12,8 +12,8 @@ use hrpd_engine::{
     Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset, PeakShape, Phase,
     Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
     Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape, SpecimenShape,
-    Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis,
-    TimeOfFlight, Tls, Wavelength, Weighting,
+    SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec,
+    TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Pattern};
 use hrpd_project::magnetic::form_factor;
@@ -463,6 +463,7 @@ struct DetectorEntry {
     two_theta: f64,
     /// Energy (keV) and photons per keV, of data that are not divided by them.
     spectrum: Option<PathBuf>,
+    curve: Option<SpectrumCurve>,
     absorption: Option<EnergyAbsorption>,
 }
 
@@ -472,6 +473,7 @@ impl DetectorEntry {
         Ok(EnergyDispersive {
             two_theta: self.two_theta,
             spectrum: self.spectrum.as_ref().map(table).transpose()?,
+            curve: self.curve,
             absorption: self.absorption.clone(),
         })
     }
@@ -2123,7 +2125,9 @@ mod tests {
         let detector = "[instrument.energy_dispersive]\ntwo_theta = 40\n";
         let absorption = "absorption = { shape = \"cylinder\", size_mm = 0.1, coefficients = \
                           [[1, 9.0], [50, 1.5], [50, 4.5], [170, 0.2]] }";
-        let made = project(&format!("{detector}spectrum = \"tiny.xye\"\n{absorption}")).unwrap();
+        let curve = "curve = { range = [11, 23], terms = 3 }";
+        let made = format!("{detector}spectrum = \"tiny.xye\"\n{curve}\n{absorption}");
+        let made = project(&made).unwrap();
         let setup = &made.snapshot().experiment.patterns[0].setup;
         assert_eq!(setup.radiation, Radiation::XRay { polarization: 1.0 });
         let measured = Pattern::read(&directory.join("tiny.xye")).unwrap();
@@ -2132,6 +2136,10 @@ mod tests {
             EnergyDispersive::of(setup),
             Some(EnergyDispersive {
                 spectrum: Some(points.map(|(e, y)| [*e, *y]).collect()),
+                curve: Some(SpectrumCurve {
+                    range: [11.0, 23.0],
+                    terms: 3,
+                }),
                 absorption: Some(EnergyAbsorption {
                     shape: SpecimenShape::Cylinder,
                     size_mm: 0.1,

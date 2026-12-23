@@ -49,7 +49,9 @@ pub use anomalous::Anomalous;
 pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
 };
-pub use energy::{EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape};
+pub use energy::{
+    EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,
+};
 pub use experiment::{Experiment, Member, Patterns};
 pub use extinction::{ELECTRON, Extinction, ExtinctionModel, Extinguished, FEMTOMETRE};
 pub use fixed::{Amount, FixedIntensities, Listed, Listing, read_intensities};

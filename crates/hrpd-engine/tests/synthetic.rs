@@ -9,9 +9,9 @@ use hrpd_engine::{
     Listing, Magnetic, MagneticAtom, MagneticFormFactor, MagneticLines, MagneticSite, March,
     Modulated, ModulatedAtom, ModulatedMoment, Moments, Numerical, Offset, Outcome, Params,
     PeakShape, Period, Phase, Pitschke, Plate, PulseShape, Quantity, RadialTerm, Radiation,
-    Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, Split, State,
-    Status, StrainComponent, Symmetric, TermSpec, TextureAxis, TimeOfFlight, Tls, Triple,
-    Wavelength, Weighting, initial_parameters, lebail, rietveld,
+    Restraint, Roughness, Sampling, SatelliteSize, Setup, Single, SpecimenShape, SpectrumCurve,
+    Split, State, Status, StrainComponent, Symmetric, TermSpec, TextureAxis, TimeOfFlight, Tls,
+    Triple, Wavelength, Weighting, initial_parameters, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -471,6 +471,37 @@ const ENERGIES: Case = Case {
         ("pattern/background/0", 80.0),
         ("pattern/background/1", -15.0),
     ],
+    ..RIETVELD
+};
+
+/// A curve beside the table, and the displacement known, for which two of its terms could stand.
+const SPECTRUM_CURVE: Case = Case {
+    prepare: |setup| {
+        (ENERGIES.prepare)(setup);
+        let mut detector = EnergyDispersive::of(setup).unwrap();
+        detector.curve = Some(SpectrumCurve {
+            range: [10.0, 30.0],
+            terms: 3,
+        });
+        let spec = TermSpec::EnergyDispersive(detector);
+        setup.terms = vec![spec.build(&setup.phases).unwrap()];
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/c", 8.0013),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/zero", 0.02),
+        ("pattern/sigma1", 5.0e-4),
+        ("pattern/gamma0", 0.03),
+        ("pattern/spectrum/1", -0.4),
+        ("pattern/spectrum/2", -0.25),
+        ("pattern/spectrum/3", 0.1),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    free: |name| name != "g/Pb1/uiso",
     ..RIETVELD
 };
 
@@ -1319,6 +1350,50 @@ fn a_bank_recovers_the_truth() {
 #[test]
 fn energies_recover_the_truth() {
     recovers_the_truth(&ENERGIES);
+    recovers_the_truth(&SPECTRUM_CURVE);
+}
+
+#[test]
+fn pulls_of_a_refined_spectrum_are_standard_normal() {
+    pulls_are_standard_normal(&SPECTRUM_CURVE, [0.441, 0.699, 1.324]);
+}
+
+#[test]
+fn a_spectrum_refined_with_the_only_structure_is_warned_about() {
+    let (experiment, params) = at_the_truth(&SPECTRUM_CURVE);
+    let pattern = (RIETVELD.pattern)(&experiment, &params);
+    let warned = |free: &[&str], phases: usize| {
+        let (mut experiment, mut params) = with_start(&SPECTRUM_CURVE, &pattern, None);
+        let setup = &mut experiment.patterns[0].setup;
+        for i in 1..phases {
+            let mut other = setup.phases[0].clone();
+            other.name = format!("p{i}");
+            setup.phases.push(other);
+        }
+        for (name, param) in initial_parameters(&experiment).unwrap() {
+            params.entry(name).or_insert(param);
+        }
+        for param in params.values_mut() {
+            param.state = State::Fixed;
+        }
+        for name in free {
+            params.get_mut(*name).unwrap().state = State::Free {
+                min: None,
+                max: None,
+            };
+        }
+        let outcome = rietveld(&experiment, &params, &Control::default()).unwrap();
+        let own = (outcome.warnings.iter()).find(|w| w.contains("incident spectrum"));
+        own.cloned()
+    };
+    let first = "pattern/spectrum/1";
+    for structural in ["g/Pb1/uiso", "g/O1/x"] {
+        let own = warned(&["g/scale", first, structural], 1).unwrap();
+        assert!(own.contains(structural), "{own}");
+        assert_eq!(warned(&["g/scale", structural], 1), None);
+        assert_eq!(warned(&["g/scale", first, structural], 2), None);
+    }
+    assert_eq!(warned(&["g/scale", first], 1), None);
 }
 
 #[test]

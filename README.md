@@ -443,6 +443,7 @@ radiation = "xray"                 # without a polarization, which is part of th
 [instrument.energy_dispersive]
 two_theta = 14.0
 spectrum = "beam.dat"              # keV, photons per keV that the detector would count of the beam
+curve = { range = [10, 62], terms = 4 }   # a refinable factor of it, or all of it without a table
 absorption = { shape = "cylinder", size_mm = 0.25, coefficients = [[10, 12.1], [13.04, 5.9], [13.04, 14.2], [60, 0.3]] }
 ```
 
@@ -451,6 +452,11 @@ the Lorentzian FWHM gamma0 + gamma1 E, all under `pattern/`. The gain and the ce
 them stays fixed. The coefficients are keV and 1/mm, an edge as the same energy twice; `size_mm` is the radius of a
 cylinder (`pattern/radius`) or the thickness of a plate (`pattern/thickness`). With `anomalous = "table"` every
 reflection has the f′ and f″ of its own energy; within 0.2 % of an edge they cannot be trusted.
+
+`curve` is exp(Σ cᵢ Tᵢ), Chebyshev polynomials over a range that holds the data, 1 to 8 of them; the cᵢ are
+`pattern/spectrum/1` and so on. A smooth spectrum and the displacement parameters look alike, exactly so from two terms
+on, and it can take up the intensities that a wrong position leaves. So refine it on a phase of known structure with the
+positions and displacements fixed, then fix it; refined with those of the only phase, it gives a warning.
 
 `hrpd sequence` refines the stages of the input first, then each file from the last accepted result, or from the
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
