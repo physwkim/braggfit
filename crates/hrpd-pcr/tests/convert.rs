@@ -1013,6 +1013,23 @@ fn several_patterns_share_the_structure() {
 }
 
 #[test]
+fn a_refined_wavelength_keeps_its_codeword() {
+    let still = "0.00000    0.0 0.000000    0.00   0\nCubic";
+    let text = joint("P m -3 m", "P m -3 m");
+    let text = with(&text, still, "0.00000    0.0 1.210000   51.00   0\nCubic");
+    let p = project(&text);
+    let patterns = p.toml["pattern"].as_array().unwrap();
+    near(
+        patterns[1]["instrument"]["wavelength"].as_float().unwrap(),
+        1.21,
+    );
+    let refines = |i: usize| patterns[i]["instrument"].get("refine_wavelength").is_some();
+    assert!(!refines(0) && refines(1));
+    near(p.value("p2/wavelength"), 1.21);
+    assert!(p.is_free("p2/wavelength") && !p.has("p1/wavelength"));
+}
+
+#[test]
 fn patterns_have_to_agree_on_a_form_factor() {
     let text = joint("P m -3 m", "P m -3 m");
     let text = with(

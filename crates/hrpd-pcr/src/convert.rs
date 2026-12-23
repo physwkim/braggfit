@@ -703,8 +703,9 @@ fn check_pattern(setting: &Setting, log: &mut Log) {
         log.drop(command.line, "command", format!("{:?}", command.item));
     }
     let shifts = pattern.shifts;
-    if shifts.lambda.item.is_refined() {
-        log.drop(shifts.lambda.line, "Lambda", "wavelengths are not refined");
+    if pattern.flight.is_some() && shifts.lambda.item.is_refined() {
+        let reason = "a time of flight has no wavelength to refine";
+        log.drop(shifts.lambda.line, "Lambda", reason);
     }
     let range = pattern.range;
     if range.item.sent0.get() > range.item.min.get().max(0.0) {
@@ -848,7 +849,12 @@ fn optics(
 ) -> Option<f64> {
     let pattern = setting.pattern;
     let At { line, item: optics } = pattern.optics;
-    let [first, second, ratio] = [optics.lambda1, optics.lambda2, optics.ratio].map(Number::get);
+    let [mut first, second, ratio] =
+        [optics.lambda1, optics.lambda2, optics.ratio].map(Number::get);
+    let lambda = pattern.shifts.lambda;
+    if lambda.item.is_refined() && lambda.item.value.get() > 0.0 {
+        first = lambda.item.value.get();
+    }
     let res = pattern.control.item.res;
     if setting.has_second_widths() && res != 0 {
         let reason = "a second wavelength with widths of its own besides a resolution file";
@@ -877,9 +883,20 @@ fn optics(
         }
         toml.push_str(" }\n");
     }
+    let shifts = pattern.shifts;
+    if links.refines(lambda) {
+        toml.push_str("refine_wavelength = true\n");
+        links.set("pattern/wavelength", first);
+        let unit = Unit::meeting(1.0, lambda.item.value.get(), first);
+        links.refine("pattern/wavelength", lambda, unit, log);
+        if split {
+            let reason = "the second wavelength moves with the first, at a constant ratio; the \
+                          program would keep it";
+            log.note(lambda.line, "Lambda", reason);
+        }
+    }
     peaks::axial(setting, toml, links, log);
 
-    let shifts = pattern.shifts;
     links.set("pattern/zero", shifts.zero.item.value.get());
     links.refine("pattern/zero", shifts.zero, Unit::scale(1.0), log);
     let radius = options.radius_mm.unwrap_or(DEFAULT_RADIUS);
