@@ -857,6 +857,13 @@ struct Observed {
 fn observed(setting: &Setting, data: Option<&Data>, log: &mut Log) -> Option<Observed> {
     let range = setting.pattern.range;
     let [min, step, max] = [range.item.min, range.item.step, range.item.max].map(Number::get);
+    let simulates = setting.pattern.control.item.job > 1 && Data::blank(min, step, max).is_some();
+    if simulates && data.is_some() {
+        let reason = "the program simulates a pattern and does not read the data; neither does \
+                      the project";
+        log.note(setting.pattern.control.line, "Job", reason);
+    }
+    let data = data.filter(|_| !simulates);
     let is_given = data.is_some();
     let data = match data {
         Some(data) => data.clone(),

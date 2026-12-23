@@ -2429,3 +2429,19 @@ fn scans_of_a_laboratory_diffractometer() {
     assert!(refusal(&one.replace("_COUNTS", "_PSD")).contains("_PSD"));
     assert!(refusal(head).contains("no scan"));
 }
+
+#[test]
+fn a_simulation_does_not_read_the_data() {
+    let text = with(SINGLE, "   0   7   2   4   1", "   2   7   2   4   1");
+    let input = Input {
+        data: Some(Data {
+            two_theta: vec![20.0, 100.0],
+            intensity: vec![5.0, 9.0],
+            ..Data::default()
+        }),
+        ..Input::default()
+    };
+    let done = supplied(&text, &input, &Options::default()).ok().unwrap();
+    assert!(done.conversion.notes.iter().any(|note| note.item == "Job"));
+    assert!(done.file("data.xye").lines().count() > 4000);
+}
