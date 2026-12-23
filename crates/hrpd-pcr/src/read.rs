@@ -134,15 +134,15 @@ fn join(values: At<Vec<Number>>, codes: Vec<Number>, lines: &mut Lines) -> Vec<P
 /// A line of values and a line of their codewords.
 fn coded(lines: &mut Lines, what: &str, names: &[&str]) -> Result<Vec<Param>> {
     let values = lines.numbers(what, names, 0)?;
-    let codes = codes(lines, what, names)?;
+    let codes = codes(lines, values.line, what, names)?;
     Ok(join(values, codes, lines))
 }
 
-fn codes(lines: &mut Lines, what: &str, names: &[&str]) -> Result<Vec<Number>> {
+/// The codewords of the values on line `above`.
+fn codes(lines: &mut Lines, above: usize, what: &str, names: &[&str]) -> Result<Vec<Number>> {
     let names = code_names(names);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let codes = lines.numbers(&format!("codewords of {what}"), &names, 0)?;
-    Ok(codes.item)
+    lines.codewords(&format!("codewords of {what}"), &names, above)
 }
 
 /// Values and codewords in turn on one line.
@@ -1275,7 +1275,7 @@ fn moment_atom(lines: &mut Lines, spherical: bool, functions: Option<usize>) -> 
     ];
     let mut first = join(
         line.at(values[2..].to_vec()),
-        codes(lines, "the atom", &names[2..])?,
+        codes(lines, line.number, "the atom", &names[2..])?,
         lines,
     );
     let mut moment = first.split_off(5);
@@ -1377,11 +1377,8 @@ fn superspace_wave(
         item: whole(read.line, NAMES[3], own[0])?,
     };
     superspace.limit = at(own[1]);
-    let wave = join(
-        read,
-        codes(lines, "the propagation vector", &NAMES[..3])?,
-        lines,
-    );
+    let codes = codes(lines, read.line, "the propagation vector", &NAMES[..3])?;
+    let wave = join(read, codes, lines);
     let more = superspace.harmonics.len() - 1;
     let sized = contributions
         .iter()
@@ -1409,7 +1406,7 @@ fn after_word(lines: &mut Lines, word: &str, names: &[&str]) -> Result<Vec<Param
     let values = numbers.iter().zip(names);
     let values = values.map(|(text, name)| parse_number(line, name, text));
     let values = line.at(values.collect::<Result<_>>()?);
-    Ok(join(values, codes(lines, word, names)?, lines))
+    Ok(join(values, codes(lines, line.number, word, names)?, lines))
 }
 
 fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
@@ -1433,7 +1430,7 @@ fn superspace_atom(lines: &mut Lines, spherical: bool) -> Result<Atom> {
     }
     let site = join(
         line.at(values[1..6].to_vec()),
-        codes(lines, "the atom", Site::LABELS)?,
+        codes(lines, line.number, "the atom", Site::LABELS)?,
         lines,
     );
     let mut moment = Vec::new();
@@ -1543,7 +1540,7 @@ fn atom(lines: &mut Lines, magnetic: bool, spherical: bool) -> Result<Atom> {
             ),
         ));
     }
-    let codes = codes(lines, "the atom", Site::LABELS)?;
+    let codes = codes(lines, line.number, "the atom", Site::LABELS)?;
     let (place, pair) = if magnetic { (2..7, 0) } else { (0..5, 5) };
     let site = join(line.at(values[place].to_vec()), codes, lines);
     let pair = [int(pair)?, int(pair + 1)?];
@@ -1696,7 +1693,7 @@ fn coded_with(
         line: values.line,
         item: whole(values.line, last, model)?,
     };
-    let codes = codes(lines, what, names)?;
+    let codes = codes(lines, values.line, what, names)?;
     Ok((join(values, codes, lines), model))
 }
 
@@ -1743,7 +1740,12 @@ fn contribution(
     if count == 7 {
         return Err(Issue::new(values.line, "D_L", "missing after S_L"));
     }
-    let codes = codes(lines, "preferred orientation", &labels[..count])?;
+    let codes = codes(
+        lines,
+        values.line,
+        "preferred orientation",
+        &labels[..count],
+    )?;
     let shape = join(values, codes, lines);
     let axial = count == 8;
     let second = if pattern.optics.item.ratio.get() < 0.0 {
@@ -1794,7 +1796,12 @@ fn list_contribution(
     let cell = coded(lines, "cell", Cell::LABELS)?;
     let names = ["x-Lambda/2", "value 2", "value 3", "value 4", "value 5"];
     let values = lines.numbers("line of x-Lambda/2", &names, 4)?;
-    let codes = codes(lines, "x-Lambda/2", &names[..values.item.len()])?;
+    let codes = codes(
+        lines,
+        values.line,
+        "x-Lambda/2",
+        &names[..values.item.len()],
+    )?;
     Ok(Contribution {
         control,
         orientation,
@@ -1867,7 +1874,12 @@ fn flight_contribution(
     if count == 7 {
         return Err(Issue::new(values.line, "betaQ", "missing after alphQ"));
     }
-    let codes = codes(lines, "preferred orientation", &labels[..count])?;
+    let codes = codes(
+        lines,
+        values.line,
+        "preferred orientation",
+        &labels[..count],
+    )?;
     let mut pulse = join(values, codes, lines);
     let shape = Shape::find(lookup(Shape::LABELS, pulse.drain(..2).collect()));
     pulse.resize(6, Param::default());
