@@ -5588,21 +5588,31 @@ mod tests {
 
     #[test]
     fn modulated_derivatives_match_finite_differences() {
-        for radiation in [Radiation::Neutron, X_RAYS] {
-            let mut setup = modulated(radiation);
-            let second = Line {
-                wavelength: 1.004 * setup.lines[0].wavelength,
-                weight: 0.5,
-                ..setup.lines[0]
-            };
-            setup.lines.push(second);
-            check_setup(&setup, &Intensities::Structure, true);
-            check_setup(&setup, &Intensities::All(&[]), false);
-            let satellites = crate::SatelliteSize::new(0, &setup.phases[0]).unwrap();
-            setup.terms.push(Arc::new(satellites));
-            check_setup(&setup, &Intensities::Structure, true);
-            check_setup(&setup, &Intensities::All(&[]), false);
-        }
+        modulated_derivatives(Radiation::Neutron);
+    }
+
+    #[test]
+    fn modulated_derivatives_for_x_rays_match_finite_differences() {
+        modulated_derivatives(X_RAYS);
+    }
+
+    fn modulated_derivatives(radiation: Radiation) {
+        let mut setup = modulated(radiation);
+        let second = Line {
+            wavelength: 1.004 * setup.lines[0].wavelength,
+            weight: 0.5,
+            ..setup.lines[0]
+        };
+        setup.lines.push(second);
+        let satellites = crate::SatelliteSize::new(0, &setup.phases[0]).unwrap();
+        let mut wide = setup.clone();
+        wide.terms.push(Arc::new(satellites));
+        std::thread::scope(|scope| {
+            for setup in [&setup, &wide] {
+                scope.spawn(|| check_setup(setup, &Intensities::Structure, true));
+                scope.spawn(|| check_setup(setup, &Intensities::All(&[]), false));
+            }
+        });
     }
 
     /// Every form factor of the phase as a table with these s.
@@ -5662,10 +5672,17 @@ mod tests {
     fn strengths_and_spacings_of_satellites_have_their_derivatives() {
         // A wave on the zone boundary stays there.
         let magnetic = directional(&[[0.13, 0.21, 0.0], [0.0, 0.5, 0.0]], true);
-        satellites_have_their_derivatives(&magnetic, 3 + 9 + 3 + 2 + 6 + 3 + 18);
         let nuclear = 3 + 9 + 3 + 2 + 6 + 1 + 2 + 12 + 6;
-        satellites_have_their_derivatives(&modulated(Radiation::Neutron), nuclear + 3 + 6);
-        satellites_have_their_derivatives(&modulated(X_RAYS), nuclear);
+        let cases = [
+            (magnetic, 3 + 9 + 3 + 2 + 6 + 3 + 18),
+            (modulated(Radiation::Neutron), nuclear + 3 + 6),
+            (modulated(X_RAYS), nuclear),
+        ];
+        std::thread::scope(|scope| {
+            for (setup, parameters) in &cases {
+                scope.spawn(|| satellites_have_their_derivatives(setup, *parameters));
+            }
+        });
     }
 
     fn satellites_have_their_derivatives(setup: &Setup, parameters: usize) {
