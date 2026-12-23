@@ -568,7 +568,7 @@ pub struct Value {
     pub esd: Option<f64>,
     pub at_bound: bool,
     /// The limits and conditions that keep it there; empty in projects saved without them.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_by: Vec<String>,
 }
 
