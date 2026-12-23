@@ -2181,7 +2181,8 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
 
     let ion = json!({ "table": "ions.txt", "ion": "MX2" });
     let chosen = |given: Value| {
-        let mut entry = json!({ "site": "Pb1", "number": 2, "form_factor": ion, "start": 2.0 });
+        let mut entry = json!({ "site": "Pb1", "number": 2, "form_factor": ion, "start": 2.0,
+            "multipoles": { "table": "ions.txt", "ion": "MX2", "orders": [2] } });
         let fields = entry.as_object_mut().unwrap();
         fields.extend(given.as_object().unwrap().clone());
         json!({ "waves": [k], "moments": { "representations": [entry] } })
@@ -2192,6 +2193,9 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
     assert_eq!(modes.as_array().unwrap().len(), count);
     assert_eq!(modes[0]["real"], 2.0);
     assert_eq!(own["moments"]["modes"][0]["form_factor"]["ion"], "MX2");
+    assert_eq!(own["moments"]["modes"][0]["multipoles"][0]["order"], 2);
+    let coefficient = "g/Pb1/multipole_2_0";
+    assert!(shared.snapshot().params.contains_key(coefficient));
 
     // What is shown is taken again as it is, also with the numbers that parameters have.
     let value = json!([{ "name": "g/Pb1/c2", "value": 0.7 }]);
@@ -2220,6 +2224,7 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
         (json!({ "vectors": [99] }), "no basis vector 99"),
         (json!({ "wave": 1 }), "no wave 1"),
         (json!({ "vector": [1] }), "vector"),
+        (json!({ "multipoles": [2] }), "{ table, ion, orders }"),
         (
             json!({ "form_factor": { "table": "ions.txt", "ion": "No9" } }),
             "No9",

@@ -2,8 +2,8 @@ use crate::cell::Cell;
 use crate::operation::is_self_opposite;
 use crate::structure::fits;
 use crate::{
-    Amplitudes, Atom, Displacement, Error, FormFactor, Model, Moment, Operation, Parameter, Part,
-    Reflection, Strength, Structure,
+    Amplitudes, Aspherical, Atom, Displacement, Error, FormFactor, Model, Moment, Operation,
+    Parameter, Part, Reflection, Strength, Structure,
 };
 use num_complex::Complex64;
 
@@ -78,6 +78,8 @@ pub struct ModeStructure {
     parameters: Vec<ModeParameter>,
     /// For each parameter of `structure`, how it moves with those here.
     links: Vec<Vec<(usize, f64)>>,
+    /// Site and image of each atom of `structure`.
+    origins: Vec<(usize, usize)>,
 }
 
 impl ModeStructure {
@@ -137,6 +139,7 @@ impl ModeStructure {
             structure,
             parameters,
             links,
+            origins,
         })
     }
 
@@ -159,12 +162,38 @@ impl ModeStructure {
     }
 
     pub fn evaluate(&self, reflection: &Reflection) -> Strength {
-        let full = self.structure.evaluate(reflection);
+        self.evaluate_with(reflection, &[], |_, _| None)
+    }
+
+    /// As [`Structure::evaluate_with`], with `own` for each site; `density` takes the site, the
+    /// image and the scattering vector in the indices of the cell.
+    pub fn evaluate_with(
+        &self,
+        reflection: &Reflection,
+        own: &[usize],
+        density: impl Fn((usize, usize), [f64; 3]) -> Option<Aspherical>,
+    ) -> Strength {
+        let count = |site: usize| own.get(site).copied().unwrap_or(0);
+        let counts: Vec<usize> = self.origins.iter().map(|&(site, _)| count(site)).collect();
+        let of_atom = |atom: usize, q| density(self.origins[atom], q);
+        let full = self.structure.evaluate_with(reflection, &counts, of_atom);
+        let mut intensity_by = self.gather(&full.intensity_by);
+        let known = intensity_by.len();
+        intensity_by.resize(known + own.iter().sum::<usize>(), 0.0);
+        let mut added = &full.intensity_by[self.links.len()..];
+        for &(site, _) in &self.origins {
+            let (here, rest) = added.split_at(count(site));
+            let first = known + own.iter().take(site).sum::<usize>();
+            for (sum, by) in intensity_by[first..].iter_mut().zip(here) {
+                *sum += by;
+            }
+            added = rest;
+        }
         Strength {
             spacing: full.spacing,
             spacing_by: self.gather(&full.spacing_by),
             intensity: full.intensity,
-            intensity_by: self.gather(&full.intensity_by),
+            intensity_by,
         }
     }
 

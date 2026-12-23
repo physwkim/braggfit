@@ -98,6 +98,11 @@ impl Metric {
         (dot(hkl, vector), self.by_cell.each_ref().map(slope))
     }
 
+    /// By the indices (Å⁻²).
+    pub fn q_squared_by_index(&self, hkl: [f64; 3]) -> [f64; 3] {
+        self.reciprocal.map(|row| 2.0 * dot(row, hkl))
+    }
+
     /// cos² of the angle between a scattering vector and a lattice vector.
     pub fn cosine_squared(&self, axis: [i32; 3], hkl: [f64; 3]) -> (f64, [f64; 6]) {
         let along = dot(axis.map(f64::from), hkl);
@@ -134,6 +139,8 @@ fn solve(l: &Matrix, b: [f64; 3]) -> [f64; 3] {
 pub(crate) struct Direction {
     pub unit: [f64; 3],
     pub by_cell: [[f64; 3]; 6],
+    /// By the indices of the planes.
+    pub by_index: [[f64; 3]; 3],
 }
 
 /// Cartesian axes tied to the symmetry, so that a change of the cell leaves the symmetrized
@@ -199,6 +206,10 @@ impl Frame {
         let v = solve(&l, self.vectors.map(|x| dot(x, hkl)));
         let length = dot(v, v).sqrt();
         let unit = v.map(|x| x / length);
+        let across = |dv: [f64; 3]| {
+            let along = dot(dv, unit);
+            zxy(std::array::from_fn(|i| dv[i] - along * unit[i]))
+        };
         // With M = L⁻¹ dA L⁻ᵀ, dL = L Φ(M), where Φ keeps the lower triangle and half the
         // diagonal, and L v is constant.
         let by_cell = by_cell.map(|d| {
@@ -207,13 +218,14 @@ impl Frame {
             let dv: [f64; 3] = std::array::from_fn(|i| {
                 -(0..i).map(|j| m[i][j] * unit[j]).sum::<f64>() - 0.5 * m[i][i] * unit[i]
             });
-            let along = dot(dv, unit);
-            let turned = std::array::from_fn(|i| dv[i] - along * unit[i]);
-            zxy(turned)
+            across(dv)
         });
+        let by_index =
+            transposed(&self.vectors).map(|column| across(solve(&l, column).map(|x| x / length)));
         Direction {
             unit: zxy(unit),
             by_cell,
+            by_index,
         }
     }
 
@@ -330,11 +342,12 @@ pub(crate) struct Basis {
     functions: Vec<Function>,
 }
 
-/// Value and derivatives by the cell of one function.
+/// Value and derivatives by the cell and the indices of one function.
 #[derive(Clone, Copy)]
 pub(crate) struct Component {
     pub value: f64,
     pub by_cell: [f64; 6],
+    pub by_index: [f64; 3],
 }
 
 impl Basis {
@@ -410,6 +423,7 @@ impl Basis {
         self.evaluate(direction.unit, |_, sum| Component {
             value: sum.value,
             by_cell: direction.by_cell.map(|d| dot(d, sum.gradient)),
+            by_index: direction.by_index.map(|d| dot(d, sum.gradient)),
         })
     }
 }

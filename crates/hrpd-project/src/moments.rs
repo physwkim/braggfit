@@ -522,6 +522,7 @@ mod tests {
             site: "Mn1".into(),
             image: "x,y,z".into(),
             form_factor: given(),
+            multipoles: Vec::new(),
             moments: moments.clone(),
             spherical: false,
         };

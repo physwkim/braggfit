@@ -187,6 +187,7 @@ fn a_phase_takes_a_magnetic_structure_and_gives_it_up() {
             name: "m".into(),
             site: "Pb1".into(),
             image: "x,y,z".into(),
+            multipoles: Vec::new(),
             form_factor: MagneticFormFactor::from(vec![RadialTerm {
                 weight: 1.0,
                 order: 0,

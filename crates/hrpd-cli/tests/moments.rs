@@ -114,6 +114,35 @@ fn a_moment_can_be_given_by_its_size_and_angles() {
 }
 
 #[test]
+fn multipoles_are_named_by_an_ion_and_their_orders() {
+    let ions = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/made_up_ions.txt");
+    let ions = ions.to_str().unwrap();
+    let moments = |orders: &str| {
+        format!(
+            "[{{ real = [0, 0, 3] }}]\n\
+             multipoles = {{ table = {ions:?}, ion = \"MX2\", orders = {orders} }}\n"
+        )
+    };
+    let run = |name: &str, orders: &str| {
+        let input = input(name, &moments(orders));
+        let done = Command::new(env!("CARGO_BIN_EXE_hrpd"))
+            .args(["params", input.to_str().unwrap()])
+            .output()
+            .unwrap();
+        [done.stdout, done.stderr].map(|b| String::from_utf8(b).unwrap())
+    };
+    let [text, error] = run("multipoles.toml", "[2]");
+    let names = text.split_whitespace();
+    let names: Vec<&str> = names.filter(|word| word.contains("/multipole_")).collect();
+    assert_eq!(names.len(), 5, "{text}{error}");
+    assert!(names.contains(&"g/m/multipole_2_0"), "{text}");
+    let [_, error] = run("no-multipoles.toml", "[2, 6]");
+    assert!(error.contains("MX2") && error.contains('6'), "{error}");
+    let [_, error] = run("twice-multipoles.toml", "[2, 2]");
+    assert!(error.contains("multipole"), "{error}");
+}
+
+#[test]
 fn a_note_of_the_engine_is_no_warning() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");

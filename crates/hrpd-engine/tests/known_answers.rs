@@ -349,6 +349,7 @@ fn representation(extinction: Option<Weak>) -> Case {
             site: "Mn1".into(),
             images: images.collect(),
             form_factor: form_factor(),
+            multipoles: Vec::new(),
             modes: (vectors.into_iter())
                 .map(|amplitudes| BasisVector {
                     wave: 0,
@@ -537,6 +538,7 @@ fn absorbed(extinction: Option<Weak>) -> Case {
             site: "Mn1".into(),
             image: "x,y,z".into(),
             form_factor: form_factor(),
+            multipoles: Vec::new(),
             moments: vec![FourierMoment {
                 real: moment,
                 imaginary: [0.0; 3],
@@ -601,6 +603,7 @@ fn low() -> (Phase, Cell, Vec<Atom>) {
         site: "Mn1".into(),
         image: image.into(),
         form_factor: form_factor(),
+        multipoles: Vec::new(),
         moments: vec![FourierMoment {
             real: moment,
             imaginary: [0.0; 3],

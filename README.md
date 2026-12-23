@@ -316,6 +316,13 @@ and the value, with a natural cubic spline in (sin θ/λ)² through them; `ion` 
 magnetic reflection, else the calculation is refused. The field "ion" of the window takes it as
 `Mn3+: table 0 1, 0.05 0.99, …`.
 
+A density that depends on the direction in the atom has `multipoles = { table = "…", ion = "Mn3+", orders = [2, 4] }`
+beside `form_factor`, for an atom or a site of basis vectors: 1 + Σ C y with the harmonics y that the symmetry of the site
+allows (mean square 1), whose form factor has iˡ C ⟨jₗ⟩ y(Q) added to it (Brown, International Tables C, 6.1.2). The orders
+are 2, 4 and 6 and the coefficients are the parameters `<phase>/<name>/multipole_<l>_<m>`, from 0. On a cubic site the one
+of order 4 is C = 0.4364 (5γ/2 − 1) with the share γ of the electrons in e_g (Weiss & Freeman, J. Phys. Chem. Solids 10
+(1959) 147). The direction of the moment is the same in the whole atom. Atoms of modulated structures have none.
+
 The moment in the cell at R is real · cos(2π k·R) + imaginary · sin(2π k·R), without a conjugate added or a factor of 2,
 with components along unit vectors parallel to a, b and c. With `real = { size = 3.8, theta = 90, phi = 30 }`, or with
 `spherical = true` beside `moments`, the parameters are the size and the angles in degrees instead:
@@ -675,7 +682,7 @@ Known limits:
   allowed. Another published sample has the refined `a` within 0.03 %. The size ratio of the CeO2 round robin is
   0.774, where 0.84 ± 0.05 was allowed.
 - Bins wider than three times the narrowest FWHM are refused.
-- Lists of intensities know no white beam, no flipping ratios, no multipoles and no symmetry-adapted harmonics. Of the
+- Lists of intensities know no white beam, no flipping ratios and no symmetry-adapted harmonics. Of the
   extinction models they have that of SHELXL and its anisotropic form, not those of Becker and Coppens.
 - Le Bail intensities cannot be negative. Many reflections near zero bias the cell and the widths by up
   to 0.5 esd; a refinement with intensities held at zero prints a warning. Tails of reflections outside the data are left out, so end the data between lines.

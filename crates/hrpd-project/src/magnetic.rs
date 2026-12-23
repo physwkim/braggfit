@@ -68,6 +68,32 @@ pub fn form_factor(
     }
 }
 
+/// The multipoles of a density as a user gives them: the terms, or as `{ table, ion, orders }` those
+/// of an ion of a table.
+pub fn multipoles(
+    given: Value,
+    read: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<Vec<RadialTerm>, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Ion {
+        table: String,
+        ion: String,
+        orders: Vec<u8>,
+    }
+    let refused = |error: serde_json::Error| {
+        format!(
+            "multipoles: {error}; they are {{ table, ion, orders }} for an ion of a table file, \
+             with orders such as [2, 4], or a list of terms with their coefficients"
+        )
+    };
+    if given.is_object() {
+        let Ion { table, ion, orders } = serde_json::from_value(given).map_err(refused)?;
+        return RadialTerm::from_table(&read(&table)?, &ion, &orders).map_err(words);
+    }
+    serde_json::from_value(given).map_err(refused)
+}
+
 pub fn applied(operation: &Operation, x: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| {
         let turned = (0..3).map(|j| f64::from(operation.rotation[i][j]) * x[j]);
@@ -254,6 +280,27 @@ mod tests {
         }
         let error = read(json!({ "table": "none.txt", "ion": "MX2" })).unwrap_err();
         assert_eq!(error, "none.txt: no such file");
+    }
+
+    #[test]
+    fn multipoles_are_those_of_an_ion_or_terms() {
+        let ions = include_str!("../../hrpd-cli/tests/data/made_up_ions.txt");
+        let read = |given: Value| multipoles(given, |_| Ok(ions.to_owned()));
+        let given = json!({ "table": "ions.txt", "ion": "MX2", "orders": [2] });
+        let found = read(given).unwrap();
+        assert_eq!((found.len(), found[0].order, found[0].weight), (1, 2, 1.0));
+        assert_eq!(read(json!(found)).unwrap(), found);
+        for (given, why) in [
+            (
+                json!({ "table": "ions.txt", "ion": "MX2", "orders": [4] }),
+                "4",
+            ),
+            (json!({ "table": "ions.txt", "ion": "MX2" }), "orders"),
+            (json!([2, 4]), "multipoles"),
+        ] {
+            let error = read(given.clone()).unwrap_err();
+            assert!(error.contains(why), "{given}: {error}");
+        }
     }
 
     #[test]

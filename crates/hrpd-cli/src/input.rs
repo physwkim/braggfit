@@ -17,7 +17,7 @@ use hrpd_engine::{
     TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
-use hrpd_project::magnetic::form_factor;
+use hrpd_project::magnetic::{form_factor, multipoles};
 use hrpd_project::{Caller, Command, Project, Reply, Search};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
@@ -1141,12 +1141,15 @@ impl PhaseFile {
     }
 }
 
-fn read_form_factor(own: &mut toml::Value, directory: &Path) -> Result<(), Error> {
-    let read = |path: &str| {
+fn read_table(directory: &Path) -> impl Fn(&str) -> Result<String, String> {
+    move |path| {
         let path = directory.join(path);
         std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
-    };
-    let found = form_factor(serde_json::to_value(&*own)?, read)?;
+    }
+}
+
+fn read_form_factor(own: &mut toml::Value, directory: &Path) -> Result<(), Error> {
+    let found = form_factor(serde_json::to_value(&*own)?, read_table(directory))?;
     *own = toml::Value::try_from(found)?;
     Ok(())
 }
@@ -1172,8 +1175,14 @@ fn magnetic(
     let atoms = atoms
         .filter_map(|(_, atoms)| atoms.as_array_mut())
         .flatten();
-    for own in atoms.filter_map(|atom| atom.get_mut("form_factor")) {
-        read_form_factor(own, directory)?;
+    for atom in atoms {
+        if let Some(own) = atom.get_mut("form_factor") {
+            read_form_factor(own, directory)?;
+        }
+        if let Some(own) = atom.get_mut("multipoles") {
+            let found = multipoles(serde_json::to_value(&*own)?, read_table(directory))?;
+            *own = toml::Value::try_from(found)?;
+        }
     }
     let atoms = entry.get_mut("moments").and_then(|v| v.get_mut("atoms"));
     for atom in atoms.and_then(|v| v.as_array_mut()).into_iter().flatten() {

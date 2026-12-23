@@ -13,8 +13,34 @@ const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 
 
 pub(crate) type Moments = [Complex64; 3];
 
+/// What an atom adds to its form factor where the density of its moment is not the same in all
+/// directions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aspherical {
+    pub value: Complex64,
+    /// By the indices of the scattering vector, the cell kept.
+    pub by_index: [Complex64; 3],
+    /// By a, b, c, α, β, γ, the indices kept.
+    pub by_cell: [Complex64; 6],
+    /// By the parameters of the density.
+    pub by_own: Vec<Complex64>,
+}
+
 impl Structure {
     pub fn evaluate(&self, reflection: &Reflection) -> Strength {
+        self.evaluate_with(reflection, &[], |_, _| None)
+    }
+
+    /// `density` takes the number of an atom and the scattering vector in indices as the atom
+    /// itself sees it, whichever of its images scatters. `own` has the number of parameters of
+    /// each density: `intensity_by` goes on with them, atom after atom, after
+    /// [`Self::parameters`].
+    pub fn evaluate_with(
+        &self,
+        reflection: &Reflection,
+        own: &[usize],
+        density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
+    ) -> Strength {
         let wave = reflection.wave;
         let k = self.model.waves[wave];
         let q = vector(reflection.hkl, k);
@@ -30,25 +56,23 @@ impl Structure {
                 _ => 0.0,
             })
             .collect();
-        let (total, total_by) = self.sum(wave, q, square, &square_by);
+        let (total, total_by) = self.sum(wave, q, square, &square_by, own, density);
         let (perpendicular, perpendicular_by) = perpendicular(
             &self.cell,
             q,
             square,
             &total,
-            self.parameters().iter().zip(&total_by).zip(&square_by).map(
-                |((parameter, total), square)| Change {
-                    cause: match *parameter {
-                        Parameter::Cell(p) => Cause::Cell(p),
-                        Parameter::WaveVector { wave: w, axis } if w == wave => {
-                            Cause::Index(std::array::from_fn(|a| f64::from(u8::from(a == axis))))
-                        }
-                        _ => Cause::Structure,
-                    },
-                    square: *square,
-                    total,
+            total_by.iter().enumerate().map(|(i, total)| Change {
+                cause: match self.parameters().get(i) {
+                    Some(&Parameter::Cell(p)) => Cause::Cell(p),
+                    Some(&Parameter::WaveVector { wave: w, axis }) if w == wave => {
+                        Cause::Index(std::array::from_fn(|a| f64::from(u8::from(a == axis))))
+                    }
+                    _ => Cause::Structure,
                 },
-            ),
+                square: square_by.get(i).copied().unwrap_or(0.0),
+                total,
+            }),
         );
 
         // −k has half of a wave whose opposite is another reflection.
@@ -73,9 +97,12 @@ impl Structure {
         q: [f64; 3],
         square: f64,
         square_by: &[f64],
+        counts: &[usize],
+        density: impl Fn(usize, [f64; 3]) -> Option<Aspherical>,
     ) -> (Moments, Vec<Moments>) {
         let mut total = [Complex64::ZERO; 3];
-        let mut total_by = vec![[Complex64::ZERO; 3]; square_by.len()];
+        let mut first = square_by.len();
+        let mut total_by = vec![[Complex64::ZERO; 3]; first + counts.iter().sum::<usize>()];
         for (number, atom) in self.model.atoms.iter().enumerate() {
             let own: Vec<(usize, Part)> = self
                 .parameters()
@@ -87,9 +114,13 @@ impl Structure {
                 })
                 .collect();
             for member in &self.members {
+                let turned = turn(q, &member.rotation);
                 self.add_image(
                     &Image {
                         atom,
+                        turned,
+                        density: density(number, turned),
+                        first,
                         member,
                         share: self.shares[number],
                         wave,
@@ -102,6 +133,7 @@ impl Structure {
                     &mut total_by,
                 );
             }
+            first += counts.get(number).copied().unwrap_or(0);
         }
         (total, total_by)
     }
@@ -116,6 +148,9 @@ impl Structure {
     ) {
         let &Image {
             atom,
+            turned,
+            ref density,
+            first,
             member,
             share,
             wave,
@@ -124,12 +159,12 @@ impl Structure {
         } = image;
         let k = self.model.waves[wave];
         let action = member.actions[wave];
-        let turned = turn(q, &member.rotation);
         let turns = dot(turned, atom.position) + dot(q, member.translation) - member.delay(wave, k);
         let (factor, slope) = atom.form_factor.at(0.25 * square);
         let damping = damping(&self.cell, &atom.displacement, turned, square);
         let unit = share * damping.value * Complex64::cis(TAU * turns);
-        let scattered = factor * unit;
+        let added = density.as_ref().map_or(Complex64::ZERO, |d| d.value);
+        let scattered = (factor + added) * unit;
         let lengths = self.cell.lengths;
         let given = amplitude(&atom.moments[wave], k);
         let moment = member.moment(wave, given, lengths);
@@ -154,7 +189,14 @@ impl Structure {
                 }
                 Parameter::Atom { .. } => 0.0,
             };
-            let change = atom.occupancy * 0.25 * slope * square_by[i] * unit
+            let added = match (density, *parameter) {
+                (Some(density), Parameter::Cell(p)) => density.by_cell[p],
+                (Some(density), Parameter::WaveVector { axis, .. }) => (0..3)
+                    .map(|a| f64::from(member.rotation[axis][a]) * density.by_index[a])
+                    .sum(),
+                _ => Complex64::ZERO,
+            };
+            let change = atom.occupancy * (0.25 * slope * square_by[i] + added) * unit
                 + full * Complex64::new(damped, phase);
             add(&mut total_by[i], change, &moment);
             if let Parameter::Cell(edge @ 0..3) = *parameter {
@@ -188,6 +230,10 @@ impl Structure {
                 }
                 Part::Real { .. } | Part::Imaginary { .. } => {}
             }
+        }
+        let by_own = density.iter().flat_map(|density| &density.by_own);
+        for (target, by) in total_by[first..].iter_mut().zip(by_own) {
+            add(target, atom.occupancy * by * unit, &moment);
         }
     }
 }
@@ -290,6 +336,11 @@ pub(crate) fn perpendicular<'a>(
 
 struct Image<'a> {
     atom: &'a Atom,
+    /// `q` as the atom sees it.
+    turned: [f64; 3],
+    density: Option<Aspherical>,
+    /// Where the parameters of the density begin.
+    first: usize,
     member: &'a Member,
     share: f64,
     wave: usize,

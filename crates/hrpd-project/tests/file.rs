@@ -501,6 +501,12 @@ fn magnetic() -> Magnetic {
         name: name.into(),
         site: site.into(),
         image: "x,y,z".into(),
+        multipoles: vec![RadialTerm {
+            weight: 1.0,
+            order: 2,
+            gaussians: [[1.5, 18.0], [0.5, 7.0], [0.1 + 0.2, 3.0]],
+            constant: 0.002,
+        }],
         form_factor: MagneticFormFactor {
             ion: Some("Mn3+".into()),
             curve: MagneticCurve::Integrals(vec![RadialTerm {
@@ -912,6 +918,7 @@ versions! {
     version_32 32
     version_33 33
     version_34 34
+    version_35 35
 }
 
 #[test]

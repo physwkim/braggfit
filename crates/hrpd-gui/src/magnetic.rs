@@ -1,6 +1,8 @@
 //! Changes of the magnetic structure of a phase, as they are typed.
 
-use hrpd_engine::{FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, Moments, Params};
+use hrpd_engine::{
+    FourierMoment, Magnetic, MagneticCurve, MagneticFormFactor, Moments, Params, RadialTerm,
+};
 use hrpd_project::Command;
 
 use crate::{cells, curves};
@@ -123,6 +125,29 @@ pub fn ion(text: &str, table: Option<&str>) -> Result<MagneticFormFactor, String
         None => (text, 0.0),
     };
     MagneticFormFactor::from_table(table, ion.trim(), c2).map_err(|error| error.to_string())
+}
+
+/// The orders of multipoles, as 2, 4, with the functions of the ion of the form factor; none for a
+/// density that is the same in all directions.
+pub fn multipoles(
+    text: &str,
+    of: &MagneticFormFactor,
+    table: Option<&str>,
+) -> Result<Vec<RadialTerm>, String> {
+    let orders = text.split([',', ' ']).filter(|part| !part.is_empty());
+    let orders: Result<Vec<u8>, _> = orders.map(str::parse).collect();
+    let orders = orders.map_err(|_| format!("“{text}” is not a list of orders, such as 2, 4"))?;
+    if orders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ion = of.ion.as_deref().ok_or("give the ion first")?;
+    let table = table.ok_or("choose the table of form factors first")?;
+    RadialTerm::from_table(table, ion, &orders).map_err(|error| error.to_string())
+}
+
+pub fn orders(of: &[RadialTerm]) -> String {
+    let orders: Vec<String> = of.iter().map(|term| term.order.to_string()).collect();
+    orders.join(", ")
 }
 
 pub fn form_factor(of: &MagneticFormFactor) -> String {

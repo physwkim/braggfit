@@ -266,6 +266,7 @@ fn atom(name: &str, site: &str, image: &str, [real, imaginary]: [[f64; 3]; 2]) -
         site: site.into(),
         image: image.into(),
         form_factor: form_factor(),
+        multipoles: Vec::new(),
         moments: vec![FourierMoment { real, imaginary }],
         spherical: false,
     }
@@ -486,6 +487,7 @@ fn basis_vectors_give_the_same_pattern_as_the_moments_they_add_to() {
             site: atom.site.clone(),
             images: vec!["x,y,z".into()],
             form_factor: form_factor(),
+            multipoles: Vec::new(),
             modes: (0..3)
                 .map(|axis| match real {
                     true => along(axis, atom.moments[0].real[axis], false),

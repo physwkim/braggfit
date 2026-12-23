@@ -5754,6 +5754,7 @@ mod tests {
             site: site.into(),
             image: "x,y,z".into(),
             form_factor: factor.clone(),
+            multipoles: Vec::new(),
             moments: (0..waves.len())
                 .map(|w| crate::FourierMoment {
                     real: [2.1 * along, 1.0 + 0.3 * w as f64, 0.7],
