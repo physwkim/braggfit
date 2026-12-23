@@ -10,6 +10,7 @@ mod links;
 mod list;
 mod magnetic;
 mod modes;
+mod order;
 mod peaks;
 mod restraints;
 mod rigid;

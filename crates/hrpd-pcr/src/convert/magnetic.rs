@@ -11,6 +11,7 @@ use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 
 use super::cone::cones;
 use super::links::{Links, Unit};
+use super::order::{numbered, product};
 use super::symmetry::shub;
 use super::{Log, Member, Setting, species, table};
 use crate::model::{Atom, Form, Moment, MomentSymmetry, Param, Phase};
@@ -360,20 +361,50 @@ fn of_group(phase: &Phase, group: &SpaceGroup) -> Result<Vec<Move>, Issue> {
         }
     }
     let is_centric = own.iter().any(|(r, _)| *r == TURN);
-    let reduced = own.len() / if is_centric { 2 } else { 1 };
-    let reverses = signs.iter().any(|s| *s < 0.0);
-    let turn = if is_centric { signs.get(reduced) } else { None };
-    if reverses && (reduced > 2 || signs.first() != Some(&1.0) || turn == Some(&-1.0)) {
+    let mut order = Vec::new();
+    if signs.iter().any(|s| *s < 0.0) {
+        let is_at_origin = |o: &SymmetryOperation| {
+            o.rotation() == TURN && translation(o).iter().all(|t| is_whole(*t, 1.0e-9))
+        };
+        if is_centric && !group.operations().iter().any(is_at_origin) {
+            return Err(refuse("a centre of symmetry away from the origin".into()));
+        }
+        let rotations: Vec<Rotation> = own.iter().map(|(r, _)| *r).collect();
+        order = numbered(&phase.space_group.item, &rotations, is_centric).ok_or_else(|| {
+            refuse(
+                "the order the program gives the operators of this symbol is not known; write \
+                 the operators with SYMM and MSYM"
+                    .into(),
+            )
+        })?;
+        let expected = order.len() + usize::from(is_centric);
+        if signs.len() < expected {
+            return Err(refuse(format!("{} signs for {expected}", signs.len())));
+        }
+    }
+    let sign_of = |rotation: &Rotation| -> f64 {
+        let inverse = rotation.map(|row| row.map(|v| -v));
+        let at = |r: &Rotation| order.iter().position(|o| o == r);
+        match (at(rotation), at(&inverse)) {
+            (Some(at), _) => signs[at],
+            (None, Some(at)) => signs[at] * signs[order.len()],
+            (None, None) => 1.0,
+        }
+    };
+    let is_group = (own.iter()).all(|(a, _)| {
+        (own.iter()).all(|(b, _)| sign_of(&product(a, b)) == sign_of(a) * sign_of(b))
+    });
+    // The program computes one reflection of each family, which these signs make unequal.
+    if !is_group {
         return Err(refuse(
-            "the program gives the signs to operators in an order of its own, which the file does \
-             not tell; write the operators with SYMM and MSYM"
+            "these signs do not form a group in the order the program gives the operators, so \
+             its pattern is not that of the moments; write the operators with SYMM and MSYM"
                 .into(),
         ));
     }
     let moves = own.into_iter().map(|(rotation, translation)| {
-        let is_first = rotation == [[1, 0, 0], [0, 1, 0], [0, 0, 1]] || rotation == TURN;
-        let sign = if reverses && !is_first { -1 } else { 1 } * determinant(&rotation);
-        let moment = rotation.map(|row| row.map(|v| f64::from(sign * v)));
+        let sign = sign_of(&rotation) * f64::from(determinant(&rotation));
+        let moment = rotation.map(|row| row.map(|v| sign * f64::from(v)));
         Move {
             rotation,
             translation,

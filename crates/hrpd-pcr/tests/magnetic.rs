@@ -1054,22 +1054,127 @@ fn nuclei_and_moments_in_one_phase() {
     assert_eq!(listed.sites().len(), 1);
 }
 
-/// The sign of each operator of the symbol: the order of more than two is the program's own.
+/// The signs go to the operators in the order in which the program lists those of the symbol, the
+/// last to the inversion.
 #[test]
 fn signs_of_time_reversal() {
-    let project = project(&mixed("1 -1", ""));
-    let modes = project.sites()[0]["modes"].as_array().unwrap();
-    let last = |mode: &toml::Value| {
-        let amplitudes = mode["amplitudes"][1].as_array().unwrap();
-        amplitudes.iter().map(|v| number(&v[0])).collect::<Vec<_>>()
+    let text = |symbol: &str, signs: &str, b: &str, angles: &str| {
+        let text = mixed(signs, "").replace("P 1 21 1  ", &format!("{symbol:<10}"));
+        let text = text
+            .replace("Moments", "Others")
+            .replace("Nuclei", "Moments");
+        let text = text.replace(" 2.0 0.0 1.0 0.0", " 2.0 1.5 1.0 0.0");
+        text.replacen("7.400000", b, 1).replacen(CELL, angles, 1)
     };
-    let along: Vec<Vec<f64>> = modes.iter().map(last).collect();
-    // −1 times the turn of an axial vector by the twofold axis along b.
-    assert!(along.contains(&vec![1.0, 0.0, 0.0]), "{along:?}");
-    assert!(along.contains(&vec![0.0, 0.0, 1.0]), "{along:?}");
-    let many = mixed("1 1 1 -1", "").replace("P 1 21 1  ", "P 21 21 21");
-    let many = many.replace(CELL, "90.000000  90.000000  90.000000");
-    let reason = refusal(&many);
+    let check = |symbol, signs, b, angles, operators: &[Operator]| {
+        let project = project(&text(symbol, signs, b, angles));
+        for q in NODES {
+            same(
+                project.sum(0, q),
+                program(operators, [[2.0, 1.5, 1.0], [0.0; 3]], 0.0, q),
+            );
+        }
+    };
+    let turned = |position, moment| Operator {
+        position,
+        moment,
+        phase: 0.0,
+    };
+    let square = "90.000000  90.000000  90.000000";
+    let hexagonal = "90.000000  90.000000 120.000000";
+    let same_moment = || diagonal("x,y,z", [1.0; 3], 0.0);
+    check(
+        "P 1 21 1",
+        "1 -1",
+        "7.400000",
+        CELL,
+        &[
+            same_moment(),
+            diagonal("-x,y+1/2,-z", [1.0, -1.0, 1.0], 0.0),
+        ],
+    );
+    // Axes along z, y and x.
+    check(
+        "P 21 21 21",
+        "1 1 -1 -1",
+        "7.400000",
+        square,
+        &[
+            same_moment(),
+            diagonal("-x+1/2,-y,z+1/2", [-1.0, -1.0, 1.0], 0.0),
+            diagonal("-x,y+1/2,-z+1/2", [1.0, -1.0, 1.0], 0.0),
+            diagonal("x+1/2,-y+1/2,-z", [-1.0, 1.0, 1.0], 0.0),
+        ],
+    );
+    // Another setting: along z, x and y; the inversion turns the moment round.
+    check(
+        "P b n m",
+        "1 -1 1 -1 -1",
+        "7.400000",
+        square,
+        &[
+            same_moment(),
+            diagonal("-x,-y,z+1/2", [1.0, 1.0, -1.0], 0.0),
+            diagonal("x+1/2,-y+1/2,-z", [1.0, -1.0, -1.0], 0.0),
+            diagonal("-x+1/2,y+1/2,-z+1/2", [1.0, -1.0, 1.0], 0.0),
+            diagonal("-x,-y,-z", [-1.0; 3], 0.0),
+            diagonal("x,y,-z+1/2", [-1.0, -1.0, 1.0], 0.0),
+            diagonal("-x+1/2,y+1/2,z", [-1.0, 1.0, 1.0], 0.0),
+            diagonal("x+1/2,-y+1/2,z+1/2", [-1.0, 1.0, -1.0], 0.0),
+        ],
+    );
+    check(
+        "P 41",
+        "1 1 -1 -1",
+        "5.200000",
+        square,
+        &[
+            same_moment(),
+            diagonal("-x,-y,z+1/2", [-1.0, -1.0, 1.0], 0.0),
+            turned(
+                "-y,x,z+1/4",
+                [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            ),
+            turned(
+                "y,-x,z+3/4",
+                [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            ),
+        ],
+    );
+    // Without the inversion the turns come before the rest.
+    check(
+        "P -6",
+        "1 1 1 -1 -1 -1",
+        "5.200000",
+        hexagonal,
+        &[
+            same_moment(),
+            turned(
+                "-y,x-y,z",
+                [[0.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 0.0, 1.0]],
+            ),
+            turned(
+                "-x+y,-x,z",
+                [[-1.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            ),
+            diagonal("x,y,-z", [1.0, 1.0, -1.0], 0.0),
+            turned(
+                "-y,x-y,-z",
+                [[0.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
+            ),
+            turned(
+                "-x+y,-x,-z",
+                [[-1.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            ),
+        ],
+    );
+
+    let refused = |symbol, signs, b| refusal(&text(symbol, signs, b, square));
+    let reason = refused("P 21 21 21", "1 1 1 -1", "7.400000");
+    assert!(reason.contains("do not form a group"), "{reason}");
+    let reason = refused("P 21 21 21", "1 1 -1", "7.400000");
+    assert!(reason.contains("3 signs for 4"), "{reason}");
+    let reason = refused("F 4/m m m", "1 1 1 1 -1 -1 -1 -1 1", "5.200000");
     assert!(reason.contains("order"), "{reason}");
 }
 

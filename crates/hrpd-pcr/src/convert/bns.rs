@@ -158,7 +158,8 @@ pub fn elements(symbol: &str) -> Option<Vec<Element>> {
     }
 }
 
-fn family(lattice: char, body: &str) -> Option<SpaceGroupInfo> {
+/// The group in its standard setting, if that is what the short symbol names.
+pub fn family(lattice: char, body: &str) -> Option<SpaceGroupInfo> {
     let symbol = format!("{lattice}{body}").replace('_', "");
     if let Some((_, number)) = FORMER.iter().find(|(name, _)| *name == symbol) {
         return space_group_by_number(*number).ok();
