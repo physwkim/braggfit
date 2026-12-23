@@ -17,6 +17,9 @@ pub struct Line {
     pub slope: f64,
     /// How far the line may be from where a cell puts it, in the unit of the pattern.
     pub tolerance: f64,
+    /// What its difference counts for in the rank of a cell: 1, and less for a merged line, whose
+    /// place says little.
+    pub weight: f64,
 }
 
 /// A line with the reflection that a cell gives it.
@@ -425,7 +428,7 @@ fn judge(
     if explained < need {
         return None;
     }
-    let mut sums = [0.0; 3];
+    let mut sums = [0.0; 4];
     let assigned: Vec<Assigned> = lines
         .iter()
         .zip(&hkls)
@@ -435,7 +438,8 @@ fn judge(
             if let Some(d) = difference {
                 sums[0] += d.abs().max(FLOOR * (line.slope * line.tolerance).abs());
                 sums[1] += (d / line.slope).abs().max(FLOOR * line.tolerance);
-                sums[2] += d.abs().max(KNOWN * (line.slope * line.tolerance).abs());
+                sums[2] += line.weight * d.abs().max(KNOWN * (line.slope * line.tolerance).abs());
+                sums[3] += line.weight;
             }
             Assigned {
                 place: line.place,
@@ -445,7 +449,8 @@ fn judge(
             }
         })
         .collect();
-    let [mean_dq, mean_difference, known] = sums.map(|s| s / explained as f64);
+    let [mean_dq, mean_difference] = [sums[0], sums[1]].map(|s| s / explained as f64);
+    let known = sums[2] / sums[3];
     let end = assigned.iter().rev().find(|a| a.hkl.is_some())?.q;
     let places = chosen
         .1

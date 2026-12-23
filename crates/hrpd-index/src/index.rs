@@ -140,12 +140,12 @@ pub fn index(
 ) -> Result<Vec<Cell>, IndexError> {
     let mut lines = lines.to_vec();
     if lines.iter().any(|l| {
-        let sound = [l.q, l.tolerance, l.slope.abs()]
+        let sound = [l.q, l.tolerance, l.slope.abs(), l.weight]
             .iter()
             .all(|v| *v > 0.0 && v.is_finite());
         !(sound && l.place.is_finite())
     }) {
-        return refuse("a line has a place, 1/d² and a tolerance above zero");
+        return refuse("a line has a place, and 1/d², a tolerance and a weight above zero");
     }
     options.check()?;
     lines.sort_by(|a, b| a.q.total_cmp(&b.q));

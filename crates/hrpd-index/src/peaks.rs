@@ -107,6 +107,8 @@ const TIED: f64 = 1.5;
 const TAIL: f64 = 3.0;
 /// Share of the wanted significance that a fitted peak has to keep.
 const KEPT: f64 = 0.6;
+/// Fewer widths than this say nothing of how the width changes with the place.
+const SLOPED: usize = 8;
 const MOST_IN_GROUP: usize = 8;
 
 impl Wavelengths {
@@ -150,6 +152,41 @@ fn median(values: &mut [f64]) -> f64 {
     }
     let middle = values.len() / 2;
     *values.select_nth_unstable_by(middle, f64::total_cmp).1
+}
+
+/// The width of one peak by place, from those of several places.
+fn trend(widths: &[[f64; 2]], [first, last]: [f64; 2]) -> impl Fn(f64) -> f64 + use<> {
+    // Overlapping peaks only widen: the narrower ones say what one peak is.
+    let mut slopes = Vec::new();
+    for (n, a) in widths.iter().enumerate() {
+        for b in &widths[n + 1..] {
+            if widths.len() >= SLOPED && a[0] != b[0] {
+                slopes.push((a[1] / b[1]).ln() / (a[0] - b[0]));
+            }
+        }
+    }
+    let slope = median(&mut slopes);
+    let mut levels: Vec<f64> = widths.iter().map(|k| k[1].ln() - slope * k[0]).collect();
+    levels.sort_by(f64::total_cmp);
+    let level = levels[(levels.len() - 1) * 2 / 5];
+    move |x: f64| (level + slope * x.clamp(first, last)).exp()
+}
+
+/// How far the lines of each peak may lie from its top because it is wider than the usual peak at
+/// its place: two equal lines of the usual width lie this far on both sides of a top as wide.
+pub fn merged(peaks: &[Peak]) -> Vec<f64> {
+    let known = peaks.iter().filter(|p| p.fwhm_esd < 0.2 * p.fwhm);
+    let known: Vec<[f64; 2]> = known.map(|p| [p.at, p.fwhm]).collect();
+    if known.len() < SLOPED {
+        return vec![0.0; peaks.len()];
+    }
+    let ends = [f64::min, f64::max].map(|end| known.iter().map(|k| k[0]).reduce(end));
+    let usual = trend(&known, ends.map(|end| end.expect("there is a known width")));
+    let apart = |peak: &Peak| {
+        let sure = (peak.fwhm - peak.fwhm_esd).max(0.0);
+        0.425 * (sure * sure - usual(peak.at).powi(2)).max(0.0).sqrt()
+    };
+    peaks.iter().map(apart).collect()
 }
 
 struct Pattern<'a> {
@@ -230,6 +267,10 @@ impl<'a> Pattern<'a> {
             sigma,
             runs,
         })
+    }
+
+    fn ends(&self) -> [f64; 2] {
+        [self.x[0], self.x[self.x.len() - 1]]
     }
 
     fn run(&self, i: usize) -> std::ops::Range<usize> {
@@ -330,26 +371,7 @@ impl<'a> Pattern<'a> {
             return refuse("no peak stands out from the scatter of the data");
         }
         let kept: Vec<[f64; 2]> = kept.iter().map(|k| [k[0], k[1]]).collect();
-        Ok(self.trend(&kept))
-    }
-
-    /// The width of one peak by place, from those of several places.
-    fn trend(&self, widths: &[[f64; 2]]) -> impl Fn(f64) -> f64 + use<> {
-        // Overlapping peaks only widen: the narrower ones say what one peak is.
-        let mut slopes = Vec::new();
-        for (n, a) in widths.iter().enumerate() {
-            for b in &widths[n + 1..] {
-                if widths.len() >= 8 && a[0] != b[0] {
-                    slopes.push((a[1] / b[1]).ln() / (a[0] - b[0]));
-                }
-            }
-        }
-        let slope = median(&mut slopes);
-        let mut levels: Vec<f64> = widths.iter().map(|k| k[1].ln() - slope * k[0]).collect();
-        levels.sort_by(f64::total_cmp);
-        let level = levels[(levels.len() - 1) * 2 / 5];
-        let (first, last) = (self.x[0], self.x[self.x.len() - 1]);
-        move |x: f64| (level + slope * x.clamp(first, last)).exp()
+        Ok(trend(&kept, self.ends()))
     }
 
     /// What the peaks leave over, known the less the more of it they took.
@@ -549,7 +571,7 @@ pub fn find(
         let known = first.iter().filter(|p| p.fwhm_esd < 0.2 * p.fwhm);
         let known: Vec<[f64; 2]> = known.map(|p| [p.at, p.fwhm]).collect();
         if !known.is_empty() {
-            width = Box::new(pattern.trend(&known));
+            width = Box::new(trend(&known, pattern.ends()));
         }
     }
     let peaks = pattern.search(wavelengths, search, &width, &[1.0, 2.0, 3.0]);
@@ -569,7 +591,7 @@ pub fn fit(
     let pattern = Pattern::new(data, search)?;
     let mut places = places.to_vec();
     places.sort_by(f64::total_cmp);
-    let (first, last) = (pattern.x[0], pattern.x[pattern.x.len() - 1]);
+    let [first, last] = pattern.ends();
     if let Some(place) = places.iter().find(|p| !(**p >= first && **p <= last)) {
         return refuse(format!("a peak at {place} is not among the data in use"));
     }

@@ -16,7 +16,7 @@ pub mod whole;
 pub use form::{Lattice, System, inverse};
 pub use index::{Method, Options, Stage, index};
 pub use merit::{Assigned, Cell, Line};
-pub use peaks::{Data, Peak, Search, Wavelengths, find, fit, profile};
+pub use peaks::{Data, Peak, Search, Wavelengths, find, fit, merged, profile};
 pub use reduce::{niggli, same_lattice};
 
 #[derive(Debug, thiserror::Error)]

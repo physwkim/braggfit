@@ -35,6 +35,7 @@ fn line(place: f64, tolerance: f64) -> Line {
         q: (2.0 * sine / WAVELENGTH).powi(2),
         slope: 8.0 * sine * cosine / WAVELENGTH.powi(2) * 0.5_f64.to_radians(),
         tolerance,
+        weight: 1.0,
     }
 }
 

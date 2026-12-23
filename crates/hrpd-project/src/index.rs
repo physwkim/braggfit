@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use hrpd_engine::Control;
 pub use hrpd_index::{Assigned, Cell, Lattice, Method, Options, Stage, System};
-use hrpd_index::{IndexError, Line};
+use hrpd_index::{IndexError, Line, Peak, merged};
 use serde::{Deserialize, Serialize};
 
 use crate::axis::Axis;
@@ -105,8 +105,14 @@ pub(crate) fn lines(snapshot: &Snapshot, pattern: &str) -> Result<Vec<Line>, Str
     let member = patterns.find(|own| own.name == pattern);
     let angles = member.is_some_and(|own| Axis::of(&own.setup) == Axis::Angle);
     let places = peaks::places(snapshot, pattern)?;
-    let used = snapshot.peaks(pattern).iter().filter(|own| own.used);
-    let line = |own: &peaks::Listed| {
+    let all: Vec<Peak> = (snapshot.peaks(pattern).iter())
+        .map(|own| own.peak.clone())
+        .collect();
+    let all = snapshot.peaks(pattern).iter().zip(merged(&all));
+    let used = all.filter(|(own, _)| own.used);
+    let line = |(own, merged): (&peaks::Listed, f64)| {
+        let sharp = own.peak.tolerance(angles);
+        let tolerance = sharp.hypot(merged);
         let at = own.peak.at;
         let q = |at: f64| Some(places.spacing(places.unshifted(at))?.powi(-2));
         let step = 0.1 * own.peak.fwhm;
@@ -115,7 +121,8 @@ pub(crate) fn lines(snapshot: &Snapshot, pattern: &str) -> Result<Vec<Line>, Str
                 place: at,
                 q: q(at)?,
                 slope: (q(at + step)? - q(at - step)?) / (2.0 * step),
-                tolerance: own.peak.tolerance(angles),
+                tolerance,
+                weight: sharp / tolerance,
             })
         };
         line().ok_or_else(|| format!("{pattern}: the peak at {at} has no spacing"))
