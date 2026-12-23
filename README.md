@@ -144,6 +144,8 @@ lowest of them near 8 keV: for Ce at 1.5405 Å it lies 0.18 below ours, and the 
 
 The X-ray form factor is that of the ion a CIF names (`Pb2+`, `O2-`). An ion that is not in the table counts as the
 neutral atom, with a warning. Neutrons see the nucleus alone. A CIF without atoms serves `hrpd lebail` only.
+Wherever a CIF starts a phase, a structure file of SHELX (`.ins`, `.res`) does too: cell, `LATT`/`SYMM`, elements and atoms
+are taken over, restraints and constraints are not.
 
 `[specimen.capillary]` with `mu_r = 0.7` (radius times the packed powder's absorption coefficient, 0 to 20)
 corrects the absorption in a capillary; every emission line gets the same value. It appears as `pattern/muR`,

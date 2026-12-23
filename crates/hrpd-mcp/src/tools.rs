@@ -305,7 +305,7 @@ enum KindName {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImportModel {
-    /// A CIF, whose structure is added as a phase; a control file of FullProf (.pcr), which
+    /// A CIF or a structure file of SHELX (.ins, .res), whose structure is added as a phase; a control file of FullProf (.pcr), which
     /// replaces the whole model and the data; or instrument parameters of GSAS-II (.instprm) or a
     /// resolution file of FullProf (.irf), whose wavelength, polarization, zero, widths and axial
     /// divergence take the place of those of a pattern.
@@ -1777,7 +1777,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Add the structure of a CIF as a phase, bring in the model of a FullProf control file (PCR), or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
+        description = "Add the structure of a CIF or of a SHELX file (.ins, .res) as a phase, bring in the model of a FullProf control file (PCR), or the values of an instrument from GSAS-II (.instprm) or FullProf (.irf). Read the notes: they name what was changed or left out."
     )]
     async fn import_model(
         &self,
@@ -1802,9 +1802,11 @@ impl Server {
             ];
             let is_instrument = is("instprm") || is("instparm") || is("irf");
             if !is_instrument {
-                if !is("cif") {
+                if !["cif", "ins", "res"].iter().any(|end| is(end)) {
                     let path = path.display();
-                    return Err(format!("{path}: neither .cif, .pcr, .instprm nor .irf"));
+                    return Err(format!(
+                        "{path}: neither .cif, .ins, .res, .pcr, .instprm nor .irf"
+                    ));
                 }
                 if for_instrument.contains(&true) {
                     return Err(

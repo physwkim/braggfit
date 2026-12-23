@@ -1119,7 +1119,7 @@ enum Pairs {
 
 impl PhaseFile {
     fn read(&self, directory: &Path) -> Result<Phase, EngineError> {
-        let mut phase = Phase::from_cif(&self.name, &directory.join(&self.cif))?;
+        let mut phase = hrpd_pcr::phase(&self.name, &directory.join(&self.cif))?;
         phase.own_widths = self.own_widths;
         phase.lebail = self.lebail;
         phase.particle_um = self.particle_um;
