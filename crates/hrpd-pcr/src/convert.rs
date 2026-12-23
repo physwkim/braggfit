@@ -941,11 +941,6 @@ fn optics(
         links.set("pattern/wavelength", first);
         let unit = Unit::meeting(1.0, lambda.item.value.get(), first);
         links.refine("pattern/wavelength", lambda, unit, log);
-        if split {
-            let reason = "the second wavelength moves with the first, at a constant ratio; the \
-                          program would keep it";
-            log.note(lambda.line, "Lambda", reason);
-        }
     }
     peaks::axial(setting, toml, links, log);
 
@@ -1010,6 +1005,10 @@ fn optics(
                 setting.table("instrument.line")
             )
             .ok()?;
+        }
+        if links.refines(lambda) {
+            toml.push_str("own_wavelength = true\n");
+            links.set("pattern/wavelength2", second);
         }
         if setting.has_second_widths() {
             toml.push_str("own_widths = true\n");

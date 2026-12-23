@@ -742,6 +742,20 @@ fn a_resolution_file_goes_along() {
     assert_eq!(Some(p.file(file)), input.resolution.as_deref());
 }
 
+/// The program refines the first wavelength alone.
+#[test]
+fn a_second_wavelength_stays_beside_a_refined_one() {
+    let shifts = "0.00000    0.0 0.000000    0.00";
+    let text = with(SINGLE, shifts, "0.00000    0.0 1.541000  901.00");
+    let p = project(&text);
+    assert!(p.is_free("pattern/wavelength") && !p.is_free("pattern/wavelength2"));
+    near(p.value("pattern/wavelength"), 1.541);
+    near(p.value("pattern/wavelength2"), 1.5444);
+    let lines = p.toml["instrument"]["line"].as_array().unwrap();
+    assert!(lines[0].get("own_wavelength").is_none());
+    assert_eq!(lines[1]["own_wavelength"].as_bool(), Some(true));
+}
+
 #[test]
 fn a_second_wavelength_with_widths_of_its_own() {
     let widths = "  0.014 -0.011 0.010\n  71.0 0.0 61.0\n";
