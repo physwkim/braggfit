@@ -313,11 +313,46 @@ fn widths_and_shifts_of_single_reflections() {
 }
 
 #[test]
+fn widths_of_a_single_reflection_that_follow_its_angle() {
+    let (_, p, dropped) = single(
+        7,
+        &[
+            "1 0 1 0 0.02 0 0.03 0 0 0 0.5 271 0.2 281",
+            "1 0 2 0 0.02 291 0 0 0 0 0.5 301 0 0",
+        ],
+    );
+    let sine = |[h, k, l]: [f64; 3]| {
+        let square = 4.0 / 3.0 * (h * h + h * k + k * k) / 3.25 / 3.25 + (l / 5.207).powi(2);
+        1.5406 / 2.0 * square.sqrt()
+    };
+    let cosine = |hkl| (1.0 - sine(hkl) * sine(hkl)).sqrt();
+    let square_tangent = |hkl| (sine(hkl) / cosine(hkl)).powi(2);
+    let first = [1.0, 0.0, 1.0];
+    let variance = |width: f64| width / (8.0 * 2f64.ln());
+    check(
+        &p,
+        "variance_1_0_1",
+        variance(0.02 + 0.5 * square_tangent(first)),
+    );
+    check(&p, "lorentzian_1_0_1", 0.03 + 0.2 / cosine(first));
+    check(
+        &p,
+        "variance_1_0_2",
+        variance(0.02 + 0.5 * square_tangent([1.0, 0.0, 2.0])),
+    );
+    for name in ["variance_1_0_1", "lorentzian_1_0_1", "variance_1_0_2"] {
+        let refine = p[&format!("Hexagonal/{name}")].get("refine");
+        assert!(refine.is_some(), "{name}");
+    }
+    assert!(dropped.contains("both terms"), "{dropped}");
+}
+
+#[test]
 fn single_reflections_the_engine_would_refuse_are_left_out() {
     for (line, reason) in [
         ("0 0 1 0 0.02 0 0 0 0 0 0 0 0 0", "absent"),
         ("1 0 1 1 0.02 0 0 0 0 0 0 0 0 0", "satellite"),
-        ("1 0 1 0 0 0 0 0 0 0 0.1 0 0 0", "Del_U"),
+        ("40 0 0 0 0 0 0 0 0 0 0.1 0 0 0", "Del_U"),
     ] {
         let (phase, _, dropped) = single(7, &[line]);
         assert!(!phase.contains_key("single"), "{line}");

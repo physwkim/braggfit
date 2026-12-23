@@ -1774,7 +1774,10 @@ fn structure(
     if contribution.list.is_none() {
         let axis = match &setting.pattern.flight {
             Some(_) => Some(Axis::Time),
-            None => (npr == 7).then_some(Axis::Degrees),
+            None => {
+                let wavelength = setting.pattern.optics.item.lambda1.get();
+                (npr == 7).then_some(Axis::Degrees(wavelength))
+            }
         };
         for line in anisotropy(member, axis, group, &crystal, links, log) {
             toml.push_str(&line);

@@ -306,6 +306,10 @@ fn reflections() -> impl Iterator<Item = [i32; 3]> {
         .filter(|&hkl| hkl != [0; 3])
 }
 
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
 fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
     std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
 }
@@ -540,6 +544,19 @@ impl Crystal {
 
     fn has(&self, rotation: Rotation) -> bool {
         self.rotations.contains(&rotation)
+    }
+
+    fn spacing(&self, hkl: [i32; 3]) -> f64 {
+        let hkl = hkl.map(f64::from);
+        let [x, y, z] = self.metric;
+        let cross = [
+            y[1] * z[2] - y[2] * z[1],
+            y[2] * z[0] - y[0] * z[2],
+            y[0] * z[1] - y[1] * z[0],
+        ];
+        // The metric is that of the reciprocal lattice times V², so its determinant is V⁴.
+        let square = dot(x, cross).sqrt();
+        (square / dot(hkl, self.metric.map(|row| dot(row, hkl)))).sqrt()
     }
 
     /// Whether the harmonics of a size model are those of the Laue class in these axes.
@@ -1135,7 +1152,8 @@ fn strain(
 /// Which unit the program gives the widths of single reflections in.
 #[derive(Clone, Copy)]
 pub enum Axis {
-    Degrees,
+    /// With the wavelength (Å).
+    Degrees(f64),
     Time,
 }
 
@@ -1185,25 +1203,60 @@ fn single(
             continue;
         }
         let mut is_used = false;
-        let variance = match axis {
-            Some(Axis::Time) => 1.0,
-            _ => VARIANCE,
+        // By calculations with the program the last two terms of a wavelength are Del_U·tan²θ,
+        // added to the variance, and Del_Y/cosθ, added to the Lorentzian width.
+        let (variance, added) = match axis {
+            Some(Axis::Degrees(wavelength)) => {
+                let sine = wavelength / (2.0 * crystal.spacing(hkl));
+                let cosine = (1.0 - sine * sine).max(0.0).sqrt();
+                (VARIANCE, [(sine / cosine).powi(2), cosine.recip()])
+            }
+            _ => (1.0, [0.0; 2]),
         };
-        for ((what, unit), &param) in ["variance", "lorentzian", "shift"]
-            .into_iter()
-            .zip([variance, 1.0, 1.0])
-            .zip(own)
-        {
-            if !is_active(param) {
+        let pair = |at: usize| own.get(at).copied().unwrap_or_default();
+        let is_added = [3, 4].into_iter().any(|at| is_active(pair(at)));
+        if is_added && matches!(axis, Some(Axis::Time)) {
+            let reason = "its last two terms add to the rise and the fall of the pulse, which a \
+                          project does not have for a single reflection";
+            log.drop(line, item, reason);
+        } else if is_added && !added.iter().all(|factor| factor.is_finite()) {
+            log.drop(line, item, "Del_U and Del_Y of a reflection out of reach");
+        }
+        for (what, unit, param, second, factor) in [
+            ("variance", variance, pair(0), pair(3), added[0]),
+            ("lorentzian", 1.0, pair(1), pair(4), added[1]),
+            ("shift", 1.0, pair(2), Param::default(), 0.0),
+        ] {
+            let has_second = is_active(second) && factor > 0.0 && factor.is_finite();
+            if !is_active(param) && !has_second {
                 continue;
             }
             is_used = true;
             let name = format!("{owner}/{what}_{h}_{k}_{l}");
-            links.set(&name, unit * value(param));
-            links.refine(&name, param, Unit::scale(unit), log);
-        }
-        if own.iter().skip(3).any(|p| is_active(*p)) {
-            log.drop(line, item, "Del_U and Del_Y, which a project does not have");
+            let more = if has_second {
+                unit * factor * value(second)
+            } else {
+                0.0
+            };
+            links.set(&name, unit * value(param) + more);
+            let beside = Unit {
+                gain: unit,
+                shift: more,
+            };
+            links.refine(&name, param, beside, log);
+            if !has_second {
+                continue;
+            }
+            if links.is_coded(param) && links.is_coded(second) {
+                let reason = format!("both terms of its {what} are refined; the second is held");
+                log.drop(line, item, reason);
+            } else {
+                let beside = Unit {
+                    gain: unit * factor,
+                    shift: unit * value(param),
+                };
+                links.refine(&name, second, beside, log);
+            }
         }
         if is_used {
             chosen.push(hkl);

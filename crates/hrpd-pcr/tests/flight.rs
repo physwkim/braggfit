@@ -279,6 +279,10 @@ fn single_reflections_of_a_bank_have_widths_in_time() {
     p.is("p1/Nickel_in_both/variance_2_0_0", 0.0);
     p.is("p2/Nickel_in_both/variance_1_1_1", 0.0);
     p.is("p2/Nickel_in_both/variance_2_0_0", 900.0);
+    let pulse = "900.0 0 0 0 0 0 0.02 0 0 0";
+    let text = with(&text, "900.0 0 0 0 0 0 0 0 0 0", pulse);
+    assert!(refusal(&text).contains("the rise and the fall"));
+    dropping(&text).is("p2/Nickel_in_both/variance_2_0_0", 900.0);
 }
 
 #[test]
