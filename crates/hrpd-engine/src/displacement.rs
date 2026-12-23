@@ -8,6 +8,7 @@ use phasesmith_crystallography::{CellGeometry, SpaceGroup, UnitCell};
 
 use crate::harmonics::Metric;
 use crate::model::Phase;
+use crate::pattern::EIGHT_PI_SQUARED;
 use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
 use crate::{EngineError, upstream};
 
@@ -69,6 +70,15 @@ impl Term for OverallDisplacement {
             by_cell: by_cell.map(|by| -0.5 * values[0] * by * value),
             by_parameters: vec![-0.5 * q * value],
         })
+    }
+
+    fn displacement(&self, phase: usize, values: &[f64]) -> f64 {
+        let is_own = phase == self.phase;
+        if is_own {
+            values[0] / EIGHT_PI_SQUARED
+        } else {
+            0.0
+        }
     }
 }
 

@@ -394,6 +394,11 @@ pub trait Term: Debug + Send + Sync {
         None
     }
 
+    /// What [`Self::strength`] adds to the mean-square displacement (Å²) of all atoms of a phase.
+    fn displacement(&self, _phase: usize, _values: &[f64]) -> f64 {
+        0.0
+    }
+
     /// Multiplies the integrated intensity too, by the strength of the reflection itself. `square`
     /// is |F|² of the conventional cell in the square of a `unit` given in Å; `None` for the
     /// phases it is not about.
@@ -810,6 +815,12 @@ impl Terms {
 
     fn strength(&self, ray: &Ray, values: &[f64]) -> Effect {
         self.product(values, |term, own| term.strength(ray, own))
+    }
+
+    pub fn displacement(&self, phase: usize, values: &[f64]) -> f64 {
+        let own = self.terms.iter();
+        own.map(|(term, own)| term.displacement(phase, &values[own.clone()]))
+            .sum()
     }
 
     fn product(
@@ -1350,6 +1361,9 @@ pub(crate) struct Profile {
 /// or have their own.
 pub(crate) trait Shape: Send + Sync {
     fn parameters(&self) -> Vec<Parameter>;
+
+    /// Rules in 2θ keep their value at the `ends` of the data for the lines outside them.
+    fn hold_beyond(&mut self, _ends: [f64; 2]) {}
 
     /// How far (2θ, degrees) the shape spreads a peak that lies at its Bragg angle; `None` where it
     /// is not defined.

@@ -172,6 +172,9 @@ parameters `pattern/m`, or `<phase>/m` for a shape of the phase:
 | `triple_pseudo_voigt` | `eta`; `satellites` and `offset` have to be given | also `satellite_above`, `satellite_below`, `satellite_offset`: shares of the area at Δλ/λ = ± the offset |
 | `numerical` | `angles` (2θ) and `table` have to be given | |
 
+A rule in 2θ for a shape (`eta_slope`, `m_1`, …) holds within the data; lines beside them keep the shape of its end. In
+the same way the intensities grow with a displacement below zero up to the end of the data and no further.
+
 Each entry of the `table` of a numerical profile is a distance from the peak, in FWHM, and the height there at each of
 the `angles`: `angles = [30, 90], table = [[-3, 0, 0], …, [0, 1, 0.98], …, [3, 0, 0]]`. The heights are brought to unit
 area, and interpolated linearly between two angles. FullProf has the same in its `.shp` files, with a slope after each

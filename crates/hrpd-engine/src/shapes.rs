@@ -390,6 +390,9 @@ pub(crate) struct Analytic {
     pub owner: String,
     /// Variance (deg²) every peak has besides its own.
     pub floor: f64,
+    /// First and last angle of the data. The rules of η and m are known between them alone: a line
+    /// outside has the value at the end, or η could go below zero there and its tails with it.
+    pub span: [f64; 2],
 }
 
 /// What a shape at one place is made of, with the slopes: one of five numbers by one variable.
@@ -661,6 +664,8 @@ impl Analytic {
         values: &[f64],
     ) -> Result<Quantities, EngineError> {
         let (v, l) = (self.variance(widths), widths.lorentzian.value);
+        let held = angle.clamp(self.span[0], self.span[1]);
+        let moves = f64::from(u8::from(held == angle));
         let mut q = Quantities {
             value: [0.0; 5],
             by_angle: [0.0; 5],
@@ -684,7 +689,9 @@ impl Analytic {
                     }
                     _ => {
                         width(0, single_width(v, l)?);
-                        symmetric.own(angle, values, &mut q)?
+                        let own = symmetric.own(held, values, &mut q)?;
+                        q.by_angle[1] *= moves;
+                        own
                     }
                 };
                 if let Some(asymmetry) = asymmetry {
@@ -711,10 +718,10 @@ impl Analytic {
                     q.by_own[4 + i][2] = right[1] * power;
                 }
                 for (of, i) in [(1, 0), (3, 2)] {
-                    q.value[of] = values[i] + values[i + 1] * angle;
-                    q.by_angle[of] = values[i + 1];
+                    q.value[of] = values[i] + values[i + 1] * held;
+                    q.by_angle[of] = values[i + 1] * moves;
                     q.by_own[i][of] = 1.0;
-                    q.by_own[i + 1][of] = angle;
+                    q.by_own[i + 1][of] = held;
                 }
             }
             PeakShape::Numerical(numerical) => {
@@ -724,10 +731,10 @@ impl Analytic {
             PeakShape::Triple(_) => {
                 let (sin, cos) = (0.5 * angle).to_radians().sin_cos();
                 width(0, single_width(v, l)?);
-                q.value[1] = values[0] + values[1] * angle;
-                q.by_angle[1] = values[1];
+                q.value[1] = values[0] + values[1] * held;
+                q.by_angle[1] = values[1] * moves;
                 q.by_own[0][1] = 1.0;
-                q.by_own[1][1] = angle;
+                q.by_own[1][1] = held;
                 for i in [2, 3] {
                     q.value[1 + i] = values[i];
                     q.by_own[i][1 + i] = 1.0;
@@ -934,6 +941,10 @@ pub(crate) fn accumulate<const N: usize>(
 }
 
 impl Shape for Analytic {
+    fn hold_beyond(&mut self, ends: [f64; 2]) {
+        self.span = ends;
+    }
+
     fn parameters(&self) -> Vec<Parameter> {
         let named = |parameter: &mut Parameter| {
             parameter.name = format!("{}/{}", self.owner, parameter.name);

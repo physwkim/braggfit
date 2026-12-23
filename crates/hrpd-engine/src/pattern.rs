@@ -51,7 +51,7 @@ const ROUNDED: f64 = 1.0e-12;
 /// Free cell lengths stay within this fraction of their value, angles within one degree.
 const LATTICE_RANGE: f64 = 0.01;
 const COORDINATE_TOLERANCE: f64 = 1.0e-4;
-const EIGHT_PI_SQUARED: f64 = 8.0 * std::f64::consts::PI * std::f64::consts::PI;
+pub(crate) const EIGHT_PI_SQUARED: f64 = 8.0 * std::f64::consts::PI * std::f64::consts::PI;
 /// U_ij (Å²) of a CIF are taken to be rounded to this.
 const TENSOR_ROUNDING: f64 = 1.0e-4;
 const HIGHEST: f64 = 179.0;
@@ -210,6 +210,9 @@ struct PhaseModel {
     multiplicity: Vec<usize>,
     /// By reflection; empty where nothing coincides.
     arms: Vec<Vec<Arm>>,
+    /// Å², where the reflections were chosen: the lowest displacement below zero makes intensities
+    /// grow at most as the exponential of this times (sin θ/λ)².
+    growth: f64,
 }
 
 /// Those of the equivalents of a reflection that come with the same other one: a nuclear and a
@@ -349,6 +352,10 @@ pub(crate) struct Model<'a> {
     layers: Vec<(f64, f64)>,
     /// Of every point, when they are integrated intensities.
     observed: Vec<Vec<integrated::Part>>,
+    /// (sin θ/λ)² (Å⁻²) at the end of the data of a bank.
+    farthest: f64,
+    /// First and last Bragg angle of the data, where the reflections were chosen.
+    ends: [f64; 2],
 }
 
 /// More layers than this would take minutes.
@@ -480,6 +487,11 @@ fn short_end(bank: &dyn FixedAngle, x: &[f64]) -> f64 {
     }
 }
 
+fn data_ends(setup: &Setup) -> [f64; 2] {
+    let x = &setup.data.two_theta;
+    [x[0], x[x.len() - 1]]
+}
+
 /// That of the pattern, if a phase uses it, and those of the phases; and which one each phase has.
 type Shapes = (Vec<Box<dyn Shape>>, Vec<usize>);
 
@@ -495,6 +507,7 @@ fn shapes(setup: &Setup, floor: f64) -> Result<Shapes, EngineError> {
         Box::new(Analytic {
             shape: shape.clone(),
             floor,
+            span: data_ends(setup),
             owner: owner.to_owned(),
         })
     };
@@ -821,6 +834,7 @@ impl PhaseModel {
             lacking: Vec::new(),
             steps: Vec::new(),
             beside: Vec::new(),
+            growth: 0.0,
             lattice,
             lattice_names,
             sites,
@@ -1224,6 +1238,8 @@ impl<'a> Model<'a> {
             dense: Dense::default(),
             layers: Vec::new(),
             observed: Vec::new(),
+            farthest: 0.0,
+            ends: data_ends(setup),
         })
     }
 
@@ -1803,6 +1819,19 @@ impl<'a> Model<'a> {
         let step = |distance: f64| (distance / least).log2().ceil().max(0.0) as usize;
         let groups = Groups::of(self.setup, limit);
         let mut margin = least;
+        if self.terms.bank().is_some() {
+            let (lines, angle) = self.edge(params, 0.0)?;
+            self.farthest = ((0.5 * angle).to_radians().sin() / lines[0].wavelength).powi(2);
+        } else if self.terms.list().is_none() {
+            let zero = value(params, "pattern/zero")?;
+            self.ends = data_ends(self.setup).map(|end| end - zero);
+            for shape in &mut self.shapes {
+                shape.hold_beyond(self.ends);
+            }
+        }
+        for p in 0..self.phases.len() {
+            self.phases[p].growth = self.growth(p, params)?;
+        }
         let mut keep: Vec<Vec<bool>> = loop {
             let (lines, high) = self.edge(params, margin)?;
             self.generate(params, (&lines, high))?;
@@ -2068,7 +2097,7 @@ impl<'a> Model<'a> {
                     let factor = match areas {
                         true => self.terms.unit(),
                         false => {
-                            let factor = self.terms.intensity(&ray, &at.terms);
+                            let factor = self.held(self.terms.intensity(&ray, &at.terms), &ray);
                             let arms = self.phases[p].arms.get(r).map_or(&[][..], Vec::as_slice);
                             (self.extinguish(factor, &ray, (r, arms), strength(l), &at)).factor
                         }
@@ -2118,7 +2147,10 @@ impl<'a> Model<'a> {
 
     pub fn same_reflections(&self, other: &Self) -> bool {
         let mut pairs = self.phases.iter().zip(&other.phases);
-        pairs.all(|(own, other)| own.labels().eq(other.labels()))
+        pairs.all(|(own, other)| {
+            let grows_alike = (own.growth - other.growth).abs() <= 0.01 * own.growth;
+            grows_alike && own.labels().eq(other.labels())
+        })
     }
 
     pub fn reflection_count(&self) -> usize {
@@ -2213,6 +2245,49 @@ impl<'a> Model<'a> {
             source,
             two_theta: (2.0 * sine.asin()).to_degrees(),
         })
+    }
+
+    fn growth(&self, p: usize, params: &Params) -> Result<f64, EngineError> {
+        if self.phases[p].extracted || self.phases[p].has_areas() {
+            return Ok(0.0);
+        }
+        let geometry = self.unit_cell(p, params)?.geometry().map_err(upstream)?;
+        let own = self.displacements(p, params)?.into_iter();
+        let least = own.map(|own| match own {
+            Displacement::Isotropic(u) => u,
+            Displacement::Anisotropic(tensor) => displacement::smallest(tensor, &geometry),
+        });
+        let least = least.reduce(f64::min).unwrap_or(0.0);
+        let all = self.terms.displacement(p, &self.values(params)?.terms);
+        Ok(2.0 * EIGHT_PI_SQUARED * (-least - all).max(0.0))
+    }
+
+    /// `factor` of a line that would be stronger than those in the data for no other reason than a
+    /// displacement below zero. That stands for what the model lacks, as far as the data show it;
+    /// going on, it could put millions of times the intensity beside them.
+    fn held(&self, factor: Effect, ray: &Ray) -> Effect {
+        let growth = self.phases[ray.phase].growth;
+        let square =
+            |two_theta: f64| ((0.5 * two_theta).to_radians().sin() / ray.line.wavelength).powi(2);
+        let here = square(ray.two_theta);
+        let is_bank = self.terms.bank().is_some();
+        let end = if is_bank {
+            self.farthest
+        } else {
+            square(self.ends[1])
+        };
+        if growth == 0.0 || here <= end {
+            return factor;
+        }
+        let mut held = factor.scaled((growth * (end - here)).exp());
+        if is_bank {
+            held.by_wavelength += 2.0 * growth * here * held.value;
+        } else {
+            held.by_wavelength += 2.0 * growth * (here - end) * held.value;
+            let slope = 0.5 * ray.two_theta.to_radians().sin().to_radians();
+            held.by_two_theta -= growth * slope / ray.line.wavelength.powi(2) * held.value;
+        }
+        held
     }
 
     /// `factor` of a line that ends at [`HIGHEST`].
@@ -2868,7 +2943,7 @@ impl<'a> Model<'a> {
                     let tan = |two_theta: f64| (0.5 * two_theta).to_radians().tan();
                     let mut by_first = 0.0;
                     let factor = match areas {
-                        false => self.terms.intensity(&ray, &at.terms),
+                        false => self.held(self.terms.intensity(&ray, &at.terms), &ray),
                         // What is given is the reference line's own area, whatever the terms are.
                         true if l == 0 => self.terms.unit(),
                         true => {
@@ -4748,6 +4823,106 @@ mod tests {
             &y(None, &[Some(SPLIT), Some(SPLIT)]),
             1.0e-12,
         );
+    }
+
+    /// One phase at 0.5 Å, whose lines go on far beyond the data. `kind` is the way its
+    /// displacement gets below zero: overall, isotropic or anisotropic.
+    fn grown(shape: &PeakShape, kind: usize, u: f64) -> (Setup, Params) {
+        let mut setup = shaped(Sampling::Point, Some(shape.clone()), &[None]);
+        setup.lines = vec![Line {
+            wavelength: 0.5,
+            weight: 1.0,
+            width: 0.0,
+        }];
+        if kind == 0 {
+            let b = EIGHT_PI_SQUARED * u;
+            let all = crate::OverallDisplacement::new(0, &setup.phases[0], b);
+            setup.terms.push(Arc::new(all));
+        }
+        for site in &mut setup.phases[0].structure.sites {
+            site.anisotropic_displacement = None;
+            site.u_iso_angstrom2 = Some(if kind == 0 { 0.0 } else { u });
+        }
+        if kind == 2 {
+            setup.phases[0].set_anisotropic(|_| true).unwrap();
+        }
+        let mut params = started(&setup);
+        for (name, param) in &mut params {
+            if name.starts_with("pattern/background") {
+                param.value = 0.0;
+            }
+            if name.ends_with("/u33") {
+                param.value *= 1.1;
+            }
+        }
+        (setup, params)
+    }
+
+    /// η = 1 - 0.02·2θ is 0.04 at the end of the data and -2.6 at 180°, where a displacement
+    /// below zero makes the lines the strongest of all.
+    #[test]
+    fn lines_beside_the_data_do_not_grow_out_of_them() {
+        let falling = Symmetric::PseudoVoigt { eta: [1.0, -0.02] };
+        let even = Symmetric::PseudoVoigt { eta: [0.5, 0.0] };
+        let split = Split {
+            eta: [1.0, -0.02],
+            eta_right: [1.0, -0.02],
+            wider: [0.0; 3],
+        };
+        let shapes = [
+            PeakShape::Symmetric(falling, None),
+            PeakShape::Symmetric(even, None),
+            PeakShape::Split(split),
+        ];
+        for (i, shape) in shapes.iter().enumerate() {
+            let floor = |kind: usize, u: f64| {
+                let (setup, params) = grown(shape, kind, u);
+                let y = calculate(&setup, &params).unwrap().calculated;
+                let [low, high] = [f64::min, f64::max].map(|f| y.iter().copied().fold(y[0], f));
+                low / high
+            };
+            let plain = floor(0, 0.0);
+            for kind in 0..3 {
+                let own = floor(kind, -0.025);
+                assert!(
+                    own > 0.0 && own < 2.0 * plain,
+                    "{i} {kind}: {own}, not {plain}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn derivatives_beside_the_data_with_a_displacement_below_zero() {
+        let even = PeakShape::Symmetric(Symmetric::PseudoVoigt { eta: [0.5, 0.0] }, None);
+        for kind in 0..3 {
+            let (mut setup, params) = grown(&even, kind, -0.025);
+            let data = &setup.data;
+            let last = data.two_theta.len() - 300..;
+            setup.data = Arc::new(hrpd_io::Pattern {
+                two_theta: data.two_theta[last.clone()].to_vec(),
+                intensity: data.intensity[last].to_vec(),
+                sigma: None,
+            });
+            check_params(&setup, params, &Intensities::Structure, true, 1.0e-3);
+        }
+        let (mut setup, mut params) = bank(None, PulseShape::BackToBack);
+        let time: Vec<f64> = (0..200).map(|i| 11000.0 * 1.0007f64.powi(i)).collect();
+        setup.data = Arc::new(hrpd_io::Pattern {
+            intensity: vec![100.0; time.len()],
+            two_theta: time,
+            sigma: None,
+        });
+        for site in &mut setup.phases[0].structure.sites {
+            site.anisotropic_displacement = None;
+            site.u_iso_angstrom2 = Some(-0.05);
+        }
+        params.retain(|name, _| !name.contains("/u"));
+        for (name, value) in initial_parameters(&setup).unwrap() {
+            params.entry(name).or_insert(value);
+        }
+        params.get_mut("pattern/gamma1").unwrap().value = 30.0;
+        check_params(&setup, params, &Intensities::Structure, true, 1.0e-6);
     }
 
     #[test]

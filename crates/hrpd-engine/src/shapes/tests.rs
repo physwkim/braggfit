@@ -65,6 +65,7 @@ fn every() -> Vec<Analytic> {
         .map(|shape| Analytic {
             shape,
             floor: FLOOR,
+            span: [0.0, 180.0],
             owner: "pattern".into(),
         })
         .collect()
@@ -403,6 +404,7 @@ fn thompson_cox_hastings_is_the_shape_of_the_engine() {
     let shape = Analytic {
         shape: PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, None),
         floor: FLOOR,
+        span: [0.0, 180.0],
         owner: "pattern".into(),
     };
     let engine = PseudoVoigt {
@@ -445,6 +447,7 @@ fn the_asymmetry_multiplies_the_axial_profile() {
     let analytic = Analytic {
         shape: PeakShape::Symmetric(Symmetric::ThompsonCoxHastings, Some(skewed)),
         floor: FLOOR,
+        span: [0.0, 180.0],
         owner: "pattern".into(),
     };
     let engine = |axial, asymmetry| PseudoVoigt {
@@ -529,6 +532,7 @@ fn no_tail_is_above_a_lorentzian_times_its_excess() {
         let own = Analytic {
             shape: pearson,
             floor: FLOOR,
+            span: [0.0, 180.0],
             owner: "pattern".into(),
         };
         for shape in every().into_iter().chain([own]) {
@@ -561,6 +565,7 @@ fn asymmetry_ends_at_its_limit() {
     let of = |asymmetry| Analytic {
         shape: PeakShape::Symmetric(Symmetric::PseudoVoigt { eta: [0.4, 0.0] }, asymmetry),
         floor: FLOOR,
+        span: [0.0, 180.0],
         owner: "pattern".into(),
     };
     let (skewed, plain) = (of(Some(ASYMMETRY)), of(None));
@@ -589,6 +594,7 @@ fn a_negative_first_parameter_widens_the_low_angle_side() {
             }),
         ),
         floor: FLOOR,
+        span: [0.0, 180.0],
         owner: "pattern".into(),
     };
     let x = [29.9, 30.1];
@@ -604,6 +610,7 @@ fn a_pearson_function_without_an_area_is_refused() {
         let shape = Analytic {
             shape: PeakShape::Symmetric(Symmetric::PearsonVii { m: [m, 0.0, 0.0] }, None),
             floor: FLOOR,
+            span: [0.0, 180.0],
             owner: "pattern".into(),
         };
         shape
