@@ -684,3 +684,36 @@ fn without_data_a_list_is_searched_and_the_rest_is_refused() {
     assert_ne!(taken.params, before.params);
     assert!(!taken.has_data());
 }
+
+#[test]
+fn a_list_with_partial_structure_factors_is_refused_with_what_to_do() {
+    let project = project(1);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-partial.int");
+    let text = "made up\n(3i4,2f8.2,2f8.3)\n1 0 0\n   \
+                1   0   1   25.00    1.00   0.500  -0.250\n   \
+                0   2   1   36.00    1.00   0.000   0.000\n";
+    std::fs::write(&path, text).unwrap();
+    let load = |partial| Command::LoadIntensityList {
+        pattern: "pattern".into(),
+        path: path.clone(),
+        list: ListFile {
+            partial,
+            ..ListFile::new(IntensityFormat::Fullprof)
+        },
+        wavelength: None,
+    };
+    project.execute(load(Some(1.0))).unwrap();
+    let job = start(&project, Search::default()).unwrap();
+    let End::Failed(error) = job.wait().end.unwrap() else {
+        panic!("searched");
+    };
+    assert!(error.contains("partial structure factors"), "{error}");
+    assert!(error.contains("name a file in `intensities`"), "{error}");
+
+    project.execute(load(None)).unwrap();
+    let search = Search {
+        options: options(1),
+        ..Search::default()
+    };
+    assert_eq!(found(&project, search).observed, 2);
+}
