@@ -162,6 +162,9 @@ const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
 const TOLERANCE: f64 = 1.0e-4;
 /// Bound coherent scattering length of ²H in fm (Sears, Neutron News 3 (1992) 26).
 const DEUTERIUM: f64 = 6.671;
+/// Whose f₀ in the table of the engine is far from that of the program: International Tables C,
+/// table 6.1.1.4, and for O²⁻ a curve of another source.
+const OTHER_CURVES: [&str; 5] = ["H", "H1-", "O2-", "Ru4+", "Bi5+"];
 
 const DEFAULT_RADIUS: f64 = 200.0;
 const DATA: &str = "data.xye";
@@ -2409,6 +2412,7 @@ fn atoms(
     let mut from_table: Option<(u8, String)> = None;
     let mut lengths = Vec::new();
     let mut forms = Vec::new();
+    let mut other_curves: Vec<String> = Vec::new();
     let mut tensor_loop = Vec::new();
     for Placed {
         atom,
@@ -2515,6 +2519,13 @@ fn atoms(
         let u = u.max(0.0);
         writeln!(cif, "{label} {kind} {x:?} {y:?} {z:?} {occupancy:?} {u:?}").ok()?;
 
+        if !setting.is_neutron()
+            && form.is_none()
+            && OTHER_CURVES.contains(&kind.as_str())
+            && !other_curves.contains(&kind)
+        {
+            other_curves.push(kind.clone());
+        }
         if setting.is_neutron() {
             match given {
                 Some(given) => {
@@ -2555,6 +2566,15 @@ fn atoms(
             let number = xray_species_metadata(element).map(|s| s.atomic_number);
             from_table = from_table.max(number.map(|z| (z, element.to_owned())));
         }
+    }
+    if !other_curves.is_empty() {
+        let kinds = other_curves.join(" and ");
+        let reason = format!(
+            "the occupancy and B of {kinds} in {name} will refine to other values than in the \
+             program, which has another curve of f₀ for it; to keep that of the program, give its \
+             coefficients as form_factors of the phase"
+        );
+        log.note(setting.pattern.optics.line, "scattering factors", reason);
     }
     if let Some((z, element)) = from_table {
         let line = setting.pattern.optics.line;

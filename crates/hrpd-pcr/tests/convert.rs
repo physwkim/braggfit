@@ -2187,3 +2187,20 @@ fn the_tails_that_the_program_leaves_out_are_told_with_their_size() {
     assert!(mixed.contains("% of the area"), "{mixed}");
     assert_eq!(line(of("0")), None);
 }
+
+#[test]
+fn an_atom_with_another_form_factor_than_in_the_program_is_named() {
+    let of = |kind: &str| {
+        let text = SINGLE.replace("O       O    ", &format!("O       {kind:5}"));
+        project(&text).notes()
+    };
+    for (kind, name) in [("O-2", "O2-"), ("H", "H"), ("D", "H")] {
+        let notes = of(kind);
+        let said = format!("the occupancy and B of {name} in Cubic will refine to other values");
+        assert!(notes.contains(&said), "{notes}");
+    }
+    for kind in ["O", "O-1", "AL+3"] {
+        let notes = of(kind);
+        assert!(!notes.contains("f₀"), "{notes}");
+    }
+}
