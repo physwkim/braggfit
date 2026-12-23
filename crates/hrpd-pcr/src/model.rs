@@ -254,8 +254,27 @@ pub struct Pcr {
     pub limits: Vec<At<Limit>>,
     /// The settings of a search, there when `Cry` is 2 or 3.
     pub search: Vec<At<Vec<Number>>>,
+    pub sums: Vec<At<RestrainedSum>>,
     /// The parts of the patterns to plot.
     pub plots: Vec<At<Vec<Number>>>,
+}
+
+/// A linear restraint: Σ factor × value of a numbered parameter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestrainedSum {
+    pub name: String,
+    pub target: Number,
+    pub sigma: Number,
+    pub when: Option<Temperature>,
+    /// A factor and the number of a parameter.
+    pub terms: Vec<(Number, i32)>,
+}
+
+/// The temperatures of the sample at which something holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Temperature {
+    Above(Number),
+    Below(Number),
 }
 
 #[derive(Clone, Debug, PartialEq)]

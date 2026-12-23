@@ -89,7 +89,10 @@ impl Display for Pcr {
             writeln!(f, "{}", name.item)?;
         }
 
-        let common = |name: &str| string(self.output.item.get(name));
+        let common = |name: &str| match name {
+            "NLI" if !self.sums.is_empty() => string(Some(self.sums.len())),
+            _ => string(self.output.item.get(name)),
+        };
         if self.layout == Layout::Multi {
             row(f, Output::LABELS, common)?;
         }
@@ -173,6 +176,20 @@ impl Display for Pcr {
         }
         for settings in &self.search {
             line(f, &settings.item)?;
+        }
+        for sum in &self.sums {
+            let s = &sum.item;
+            write!(f, "{} {} {} {}", s.name, s.terms.len(), s.target, s.sigma)?;
+            match s.when {
+                Some(Temperature::Above(limit)) => writeln!(f, " T>{limit}")?,
+                Some(Temperature::Below(limit)) => writeln!(f, " T<{limit}")?,
+                None => writeln!(f)?,
+            }
+            let terms = s.terms.iter();
+            line(
+                f,
+                terms.map(|(factor, number)| format!("{factor} {number}")),
+            )?;
         }
         for plot in patterns.iter().filter_map(|p| p.plot.as_ref()) {
             line(f, &plot.item)?;

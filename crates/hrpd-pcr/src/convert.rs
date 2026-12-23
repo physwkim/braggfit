@@ -15,6 +15,7 @@ mod peaks;
 mod restraints;
 mod rigid;
 mod shubnikov;
+mod sums;
 mod superspace;
 mod symmetry;
 
@@ -422,6 +423,7 @@ fn files(
         toml.push_str(&magnetic);
     }
     toml.push_str(&tables);
+    toml.push_str(&sums::restraints(&settings, &links, log));
     toml.push('\n');
     toml.push_str(&links.toml(pcr.refined.line, &pcr.limits, log));
     if toml.contains(&format!("table = {:?}", magnetic::TABLE)) {

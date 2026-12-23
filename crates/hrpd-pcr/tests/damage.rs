@@ -29,7 +29,8 @@ fn read(text: &str) {
             let data = Data {
                 intensity: vec![1.0; two_theta.len()],
                 two_theta,
-                sigma: None,
+                temperature: Some(10.0),
+                ..Data::default()
             };
             for drop_unsupported in [false, true] {
                 let options = Options {
@@ -131,6 +132,23 @@ fn single_pattern() {
     let text = include_str!("data/two-phases.pcr");
     read_all(&damage(text, 1));
     read_all(&garble(text));
+}
+
+#[test]
+fn linear_restraints() {
+    let rows = "A 2 0.4 0.01 T<17.5 -> Current Obs/Calc values: 0.4 / 0.38\n 1.0 13 -2.0 12\n\
+                B 1 -0.4 0.01 T>1.5\n 1.0 2\n";
+    let text = include_str!("data/two-phases.pcr");
+    let flags = "0   0   0   1   0   0   0   0   0   1";
+    let range = "!  2Th1/TOF1";
+    let whole = |rows: String| {
+        let text = text.replacen(flags, "0   0   0   1   0   0   0   0   2   1", 1);
+        text.replacen(range, &format!("{rows}\n{range}"), 1)
+    };
+    let sums = Pcr::parse(&whole(rows.to_owned())).unwrap().pcr.sums;
+    assert_eq!(sums.len(), 2);
+    let damaged = [damage(rows, 1), garble(rows)].concat();
+    read_all(&damaged.into_iter().map(whole).collect::<Vec<_>>());
 }
 
 #[test]

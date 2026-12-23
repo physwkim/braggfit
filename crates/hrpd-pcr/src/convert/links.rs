@@ -75,6 +75,23 @@ impl Unit {
     }
 }
 
+/// The refined amplitude of a mode, for which coordinates or components stand here.
+pub struct Amplitude {
+    /// The program's value.
+    pub given: f64,
+    pub multiplier: f64,
+    /// How its parameter follows from those of the stand-ins, by their numbers; empty where it
+    /// does not.
+    pub by: Vec<(u32, f64)>,
+}
+
+/// A value of the control file by those of the project: Σ factor × parameter + `constant`.
+pub struct Sum {
+    pub terms: Vec<(f64, String)>,
+    pub constant: f64,
+    pub multiplier: f64,
+}
+
 /// The last number that a control file can use; those above are of the converter's own, for what
 /// stands for the amplitudes of modes.
 pub const LAST: u32 = 1_000_000;
@@ -87,7 +104,7 @@ pub struct Links {
     /// Parameters with a codeword after the last one.
     beyond: BTreeSet<u32>,
     /// Parameters that amplitudes of modes have, for which others stand here.
-    amplitudes: BTreeSet<u32>,
+    amplitudes: BTreeMap<u32, Amplitude>,
     values: BTreeMap<String, f64>,
     owned: BTreeMap<Owner, Vec<Link>>,
     count: usize,
@@ -109,7 +126,7 @@ impl Links {
                 count.unsigned_abs()
             },
             beyond: BTreeSet::new(),
-            amplitudes: BTreeSet::new(),
+            amplitudes: BTreeMap::new(),
             values: BTreeMap::new(),
             owned: BTreeMap::new(),
             count: 0,
@@ -118,7 +135,7 @@ impl Links {
         }
     }
 
-    pub fn with_amplitudes(self, amplitudes: BTreeSet<u32>) -> Self {
+    pub fn with_amplitudes(self, amplitudes: BTreeMap<u32, Amplitude>) -> Self {
         Self { amplitudes, ..self }
     }
 
@@ -305,7 +322,7 @@ impl Links {
             return;
         }
         let owner = match coded.parameter() {
-            number if self.amplitudes.contains(&number) => {
+            number if self.amplitudes.contains_key(&number) => {
                 let reason = format!("{first} has the number {number} of an amplitude of a mode");
                 log.drop(param.line, "codeword", reason);
                 return;
@@ -333,6 +350,51 @@ impl Links {
                 power,
             });
         }
+    }
+
+    /// The value that the program restrains under this number: the first in the file that has it.
+    pub fn sum(&self, number: u32) -> Result<Sum, String> {
+        let links = |number| self.owned.get(&Owner::Number(number));
+        let (given, multiplier, by) = if let Some(amplitude) = self.amplitudes.get(&number) {
+            let Amplitude {
+                given,
+                multiplier,
+                by,
+            } = amplitude;
+            let stand_in = |(number, by): &(u32, f64)| {
+                let links = links(*number)?;
+                let whole = links.iter().find(|link| link.multiplier == 1.0);
+                let link = whole.or(links.first())?;
+                Some((multiplier * by / link.multiplier, link))
+            };
+            let by: Option<Vec<_>> = by.iter().map(stand_in).collect();
+            let by = by.filter(|by| !by.is_empty()).ok_or_else(|| {
+                format!("the amplitude with the number {number} does not follow from the structure")
+            })?;
+            (*given, *multiplier, by)
+        } else {
+            let first = links(number).and_then(|links| links.iter().min_by_key(|link| link.line));
+            let link =
+                first.ok_or_else(|| format!("nothing here is refined as number {number}"))?;
+            (link.given, link.multiplier, vec![(1.0, link)])
+        };
+        let mut sum = Sum {
+            terms: Vec::new(),
+            constant: given,
+            multiplier,
+        };
+        for (by, link) in by {
+            if link.power != Some(1) || link.gain == 0.0 {
+                return Err(format!(
+                    "{}, number {number}, is no multiple of the program's value",
+                    link.name
+                ));
+            }
+            let factor = by / link.gain;
+            sum.terms.push((factor, link.name.clone()));
+            sum.constant -= factor * link.value;
+        }
+        Ok(sum)
     }
 
     /// The tables of `[parameters]`.

@@ -11,6 +11,8 @@ pub struct Data {
     pub intensity: Vec<f64>,
     /// Standard uncertainties, when the file has them.
     pub sigma: Option<Vec<f64>>,
+    /// Of the sample, in K, when the format has it and the file gives it.
+    pub temperature: Option<f64>,
 }
 
 impl Data {
@@ -21,7 +23,10 @@ impl Data {
             return Some(self);
         }
         let sigma = self.sigma?;
-        let mut merged = Self::default();
+        let mut merged = Self {
+            temperature: self.temperature,
+            ..Self::default()
+        };
         let mut sums: Vec<[f64; 2]> = Vec::new();
         for ((x, y), sigma) in self.two_theta.iter().zip(&self.intensity).zip(sigma) {
             let weight = sigma.powi(-2);
@@ -127,7 +132,7 @@ impl Data {
         Some(Self {
             two_theta: angles(first, step, count),
             intensity: vec![0.0; count],
-            sigma: None,
+            ..Self::default()
         })
     }
 
@@ -141,6 +146,7 @@ impl Data {
             two_theta: pick(&self.two_theta),
             intensity: pick(&self.intensity),
             sigma: self.sigma.as_ref().map(pick),
+            temperature: self.temperature,
         }
     }
 }
@@ -213,6 +219,7 @@ fn averaged(first: f64, step: f64, means: &[[f64; 2]], norm: f64) -> Data {
         two_theta: angles(first, step, means.len()),
         intensity: means.iter().copied().map(intensity).collect(),
         sigma: Some(means.iter().copied().map(sigma).collect()),
+        temperature: None,
     }
 }
 
@@ -224,8 +231,8 @@ fn counted(lines: &[Numbered]) -> Result<Data, Issue> {
     Ok(averaged(first, step, &means, 1.0))
 }
 
-/// `Ins` = 3: the first angle and the step stand in the fourth line, the number of points in the
-/// fifth.
+/// `Ins` = 3: the first angle, the step and, last of three temperatures, that of the sample stand
+/// in the fourth line, the number of points in the fifth.
 fn several_scans(lines: &[Numbered]) -> Result<Data, Issue> {
     let scan = line(lines, 3)?;
     let (first, step) = (field(scan, 23, 8, 3)?, field(scan, 23 + 6 * 9, 8, 3)?);
@@ -235,7 +242,11 @@ fn several_scans(lines: &[Numbered]) -> Result<Data, Issue> {
     }
     let mut means = pairs(&lines[5..], [2, 8])?;
     enough(&mut means, count as usize, 5)?;
-    Ok(averaged(first, step, &means, 1.0))
+    let temperature = field(scan, 23 + 9 * 9, 8, 3).ok();
+    Ok(Data {
+        temperature: temperature.filter(|kelvin| *kelvin > 0.0),
+        ..averaged(first, step, &means, 1.0)
+    })
 }
 
 /// `Ins` = 6: the step in the second line, the first angle in the third and in the fourth the
@@ -306,6 +317,7 @@ fn two_axis(lines: &[Numbered]) -> Result<Data, Issue> {
         two_theta: angles(first, step, count),
         intensity,
         sigma: Some(sigma),
+        temperature: None,
     })
 }
 
@@ -332,6 +344,7 @@ fn triples(lines: &[Numbered]) -> Result<Data, Issue> {
         two_theta: points.iter().map(|p| p[0]).collect(),
         intensity: points.iter().map(|p| p[1]).collect(),
         sigma: Some((points.iter().map(|p| uncertainty(0.5 * p[2] * p[2]))).collect()),
+        temperature: None,
     })
 }
 
@@ -344,6 +357,7 @@ fn apart(lines: &[Numbered]) -> Result<Data, Issue> {
         two_theta: angles(first, step, count),
         intensity,
         sigma: Some(sigma.into_iter().map(|s| uncertainty(s * s)).collect()),
+        temperature: None,
     })
 }
 
@@ -361,6 +375,7 @@ fn timed(lines: &[Numbered]) -> Result<Data, Issue> {
         two_theta: angles(first, step, count),
         intensity: points.iter().map(|[time, y]| y * mean / time).collect(),
         sigma: None,
+        temperature: None,
     })
 }
 
@@ -406,6 +421,7 @@ fn stepped(lines: &[Numbered], rows: usize) -> Result<Data, Issue> {
         two_theta: angles(first, step, count),
         intensity: columns.pop().expect("one column"),
         sigma,
+        temperature: None,
     })
 }
 
@@ -518,6 +534,7 @@ fn gsas(lines: &[Numbered]) -> Result<Data, Issue> {
                 two_theta,
                 intensity,
                 sigma: Some(sigma),
+                temperature: None,
             })
         }
         ("ALT", "CONST" | "RALF") => {
@@ -526,6 +543,7 @@ fn gsas(lines: &[Numbered]) -> Result<Data, Issue> {
                 two_theta: read.iter().map(|p| p[0] / 32.0).collect(),
                 intensity: read.iter().map(|p| p[1]).collect(),
                 sigma: Some(read.iter().map(|p| p[2]).collect()),
+                temperature: None,
             };
             if data.two_theta.windows(2).any(|pair| pair[1] <= pair[0]) {
                 return Err(issue("its times do not increase".into()));

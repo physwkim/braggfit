@@ -696,7 +696,7 @@ fn a_measured_background_needs_its_file() {
         background: Some(Data {
             two_theta: vec![20.0, 100.0],
             intensity: vec![5.0, 9.0],
-            sigma: None,
+            ..Data::default()
         }),
         ..Input::default()
     };
@@ -1362,6 +1362,13 @@ fn scans_with_a_number_of_detectors() {
     );
     let wide = " 2     100 4     200 0       0 1      50\n 1    1000\n";
     assert_eq!(scan(&format!("{header}{wide}"), 3), expected);
+    let line = header.lines().nth(3).unwrap();
+    let warm = format!("{line} {:8.3} {:8.3} {:8.3}", 15.0, 16.0, 17.25);
+    let warm = format!("{}{wide}", header.replace(line, &warm));
+    assert_eq!(scan(&warm, 3), expected);
+    let temperature = |text: &str| Data::parse(text, 3).unwrap().temperature;
+    assert_eq!(temperature(&warm), Some(17.25));
+    assert_eq!(temperature(&format!("{header}{wide}")), None);
     let end = " 0 -1000\n";
     let header = "title\n       1       0   0.100       1\n   5.000\n   2000.   1000.\n";
     let [x, y, variance] = scan(&format!("{header}{points}{end}"), 6);
@@ -1443,6 +1450,147 @@ fn restraints_that_a_project_cannot_hold() {
     assert!(nameless.contains("no atom is called S"), "{nameless}");
     let short = reasons("Zn O 25 0.0 0.0 0.0 1.989\n");
     assert!(short.contains("numbers are missing"), "{short}");
+}
+
+const PLOT_RANGE: &str = "!  2Th1/TOF1    2Th2/TOF2  Pattern to plot";
+
+fn with_sums(text: &str, rows: &str) -> String {
+    let count = rows.lines().count() / 2;
+    let flags = "   0   0   0   1   0   0   0   0   0   1";
+    let counted = format!("   0   0   0   1   0   0   0   0   {count}   1");
+    let text = with(text, flags, &counted);
+    with(&text, PLOT_RANGE, &format!("{rows}{PLOT_RANGE}"))
+}
+
+fn restraint(p: &Project, i: usize) -> &toml::Value {
+    &p.toml["restraint"][i]
+}
+
+/// How far the values of the project are from the target.
+fn off_target(p: &Project, i: usize) -> f64 {
+    let terms = restraint(p, i)["sum"].as_array().unwrap();
+    let sum: f64 = (terms.iter())
+        .map(|term| term[0].as_float().unwrap() * p.value(term[1].as_str().unwrap()))
+        .sum();
+    sum - restraint(p, i)["target"].as_float().unwrap()
+}
+
+#[test]
+fn linear_restraints_in_the_units_of_a_project() {
+    let rows = "Shift 1 0.390 0.004\n 1.0 13\n\
+                Both  2 2.0 0.1  -> Current Obs/Calc values: 2.0 / 1.1\n 2.0 12 0.5 13\n\
+                Zero  2 0.0 0.02\n 1.0 2 -1.0 13\n";
+    let text = with_sums(SINGLE, rows);
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(pcr.sums.len(), 3);
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+    let p = project(&text);
+    near(off_target(&p, 0), 0.382 - 0.390);
+    near(off_target(&p, 1), 2.0 * 0.5 + 0.5 * 0.382 - 2.0);
+    near(off_target(&p, 2), 0.012 - 0.382);
+    near(restraint(&p, 1)["sigma"].as_float().unwrap(), 0.1);
+    let biso = &restraint(&p, 1)["sum"][1];
+    assert_eq!(biso[1].as_str(), Some("Hexagonal/Zn/uiso"));
+    near(biso[0].as_float().unwrap(), 2.0 / B_TO_U);
+    assert!(p.notes().contains("by its χ²"), "{}", p.notes());
+
+    let halved = project(&with(&text, "131.00", "130.50"));
+    assert!(halved.notes().contains("the multiplier 0.5"));
+    near(off_target(&halved, 0), 0.382 - 0.390);
+}
+
+#[test]
+fn linear_restraints_of_amplitudes_of_modes() {
+    let zinc = " 1 Zn G1 0.0 0.0 0.1 1.0\n";
+    let rows = "First 1 0.1 0.01\n 1.0 13\nBoth 2 0.0 0.01\n 1.0 13 2.0 19\n";
+    let of = |a1: f64, a2: f64| {
+        let modes = of_modes(&format!("A1 {a1} 131.0\nA2 {a2} 191.0\n"));
+        let still = with(&modes, zinc, &zinc.replace("0.1", "0.0"));
+        project(&with_sums(&still, rows))
+    };
+    let start = of(0.6, -0.2);
+    for (a1, a2) in [(0.6, -0.2), (0.7, -0.2), (0.6, 0.1)] {
+        let mut p = of(a1, a2);
+        p.toml
+            .insert("restraint".into(), start.toml["restraint"].clone());
+        for (i, expected) in [(0, a1 - 0.1), (1, a1 + 2.0 * a2)] {
+            let off = off_target(&p, i);
+            assert!((off - expected).abs() < 1.0e-8, "{off} for {expected}");
+        }
+    }
+}
+
+#[test]
+fn linear_restraints_that_depend_on_the_temperature() {
+    let rows = "Cold 1 0.39 0.004 T<17.5\n 1.0 13\nWarm 1 0.37 0.004 T>17.5\n 1.0 13\n";
+    let text = with_sums(SINGLE, rows);
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+    let unknown = refusal(&text);
+    assert!(unknown.contains("linear restraint Cold"), "{unknown}");
+    assert!(unknown.contains("which is not known here"), "{unknown}");
+    for (kelvin, target, other) in [(8.0, 0.39, "Warm"), (20.0, 0.37, "Cold")] {
+        let input = Input {
+            data: Some(Data {
+                two_theta: vec![20.0, 100.0],
+                intensity: vec![5.0, 9.0],
+                temperature: Some(kelvin),
+                ..Data::default()
+            }),
+            ..Input::default()
+        };
+        let p = supplied(&text, &input, &Options::default()).ok().unwrap();
+        assert_eq!(p.toml["restraint"].as_array().unwrap().len(), 1);
+        near(restraint(&p, 0)["target"].as_float().unwrap(), target);
+        let left_out = format!("linear restraint {other}: does not act at the {kelvin} K");
+        assert!(p.notes().contains(&left_out), "{}", p.notes());
+    }
+}
+
+#[test]
+fn linear_restraints_that_a_project_cannot_hold() {
+    for (rows, reason) in [
+        (
+            "A 1 0.4 0.01\n 1.0 77\n",
+            "nothing here is refined as number 77",
+        ),
+        ("A 1 0.4 0.0\n 1.0 13\n", "sigma is not above 0"),
+        ("A 1 1000012 0.1\n 1.0 13\n", "that of parameter 12"),
+        ("A 2 0.4 0.1\n 1.0 13 -1.0 13\n", "its terms cancel"),
+    ] {
+        let text = with_sums(SINGLE, rows);
+        let given = refusal(&text);
+        assert!(given.contains("linear restraint A"), "{given}");
+        assert!(given.contains(reason), "{given}");
+        assert!(dropping(&text).toml.get("restraint").is_none());
+    }
+    let rows = "A 1 0.4 0.01\n 1.0 13\n";
+    let weights = with(
+        &with_sums(SINGLE, rows),
+        "1   1   1   0   0   0   0   0   0   1",
+        "1   1   1   0   2   0   0   0   0   1",
+    );
+    assert!(refusal(&weights).contains("unit weights"));
+    let issue = |rows: &str| {
+        Pcr::parse(&with_sums(SINGLE, rows))
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(issue("A 11 0.4 0.01\n 1.0 13\n").contains("1 to 10 coefficients"));
+    assert!(issue("A 1 0.4 0.01 X>3\n 1.0 13\n").contains("not a condition"));
+}
+
+#[test]
+fn a_flag_without_linear_restraints_is_told() {
+    let flags = "   0   0   0   1   0   0   0   0   0   1";
+    let text = with(SINGLE, flags, "   0   0   0   1   0   0   0   0   1   1");
+    let reading = Pcr::parse(&text).unwrap();
+    assert!(
+        reading.remarks[0]
+            .to_string()
+            .contains("no linear restraints")
+    );
+    assert_eq!(project(&text).toml, project(SINGLE).toml);
 }
 
 #[test]

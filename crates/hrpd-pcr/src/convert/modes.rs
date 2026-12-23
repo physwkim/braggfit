@@ -8,13 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::Log;
-use super::links::{LAST, Links};
+use super::links::{Amplitude, LAST, Links};
 use crate::model::{Amplitudes, Atom, Coded, Mode, Param, Pcr, Phase};
 use crate::text::{At, Issue, Number};
 
-/// The file with such phases rewritten, or none without them, and the numbers of the amplitudes
-/// that move together with what stands for them.
-pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<(Pcr, BTreeSet<u32>)> {
+/// The file with such phases rewritten, or none without them, and the refined amplitudes by
+/// their numbers.
+pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<(Pcr, BTreeMap<u32, Amplitude>)> {
     if pcr.phases.iter().all(|phase| phase.modes.is_none()) {
         return None;
     }
@@ -23,7 +23,7 @@ pub fn applied(pcr: &Pcr, log: &mut Log) -> Option<(Pcr, BTreeSet<u32>)> {
         links: Links::new(pcr.control.item.aut != 0, pcr.refined.item),
         next: LAST + 1,
         next_own: u32::MAX,
-        taken: BTreeSet::new(),
+        taken: BTreeMap::new(),
     };
     for phase in &mut changed.phases {
         if phase.modes.is_some()
@@ -41,7 +41,7 @@ struct Numbers {
     next: u32,
     /// The next key of an amplitude that `Aut` numbers.
     next_own: u32,
-    taken: BTreeSet<u32>,
+    taken: BTreeMap<u32, Amplitude>,
 }
 
 /// How a value moves with the refined amplitudes, by their numbers.
@@ -209,7 +209,19 @@ fn moves(
     }
     let mut moved: Vec<Moved> = moved.into_values().collect();
     let line = given.values.first().map_or(0, |(_, param)| param.line);
-    numbers.reduce(&mut moved, line, log);
+    let mut stand_ins = numbers.reduce(&mut moved, line, log);
+    for ((_, param), slope) in given.values.iter().zip(&slopes) {
+        if let Some((number, multiplier)) = *slope
+            && param.item.parameter() != 0
+        {
+            let by = stand_ins.remove(&number);
+            numbers.taken.entry(number).or_insert(Amplitude {
+                given: param.item.value.get(),
+                multiplier,
+                by: by.unwrap_or_default(),
+            });
+        }
+    }
     Ok(moved)
 }
 
@@ -238,16 +250,19 @@ impl Numbers {
                 self.next_own -= 1;
                 self.next_own
             }
-            number => {
-                self.taken.insert(number);
-                number
-            }
+            number => number,
         };
         Some((number, coded.multiplier()))
     }
 
-    /// Gauss–Jordan elimination with the largest slope first.
-    fn reduce(&mut self, moved: &mut [Moved], line: usize, log: &mut Log) {
+    /// Gauss–Jordan elimination with the largest slope first. Gives how each parameter follows
+    /// from the numbers that stand for them, where it does.
+    fn reduce(
+        &mut self,
+        moved: &mut [Moved],
+        line: usize,
+        log: &mut Log,
+    ) -> BTreeMap<u32, Vec<(u32, f64)>> {
         let columns: BTreeSet<u32> = moved
             .iter()
             .flat_map(|m| m.slopes.keys().copied())
@@ -260,9 +275,12 @@ impl Numbers {
             })
             .collect();
         let largest = rows.iter().flatten().fold(0.0, |a: f64, b| a.max(b.abs()));
+        // The parameters themselves go along, but none of them is chosen.
+        let one = |at: usize| (0..columns.len()).map(move |c| if c == at { 1.0 } else { 0.0 });
+        rows.extend((0..columns.len()).map(|at| one(at).collect()));
         let mut chosen: Vec<(usize, usize)> = Vec::new();
         while chosen.len() < columns.len() {
-            let free = (0..rows.len()).flat_map(|r| (0..columns.len()).map(move |c| (r, c)));
+            let free = (0..moved.len()).flat_map(|r| (0..columns.len()).map(move |c| (r, c)));
             let free = free.filter(|(r, c)| chosen.iter().all(|(a, b)| a != r && b != c));
             let best = free.max_by(|a, b| {
                 let size = |&(r, c): &(usize, usize)| rows[r][c].abs();
@@ -297,6 +315,7 @@ impl Numbers {
                 (c, self.next)
             })
             .collect();
+        let count = moved.len();
         for (moved, row) in moved.iter_mut().zip(&rows) {
             let had = !moved.slopes.is_empty();
             moved.slopes = (names.iter())
@@ -311,6 +330,15 @@ impl Numbers {
                 moved.slopes.clear();
             }
         }
+        let followed = columns.iter().zip(&rows[count..]);
+        let followed = followed.filter_map(|(&number, row)| {
+            let largest = row.iter().fold(0.0, |a: f64, b| a.max(b.abs()));
+            let by = row.iter().enumerate();
+            let by = by.filter(|(_, by)| by.abs() > 1.0e-9 * largest);
+            let by = by.map(|(c, by)| Some((*names.get(&c)?, *by)));
+            Some((number, by.collect::<Option<_>>()?))
+        });
+        followed.collect()
     }
 }
 

@@ -552,6 +552,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         .iter()
         .map(|(what, names, optional)| lines.numbers(what, names, *optional));
     let search = search.collect::<Result<_>>()?;
+    let sums = restrained_sums(lines, &output, job(&common)?)?;
     for pattern in &mut patterns {
         if pattern.output.item.ppl == 1 && lines.peek().is_some() {
             pattern.plot = Some(integers(lines, "line of Iscale", &["Iscale", "Idif"])?);
@@ -574,6 +575,7 @@ fn read(lines: &mut Lines) -> Result<Pcr> {
         phases,
         limits,
         search,
+        sums,
         plots,
     })
 }
@@ -2017,6 +2019,82 @@ fn strain_blocks(
         blocks.push(Block::Pairs(read));
     }
     Ok(())
+}
+
+/// The most terms of a linear restraint.
+const SUM_TERMS: usize = 10;
+
+fn restrained_sums(
+    lines: &mut Lines,
+    output: &At<Output>,
+    job: i32,
+) -> Result<Vec<At<RestrainedSum>>> {
+    let count = usize::try_from(output.item.nli).unwrap_or(0);
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    // The item was once a flag for the output, with no lines of its own.
+    let is_left_out = lines.peek().is_none_or(|line| line.words().len() < 4);
+    if is_left_out {
+        let reason = format!("{count}, but there are no linear restraints");
+        lines.remarks.push(Issue::new(output.line, "NLI", reason));
+        return Ok(Vec::new());
+    }
+    if job > 1 {
+        let reason = "linear constraints of a search are not supported";
+        return Err(Issue::new(output.line, "NLI", reason));
+    }
+    repeat(count, || restrained_sum(lines))
+}
+
+fn restrained_sum(lines: &mut Lines) -> Result<At<RestrainedSum>> {
+    const WHAT: &str = "linear restraint";
+    let line = lines.line(WHAT)?;
+    // What the program adds when it writes the file; `<` belongs to a condition here.
+    let text = line.text.split("->").next().unwrap_or_default();
+    let text = text.split('!').next().unwrap_or_default();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let [name, count, target, sigma, rest @ ..] = &words[..] else {
+        let reason = format!("{} items where 4 belong", words.len());
+        return Err(Issue::new(line.number, WHAT, reason));
+    };
+    let count = parse_number(line, "number of coefficients", count)?;
+    let count = whole(line.number, "number of coefficients", count)?;
+    let count = usize::try_from(count).ok();
+    let Some(count) = count.filter(|count| (1..=SUM_TERMS).contains(count)) else {
+        let reason = format!("not with 1 to {SUM_TERMS} coefficients");
+        return Err(Issue::new(line.number, WHAT, reason));
+    };
+    let when = match rest {
+        [] => None,
+        [word, ..] => {
+            let (is_above, limit) = if let Some(limit) = word.strip_prefix("T>") {
+                (true, limit)
+            } else if let Some(limit) = word.strip_prefix("T<") {
+                (false, limit)
+            } else {
+                let reason = format!("{word:?} is not a condition T>x or T<x");
+                return Err(Issue::new(line.number, WHAT, reason));
+            };
+            let limit = parse_number(line, "temperature", limit)?;
+            Some(if is_above {
+                Temperature::Above(limit)
+            } else {
+                Temperature::Below(limit)
+            })
+        }
+    };
+    let names = ["coefficient", "number of a parameter"].repeat(count);
+    let read = lines.numbers("terms of a linear restraint", &names, 0)?;
+    let terms = read.item.as_chunks::<2>().0.iter();
+    let terms = terms.map(|&[factor, number]| Ok((factor, whole(read.line, names[1], number)?)));
+    Ok(line.at(RestrainedSum {
+        name: (*name).to_owned(),
+        target: parse_number(line, "value", target)?,
+        sigma: parse_number(line, "sigma", sigma)?,
+        when,
+        terms: terms.collect::<Result<_>>()?,
+    }))
 }
 
 fn limit(lines: &mut Lines) -> Result<At<Limit>> {
