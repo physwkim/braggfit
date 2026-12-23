@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use hrpd_cli::{eprintln, println};
 use hrpd_pcr::Pcr;
 use hrpd_project::control::{self, Beside, Options};
 

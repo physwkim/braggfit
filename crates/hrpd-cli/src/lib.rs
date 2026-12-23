@@ -2,12 +2,49 @@
 
 pub mod input;
 
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use hrpd_mcp::{Opened, Source};
 use hrpd_project::{Command, Origin, Project, Reply, Search, is_project};
 
 use crate::input::{Error, Input};
+
+/// The macros of std panic when the reader has gone, as `head` does. A run goes on without one, for
+/// the files it still has to write.
+#[macro_export]
+macro_rules! print {
+    ($($words:tt)*) => {
+        $crate::say(&mut std::io::stdout(), format_args!($($words)*))
+    };
+}
+
+/// See [`print!`].
+#[macro_export]
+macro_rules! println {
+    () => { $crate::print!("\n") };
+    ($($words:tt)*) => {
+        $crate::print!("{}\n", format_args!($($words)*))
+    };
+}
+
+/// See [`print!`].
+#[macro_export]
+macro_rules! eprintln {
+    ($($words:tt)*) => {
+        $crate::say(&mut std::io::stderr(), format_args!("{}\n", format_args!($($words)*)))
+    };
+}
+
+/// # Panics
+///
+/// On every error of the output but a reader that has gone.
+pub fn say(out: &mut impl Write, words: std::fmt::Arguments) {
+    match out.write_fmt(words) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => panic!("no output: {error}"),
+        _ => {}
+    }
+}
 
 #[must_use]
 pub fn folder(file: &Path) -> &Path {

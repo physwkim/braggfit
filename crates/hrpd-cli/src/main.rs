@@ -17,7 +17,7 @@ use hrpd_project::{
 };
 
 use hrpd_cli::input::{Error, Input};
-use hrpd_cli::{folder, open};
+use hrpd_cli::{eprintln, folder, open, print, println};
 
 #[derive(Parser)]
 #[command(

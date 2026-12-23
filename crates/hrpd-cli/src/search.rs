@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use hrpd_cli::input::{Error, Input};
-use hrpd_cli::{open, open_to_search, search_of};
+use hrpd_cli::{open, open_to_search, print, println, search_of};
 use hrpd_project::search::Found;
 use hrpd_project::{Command as Request, End, Method, Project, Reply, Search};
 
