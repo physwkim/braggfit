@@ -178,3 +178,19 @@ fn the_model_stays_in_sight_below_many_parameters() {
         screen.picture("many-scales");
     }
 }
+
+#[test]
+fn the_curves_keep_their_height_above_the_open_lower_part() {
+    let path = folder("low").join("p.json");
+    save(&project(2000), &path);
+    let mut screen = Screen::opened("low", &path, [960.0, 600.0]);
+    for part in ["Result", "History", "Series"] {
+        screen.drawer(part);
+        let height = screen.node(part).rect().top() - screen.node("observed").rect().top();
+        assert!(height > 310.0, "{height} above {part}");
+    }
+    screen.node("Refine all files").scroll_to_me();
+    screen.harness.run_steps(20);
+    let button = screen.node("Refine all files").rect();
+    assert!(button.bottom() < 600.0, "{button}");
+}

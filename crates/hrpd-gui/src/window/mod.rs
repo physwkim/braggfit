@@ -126,8 +126,14 @@ const KEYS: [Key; 7] = [
     Key::Num7,
 ];
 
+/// The curves keep at least this much where the window allows it.
+const PLOT_HEIGHT: f32 = 330.0;
+const DRAWER_HEIGHT: f32 = 130.0;
+/// What the lower part needs; below it, it scrolls.
+const DRAWER_CONTENT: f32 = 230.0;
+
 /// What can be opened below the curves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Drawer {
     Result,
     History,
@@ -1322,15 +1328,21 @@ impl eframe::App for App {
                 closed.show(ui, |ui| self.drawers(ui));
             }
             true => {
+                let most = (ui.available_height() - PLOT_HEIGHT).max(DRAWER_HEIGHT);
                 let open = egui::Panel::bottom("drawer").resizable(true);
-                open.default_size(290.0).min_size(170.0).show(ui, |ui| {
+                let open = open.default_size(290.0).size_range(DRAWER_HEIGHT..=most);
+                open.show(ui, |ui| {
                     self.drawers(ui);
                     ui.separator();
                     // What is in it must not change its height.
                     let rest = ui.available_rect_before_wrap();
                     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rest));
                     inner.shrink_clip_rect(rest);
-                    self.drawer(&mut inner, &view, shown.as_ref(), &colors);
+                    let scroll = egui::ScrollArea::vertical().id_salt(self.drawer);
+                    scroll.auto_shrink(false).show(&mut inner, |ui| {
+                        ui.set_max_height(rest.height().max(DRAWER_CONTENT));
+                        self.drawer(ui, &view, shown.as_ref(), &colors);
+                    });
                     ui.advance_cursor_after_rect(rest);
                 });
             }
