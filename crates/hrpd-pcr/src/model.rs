@@ -398,6 +398,8 @@ pub struct Phase {
     pub time_reversal: Option<At<String>>,
     pub superspace: Option<Superspace>,
     pub atoms: Vec<Atom>,
+    /// There when `Jbt` is 6 or −6.
+    pub modes: Option<Modes>,
     /// `NAMEPAR VALUE CODE`, `Furth` lines.
     pub user: Vec<(String, Param)>,
     /// Line 44: propagation vectors.
@@ -433,6 +435,34 @@ pub struct MagneticGroup {
     pub reversing: Vec<At<[Number; 3]>>,
     /// Such as `2 -x,y+1/2,-z,-1`, with -1 for time reversal.
     pub operators: Vec<At<String>>,
+}
+
+/// The manual says nothing of symmetry modes; this is after files and what the program does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Modes {
+    /// `V_MODES` and `A_MODES`.
+    pub displacive: Amplitudes,
+    /// `M_MODES` and `MA_MODES`.
+    pub magnetic: Amplitudes,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Amplitudes {
+    pub modes: Vec<At<Mode>>,
+    /// Name and value; a mode has the place of its amplitude, counted from 1, as its number.
+    pub values: Vec<(String, Param)>,
+    /// `Max_Amplitude`.
+    pub limit: Option<At<Number>>,
+}
+
+/// What a mode does to one atom.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mode {
+    pub number: i32,
+    pub atom: String,
+    pub representation: String,
+    pub vector: [Number; 3],
+    pub factor: Number,
 }
 
 /// What a phase of Jbt 7 or -7 has besides those of the other kinds. The manual says nothing of it;

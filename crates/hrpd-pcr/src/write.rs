@@ -271,6 +271,37 @@ fn scattering(f: &mut Formatter, entry: &Scattering) -> fmt::Result {
     }
 }
 
+fn mode_lines(f: &mut Formatter, modes: &Modes) -> fmt::Result {
+    let kinds = [("V", "A", &modes.displacive), ("M", "MA", &modes.magnetic)];
+    for (name, _, amplitudes) in kinds {
+        if !amplitudes.modes.is_empty() {
+            writeln!(f, "{name}_MODES {}", amplitudes.modes.len())?;
+        }
+        for mode in &amplitudes.modes {
+            let Mode {
+                number,
+                atom,
+                representation,
+                vector: [x, y, z],
+                factor,
+            } = &mode.item;
+            writeln!(f, "{number} {atom} {representation} {x} {y} {z} {factor}")?;
+        }
+    }
+    for (_, name, amplitudes) in kinds {
+        if !amplitudes.values.is_empty() {
+            writeln!(f, "{name}_MODES {}", amplitudes.values.len())?;
+        }
+        if let Some(limit) = amplitudes.limit {
+            writeln!(f, "Max_Amplitude {}", limit.item)?;
+        }
+        for (name, value) in &amplitudes.values {
+            writeln!(f, "{name} {} {}", value.item.value, value.item.code)?;
+        }
+    }
+    Ok(())
+}
+
 fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result {
     writeln!(f, "{}", phase.name.item)?;
     if !phase.commands.is_empty() {
@@ -425,6 +456,9 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
         if let Some(beta) = atom.beta {
             coded(f, &beta.values())?;
         }
+    }
+    if let Some(modes) = &phase.modes {
+        mode_lines(f, modes)?;
     }
     for c in contributions() {
         contribution(f, c)?;

@@ -1162,7 +1162,7 @@ fn what_has_no_counterpart_is_refused() {
         let error = Pcr::parse(&with(MOMENTS, changes)).unwrap_err();
         error.to_string()
     };
-    for jbt in [-5, 6, -6, 15] {
+    for jbt in [-5, 15] {
         let reason = reasons(&[(HEADER, &control(jbt, -1, 1, 1))]);
         assert!(reason.contains("Jbt"), "{reason}");
     }
@@ -1331,6 +1331,96 @@ fn a_magnetic_space_group_that_the_file_does_not_settle_is_refused() {
     assert!(reason.contains("Transform to standard"), "{reason}");
     let reason = refusal(&by_symbol("P2_1'/c'", "a,b,2c;0,0,0"));
     assert!(reason.contains("not a translation"), "{reason}");
+}
+
+const MODE_LINES: &str = "M_MODES 3
+ 1 Fe mG1+ 0.2 0.0 0.1 0.5
+ 2 Fe mG1+ 0.0 0.1 0.0 2.0
+ 2 Co mG1+ 0.0 0.1 0.0 2.0
+MA_MODES 2
+Max_Amplitude 9.0
+";
+
+/// The phase with moments by amplitudes of two modes beside a moment of the atom's own.
+fn of_modes(amplitudes: &str, commands: &str) -> String {
+    let text = of_group(GROUP);
+    let text = with(
+        &text,
+        &[
+            (" 10   0  2   0", " -6   0  2   0"),
+            (" 2.0 0.0 1.0 0.0", " 0.3 0.0 0.0 0.0"),
+        ],
+    );
+    let end = text.find("!  Scale  ").unwrap();
+    let text = [&text[..end], MODE_LINES, amplitudes, &text[end..]].concat();
+    if commands.is_empty() {
+        return text;
+    }
+    let commands = format!("\nNuclei\nCOMMANDS\n{commands}END COMMANDS\n");
+    with(&text, &[("\nNuclei\n", &commands)])
+}
+
+fn moments(project: &Project) -> [f64; 3] {
+    [1, 2, 3].map(|i| {
+        let name = format!("Nuclei/Fe/c{i}");
+        project
+            .parameters()
+            .get(&name)
+            .map_or(0.0, |entry| number(&entry["value"]))
+    })
+}
+
+fn close(a: [f64; 3], b: [f64; 3]) {
+    for (a, b) in a.into_iter().zip(b) {
+        assert!((a - b).abs() < 1.0e-9, "{a} for {b}");
+    }
+}
+
+#[test]
+fn moments_by_amplitudes_of_modes() {
+    let text = of_modes(" A1 3.0 0.0\n A2 -0.4 0.0\n", "");
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+
+    let along = [
+        0.3 + 3.0 * 0.2 * 0.5 * 5.2,
+        -0.4 * 0.1 * 2.0 * 7.4,
+        3.0 * 0.1 * 0.5 * 6.1,
+    ];
+    let modes = project(&text);
+    let record = format!(" {:?} {:?} {:?} 0.0", along[0], along[1], along[2]);
+    let plain = project(&with(&of_group(GROUP), &[(" 2.0 0.0 1.0 0.0", &record)]));
+    for h in NODES {
+        same(modes.sum(0, h), plain.sum(0, h));
+    }
+    close(moments(&modes), along);
+}
+
+/// The vector has a length of one in the reference cell, whatever its coefficient.
+#[test]
+fn a_reference_cell_sets_the_length_of_magnetic_modes() {
+    let cell = "reference_cell 5.0 8.0 6.0 90.0 100.0 90.0\n";
+    let project = project(&of_modes(" A1 3.0 0.0\n A2 -0.4 0.0\n", cell));
+    let long = (1.0 + 0.36 + 2.0 * 0.6 * 100.0_f64.to_radians().cos()).sqrt();
+    let expected = [
+        0.3 + 3.0 * 0.2 / long * 5.2,
+        -0.4 * 0.1 / 0.8 * 7.4,
+        3.0 * 0.1 / long * 6.1,
+    ];
+    close(moments(&project), expected);
+}
+
+#[test]
+fn a_refined_magnetic_amplitude_moves_the_components_together() {
+    let project = project(&of_modes(" A1 3.0 91.0\n A2 -0.4 0.0\n", ""));
+    let is_free = |name: &str| project.entry(name).get("refine").is_some();
+    assert!(is_free("Nuclei/Fe/c1") && !is_free("Nuclei/Fe/c2"));
+    let (master, factor, offset) = project.tie("Nuclei/Fe/c3");
+    assert_eq!(master, "{Nuclei/Fe/c1}");
+    let ratio = 0.1 * 6.1 / (0.2 * 5.2);
+    assert!((factor - ratio).abs() < 1.0e-5, "{factor}");
+    let [first, _, third] = moments(&project);
+    assert!((ratio * first + offset - third).abs() < 1.0e-5, "{offset}");
 }
 
 /// Without propagation vector and with `restraints` of moments.

@@ -9,6 +9,7 @@ mod images;
 mod links;
 mod list;
 mod magnetic;
+mod modes;
 mod peaks;
 mod restraints;
 mod rigid;
@@ -324,6 +325,8 @@ fn files(
         };
         log.note(pcr.control.line, "NPATT", reason);
     }
+    let (without_modes, amplitudes) = modes::applied(pcr, log).unzip();
+    let pcr = without_modes.as_ref().unwrap_or(pcr);
     let listed = shubnikov::listed(pcr, log);
     let pcr = listed.as_ref().unwrap_or(pcr);
     let apart = images::apart(pcr, log);
@@ -375,7 +378,8 @@ fn files(
         return None;
     }
 
-    let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item);
+    let mut links = Links::new(pcr.control.item.aut != 0, pcr.refined.item)
+        .with_amplitudes(amplitudes.unwrap_or_default());
     if !links.is_active() {
         let reason = "the number of refined parameters is 0, so all stay fixed";
         log.note(pcr.refined.line, "codewords", reason);

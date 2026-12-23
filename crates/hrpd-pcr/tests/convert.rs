@@ -462,6 +462,100 @@ fn a_point_of_the_background_out_of_order_is_left_out() {
     assert_eq!(dropping(&text).points(), project(SINGLE).points());
 }
 
+/// The phase of zinc oxide in a group with free positions, and with modes.
+fn of_modes(amplitudes: &str) -> String {
+    let changes = [
+        ("P 63 m c", "P 3".to_owned()),
+        (
+            "   2   0   0 0.0 0.0 1.0   0   0   0   0   0        0.000   0   7   0\nP 3",
+            {
+                let count = amplitudes.lines().count();
+                format!(
+                    "   2   0   0 0.0 0.0 1.0   6   0   0   0   {count}        0.000   0   7   0\nP 3"
+                )
+            },
+        ),
+        (
+            "0.00     0.00   131.00     0.00     0.00",
+            "0 0 0 0 0".to_owned(),
+        ),
+        (
+            "  13    0.3000     0.4500     0.0000    0  Z_O",
+            "  13   -1.0000     1.0000     0.0000    0  A1".to_owned(),
+        ),
+        (
+            " 0.3000000E-03 ",
+            format!(
+                "V_MODES 5
+ 1 O  G1 0.0 0.0 0.1 0.5
+ 2 O  G2 0.0 0.0 0.2 1.0
+ 2 O  G2 0.1 0.3 0.0 1.0
+ 1 Zn G1 0.0 0.0 0.1 1.0
+ 1 X  G1 0.0 0.0 0.1 1.0
+A_MODES {} 1
+{amplitudes} 0.3000000E-03 ",
+                amplitudes.lines().count()
+            ),
+        ),
+    ];
+    let start = SINGLE.find("\nHexagonal\n").unwrap();
+    let (before, phase) = SINGLE.split_at(start);
+    let phase = changes
+        .iter()
+        .fold(phase.to_owned(), |text, (old, new)| with(&text, old, new));
+    format!("{before}{phase}")
+}
+
+fn place(p: &Project, label: &str) -> [f64; 3] {
+    let line = p
+        .file("Hexagonal.cif")
+        .lines()
+        .find(|l| l.starts_with(&format!("{label} ")));
+    let mut numbers = line.unwrap().split(' ').skip(2).map(|x| x.parse().unwrap());
+    std::array::from_fn(|_| numbers.next().unwrap())
+}
+
+#[test]
+fn positions_by_amplitudes_of_modes() {
+    let text = of_modes("A1 0.6 0.0\nA2 -0.2 0.0\n");
+    let pcr = Pcr::parse(&text).unwrap().pcr;
+    assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+    let p = project(&text);
+    let expected = [0.33333 - 0.02, 0.66667 - 0.06, 0.382 + 0.03 - 0.04];
+    let oxygen = place(&p, "O").into_iter().zip(expected);
+    for (a, b) in oxygen.chain([(place(&p, "Zn")[2], 0.06)]) {
+        assert!((a - b).abs() < 1.0e-9, "{a} for {b}");
+    }
+    assert!(p.notes().contains("no atom is called X"), "{}", p.notes());
+    assert!(!p.has("Hexagonal/O/z"));
+}
+
+#[test]
+fn refined_amplitudes_become_coordinates() {
+    let zinc = " 1 Zn G1 0.0 0.0 0.1 1.0\n";
+    let modes = of_modes("A1 0.6 131.0\nA2 -0.2 191.0\n");
+    let p = project(&with(&modes, zinc, &zinc.replace("0.1", "0.0")));
+    // The third coordinate moves with both amplitudes and is the only one with the first.
+    assert!(p.is_free("Hexagonal/O/y") && p.is_free("Hexagonal/O/z"));
+    let (master, factor) = p.tie("Hexagonal/O/x");
+    assert_eq!(master, "Hexagonal/O/y");
+    assert!((factor - 1.0 / 3.0).abs() < 1.0e-5, "{factor}");
+    assert!(p.entry("Hexagonal/O/z").get("max").is_none());
+
+    // With the zinc it is a sum of two others.
+    let reason = refusal(&modes);
+    assert!(reason.contains("add in a value"), "{reason}");
+    let p = dropping(&modes);
+    assert!(p.is_free("Hexagonal/Zn/z") && !p.has("Hexagonal/O/z"));
+}
+
+#[test]
+fn a_codeword_that_an_amplitude_and_another_value_share_is_dropped() {
+    let modes = of_modes("A1 0.6 41.0\nA2 -0.2 0.0\n");
+    let reason = refusal(&modes);
+    assert!(reason.contains("of an amplitude"), "{reason}");
+}
+
 fn background(kind: &str, rows: &str) -> Project {
     project(&with_background(kind, rows))
 }
