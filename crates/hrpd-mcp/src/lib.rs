@@ -8,7 +8,6 @@ use hrpd_engine::State;
 use hrpd_project::Project;
 use rmcp::ServiceExt as _;
 
-mod axis;
 mod bodies;
 mod cif;
 mod curves;
@@ -27,7 +26,7 @@ pub mod view;
 
 pub use folders::Folders;
 pub use http::{Http, new_token};
-pub use pcr::{Beside, Converted, read_pcr};
+pub use pcr::{Converted, read_pcr};
 
 /// A project read from a file.
 #[derive(Debug)]

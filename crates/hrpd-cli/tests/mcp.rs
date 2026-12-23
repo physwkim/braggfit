@@ -267,6 +267,9 @@ fn a_sequence_refines_every_file_and_leaves_the_project() {
     assert_eq!(client.call("list_snapshots", json!({}))["current"], base);
     let table = std::fs::read_to_string(folder.join("table.csv")).unwrap();
     assert_eq!(table.lines().count(), 4, "{table}");
+    let beside = folder.join("table-sequence.h5");
+    assert_eq!(started["hdf5"], json!(beside.canonicalize().unwrap()));
+    assert!(std::fs::read(beside).unwrap().starts_with(b"\x89HDF"));
     client.close();
 }
 
@@ -291,5 +294,26 @@ fn a_control_file_is_imported_with_its_notes() {
     let asked = json!({ "path": cif, "name": "more", "base_revision": done["revision"] });
     let more = client.call("import_model", asked);
     assert_eq!(more["model"][0]["phases"][2]["name"], "more");
+    client.close();
+}
+
+#[test]
+fn a_control_file_of_a_list_is_imported_with_it() {
+    let folder = place("pcr-list");
+    let pcr = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrpd-pcr/tests/data/list.pcr");
+    std::fs::copy(pcr, folder.join("model.pcr")).unwrap();
+    let list = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   1   0   0   -90.0     3.0   1\n   \
+                0   1   0    90.0     3.0   2\n   0   0   2   120.0     4.0   1\n";
+    std::fs::write(folder.join("list.int"), list).unwrap();
+    let mut client = Client::new(&folder, &[]);
+    client.call(
+        "import_model",
+        json!({ "path": "model.pcr", "data": "list.int" }),
+    );
+    let all = client.call("list_parameters", json!({}));
+    let names: Vec<&str> = (all["parameters"].as_array().unwrap().iter())
+        .map(|parameter| parameter["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"Oxide/twin2"), "{names:?}");
     client.close();
 }

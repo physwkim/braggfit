@@ -1,0 +1,163 @@
+//! The units of the parameters, by their names.
+
+use hrpd_engine::{Experiment, ExtinctionModel, Member, TermSpec};
+
+use crate::axis::Axis;
+
+const DEGREE: &str = "degree";
+const DEGREE2: &str = "degree^2";
+const ANGSTROM2: &str = "angstrom^2";
+const MOMENT: &str = "bohr_magneton";
+
+/// What a parameter belongs to, and the rest of its name.
+pub(crate) enum Owner<'a> {
+    Pattern(&'a Member, &'a str),
+    /// The phase of one pattern, or of the first that has it.
+    Phase(&'a Member, &'a str, &'a str),
+}
+
+pub(crate) fn owner<'a>(experiment: &'a Experiment, name: &'a str) -> Option<Owner<'a>> {
+    let patterns = &experiment.patterns;
+    let (owner, rest) = name.split_once('/')?;
+    let alone = |member: &&Member| match &patterns[..] {
+        [_] => owner == "pattern",
+        _ => member.name == owner,
+    };
+    if let Some(member) = patterns.iter().find(alone) {
+        let mut phases = member.setup.phases.iter();
+        let own = phases.find_map(|phase| {
+            let own = rest.strip_prefix(&phase.name)?.strip_prefix('/')?;
+            Some(Owner::Phase(member, &phase.name, own))
+        });
+        return Some(own.unwrap_or(Owner::Pattern(member, rest)));
+    }
+    let member = patterns.iter().find(|member| {
+        let mut phases = member.setup.phases.iter();
+        phases.any(|phase| phase.name == owner)
+    })?;
+    Some(Owner::Phase(member, owner, rest))
+}
+
+/// Empty for a plain number, and `None` for a name that is not known here.
+#[must_use]
+pub fn unit(experiment: &Experiment, name: &str) -> Option<&'static str> {
+    match owner(experiment, name)? {
+        Owner::Pattern(member, rest) => of_pattern(rest, Axis::of(&member.setup)),
+        Owner::Phase(member, _, "extinction") => of_extinction(member, name),
+        Owner::Phase(member, _, rest) => of_phase(rest, Axis::of(&member.setup)),
+    }
+}
+
+fn of_extinction(member: &Member, name: &str) -> Option<&'static str> {
+    let mut specs = member.setup.terms.iter().filter_map(|term| term.spec());
+    specs.find_map(|spec| match spec {
+        TermSpec::Extinction { phase, model, .. } => {
+            let phase = &member.setup.phases.get(phase)?.name;
+            let sabine = model == ExtinctionModel::Sabine;
+            let own = name.ends_with(&format!("{phase}/extinction"));
+            own.then_some(if sabine { "um^2" } else { "" })
+        }
+        _ => None,
+    })
+}
+
+/// Whether `name` is `start` and then only digits, one at least.
+pub(crate) fn numbered(name: &str, start: &str) -> bool {
+    name.strip_prefix(start)
+        .is_some_and(|end| !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Widths and shifts, which a phase can have of its own.
+fn of_line(name: &str, axis: Axis) -> Option<&'static str> {
+    let is = |letters: &[&str]| {
+        letters
+            .iter()
+            .any(|letter| name == *letter || numbered(name, letter))
+    };
+    Some(match axis {
+        Axis::Angle if is(&["U", "V", "W"]) => DEGREE2,
+        Axis::Angle if is(&["X", "Y"]) => DEGREE,
+        Axis::Time => match name {
+            "sigma0" => "us^2",
+            "sigma1" => "us^2/angstrom^2",
+            "sigma2" => "us^2/angstrom^4",
+            "gamma0" => "us",
+            "gamma1" => "us/angstrom",
+            "gamma2" => "us/angstrom^2",
+            _ => return None,
+        },
+        Axis::Energy => match name {
+            "sigma0" => "keV^2",
+            "sigma1" => "keV",
+            "sigma2" | "gamma1" => "",
+            "gamma0" => "keV",
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+fn of_pattern(name: &str, axis: Axis) -> Option<&'static str> {
+    if let Some(unit) = of_line(name, axis) {
+        return Some(unit);
+    }
+    let plain = ["background/", "spectrum/", "asymmetry_", "eta", "m_"];
+    if name.starts_with("background/") && name.contains("distance") {
+        return Some("angstrom");
+    }
+    Some(match (axis, name) {
+        (Axis::Angle, "zero") => DEGREE,
+        (Axis::Angle, "displacement" | "offset_across" | "offset_along" | "radius") => "mm",
+        (Axis::Angle, "thickness") => "mm",
+        (Axis::Angle, "mu") => "1/cm",
+        (Axis::Angle, "eta_slope") => "1/degree",
+        (Axis::Time, "zero") => "us",
+        (Axis::Time, "difC") => "us/angstrom",
+        (Axis::Time, "difA") => "us/angstrom^2",
+        (Axis::Time, "difB") => "us angstrom",
+        (Axis::Energy, "zero") => "keV",
+        (Axis::Energy, "gain2") => "1/keV",
+        (Axis::Energy, "gain") => "",
+        (_, "muR" | "m" | "S_L" | "H_L" | "half_wavelength") => "",
+        _ if name == "wavelength" || numbered(name, "wavelength") => "angstrom",
+        _ if plain.iter().any(|start| name.starts_with(start)) => "",
+        _ => return None,
+    })
+}
+
+fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
+    if let Some(unit) = of_line(name, axis) {
+        return Some(unit);
+    }
+    let digits = |start: &str, count: usize| numbered(name, start) && name.len() == count + 1;
+    let Some((_, of_atom)) = name.rsplit_once('/') else {
+        return Some(match name {
+            "scale" | "kx" | "ky" | "kz" => "",
+            "a" | "b" | "c" => "angstrom",
+            "alpha" | "beta" | "gamma" => DEGREE,
+            _ if name.starts_with("extinction") => "",
+            "magnetic_shift" | "shift_cos" | "shift_sin" if axis == Axis::Angle => DEGREE,
+            _ if name.ends_with("_mixing") => "",
+            _ if digits("s", 3) => "1e-8/angstrom^4",
+            _ if name.starts_with("size_") || name.starts_with("satellite_size") => "1e-3/angstrom",
+            _ if name.starts_with("strain") && name.contains('_') => "",
+            _ if name.starts_with("strain") => "1e-4",
+            _ if name.starts_with("variance_") && axis == Axis::Angle => DEGREE2,
+            _ if name.starts_with("lorentzian_") && axis == Axis::Angle => DEGREE,
+            _ => return None,
+        });
+    };
+    let wave = of_atom.split_once('_').map_or(of_atom, |(name, _)| name);
+    let two = |letter: &str| numbered(of_atom, letter) && of_atom.len() == letter.len() + 2;
+    Some(match wave {
+        "x" | "y" | "z" | "occ" => "",
+        "uiso" => ANGSTROM2,
+        "mx" | "my" | "mz" | "ix" | "iy" | "iz" | "size" | "isize" => MOMENT,
+        "theta" | "phi" | "chi" | "itheta" | "iphi" => DEGREE,
+        _ if two("u") || two("t") => ANGSTROM2,
+        _ if two("l") => DEGREE2,
+        _ if two("s") => "angstrom degree",
+        _ if numbered(of_atom, "c") || numbered(of_atom, "s") => MOMENT,
+        _ => return None,
+    })
+}

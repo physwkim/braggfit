@@ -1,0 +1,148 @@
+//! The steps on the left, and the chosen one on the right.
+
+use egui::{Align, Button, Checkbox, Layout, Ui};
+use hrpd_engine::State;
+use hrpd_project::groups::Group;
+
+use super::desk::{Desk, colored, name};
+use super::model::{Model, Part};
+use super::parameters::{self, Parameters};
+use super::{Purpose, Request, Side};
+use crate::session::Place;
+use crate::steps::{Check, NUMBERED, Step, Turn, words};
+
+/// True if something was chosen.
+pub fn list(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    place: &Place,
+    side: &mut Side,
+    requests: &mut Vec<Request>,
+) -> bool {
+    let mut chosen = false;
+    let mut choose = |ui: &mut Ui, wanted: Side, text: &str, about: &str| {
+        let wide = egui::vec2(ui.available_width(), 24.0);
+        // Room that grows on the right keeps the text on the left.
+        let line = Button::selectable(*side == wanted, (text, egui::Atom::grow()));
+        if ui.add(line.min_size(wide)).on_hover_text(about).clicked() {
+            *side = wanted;
+            chosen = true;
+        }
+    };
+    ui.label(colored("Steps", desk.colors.muted));
+    let rows = &desk.view.rows;
+    let patterns = &desk.view.snapshot.experiment.patterns;
+    for (index, group) in NUMBERED.into_iter().chain([Group::More]).enumerate() {
+        let step = Step::of(rows, group);
+        if group == Group::More && step.rows.is_empty() {
+            continue;
+        }
+        let present = match group {
+            Group::Data => !patterns.is_empty() && desk.view.snapshot.has_data(),
+            Group::Phases => patterns.iter().any(|m| !m.setup.phases.is_empty()),
+            _ => false,
+        };
+        let layout = Layout::right_to_left(Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 26.0), layout, |ui| {
+            match &step.check {
+                Some((check, turn)) => {
+                    let mut on = *check == Check::All;
+                    let boxed = Checkbox::without_text(&mut on);
+                    let boxed = ui.add(boxed.indeterminate(*check == Check::Some));
+                    name(
+                        ui.ctx(),
+                        boxed.id,
+                        &format!("refine step {}", words(group).0),
+                    );
+                    let (word, those) = match turn {
+                        Turn::Refine(those) => ("Refines", those),
+                        Turn::Fix(those) => ("Fixes", those),
+                    };
+                    let names = those.iter().map(|index| rows[*index].name.as_str());
+                    let mut about: Vec<&str> = names.take(12).collect();
+                    if those.len() > about.len() {
+                        about.push("…");
+                    }
+                    let about = format!("{word} {}:\n{}", those.len(), about.join("\n"));
+                    if boxed.on_hover_text(about).clicked() {
+                        parameters::turn(desk, place, turn);
+                    }
+                }
+                None => {
+                    let mark = if present { "✔" } else { "" };
+                    let size = egui::vec2(ui.spacing().icon_width, 18.0);
+                    let mark = egui::Label::new(colored(mark, desk.colors.good));
+                    ui.add_sized(size, mark);
+                }
+            }
+            let mut about = match step.rows.is_empty() {
+                true => "no parameters".to_owned(),
+                false => step.count(),
+            };
+            if group != Group::More {
+                about += &format!("\nCtrl+{}", index + 1);
+            }
+            choose(ui, Side::Step(group), words(group).0, &about);
+        });
+    }
+    ui.add_space(6.0);
+    let add = ui.add_enabled(!patterns.is_empty(), Button::new("+ Phase"));
+    if add.on_hover_text("From a CIF, with its name").clicked() {
+        let name = String::new();
+        requests.push(Request::Files(Purpose::Phase { name }));
+    }
+    ui.add_space(6.0);
+    let refined = rows
+        .iter()
+        .filter(|r| matches!(r.state, State::Free { .. }));
+    let about = format!("{} of {} refined", refined.count(), rows.len());
+    choose(ui, Side::All, "All parameters", &about);
+    chosen
+}
+
+/// The parameters of a step and what else belongs to it.
+pub fn show(
+    ui: &mut Ui,
+    desk: &mut Desk<'_>,
+    place: &Place,
+    group: Group,
+    model: &mut Model,
+    pattern: usize,
+    requests: &mut Vec<Request>,
+) {
+    let snapshot = std::sync::Arc::clone(&desk.view.snapshot);
+    let Some(member) = snapshot.experiment.patterns.get(pattern) else {
+        ui.label("There is no model yet: open a project or import a PCR file.");
+        return;
+    };
+    let step = Step::of(&desk.view.rows, group);
+    let parts = Part::of(group);
+    if step.rows.is_empty() {
+        if parts.is_empty() {
+            ui.label(colored(
+                "The model has no parameter of this step.",
+                desk.colors.muted,
+            ));
+        }
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(colored(step.count(), desk.colors.muted));
+            parameters::turn_all(ui, desk, place, &step.rows, ["Refine all", "Fix all"]);
+        });
+        ui.add_space(4.0);
+        let height = match parts.is_empty() {
+            true => ui.available_height(),
+            // The rest stays in sight below a long list.
+            false => (ui.available_height() * 0.5).max(100.0),
+        };
+        let salt = words(group).0;
+        Parameters::table(ui, desk, place, &step.rows, salt, height, requests);
+    }
+    if !parts.is_empty() {
+        ui.add_space(4.0);
+        let scroll = egui::ScrollArea::vertical().id_salt(("model", words(group).0));
+        scroll.auto_shrink(false).show(ui, |ui| {
+            model.show(ui, desk, member, parts, requests);
+        });
+    }
+}

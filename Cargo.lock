@@ -1821,6 +1821,7 @@ dependencies = [
  "hrpd-engine",
  "hrpd-io",
  "hrpd-mcp",
+ "hrpd-pcr",
  "hrpd-project",
  "serde",
  "serde_json",
@@ -1861,7 +1862,6 @@ dependencies = [
  "hrpd-engine",
  "hrpd-io",
  "hrpd-mcp",
- "hrpd-pcr",
  "hrpd-project",
  "hrpd-search",
  "image",
@@ -1901,7 +1901,6 @@ dependencies = [
  "hrpd-engine",
  "hrpd-io",
  "hrpd-magnetic",
- "hrpd-pcr",
  "hrpd-project",
  "hrpd-search",
  "http-body-util",
@@ -1922,7 +1921,6 @@ dependencies = [
 name = "hrpd-pcr"
 version = "0.1.0"
 dependencies = [
- "clap",
  "hrpd-engine",
  "hrpd-io",
  "hrpd-magnetic",
@@ -1941,9 +1939,11 @@ dependencies = [
  "hrpd-engine",
  "hrpd-io",
  "hrpd-magnetic",
+ "hrpd-pcr",
  "hrpd-search",
  "phasesmith-crystallography",
  "phasesmith-io",
+ "rust-hdf5",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

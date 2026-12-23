@@ -262,7 +262,8 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 | `get_result` | R 값, 변수와 오차, 큰 상관, 수렴 여부, 잔차가 큰 구간 |
 | `geometry` | 거리와 각도, 오차. 그대로 구속 조건으로 쓸 수 있음 |
 | `plot` | 지정한 각도 범위의 그림(PNG) |
-| `list_snapshots`, `compare`, `revert` | 기록 조회, 비교, 되돌리기 |
+| `list_snapshots`, `compare`, `revert` | 기록 조회, 비교, 고른 상태로 되돌리기 |
+| `undo`, `redo` | 한 번의 호출이 한 변경 전체를 되돌리기와 다시 하기 |
 | `run_sequence` | 여러 데이터 순차 정련 |
 | `search`, `take_solution` | 구조 탐색 시작(진행과 해는 `job_status`), 찾은 해를 모델로 |
 | `export` | CIF, xye, 보고서 |

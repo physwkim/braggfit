@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use hrpd_pcr::{Background, Data, Input, Issue, IssueKind, Options, Pattern, Pcr, convert_with};
+use hrpd_pcr::Pcr;
+use hrpd_project::control::{self, Beside, Options};
 
 /// Reads FullProf control files (PCR) and converts them.
 #[derive(Parser)]
@@ -81,59 +82,6 @@ fn main() -> ExitCode {
     }
 }
 
-fn read(path: &Path) -> Result<String, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
-}
-
-fn input(
-    pattern: &Pattern,
-    phases: usize,
-    pcr: &Path,
-    data: Option<&Path>,
-) -> Result<Input, String> {
-    let named = |path: &Path, parsed: Result<Data, Issue>| {
-        parsed.map_err(|issue| format!("{}: {issue}", path.display()))
-    };
-    let mut input = Input::default();
-    if pattern.list.is_some() {
-        input.list = data.map(read).transpose()?;
-    } else if let Some(data) = data {
-        let format = pattern.output.item.ins;
-        input.data = Some(named(data, Data::parse(&read(data)?, format))?);
-    }
-    if let Some(name) = &pattern.resolution {
-        let path = pcr.with_file_name(&name.item);
-        if path.is_file() {
-            input.resolution = Some(read(&path)?);
-        }
-    }
-    if let Background::File(_) | Background::Filter(_) = pattern.background {
-        let places = [Some(pcr), data].into_iter().flatten();
-        let path = places
-            .map(|p| p.with_extension("bac"))
-            .find(|p| p.is_file());
-        if let Some(path) = path {
-            input.background = Some(named(&path, Data::parse_background(&read(&path)?))?);
-        }
-    }
-    let shapes = [pcr.with_extension("shp"), pcr.with_file_name("global.shp")];
-    if let Some(path) = shapes.iter().find(|path| path.is_file()) {
-        input.profile = Some(read(path)?);
-    }
-    let stem = pcr.file_stem().unwrap_or_default().to_string_lossy();
-    for number in 1..=phases {
-        let names = [stem.as_ref(), "hkl", "HKL"].map(|name| format!("{name}{number}.hkl"));
-        let mut paths = names.iter().map(|name| pcr.with_file_name(name));
-        if let Some(path) = paths.find(|path| path.is_file()) {
-            input.intensities.insert(number, read(&path)?);
-        }
-    }
-    Ok(input)
-}
-
 fn write_project(
     path: &Path,
     data: &[PathBuf],
@@ -141,43 +89,12 @@ fn write_project(
     out: &Path,
     options: &Options,
 ) -> Result<(), String> {
-    let name = path.display();
-    let listed = |issues: &[Issue]| {
-        let lines = issues.iter().map(|issue| {
-            let remedy = match issue.kind {
-                IssueKind::FormFactorTableMissing => "; give it with --magnetic-form-factors",
-                IssueKind::FormFactorTableUnfit => ", given with --magnetic-form-factors",
-                IssueKind::Other => "",
-            };
-            format!("{name}: {issue}{remedy}")
-        });
-        lines.collect::<Vec<_>>().join("\n")
+    let beside = Beside {
+        data,
+        magnetic_form_factors: form_factors,
+        table_with: "--magnetic-form-factors",
     };
-    let reading = Pcr::parse(&read(path)?).map_err(|issue| listed(&[issue]))?;
-    let chosen = (options.patterns(&reading.pcr)).map_err(|issue| listed(&[issue]))?;
-    if data.len() > chosen.len() {
-        let (files, patterns) = (data.len(), chosen.len());
-        return Err(format!(
-            "{name}: {files} data files for {patterns} patterns"
-        ));
-    }
-    let inputs = chosen.iter().enumerate().map(|(place, &index)| {
-        let data = data.get(place).map(PathBuf::as_path);
-        input(
-            &reading.pcr.patterns[index],
-            reading.pcr.phases.len(),
-            path,
-            data,
-        )
-    });
-    let mut inputs = inputs.collect::<Result<Vec<_>, _>>()?;
-    if let Some(path) = form_factors {
-        let table = read(path)?;
-        for input in &mut inputs {
-            input.magnetic_form_factors = Some(table.clone());
-        }
-    }
-    let done = convert_with(&reading.pcr, &inputs, options).map_err(|issues| listed(&issues))?;
+    let done = control::convert(path, &path.display().to_string(), beside, options)?;
     let write = |file: &Path, text: &str| {
         std::fs::write(file, text).map_err(|error| format!("{}: {error}", file.display()))
     };
@@ -185,9 +102,8 @@ fn write_project(
     for (file, text) in &done.files {
         write(&out.join(file), text)?;
     }
-    let notes = [reading.remarks, done.notes].concat();
-    if !notes.is_empty() {
-        println!("{}", listed(&notes));
+    if !done.notes.is_empty() {
+        println!("{}", done.notes.join("\n"));
     }
     Ok(())
 }

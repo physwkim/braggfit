@@ -4,6 +4,7 @@ mod absorption;
 mod anomalous;
 mod axial;
 mod background;
+mod bragg;
 mod displacement;
 mod energy;
 mod experiment;
@@ -49,6 +50,7 @@ pub use anomalous::Anomalous;
 pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
 };
+pub use bragg::{Observed, Reflection, observed_intensities};
 pub use energy::{
     EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,
 };

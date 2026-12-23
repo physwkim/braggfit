@@ -4,8 +4,8 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
-use crate::axis::Axis;
 use crate::curves::{MarkRow, Scattering};
+use hrpd_project::axis::Axis;
 
 const INK: [u8; 3] = [0x19, 0x19, 0x19];
 const SECOND_INK: [u8; 3] = [0x66, 0x66, 0x66];

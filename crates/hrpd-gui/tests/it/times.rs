@@ -1,7 +1,6 @@
 //! A pattern of times of flight.
 
 use hrpd_engine::{BeamAbsorption, PulseShape, Sampling, TimeOfFlight};
-use hrpd_gui::window::Tab;
 
 use crate::common::{folder, project, save, times};
 use crate::screen::{SIZES, Screen};
@@ -35,7 +34,7 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
         assert!(nearest.ends_with(" µs"), "{readout}");
         screen.picture("times");
 
-        screen.click("Model");
+        screen.click("1 Data");
         assert!(screen.sees("2100 points, time 8000 to "));
         for gone in ["wavelengths", "radius (mm)", "axial divergence", "widths"] {
             assert!(!screen.sees(gone), "{gone}");
@@ -62,6 +61,7 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
         let data = &setup.data.two_theta;
         assert_eq!(nodes, [data[0], data[data.len() - 1]]);
         screen.settle();
+        screen.click("1 Data");
         assert!(screen.sees("excluded (µs)"));
         of_times(&screen);
         screen.picture("times-background");
@@ -77,18 +77,18 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
         screen.reach("Parameters of g");
         of_times(&screen);
 
-        screen.click("Parameters");
+        screen.click("All parameters");
         screen.reach("refine g/scale");
         screen.click("refine g/scale");
         screen.click("Refine");
         screen.settle();
-        screen.harness.state_mut().tab = Tab::Result;
-        screen.until("result", |s| s.sees("Where the misfit is"));
+        screen.drawer("Result");
+        screen.until("result", |s| s.sees("Worst regions"));
         screen.settle();
         assert!(screen.sees(" µs"));
         of_times(&screen);
         screen.picture("times-result");
-        screen.click("History");
+        screen.drawer("History");
         assert!(screen.sees("pattern is in bins of width 4"));
         of_times(&screen);
     }
@@ -104,7 +104,7 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
     std::fs::write(folder.join("times.xy"), lines).unwrap();
     for size in SIZES {
         let mut screen = Screen::opened("times-loaded", &path, size);
-        screen.click("Model");
+        screen.click("1 Data");
         screen.reach("Load data…");
         screen.pick(&folder.join("times.xy"));
         screen.click("Load data…");
@@ -161,7 +161,7 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
         screen.picture("times-absorption");
         screen.reach("Load data…");
         screen.picture("times-loaded");
-        screen.click("History");
+        screen.drawer("History");
         assert!(screen.sees("times of flight of pattern from "));
     }
 }

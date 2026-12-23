@@ -188,6 +188,7 @@ fn every_command_has_a_widget() {
 
     let mut screen = Screen::opened("every", &path, SIZES[1]);
     let mut reached: BTreeSet<String> = ["open", "calculate"].map(str::to_owned).into();
+    screen.click("All parameters");
     assert!(screen.sees("g/a"));
     reached.insert("show".into());
 
@@ -200,13 +201,17 @@ fn every_command_has_a_widget() {
         "Share the value of the others again",
     );
 
-    screen.click("History");
+    screen.drawer("History");
     reached.insert("history".into());
     changes(&mut screen, "revert", |s| {
         s.click("snapshot 1");
         s.click("Go back to it");
     });
-    screen.click("Parameters");
+    for (button, command) in [("Undo", "undo"), ("Redo", "redo")] {
+        changes(&mut screen, command, |s| s.click(button));
+        reached.insert(command.into());
+    }
+    screen.click("All parameters");
     changes(&mut screen, "state", |s| {
         s.enter("filter", "g/a");
         s.click("refine g/a");
@@ -220,7 +225,7 @@ fn every_command_has_a_widget() {
     });
     reached.insert("refine".into());
 
-    screen.click("Sequence");
+    screen.drawer("Series");
     screen.picks.lock().unwrap().push(vec![data.clone(); 500]);
     screen.click("Choose files…");
     screen.until("files", |s| s.sees("500 chosen"));
@@ -251,7 +256,7 @@ fn every_command_has_a_widget() {
         s.click("Take over solution 1");
     });
 
-    screen.click("Model");
+    screen.click("1 Data");
     enters(&mut screen, "weight first: weight", "2");
     enters(&mut screen, "most iterations first: iterations", "3");
     enters(&mut screen, "polarization first: polarization", "0.9");
@@ -346,7 +351,7 @@ fn every_command_has_a_widget() {
         }
     }
 
-    let copy = folder.join("copy.json");
+    let copy = folder.join("copy.h5");
     screen.pick(&copy);
     screen.click("Save as…");
     screen.until("file", |s| !s.session().unsaved());
@@ -378,7 +383,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     let data = folder.join("made.xy");
     std::fs::write(&data, "10 5\n80 5\n").unwrap();
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
-    screen.click("Model");
+    screen.click("1 Data");
     enters(&mut screen, "another line first: line", "1.0025, 0.5");
     chooses(&mut screen, "radiation first: radiation", "neutrons");
     magnetic(&mut screen);
@@ -448,7 +453,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     loads(&mut screen, "Choose the times…", &file);
     note(&screen);
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
-    screen.click("Model");
+    screen.click("1 Data");
     let lines = (0..600).map(|i| format!("{:.2} 5\n", 20.0 + 0.1 * f64::from(i)));
     let file = folder.join("energies.xy");
     std::fs::write(&file, lines.collect::<String>()).unwrap();
@@ -457,7 +462,7 @@ fn every_correction_shape_and_background_has_a_widget() {
     let file = folder.join("list.txt");
     std::fs::write(&file, "1 0 0 25 1\n0 1 0 36 2\n").unwrap();
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
-    screen.click("Model");
+    screen.click("1 Data");
     load_list(&mut screen, "columns h k l F² σ", None, &file);
     note(&screen);
     assert_eq!(
@@ -475,7 +480,7 @@ fn a_body_a_curve_and_distances_are_shown() {
     for size in SIZES {
         let folder = folder("atoms");
         let mut screen = Screen::opened("atoms", &saved(&folder), size);
-        screen.click("Model");
+        screen.click("1 Data");
         let curve = "scattering curve first/g: scattering";
         enters(&mut screen, curve, CURVE);
         let snapshot = std::sync::Arc::clone(&screen.session().view().snapshot);
@@ -528,7 +533,7 @@ fn a_body_a_curve_and_distances_are_shown() {
             s.reach("Remove curve of O1 in g");
             s.click("Remove curve of O1 in g");
         });
-        screen.click("History");
+        screen.drawer("History");
         assert!(screen.sees("no scattering curves for g in first"));
         screen.settle();
         screen.picture("history-atoms");
@@ -540,7 +545,7 @@ fn a_phase_takes_anomalous_scattering_widths_and_a_particle_size() {
     for size in SIZES {
         let folder = folder("phase");
         let mut screen = Screen::opened("phase", &saved(&folder), size);
-        screen.click("Model");
+        screen.click("1 Data");
         let phase = |screen: &Screen| {
             let snapshot = &screen.session().view().snapshot;
             snapshot.experiment.patterns[0].setup.phases[0].clone()
@@ -587,7 +592,7 @@ fn a_phase_takes_anomalous_scattering_widths_and_a_particle_size() {
         chooses(&mut screen, "radiation first: radiation", "neutrons");
         enters(&mut screen, PARTICLES, "");
         assert_eq!(phase(&screen).particle_um, None);
-        screen.click("History");
+        screen.drawer("History");
         for words in [
             "f′ and f″ for Pb1 of g in first, the others from the table",
             "own widths for g in first",
@@ -603,7 +608,7 @@ fn a_length_with_an_imaginary_part_is_given_and_taken_back() {
     for size in SIZES {
         let folder = folder("lengths");
         let mut screen = Screen::opened("lengths", &saved(&folder), size);
-        screen.click("Model");
+        screen.click("1 Data");
         chooses(&mut screen, "radiation first: radiation", "neutrons");
         enters(&mut screen, LENGTH, "Pb1: 9.4");
         enters(&mut screen, LENGTH, "O1: 5.8 - 1.25i");
@@ -630,7 +635,7 @@ fn a_length_with_an_imaginary_part_is_given_and_taken_back() {
             s.click("Remove length of O1 in g");
         });
         assert_eq!(lengths(&screen), [("Pb1".to_owned(), 9.4.into())].into());
-        screen.click("History");
+        screen.drawer("History");
         assert!(screen.sees("scattering lengths for O1, Pb1 of g in first"));
     }
 }

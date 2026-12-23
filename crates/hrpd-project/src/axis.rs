@@ -298,7 +298,7 @@ impl Places {
     }
 
     /// The smallest and the largest spacing with a reflection between two places, and a bit more.
-    pub(crate) fn spacings(&self, [from, to]: [f64; 2]) -> Result<[f64; 2], String> {
+    pub fn spacings(&self, [from, to]: [f64; 2]) -> Result<[f64; 2], String> {
         let (low, high) = match self {
             Self::Angle { .. } => {
                 let from = (from - MARGIN[0]).max(0.1);

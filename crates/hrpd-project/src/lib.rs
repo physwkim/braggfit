@@ -2,16 +2,24 @@
 //! which [`Project::execute`] carries out; each change adds an immutable [`Snapshot`] to the
 //! history.
 
+pub mod axis;
+mod container;
+pub mod control;
 mod cut;
 mod file;
 pub mod forms;
+pub mod groups;
 mod guard;
 mod job;
 pub mod magnetic;
 pub mod moments;
+mod nexus;
 pub mod numbers;
+mod results;
 pub mod search;
 mod sequence;
+pub mod steps;
+pub mod units;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use cut::Cuts;
 
-pub use file::VERSION;
+pub use file::{VERSION, is_project};
 pub use guard::{Panicked, guarded};
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
@@ -48,6 +56,8 @@ pub struct Snapshot {
     pub revision: u64,
     pub author: Author,
     pub origin: Origin,
+    /// Made by the same call as the one before it, so that both are one step to undo.
+    pub same_step: bool,
     /// What the engine is given: the data here are without the points of [`Self::excluded`].
     pub experiment: Arc<Experiment>,
     /// Private, so that the regions and the data in [`Self::experiment`] cannot disagree.
@@ -169,6 +179,14 @@ pub enum Origin {
     /// By [`Project::import`].
     Imported {
         from: PathBuf,
+    },
+    /// By [`Command::Undo`], back to the state of the snapshot `revision`. Since version 23 of the
+    /// project file, like the next one.
+    Undone {
+        revision: u64,
+    },
+    Redone {
+        revision: u64,
     },
 }
 
@@ -451,6 +469,11 @@ pub enum Command {
     Restore {
         revision: u64,
     },
+    /// Takes back the last step, whoever made it: everything that one call of [`Project::change`]
+    /// changed, a refinement or an import. Again and again it goes back to the start.
+    Undo,
+    /// Brings back what [`Command::Undo`] took back, unless something else was changed since.
+    Redo,
     /// The current snapshot, or an earlier one.
     Show {
         revision: Option<u64>,
@@ -652,9 +675,16 @@ impl Owned {
         found.cloned().ok_or(ProjectError::NoRevision(revision))
     }
 
-    fn commit(&mut self, mut next: Snapshot) -> Arc<Snapshot> {
-        next.revision = self.current().revision + 1;
-        self.history.push(Arc::new(next));
+    fn commit(&mut self, next: Snapshot) -> Arc<Snapshot> {
+        self.commit_step(vec![next])
+    }
+
+    fn commit_step(&mut self, made: Vec<Snapshot>) -> Arc<Snapshot> {
+        for (index, mut next) in made.into_iter().enumerate() {
+            next.revision = self.current().revision + 1;
+            next.same_step = index > 0;
+            self.history.push(Arc::new(next));
+        }
         self.tell();
         Arc::clone(self.current())
     }
@@ -724,6 +754,7 @@ impl Project {
             revision: 0,
             author: Author::default(),
             origin: Origin::Start,
+            same_step: false,
             experiment: Arc::new(experiment),
             cuts: Arc::new(cuts),
             params,
@@ -859,6 +890,8 @@ impl Project {
             | Command::SetBodies(_)
             | Command::TakeSolution(_)
             | Command::Restore { .. } => self.change(caller, vec![command]).map(Reply::Snapshot),
+            Command::Undo => self.step(caller, false).map(Reply::Snapshot),
+            Command::Redo => self.step(caller, true).map(Reply::Snapshot),
             Command::Show { revision } => self.owned().at(revision).map(Reply::Snapshot),
             Command::History => Ok(Reply::History(self.owned().history.clone())),
             Command::Calculate { revision } => {
@@ -897,7 +930,14 @@ impl Project {
                 let history = self.owned().history.clone();
                 let current = &history[history.len() - 1];
                 current.need_data("a project file")?;
-                file::write(&path, &history)?;
+                let fit = self
+                    .refinement_of(current.revision)
+                    .map(|job| job.status().end);
+                let outcome = match &fit {
+                    Some(Some(End::Refined { outcome, .. })) => Some(&**outcome),
+                    _ => None,
+                };
+                file::write(&path, &history, outcome)?;
                 let mut owned = self.owned();
                 // Another project may have come in its place meanwhile.
                 if owned.history.iter().any(|s| Arc::ptr_eq(s, current)) {
@@ -993,8 +1033,8 @@ impl Project {
         Ok(Reply::Started(job))
     }
 
-    /// Every command or, if one is refused, none; each accepted one adds its own snapshot. They
-    /// have to be changes of the current snapshot.
+    /// Every command or, if one is refused, none; each accepted one adds its own snapshot, and all
+    /// of them are one step for [`Command::Undo`]. They have to be changes of the current snapshot.
     pub fn change(
         &self,
         caller: Caller,
@@ -1028,10 +1068,26 @@ impl Project {
             next.origin = Origin::Changed(change.command);
             made.push(next);
         }
-        for next in made {
-            owned.commit(next);
-        }
-        Ok(Arc::clone(owned.current()))
+        Ok(owned.commit_step(made))
+    }
+
+    fn step(&self, caller: Caller, forward: bool) -> Result<Arc<Snapshot>, ProjectError> {
+        let mut owned = self.owned_by(caller)?;
+        owned.changeable()?;
+        let steps = steps::steps(&owned.history);
+        let (to, name) = match forward {
+            true => (steps.redo, "redo"),
+            false => (steps.undo, "undo"),
+        };
+        let revision =
+            to.ok_or_else(|| ProjectError::Refused(format!("there is nothing to {name}")))?;
+        let mut next = (*owned.at(Some(revision))?).clone();
+        next.author = caller.author;
+        next.origin = match forward {
+            true => Origin::Redone { revision },
+            false => Origin::Undone { revision },
+        };
+        Ok(owned.commit(next))
     }
 }
 

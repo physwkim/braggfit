@@ -1,0 +1,55 @@
+//! The program `hrpd-pcr`.
+
+use std::path::Path;
+use std::process::Command;
+
+const LIST: &str = include_str!("../../hrpd-pcr/tests/data/list.pcr");
+/// Made up.
+const LINES: &str = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   1   0   0   -90.0     3.0   1\n   \
+                     0   1   0    90.0     3.0   2\n   0   0   2   120.0     4.0   1\n";
+const MOMENTS: &str = include_str!("../../hrpd-pcr/tests/data/magnetic.pcr");
+
+#[test]
+fn the_program_names_its_option_for_the_table() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("table-option");
+    std::fs::create_dir_all(&folder).unwrap();
+    let [pcr, table, out] = ["a.pcr", "table.json", "out"].map(|name| folder.join(name));
+    std::fs::write(&pcr, MOMENTS).unwrap();
+    std::fs::write(&table, "{}").unwrap();
+    let said = |with_table: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd-pcr"));
+        command.arg("convert").arg(&pcr).arg("--out").arg(&out);
+        if with_table {
+            command.arg("--magnetic-form-factors").arg(&table);
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(said(false).contains("give it with --magnetic-form-factors"));
+    assert!(said(true).contains("given with --magnetic-form-factors"));
+}
+
+#[test]
+fn a_list_of_intensities_is_converted() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pcr-list");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.pcr"), LIST).unwrap();
+    std::fs::write(folder.join("a.int"), LINES).unwrap();
+    let run = |data: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hrpd-pcr"));
+        command.current_dir(&folder);
+        command.args(["convert", "a.pcr", "--out", "out"]);
+        command.args(data).output().unwrap()
+    };
+    let refused = run(&[]);
+    assert!(!refused.status.success());
+    let reason = String::from_utf8(refused.stderr).unwrap();
+    assert!(reason.contains("is missing"), "{reason}");
+    let done = run(&["--data", "a.int"]);
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{said}");
+    let input = hrpd_cli::open(&folder.join("out/project.toml"));
+    assert!(input.is_ok());
+}

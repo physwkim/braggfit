@@ -138,23 +138,12 @@ impl Solved {
     pub(crate) fn instead(&self, history: &[&Snapshot], current: &Snapshot) -> Snapshot {
         let phases = self.phases();
         let mut brought: Vec<&Restraint> = Vec::new();
-        let mut at = history.len().saturating_sub(1);
-        while at > 0 {
-            let before = history[at - 1];
-            at = match &history[at].origin {
-                Origin::Changed(Command::Restore { revision }) => {
-                    match history[..at].iter().position(|s| s.revision == *revision) {
-                        Some(back) => back,
-                        None => break,
-                    }
-                }
-                Origin::Changed(Command::TakeSolution(_)) => {
-                    let new = history[at].experiment.restraints.iter();
-                    brought.extend(new.filter(|r| !before.experiment.restraints.contains(r)));
-                    at - 1
-                }
-                _ => at - 1,
-            };
+        let line = crate::steps::lineage(history);
+        for (made, before) in line.iter().zip(line.iter().skip(1)) {
+            if let Origin::Changed(Command::TakeSolution(_)) = &made.origin {
+                let new = made.experiment.restraints.iter();
+                brought.extend(new.filter(|r| !before.experiment.restraints.contains(r)));
+            }
         }
         let gone = |restraint: &Restraint| {
             matches!(&restraint.quantity, Quantity::Distance { phase, .. }

@@ -17,12 +17,19 @@ pub struct History {
 
 impl History {
     pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        ui.columns(2, |columns| {
+            self.list(&mut columns[0], desk);
+            self.compare(&mut columns[1], desk);
+        });
+    }
+
+    fn list(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
         let current = desk.view.snapshot.revision;
         let known = |revision: &u64| desk.view.at(*revision).is_some();
         self.chosen = self.chosen.filter(known);
         self.against = self.against.filter(known);
         let chosen = self.chosen.unwrap_or(current);
-        let height = (ui.available_height() * 0.5).max(120.0);
+        let height = ui.available_height() - 28.0;
         TableBuilder::new(ui)
             .id_salt("history")
             .striped(true)
@@ -37,7 +44,7 @@ impl History {
             .column(Column::exact(58.0))
             .column(Column::exact(58.0))
             .header(20.0, |mut header| {
-                for text in ["", "by", "what", "Rwp %", "χ²"] {
+                for text in ["", "by", "what", "Rwp %", "Chi2"] {
                     header.col(|ui| {
                         ui.label(colored(text, desk.colors.muted));
                     });
@@ -71,12 +78,16 @@ impl History {
                         let selected = line.revision == chosen;
                         WidgetInfo::selected(Role::Row, true, selected, label)
                     });
-                    if response.on_hover_text(&line.what).clicked() {
+                    if response.on_hover_text(&line.all).clicked() {
                         self.chosen = (line.revision != current).then_some(line.revision);
                     }
                 });
             });
-        ui.add_space(6.0);
+    }
+
+    fn compare(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+        let current = desk.view.snapshot.revision;
+        let chosen = self.chosen.unwrap_or(current);
         ui.horizontal(|ui| {
             ui.strong(format!("Snapshot {chosen}"));
             if ui.button("Show its curves").clicked() {

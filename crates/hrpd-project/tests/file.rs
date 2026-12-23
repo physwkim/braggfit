@@ -39,6 +39,15 @@ fn history(project: &Project) -> Vec<Arc<Snapshot>> {
     }
 }
 
+/// That the project in the JSON file `path` is the same after a way through an HDF5 file.
+fn survives_hdf5(path: &Path) {
+    let [binary, again] = ["h5", "again.json"].map(|end| path.with_extension(end));
+    save(&Project::open(path).unwrap(), &binary).unwrap();
+    save(&Project::open(&binary).unwrap(), &again).unwrap();
+    let [before, after] = [path, &*again].map(|path| std::fs::read(path).unwrap());
+    assert!(before == after, "{}", path.display());
+}
+
 const LAW: &str = "Made up\n0.02 -0.01 0.01 0.01 0.02 0\n0.02 -0.01 0.02 0.01 0.02 0\n";
 
 /// Two patterns with everything a file has to hold away from its default.
@@ -550,6 +559,7 @@ fn a_rigid_body_and_its_fit_survive() {
     assert_eq!(value("g/so/x"), value("g/S1/x"));
 
     save(&project, &path).unwrap();
+    survives_hdf5(&path);
     let opened = Project::open(&path).unwrap().snapshot();
     assert_eq!(opened.experiment.bodies, fitted.experiment.bodies);
     assert_eq!(opened.params, fitted.params);
@@ -642,6 +652,7 @@ fn restraints_and_what_a_fit_says_of_them_survive() {
     assert!(!found.is_empty() && found.iter().all(|f| f.esd.is_some()));
 
     save(&project, &path).unwrap();
+    survives_hdf5(&path);
     let opened = Project::open(&path).unwrap();
     assert_eq!(opened.snapshot().fit, fitted.fit);
     let restraints = |project: &Project| project.snapshot().experiment.restraints.clone();
@@ -670,6 +681,7 @@ fn a_reloaded_project_is_the_same_and_refines_the_same() {
     };
     project.execute(scale(1.7)).unwrap();
     save(&project, &path).unwrap();
+    survives_hdf5(&path);
     let opened = Project::open(&path).unwrap();
     for (a, b) in history(&project).iter().zip(&history(&opened)) {
         assert_eq!(a.params, b.params);
@@ -693,10 +705,11 @@ fn a_reloaded_project_is_the_same_and_refines_the_same() {
 #[test]
 fn everything_in_a_project_survives() {
     let directory = directory("everything");
-    let (first, second) = (directory.join("1.json"), directory.join("2.json"));
+    let [binary, first, second] = ["p.h5", "1.json", "2.json"].map(|name| directory.join(name));
     let project = everything();
+    save(&project, &binary).unwrap();
+    let opened = Project::open(&binary).unwrap();
     save(&project, &first).unwrap();
-    let opened = Project::open(&first).unwrap();
     save(&opened, &second).unwrap();
     assert_eq!(
         std::fs::read(&first).unwrap(),
@@ -771,6 +784,7 @@ fn a_bank_of_times_survives() {
             .unwrap();
         let path = directory.join("p.json");
         save(&project, &path).unwrap();
+        survives_hdf5(&path);
         let opened = Project::open(&path).unwrap();
         let setup = &opened.snapshot().experiment.patterns[0].setup;
         assert_eq!(setup.terms[0].spec().as_ref(), Some(bank));
@@ -787,7 +801,7 @@ fn can_still_be_read(version: u32) {
     let kept =
         Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/data/version-{version}.json"));
     let opened = Project::open(&kept).unwrap();
-    let again = directory(&format!("kept-{version}")).join("again.json");
+    let again = directory(&format!("kept-{version}")).join("p.json");
     save(&opened, &again).unwrap();
     let [old, new] = [&kept, &again].map(|path| std::fs::read_to_string(path).unwrap());
     let numbered = |number| format!("\"format_version\":{number},");
@@ -834,6 +848,7 @@ versions! {
     version_20 20
     version_21 21
     version_22 22
+    version_23 23
 }
 
 #[test]
@@ -881,11 +896,17 @@ fn other_files_are_refused_and_change_nothing() {
 
 #[test]
 fn a_save_that_fails_keeps_the_old_file() {
+    for name in ["p.json", "p.h5"] {
+        a_failed_save_keeps(name);
+    }
+}
+
+fn a_failed_save_keeps(name: &str) {
     let directory = directory("failed-save");
-    let path = directory.join("p.json");
+    let path = directory.join(name);
     save(&project(50), &path).unwrap();
     let old = std::fs::read(&path).unwrap();
-    // JSON has no infinity.
+    // Neither kind of file takes an infinity.
     let mut bad = setup(50);
     bad.lines[0].weight = f64::INFINITY;
     let refused = Project::new(bad).and_then(|project| save(&project, &path));
@@ -910,17 +931,25 @@ fn saves_until_it_is_killed() {
 }
 
 #[test]
-fn a_killed_save_leaves_a_whole_file() {
-    let path = directory("killed").join("p.json");
+fn a_killed_save_leaves_a_whole_json_file() {
+    a_killed_save_leaves(&directory("killed-json").join("p.json"));
+}
+
+#[test]
+fn a_killed_save_leaves_a_whole_hdf5_file() {
+    a_killed_save_leaves(&directory("killed-hdf5").join("p.h5"));
+}
+
+fn a_killed_save_leaves(path: &Path) {
     let whole = [project(50), project(40)].map(|project| {
-        save(&project, &path).unwrap();
-        std::fs::read(&path).unwrap()
+        save(&project, path).unwrap();
+        std::fs::read(path).unwrap()
     });
     assert_ne!(whole[0], whole[1]);
     for round in 0..20 {
         let mut child = Process::new(std::env::current_exe().unwrap())
             .args(["--exact", "saves_until_it_is_killed", "--nocapture"])
-            .env(TARGET, &path)
+            .env(TARGET, path)
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -929,8 +958,8 @@ fn a_killed_save_leaves_a_whole_file() {
         std::thread::sleep(Duration::from_millis(3 * round));
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(whole.contains(&std::fs::read(&path).unwrap()), "{round}");
-        Project::open(&path).unwrap();
+        assert!(whole.contains(&std::fs::read(path).unwrap()), "{round}");
+        Project::open(path).unwrap();
     }
 }
 
@@ -984,6 +1013,7 @@ fn the_angles_of_a_moment_survive() {
         .unwrap();
     let path = directory.join("p.json");
     save(&project, &path).unwrap();
+    survives_hdf5(&path);
     let opened = Project::open(&path).unwrap();
     let (before, after) = (project.snapshot(), opened.snapshot());
     assert_eq!(before.params, after.params);
@@ -1021,6 +1051,7 @@ fn a_correlated_strain_survives() {
     set("g/strain1_3", -0.7).unwrap();
     let path = directory.join("p.json");
     save(&project, &path).unwrap();
+    survives_hdf5(&path);
     let opened = Project::open(&path).unwrap();
     let (before, after) = (project.snapshot(), opened.snapshot());
     let terms = &after.experiment.patterns[0].setup.terms;

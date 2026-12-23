@@ -21,7 +21,7 @@ pub struct Args {
     runs: Option<usize>,
     #[arg(long)]
     seed: Option<u64>,
-    /// Save the project with a solution taken over. Its positions stay fixed.
+    /// Save the project (.h5 or .json) with a solution taken over. Its positions stay fixed.
     #[arg(long)]
     save: Option<PathBuf>,
     /// Number of that solution in the list.
@@ -45,7 +45,7 @@ fn begin(args: &Args) -> Result<(Option<Input>, Project, Search), Error> {
         search.options.seed = args.seed.unwrap_or(search.options.seed);
         Ok(search)
     };
-    if (args.input.extension()).is_none_or(|extension| extension != "json") {
+    if !hrpd_project::is_project(&args.input) {
         let search = settings(Input::read(&args.input)?.search)?;
         let (input, project) = open_to_search(&args.input, Some(&search))?;
         return Ok((Some(input), project, search));

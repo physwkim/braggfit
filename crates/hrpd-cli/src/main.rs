@@ -94,7 +94,8 @@ struct Refine {
     /// Export the observed data and weights used.
     #[arg(long)]
     data: Option<PathBuf>,
-    /// Save the project and its history. A .json file is accepted wherever an input is.
+    /// Save the project and its history, as an input for every command: .json, or .h5, in which any
+    /// HDF5 reader finds the results too.
     #[arg(long)]
     save: Option<PathBuf>,
 }
@@ -112,7 +113,7 @@ struct Files {
     /// Le Bail extraction instead of Rietveld refinement.
     #[arg(long)]
     lebail: bool,
-    /// CSV file with a line for each file.
+    /// CSV file with a line for each file, and NAME-sequence.h5 with the same beside it.
     #[arg(long)]
     table: Option<PathBuf>,
 }

@@ -432,15 +432,7 @@ fn partition(setup: &Setup, model: &Model, params: &Params) -> Result<Vec<f64>, 
             }
         }
         for (column, intensity) in shapes.reflections.iter().zip(&mut intensities) {
-            let (mut shared, mut area) = (0.0, 0.0);
-            for (i, v) in column.values.iter().enumerate() {
-                let sample = column.start + i;
-                if calculated[sample] > 0.0 {
-                    shared += v * net[sample] / calculated[sample];
-                }
-                area += v;
-            }
-            *intensity *= if area > 0.0 { shared / area } else { 0.0 };
+            *intensity *= Model::share(column, &net, &calculated).unwrap_or(0.0);
         }
     }
     Ok(intensities)

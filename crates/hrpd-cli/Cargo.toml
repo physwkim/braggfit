@@ -9,6 +9,7 @@ license.workspace = true
 hrpd-io.workspace = true
 hrpd-engine.workspace = true
 hrpd-mcp = { path = "../hrpd-mcp" }
+hrpd-pcr = { path = "../hrpd-pcr" }
 hrpd-project.workspace = true
 clap.workspace = true
 serde.workspace = true
@@ -18,3 +19,7 @@ toml.workspace = true
 [[bin]]
 name = "hrpd"
 path = "src/main.rs"
+
+[[bin]]
+name = "hrpd-pcr"
+path = "src/bin/hrpd-pcr.rs"

@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use hrpd_engine::{Experiment, Found, Member, Params, State};
 use hrpd_mcp::view::{self, Judged};
-use hrpd_mcp::{Beside, Folders, Http, Reader, Server};
+use hrpd_mcp::{Folders, Http, Reader, Server};
+use hrpd_project::control::{Beside, Options};
+use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search, Sequence,
     Snapshot, guarded,
@@ -42,6 +44,8 @@ pub enum Action {
     Geometry {
         reach: f64,
     },
+    Undo,
+    Redo,
     Refine(Method),
     /// Frees parameters and refines.
     Stage(Vec<(String, State)>, Method),
@@ -59,7 +63,7 @@ pub struct Pcr {
     pub path: PathBuf,
     pub data: Option<PathBuf>,
     pub magnetic_form_factors: Option<PathBuf>,
-    pub options: hrpd_pcr::Options,
+    pub options: Options,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +116,10 @@ pub struct View {
 impl View {
     pub fn running(&self) -> Option<&JobStatus> {
         self.job.as_ref().filter(|job| job.end.is_none())
+    }
+
+    pub fn steps(&self) -> Steps {
+        steps(&self.history)
     }
 
     pub fn at(&self, revision: u64) -> Option<&Arc<Snapshot>> {
@@ -437,10 +445,7 @@ fn look(project: &Project, before: Option<&View>) -> View {
     });
     let (lines, rows) = match same {
         Some(before) => (before.lines.clone(), before.rows.clone()),
-        None => (
-            history.iter().map(|s| table::line(s)).collect(),
-            table::rows(&history),
-        ),
+        None => (table::lines(&history), table::rows(&history)),
     };
     let unsaved = project.unsaved();
     let handle = project.job();
@@ -633,6 +638,14 @@ impl Worker {
         Ok(done)
     }
 
+    fn step(&mut self, command: Command, base: u64) -> Result<(), String> {
+        let made = self.project.execute_as(self.caller(base), command);
+        if let Reply::Snapshot(snapshot) = made.map_err(words)? {
+            self.own.insert(snapshot.revision);
+        }
+        Ok(())
+    }
+
     fn start(&self, command: Command, base: u64) -> Result<Done, String> {
         let started = self.project.execute_as(self.caller(base), command);
         started.map(|_| Done::default()).map_err(words)
@@ -658,6 +671,8 @@ impl Worker {
                 let geometry = Some(Arc::new(Geometry { revision, found }));
                 self.place(|place| place.geometry = geometry);
             }
+            Action::Undo => self.step(Command::Undo, base)?,
+            Action::Redo => self.step(Command::Redo, base)?,
             Action::Refine(method) => return self.start(Command::Refine { method }, base),
             Action::Stage(states, method) => {
                 let states = states.into_iter();
@@ -744,7 +759,7 @@ impl Worker {
         let converted = hrpd_mcp::read_pcr(
             &asked.path,
             Beside {
-                data: asked.data.as_deref(),
+                data: asked.data.as_slice(),
                 magnetic_form_factors: asked.magnetic_form_factors.as_deref(),
                 table_with: "“Choose table…”",
             },

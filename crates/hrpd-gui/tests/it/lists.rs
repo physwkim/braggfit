@@ -1,7 +1,5 @@
 //! A pattern that is a list of integrated intensities.
 
-use hrpd_gui::window::Tab;
-
 use hrpd_engine::{Setup, TermSpec, Weighting};
 
 use crate::common::{folder, project, save};
@@ -54,13 +52,13 @@ fn a_list_is_plotted_against_what_is_calculated() {
         assert!(readout.contains(" ("), "{readout}");
         assert!(readout.contains("calculated "), "{readout}");
 
-        screen.click("Parameters");
+        screen.click("All parameters");
         screen.reach("refine g/scale");
         screen.click("refine g/scale");
         screen.click("Refine");
         screen.settle();
-        screen.harness.state_mut().tab = Tab::Result;
-        screen.until("result", |s| s.sees("Where the misfit is"));
+        screen.drawer("Result");
+        screen.until("result", |s| s.sees("Worst regions"));
         screen.settle();
         of_a_list(&screen);
         assert!(screen.sees("R(F) %"));
@@ -69,7 +67,7 @@ fn a_list_is_plotted_against_what_is_calculated() {
         screen.settle();
         screen.picture("list-linear");
 
-        screen.click("Model");
+        screen.click("1 Data");
         screen.settle();
         of_a_list(&screen);
         screen.picture("list-model");
@@ -77,7 +75,7 @@ fn a_list_is_plotted_against_what_is_calculated() {
             assert!(!screen.sees(text), "{text}");
         }
 
-        screen.click("Search");
+        screen.tool("Search for a structure");
         screen.settle();
         screen.click("More about the search");
         screen.until("the rest of the form", |s| {
@@ -102,7 +100,7 @@ fn a_list_is_loaded_refined_undone_and_reopened() {
         list::write(&project, &file);
         save(&project, &path);
         let mut screen = Screen::opened("loaded-list", &path, size);
-        screen.click("Model");
+        screen.click("1 Data");
         load_list(&mut screen, "columns h k l F² σ", None, &file);
         screen.settle();
         of_a_list(&screen);
@@ -127,7 +125,7 @@ fn a_list_is_loaded_refined_undone_and_reopened() {
             [TermSpec::Intensities(_), TermSpec::Extinction { .. }]
         ));
 
-        screen.click("Parameters");
+        screen.click("All parameters");
         assert!(
             screen
                 .session()
@@ -144,11 +142,11 @@ fn a_list_is_loaded_refined_undone_and_reopened() {
         let refined = screen.session().view().snapshot.clone();
         assert!((refined.params["g/scale"].value - 2.0).abs() < 0.05);
 
-        let saved = folder.join("saved.json");
+        let saved = folder.join("saved.h5");
         screen.pick(&saved);
         screen.click("Save as…");
         screen.until("file", |s| !s.session().unsaved());
-        screen.click("History");
+        screen.drawer("History");
         changes(&mut screen, "undo", |s| {
             s.click(&format!("snapshot {}", before.revision));
             s.click("Go back to it");

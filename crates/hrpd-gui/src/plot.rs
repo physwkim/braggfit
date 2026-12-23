@@ -30,6 +30,7 @@ pub struct Colors {
     pub difference: Color32,
     pub magnetic: Color32,
     pub good: Color32,
+    pub notice: Color32,
     pub warning: Color32,
     pub critical: Color32,
 }
@@ -54,6 +55,7 @@ pub fn colors(dark: bool) -> Colors {
         magnetic: pick(0x6a4ce2, 0x9887ef),
         // As words on the surface, so darker than the marks of the palette.
         good: pick(0x0a7a1b, 0x0aac23),
+        notice: pick(0x1d5fbf, 0x7db0ff),
         warning: pick(0x8a5a00, 0xfbb315),
         critical: pick(0xc4262a, 0xf0686a),
     }

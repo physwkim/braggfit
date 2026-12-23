@@ -6,12 +6,17 @@ use std::sync::Arc;
 
 use hrpd_engine::{Body, Sampling, State};
 use hrpd_mcp::view::{self, Entry, Together};
+use hrpd_project::groups::{self, Group};
+use hrpd_project::steps::grouped;
 use hrpd_project::{Author, Command, Method, Origin, Report, Snapshot, guarded};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub name: String,
+    pub group: Group,
+    /// Whether a refinement usually frees it.
+    pub usual: bool,
     pub value: f64,
     pub state: State,
     /// Of the last refinement, if the value is still the one it gave.
@@ -80,6 +85,8 @@ pub fn rows(history: &[Arc<Snapshot>]) -> Vec<Row> {
             };
             Row {
                 name: name.clone(),
+                group: groups::group(&current.experiment, name),
+                usual: groups::is_usual(&current.experiment, name),
                 value: param.value,
                 state: param.state.clone(),
                 esd: given.and_then(|value| value.esd),
@@ -165,19 +172,33 @@ pub fn is_own(snapshot: &Snapshot, name: &str) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct Line {
+    /// The last snapshot of the step.
     pub revision: u64,
     pub author: Author,
     pub what: String,
+    /// What each command of the call did.
+    pub all: String,
     pub rwp_percent: Option<f64>,
     pub chi2: Option<f64>,
 }
 
-pub fn line(snapshot: &Snapshot) -> Line {
-    let entry = Entry::new(snapshot);
+/// One line for each step, the oldest first.
+pub fn lines(history: &[Arc<Snapshot>]) -> Vec<Line> {
+    grouped(history).map(line).collect()
+}
+
+fn line(step: &[Arc<Snapshot>]) -> Line {
+    let entry = Entry::new(step.last().expect("never empty"));
+    let each: Vec<String> = step.iter().map(|s| describe(&s.origin)).collect();
+    let what = match each.len() {
+        1 => each[0].clone(),
+        count => format!("{} (and {} more)", each[0], count - 1),
+    };
     Line {
         revision: entry.revision,
         author: entry.author,
-        what: describe(&snapshot.origin),
+        what,
+        all: each.join("\n"),
         rwp_percent: entry.rwp_percent,
         chi2: entry.chi2,
     }
@@ -203,6 +224,8 @@ pub fn describe(origin: &Origin) -> String {
         Origin::Start => return "start".into(),
         Origin::Refined { method: by, .. } => return format!("{} refinement", method(*by)),
         Origin::Imported { from } => return format!("imported {}", from.display()),
+        Origin::Undone { revision } => return format!("undo: back to {revision}"),
+        Origin::Redone { revision } => return format!("redo: back to {revision}"),
         Origin::Changed(command) => command,
     };
     match command {
@@ -497,6 +520,8 @@ mod tests {
     fn row(name: &str, state: State, at_bound: bool) -> Row {
         Row {
             name: name.into(),
+            group: Group::Cell,
+            usual: true,
             value: 1.0,
             state,
             esd: None,

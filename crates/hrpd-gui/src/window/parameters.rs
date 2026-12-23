@@ -3,9 +3,11 @@ use egui_extras::{Column, TableBuilder};
 use hrpd_engine::State;
 use hrpd_project::Command;
 
+use super::Request;
 use super::desk::{Desk, colored, long_name, name};
 use crate::cells;
 use crate::session::Place;
+use crate::steps::Turn;
 use crate::table::{self, Only, Row};
 
 #[derive(Default)]
@@ -17,7 +19,13 @@ pub struct Parameters {
 const ROW: f32 = 22.0;
 
 impl Parameters {
-    pub fn show(&mut self, ui: &mut Ui, desk: &mut Desk<'_>, place: &Place) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        desk: &mut Desk<'_>,
+        place: &Place,
+        requests: &mut Vec<Request>,
+    ) {
         let rows = &desk.view.rows;
         ui.horizontal(|ui| {
             let edit = egui::TextEdit::singleline(&mut self.filter);
@@ -41,40 +49,34 @@ impl Parameters {
             let count = rows.iter().filter(free).count();
             let text = format!("{} of {} shown, {count} refined", found.len(), rows.len());
             ui.label(colored(text, desk.colors.muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let shown = || found.iter().map(|index| &rows[*index]);
-                let text = "Fix shown";
-                let some = shown().any(|row| free(&row));
-                if ui.add_enabled(some, egui::Button::new(text)).clicked() {
-                    let fixed = shown().filter(free).map(|row| state(row, State::Fixed));
-                    desk.change(fixed.collect());
-                }
-                let is_fixed = |row: &&Row| matches!(row.state, State::Fixed);
-                let some = shown().any(|row| is_fixed(&row));
-                if ui
-                    .add_enabled(some, egui::Button::new("Refine shown"))
-                    .clicked()
-                {
-                    let freed = shown().filter(is_fixed).map(|row| {
-                        let state_ = table::freed(&desk.view.history, &place.stages, &row.name);
-                        state(row, state_)
-                    });
-                    desk.change(freed.collect());
-                }
-            });
+            turn_all(ui, desk, place, &found, ["Refine shown", "Fix shown"]);
         });
         ui.add_space(4.0);
         let height = ui.available_height();
+        Self::table(ui, desk, place, &found, "parameters", height, requests);
+    }
+
+    /// The rows at the positions `found`.
+    pub fn table(
+        ui: &mut Ui,
+        desk: &mut Desk<'_>,
+        place: &Place,
+        found: &[usize],
+        salt: &str,
+        height: f32,
+        requests: &mut Vec<Request>,
+    ) {
+        let view = desk.view;
         // The last column is the only one that grows with the panel.
         TableBuilder::new(ui)
-            .id_salt("parameters")
+            .id_salt(salt)
             .striped(true)
-            .auto_shrink(false)
+            .auto_shrink([false, true])
             .max_scroll_height(height)
             .cell_layout(Layout::left_to_right(Align::Center))
             .column(Column::exact(22.0))
             .column(
-                Column::initial(150.0)
+                Column::initial(120.0)
                     .at_least(80.0)
                     .clip(true)
                     .resizable(true),
@@ -92,18 +94,18 @@ impl Parameters {
             })
             .body(|body| {
                 body.rows(ROW, found.len(), |mut line| {
-                    let row = &rows[found[line.index()]];
-                    self.row(&mut line, row, desk, place);
+                    let row = &view.rows[found[line.index()]];
+                    Self::row(&mut line, row, desk, place, requests);
                 });
             });
     }
 
     fn row(
-        &mut self,
         line: &mut egui_extras::TableRow<'_, '_>,
         row: &Row,
         desk: &mut Desk<'_>,
         place: &Place,
+        requests: &mut Vec<Request>,
     ) {
         let parameter = &row.name;
         line.col(|ui| {
@@ -124,7 +126,7 @@ impl Parameters {
         });
         line.col(|ui| {
             let response = long_name(ui, parameter, egui::Sense::click());
-            response.context_menu(|ui| self.menu(ui, row, desk));
+            response.context_menu(|ui| Self::menu(ui, row, desk, requests));
         });
         let value = format!("{parameter} value");
         let limits = format!("{parameter} limits");
@@ -166,7 +168,7 @@ impl Parameters {
         });
     }
 
-    fn menu(&mut self, ui: &mut Ui, row: &Row, desk: &Desk<'_>) {
+    fn menu(ui: &mut Ui, row: &Row, desk: &Desk<'_>, requests: &mut Vec<Request>) {
         if ui.button("Copy the name").clicked() {
             ui.ctx().copy_text(row.name.clone());
             ui.close();
@@ -174,7 +176,7 @@ impl Parameters {
         if let Some((group, _)) = row.name.rsplit_once('/')
             && ui.button(format!("Show {group}/*")).clicked()
         {
-            self.filter = format!("{group}/*");
+            requests.push(Request::Parameters(format!("{group}/*")));
             ui.close();
         }
         for own in table::own_names(&desk.view.snapshot, &row.name) {
@@ -199,6 +201,45 @@ impl Parameters {
             ui.close();
         }
     }
+}
+
+/// The buttons that free and fix all rows at the positions `shown`.
+pub fn turn_all(
+    ui: &mut Ui,
+    desk: &Desk<'_>,
+    place: &Place,
+    shown: &[usize],
+    [refine, fix]: [&str; 2],
+) {
+    let those = |wanted: fn(&State) -> bool| -> Vec<usize> {
+        let found = shown.iter().copied();
+        let found = found.filter(|index| wanted(&desk.view.rows[*index].state));
+        found.collect()
+    };
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let free = those(|state| matches!(state, State::Free { .. }));
+        let fixed = those(|state| matches!(state, State::Fixed));
+        for (text, turned) in [(fix, Turn::Fix(free)), (refine, Turn::Refine(fixed))] {
+            let (Turn::Fix(rows) | Turn::Refine(rows)) = &turned;
+            let button = egui::Button::new(text);
+            if ui.add_enabled(!rows.is_empty(), button).clicked() {
+                turn(desk, place, &turned);
+            }
+        }
+    });
+}
+
+pub fn turn(desk: &Desk<'_>, place: &Place, turn: &Turn) {
+    let row = |index: &usize| &desk.view.rows[*index];
+    let commands = match turn {
+        Turn::Fix(rows) => rows.iter().map(|i| state(row(i), State::Fixed)).collect(),
+        Turn::Refine(rows) => {
+            let freed = |row: &Row| table::freed(&desk.view.history, &place.stages, &row.name);
+            let rows = rows.iter().map(row);
+            rows.map(|row| state(row, freed(row))).collect()
+        }
+    };
+    desk.change(commands);
 }
 
 fn state(row: &Row, state: State) -> Command {

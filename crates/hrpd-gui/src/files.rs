@@ -53,8 +53,17 @@ fn paths(chosen: impl IntoIterator<Item = rfd::FileHandle>) -> Vec<PathBuf> {
 
 /// Where a project goes without asking: the file it came from, unless that is an input file.
 pub fn project_file(opened: Option<&Path>) -> Option<PathBuf> {
-    let json = |path: &&Path| path.extension().is_some_and(|kind| kind == "json");
-    opened.filter(json).map(Path::to_owned)
+    opened
+        .filter(|path| PROJECT.contains(&&*extension(path)))
+        .map(Path::to_owned)
+}
+
+/// The names of project files, the usual one first.
+pub const PROJECT: &[&str] = &["h5", "json"];
+
+fn extension(path: &Path) -> String {
+    let own = path.extension().unwrap_or_default();
+    own.to_string_lossy().to_lowercase()
 }
 
 /// Offered for something made from `opened`.
@@ -64,13 +73,13 @@ pub fn new_name(opened: Option<&Path>, rest: &str) -> String {
     format!("{stem}{rest}")
 }
 
-/// A project is recognised by its extension. Nobody was asked about a file with the longer name.
-pub fn as_json(chosen: PathBuf) -> Result<PathBuf, String> {
-    if chosen.extension().is_some_and(|kind| kind == "json") {
+/// The name for a project. Nobody was asked about a file with the longer one.
+pub fn as_project(chosen: PathBuf) -> Result<PathBuf, String> {
+    if PROJECT.contains(&&*extension(&chosen)) {
         return Ok(chosen);
     }
     let mut name = chosen.into_os_string();
-    name.push(".json");
+    name.push(".h5");
     let path = PathBuf::from(name);
     match path.exists() {
         true => Err(format!("{} is there already", path.display())),
@@ -85,12 +94,12 @@ mod tests {
     #[test]
     fn an_input_file_is_not_written_over() {
         assert_eq!(project_file(Some(Path::new("a/lab6.toml"))), None);
-        let project = Path::new("a/lab6.json");
-        assert_eq!(project_file(Some(project)), Some(project.into()));
-        assert_eq!(
-            new_name(Some(Path::new("a/lab6.toml")), ".json"),
-            "lab6.json"
-        );
-        assert_eq!(as_json("a/b.c".into()), Ok("a/b.c.json".into()));
+        for project in ["a/lab6.json", "a/lab6.h5"] {
+            let project = Path::new(project);
+            assert_eq!(project_file(Some(project)), Some(project.into()));
+            assert_eq!(as_project(project.into()), Ok(project.into()));
+        }
+        assert_eq!(new_name(Some(Path::new("a/lab6.toml")), ".h5"), "lab6.h5");
+        assert_eq!(as_project("a/b.c".into()), Ok("a/b.c.h5".into()));
     }
 }

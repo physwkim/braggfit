@@ -12,6 +12,7 @@ pub mod result;
 pub mod search;
 pub mod sequence;
 pub mod server;
+pub mod steps;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,15 +21,16 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use egui::{
     Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, Ui, ViewportCommand,
 };
-use hrpd_engine::{Amount, EnergyDispersive, ListFile, TimeOfFlight};
+use hrpd_engine::{Amount, EnergyDispersive, ListFile, State, TimeOfFlight};
 use hrpd_mcp::Reader;
-use hrpd_mcp::view::Axis;
-use hrpd_project::{Command, Method};
+use hrpd_mcp::view::{Axis, Grade};
+use hrpd_project::groups::Group;
+use hrpd_project::{Command, Method, Snapshot};
 
 use crate::edits::Edits;
 use crate::files::{self, Chooser, Question};
 use crate::picture::Scale;
-use crate::plot::{Colors, Drag, PatternPlot, colors, shorten};
+use crate::plot::{Colors, Drag, PatternPlot, colors};
 use crate::session::{Action, Export, Pcr, Place, Session, Shown, Source, Subject, View};
 use crate::{cells, summary, table};
 use desk::{Desk, colored, name};
@@ -98,26 +100,44 @@ struct Picked {
     paths: Vec<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
-    Parameters,
-    Model,
-    Result,
-    History,
-    Sequence,
+/// What the right side shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Step(Group),
+    /// All parameters.
+    All,
     Search,
     Ai,
 }
 
-const TABS: [(Tab, &str); 7] = [
-    (Tab::Parameters, "Parameters"),
-    (Tab::Model, "Model"),
-    (Tab::Result, "Result"),
-    (Tab::History, "History"),
-    (Tab::Sequence, "Sequence"),
-    (Tab::Search, "Search"),
-    (Tab::Ai, "AI"),
+/// What not every refinement needs: the word in the menu, and the one above the panel.
+const TOOLS: [(Side, &str, &str); 2] = [
+    (Side::Search, "Search for a structure", "Search"),
+    (Side::Ai, "AI client", "AI"),
+];
+
+const KEYS: [Key; 7] = [
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+];
+
+/// What can be opened below the curves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drawer {
+    Result,
+    History,
+    Series,
+}
+
+const DRAWERS: [(Drawer, &str); 3] = [
+    (Drawer::Result, "Result"),
+    (Drawer::History, "History"),
+    (Drawer::Series, "Series"),
 ];
 
 /// What would lose the project that is open.
@@ -145,7 +165,11 @@ pub struct App {
     picked: Receiver<Picked>,
     picks: Sender<Picked>,
     pub plot: PatternPlot,
-    pub tab: Tab,
+    pub side: Side,
+    /// The right side is closed.
+    folded: bool,
+    pub drawer: Drawer,
+    pub drawer_open: bool,
     edits: Edits,
     parameters: parameters::Parameters,
     model: model::Model,
@@ -162,6 +186,8 @@ pub struct App {
     wish: Option<Leaving>,
     /// Asks what to do with changes that no file holds.
     asking: Option<Leaving>,
+    /// All problems are listed below the verdict.
+    problems: bool,
     /// Goes on once the project is saved.
     after_save: Option<Leaving>,
     closing: bool,
@@ -206,7 +232,10 @@ impl App {
             picked,
             picks,
             plot: PatternPlot::new(render),
-            tab: Tab::default(),
+            side: Side::Step(Group::Data),
+            folded: false,
+            drawer: Drawer::Result,
+            drawer_open: false,
             edits: Edits::default(),
             parameters: parameters::Parameters::default(),
             model: model::Model::default(),
@@ -220,6 +249,7 @@ impl App {
             pcr: None,
             wish: None,
             asking: None,
+            problems: false,
             after_save: None,
             closing: false,
         })
@@ -276,7 +306,7 @@ impl App {
         let change = |command| Action::Change(vec![command]);
         let action = match purpose {
             Purpose::Open => Action::Open(path),
-            Purpose::SaveAs => match files::as_json(path) {
+            Purpose::SaveAs => match files::as_project(path) {
                 Ok(path) => Action::Save(path),
                 Err(reason) => {
                     self.after_save = None;
@@ -472,10 +502,15 @@ impl App {
                 Request::Parameters(filter) => {
                     self.parameters.filter = filter;
                     self.parameters.only = table::Only::All;
-                    self.tab = Tab::Parameters;
+                    self.look_into(Side::All);
                 }
             }
         }
+    }
+
+    fn look_into(&mut self, side: Side) {
+        self.side = side;
+        self.folded = false;
     }
 
     fn bar(&mut self, ui: &mut Ui, view: &View, place: &Place, colors: &Colors) {
@@ -548,14 +583,34 @@ impl App {
                 });
             });
             ui.separator();
+            let steps = view.steps();
+            for (word, sign, action, to, about) in [
+                ("Undo", "↶", Action::Undo, steps.undo, Some(steps.at)),
+                ("Redo", "↷", Action::Redo, steps.redo, steps.redo),
+            ] {
+                let button = ui.add_enabled(to.is_some() && running.is_none(), Button::new(sign));
+                name(ui.ctx(), button.id, word);
+                let line = view.lines.iter().find(|line| Some(line.revision) == about);
+                let keys = match action {
+                    Action::Undo => "Ctrl+Z",
+                    _ => "Ctrl+Shift+Z",
+                };
+                let about = line.map_or("", |line| &line.all);
+                let button = button.on_hover_text(format!("{word} ({keys}): {about}"));
+                if button.clicked() {
+                    self.send(action);
+                }
+            }
+            ui.separator();
             method_choice(ui, "method", &mut self.method);
             let ready = some && running.is_none();
-            if ui.add_enabled(ready, Button::new("Refine")).clicked() {
+            let refine = ui.add_enabled(ready, Button::new("Refine"));
+            if refine.on_hover_text("Ctrl+R").clicked() {
                 self.send(Action::Refine(self.method));
             }
             if !place.stages.is_empty() && view.at(place.opened).is_some() {
                 ui.add_enabled_ui(ready, |ui| {
-                    ui.menu_button("Steps", |ui| {
+                    ui.menu_button("Stages", |ui| {
                         ui.label("Frees what the input file says and refines");
                         for (index, stage) in place.stages.iter().enumerate() {
                             let text = format!("{}: {}", index + 1, summary::stage(stage));
@@ -566,20 +621,20 @@ impl App {
                     });
                 });
             }
-            if let Some(job) = running {
-                if ui.button("Cancel").clicked() {
-                    self.session.cancel();
+            ui.menu_button("Tools", |ui| {
+                for (tool, text, _) in TOOLS {
+                    if ui.button(text).clicked() {
+                        self.look_into(tool);
+                    }
                 }
-                ui.spinner();
-                ui.label(summary::progress(job));
-            }
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (text, color) = match &place.server {
                     None => ("AI: off".to_owned(), colors.muted),
                     Some(serving) => (format!("AI: port {}", serving.port), colors.good),
                 };
                 if ui.link(colored(text, color)).clicked() {
-                    self.tab = Tab::Ai;
+                    self.look_into(Side::Ai);
                 }
                 let file = self.session.file();
                 let file = file.as_ref().and_then(|file| file.file_name());
@@ -594,28 +649,108 @@ impl App {
         });
     }
 
-    /// Problems come before the R values.
-    fn state(&mut self, ui: &mut Ui, shown: Option<&Shown>, colors: &Colors) {
-        let judged = shown.and_then(|shown| shown.judged.as_ref());
-        let summary = summary::summary(judged);
-        ui.horizontal(|ui| {
-            if let Some(problem) = &summary.problem {
-                let text = colored(format!("⚠ {}", shorten(problem, 110)), colors.critical);
-                if ui.link(text).on_hover_text(problem).clicked() {
-                    self.tab = Tab::Result;
+    /// What the last refinement is worth, before any number.
+    fn state(&mut self, ui: &mut Ui, view: &View, shown: Option<&Shown>, colors: &Colors) {
+        if let Some(job) = view.running() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(summary::progress(job));
+                if ui.button("Cancel").on_hover_text("Esc").clicked() {
+                    self.session.cancel();
                 }
+            });
+            return;
+        }
+        let judged = match shown.and_then(|shown| shown.judged.as_ref()) {
+            None => {
+                ui.label(colored("Not refined yet", colors.muted));
+                return;
             }
-            if let Some(good) = summary.good {
-                ui.label(colored(format!("✔ {good}"), colors.good));
+            Some(Err(reason)) => {
+                ui.label(colored(format!("⚠ {reason}"), colors.critical));
+                return;
             }
-            match summary.values {
-                Some(values) => ui.label(values),
-                None if summary.problem.is_none() => {
-                    ui.label(colored("not refined yet", colors.muted))
+            Some(Ok(judged)) => judged,
+        };
+        let verdict = &judged.verdict;
+        ui.horizontal_wrapped(|ui| {
+            let sign = if self.problems { "▾" } else { "▸" };
+            let mut list = |ui: &mut Ui, text: &str, color| {
+                let link = ui.link(colored(format!("{text} {sign}"), color));
+                if link.on_hover_text("Lists all problems").clicked() {
+                    self.problems = !self.problems;
                 }
-                None => ui.label(""),
             };
+            let color = summary::color(verdict.kind, colors);
+            match verdict.kind {
+                Grade::Problems => list(ui, &verdict.text, color),
+                _ => {
+                    ui.label(colored(&verdict.text, color));
+                }
+            }
+            if let Some(count) = summary::count(judged) {
+                ui.label("·");
+                list(ui, &count, color);
+            }
+            let (rwp, chi2) = summary::values(judged);
+            ui.label(format!("· {rwp}"));
+            if let Some(chi2) = chi2 {
+                ui.label(format!("· {chi2}"))
+                    .on_hover_text(summary::ABOUT_CHI2);
+            }
         });
+        if self.problems {
+            for problem in &judged.problems {
+                ui.label(format!("• {problem}"));
+            }
+        }
+    }
+
+    /// True if a refinement is to start, once the fields have sent what was typed.
+    fn shortcuts(&mut self, ctx: &egui::Context, view: &View) -> bool {
+        if self.asking.is_some() || self.pcr.is_some() || egui::Popup::is_any_open(ctx) {
+            return false;
+        }
+        let some = !view.snapshot.experiment.patterns.is_empty();
+        let idle = view.running().is_none();
+        let pressed = |modifiers, key| ctx.input_mut(|input| input.consume_key(modifiers, key));
+        if some && pressed(Modifiers::COMMAND, Key::S) {
+            self.save(ctx);
+        }
+        if pressed(Modifiers::COMMAND, Key::O) {
+            self.wish = Some(Leaving::Open);
+        }
+        for (step, key) in crate::steps::NUMBERED.into_iter().zip(KEYS) {
+            if pressed(Modifiers::COMMAND, key) {
+                self.look_into(Side::Step(step));
+            }
+        }
+        if pressed(Modifiers::COMMAND, Key::J) {
+            self.drawer_open = !self.drawer_open;
+        }
+        // A text field has its own undo, Home and Escape.
+        if !ctx.text_edit_focused() {
+            let steps = view.steps();
+            // The one with more modifiers first: the other would take it too.
+            if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
+                if idle && steps.redo.is_some() {
+                    self.send(Action::Redo);
+                }
+            } else if pressed(Modifiers::COMMAND, Key::Z) && idle && steps.undo.is_some() {
+                self.send(Action::Undo);
+            }
+            if pressed(Modifiers::NONE, Key::Home) {
+                self.plot.whole();
+            }
+            if !idle && pressed(Modifiers::NONE, Key::Escape) {
+                self.session.cancel();
+            }
+        }
+        let refine = some && idle && pressed(Modifiers::COMMAND, Key::R);
+        if refine && let Some(field) = ctx.memory(|memory| memory.focused()) {
+            ctx.memory_mut(|memory| memory.surrender_focus(field));
+        }
+        refine
     }
 
     /// At the foot of the window: they come and go by themselves, and nothing above may move away
@@ -775,6 +910,20 @@ impl App {
                 if ui.button(text).clicked() {
                     self.session.show(Source::Fit);
                 }
+                let freed = match &shown.judged {
+                    Some(Ok(judged)) => still_free(&judged.last_freed, &view.snapshot),
+                    _ => Vec::new(),
+                };
+                if !freed.is_empty() && view.running().is_none() {
+                    let button = ui.button("Fix the last freed parameters");
+                    if button.on_hover_text(freed.join("\n")).clicked() {
+                        let fix = freed.into_iter().map(|name| Command::SetState {
+                            name,
+                            state: State::Fixed,
+                        });
+                        self.send(Action::Change(fix.collect()));
+                    }
+                }
             }
             if wanted != shown.wanted {
                 ui.spinner();
@@ -806,28 +955,78 @@ impl App {
         }
     }
 
-    fn side(&mut self, ui: &mut Ui, view: &View, place: &Place, shown: Option<&Arc<Shown>>) {
+    fn steps(&mut self, ui: &mut Ui, view: &View, place: &Place, colors: &Colors) {
+        let desk = Desk {
+            session: &self.session,
+            edits: &mut self.edits,
+            view,
+            colors,
+        };
+        let mut requests = Vec::new();
+        if steps::list(ui, &desk, place, &mut self.side, &mut requests) {
+            self.folded = false;
+        }
+        self.requests(&ui.ctx().clone(), requests);
+    }
+
+    fn side(&mut self, ui: &mut Ui, view: &View, place: &Place, colors: &Colors) {
         ui.horizontal(|ui| {
-            for (tab, text) in TABS {
-                ui.selectable_value(&mut self.tab, tab, text);
-            }
+            let tool = TOOLS.iter().find(|(tool, ..)| *tool == self.side);
+            ui.strong(match self.side {
+                Side::Step(step) => crate::steps::words(step).1,
+                Side::All => "Every parameter",
+                Side::Search | Side::Ai => tool.map_or("", |(.., text)| text),
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let fold = ui.button("⏵");
+                name(ui.ctx(), fold.id, "Close the side");
+                self.folded = fold.on_hover_text("More room for the curves").clicked();
+            });
         });
         ui.separator();
-        let colors = colors(ui.visuals().dark_mode);
         let mut desk = Desk {
             session: &self.session,
             edits: &mut self.edits,
             view,
-            colors: &colors,
+            colors,
         };
         let mut requests = Vec::new();
-        match self.tab {
-            Tab::Parameters => self.parameters.show(ui, &mut desk, place),
-            Tab::Model => {
-                self.model
-                    .show(ui, &mut desk, self.plot.pattern, &mut requests);
+        match self.side {
+            Side::Step(step) => {
+                let pattern = self.plot.pattern;
+                let model = &mut self.model;
+                steps::show(ui, &mut desk, place, step, model, pattern, &mut requests);
             }
-            Tab::Result => {
+            Side::All => self.parameters.show(ui, &mut desk, place, &mut requests),
+            Side::Search => self.search.show(ui, &desk, &mut requests),
+            Side::Ai => self.server.show(ui, &desk, place),
+        }
+        self.requests(&ui.ctx().clone(), requests);
+    }
+
+    fn drawers(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            for (drawer, text) in DRAWERS {
+                let open = self.drawer_open && self.drawer == drawer;
+                let word = ui.selectable_label(open, text);
+                if word.on_hover_text("Ctrl+J opens and closes it").clicked() {
+                    self.drawer = drawer;
+                    self.drawer_open = !open;
+                }
+            }
+        });
+    }
+
+    fn drawer(&mut self, ui: &mut Ui, view: &View, shown: Option<&Arc<Shown>>, colors: &Colors) {
+        let desk = Desk {
+            session: &self.session,
+            edits: &mut self.edits,
+            view,
+            colors,
+        };
+        let mut requests = Vec::new();
+        match self.drawer {
+            Drawer::Result => {
                 let wanted = result::show(ui, &desk, shown.map(|shown| &**shown));
                 if let Some((pattern, from, to)) = wanted {
                     let patterns = &view.snapshot.experiment.patterns;
@@ -836,10 +1035,8 @@ impl App {
                     }
                 }
             }
-            Tab::History => self.history.show(ui, &desk),
-            Tab::Sequence => self.sequence.show(ui, &desk, &mut requests),
-            Tab::Search => self.search.show(ui, &desk, &mut requests),
-            Tab::Ai => self.server.show(ui, &desk, place),
+            Drawer::History => self.history.show(ui, &desk),
+            Drawer::Series => self.sequence.show(ui, &desk, &mut requests),
         }
         self.requests(&ui.ctx().clone(), requests);
     }
@@ -994,6 +1191,14 @@ impl App {
     }
 }
 
+fn still_free(names: &[String], snapshot: &Snapshot) -> Vec<String> {
+    let free = |name: &&String| {
+        let param = snapshot.params.get(*name);
+        param.is_some_and(|param| matches!(param.state, State::Free { .. }))
+    };
+    names.iter().filter(free).cloned().collect()
+}
+
 fn rejected(job: &hrpd_project::JobStatus) -> bool {
     use hrpd_project::End::Refined;
     matches!(
@@ -1005,7 +1210,7 @@ fn rejected(job: &hrpd_project::JobStatus) -> bool {
     )
 }
 
-fn options(form: &PcrForm) -> Result<hrpd_pcr::Options, String> {
+fn options(form: &PcrForm) -> Result<hrpd_project::control::Options, String> {
     let pattern = match form.pattern.trim() {
         "" => None,
         text => Some(cells::parse_whole(text)?),
@@ -1014,7 +1219,7 @@ fn options(form: &PcrForm) -> Result<hrpd_pcr::Options, String> {
         "" => None,
         text => Some(cells::parse_value(text)?),
     };
-    Ok(hrpd_pcr::Options {
+    Ok(hrpd_project::control::Options {
         pattern,
         radius_mm,
         drop_unsupported: form.drop_unsupported,
@@ -1032,14 +1237,14 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
     match purpose {
         Purpose::Open => Question {
             kinds: vec![
-                ("project or input file", &["json", "toml"]),
+                ("project or input file", &["h5", "json", "toml"]),
                 ("any file", &["*"]),
             ],
             ..ask("Open a project", None)
         },
         Purpose::SaveAs => Question {
-            kinds: vec![("project", &["json"])],
-            ..ask("Save the project", new(".json"))
+            kinds: vec![("project", files::PROJECT)],
+            ..ask("Save the project", new(".h5"))
         },
         Purpose::Export(Export::Report) => ask("Export the report", new("-report.txt")),
         Purpose::Export(Export::Curves { pattern }) => {
@@ -1062,7 +1267,7 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::PcrData | Purpose::Data { .. } => ask("Choose the data", None),
         Purpose::SequenceFiles => Question {
             many: true,
-            ..ask("Choose the files of the sequence", None)
+            ..ask("Choose the files of the series", None)
         },
         Purpose::SequenceTable => ask("Write the results to", new("-sequence.csv")),
         Purpose::Resolution { .. } => ask("Choose the resolution file", None),
@@ -1095,15 +1300,12 @@ impl eframe::App for App {
         let place = self.session.place();
         let shown = self.session.shown();
         let colors = colors(ui.visuals().dark_mode);
-        let some = !view.snapshot.experiment.patterns.is_empty();
-        if some && ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::S)) {
-            self.save(&ctx);
-        }
+        let refine = self.shortcuts(&ctx, &view);
 
         egui::Panel::top("bar").show(ui, |ui| {
             ui.add_space(4.0);
             self.bar(ui, &view, &place, &colors);
-            self.state(ui, shown.as_deref(), &colors);
+            self.state(ui, &view, shown.as_deref(), &colors);
             ui.add_space(2.0);
         });
         if self.notice.is_some() || !self.notes.is_empty() {
@@ -1114,11 +1316,52 @@ impl eframe::App for App {
                 ui.add_space(2.0);
             });
         }
-        let side = egui::Panel::right("side");
-        side.default_size(580.0).min_size(420.0).show(ui, |ui| {
+        match self.drawer_open {
+            false => {
+                let closed = egui::Panel::bottom("drawer closed").resizable(false);
+                closed.show(ui, |ui| self.drawers(ui));
+            }
+            true => {
+                let open = egui::Panel::bottom("drawer").resizable(true);
+                open.default_size(290.0).min_size(170.0).show(ui, |ui| {
+                    self.drawers(ui);
+                    ui.separator();
+                    // What is in it must not change its height.
+                    let rest = ui.available_rect_before_wrap();
+                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rest));
+                    inner.shrink_clip_rect(rest);
+                    self.drawer(&mut inner, &view, shown.as_ref(), &colors);
+                    ui.advance_cursor_after_rect(rest);
+                });
+            }
+        }
+        let steps = egui::Panel::left("steps").resizable(false);
+        steps.exact_size(168.0).show(ui, |ui| {
             ui.add_space(4.0);
-            self.side(ui, &view, &place, shown.as_ref());
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                self.steps(ui, &view, &place, &colors);
+            });
         });
+        match self.folded {
+            true => {
+                let folded = egui::Panel::right("side closed").resizable(false);
+                folded.exact_size(34.0).show(ui, |ui| {
+                    ui.add_space(4.0);
+                    let open = ui.button("⏴");
+                    name(ui.ctx(), open.id, "Open the side");
+                    if open.clicked() {
+                        self.folded = false;
+                    }
+                });
+            }
+            false => {
+                let side = egui::Panel::right("side");
+                side.default_size(500.0).min_size(360.0).show(ui, |ui| {
+                    ui.add_space(4.0);
+                    self.side(ui, &view, &place, &colors);
+                });
+            }
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             self.curves(ui, &view, shown.as_ref(), &colors);
         });
@@ -1132,6 +1375,9 @@ impl eframe::App for App {
             self.edits.leave();
         }
         self.edits.settle();
+        if refine {
+            self.send(Action::Refine(self.method));
+        }
         // After the fields, as one of them may have sent a change in this frame.
         self.consider(&ctx);
     }

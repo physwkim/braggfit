@@ -7,11 +7,11 @@ use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation};
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
     Report, Snapshot, moments,
+    steps::{last_freed, lineage},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
-pub use crate::axis::{Axis, Places};
 pub use crate::bodies::{Centre, Form, Gathered, bodies, body, examples as example_bodies};
 use crate::cif;
 pub use crate::cif::{operation_text, with_esd};
@@ -25,9 +25,10 @@ use crate::modulated;
 use crate::restraints;
 use crate::result::text;
 pub use crate::result::{
-    Factors, Judged, PatternResult, Refined, number, parse_value, problems, state,
+    Factors, Grade, Judged, PatternResult, Refined, counted, number, parse_value, problems, state,
 };
 use crate::search;
+pub use hrpd_project::axis::{Axis, Places};
 
 pub fn words(error: ProjectError) -> String {
     match error {
@@ -68,6 +69,8 @@ pub fn origin(origin: &Origin) -> Value {
         Origin::Changed(command) => brief_command(command),
         Origin::Refined { method, .. } => json!({ "refine": { "method": method } }),
         Origin::Imported { from } => json!({ "imported": from }),
+        Origin::Undone { revision } => json!({ "undo": { "back_to": revision } }),
+        Origin::Redone { revision } => json!({ "redo": { "back_to": revision } }),
     }
 }
 
@@ -77,6 +80,9 @@ pub struct Entry {
     pub revision: u64,
     pub author: Author,
     pub made_by: Value,
+    /// Made by the same call as the one before it: undo takes both back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub same_step: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rwp_percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,6 +99,7 @@ impl Entry {
             revision: snapshot.revision,
             author: snapshot.author,
             made_by: origin(&snapshot.origin),
+            same_step: snapshot.same_step,
             rwp_percent: factors.as_ref().map(|f| f.rwp_percent),
             chi2: factors.map(|f| f.chi2),
         }
@@ -391,10 +398,12 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
         Some(End::Search { .. }) => Err(format!("job {id} is a search: see job_status")),
         Some(End::Refined { outcome, committed }) => {
             let curves = of_outcome(&status.snapshot.experiment, outcome);
-            let mut judged = Judged::new(&Report::from(&**outcome));
-            if status.method == Method::Rietveld {
-                (judged.problems).extend(moments::problems_of(outcome));
-            }
+            let of_moments = match status.method {
+                Method::Rietveld => moments::problems_of(outcome),
+                Method::LeBail => Vec::new(),
+            };
+            let report = Report::from(&**outcome);
+            let mut judged = Judged::new(&report, &status.snapshot.experiment, of_moments);
             judged.job = Some(id);
             judged.revision = committed.as_ref().map(|snapshot| snapshot.revision);
             judged.method = Some(status.method);
@@ -452,29 +461,43 @@ pub fn curves(project: &Project, snapshot: &Snapshot) -> Result<Vec<Curves>, Str
         .collect())
 }
 
+/// As [`of_job`], with what was freed last before a refinement that did not converge.
+fn ended(project: &Project, status: &JobStatus) -> Result<Found, String> {
+    let mut found = of_job(status)?;
+    if !found.judged.converged {
+        let mut history = history(project)?;
+        history.retain(|snapshot| snapshot.revision <= status.snapshot.revision);
+        found.judged.last_freed = last_freed(&history);
+    }
+    Ok(found)
+}
+
 /// A refinement by its job or by the snapshot it made; without either the last one.
 pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Result<Found, String> {
     if job.is_some() && revision.is_some() {
         return Err("give `job` or `revision`, not both".into());
     }
     if let Some(id) = job {
-        return of_job(&job_status(project, id)?);
+        return ended(project, &job_status(project, id)?);
     }
-    let current = shown(project, revision)?;
+    let history = history(project)?;
+    let current = match revision {
+        Some(_) => shown(project, revision)?,
+        None => Arc::clone(history.last().expect("never empty")),
+    };
     if revision.is_none() {
         // One that made no snapshot is the last word on the snapshot it started from.
         if let Some(status) = refinement(project)
             && status.snapshot.revision == current.revision
         {
-            return of_job(&status);
+            return ended(project, &status);
         }
     }
-    let history = history(project)?;
-    let earlier = history
-        .iter()
-        .rev()
-        .skip_while(|s| s.revision > current.revision);
-    for snapshot in earlier {
+    let line = match revision {
+        Some(_) => vec![&*current],
+        None => lineage(&history),
+    };
+    for (index, snapshot) in line.into_iter().enumerate() {
         let Origin::Refined { method, report } = &snapshot.origin else {
             if revision.is_some() {
                 return Err(format!(
@@ -484,7 +507,7 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
             }
             continue;
         };
-        let mut judged = Judged::new(report);
+        let mut of_moments = Vec::new();
         let mut phases = (snapshot.experiment.patterns.iter()).flat_map(|m| &m.setup.phases);
         if *method == Method::Rietveld
             && phases.any(|phase| phase.magnetic.is_some() || phase.modulated.is_some())
@@ -493,16 +516,16 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
             match structures(snapshot) {
                 Ok(all) => {
                     let phases: Vec<Phase> = all.into_iter().flat_map(|(_, own)| own).collect();
-                    let found =
+                    of_moments =
                         moments::problems(&phases, &snapshot.params, &report.values, covariance);
-                    judged.problems.extend(found);
                 }
-                Err(reason) => (judged.problems).push(format!("moments not checked: {reason}")),
+                Err(reason) => of_moments.push(format!("moments not checked: {reason}")),
             }
         }
+        let mut judged = Judged::new(report, &snapshot.experiment, of_moments);
         judged.revision = Some(snapshot.revision);
         judged.method = Some(*method);
-        if snapshot.revision != current.revision {
+        if index > 0 {
             judged.note = Some(format!(
                 "the project was changed since: its current snapshot is {}",
                 current.revision
@@ -519,7 +542,7 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
         judged.look_at(&curves);
         return Ok(Found {
             judged,
-            snapshot: Arc::clone(snapshot),
+            snapshot: Arc::new(snapshot.clone()),
             params: snapshot.params.clone(),
             curves,
         });
@@ -586,10 +609,11 @@ pub fn progress(status: &JobStatus) -> Value {
         };
         match fit {
             Ok(fit) => {
-                let judged = Judged::new(&fit.report);
+                let judged = Judged::new(&fit.report, &status.snapshot.experiment, Vec::new());
                 json!({
                     "file": file.path,
                     "end": end,
+                    "verdict": judged.verdict,
                     "problems": judged.problems,
                     "result": judged.factors,
                     "values": judged.values,

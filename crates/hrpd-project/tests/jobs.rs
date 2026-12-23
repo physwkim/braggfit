@@ -9,6 +9,8 @@ use hrpd_project::{
     Sequence, Start,
 };
 
+use rust_hdf5::H5File;
+
 use common::{project, refine, sqrt};
 
 /// An empty directory of this test's own.
@@ -112,6 +114,27 @@ fn a_sequence_continues_after_a_failure_and_agrees_with_single_fits() {
 
     assert!(Arc::ptr_eq(&before, &project.snapshot()));
     assert!(Arc::ptr_eq(&before, &last.snapshot));
+    let beside = Sequence::beside(&table);
+    assert!(!hrpd_project::is_project(&beside));
+    let made = H5File::open(&beside).unwrap();
+    let texts = |name: &str| made.dataset(name).unwrap().read_vlen_strings().unwrap();
+    let numbers = |name: &str| made.dataset(name).unwrap().read_raw::<f64>().unwrap();
+    let ends = ["accepted", "accepted", "failed", "failed", "accepted"];
+    assert_eq!(texts("sequence/files/result"), ends);
+    let named = files.iter().map(|file| file.display().to_string());
+    assert!(named.eq(texts("sequence/files/file")));
+    let columns = ["g_scale", "g_scale_errors"];
+    let [values, esds] = columns.map(|name| numbers(&format!("sequence/data/{name}")));
+    for (index, (value, esd)) in values.iter().zip(&esds).enumerate() {
+        if ends[index] == "failed" {
+            assert!(value.is_nan() && esd.is_nan());
+            continue;
+        }
+        let fit = accepted(&last, index).report.values.iter();
+        let own = fit.clone().find(|own| own.name == "g/scale").unwrap();
+        assert_eq!((*value, Some(*esd)), (own.value, own.esd));
+    }
+
     let table = std::fs::read_to_string(table).unwrap();
     let lines: Vec<&str> = table.lines().collect();
     assert_eq!(lines.len(), 6);
@@ -179,7 +202,11 @@ fn a_running_job_can_be_watched_and_cancelled() {
     let file = directory.join("0.xye");
     data(&project, &file, 1.0, 3);
     let files = vec![file; 10_000];
-    let reply = project.execute(Command::Sequence(sequence(&files, Start::Last)));
+    let table = directory.join("run.csv");
+    let reply = project.execute(Command::Sequence(Sequence {
+        table: Some(table.clone()),
+        ..sequence(&files, Start::Last)
+    }));
     let reply = reply.unwrap();
     let job = reply.job().unwrap();
     assert!(!job.wait_beyond(0).files.is_empty());
@@ -203,10 +230,14 @@ fn a_running_job_can_be_watched_and_cancelled() {
         status.end,
         Some(End::Sequence {
             cancelled: true,
-            ..
+            table: None
         })
     ));
     assert!(status.files.len() < files.len());
+    let made = H5File::open(Sequence::beside(&table)).unwrap();
+    let done = made.dataset("sequence/files/file").unwrap();
+    assert_eq!(done.shape().unwrap(), [status.files.len() as u64]);
+    drop(made);
     let Reply::Job(asked) = project.execute(Command::Job { id: job.id() }).unwrap() else {
         panic!("not a job");
     };
@@ -378,4 +409,28 @@ fn a_sequence_gets_through_extreme_data() {
             }
         }
     }
+}
+
+#[test]
+fn a_table_replaces_no_other_file() {
+    let project = project(50);
+    let directory = directory("table");
+    let table = directory.join("run.csv");
+    let beside = Sequence::beside(&table);
+    let ask = |file: &Path| {
+        project.execute(Command::Sequence(Sequence {
+            table: Some(table.clone()),
+            ..sequence(&[file.to_owned()], Start::Initial)
+        }))
+    };
+    let save = Command::Save {
+        path: beside.clone(),
+    };
+    project.execute(save).unwrap();
+    let before = std::fs::read(&beside).unwrap();
+    let error = ask(&directory.join("a.xye")).err().unwrap().to_string();
+    assert!(error.contains("a file of another kind"), "{error}");
+    let error = ask(&beside).err().unwrap().to_string();
+    assert!(error.contains("one of the files to refine"), "{error}");
+    assert!(std::fs::read(&beside).unwrap() == before && !table.exists());
 }

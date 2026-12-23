@@ -11,10 +11,10 @@ $hrpd params   examples/lab6.toml
 $hrpd calc     examples/lab6.toml --out calc.xy --data data.xy
 $hrpd rietveld examples/lab6.toml --calc fit.xy --data used.xy
 $hrpd lebail   examples/lab6-lebail.toml
-$hrpd rietveld examples/lab6.toml --save lab6.json   # a saved project is an input like a .toml
-$hrpd sequence lab6.json run/*.xye --table run.csv   # one model against file after file
-$hrpd search   examples/search.toml --save solved.json   # positions of the atoms from the intensities
-$hrpd rietveld solved.json --stages examples/search-stages.toml   # and their refinement
+$hrpd rietveld examples/lab6.toml --save lab6.h5   # a saved project is an input like a .toml
+$hrpd sequence lab6.h5 run/*.xye --table run.csv   # one model against file after file
+$hrpd search   examples/search.toml --save solved.h5   # positions of the atoms from the intensities
+$hrpd rietveld solved.h5 --stages examples/search-stages.toml   # and their refinement
 scripts/validate-nist-660c.sh   # certified lattice parameter on all 20 specimens
 scripts/validate-4b-sim.sh <dir>  # simulated 4B patterns (local data)
 scripts/validate-reference.sh <dir>  # physics terms against independent tables (local data)
@@ -24,8 +24,19 @@ python3 -I scripts/validate-public.py <dir> [set …]  # published real patterns
 `hrpd mcp [input] --folder DIR [--export DIR]` serves a project to an AI client over stdio; `--http PORT` serves
 it on localhost with the token in `HRPD_MCP_TOKEN`, or a random one printed on stderr.
 
-`hrpd-gui [input]` opens the project in a window. Its tab AI switches on the same server for the project in the window,
-and shows the address and the token.
+`hrpd-gui [input]` opens the project in a window. "AI client" in its menu Tools switches on the same server for the
+project in the window, and shows the address and the token. The steps of a refinement are on the left (Ctrl+1 to Ctrl+7), the
+parameters of the chosen one on the right, and Result, History and Series open below the plot (Ctrl+J). The box of a step
+refines those of its parameters that a first refinement takes, or fixes them; every parameter is in exactly one step, and the
+MCP tools list and free them by the same steps (`group`).
+
+A project saved as `.h5` is also its result, a NeXus-style HDF5 file that silx, h5py and any other HDF5 reader open: an entry for
+each pattern with the axis, observed, σ, calculated, background, difference and one curve per phase (`data`), the reflections
+of each phase, and an entry `refinement` with the values, esds, units, covariance, R values and whether the fit converged.
+All this belongs to the current snapshot and is written for others: hrpd opens only the group `/project`, which has the whole
+history. A name ending in `.json` gives the project alone as text; files of both kinds stay readable. The calculated curves
+and reflections of a Le Bail fit are there only if the file is saved before the program is closed.
+`hrpd sequence … --table run.csv` makes `run-sequence.h5` beside the table.
 
 `sampling` under `[data]` is required. `"point"` is a step scan. `{ bin_width = 0.010 }` is a histogram
 such as mythen-reduce writes, and the model is averaged over each bin.
@@ -40,7 +51,7 @@ included. They stay in the project, count nowhere, and come back when the region
 
 The axis of a pattern of times of flight is the time in µs everywhere: excluded regions, bin width, nodes of the
 background, plots and exports. A pattern of angles becomes one of times in one step, with the file and its detector bank:
-"Load times of flight…" in the tab Model, or `load_data` with `time_of_flight` by MCP. The phases with their parameters stay
+"Load times of flight…" in the step Data, or `load_data` with `time_of_flight` by MCP. The phases with their parameters stay
 except their scales; the radiation, instrument, background and excluded regions start anew. The bank is then the correction
 `time_of_flight`, which also holds the shape of the peaks.
 
@@ -247,13 +258,13 @@ A magnetic refinement starts from a nuclear one whose scale, cell and widths hav
 moment is measured against it. No table of magnetic form factors is shipped, because its licence is not settled;
 `scripts/fetch-magnetic-form-factors.sh` fetches one to `data/magnetic-form-factors/`.
 
-- **Window:** the tab Model has "Magnetic structure of …" under each phase of a neutron pattern. Enter k, then take a
+- **Window:** the step Phases has "Magnetic structure of …" under each phase of a neutron pattern. Enter k, then take a
   representation of an atom's site with "Use this representation", or give moments by atom. Choose the table of form
   factors and enter the ion: until then it is 1 at every angle and the moment
-  comes out wrong, which the tab says beside the field. "given by" changes an atom between components and size and
+  comes out wrong, which the window says beside the field. "given by" changes an atom between components and size and
   angles at the moment that it has; its new parameters start fixed. Atoms that are tied to it change with it and get
   ties that say the same. Where no such ties exist, only this atom changes and a note names the ties that were lost.
-  Free the coefficients in the tab Parameters and refine.
+  Free the coefficients in the step Atoms and refine.
 - **Command line:** put `[phase.magnetic]` in the input and free the moments after the scale:
 
   ```toml
@@ -263,7 +274,7 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   free = ["A/Mn/m*"]
   ```
 
-  `hrpd params` lists the components that the operations leave free, `hrpd rietveld … --save fit.json` keeps the result.
+  `hrpd params` lists the components that the operations leave free, `hrpd rietveld … --save fit.h5` keeps the result.
 - **MCP:** `representations` with `{ "atom": "Mn1", "k": [0, 0, 0.5] }` lists them. `set_model` takes one as
   `"magnetic": { "waves": [[0, 0, 0.5]], "moments": { "representations": [{ "site": "Mn1", "number": 1,
   "form_factor": { "table": "magnetic_form_factors.json", "ion": "Mn3+" }, "start": 2.0 }] } }`, with the table in the
@@ -272,7 +283,7 @@ moment is measured against it. No table of magnetic form factors is shipped, bec
   changes the atoms that are tied to it in the same way, with their ties. Then `set_parameters` with
   `"refine": true`, `refine` and `get_result`.
 
-The tab Result, `get_result` and `hrpd rietveld` name before the R values a site without a form factor, a moment that is
+The part Result below the plot, `get_result` and `hrpd rietveld` name before the R values a site without a form factor, a moment that is
 zero within its esd, one above that of the free ion by more than its esd, and coefficients correlated by more than 0.9.
 For moments in waves the largest along the wave counts, or the largest that occurs if the wave is commensurate.
 The free ion has g·J for 4f and 5f and 2S for 3d by Hund's rules, with the element and charge of the table's ion that the
@@ -382,7 +393,7 @@ sigma = 0.001
 
 With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
 each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
-`hrpd geometry lab6.json --reach 2.5` lists distances and angles, with esds after a fit.
+`hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 
 Mixtures print weight fractions. `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption
 (Brindley 1945). The sizes are never refined and change neither the fit nor any other value, so an assumed one goes
@@ -501,20 +512,23 @@ one to believe; if only one run found the best, the exit code is 2. `--save` tak
 as one step of the history, and the phase gets the scale that fits. `nearest` contacts become restraints, in place of those
 of a solution taken before; your own stay, unless they are of the same distance. What the Le Bail stages refined of the
 cell, the zero and the displacement comes along. The positions stay fixed until a stage frees them:
-`hrpd rietveld solved.json --stages FILE` takes a TOML file with only `[[stage]]`.
+`hrpd rietveld solved.h5 --stages FILE` takes a TOML file with only `[[stage]]`.
 
 Over MCP `search` starts it and `take_solution` takes a solution over. The stages are not run there: do that with `refine`
 first, else the intensities come from a profile that does not fit. `open_project` returns the `[search]` of an input as the
 arguments for the tool, and in the window it fills the form. Without `[data]` a solution taken over is kept only by writing out its structure.
 
 The solutions of a search are kept until the next search, so the second can be taken after the first was refined. A saved
-project does not have them: take over what you want to keep, `list_snapshots` and the tab History lead back to it.
+project does not have them: take over what you want to keep, `list_snapshots` and History lead back to it.
+
+Undo and Redo (Ctrl+Z, Ctrl+Shift+Z; over MCP `undo` and `redo`) take back and bring back all that one call or one click
+changed. They only add snapshots: nothing leaves the history, and it still works after saving and opening the project.
 
 The curves of a Le Bail fit are kept until a later refinement makes a snapshot. One that is cancelled or does not
 converge leaves them.
 
-In the window the tab Search does the same: choose phase and pattern and start it. It draws each solution and warns when
-one run alone found the best. The solution is one step in the tab History, and a button then frees its positions.
+In the window "Search for a structure" in the menu Tools does the same: choose phase and pattern and start it. It draws each
+solution and warns when one run alone found the best. The solution is one step in History, and a button then frees its positions.
 
 A saved project is JSON with the data, the CIF texts and the whole history. It has a format version, and one from a
 newer version is refused. Saving replaces the old file only when the new one is complete.

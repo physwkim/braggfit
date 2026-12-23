@@ -3,7 +3,8 @@
 
 use phasesmith_crystallography::ScatteringBatch;
 
-use super::{Column, Model, PhaseModel, spacing};
+use super::{Column, Intensities, Model, PhaseModel, spacing, value};
+use crate::bragg::{Observed, Reflection};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
 use crate::{EngineError, unsupported};
@@ -146,7 +147,107 @@ impl<'a> Areas<'a> {
     }
 }
 
+/// The width that every point stands for: the step to the nearer neighbour, since the farther one
+/// may lie beyond an excluded region.
+fn steps(x: &[f64]) -> impl Iterator<Item = f64> {
+    let gap = |i: usize| x.get(i + 1).map(|next| next - x[i]);
+    (0..x.len()).map(move |i| {
+        let before = i.checked_sub(1).and_then(gap);
+        let nearer = [before, gap(i)].into_iter().flatten();
+        nearer.fold(f64::INFINITY, f64::min)
+    })
+}
+
 impl Model<'_> {
+    /// What a reflection has of `net`, in units of its intensity: every point divided in
+    /// proportion to the `calculated` contributions. `None` without a point.
+    pub(crate) fn share(column: &Column, net: &[f64], calculated: &[f64]) -> Option<f64> {
+        let (mut shared, mut area) = (0.0, 0.0);
+        let points = net.iter().zip(calculated).skip(column.start);
+        for (v, (net, calculated)) in column.values.iter().zip(points) {
+            if *calculated > 0.0 {
+                shared += v * net / calculated;
+            }
+            area += v;
+        }
+        (area > 0.0).then(|| shared / area)
+    }
+
+    pub(crate) fn observed(&self, params: &Params) -> Result<Observed, EngineError> {
+        if self.terms.list().is_some() {
+            return Ok(Observed {
+                reflections: Vec::new(),
+                bragg: Vec::new(),
+            });
+        }
+        let whole = self.filtered(self.evaluate(params, &Intensities::Structure, &[])?);
+        let above = |y: &[f64]| -> Vec<f64> {
+            (y.iter().zip(&whole.background))
+                .map(|(y, background)| y - background)
+                .collect()
+        };
+        let data = &self.setup.data;
+        let (net, calculated) = (above(&data.intensity), above(&whole.y));
+        let unit = vec![1.0; self.reflection_count()];
+        let shapes = self.evaluate(params, &Intensities::Extracted(&unit), &[])?;
+        let steps: Vec<f64> = steps(&data.two_theta).collect();
+        let at = self.values(params)?;
+        let lines = self.lines(params)?;
+        let all: f64 = lines.iter().map(|line| line.weight / lines[0].weight).sum();
+        let mut found = Observed {
+            reflections: Vec::new(),
+            bragg: Vec::new(),
+        };
+        for (p, phase) in self.phases.iter().enumerate() {
+            let name = &self.setup.phases[p].name;
+            let scale = value(params, &format!("{name}/scale"))?;
+            let cell = self.cell(p, params)?;
+            let indices = self.indices(p, params)?;
+            let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
+            let structures = self.structures(p, &d, params)?;
+            let strengths = &structures[phase.set[0]].intensity;
+            let (mut difference, mut total) = (0.0, 0.0);
+            for (r, (&hkl, d)) in indices.iter().zip(d).enumerate() {
+                let ray = self.ray(p, (hkl, self.kind(p, r)), cell, (0, lines[0]), d);
+                let Some(placed) = ray.and_then(|ray| self.place(ray, &at)) else {
+                    continue;
+                };
+                let factor = match phase.has_areas() {
+                    true => 1.0,
+                    false => {
+                        let factor = self.terms.intensity(&placed.ray, &at.terms);
+                        let (factor, _) =
+                            self.extinguish(factor, &placed.ray, strengths[r], r, &at);
+                        factor.value
+                    }
+                };
+                let area = scale * factor * strengths[r];
+                let column = &shapes.reflections[phase.first + r];
+                let widths = steps.iter().skip(column.start);
+                let part: f64 = column.values.iter().zip(widths).map(|(v, w)| v * w).sum();
+                let measured = (part / all).clamp(0.0, 1.0);
+                let observed = Self::share(column, &net, &calculated).map(|share| area * share);
+                if let Some(observed) = observed {
+                    difference += measured * (observed - area).abs();
+                    total += measured * observed;
+                }
+                found.reflections.push(Reflection {
+                    phase: name.clone(),
+                    hkl,
+                    multiplicity: phase.multiplicity[r],
+                    d,
+                    position: placed.position,
+                    calculated: area,
+                    observed,
+                    measured,
+                });
+            }
+            let bragg = (total > 0.0).then(|| difference / total);
+            found.bragg.push((name.clone(), bragg));
+        }
+        Ok(found)
+    }
+
     pub(crate) fn extracted(
         &self,
         params: &Params,

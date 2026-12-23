@@ -41,6 +41,17 @@ impl Sequence {
     }
 
     pub fn show(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
+        ui.columns(3, |columns| {
+            let [form, table, trend] = columns else {
+                return;
+            };
+            // Columns stretch what is in them.
+            form.vertical(|ui| self.form(ui, desk, requests));
+            self.results(table, trend, desk);
+        });
+    }
+
+    fn form(&mut self, ui: &mut Ui, desk: &Desk<'_>, requests: &mut Vec<Request>) {
         let patterns = &desk.view.snapshot.experiment.patterns;
         self.pattern = self
             .pattern
@@ -71,7 +82,7 @@ impl Sequence {
                             ui.selectable_value(&mut self.pattern, value, &member.name);
                         }
                     });
-                    name(ui.ctx(), response.response.id, "pattern of the sequence");
+                    name(ui.ctx(), response.response.id, "pattern of the series");
                     ui.end_row();
                 }
                 ui.label("Method");
@@ -122,13 +133,11 @@ impl Sequence {
             let action = Action::Sequence(order);
             desk.session.send(action, base, Subject::Window);
         }
-        ui.separator();
-        self.results(ui, desk);
     }
 
-    fn results(&mut self, ui: &mut Ui, desk: &Desk<'_>) {
+    fn results(&mut self, ui: &mut Ui, trend: &mut Ui, desk: &Desk<'_>) {
         let Some(job) = &desk.view.sequence else {
-            ui.label(colored("No sequence was refined yet.", desk.colors.muted));
+            ui.label(colored("No series was refined yet.", desk.colors.muted));
             return;
         };
         let rows = runs::rows(job);
@@ -163,7 +172,7 @@ impl Sequence {
         let known = |name: &String| names.contains(name);
         self.parameter = self.parameter.take().filter(known);
         let chosen = self.parameter.clone().or_else(|| names.first().cloned());
-        let height = (ui.available_height() * 0.42).max(110.0);
+        let height = ui.available_height() - 28.0;
         TableBuilder::new(ui)
             .id_salt("files")
             .striped(true)
@@ -171,14 +180,14 @@ impl Sequence {
             .min_scrolled_height(height)
             .auto_shrink(false)
             .column(Column::exact(30.0))
-            .column(Column::initial(130.0).clip(true).resizable(true))
+            .column(Column::initial(100.0).clip(true).resizable(true))
             .column(Column::exact(58.0))
             .column(Column::exact(58.0))
-            .column(Column::exact(110.0))
+            .column(Column::exact(90.0))
             .column(Column::remainder().clip(true))
             .header(20.0, |mut header| {
                 let parameter = chosen.as_deref().unwrap_or("");
-                for text in ["", "file", "Rwp %", "χ²", parameter, ""] {
+                for text in ["", "file", "Rwp %", "Chi2", parameter, ""] {
                     header.col(|ui| {
                         let text = colored(text, desk.colors.muted);
                         ui.add(egui::Label::new(text).truncate());
@@ -223,9 +232,10 @@ impl Sequence {
         let Some(chosen) = chosen else {
             return;
         };
+        let ui = trend;
         ui.horizontal(|ui| {
             ui.label("Plot");
-            let combo = ComboBox::from_id_salt("trend").width(220.0);
+            let combo = ComboBox::from_id_salt("trend").width(150.0);
             let response = combo.selected_text(&chosen).show_ui(ui, |ui| {
                 ScrollArea::vertical().show(ui, |ui| {
                     for name in &names {

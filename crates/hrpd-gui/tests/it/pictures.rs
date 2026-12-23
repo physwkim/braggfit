@@ -5,34 +5,56 @@ use std::path::Path;
 use egui::{Rect, pos2};
 use egui_kittest::Harness;
 use hrpd_gui::plot::{colors, draw_marks};
-use hrpd_gui::window::Tab;
+use hrpd_gui::window::Side;
 use hrpd_mcp::view::{Added, Mark, MarkRow, Scattering};
+use hrpd_project::groups::Group;
 use hrpd_project::{Command, Method};
 
 use crate::common::{folder, many_phases, project, save, two_patterns};
 use crate::screen::{SIZES, Screen};
 
-const TABS: [(Tab, &str); 7] = [
-    (Tab::Parameters, "parameters"),
-    (Tab::Model, "model"),
-    (Tab::Result, "result"),
-    (Tab::History, "history"),
-    (Tab::Sequence, "sequence"),
-    (Tab::Search, "search"),
-    (Tab::Ai, "ai"),
-];
+/// The smallest window that is still to be of use.
+const SMALL: [f32; 2] = [960.0, 600.0];
+
+/// egui writes over the window where two parts of it have the same id.
+fn no_clash(screen: &Screen) {
+    for clipped in &screen.harness.output().shapes {
+        if let egui::Shape::Text(text) = &clipped.shape {
+            let text = text.galley.text();
+            assert!(!text.contains(" use of "), "{text}");
+        }
+    }
+}
+
+/// Draws each step, each tool and each part of the drawer.
+fn panels(screen: &mut Screen, name: &str) {
+    let steps = Group::ALL.map(|group| (Side::Step(group), format!("{group:?}")));
+    let others = [
+        (Side::All, "all"),
+        (Side::Search, "search"),
+        (Side::Ai, "ai"),
+    ];
+    let others = others.map(|(side, word)| (side, word.to_owned()));
+    for (side, word) in steps.into_iter().chain(others) {
+        screen.harness.state_mut().side = side;
+        screen.harness.run_steps(3);
+        no_clash(screen);
+        screen.picture(&format!("{name}-{}", word.to_lowercase()));
+    }
+    screen.harness.state_mut().side = Side::Step(Group::Cell);
+    for part in ["Result", "History", "Series"] {
+        screen.drawer(part);
+        no_clash(screen);
+        screen.picture(&format!("{name}-{}", part.to_lowercase()));
+    }
+}
 
 #[test]
 fn an_empty_project() {
-    for size in SIZES {
+    for size in SIZES.into_iter().chain([SMALL]) {
         let mut screen = Screen::sized("empty", None, size);
         screen.settle();
-        for (tab, name) in TABS {
-            screen.harness.state_mut().tab = tab;
-            screen.harness.step();
-            screen.harness.step();
-            screen.picture(&format!("empty-{name}"));
-        }
+        panels(&mut screen, "empty");
     }
 }
 
@@ -53,14 +75,9 @@ fn every_panel_with_two_patterns() {
     project.execute(Command::Refine { method }).unwrap();
     let _ = project.job().unwrap().wait();
     save(&project, &path);
-    for size in SIZES {
+    for size in SIZES.into_iter().chain([SMALL]) {
         let mut screen = Screen::opened("two", &path, size);
-        for (tab, name) in TABS {
-            screen.harness.state_mut().tab = tab;
-            screen.harness.step();
-            screen.harness.step();
-            screen.picture(&format!("two-{name}"));
-        }
+        panels(&mut screen, "two");
     }
 }
 
@@ -76,7 +93,7 @@ fn excluded_regions() {
     save(&project, &path);
     for size in SIZES {
         let mut screen = Screen::opened("excluded", &path, size);
-        screen.click("Model");
+        screen.click("1 Data");
         screen.picture("excluded");
         screen.harness.state_mut().plot.zoom(20.0, 32.0);
         screen.harness.run_steps(3);
@@ -90,6 +107,7 @@ fn a_long_parameter_list() {
     save(&many_phases(500, 40), &path);
     for size in SIZES {
         let mut screen = Screen::opened("long", &path, size);
+        screen.click("All parameters");
         screen.picture("long");
         screen.typed("filter", "p3*/a");
         assert!(screen.sees("10 of "));
@@ -103,6 +121,7 @@ fn an_error() {
     save(&project(2000), &path);
     for size in SIZES {
         let mut screen = Screen::opened("error", &path, size);
+        screen.click("All parameters");
         screen.enter("g/a value", "abc");
         screen.enter("g/scale limits", "= 2 * {nothing/here}");
         screen.until("answer", |s| s.sees("nothing/here"));

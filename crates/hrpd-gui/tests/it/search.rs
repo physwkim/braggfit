@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use hrpd_gui::window::Tab;
 use hrpd_project::{End, JobStatus, Origin};
 
 use crate::common::{folder, project, save};
@@ -17,7 +16,7 @@ pub fn few() -> String {
 
 /// Runs a search of so few steps that it finds nothing true.
 pub fn quick(screen: &mut Screen, list: &Path) {
-    screen.harness.state_mut().tab = Tab::Search;
+    screen.harness.state_mut().side = hrpd_gui::window::Side::Search;
     screen.harness.run_steps(3);
     if !screen.sees("Choose a list…") {
         screen.click("More about the search");
@@ -124,7 +123,7 @@ fn the_search_of_an_input_fills_the_form() {
         let mut screen = Screen::opened("", &input, size);
         let note = "[search]: sulfate/Pn/y is not a position of the phase";
         screen.until("note", |s| s.sees(note));
-        screen.click("Search");
+        screen.tool("Search for a structure");
         screen.settle();
         screen.click("More about the search");
         screen.until("the rest of the form", |s| s.sees("few.int"));
@@ -150,11 +149,11 @@ fn the_example_is_solved_and_refined_in_the_window() {
     screen.click("Le Bail");
     for step in 1..=3 {
         refines(&mut screen, |s| {
-            s.click("Steps");
+            s.click("Stages");
             s.click_part(&format!("{step}: "));
         });
     }
-    screen.click("Search");
+    screen.tool("Search for a structure");
     screen.harness.run_steps(3);
     pictures(&mut screen, "search-form");
     screen.click("More about the search");
@@ -200,13 +199,13 @@ fn the_example_is_solved_and_refined_in_the_window() {
     assert_ne!(taken.params, before.params);
     assert!(screen.sees("Free the 9 positions"));
     pictures(&mut screen, "search-taken");
-    screen.click("History");
+    screen.drawer("History");
     screen.harness.run_steps(3);
     screen.click(&before.revision.to_string());
     screen.harness.run_steps(3);
     click(&mut screen, "Go back to it");
     assert_eq!(screen.session().view().snapshot.params, before.params);
-    screen.click("Search");
+    screen.tool("Search for a structure");
     screen.harness.run_steps(3);
     assert!(!screen.sees("Free the 9 positions"));
     click(&mut screen, "Take over solution 1");
@@ -215,7 +214,7 @@ fn the_example_is_solved_and_refined_in_the_window() {
     screen.click("method");
     screen.click("Rietveld");
     let free = |screen: &mut Screen, name: &str| {
-        screen.click("Parameters");
+        screen.click("All parameters");
         screen.harness.run_steps(3);
         screen.enter("filter", name);
         let label = format!("refine {name}");
@@ -223,7 +222,7 @@ fn the_example_is_solved_and_refined_in_the_window() {
     };
     free(&mut screen, "sulfate/scale");
     refines(&mut screen, |s| s.click("Refine"));
-    screen.click("Search");
+    screen.tool("Search for a structure");
     screen.harness.run_steps(3);
     // The solutions stay in sight after a refinement.
     assert!(screen.sees("Take over solution 1"));
@@ -234,7 +233,7 @@ fn the_example_is_solved_and_refined_in_the_window() {
     let chi2 = refines(&mut screen, |s| s.click("Refine"));
     assert!(chi2 < 1.1, "{chi2}");
 
-    screen.click("Search");
+    screen.tool("Search for a structure");
     screen.harness.run_steps(3);
     click(&mut screen, "Take over solution 1");
     let again = screen.session().view().snapshot.clone();
@@ -299,12 +298,12 @@ fn an_input_without_data_is_searched_in_the_window() {
     for size in SIZES {
         let mut screen = Screen::opened("", &input, size);
         screen.until("no curves", |s| s.sees(none));
-        screen.click("Model");
+        screen.click("1 Data");
         screen.settle();
         screen.reach("data in use");
         assert!(!screen.sees("points, 2θ") && !screen.sees("excluded (°)"));
         screen.picture("search-bare");
-        screen.click("Search");
+        screen.tool("Search for a structure");
         screen.settle();
         assert!(search(&mut screen).end.is_some());
         assert!(screen.sees("20 intensities of the list"));

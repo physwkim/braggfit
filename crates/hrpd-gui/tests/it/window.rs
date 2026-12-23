@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use eframe::App as _;
 use egui_kittest::kittest::Queryable as _;
 use hrpd_gui::session::{Action, Session, Subject};
-use hrpd_gui::window::Tab;
 use hrpd_project::{Author, End, Origin, Project};
 use serde_json::json;
 
@@ -32,7 +31,7 @@ fn steps(screen: &mut Screen) {
     let count = screen.session().place().stages.len();
     for step in 1..=count {
         let before = screen.session().view().snapshot.revision;
-        screen.click("Steps");
+        screen.click("Stages");
         screen.click_part(&format!("{step}: "));
         screen.until("refinement", |s| {
             let view = s.session().view();
@@ -87,9 +86,9 @@ fn window_command_line_and_client_make_the_same_snapshots() {
     let folder = folder("same");
     let mut screen = all_three_agree(&input(&folder), &folder);
     screen.settle();
-    assert!(screen.sees("converged"));
-    // The start, five parameters freed one by one and two refinements.
-    assert_eq!(screen.session().view().lines.len(), 7);
+    assert!(screen.sees("Converged"));
+    // The start, then twice the parameters freed in one step and the refinement.
+    assert_eq!(screen.session().view().lines.len(), 5);
 }
 
 #[test]
@@ -100,15 +99,11 @@ fn a_session_on_real_data() {
     let folder = input.parent().unwrap();
     let mut screen = all_three_agree(input, folder);
     screen.settle();
-    for (tab, name) in [
-        (Tab::Parameters, "parameters"),
-        (Tab::Result, "result"),
-        (Tab::History, "history"),
-        (Tab::Model, "model"),
-    ] {
-        screen.harness.state_mut().tab = tab;
-        screen.harness.run_steps(3);
-        screen.picture(&format!("real-{name}"));
+    screen.click("All parameters");
+    screen.picture("real-all");
+    for part in ["Result", "History"] {
+        screen.drawer(part);
+        screen.picture(&format!("real-{part}"));
     }
 }
 
@@ -117,12 +112,12 @@ fn a_change_by_a_client_appears_without_input() {
     let path = folder("appears").join("p.json");
     save(&project(800), &path);
     let mut screen = open(&path);
-    screen.click("AI");
+    screen.tool("AI client");
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
     screen.settle();
     screen.picture("ai-on");
-    screen.click("Parameters");
+    screen.click("All parameters");
     screen.settle();
     let client = Client::new(screen.session().place().server.as_ref().unwrap());
     let wakes = Arc::new(AtomicUsize::new(0));
@@ -142,7 +137,7 @@ fn a_change_by_a_client_appears_without_input() {
     screen.harness.step();
     let value = screen.node("g/a value").value();
     assert_eq!(value.as_deref(), Some("7.25"));
-    screen.click("History");
+    screen.drawer("History");
     assert!(screen.sees("AI"));
 }
 
@@ -151,10 +146,10 @@ fn of_two_changes_on_one_base_the_later_is_told() {
     let path = folder("later").join("p.json");
     save(&project(800), &path);
     let mut screen = open(&path);
-    screen.click("AI");
+    screen.tool("AI client");
     screen.click("Let an AI client in");
     screen.until("server", |s| s.session().place().server.is_some());
-    screen.click("Parameters");
+    screen.click("All parameters");
     let client = Client::new(screen.session().place().server.as_ref().unwrap());
     let change = |base: u64, value: f64| {
         let changes = json!([{ "name": "g/a", "value": value }]);
@@ -189,14 +184,14 @@ fn a_message_that_goes_moves_nothing_away_from_the_pointer() {
     let path = folder("message").join("p.json");
     save(&project(800), &path);
     let mut screen = open(&path);
-    screen.click("AI");
+    screen.tool("AI client");
     assert!(screen.sees("opened "));
     screen.node("Let an AI client in").click();
     screen.harness.step();
     // The answer takes the message away, but not on the screen that the next click aims at.
     until("answer", || (!screen.session().pending()).then_some(()));
     assert!(screen.sees("opened "));
-    screen.click("Parameters");
+    screen.click("All parameters");
     assert!(!screen.sees("opened "));
     screen.typed("g/a value", "7.1");
     assert_eq!(screen.node("g/a value").value().as_deref(), Some("7.1"));
@@ -235,6 +230,7 @@ fn closing_during_a_fit_asks_and_ends_it() {
     let path = folder("closing-window").join("p.json");
     save(&project(40_000), &path);
     let mut screen = open(&path);
+    screen.click("All parameters");
     screen.click("Refine shown");
     screen.until("change", |s| {
         s.session().view().snapshot.params["g/a"].state != hrpd_engine::State::Fixed
@@ -261,6 +257,7 @@ fn closing_right_after_a_change_asks() {
     let path = folder("right-after").join("p.json");
     save(&project(800), &path);
     let mut screen = open(&path);
+    screen.click("All parameters");
     screen.typed("g/a value", "7.5");
     screen.harness.key_press(egui::Key::Enter);
     screen.close_button();
@@ -284,19 +281,20 @@ fn closing_without_changes_does_not_ask() {
 fn a_saved_project_comes_back_and_an_older_snapshot_too() {
     let folder = folder("back");
     let mut screen = open(&input(&folder));
+    screen.click("All parameters");
     let before = screen.session().view().snapshot.params["g/scale"].value;
     screen.enter("g/scale value", "3.5");
     screen.until("change", |s| {
         s.session().view().snapshot.params["g/scale"].value == 3.5
     });
     assert!(screen.sees("(not saved)"));
-    save_as(&mut screen, &folder.join("own.json"));
+    save_as(&mut screen, &folder.join("own.h5"));
 
-    screen.pick(&folder.join("own.json"));
+    screen.pick(&folder.join("own.h5"));
     screen.click("Open…");
     screen.until("project", |s| s.sees("opened"));
     screen.settle();
-    screen.click("History");
+    screen.drawer("History");
     let first = screen.session().view().lines[0].revision;
     screen.click(&format!("snapshot {first}"));
     screen.click("Show its curves");
@@ -312,7 +310,7 @@ fn a_saved_project_comes_back_and_an_older_snapshot_too() {
 #[test]
 fn a_model_is_changed_by_its_fields() {
     let mut screen = open(&input(&folder("fields")));
-    screen.click("Model");
+    screen.click("1 Data");
     let edits = [
         ("most iterations pattern: iterations", "7"),
         ("polynomial terms pattern: background terms", "4"),
@@ -372,7 +370,7 @@ fn a_region_is_marked_in_the_curves_and_edited_in_the_model() {
     let [high, low] = places.map(|at| angle(&mut screen, at));
     let (start, whole) = (revision(&screen), range(&screen));
 
-    screen.click("exclude");
+    screen.click_button("exclude");
     drag(&mut screen, places, |s| {
         s.harness.key_press(egui::Key::Escape);
         s.harness.run_steps(2);
@@ -399,13 +397,13 @@ fn a_region_is_marked_in_the_curves_and_edited_in_the_model() {
     let readout = &screen.harness.state().plot.readout;
     assert!(readout.contains("(excluded)"), "{readout}");
 
-    screen.click("exclude");
+    screen.click_button("exclude");
     drag(&mut screen, places, |_| ());
     screen.settle();
     assert_eq!(regions(&screen), marked);
     assert_ne!(range(&screen), whole);
 
-    screen.click("Model");
+    screen.click("1 Data");
     let field = "pattern: excluded 1";
     screen.reach(field);
     screen.enter(field, "31 to 30");
@@ -432,7 +430,7 @@ fn wavelengths_are_edited_in_the_model() {
             .map(|l| [l.wavelength, l.weight, l.width]);
         lines.collect::<Vec<_>>()
     };
-    screen.click("Model");
+    screen.click("1 Data");
     screen.reach("another line pattern: line");
     screen.enter("another line pattern: line", "1.0025, 0.5");
     screen.until("second", |s| lines(s).len() == 2);
@@ -461,7 +459,7 @@ fn a_sequence_gives_a_table_and_a_trend() {
         let lines: String = text.lines().map(line).collect();
         std::fs::write(folder.join(format!("{name}.xye")), lines).unwrap();
     }
-    screen.click("Sequence");
+    screen.drawer("Series");
     let mut files: Vec<_> = ["a", "b", "none", "c"]
         .iter()
         .map(|name| folder.join(format!("{name}.xye")))
@@ -523,7 +521,7 @@ fn files_come_in_and_go_out() {
         assert!(path.metadata().unwrap().len() > 100, "{file}");
     }
     screen.pick(&folder.join("g.cif"));
-    screen.click("Model");
+    screen.click("1 Data");
     screen.reach("Add from CIF…");
     screen.click("Add from CIF…");
     screen.until("phase", |s| {
@@ -567,6 +565,34 @@ fn a_pcr_file_is_imported_with_its_notes() {
     screen.settle();
     screen.picture("import-notes");
     assert!(!screen.session().view().rows.is_empty());
+}
+
+#[test]
+fn a_pcr_file_of_a_list_is_imported_with_it() {
+    let folder = folder("pcr-list");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = source.join("../hrpd-pcr/tests/data/list.pcr");
+    std::fs::copy(source, folder.join("model.pcr")).unwrap();
+    let list = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   1   0   0   -90.0     3.0   1\n   \
+                0   1   0    90.0     3.0   2\n   0   0   2   120.0     4.0   1\n";
+    std::fs::write(folder.join("model.int"), list).unwrap();
+    let mut screen = Screen::new("pcr-list-window", None);
+    screen.pick(&folder.join("model.pcr"));
+    screen.click("Import");
+    screen.click("FullProf PCR…");
+    screen.until("form", |s| s.sees("Import a FullProf PCR file"));
+    screen.harness.run_steps(4);
+    screen.click("Import file");
+    screen.until("refusal", |s| s.sees("is missing"));
+    // The form is higher now.
+    screen.harness.run_steps(4);
+    screen.pick(&folder.join("model.int"));
+    screen.click("Choose data…");
+    screen.until("data", |s| s.sees("model.int"));
+    screen.click("Import file");
+    screen.until("import", |s| !s.session().view().rows.is_empty());
+    let snapshot = &screen.session().view().snapshot;
+    assert!(snapshot.params.contains_key("Oxide/twin2"));
 }
 
 #[test]
@@ -639,6 +665,7 @@ fn a_command_with_a_calculation_does_not_hold_the_window() {
     let path = folder("fluid").join("p.json");
     save(&project(30_000), &path);
     let mut screen = open(&path);
+    screen.click("All parameters");
     screen.click("Refine shown");
     screen.click("Refine");
     screen.until("fit", |s| s.session().view().running().is_some());
@@ -706,7 +733,7 @@ fn the_representations_of_a_wave_vector_are_listed() {
     for size in SIZES {
         let mut screen = Screen::opened("", &path, size);
         let before = screen.session().view().snapshot.revision;
-        screen.click("Model");
+        screen.click("1 Data");
         screen.reach("Magnetic structure of g");
         screen.click("Magnetic structure of g");
         screen.reach(wave);
@@ -760,12 +787,13 @@ fn the_result_names_a_moment_above_that_of_the_ion() {
         let path = folder("moment-warning").join("p.json");
         save(&hrpd_project::Project::new(setup.clone()).unwrap(), &path);
         let mut screen = Screen::opened("", &path, size);
+        screen.click("All parameters");
         screen.click("Refine shown");
         screen.until("change", |s| {
             s.session().view().snapshot.params["g/a"].state != hrpd_engine::State::Fixed
         });
         screen.click("Refine");
-        screen.click("Result");
+        screen.drawer("Result");
         screen.until("warning", |s| {
             s.sees("moment above that of the free ion: g/Pb1")
         });
@@ -800,7 +828,7 @@ fn a_moment_is_given_by_components_or_by_size_and_angles() {
         let path = folder("size-and-angles").join("p.json");
         save(&hrpd_project::Project::new(setup.clone()).unwrap(), &path);
         let mut screen = Screen::opened("", &path, size);
-        screen.click("Model");
+        screen.click("1 Data");
         screen.reach("Magnetic structure of g");
         // A value of the parameters, not of the structure that they started from.
         screen.reach(components);
@@ -885,7 +913,7 @@ fn an_image_changes_its_form_with_its_atom() {
                 other => panic!("{last} {other:?}"),
             }
         };
-        screen.click("Model");
+        screen.click("1 Data");
         screen.reach("Magnetic structure of g");
         screen.reach(list);
         screen.click(list);
@@ -896,11 +924,11 @@ fn an_image_changes_its_form_with_its_atom() {
         assert!(!screen.sees("no longer tied"));
         screen.reach(list);
         screen.picture("image-form");
-        screen.click("Parameters");
+        screen.click("All parameters");
         screen.settle();
         screen.picture("image-ties");
 
-        screen.click("Model");
+        screen.click("1 Data");
         screen.reach(list);
         screen.click(list);
         takes(&mut screen, |s| s.click("components"));
@@ -932,7 +960,7 @@ fn type_waves(size: [f32; 2]) {
     let path = folder("waves").join("p.json");
     save(&neutrons(800), &path);
     let mut screen = Screen::opened("", &path, size);
-    screen.click("Model");
+    screen.click("1 Data");
     screen.reach("Modulation of g");
     screen.click("Modulation of g");
     let k = "wave vector k of the waves of g";
@@ -1025,7 +1053,7 @@ fn a_wave_has_fields_only_for_what_symmetry_allows() {
         let path = folder("waves-allowed").join("p.json");
         save(&hrpd_project::Project::new(setup.clone()).unwrap(), &path);
         let mut screen = Screen::opened("", &path, size);
-        screen.click("Model");
+        screen.click("1 Data");
         // The twofold axis along c keeps the atom and x4: no shift across it.
         let field = "cosine z g/Pb1: position 1 cosine";
         screen.reach(field);
@@ -1063,7 +1091,7 @@ fn a_moment_along_an_axis_of_symmetry_has_a_size_alone() {
     let path = folder("size-alone").join("p.json");
     save(&hrpd_project::Project::new(setup).unwrap(), &path);
     let mut screen = Screen::opened("", &path, SIZES[0]);
-    screen.click("Model");
+    screen.click("1 Data");
     let field = "size (μB) g/Pb1: size (μB)";
     screen.reach(field);
     takes(&mut screen, |s| s.enter(field, "-3"));
@@ -1084,7 +1112,7 @@ fn a_representation_becomes_the_moments_of_a_phase() {
         let path = folder("magnetic").join("p.json");
         save(&neutrons(800), &path);
         let mut screen = Screen::opened("", &path, size);
-        screen.click("Model");
+        screen.click("1 Data");
         screen.reach("Magnetic structure of g");
         screen.click("Magnetic structure of g");
         screen.reach("wave vector k g");
@@ -1220,6 +1248,7 @@ fn a_long_name_in_the_table_keeps_its_end() {
     let name = "magnetite_300K_grain_2/Pb1/uiso";
     for size in SIZES {
         let mut screen = Screen::opened("long-names", &path, size);
+        screen.click("All parameters");
         screen.settle();
         screen.enter("filter", "*uiso");
         let label = screen
@@ -1238,6 +1267,7 @@ fn a_curve_that_leaves_the_view_is_told() {
     let notice = "The calculated curve left the view";
     for size in SIZES {
         let mut screen = Screen::opened("left-view", &path, size);
+        screen.click("All parameters");
         let set = |screen: &mut Screen, scale| {
             takes(screen, |s| s.enter("g/scale value", scale));
             screen.settle();
