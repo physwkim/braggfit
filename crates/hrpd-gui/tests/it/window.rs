@@ -484,7 +484,7 @@ fn a_sequence_gives_a_table_and_a_trend() {
             Some(End::Sequence { .. })
         )
     });
-    assert!(screen.sees("4 of 4 files, 3 accepted"));
+    assert!(screen.sees("4 of 4 files done, 3 accepted, none with a warning"));
     screen.click("parameter to plot");
     let shown = screen
         .harness
@@ -496,6 +496,52 @@ fn a_sequence_gives_a_table_and_a_trend() {
     assert_eq!(screen.session().view().snapshot.revision, before);
     let lines = std::fs::read_to_string(table).unwrap();
     assert!(lines.contains("c.xye"), "{lines}");
+}
+
+#[test]
+fn a_rise_of_rwp_is_marked_in_the_series() {
+    let folder = folder("rise");
+    let mut screen = open(&input(&folder));
+    steps(&mut screen);
+    let text = std::fs::read_to_string(folder.join("data.xye")).unwrap();
+    let lines: Vec<Vec<f64>> = text
+        .lines()
+        .map(|line| line.split(' ').map(|v| v.parse().unwrap()).collect())
+        .collect();
+    let middle = lines[lines.len() / 2][0];
+    let top = lines.iter().fold(0.0, |top: f64, v| top.max(v[1]));
+    let files: Vec<_> = (0..8)
+        .map(|i| {
+            let line = |v: &Vec<f64>| {
+                let foreign = (-((v[0] - middle) / 0.1).powi(2)).exp();
+                let y = v[1] + 0.02 * 1.3_f64.powi(i) * top * foreign;
+                format!("{} {y} {}\n", v[0], v[2])
+            };
+            let path = folder.join(format!("{i}.xye"));
+            std::fs::write(&path, lines.iter().map(line).collect::<String>()).unwrap();
+            path
+        })
+        .collect();
+    screen.drawer("Series");
+    screen.picks.lock().unwrap().push(files);
+    screen.click("Choose files…");
+    screen.until("files", |s| s.sees("8 chosen"));
+    screen.click("Refine all files");
+    screen.until("sequence", |s| {
+        let view = s.session().view();
+        let end = view.job.as_ref().and_then(|job| job.end.as_ref());
+        matches!(end, Some(End::Sequence { .. }))
+    });
+    let tally = screen.session().view().job.as_ref().unwrap().tally();
+    assert!(tally.risen.first().is_some_and(|first| *first > 2));
+    assert!(screen.sees(&tally.verdict(8)), "{}", tally.verdict(8));
+    assert!(screen.sees("starts here: "));
+    screen.picture("rise-values");
+    screen.click("parameter to plot");
+    screen.click("Rwp (%)");
+    screen.harness.run_steps(3);
+    screen.settle();
+    screen.picture("rise");
 }
 
 #[test]

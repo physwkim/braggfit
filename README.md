@@ -491,6 +491,11 @@ read, is recorded and the next one starts from the one before. Every frame of an
 `--frames 3`, `--frames "2 to 9"` or `--frames "1 to 500 by 10"` picks some. The files are cut to the range of the input's
 data. The table is CSV and is written file by file.
 
+Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
+gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.
+The table has both, `starts here` marks where the Rwp begins to be too high, and the last line of the output counts the
+files with a warning. The exit code does not change.
+
 `hrpd search` looks for the positions of the atoms of one phase by simulated annealing. It knows the cell, the space
 group and what the CIF says about element, occupancy and displacement of every site; coordinates in the CIF do not
 count, except that an atom on a special position stays on it. The stages of the input come first, as Le Bail fits, and

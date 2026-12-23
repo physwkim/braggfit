@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use hrpd_engine::{PulseShape, TimeOfFlight, Weighting};
 use hrpd_project::create::{Beam, Instrument, New, Polarization, Sampling, Structure, look};
-use hrpd_project::{Command, End, FileEnd, Method, Project, Sequence, Start, azint};
+use hrpd_project::{Command, End, FileEnd, Method, Project, RWP_FACTOR, Sequence, Start, azint};
 
 mod common;
 #[path = "../../hrpd-io/tests/support/nxazint.rs"]
@@ -106,6 +106,7 @@ fn frames_are_a_sequence() {
         files: vec![path.clone(), place("missing.h5")],
         frames: frames.map(|text| text.parse().unwrap()),
         start: Start::Last,
+        rwp_factor: RWP_FACTOR,
         table: Some(table.clone()),
     };
     let run = |sequence| {

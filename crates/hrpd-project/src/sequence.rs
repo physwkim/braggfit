@@ -7,7 +7,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hrpd_engine::{Control, EngineError, Experiment, Outcome, Params, RFactors, State, Status};
+use hrpd_engine::{
+    Control, EngineError, Experiment, Outcome, Params, RFactors, State, Status, Value,
+};
 use hrpd_io::Loaded;
 use serde::{Deserialize, Serialize};
 
@@ -16,9 +18,16 @@ use crate::guard::guarded;
 use crate::job::End;
 use crate::nexus::{self, Data, Group};
 use crate::{
-    Method, ProjectError, Report, Snapshot, UNEXPLAINED, container, is_of_bank, refined, results,
-    units,
+    Method, ProjectError, Report, Snapshot, Tally, UNEXPLAINED, container, is_of_bank, refined,
+    results, units,
 };
+
+/// What [`Sequence::rwp_factor`] is unless someone chooses another.
+pub const RWP_FACTOR: f64 = 1.5;
+
+fn rwp_factor() -> f64 {
+    RWP_FACTOR
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +42,9 @@ pub struct Sequence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frames: Option<Frames>,
     pub start: Start,
+    /// An accepted pattern gets a warning if its Rwp is above the lowest one before it times this.
+    #[serde(default = "rwp_factor")]
+    pub rwp_factor: f64,
     /// CSV file with a line for each pattern, written as soon as this is done. At the end the same
     /// goes into an HDF5 file at [`Sequence::beside`].
     pub table: Option<PathBuf>,
@@ -54,8 +66,71 @@ pub struct FileResult {
     /// Position of the pattern whose result it started from; `None`: the snapshot.
     pub start: Option<usize>,
     pub end: FileEnd,
+    /// Of an accepted pattern that has another one before it.
+    pub rise: Option<Rise>,
     /// What the file says that a person has to know, unless the results before this one have it.
     pub notes: Vec<String>,
+}
+
+/// The Rwp of a pattern beside the lowest of those accepted before it. The lowest and not the last,
+/// as a slow rise never jumps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rise {
+    pub rwp: f64,
+    pub lowest: f64,
+    /// Number of the pattern with the lowest, from 1.
+    pub at: usize,
+    /// [`Sequence::rwp_factor`].
+    pub factor: f64,
+    /// Whether the accepted pattern before it had no warning of this kind.
+    pub starts: bool,
+}
+
+impl Rise {
+    #[must_use]
+    pub fn warned(&self) -> bool {
+        self.rwp > self.factor * self.lowest
+    }
+
+    #[must_use]
+    pub fn ratio(&self) -> f64 {
+        self.rwp / self.lowest
+    }
+}
+
+impl FileResult {
+    /// Those of an accepted pattern that a limit holds.
+    pub fn at_bounds(&self) -> impl Iterator<Item = &Value> {
+        let fit = match &self.end {
+            FileEnd::Accepted(fit) => Some(fit),
+            FileEnd::Rejected(_) | FileEnd::Failed(_) => None,
+        };
+        let values = fit.into_iter().flat_map(|fit| &fit.report.values);
+        values.filter(|value| value.at_bound)
+    }
+
+    /// What speaks against the result of an accepted pattern.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        if let Some(rise) = self.rise.filter(Rise::warned) {
+            let starts = if rise.starts { "starts here: " } else { "" };
+            found.push(format!(
+                "{starts}Rwp is {:.2} times the lowest so far, {:.2} % at number {}",
+                rise.ratio(),
+                100.0 * rise.lowest,
+                rise.at
+            ));
+        }
+        let bounds = self.at_bounds();
+        found.extend(bounds.map(|value| {
+            let short = format!("{:.5e}", value.value)
+                .parse()
+                .unwrap_or(value.value);
+            format!("{} at its bound {short}", value.name)
+        }));
+        found
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -95,6 +170,13 @@ impl Sequence {
 
     pub(crate) fn check(&self, items: &[Item], snapshot: &Snapshot) -> Result<(), ProjectError> {
         self.member(&snapshot.experiment)?;
+        if !(self.rwp_factor.is_finite() && self.rwp_factor >= 1.0) {
+            let reason = format!(
+                "the factor of Rwp for a warning is 1 or more, not {}",
+                self.rwp_factor
+            );
+            return Err(ProjectError::Refused(reason));
+        }
         if self.files.is_empty() {
             return Err(ProjectError::Refused("a sequence needs files".into()));
         }
@@ -138,7 +220,7 @@ impl Sequence {
         };
         let mut table = None;
         if let Some(path) = &self.table {
-            match Table::new(path, self.method, snapshot) {
+            match Table::new(path, self, items.len(), snapshot) {
                 Ok(new) => table = Some(new),
                 Err(error) => return End::Failed(error.to_string()),
             }
@@ -167,6 +249,8 @@ impl Sequence {
     ) -> bool {
         let mut last: Option<(usize, Snapshot)> = None;
         let mut said = BTreeSet::new();
+        let mut lowest: Option<(usize, f64)> = None;
+        let mut risen = false;
         for (index, item) in items.iter().enumerate() {
             if control.is_cancelled() {
                 return true;
@@ -201,11 +285,30 @@ impl Sequence {
                     }
                 }
             };
+            let rise = match &end {
+                FileEnd::Accepted(fit) => {
+                    let rwp = fit.report.factors.rwp;
+                    let rise = lowest.map(|(at, lowest)| Rise {
+                        rwp,
+                        lowest,
+                        at,
+                        factor: self.rwp_factor,
+                        starts: !risen,
+                    });
+                    risen = rise.is_some_and(|rise| rise.warned());
+                    if lowest.is_none_or(|(_, lowest)| rwp < lowest) {
+                        lowest = Some((index + 1, rwp));
+                    }
+                    rise
+                }
+                FileEnd::Rejected(_) | FileEnd::Failed(_) => None,
+            };
             notes.retain(|note| said.insert(note.clone()));
             let result = FileResult {
                 item: item.clone(),
                 start,
                 end,
+                rise,
                 notes,
             };
             report(result);
@@ -255,6 +358,9 @@ struct Table {
     /// Pattern and phase.
     fractions: Vec<(String, String)>,
     done: Vec<Row>,
+    tally: Tally,
+    count: usize,
+    rwp_factor: f64,
     /// Why the CSV file ends early.
     broken: Option<String>,
 }
@@ -269,11 +375,19 @@ struct Row {
     fit: Option<(usize, RFactors)>,
     /// Those of the parameters and then of the fractions, none without a fit.
     values: Vec<Measured>,
+    rise: Option<Rise>,
+    warnings: String,
     message: String,
 }
 
 impl Table {
-    fn new(path: &Path, method: Method, snapshot: &Snapshot) -> Result<Self, ProjectError> {
+    fn new(
+        path: &Path,
+        sequence: &Sequence,
+        count: usize,
+        snapshot: &Snapshot,
+    ) -> Result<Self, ProjectError> {
+        let method = sequence.method;
         let params = snapshot.params.iter();
         let refined = params.filter(|(_, param)| param.state != State::Fixed);
         let values: Vec<String> = refined.map(|(name, _)| name.clone()).collect();
@@ -296,6 +410,8 @@ impl Table {
             "Rwp_percent",
             "Rexp_percent",
             "chi2",
+            "Rwp_over_lowest",
+            "warning",
         ]
         .map(str::to_owned)
         .into();
@@ -306,6 +422,9 @@ impl Table {
             values,
             fractions,
             done: Vec::new(),
+            tally: Tally::default(),
+            count,
+            rwp_factor: sequence.rwp_factor,
             broken: None,
         };
         for name in table.columns() {
@@ -343,6 +462,7 @@ impl Table {
             let written = self.line(&row.fields());
             self.broken = written.err().map(|error| error.to_string());
         }
+        self.tally.add(result);
         self.done.push(row);
     }
 
@@ -380,6 +500,8 @@ impl Table {
                 .map_or_else(|| "snapshot".into(), |i| items[i].to_string()),
             fit: report.map(|report| (report.iterations, report.factors)),
             values: values.chain(fractions).collect(),
+            rise: result.rise,
+            warnings: result.warnings().join("; "),
             message,
         }
     }
@@ -419,6 +541,7 @@ impl Table {
             "title",
             Data::Text("one model refined against file after file".into()),
         );
+        entry.field("verdict", Data::Text(self.tally.verdict(self.count)));
         entry.add(results::process(self.method));
 
         let mut data = Group::new("data", "NXdata");
@@ -469,6 +592,26 @@ impl Table {
         files.field("result", texts(|row| row.result));
         files.field("started_from", texts(|row| &row.started_from));
         files.field("message", texts(|row| &row.message));
+        files.field("warning", texts(|row| &row.warnings));
+        let about = "Rwp over the lowest of the accepted lines before";
+        files.described(
+            "Rwp_over_lowest",
+            numbers(&|row| Some(row.rise?.ratio())),
+            vec![("description", about.into())],
+        );
+        let about = format!("Rwp_over_lowest above {}", self.rwp_factor);
+        let warned = |rise: Rise| rise.warned();
+        let flags = |of: fn(Rise) -> bool| {
+            let flags = self.done.iter().map(|row| row.rise.is_some_and(of));
+            Data::Flags(flags.collect())
+        };
+        files.described("Rwp_risen", flags(warned), vec![("description", about)]);
+        let about = "the first line of each run of Rwp_risen";
+        files.described(
+            "Rwp_rise_starts",
+            flags(|rise| rise.warned() && rise.starts),
+            vec![("description", about.into())],
+        );
         let of = |factor: fn(&RFactors) -> f64| numbers(&|row| Some(factor(&row.fit.as_ref()?.1)));
         files.field(
             "iterations",
@@ -502,6 +645,8 @@ impl Row {
             None => fields.extend([const { String::new() }; 5]),
         }
         let text = |value: Option<f64>| value.map_or_else(String::new, |value| value.to_string());
+        fields.push(text(self.rise.map(|rise| rise.ratio())));
+        fields.push(self.warnings.clone());
         for value in &self.values {
             fields.extend([text(value.map(|v| v.0)), text(value.and_then(|v| v.1))]);
         }
@@ -531,6 +676,7 @@ mod tests {
             files: vec![file.clone(); 2],
             frames: None,
             start: Start::Last,
+            rwp_factor: RWP_FACTOR,
             table: None,
         };
         let messages = RefCell::new(Vec::new());

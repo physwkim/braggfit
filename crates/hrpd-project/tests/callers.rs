@@ -7,7 +7,8 @@ use std::sync::{Arc, Barrier};
 
 use hrpd_engine::{Background, BackgroundSpec, Debye, Line, Radiation, State, Status, TermSpec};
 use hrpd_project::{
-    Author, Caller, Command, End, Method, Origin, Project, ProjectError, Reply, Sequence, Start,
+    Author, Caller, Command, End, Method, Origin, Project, ProjectError, RWP_FACTOR, Reply,
+    Sequence, Start,
 };
 
 use common::{project, refine, setup, sqrt};
@@ -56,6 +57,7 @@ fn nothing_happens_on_a_base_that_is_not_current() {
         files: vec![path.clone()],
         frames: None,
         start: Start::Last,
+        rwp_factor: RWP_FACTOR,
         table: None,
     };
     for base in [now - 1, now + 1] {

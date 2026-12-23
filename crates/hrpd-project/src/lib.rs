@@ -21,6 +21,7 @@ mod results;
 pub mod search;
 mod sequence;
 pub mod steps;
+mod tally;
 pub mod units;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,7 +47,8 @@ pub use guard::{Panicked, guarded};
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
 pub use search::{Search, Solved};
-pub use sequence::{FileEnd, FileFit, FileResult, Sequence, Start};
+pub use sequence::{FileEnd, FileFit, FileResult, RWP_FACTOR, Rise, Sequence, Start};
+pub use tally::Tally;
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
 /// or a wrong structure.

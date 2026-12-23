@@ -99,7 +99,7 @@ fn a_sequence_goes_over_the_frames() {
     let (_, text) = run("2 to 9");
     assert!(text.contains("1 of 2  frames.h5 frame 2: "), "{text}");
     assert!(text.contains("2 of 2  frames.h5 frame 3: "), "{text}");
-    assert!(text.contains("of 2 patterns accepted"), "{text}");
+    assert!(text.contains("2 of 2 frames done, "), "{text}");
     let note = "note: frames.h5 frame 2: the wavelength of the file is 1.2";
     assert_eq!(text.matches(note).count(), 1, "{text}");
     let (code, text) = run("two");

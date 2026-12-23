@@ -630,6 +630,10 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
         if let Some(frame) = file.item.frame {
             own["frame"] = json!(frame);
         }
+        let warnings = file.warnings();
+        if !warnings.is_empty() {
+            own["warnings"] = json!(warnings);
+        }
         if !file.notes.is_empty() {
             own["notes"] = json!(file.notes);
         }
@@ -670,14 +674,13 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
         "chi2": status.step.as_ref().map(|step| step.chi2),
     });
     if status.file_count > 0 {
-        let numbered = status.files.iter().zip(1..);
-        let not_accepted: Vec<usize> = numbered
-            .filter(|(file, _)| !matches!(file.end, FileEnd::Accepted(_)))
-            .map(|(_, number)| number)
-            .collect();
+        let tally = status.tally();
+        value["verdict"] = json!(tally.verdict(status.file_count));
         value["files_done"] = json!(done);
         value["first_file"] = json!(first);
-        value["not_accepted"] = json!(not_accepted);
+        value["not_accepted"] = json!(tally.not_accepted);
+        value["warned"] = json!(tally.warned);
+        value["rwp_risen"] = json!(tally.risen);
         value["file_count"] = json!(status.file_count);
         value["files"] = json!(files);
     }

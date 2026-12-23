@@ -985,6 +985,64 @@ fn a_running_fit_is_watched_and_cancelled() {
 }
 
 #[test]
+fn a_sequence_says_where_its_rwp_rises() {
+    let shared = project(2000, 50);
+    let place = Place::new("rise", Some(shared.clone()));
+    let client = place.client();
+    let base = client
+        .set(
+            shared.snapshot().revision,
+            json!([
+                { "name": "g/a", "refine": true },
+                { "name": "g/scale", "refine": true },
+                { "name": "pattern/background/*", "refine": true },
+            ]),
+        )
+        .unwrap();
+    let setup = &shared.snapshot().experiment.patterns[0].setup;
+    let top = setup.data.intensity.iter().fold(0.0, |a: f64, b| a.max(*b));
+    let files: Vec<String> = (0..3).map(|i| format!("{i}.xye")).collect();
+    for (name, amount) in files.iter().zip([1e-3, 1.1e-3, 3e-3]) {
+        let points = setup.data.two_theta.iter().zip(&setup.data.intensity);
+        let lines = points.enumerate().map(|(i, (x, y))| {
+            let wave = 1.0 + (i as f64 * 0.7).sin();
+            format!("{x} {} {}\n", y + amount * top * wave, y.sqrt().max(1.0))
+        });
+        std::fs::write(
+            place.root.join("project").join(name),
+            lines.collect::<String>(),
+        )
+        .unwrap();
+    }
+    let run = |factor: Value| {
+        let asked = json!({ "base_revision": base, "files": files, "rwp_factor": factor });
+        client.call("run_sequence", asked)
+    };
+    assert!(run(json!(0.5)).unwrap_err().contains("1 or more"));
+    let done = |factor: Value| {
+        let job = run(factor).unwrap()["job"].as_u64().unwrap();
+        client.until(job, |status| status["state"] != "running")
+    };
+    let status = done(json!(null));
+    assert_eq!(status["rwp_risen"], json!([3]), "{status}");
+    assert_eq!(status["warned"], json!([3]), "{status}");
+    let verdict = status["verdict"].as_str().unwrap();
+    assert!(
+        verdict.starts_with("3 of 3 files done, 3 accepted, 1 of them with a warning: Rwp above"),
+        "{verdict}"
+    );
+    let warning = status["files"][2]["warnings"][0].as_str().unwrap();
+    assert!(warning.starts_with("starts here: Rwp is "), "{warning}");
+    assert!(status["files"][1]["warnings"].is_null(), "{status}");
+    let status = done(json!(5));
+    let verdict = status["verdict"].as_str().unwrap();
+    assert!(
+        verdict.ends_with("3 accepted, none with a warning"),
+        "{verdict}"
+    );
+}
+
+#[test]
 fn exports_stay_in_the_folders_and_can_be_read_again() {
     let shared = project(1500, 50);
     let place = Place::new("export", Some(shared.clone()));

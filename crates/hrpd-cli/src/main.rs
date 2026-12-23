@@ -12,8 +12,8 @@ use hrpd_engine::{
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
 use hrpd_project::{
-    Command as Request, End, FileEnd, Frames, JobStatus, Method, Project, Reply, Sequence, Start,
-    UNEXPLAINED,
+    Command as Request, End, FileEnd, Frames, JobStatus, Method, Project, RWP_FACTOR, Reply,
+    Sequence, Start, UNEXPLAINED,
 };
 
 use hrpd_cli::input::{Error, Input};
@@ -117,6 +117,9 @@ struct Files {
     /// Le Bail extraction instead of Rietveld refinement.
     #[arg(long)]
     lebail: bool,
+    /// An accepted file gets a warning if its Rwp is above the lowest before it times this.
+    #[arg(long, default_value_t = RWP_FACTOR)]
+    rwp_factor: f64,
     /// CSV file with a line for each file, and NAME-sequence.h5 with the same beside it.
     #[arg(long)]
     table: Option<PathBuf>,
@@ -509,9 +512,9 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
             Begin::Last => Start::Last,
             Begin::Initial => Start::Initial,
         },
+        rwp_factor: args.rwp_factor,
         table: args.table.clone(),
     });
-    let mut accepted = 0;
     let status = work(&project, request, |index, status| {
         let result = &status.files[index];
         for note in &result.notes {
@@ -520,7 +523,6 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         print!("{} of {}  {}: ", index + 1, status.file_count, result.item);
         match &result.end {
             FileEnd::Accepted(fit) => {
-                accepted += 1;
                 print!("accepted  ");
                 factors(&fit.report.factors);
             }
@@ -533,6 +535,9 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
             }
             FileEnd::Failed(reason) => println!("FAILED ({reason})"),
         }
+        for warning in result.warnings() {
+            println!("  warning: {warning}");
+        }
     })?;
     match status.end {
         Some(End::Failed(reason)) => return Err(reason.into()),
@@ -544,12 +549,9 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         }
         _ => {}
     }
-    let what = match status.files.iter().any(|own| own.item.frame.is_some()) {
-        true => "patterns",
-        false => "files",
-    };
-    println!("{accepted} of {} {what} accepted", status.file_count);
-    Ok(if accepted == status.file_count {
+    let tally = status.tally();
+    println!("{}", tally.verdict(status.file_count));
+    Ok(if tally.accepted == status.file_count {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)

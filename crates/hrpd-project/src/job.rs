@@ -9,7 +9,7 @@ use crate::azint::{self, Item};
 use crate::guard::guarded;
 use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Sequence};
-use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, refined};
+use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, Tally, refined};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Task {
@@ -303,6 +303,14 @@ impl Job {
             },
             end: done.end.clone(),
         }
+    }
+}
+
+impl JobStatus {
+    /// Of a sequence.
+    #[must_use]
+    pub fn tally(&self) -> Tally {
+        Tally::of(self.files.iter().map(|file| &**file))
     }
 }
 

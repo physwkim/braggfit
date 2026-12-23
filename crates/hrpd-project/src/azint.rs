@@ -157,6 +157,17 @@ pub struct Item {
     pub frame: Option<usize>,
 }
 
+impl Item {
+    /// Without the folder.
+    #[must_use]
+    pub fn short(&self) -> String {
+        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
+        let name = Path::new(name).to_owned();
+        let frame = self.frame;
+        Self { path: name, frame }.to_string()
+    }
+}
+
 impl Display for Item {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.path.display())?;

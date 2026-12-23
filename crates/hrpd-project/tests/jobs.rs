@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use hrpd_engine::{State, Status, Weighting};
 use hrpd_project::{
-    Command, End, FileEnd, FileFit, JobStatus, Method, Origin, Project, ProjectError, Reply,
-    Sequence, Start,
+    Command, End, FileEnd, FileFit, JobStatus, Method, Origin, Project, ProjectError, RWP_FACTOR,
+    Reply, Sequence, Start,
 };
 
 use rust_hdf5::H5File;
@@ -53,6 +53,7 @@ fn sequence(files: &[PathBuf], start: Start) -> Sequence {
         files: files.to_vec(),
         frames: None,
         start,
+        rwp_factor: RWP_FACTOR,
         table: None,
     }
 }
@@ -151,6 +152,145 @@ fn a_sequence_continues_after_a_failure_and_agrees_with_single_fits() {
         outside.map(|part| part.matches(',').count()).sum::<usize>()
     };
     assert!(lines.iter().all(|line| commas(line) == commas(lines[0])));
+}
+
+/// The data of the project with noise and `amount` of a peak that no model has.
+fn foreign(project: &Project, path: &Path, amount: f64) {
+    data(project, path, 1.0, 11);
+    let text = std::fs::read_to_string(path).unwrap();
+    let setup = &project.snapshot().experiment.patterns[0].setup;
+    let axis = &setup.data.two_theta;
+    let middle = axis[axis.len() / 2];
+    let top = setup.data.intensity.iter().fold(0.0, |a: f64, b| a.max(*b));
+    let line = |line: &str| {
+        let v: Vec<f64> = line.split(' ').map(|v| v.parse().unwrap()).collect();
+        let more = amount * top * (-((v[0] - middle) / 0.1).powi(2)).exp();
+        format!("{} {} {}\n", v[0], v[1] + more, v[2])
+    };
+    let lines: String = text.lines().map(line).collect();
+    std::fs::write(path, lines).unwrap();
+}
+
+#[test]
+fn a_slow_rise_of_rwp_gets_a_warning_where_it_starts() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let directory = directory("rise");
+    let place = |index: usize| directory.join(format!("{index}.xye"));
+    let run_of = |amounts: &[f64], factor: f64, table: Option<PathBuf>| {
+        let files: Vec<PathBuf> = (0..amounts.len()).map(place).collect();
+        for (file, amount) in files.iter().zip(amounts) {
+            foreign(&project, file, *amount);
+        }
+        let rwp_factor = factor;
+        run(
+            &project,
+            Sequence {
+                rwp_factor,
+                table,
+                ..sequence(&files, Start::Last)
+            },
+        )
+    };
+    let rwp = |status: &JobStatus| -> Vec<f64> {
+        let all = 0..status.files.len();
+        all.map(|i| accepted(status, i).report.factors.rwp)
+            .collect()
+    };
+    let drift: Vec<f64> = (0..14).map(|i| 0.002 * 1.25_f64.powi(i)).collect();
+    let amounts = [&drift[..], &[0.0, 0.05]].concat();
+    let table = directory.join("run.csv");
+    let status = run_of(&amounts, RWP_FACTOR, Some(table.clone()));
+    let values = rwp(&status);
+    let steps = values[..14].windows(2).map(|pair| pair[1] / pair[0]);
+    assert!(steps.clone().all(|step| step < 1.4), "{values:?}");
+    let warned: Vec<usize> = (0..values.len())
+        .filter(|&i| i > 0 && values[i] > 1.5 * values[..i].iter().copied().fold(1.0, f64::min))
+        .map(|i| i + 1)
+        .collect();
+    let first = warned[0];
+    assert!(first > 2 && first < 14, "{values:?}");
+    let tally = status.tally();
+    assert_eq!((&tally.risen, &tally.warned), (&warned, &warned));
+    assert!(!warned.contains(&15) && warned.contains(&16), "{values:?}");
+    let verdict = tally.verdict(status.file_count);
+    let expected = format!(
+        "16 of 16 files done, 16 accepted, {} of them with a warning: Rwp above 1.5 times the \
+         lowest so far in {0}, first at number {first} ({}.xye)",
+        warned.len(),
+        first - 1
+    );
+    assert_eq!(verdict, expected);
+    let starts = |file: &hrpd_project::FileResult| {
+        let warnings = file.warnings();
+        warnings
+            .iter()
+            .any(|text| text.starts_with("starts here: "))
+    };
+    let starting: Vec<usize> = (1..=16).filter(|i| starts(&status.files[i - 1])).collect();
+    assert_eq!(starting, [first, 16]);
+
+    let text = std::fs::read_to_string(&table).unwrap();
+    for (line, number) in text.lines().skip(1).zip(1..) {
+        let own = line.contains("times the lowest so far");
+        assert_eq!(own, warned.contains(&number), "{line}");
+        assert_eq!(line.contains("starts here: "), starting.contains(&number));
+    }
+    let made = H5File::open(Sequence::beside(&table)).unwrap();
+    let texts = |name: &str| made.dataset(name).unwrap().read_vlen_strings().unwrap();
+    assert_eq!(texts("sequence/verdict"), [verdict]);
+    assert_eq!(texts("sequence/files/warning")[first - 1], {
+        status.files[first - 1].warnings().join("; ")
+    });
+    let ratios = made.dataset("sequence/files/Rwp_over_lowest").unwrap();
+    let ratios = ratios.read_raw::<f64>().unwrap();
+    assert!(ratios[0].is_nan() && ratios[first - 1] > 1.5 && ratios[first - 2] <= 1.5);
+
+    // On either side of the factor.
+    let two = [0.0, 0.01];
+    let ratio = {
+        let values = rwp(&run_of(&two, RWP_FACTOR, None));
+        values[1] / values[0]
+    };
+    let risen = |factor: f64| run_of(&two, factor, None).tally().risen;
+    assert_eq!(risen(ratio * 0.999), [2]);
+    assert_eq!(risen(ratio * 1.001), Vec::<usize>::new());
+    for factor in [0.9, f64::NAN, f64::INFINITY] {
+        let bad = Sequence {
+            rwp_factor: factor,
+            ..sequence(&[place(0)], Start::Last)
+        };
+        let refused = project.execute(Command::Sequence(bad)).unwrap_err();
+        assert!(refused.to_string().contains("1 or more"), "{refused}");
+    }
+}
+
+#[test]
+fn a_parameter_at_its_bound_is_named_in_the_verdict() {
+    let project = project(50);
+    project.execute(sqrt()).unwrap();
+    let directory = directory("bound");
+    let files = [0, 1].map(|index| directory.join(format!("{index}.xye")));
+    for (file, factor) in files.iter().zip([0.8, 1.2]) {
+        data(&project, file, factor, 5);
+    }
+    let scale = project.snapshot().params.get("g/scale").unwrap().value;
+    let name = String::from("g/scale");
+    let state = State::Free {
+        min: None,
+        max: Some(scale),
+    };
+    project.execute(Command::SetState { name, state }).unwrap();
+    let status = run(&project, sequence(&files, Start::Last));
+    let tally = status.tally();
+    assert_eq!(tally.at_bounds, [("g/scale".to_owned(), vec![2])]);
+    assert!(status.files[0].warnings().is_empty());
+    let text = tally.verdict(2);
+    assert!(
+        text.contains("2 accepted, 1 of them with a warning: "),
+        "{text}"
+    );
+    assert!(text.ends_with("g/scale at its bound in number 2"), "{text}");
 }
 
 #[test]

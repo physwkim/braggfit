@@ -94,6 +94,6 @@ fn a_new_refinement_one_frame_after_another_and_a_series_of_all() {
     });
     screen.settle();
     screen.picture("azint-series");
-    assert!(screen.sees("2 of 2 frames"));
+    assert!(screen.sees("2 of 2 frames done, 2 accepted"));
     assert!(screen.sees("frames.h5 #3"));
 }

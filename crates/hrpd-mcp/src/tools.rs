@@ -12,8 +12,8 @@ use hrpd_project::create::{Instrument, New, Structure};
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::units::NOTE;
 use hrpd_project::{
-    Author, Caller, Command, Frames, Method, Project, ProjectError, Reply, Sequence, Snapshot,
-    Start, azint, forms, guarded,
+    Author, Caller, Command, Frames, Method, Project, ProjectError, RWP_FACTOR, Reply, Sequence,
+    Snapshot, Start, azint, forms, guarded,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -779,6 +779,9 @@ struct RunSequence {
     /// Where each file starts: at the result of the last accepted one, or at the current values.
     #[serde(default)]
     start: StartName,
+    /// An accepted file gets a warning if its Rwp is above the lowest before it times this; 1.5 if
+    /// left out.
+    rwp_factor: Option<f64>,
     /// Also write a CSV file with a line for each file. At the end the same values go into an
     /// HDF5 (NeXus) file beside it, whose name is in the answer.
     table: Option<PathBuf>,
@@ -1901,7 +1904,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `not_accepted` has the numbers of those that were not accepted. A note on the data comes only with the first file it is true of, so look at file 1 too."
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. A note on the data comes only with the first file it is true of, so look at file 1 too."
     )]
     async fn job_status(
         &self,
@@ -2068,6 +2071,7 @@ impl Server {
                         StartName::Last => Start::Last,
                         StartName::Initial => Start::Initial,
                     },
+                    rwp_factor: asked.rwp_factor.unwrap_or(RWP_FACTOR),
                     table,
                 })
             };

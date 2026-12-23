@@ -8,8 +8,8 @@ use std::sync::Arc;
 use hrpd_engine::Setup;
 use hrpd_io::Pattern;
 use hrpd_project::{
-    Caller, Command, End, FileEnd, Fit, Method, Project, ProjectError, Reply, Report, Sequence,
-    Snapshot, Start,
+    Caller, Command, End, FileEnd, Fit, Method, Project, ProjectError, RWP_FACTOR, Reply, Report,
+    Sequence, Snapshot, Start,
 };
 
 use common::{project, refine, setup, sqrt};
@@ -288,6 +288,7 @@ fn a_sequence_leaves_the_regions_out_of_every_file() {
             files: files.to_vec(),
             frames: None,
             start: Start::Last,
+            rwp_factor: RWP_FACTOR,
             table: None,
         };
         let started = project.execute(Command::Sequence(sequence)).unwrap();
