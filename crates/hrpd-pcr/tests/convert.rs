@@ -61,12 +61,17 @@ impl Project {
     }
 
     fn background(&self, two_theta: f64) -> f64 {
+        self.series(two_theta, |name| self.value(name))
+    }
+
+    /// The Chebyshev series with these terms.
+    fn series(&self, two_theta: f64, term: impl Fn(&str) -> f64) -> f64 {
         let angles = self.angles();
         let (low, high) = (angles[0], angles[angles.len() - 1]);
         let t = ((2.0 * two_theta - low - high) / (high - low)).acos();
         let terms = self.toml["model"]["background_terms"].as_integer().unwrap();
         (0..terms)
-            .map(|k| self.value(&format!("pattern/background/{k}")) * (k as f64 * t).cos())
+            .map(|k| term(&format!("pattern/background/{k}")) * (k as f64 * t).cos())
             .sum()
     }
 
@@ -618,7 +623,8 @@ fn every_background_is_the_same_function() {
         let u = x / 50.0 - 1.0;
         near(polynomial.background(x), 50.0 - 20.0 * u + 8.0 * u * u);
     }
-    assert!(polynomial.is_free("pattern/background/2"));
+    assert!(polynomial.is_free("pattern/background/0"));
+    assert!(!polynomial.is_free("pattern/background/2"));
 
     let rest = "  0 0 0 0 0 0\n  0 0 0 0 0 0\n";
     let chebyshev = format!("  50.0 -20.0  8.0 0 0 0\n  0 0 0 0 0 0\n{rest}{rest}{rest}");
@@ -632,6 +638,56 @@ fn every_background_is_the_same_function() {
         let expected = 50.0 - 20.0 * x.to_radians().cos() + 8.0 * (2.0 * x).to_radians().cos();
         assert!((p.background(x) - expected).abs() < 0.15);
     }
+}
+
+/// The background at `x` after its free terms are moved, with the others by their ties.
+fn moved(p: &Project, by: f64, x: f64) -> f64 {
+    let free = |name: &str| p.value(name) + if p.is_free(name) { by } else { 0.0 };
+    p.series(x, |name| match p.entry(name).get("tie") {
+        None => free(name),
+        Some(tie) => {
+            let parts = tie.as_str().unwrap().replace(" - ", " + -");
+            let part = |part: &str| match part.split_once(" * ") {
+                None => part.parse::<f64>().unwrap(),
+                Some((factor, name)) => {
+                    let name = name.trim_matches(['{', '}']);
+                    assert!(p.is_free(name));
+                    factor.parse::<f64>().unwrap() * free(name)
+                }
+            };
+            parts.split(" + ").map(part).sum()
+        }
+    })
+}
+
+#[test]
+fn a_fixed_term_of_the_background_stays_fixed() {
+    // The quadratic term keeps its coefficient: the change is a straight line.
+    let rows = "  50.0 -20.0  8.0 3.0 0.0 0.0\n  171.0 181.0 0.0 0.0 0.0 0.0\n";
+    let p = background("0", rows);
+    let free = (0..4).filter(|k| p.is_free(&format!("pattern/background/{k}")));
+    assert_eq!(free.count(), 2);
+    let change = |x| moved(&p, 5.0, x) - p.background(x);
+    near(moved(&p, 0.0, 47.0), p.background(47.0));
+    near(change(30.0) + change(90.0), 2.0 * change(60.0));
+    near(change(20.0) + change(100.0), 2.0 * change(60.0));
+    assert!((change(100.0) - change(20.0)).abs() > 1.0);
+
+    // Two coefficients with one number move together.
+    let rows = "  50.0 -20.0  8.0 0.0 0.0 0.0\n  0.0 171.0 172.0 0.0 0.0 0.0\n";
+    let p = background("0", rows);
+    let change = |x| moved(&p, 5.0, x) - p.background(x);
+    let shape = |x: f64| (x / 50.0 - 1.0) + 2.0 * (x / 50.0 - 1.0).powi(2);
+    assert!(change(50.0).abs() < 1.0e-9);
+    near(change(100.0) / change(80.0), shape(100.0) / shape(80.0));
+
+    // A cosine that starts at zero is refined as well.
+    let none = "  0 0 0 0 0 0\n";
+    let rows = format!("  50.0 0 0 0 0 0\n  0 0 171.0 0 0 0\n{none}{none}{none}{none}");
+    let p = background("-4", &rows);
+    let change = |x| moved(&p, 5.0, x) - p.background(x);
+    let ratio = change(100.0) / change(30.0);
+    assert!((ratio - 200f64.to_radians().cos() / 60f64.to_radians().cos()).abs() < 1.0e-2);
 }
 
 #[test]
