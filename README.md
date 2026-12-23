@@ -9,6 +9,7 @@ scripts/fetch-nist-660c.sh
 hrpd=target/release/hrpd
 $hrpd params   examples/lab6.toml
 $hrpd calc     examples/lab6.toml --out calc.xy --data data.xy
+$hrpd simulate examples/lab6.toml --out made.xye   # data with the noise of counting for the model
 $hrpd rietveld examples/lab6.toml --calc fit.xy --data used.xy
 $hrpd lebail   examples/lab6-lebail.toml
 $hrpd rietveld examples/lab6.toml --save lab6.h5   # a saved project is an input like a .toml
@@ -544,6 +545,12 @@ that are weighted equally. The size λ/(β cos θ) and the strain β/(4 tan θ) 
 breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
 of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
 MCP it is `reflections`, in the window Export ▸ Reflections.
+`hrpd simulate model.toml --out made.xye --seed 1 --counts 10000` writes data as a counter would give them for the model: the
+calculated pattern with Poisson noise, 10000 counts expected at its highest point; without `--counts` the calculated
+intensities are the counts. The data keep the scale of the model, and σ is that of the expected counts, so that a refinement
+of the same model gives χ² near 1; where under one count is expected σ is that of one count, and χ² is lower. The same seed
+gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` may then be left out. Over MCP it is
+`export` of `simulated`, in the window Tools ▸ Simulated data.
 `hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over the
 rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc) or `double` (2Fo − Fc), `--d-min` and
 `--step` (Å) set the reflections and the grid, `--phase` and `--pattern` choose among several. The unit is e/Å³ with X-rays and

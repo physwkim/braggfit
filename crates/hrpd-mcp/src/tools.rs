@@ -16,7 +16,7 @@ use hrpd_project::instrument::{Choice, Given, Second};
 use hrpd_project::units::NOTE;
 use hrpd_project::{
     Author, Caller, Command, Frames, Method, Project, ProjectError, RWP_FACTOR, Reply, Sequence,
-    Snapshot, Start, XAxis, azint, forms, guarded,
+    Simulation, Snapshot, Start, Steps, XAxis, azint, forms, guarded,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -39,6 +39,7 @@ use crate::plot::{Format, Plot, picture};
 use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
+use crate::simulate::simulated;
 use crate::valence;
 use crate::view::{
     Entry, REACH, Together, background_parts, bodies, compare, corrections, curves_text, data_text,
@@ -1022,12 +1023,49 @@ struct Export {
     revision: Option<u64>,
     /// For cif and density, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
-    /// For cif, xye, curves, peaks, reflections and density; not needed when there is only one.
+    /// For cif, xye, curves, simulated, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
     plot: Option<Plot>,
     /// For density; a difference map if left out.
     map: Option<AskedMap>,
+    /// For simulated; with the seed 1 and the points of the data if left out.
+    simulation: Option<AskedSimulation>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedSimulation {
+    /// The same seed gives the same data.
+    seed: u64,
+    /// Expected at the highest point; the calculated intensities are the counts if left out. The
+    /// scale of the data stays that of the model.
+    counts: Option<f64>,
+    /// Other points than those of the data.
+    steps: Option<AskedSteps>,
+}
+
+/// In the unit of the axis of the pattern.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedSteps {
+    from: f64,
+    to: f64,
+    step: f64,
+}
+
+impl AskedSimulation {
+    fn read(self) -> Simulation {
+        Simulation {
+            seed: self.seed,
+            counts: self.counts,
+            steps: self.steps.map(|own| Steps {
+                from: own.from,
+                to: own.to,
+                step: own.step,
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -1040,6 +1078,9 @@ enum Kind {
     Xye,
     /// 2θ, time, energy or number, observed, calculated, background, difference.
     Curves,
+    /// The calculated pattern with the noise of counting (Poisson), as data for load_data: a
+    /// refinement of them shows what such a measurement could tell.
+    Simulated,
     /// The list of peaks: place, standard uncertainty, spacing d, width, height, area, and 1 where
     /// the cell has to explain the peak.
     Peaks,
@@ -1464,6 +1505,9 @@ impl Server {
         if asked.map.is_some() && asked.kind != Kind::Density {
             return Err("`map` is for the kind density".into());
         }
+        if asked.simulation.is_some() && asked.kind != Kind::Simulated {
+            return Err("`simulation` is for the kind simulated".into());
+        }
         if asked.kind == Kind::Density {
             let map = asked.map.unwrap_or_default().synthesis();
             let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
@@ -1495,6 +1539,15 @@ impl Server {
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
+            Kind::Simulated => {
+                let usual = Simulation {
+                    seed: 1,
+                    counts: None,
+                    steps: None,
+                };
+                let simulation = asked.simulation.map_or(usual, AskedSimulation::read);
+                simulated(&project, asked.revision, pattern, simulation)?.text()
+            }
             Kind::Peaks => peaks::text(&snapshot, pattern)?,
             Kind::Report => report_text(&project, asked.revision)?,
             Kind::Correlations => Correlations::of(&snapshot)?.text(),
@@ -2669,7 +2722,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Write a CIF, the data (xye), the calculated curves, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
+        description = "Write a CIF, the data (xye), the calculated curves, simulated data with the noise of counting, the list of peaks, the plot (PNG or SVG), a text report or the whole project to a file in the project folder or the export folder."
     )]
     async fn export(
         &self,

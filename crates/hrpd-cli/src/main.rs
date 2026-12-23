@@ -15,6 +15,7 @@ use hrpd_engine::{
 use hrpd_mcp::correlation::{self, Correlations};
 use hrpd_mcp::density::density;
 use hrpd_mcp::reflections::{file_text, reflections, text};
+use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{REACH, carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_mcp::{restraints, valence};
@@ -22,7 +23,7 @@ use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
 use hrpd_project::{
     Command as Request, End, FileEnd, Frames, JobStatus, Method, Project, RWP_FACTOR, Reply,
-    Sequence, Start, UNEXPLAINED, XAxis,
+    Sequence, Simulation, Start, Steps, UNEXPLAINED, XAxis, is_project,
 };
 
 use hrpd_cli::input::{self, Error, Input};
@@ -56,6 +57,27 @@ enum Action {
         /// Also export the observed data and weights.
         #[arg(long)]
         data: Option<PathBuf>,
+    },
+    /// Write data as a counter would give them for the model: the calculated pattern with the noise
+    /// of counting (Poisson).
+    Simulate {
+        /// Its [data] may be left out with --from, --to and --step
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// The same seed gives the same data
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Expected at the highest point [default: the calculated intensities are the counts]
+        #[arg(long)]
+        counts: Option<f64>,
+        /// In the unit of the axis, as are --to and --step [default: the points of the data]
+        #[arg(long, requires_all = ["to", "step"])]
+        from: Option<f64>,
+        #[arg(long, requires = "from")]
+        to: Option<f64>,
+        #[arg(long, requires = "from")]
+        step: Option<f64>,
     },
     /// List distances and angles, with esds when a saved project ends in a fit.
     Geometry {
@@ -771,6 +793,38 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             write_calculated(out, &snapshot.experiment, curves)?;
             if let Some(path) = data {
                 write_data(path, &snapshot.experiment)?;
+            }
+        }
+        Action::Simulate {
+            input,
+            out,
+            seed,
+            counts,
+            from,
+            to,
+            step,
+        } => {
+            let steps = match (*from, *to, *step) {
+                (Some(from), Some(to), Some(step)) => Some(Steps { from, to, step }),
+                _ => None,
+            };
+            let project = match steps {
+                Some(_) if !is_project(input) => {
+                    let read = Input::read(input)?.without_data();
+                    read.project(folder(input))?
+                }
+                _ => open(input)?.1,
+            };
+            note_missing_anomalous(&project);
+            let simulation = Simulation {
+                seed: *seed,
+                counts: *counts,
+                steps,
+            };
+            let experiment = Arc::clone(&project.snapshot().experiment);
+            for member in &experiment.patterns {
+                let found = simulated(&project, None, Some(&member.name), simulation)?;
+                std::fs::write(place(out, &experiment, &member.name), found.text())?;
             }
         }
         Action::Correlations {

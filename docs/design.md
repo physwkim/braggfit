@@ -292,7 +292,7 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 | `find_peaks`, `edit_peaks`, `list_peaks` | 피크 찾기, 목록 고치기, 조회 |
 | `index` | 피크에서 격자 찾기(진행과 결과는 `job_status`) |
 | `search`, `take_solution` | 구조 탐색 시작(진행과 해는 `job_status`), 찾은 해를 모델로 |
-| `export` | CIF, xye, 보고서 |
+| `export` | CIF, xye, 보고서, 계수 잡음을 넣은 모의 데이터 |
 
 규칙:
 

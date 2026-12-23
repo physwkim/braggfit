@@ -22,7 +22,7 @@ use hrpd_mcp::view::{self, Added, Scattering};
 use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
 use hrpd_project::beside::{Seen, Target};
 use hrpd_project::peaks::PeakEdit;
-use hrpd_project::{Author, Command, Method, Origin, Project, Reply};
+use hrpd_project::{Author, Command, Method, Origin, Project, Reply, Simulation};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -991,6 +991,41 @@ fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
         let refused = client.call("export", asked).unwrap_err();
         assert!(refused.contains(says), "{refused}");
     }
+}
+
+#[test]
+fn simulated_data_are_written_and_loaded() {
+    let shared = project(200, 5);
+    let place = Place::new("simulated", Some(shared.clone()));
+    let client = place.client();
+    let truth = json!([
+        { "name": "g/scale", "value": 2.0 },
+        { "name": "pattern/background/0", "value": 50.0 },
+    ]);
+    client.set(shared.snapshot().revision, truth).unwrap();
+    let write = |file: &str, simulation: Value| {
+        let asked = json!({ "kind": "simulated", "path": file, "simulation": simulation });
+        let told = client.call("export", asked).unwrap();
+        let path = told["path"].as_str().unwrap().to_owned();
+        (std::fs::read_to_string(&path).unwrap(), path)
+    };
+    let (text, path) = write("a.xye", json!({ "seed": 3, "counts": 1000.0 }));
+    let asked = Simulation {
+        seed: 3,
+        counts: Some(1000.0),
+        steps: None,
+    };
+    let same = hrpd_mcp::simulate::simulated(&shared, None, None, asked).unwrap();
+    assert_eq!(text, same.text());
+    let base = shared.snapshot().revision;
+    let load = json!({ "base_revision": base, "pattern": "pattern", "path": path });
+    client.call("load_data", load).unwrap();
+    let snapshot = shared.snapshot();
+    assert_eq!(*snapshot.experiment.patterns[0].setup.data, same.data);
+
+    let mixed = json!({ "kind": "report", "path": "r.txt", "simulation": { "seed": 1 } });
+    let refused = client.call("export", mixed).unwrap_err();
+    assert!(refused.contains("`simulation` is for"), "{refused}");
 }
 
 /// The data are the calculated pattern of the parameters set here, so that every reflection is
@@ -4117,6 +4152,11 @@ fn every_command_has_a_tool() {
         ),
         ("reflections", "reflections", json!({ "pattern": "first" })),
         ("density", "density", json!({ "pattern": "first" })),
+        (
+            "simulate",
+            "export",
+            json!({ "kind": "simulated", "path": "made.xye", "pattern": "first" }),
+        ),
         ("calculate", "plot", json!({ "pattern": "second" })),
         ("save", "export", saved),
     ] {

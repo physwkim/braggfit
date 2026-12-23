@@ -29,6 +29,7 @@ pub mod reflections;
 mod results;
 pub mod search;
 mod sequence;
+mod simulate;
 pub mod steps;
 mod tally;
 pub mod units;
@@ -65,6 +66,7 @@ pub use search::{Search, Solved};
 pub use sequence::{
     FileEnd, FileFit, FileResult, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
 };
+pub use simulate::{Simulation, Steps};
 pub use tally::Tally;
 
 /// A converged fit that leaves more than this share of the peaks unexplained is a false minimum
@@ -567,6 +569,12 @@ pub enum Command {
     Calculate {
         revision: Option<u64>,
     },
+    /// Data as a counter would give them for a pattern of the current snapshot, or of an earlier one.
+    Simulate {
+        revision: Option<u64>,
+        pattern: String,
+        simulation: Simulation,
+    },
     /// The reflections of the current snapshot, or of an earlier one, with what the data say of
     /// each.
     Reflections {
@@ -646,6 +654,10 @@ pub enum Reply {
     Calculated {
         snapshot: Arc<Snapshot>,
         patterns: Vec<Calculation>,
+    },
+    Simulated {
+        snapshot: Arc<Snapshot>,
+        data: Pattern,
     },
     Reflections {
         snapshot: Arc<Snapshot>,
@@ -1130,6 +1142,15 @@ impl Project {
                     snapshot.extracted(),
                 )?;
                 Ok(Reply::Calculated { snapshot, patterns })
+            }
+            Command::Simulate {
+                revision,
+                pattern,
+                simulation,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let data = simulate::simulated(&snapshot, &pattern, &simulation)?;
+                Ok(Reply::Simulated { snapshot, data })
             }
             Command::Reflections { revision } => {
                 let snapshot = self.owned().at(revision)?;

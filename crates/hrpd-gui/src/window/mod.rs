@@ -18,6 +18,7 @@ pub mod result;
 pub mod search;
 pub mod sequence;
 pub mod server;
+mod simulate;
 pub mod steps;
 
 use std::path::{Path, PathBuf};
@@ -137,6 +138,7 @@ pub enum Side {
     Search,
     Peaks,
     Index,
+    Simulate,
     Ai,
     /// What a step does not show until it is used.
     Part(Part),
@@ -149,6 +151,7 @@ fn tools() -> impl Iterator<Item = (Side, &'static str, &'static str)> {
         (Side::Peaks, "Peaks of the pattern", "Peaks"),
         (Side::Index, "Cell from the peaks", "Cell from the peaks"),
         (Side::Search, "Search for a structure", "Search"),
+        (Side::Simulate, "Simulated data", "Simulated data"),
     ];
     let last = (Side::Ai, "AI client", "AI");
     first.into_iter().chain(parts).chain([last])
@@ -308,6 +311,7 @@ pub struct App {
     search: search::Search,
     peaks: peaks::Peaks,
     index: index::Cells,
+    simulate: simulate::Simulate,
     server: server::Server,
     method: Method,
     /// What the last action came to: whether it failed, and the words.
@@ -396,6 +400,7 @@ impl App {
             search: search::Search::default(),
             peaks: peaks::Peaks::default(),
             index: index::Cells::default(),
+            simulate: simulate::Simulate::default(),
             server: server::Server::default(),
             method: Method::Rietveld,
             notice: None,
@@ -1526,9 +1531,12 @@ impl App {
         match self.side {
             Side::Step(step) => crate::steps::words(step).1,
             Side::All => "Every parameter",
-            Side::Search | Side::Peaks | Side::Index | Side::Ai | Side::Part(_) => {
-                tool.map_or("", |(.., text)| text)
-            }
+            Side::Search
+            | Side::Peaks
+            | Side::Index
+            | Side::Simulate
+            | Side::Ai
+            | Side::Part(_) => tool.map_or("", |(.., text)| text),
         }
     }
 
@@ -1568,6 +1576,10 @@ impl App {
                 if self.index.show(ui, &desk, self.plot.pattern) {
                     self.side = Side::Peaks;
                 }
+            }
+            Side::Simulate => {
+                let pattern = self.plot.pattern;
+                self.simulate.show(ui, &desk, pattern, &mut requests);
             }
             Side::Ai => self.server.show(ui, &desk, place),
             Side::Part(part) => {
@@ -1900,6 +1912,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Data { pattern }) => {
             ask("Export the data", new(&format!("-{pattern}.xye")))
         }
+        Purpose::Export(Export::Simulated { pattern, .. }) => ask(
+            "Write simulated data",
+            new(&format!("-{pattern}-simulated.xye")),
+        ),
         Purpose::Export(Export::Peaks { pattern }) => {
             ask("Export the peaks", new(&format!("-{pattern}-peaks.txt")))
         }

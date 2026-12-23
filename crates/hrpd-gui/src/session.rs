@@ -14,6 +14,7 @@ use hrpd_mcp::correlation::Correlations;
 use hrpd_mcp::density::{Drawn, density};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
+use hrpd_mcp::simulate::simulated;
 use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Created, Folders, Http, Opened, Reader, Server, Source as From};
 use hrpd_mcp::{restraints, valence};
@@ -25,7 +26,7 @@ use hrpd_project::notes::lacks_length;
 use hrpd_project::steps::{Steps, steps};
 use hrpd_project::{
     Author, Caller, Command, End, Index, Job, JobStatus, Kind, Method, Project, ProjectError,
-    Reply, Search, Sequence, Snapshot, azint, guarded, index,
+    Reply, Search, Sequence, Simulation, Snapshot, azint, guarded, index,
 };
 use serde_json::Value;
 
@@ -118,6 +119,11 @@ pub enum Export {
     },
     Data {
         pattern: String,
+    },
+    /// Data with the noise of counting.
+    Simulated {
+        pattern: String,
+        simulation: Simulation,
     },
     /// The list of its peaks.
     Peaks {
@@ -1161,6 +1167,12 @@ impl Worker {
                 view::curves_text(&self.project, &snapshot, Some(pattern))
             }
             Export::Data { pattern } => view::data_text(&snapshot, Some(pattern)),
+            Export::Simulated {
+                pattern,
+                simulation,
+            } => {
+                simulated(&self.project, None, Some(pattern), *simulation).map(|found| found.text())
+            }
             Export::Peaks { pattern } => hrpd_mcp::peaks::text(&snapshot, Some(pattern)),
             Export::Structure { pattern, phase } => {
                 view::structure(&snapshot, Some(pattern), Some(phase))

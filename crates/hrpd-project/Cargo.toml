@@ -14,6 +14,7 @@ hrpd-search.workspace = true
 hrpd-index.workspace = true
 phasesmith-crystallography.workspace = true
 phasesmith-io.workspace = true
+libm = "0.2"
 rust-hdf5.workspace = true
 serde.workspace = true
 serde_json.workspace = true
