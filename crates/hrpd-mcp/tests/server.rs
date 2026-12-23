@@ -18,7 +18,7 @@ use hrpd_engine::{
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::view::{self, Added, Scattering};
-use hrpd_mcp::{Folders, Http, Opened, Server, magnetic};
+use hrpd_mcp::{Folders, Http, Opened, Server, Source, magnetic};
 use hrpd_project::{Author, Command, Method, Origin, Project, Reply};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -74,7 +74,10 @@ impl Place {
         // The server names files by the path with links and `..` resolved.
         let root = root.canonicalize().unwrap();
         let folders = Folders::new(&root.join("project"), None).unwrap();
-        let reader = |path: &Path| {
+        let reader = |source: Source<'_>| {
+            let Source::File(path) = source else {
+                return Err("only files here".into());
+            };
             let project = Project::open(path).map_err(|error| error.to_string())?;
             Ok(Opened {
                 project,
@@ -305,6 +308,7 @@ fn the_tools_are_those_of_the_design() {
             "list_parameters",
             "list_snapshots",
             "load_data",
+            "new_project",
             "open_project",
             "plot",
             "redo",
@@ -485,6 +489,10 @@ fn malformed_input_is_an_error_and_the_server_goes_on() {
             json!({ "base_revision": 0, "path": "no.json" }),
         ),
         ("run_sequence", json!({ "base_revision": 0, "files": [] })),
+        (
+            "new_project",
+            json!({ "base_revision": 0, "patterns": [], "structures": [] }),
+        ),
         ("search", json!({ "base_revision": 0, "phase": "none" })),
         ("search", json!({ "base_revision": 0, "fixed": ["g/a"] })),
         (
@@ -2330,6 +2338,101 @@ fn the_search_of_an_input_is_given_to_the_tool() {
     let ended = client.until(job, |status| status["state"] != "running");
     assert_eq!(ended["intensities"], 20, "{ended}");
     assert_eq!(ended["run_count"], 1);
+}
+
+#[test]
+fn a_new_project_is_what_an_input_of_the_same_content_is() {
+    let place = example("new-project");
+    let folder = place.root.join("project");
+    let input = "[data]\nfile = \"search.xy\"\nsampling = { bin_width = 0.02 }\n\
+                 weighting = \"sqrt\"\n\
+                 [instrument]\nwavelength = 1.5\npolarization = 0.9\naxial = [0.001, 0.002]\n\
+                 radius_mm = 700\n[specimen.capillary]\nmu_r = 0.06\noffset = true\n\
+                 [[phase]]\nname = \"sulfate\"\ncif = \"search.cif\"\n\
+                 [parameters]\n\"sulfate/scale\" = { refine = true }\n\
+                 \"pattern/background/*\" = { refine = true }\n";
+    std::fs::write(folder.join("same.toml"), input).unwrap();
+    let client = place.client();
+    let refined = |opened: &Value| {
+        let asked = json!({ "base_revision": opened["revision"] });
+        let job = client.call("refine", asked).unwrap()["job"].clone();
+        client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+        let result = client.call("get_result", json!({})).unwrap();
+        result["patterns"][0]["factors"].clone()
+    };
+    let opened = json!({ "path": "same.toml" });
+    let by_input = refined(&client.call("open_project", opened).unwrap());
+    assert!(by_input["rwp_percent"].is_number(), "{by_input}");
+
+    let asked = json!({
+        "patterns": ["search.xy"],
+        "structures": [{ "path": "search.cif", "name": "sulfate" }],
+        "wavelength": 1.5,
+        "weighting": "sqrt",
+        "mu_per_cm": 3.0,
+        "instrument": {
+            "name": "made up",
+            "radiation": "xray",
+            "geometry": "capillary",
+            "polarization": 0.9,
+            "sampling": { "bin_width": 0.02 },
+            "axial": [0.001, 0.002],
+            "radius_mm": 700,
+            "capillary_radius_mm": 0.2,
+        },
+        "save_instrument": "made-up.json",
+    });
+    let base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
+    let with = |changes: Value| {
+        let mut asked = asked.clone();
+        asked["base_revision"] = base.clone();
+        asked["discard_unsaved"] = json!(true);
+        for (name, value) in changes.as_object().unwrap() {
+            asked[name] = value.clone();
+        }
+        client.raw("new_project", asked)
+    };
+    for (changes, reason) in [
+        (json!({ "discard_unsaved": false }), "no file holds"),
+        (json!({ "wavelength": null }), "missing: wavelength"),
+        (json!({ "weighting": null }), "no σ"),
+        (
+            json!({ "instrument": { "radiation": "xray" } }),
+            "missing: polarization, sampling",
+        ),
+        (
+            json!({ "instrument": { "wavelength": 1.5 } }),
+            "unknown field",
+        ),
+        (json!({ "instrument_file": "x.json" }), "not both"),
+    ] {
+        let refused = with(changes.clone()).unwrap_err();
+        assert!(refused.contains(reason), "{changes}: {refused}");
+        assert!(!folder.join("made-up.json").exists(), "{changes}");
+    }
+
+    with(json!({})).unwrap();
+    let made = client.call("list_snapshots", json!({})).unwrap();
+    assert_eq!(refined(&json!({ "revision": made["current"] })), by_input);
+
+    // No file holds it, so it is not given up in silence either.
+    let base = client.call("list_snapshots", json!({})).unwrap()["current"].clone();
+    let mut again = json!({
+        "patterns": ["search.xy"],
+        "structures": [{ "path": "search.cif" }],
+        "wavelength": 1.5,
+        "weighting": "sqrt",
+        "instrument_file": "made-up.json",
+        "base_revision": base,
+        "discard_unsaved": true,
+    });
+    let from_file = client.call("new_project", again.clone()).unwrap();
+    let notes = from_file["notes"].to_string();
+    assert!(notes.contains("absorption is not corrected"), "{notes}");
+    again["base_revision"] = from_file["revision"].clone();
+    again["discard_unsaved"] = json!(false);
+    let refused = client.raw("new_project", again).unwrap_err();
+    assert!(refused.contains("no file holds"), "{refused}");
 }
 
 #[test]

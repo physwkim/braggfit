@@ -84,7 +84,10 @@ fn it_starts_with_an_empty_project() {
 fn a_panic_ends_what_it_happened_in_and_nothing_else() {
     let defect = Defect::default();
     let made = defect.within();
-    let reader = move |path: &Path| {
+    let reader = move |source: hrpd_mcp::Source<'_>| {
+        let hrpd_mcp::Source::File(path) = source else {
+            return Err("only files here".into());
+        };
         assert!(path.ends_with("good"), "a forced defect of the reader");
         Ok(Opened {
             project: made.clone(),

@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hrpd_engine::State;
 use hrpd_project::Project;
 use rmcp::ServiceExt as _;
+use serde_json::Value;
 
 mod bodies;
 mod cif;
+mod create;
 mod curves;
 mod folders;
 mod http;
@@ -24,6 +26,7 @@ pub mod search;
 mod tools;
 pub mod view;
 
+pub use create::{Created, create};
 pub use folders::Folders;
 pub use http::{Http, new_token};
 pub use pcr::{Converted, read_pcr};
@@ -38,8 +41,16 @@ pub struct Opened {
     pub search: Option<hrpd_project::Search>,
 }
 
-/// Reads the input files of the program that runs the server.
-pub type Reader = Arc<dyn Fn(&Path) -> Result<Opened, String> + Send + Sync>;
+/// Where a [`Reader`] finds a project.
+#[derive(Debug)]
+pub enum Source<'a> {
+    File(&'a Path),
+    /// What an input file would say.
+    Input(Value),
+}
+
+/// Reads the input of the program that runs the server.
+pub type Reader = Arc<dyn Fn(Source<'_>) -> Result<Opened, String> + Send + Sync>;
 
 /// Clones serve the same project.
 #[derive(Clone)]

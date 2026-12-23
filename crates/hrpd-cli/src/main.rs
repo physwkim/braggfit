@@ -548,7 +548,9 @@ fn serve(args: &Serve) -> Result<ExitCode, Error> {
     let own = own.filter(|folder| !folder.as_os_str().is_empty());
     let folder = (args.folder.as_deref()).or(own).unwrap_or(Path::new("."));
     let folders = Folders::new(folder, args.export.as_deref())?;
-    let opened = args.input.as_deref().map(hrpd_cli::read).transpose()?;
+    let opened = (args.input.as_deref())
+        .map(|path| hrpd_cli::read(hrpd_mcp::Source::File(path)))
+        .transpose()?;
     let project = opened.map(|opened| opened.project);
     let server = Server::new(project, folders, Arc::new(hrpd_cli::read));
     let Some(port) = args.http else {

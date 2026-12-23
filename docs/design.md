@@ -254,7 +254,7 @@ AI가 정련을 직접 진행하거나 사람의 정련을 돕게 한다. `rmcp`
 
 | 도구 | 하는 일 |
 |---|---|
-| `open_project`, `load_data`, `import_model` | 프로젝트, 병합 패턴, CIF·PCR 열기 |
+| `new_project`, `open_project`, `load_data`, `import_model` | 데이터·구조·장비 값으로 새 정련, 프로젝트, 병합 패턴, CIF·PCR 열기 |
 | `list_parameters`, `set_parameters` | 변수 조회, 값·고정·자유·범위·종속식 변경 |
 | `list_models`, `set_model` | 고를 수 있는 모델 조회, 상·패턴별 모델, 대칭, 고정 강도, 산란 인자, 자기 구조, 구속 조건, 강체 변경 |
 | `representations` | 전파벡터와 자리의 기약표현과 기저 벡터. 모델은 바꾸지 않음 |
