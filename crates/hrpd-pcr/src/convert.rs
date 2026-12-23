@@ -1182,7 +1182,8 @@ fn shifted(setting: &Setting, round: bool, is_seen: bool, log: &mut Log) {
     if setting.input.geometry.is_none() && !is_seen {
         let reason = format!(
             "the file does not say how the specimen was held; the peak shifts are taken as those \
-             of {specimen}. If it was {other}, convert again with that geometry"
+             of {specimen}. If it was {other}, choose {}",
+            other.trim_start_matches("a ")
         );
         log.note(shifts.sycos.line, "SyCos SySin", reason);
     }

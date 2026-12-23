@@ -1936,7 +1936,10 @@ fn linear_restraints_that_depend_on_the_temperature() {
     assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
     let unknown = refusal(&text);
     assert!(unknown.contains("linear restraint Cold"), "{unknown}");
-    assert!(unknown.contains("which is not known here"), "{unknown}");
+    assert!(
+        unknown.contains("give the temperature of the sample"),
+        "{unknown}"
+    );
     for (kelvin, target, other) in [(8.0, 0.39, "Warm"), (20.0, 0.37, "Cold")] {
         let input = Input {
             data: Some(Data {
