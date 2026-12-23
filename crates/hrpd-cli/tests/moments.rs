@@ -39,7 +39,7 @@ name = "m"
 site = "Pb1"
 form_factor = [{ weight = 1, order = 0, gaussians = [[0, 0], [0, 0], [0, 0]], constant = 1 }]
 "#;
-    let input = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let input = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("moments-{name}"));
     std::fs::write(&input, text + magnetic + "moments = " + moments).unwrap();
     input
 }
