@@ -507,11 +507,15 @@ fn headed_columns(lines: &[Numbered]) -> Result<Data, Issue> {
     let mut factors = [1.0, 1.0];
     let mut step = None;
     if header
+    let mut temperature = None;
         .first()
         .is_some_and(|(_, t)| t.trim_start().starts_with("XYDATA"))
     {
         for (_, text) in header {
             let Some(rest) = text.trim_start().strip_prefix("INTER") else {
+            if let Some(rest) = text.trim_start().strip_prefix("TEMP") {
+                temperature = numbers(rest).first().copied();
+            }
                 continue;
             };
             let values = numbers(rest);
@@ -523,6 +527,7 @@ fn headed_columns(lines: &[Numbered]) -> Result<Data, Issue> {
     }
     let mut data = columns(body, factors)?;
     let is_off = |step: f64| {
+    data.temperature = temperature.filter(|kelvin| *kelvin > 0.0);
         let first = data.two_theta.first().copied().unwrap_or_default();
         let places = (0..).map(|i| first + step * f64::from(i));
         (data.two_theta.iter().zip(places)).any(|(x, place)| (x - place).abs() > 0.1 * step)
