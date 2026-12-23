@@ -1,11 +1,11 @@
 //! Long work, in a thread of its own.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{Control, EngineError, Outcome, Params, Status, Step};
 use hrpd_search::Run;
 
+use crate::guard::guarded;
 use crate::search::{Found, Search};
 use crate::sequence::{FileResult, Sequence};
 use crate::{Author, Method, Project, ProjectError, Reply, Snapshot, refined};
@@ -137,7 +137,7 @@ impl Job {
         let own = Arc::clone(&job);
         let thread = std::thread::Builder::new().name(format!("job {id}"));
         let work = move || {
-            let ended = caught(|| Ok(own.run(&project)));
+            let ended = guarded::<_, String>(|| Ok(own.run(&project)));
             let (mut end, next) = ended.unwrap_or_else(|reason| (End::Failed(reason), None));
             // Whoever sees the snapshot also finds the job that made it.
             let mut owned = project.owned();
@@ -305,16 +305,4 @@ impl Reply {
             _ => None,
         }
     }
-}
-
-/// A panic becomes an error; `work` must leave nothing half done that is used afterwards.
-pub(crate) fn caught<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|panic| {
-        let text = (panic.downcast_ref::<String>().map(String::as_str))
-            .or_else(|| panic.downcast_ref::<&str>().copied());
-        Err(format!(
-            "the calculation panicked: {}",
-            text.unwrap_or("no message")
-        ))
-    })
 }

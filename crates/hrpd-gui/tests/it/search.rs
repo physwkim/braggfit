@@ -287,3 +287,28 @@ fn a_search_says_what_is_wrong_with_it() {
     screen.click("Open…");
     screen.until("nothing", |s| s.sees("Nothing was searched yet."));
 }
+
+#[test]
+fn an_input_without_data_is_searched_in_the_window() {
+    let input = asking("search-bare", "");
+    let text = std::fs::read_to_string(&input).unwrap();
+    let (before, rest) = text.split_once("[data]").unwrap();
+    let (_, after) = rest.split_once("[instrument]").unwrap();
+    std::fs::write(&input, format!("{before}[instrument]{after}")).unwrap();
+    let none = "there are none: add [data]";
+    for size in SIZES {
+        let mut screen = Screen::opened("", &input, size);
+        screen.until("no curves", |s| s.sees(none));
+        screen.click("Model");
+        screen.settle();
+        screen.reach("data in use");
+        assert!(!screen.sees("points, 2θ") && !screen.sees("excluded (°)"));
+        screen.picture("search-bare");
+        screen.click("Search");
+        screen.settle();
+        assert!(search(&mut screen).end.is_some());
+        assert!(screen.sees("20 intensities of the list"));
+        click(&mut screen, "Take over solution 1");
+        assert!(!screen.session().view().snapshot.has_data());
+    }
+}

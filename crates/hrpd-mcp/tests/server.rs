@@ -8,11 +8,13 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use hrpd_engine::{
     Amount, BackgroundSpec, Body, Experiment, FormFactor, Interpolation, Line, Listed, Listing,
-    Member, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, TermSpec, Weighting,
+    Member, Parameter, PeakShape, Phase, Quantity, Radiation, Restraint, Sampling, Setup, Term,
+    TermSpec, Weighting,
 };
 use hrpd_io::Pattern;
 use hrpd_mcp::view::{self, Added, Scattering};
@@ -255,6 +257,31 @@ impl Client {
     }
 }
 
+/// A defect in a calculation, once it is switched on.
+#[derive(Clone, Debug, Default)]
+struct Defect(Arc<AtomicBool>);
+
+impl Defect {
+    fn switch(&self, on: bool) {
+        self.0.store(on, Ordering::SeqCst);
+    }
+
+    /// The usual project with this defect in it.
+    fn within(&self) -> Project {
+        let snapshot = project(300, 50).snapshot();
+        let mut experiment = Experiment::clone(&snapshot.experiment);
+        experiment.patterns[0].setup.terms = vec![Arc::new(self.clone())];
+        Project::new(experiment).unwrap()
+    }
+}
+
+impl Term for Defect {
+    fn parameters(&self) -> Vec<Parameter> {
+        assert!(!self.0.load(Ordering::SeqCst), "a forced defect");
+        Vec::new()
+    }
+}
+
 #[test]
 fn the_tools_are_those_of_the_design() {
     let place = Place::new("tools", None);
@@ -323,6 +350,35 @@ fn the_server_ends_when_it_is_dropped() {
     let port = place.http.port();
     drop(place.http);
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[test]
+fn a_panic_ends_what_it_happened_in_and_nothing_else() {
+    let defect = Defect::default();
+    let place = Place::new("panic", Some(defect.within()));
+    let client = place.client();
+    let history = || client.raw("list_snapshots", json!({})).unwrap();
+    let before = history();
+    let change = json!({ "base_revision": 0, "max_iterations": 7, "weight": 3.0 });
+
+    defect.switch(true);
+    let reason = client.call("set_model", change.clone()).unwrap_err();
+    assert!(reason.contains("panicked: a forced defect"), "{reason}");
+    let reason = client.call("plot", json!({})).unwrap_err();
+    assert!(reason.contains("panicked: a forced defect"), "{reason}");
+    let (_, status) = client.refine(0);
+    assert!(
+        status.to_string().contains("panicked: a forced defect"),
+        "{status}"
+    );
+    assert_eq!(history(), before);
+
+    defect.switch(false);
+    let done = client.call("set_model", change).unwrap();
+    let base = done["revision"].as_u64().unwrap();
+    let free = json!([{ "name": "g/scale", "refine": true }]);
+    let (_, status) = client.refine(client.set(base, free).unwrap());
+    assert_ne!(status["state"], "failed", "{status}");
 }
 
 #[test]
@@ -2266,6 +2322,62 @@ fn the_search_of_an_input_is_given_to_the_tool() {
     let ended = client.until(job, |status| status["state"] != "running");
     assert_eq!(ended["intensities"], 20, "{ended}");
     assert_eq!(ended["run_count"], 1);
+}
+
+#[test]
+fn an_input_without_data_is_searched_and_the_rest_is_refused() {
+    let place = example("search-bare");
+    let folder = place.root.join("project");
+    std::fs::write(folder.join("few.int"), few()).unwrap();
+    let input = folder.join("search.toml");
+    let text = std::fs::read_to_string(&input).unwrap();
+    let (before, rest) = text.split_once("[data]").unwrap();
+    let (_, after) = rest.split_once("[instrument]").unwrap();
+    let bare = format!("{before}[instrument]{after}");
+    std::fs::write(&input, &bare).unwrap();
+    let client = place.client();
+    let open = || json!({ "path": "search.toml" });
+    let refused = client.raw("open_project", open()).unwrap_err();
+    assert!(refused.contains("[data]"), "{refused}");
+
+    let list = "intensities = \"few.int\"\n\
+                options = { runs = 1, cycles = 1, temperatures = 2 }";
+    std::fs::write(&input, bare.replace("options = { runs = 10 }", list)).unwrap();
+    let opened = client.call("open_project", open()).unwrap();
+    let model = client.call("list_models", json!({})).unwrap();
+    let pattern = &model["in_use"][0];
+    let none = "there are none: add [data]";
+    assert!(
+        pattern["data"].as_str().unwrap().contains(none),
+        "{pattern}"
+    );
+    for name in ["points", "two_theta", "weighting", "sampling"] {
+        assert!(pattern.get(name).is_none(), "{name}: {pattern}");
+    }
+
+    let mut search = opened["search"].clone();
+    search["base_revision"] = opened["revision"].clone();
+    let job = client.call("search", search).unwrap()["job"].clone();
+    let ended = client.until(job.as_u64().unwrap(), |status| status["state"] != "running");
+    assert_eq!(ended["intensities"], 20, "{ended}");
+    let taken = json!({ "base_revision": opened["revision"], "job": job });
+    let taken = client.call("take_solution", taken).unwrap();
+    let now = &taken["revision"];
+    for (tool, arguments) in [
+        (
+            "refine",
+            json!({ "base_revision": now, "method": "rietveld" }),
+        ),
+        ("plot", json!({})),
+        ("export", json!({ "kind": "project", "path": "bare.json" })),
+        ("export", json!({ "kind": "xye", "path": "bare.xye" })),
+        ("export", json!({ "kind": "curves", "path": "bare.txt" })),
+    ] {
+        let refused = client.raw(tool, arguments).unwrap_err();
+        assert!(refused.contains(none), "{tool}: {refused}");
+    }
+    let structure = json!({ "kind": "cif", "path": "bare.cif" });
+    client.call("export", structure).unwrap();
 }
 
 #[test]

@@ -401,7 +401,11 @@ impl Search {
             let member = &start.experiment.patterns[self.member(&start)?];
             self.params(&start, self.phase(&member.setup)?).map(|_| ())
         };
-        check().map_err(ProjectError::Refused)
+        check().map_err(ProjectError::Refused)?;
+        match self.needs_fit(snapshot)? {
+            true => snapshot.need_data("a search without a list in `intensities`"),
+            false => Ok(()),
+        }
     }
 
     /// Whether it was cancelled, and what it had found by then.

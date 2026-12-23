@@ -5,6 +5,7 @@
 mod cut;
 mod file;
 pub mod forms;
+mod guard;
 mod job;
 pub mod magnetic;
 pub mod moments;
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use cut::Cuts;
 
 pub use file::VERSION;
+pub use guard::{Panicked, guarded};
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
 pub use search::{Search, Solved};
@@ -53,6 +55,8 @@ pub struct Snapshot {
     pub params: Params,
     /// Of the fit that ended at these values. The next change drops it.
     pub fit: Option<Arc<Fit>>,
+    /// The data are only a stand-in, see [`Project::without_data`].
+    no_data: bool,
 }
 
 impl Snapshot {
@@ -62,9 +66,27 @@ impl Snapshot {
         self.cuts.regions(pattern)
     }
 
+    #[must_use]
+    pub fn has_data(&self) -> bool {
+        !self.no_data
+    }
+
+    /// Refuses `what` where there are no data.
+    pub fn need_data(&self, what: &str) -> Result<(), ProjectError> {
+        match self.no_data {
+            false => Ok(()),
+            true => Err(ProjectError::Refused(format!(
+                "{what} needs data, and there are none: add [data] to the input and open it again"
+            ))),
+        }
+    }
+
     /// The data of a pattern with the points that are left out.
     #[must_use]
     pub fn measured(&self, pattern: &str) -> Option<&Arc<Pattern>> {
+        if self.no_data {
+            return None;
+        }
         self.cuts.all(&self.experiment, pattern)
     }
 
@@ -99,6 +121,8 @@ impl Snapshot {
         all: Arc<Pattern>,
         regions: Vec<[f64; 2]>,
     ) -> Result<(), EngineError> {
+        self.need_data("this pattern")
+            .map_err(|error| EngineError::Unsupported(error.to_string()))?;
         let experiment = Arc::make_mut(&mut self.experiment);
         Arc::make_mut(&mut self.cuts).set(experiment, pattern, all, regions)
     }
@@ -510,6 +534,8 @@ pub enum ProjectError {
     File { path: String, reason: String },
     #[error("{0}")]
     Refused(String),
+    #[error(transparent)]
+    Panicked(#[from] Panicked),
 }
 
 impl ProjectError {
@@ -652,7 +678,22 @@ impl Project {
         experiment: impl Into<Experiment>,
         regions: BTreeMap<String, Vec<[f64; 2]>>,
     ) -> Result<Self, ProjectError> {
-        let mut experiment = experiment.into();
+        let experiment = experiment.into();
+        guarded(|| Self::of(experiment, regions, false))
+    }
+
+    /// For work that does not look at the data, such as a search from its own list: those of
+    /// `experiment` only stand in for them. What needs data is refused, and so is saving.
+    pub fn without_data(experiment: impl Into<Experiment>) -> Result<Self, ProjectError> {
+        let experiment = experiment.into();
+        guarded(|| Self::of(experiment, BTreeMap::new(), true))
+    }
+
+    fn of(
+        mut experiment: Experiment,
+        regions: BTreeMap<String, Vec<[f64; 2]>>,
+        no_data: bool,
+    ) -> Result<Self, ProjectError> {
         let mut cuts = Cuts::default();
         for (pattern, regions) in regions {
             let all = Arc::clone(cut::data(&mut experiment, &pattern)?);
@@ -667,11 +708,12 @@ impl Project {
             cuts: Arc::new(cuts),
             params,
             fit: None,
+            no_data,
         })]))
     }
 
     pub fn open(path: &Path) -> Result<Self, ProjectError> {
-        Ok(Self::with(file::read(path)?))
+        guarded(|| Ok(Self::with(file::read(path)?)))
     }
 
     fn with(history: Vec<Arc<Snapshot>>) -> Self {
@@ -742,7 +784,12 @@ impl Project {
         self.execute_as(Caller::default(), command)
     }
 
+    /// A command that panics is an error like any other, and leaves the project as it was.
     pub fn execute_as(&self, caller: Caller, command: Command) -> Result<Reply, ProjectError> {
+        guarded(|| self.reply(caller, command))
+    }
+
+    fn reply(&self, caller: Caller, command: Command) -> Result<Reply, ProjectError> {
         match command {
             Command::Set { .. }
             | Command::SetState { .. }
@@ -783,6 +830,7 @@ impl Project {
             Command::History => Ok(Reply::History(self.owned().history.clone())),
             Command::Calculate { revision } => {
                 let snapshot = self.owned().at(revision)?;
+                snapshot.need_data("a calculated pattern")?;
                 let patterns = hrpd_engine::calculate_all(&*snapshot.experiment, &snapshot.params)?;
                 Ok(Reply::Calculated { snapshot, patterns })
             }
@@ -814,6 +862,12 @@ impl Project {
             Command::Save { path } => {
                 let _alone = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
                 let history = self.owned().history.clone();
+                for snapshot in &history {
+                    snapshot.need_data(&format!(
+                        "a project file with snapshot {}",
+                        snapshot.revision
+                    ))?;
+                }
                 file::write(&path, &history)?;
                 Ok(Reply::Saved(Arc::clone(&history[history.len() - 1])))
             }
@@ -862,8 +916,11 @@ impl Project {
             return Err(ProjectError::Refused(reason.into()));
         }
         match &task {
-            job::Task::Refine(..) => {}
-            job::Task::Sequence(sequence) => sequence.check(owned.current())?,
+            job::Task::Refine(..) => owned.current().need_data("a refinement")?,
+            job::Task::Sequence(sequence) => {
+                owned.current().need_data("a sequence")?;
+                sequence.check(owned.current())?;
+            }
             job::Task::Search(search) => search.check(owned.current())?,
         }
         if let Some(job) = owned.jobs.last().filter(|job| job.running()) {
@@ -883,6 +940,10 @@ impl Project {
         caller: Caller,
         commands: Vec<Command>,
     ) -> Result<Arc<Snapshot>, ProjectError> {
+        guarded(|| self.make(caller, commands))
+    }
+
+    fn make(&self, caller: Caller, commands: Vec<Command>) -> Result<Arc<Snapshot>, ProjectError> {
         let changes = commands.into_iter().map(Change::read);
         let changes = changes.collect::<Result<Vec<_>, _>>()?;
         let mut owned = self.owned_by(caller)?;
@@ -1179,7 +1240,10 @@ fn changed(current: &Snapshot, change: &Change) -> Result<Snapshot, EngineError>
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
         Command::SetExcluded { pattern, regions } => {
-            let all = Arc::clone(cut::known(current.measured(pattern), pattern)?);
+            let all = Arc::clone(cut::known(
+                current.cuts.all(&current.experiment, pattern),
+                pattern,
+            )?);
             next.observe(pattern, all, regions.clone())?;
             hrpd_engine::initial_parameters(&*next.experiment)?;
         }
@@ -1373,8 +1437,10 @@ fn take_solution(
     if restraints != next.experiment.restraints {
         Arc::make_mut(&mut next.experiment).restraints = restraints;
     }
-    for phase in solved.phases() {
-        rescale(next, phase)?;
+    if next.has_data() {
+        for phase in solved.phases() {
+            rescale(next, phase)?;
+        }
     }
     Ok(())
 }

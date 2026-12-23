@@ -628,3 +628,92 @@ fn a_list_of_a_powder_is_refused_with_what_to_do() {
     let error = start(&project, Search::default()).unwrap_err().to_string();
     assert!(error.contains("name a file in `intensities`"), "{error}");
 }
+
+#[test]
+fn without_data_a_list_is_searched_and_the_rest_is_refused() {
+    let bare = Project::without_data((*project(1).snapshot().experiment).clone()).unwrap();
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-bare.hkl");
+    std::fs::write(&path, "1 0 1 25 1\n0 2 1 36 2\n1 1 1 9 1\n").unwrap();
+    let before = bare.snapshot();
+    assert!(!before.has_data() && before.measured("pattern").is_none());
+
+    let commands = [
+        Command::Calculate { revision: None },
+        Command::Refine {
+            method: Method::Rietveld,
+        },
+        Command::Save {
+            path: path.with_extension("json"),
+        },
+        Command::SetExcluded {
+            pattern: "pattern".into(),
+            regions: vec![[20.0, 30.0]],
+        },
+        Command::LoadIntensityList {
+            pattern: "pattern".into(),
+            path: path.clone(),
+            list: ListFile::new(IntensityFormat::Columns),
+            wavelength: None,
+        },
+    ];
+    for command in commands {
+        let what = format!("{command:?}");
+        let error = bare.execute(command).unwrap_err().to_string();
+        assert!(
+            error.contains("there are none: add [data]"),
+            "{what}: {error}"
+        );
+    }
+    let error = start(&bare, Search::default()).unwrap_err().to_string();
+    assert!(error.contains("a search without a list"), "{error}");
+    assert!(!path.with_extension("json").exists());
+    assert!(Arc::ptr_eq(&bare.snapshot(), &before));
+
+    let few = path.with_file_name("search-bare.int");
+    let text = "made up\n(3i4,2f8.2)\n1.0 0 0\n   1   0   1   25.00    1.00\n   \
+                0   2   1   36.00    1.00\n   1   1   1    9.00    1.00\n";
+    std::fs::write(&few, text).unwrap();
+    let search = Search {
+        intensities: Some(few),
+        options: options(1),
+        ..Search::default()
+    };
+    let solved = found(&bare, search).candidates[0].solved.clone();
+    bare.execute(Command::TakeSolution(solved)).unwrap();
+    let taken = bare.snapshot();
+    assert_ne!(taken.params, before.params);
+    assert!(!taken.has_data());
+}
+
+#[test]
+fn a_list_with_partial_structure_factors_is_refused_with_what_to_do() {
+    let project = project(1);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-partial.int");
+    let text = "made up\n(3i4,2f8.2,2f8.3)\n1 0 0\n   \
+                1   0   1   25.00    1.00   0.500  -0.250\n   \
+                0   2   1   36.00    1.00   0.000   0.000\n";
+    std::fs::write(&path, text).unwrap();
+    let load = |partial| Command::LoadIntensityList {
+        pattern: "pattern".into(),
+        path: path.clone(),
+        list: ListFile {
+            partial,
+            ..ListFile::new(IntensityFormat::Fullprof)
+        },
+        wavelength: None,
+    };
+    project.execute(load(Some(1.0))).unwrap();
+    let job = start(&project, Search::default()).unwrap();
+    let End::Failed(error) = job.wait().end.unwrap() else {
+        panic!("searched");
+    };
+    assert!(error.contains("partial structure factors"), "{error}");
+    assert!(error.contains("name a file in `intensities`"), "{error}");
+
+    project.execute(load(None)).unwrap();
+    let search = Search {
+        options: options(1),
+        ..Search::default()
+    };
+    assert_eq!(found(&project, search).observed, 2);
+}

@@ -493,8 +493,8 @@ but without extinction. One of a powder is not taken, and a pattern beside a lis
 
 With several phases or patterns, `phase` and `pattern` name the one meant. The file `intensities` has a title, the
 Fortran format of h, k, l, value and σ, and a line with the wavelength, 0 for |F|² or 1 for |F|, and 0 for a crystal or 2
-for a powder. An input with such a file needs no `[data]`, but then there is nothing to save. A saved project has no `[search]`; `--settings FILE`
-gives its fields.
+for a powder. An input with such a file needs no `[data]`, but then there is nothing to save, fit or plot. A saved project
+has no `[search]`; `--settings FILE` gives its fields.
 
 Runs that end at the same structure, whatever its origin or hand, are one solution. A solution that several runs find is
 one to believe; if only one run found the best, the exit code is 2. `--save` takes the best over, or `--take N` the N-th,
@@ -505,7 +505,7 @@ cell, the zero and the displacement comes along. The positions stay fixed until 
 
 Over MCP `search` starts it and `take_solution` takes a solution over. The stages are not run there: do that with `refine`
 first, else the intensities come from a profile that does not fit. `open_project` returns the `[search]` of an input as the
-arguments for the tool, and in the window it fills the form. Both need an input with `[data]`.
+arguments for the tool, and in the window it fills the form. Without `[data]` a solution taken over is kept only by writing out its structure.
 
 The solutions of a search are kept until the next search, so the second can be taken after the first was refined. A saved
 project does not have them: take over what you want to keep, `list_snapshots` and the tab History lead back to it.

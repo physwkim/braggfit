@@ -1,11 +1,14 @@
 //! The session without a window.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hrpd_engine::State;
+use hrpd_engine::{Experiment, Parameter, State, Term};
 use hrpd_gui::session::{Action, Answer, Session, Source, Subject};
-use hrpd_project::{Author, Command, End, Method};
+use hrpd_mcp::Opened;
+use hrpd_project::{Author, Command, End, Method, Project};
 use serde_json::json;
 
 use crate::common::{Client, folder, project, save, session, until};
@@ -41,6 +44,31 @@ fn opened(name: &str, points: usize) -> Session {
     session
 }
 
+/// A defect in a calculation, once it is switched on.
+#[derive(Clone, Debug, Default)]
+struct Defect(Arc<AtomicBool>);
+
+impl Defect {
+    fn switch(&self, on: bool) {
+        self.0.store(on, Ordering::SeqCst);
+    }
+
+    /// The usual project with this defect in it.
+    fn within(&self) -> Project {
+        let snapshot = project(300).snapshot();
+        let mut experiment = Experiment::clone(&snapshot.experiment);
+        experiment.patterns[0].setup.terms = vec![Arc::new(self.clone())];
+        Project::new(experiment).unwrap()
+    }
+}
+
+impl Term for Defect {
+    fn parameters(&self) -> Vec<Parameter> {
+        assert!(!self.0.load(Ordering::SeqCst), "a forced defect");
+        Vec::new()
+    }
+}
+
 #[test]
 fn it_starts_with_an_empty_project() {
     let session = session("empty");
@@ -50,6 +78,92 @@ fn it_starts_with_an_empty_project() {
     assert!(shown.judged.is_none());
     let refused = act(&session, Action::Refine(Method::Rietveld), 0);
     assert!(refused.result.unwrap_err().contains("empty"));
+}
+
+#[test]
+fn a_panic_ends_what_it_happened_in_and_nothing_else() {
+    let defect = Defect::default();
+    let made = defect.within();
+    let reader = move |path: &Path| {
+        assert!(path.ends_with("good"), "a forced defect of the reader");
+        Ok(Opened {
+            project: made.clone(),
+            stages: Vec::new(),
+            search: None,
+        })
+    };
+    let session = Session::start(folder("panic"), Arc::new(reader), || {}).unwrap();
+    let failed = act(&session, Action::Open("bad".into()), 0).result;
+    let reason = failed.unwrap_err();
+    assert!(
+        reason.contains("panicked: a forced defect of the reader"),
+        "{reason}"
+    );
+    open(&session, Path::new("good"));
+    let base = session.view().snapshot.revision;
+    let count = session.view().history.len();
+    let weight = |weight| Command::SetWeight {
+        pattern: "pattern".into(),
+        weight,
+    };
+    let changes = || {
+        let first = Command::Set {
+            name: "g/scale".into(),
+            value: 1.5,
+        };
+        let free = Command::SetState {
+            name: "g/scale".into(),
+            state: State::Free {
+                min: None,
+                max: None,
+            },
+        };
+        Action::Change(vec![first, free, weight(3.0)])
+    };
+
+    defect.switch(true);
+    let reason = act(&session, changes(), base).result.unwrap_err();
+    assert!(reason.contains("panicked: a forced defect"), "{reason}");
+    assert_eq!(session.view().history.len(), count);
+    act(&session, Action::Refine(Method::Rietveld), base)
+        .result
+        .unwrap();
+    let end = until("end", || session.view().refinement.as_ref()?.end.clone());
+    let End::Failed(reason) = end else {
+        panic!("{end:?}");
+    };
+    assert!(reason.contains("panicked: a forced defect"), "{reason}");
+    assert_eq!(session.view().history.len(), count);
+    // The curves are calculated anew after each job, in a thread of their own.
+    until("curves", || {
+        let shown = session.shown()?;
+        let reason = shown.curves.as_ref().err()?;
+        reason.contains("panicked: a forced defect").then_some(())
+    });
+
+    defect.switch(false);
+    act(&session, changes(), base).result.unwrap();
+    let view = session.view();
+    assert_eq!(view.history.len(), count + 3);
+    assert_eq!(view.snapshot.params["g/scale"].value, 1.5);
+    until("curves", || {
+        let shown = session.shown()?;
+        (shown.snapshot.revision == view.snapshot.revision && shown.curves.is_ok()).then_some(())
+    });
+    act(
+        &session,
+        Action::Refine(Method::Rietveld),
+        view.snapshot.revision,
+    )
+    .result
+    .unwrap();
+    let end = until("end", || {
+        let view = session.view();
+        let last = view.refinement.as_ref().filter(|job| job.id == 2)?;
+        last.end.clone()
+    });
+    assert!(matches!(end, End::Refined { .. }), "{end:?}");
+    assert!(!session.pending());
 }
 
 #[test]

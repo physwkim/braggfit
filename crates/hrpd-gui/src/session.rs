@@ -14,7 +14,7 @@ use hrpd_mcp::view::{self, Judged};
 use hrpd_mcp::{Beside, Folders, Http, Reader, Server};
 use hrpd_project::{
     Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search, Sequence,
-    Snapshot,
+    Snapshot, guarded,
 };
 use serde_json::Value;
 
@@ -489,7 +489,14 @@ fn calculate(project: &Project, shared: &Shared) {
                 }
             }
         };
-        let shown = draw(project, wanted);
+        let shown = guarded(|| Ok(draw(project, wanted)));
+        let shown = shown.unwrap_or_else(|reason: String| Shown {
+            wanted,
+            curves: Err(reason),
+            marks: Vec::new(),
+            judged: None,
+            snapshot: project.snapshot(),
+        });
         *locked(&shared.shown) = Some(Arc::new(shown));
         done = Some(wanted);
         (shared.repaint)();
@@ -539,6 +546,7 @@ fn marks(snapshot: &Snapshot, params: &Params) -> Vec<(String, Result<Rows, Stri
         Ok(rows)
     };
     let members = snapshot.experiment.patterns.iter();
+    let members = members.filter(|_| snapshot.has_data());
     members.map(|m| (m.name.clone(), of(m))).collect()
 }
 
@@ -576,7 +584,7 @@ impl Worker {
             if self.shared.closing.load(Ordering::Relaxed) {
                 break;
             }
-            let result = self.act(request.action, request.base);
+            let result = guarded(|| self.act(request.action, request.base));
             // Whoever has the answer sees what it did.
             self.shared.refresh(&self.project);
             self.shared.answer(Answer {
@@ -691,6 +699,8 @@ impl Worker {
 
     fn open(&mut self, path: &Path, base: u64) -> Result<Done, String> {
         let opened = (self.reader)(path)?;
+        let search = opened.search.unwrap_or_default();
+        let (form, notes) = Form::of(search, &opened.project.snapshot());
         let taken = self.project.take_over(self.caller(base), &opened.project);
         let revision = taken.map_err(words)?.revision;
         self.own.clear();
@@ -714,8 +724,6 @@ impl Worker {
             self.place(|place| place.server = None);
             self.serve(port, token)?;
         }
-        let search = opened.search.unwrap_or_default();
-        let (form, notes) = Form::of(search, &opened.project.snapshot());
         Ok(Done {
             opened: Some(Box::new(form)),
             notes,

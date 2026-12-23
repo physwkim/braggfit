@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use hrpd_engine::{Experiment, State};
+use hrpd_engine::{Body, Experiment, Params, Phase, State};
 use hrpd_project::search::{Candidate, Found};
-use hrpd_project::{End, JobStatus, Snapshot, Solved};
+use hrpd_project::{End, JobStatus, Snapshot, Solved, guarded};
 use hrpd_search::Contact;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -272,13 +272,18 @@ pub fn solution(status: &JobStatus, number: usize) -> Result<Solved, String> {
     })
 }
 
+/// The positions of a phase that a search can move, with what it does to each.
+pub fn positions_of(phase: &Phase, bodies: &[Body]) -> Result<Params, String> {
+    guarded(|| hrpd_search::positions(phase, bodies).map_err(|error| error.to_string()))
+}
+
 /// The phase a solution is of, and its positions: besides them it has the cell and the zero of the
 /// Le Bail fit.
 pub fn positions(experiment: &Experiment, solved: &Solved) -> Option<(String, Vec<String>)> {
     let bodies = solved.bodies.as_ref().unwrap_or(&experiment.bodies);
     let phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
     phases.into_iter().find_map(|phase| {
-        let own = hrpd_search::positions(phase, bodies).ok()?;
+        let own = positions_of(phase, bodies).ok()?;
         let own = own
             .into_keys()
             .filter(|name| solved.values.contains_key(name));

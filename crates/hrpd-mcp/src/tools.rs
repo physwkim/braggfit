@@ -9,7 +9,8 @@ use hrpd_engine::{
 };
 use hrpd_pcr::Options;
 use hrpd_project::{
-    Author, Caller, Command, Method, Project, ProjectError, Reply, Sequence, Snapshot, Start, forms,
+    Author, Caller, Command, Method, Project, ProjectError, Reply, Sequence, Snapshot, Start,
+    forms, guarded,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -790,7 +791,7 @@ impl Server {
         work: impl FnOnce(&Self) -> Answer + Send + 'static,
     ) -> Result<CallToolResult, ErrorData> {
         let server = self.clone();
-        let done = tokio::task::spawn_blocking(move || work(&server)).await;
+        let done = tokio::task::spawn_blocking(move || guarded(|| work(&server))).await;
         let done = done.unwrap_or_else(|error| Err(format!("the server failed: {error}")));
         Ok(done.unwrap_or_else(|reason| CallToolResult::error(vec![ContentBlock::text(reason)])))
     }
