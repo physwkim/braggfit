@@ -157,6 +157,7 @@ fn a_term_gives_back_what_it_was_made_from() {
         },
         TermSpec::MagneticLines { phase: 0 },
         TermSpec::SatelliteSize { phase: 0 },
+        TermSpec::OverallDisplacement { phase: 0, b: -0.3 },
         TermSpec::Extinction {
             phase: 0,
             model: ExtinctionModel::Sabine,
@@ -264,4 +265,108 @@ fn a_step_to_a_width_that_is_not_positive_is_rejected() {
         let found = outcome.params["g/variance_1_1_1"].value;
         assert!((found + 0.0039).abs() < 1.0e-7, "{value}: {found}");
     }
+}
+
+const PB: &str = "g/b_overall";
+
+fn overall(others: Vec<TermSpec>) -> Setup {
+    let mut setup = setup(Vec::new());
+    let mut specs = vec![TermSpec::OverallDisplacement { phase: 0, b: 0.0 }];
+    specs.extend(others);
+    let built = specs.iter().map(|spec| spec.build(&setup.phases).unwrap());
+    setup.terms = built.collect();
+    setup
+}
+
+fn atoms(params: &Params) -> Vec<String> {
+    let names = params.keys().filter(|name| name.ends_with("/uiso"));
+    names.cloned().collect()
+}
+
+/// B = 8π²U.
+#[test]
+fn an_overall_displacement_is_that_of_every_atom_also_under_extinction() {
+    let extinction = |model, start| TermSpec::Extinction {
+        phase: 0,
+        model,
+        start,
+    };
+    for others in [
+        vec![],
+        vec![extinction(ExtinctionModel::Empirical, 5.0)],
+        vec![extinction(ExtinctionModel::Sabine, 3.0)],
+    ] {
+        let extinguished = !others.is_empty();
+        let setup = overall(others);
+        let mut params = initial_parameters(&setup).unwrap();
+        params.get_mut("g/scale").unwrap().value = 1.0;
+        let of = |params: &Params| calculate(&setup, params).unwrap().calculated;
+        let without = of(&params);
+        let mut whole = params.clone();
+        whole.get_mut(PB).unwrap().value = 0.8;
+        let mut each = params.clone();
+        for name in atoms(&params) {
+            each.get_mut(&name).unwrap().value += 0.8 / (8.0 * std::f64::consts::PI.powi(2));
+        }
+        let (whole, each) = (of(&whole), of(&each));
+        let top = each.iter().copied().fold(0.0, f64::max);
+        let far = |a: &[f64], b: &[f64]| {
+            let pairs = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+            pairs.fold(0.0, f64::max) / top
+        };
+        assert!(far(&whole, &without) > 1.0e-3);
+        assert!(far(&whole, &each) < 1.0e-6, "{:e}", far(&whole, &each));
+        if extinguished {
+            let mut free = params.clone();
+            for (name, param) in &mut free {
+                if name == "g/extinction" {
+                    param.value = 0.0;
+                }
+            }
+            assert!(far(&of(&free), &without) > 1.0e-2);
+        }
+    }
+}
+
+#[test]
+fn an_overall_displacement_refines_and_cannot_be_told_from_that_of_all_atoms() {
+    let mut setup = overall(Vec::new());
+    let mut truth = initial_parameters(&setup).unwrap();
+    truth.get_mut("g/scale").unwrap().value = 1.0;
+    truth.get_mut(PB).unwrap().value = -0.25;
+    Arc::make_mut(&mut setup.data).intensity = calculate(&setup, &truth).unwrap().calculated;
+    let atoms = atoms(&truth);
+    let fit = |free: &[&str]| {
+        let mut start = truth.clone();
+        start.get_mut(PB).unwrap().value = 0.1;
+        for name in free {
+            start.get_mut(*name).unwrap().state = State::Free {
+                min: None,
+                max: None,
+            };
+        }
+        rietveld(&setup, &start, &Control::default()).unwrap()
+    };
+    let alone = fit(&["g/scale", PB]);
+    assert_eq!(alone.status, Status::Converged);
+    assert!((alone.params[PB].value + 0.25).abs() < 1.0e-4);
+    assert!(alone.unresolved.is_empty());
+
+    let mut every = vec!["g/scale", PB];
+    every.extend(atoms.iter().map(String::as_str));
+    // One of them left out is enough to tell.
+    let but_one = fit(&every[..every.len() - 1]);
+    assert_eq!(but_one.status, Status::Converged);
+    let all = fit(&every);
+    let Status::NotConverged(why) = &all.status else {
+        panic!("{:?}", all.status)
+    };
+    assert!(why.contains("not determined by the data"), "{why}");
+    for name in &atoms {
+        let mut pairs = all.unresolved.iter();
+        let told = pairs.any(|(a, b)| (a == PB && b == name) || (a == name && b == PB));
+        assert!(told, "{name}: {:?}, {why}", all.unresolved);
+        assert!(why.contains(name.as_str()), "{why}");
+    }
+    assert!(why.contains(PB) && !why.contains("scale"), "{why}");
 }

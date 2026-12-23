@@ -139,6 +139,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
             slots(pattern, [("roughness_c", c), ("roughness_tau", tau)])
         }
         TermSpec::March { phase, r, .. } => slots(owner(*phase), [("march", r)]),
+        TermSpec::OverallDisplacement { phase, b } => slots(owner(*phase), [("b_overall", b)]),
         TermSpec::Extinction {
             phase,
             model: ExtinctionModel::Sabine | ExtinctionModel::Empirical,

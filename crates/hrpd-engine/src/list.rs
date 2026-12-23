@@ -112,7 +112,11 @@ impl IntensityList {
         let specs: Vec<Option<TermSpec>> = setup.terms.iter().map(|term| term.spec()).collect();
         let lists = (specs.iter()).filter(|s| matches!(s, Some(TermSpec::Intensities(_))));
         let taken = |spec: &Option<TermSpec>| match spec {
-            Some(TermSpec::Intensities(_) | TermSpec::Extinction { .. }) => true,
+            Some(
+                TermSpec::Intensities(_)
+                | TermSpec::OverallDisplacement { .. }
+                | TermSpec::Extinction { .. },
+            ) => true,
             Some(
                 TermSpec::Capillary { .. } | TermSpec::March { .. } | TermSpec::Harmonics { .. },
             ) => powder,

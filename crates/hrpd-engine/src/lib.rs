@@ -52,6 +52,7 @@ pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
 };
 pub use bragg::{Observed, Reflection, observed_intensities};
+pub use displacement::OverallDisplacement;
 pub use energy::{
     EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,
 };

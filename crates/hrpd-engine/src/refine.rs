@@ -797,6 +797,22 @@ fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, 
             }
         }
     }
+    let mut undetermined: Vec<Vec<&str>> = Vec::new();
+    if let End::Undetermined(groups) = &fit.end {
+        for group in groups {
+            let names = group
+                .iter()
+                .filter_map(|&i| free.get(i).map(String::as_str));
+            let names: Vec<&str> = names.collect();
+            if let Some((first, others)) = names.split_first() {
+                let pairs = others
+                    .iter()
+                    .map(|other| ((*first).into(), (*other).into()));
+                unresolved.extend(pairs);
+            }
+            undetermined.push(names);
+        }
+    }
     let mut warnings = Vec::new();
     let mut patterns = Vec::new();
     let mut first = named;
@@ -922,12 +938,16 @@ fn refine(stack: &Stack, params: &Params, control: &Control) -> Result<Outcome, 
                 "no step lowers χ², predicted minimum {distance} esd away"
             ))
         }
-        End::Undetermined(unknowns) => {
-            let names: Vec<&str> = unknowns
-                .iter()
-                .filter_map(|&i| free.get(i).map(String::as_str))
-                .collect();
-            Status::NotConverged(format!("not determined by the data: {}", names.join(", ")))
+        End::Undetermined(_) => {
+            let groups = undetermined.iter().map(|names| match &names[..] {
+                [first, others @ ..] if !others.is_empty() => {
+                    format!("{first} apart from {}", others.join(", "))
+                }
+                names => names.join(", "),
+            });
+            let groups: Vec<String> = groups.collect();
+            let groups = groups.join("; ");
+            Status::NotConverged(format!("not determined by the data: {groups}"))
         }
     };
     Ok(Outcome {

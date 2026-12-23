@@ -54,6 +54,7 @@ fn every_kind_of_parameter_is_in_its_group() {
         ("g/Pb1/occ", Group::Atoms),
         ("k/O1/uiso", Group::Atoms),
         ("one/muR", Group::More),
+        ("g/b_overall", Group::Atoms),
         ("one/g/march", Group::More),
         ("k/kz", Group::More),
         ("k/O1/mx", Group::More),

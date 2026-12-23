@@ -9,11 +9,11 @@ use hrpd_engine::{
     EnergyAbsorption, EnergyDispersive, EngineError, Experiment, Extinction, ExtinctionModel,
     ExtraSize, FormFactor, Formula, Harmonics, HklShift, HklShifts, Image, IncidentSpectrum,
     IntensityList, Internal, Interpolation, Line, LineWidths, Link, ListFile, ListKind, Listing,
-    Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset, PeakShape, Phase,
-    Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile, Restraint, Roughness,
-    Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size, SizeShape, SpecimenShape,
-    SpectrumCurve, Spherical, SphericalAxes, State, Strain, StrainComponent, Term, TermSpec,
-    TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
+    Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset, OverallDisplacement,
+    PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity, Radiation, ResolutionFile,
+    Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength, Setup, Single, Size,
+    SizeShape, SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State, Strain,
+    StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_project::magnetic::form_factor;
@@ -904,6 +904,8 @@ struct PhaseFile {
     #[serde(default)]
     single: Vec<[i32; 3]>,
     extinction: Option<ExtinctionEntry>,
+    /// Displacement of the whole phase (Å²) to start from, one parameter for each pattern.
+    b_overall: Option<f64>,
     /// Parameters U, V, W, X, Y of this phase besides those of the pattern.
     #[serde(default)]
     own_widths: bool,
@@ -1427,6 +1429,9 @@ impl Input {
             }
             if has_lines && !entry.single.is_empty() {
                 terms.push(Arc::new(Single::new(index, phase, &entry.single)?));
+            }
+            if let Some(b) = entry.b_overall {
+                terms.push(Arc::new(OverallDisplacement::new(index, phase, b)));
             }
             let extinction = entry.extinction.as_ref().filter(|_| has_extinction);
             if let Some(&ExtinctionEntry { model, start }) = extinction {
@@ -2712,6 +2717,7 @@ mod tests {
             strain = { start = 0.001, mixing = 0.5 }
             particle_um = 2.0
             extinction = { model = "anisotropic" }
+            b_overall = 0.3
             march = { direction = [0, 0, 1], r = 0.9 }
             [[phase]]
             name = "other"
@@ -2747,6 +2753,7 @@ mod tests {
             ("Strain", 1, 0),
             ("March", 1, 0),
             ("Extinction", 0, 1),
+            ("OverallDisplacement", 1, 1),
             ("Intensities", 0, 1),
         ] {
             let found = (counts(&x.setup, what), counts(&crystal.setup, what));

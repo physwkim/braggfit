@@ -322,14 +322,15 @@ fn shapes_corrections_and_bodies_show_their_parameters() {
         axis: TextureAxis::ScatteringVector,
         r: 0.8,
     };
+    let overall = TermSpec::OverallDisplacement { phase: 0, b: 0.4 };
     let sabine = TermSpec::Extinction {
         phase: 0,
         model: ExtinctionModel::Sabine,
         start: 1.0,
     };
     owned(
-        &terms(vec![plate, march, sabine]),
-        &["/mu", "/thickness", "/march", "/extinction"],
+        &terms(vec![plate, march, overall, sabine]),
+        &["/mu", "/thickness", "/march", "/b_overall", "/extinction"],
     );
     let capillary = TermSpec::Capillary { mu_r: 0.3 };
     let size = TermSpec::Size {

@@ -103,7 +103,7 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
             Side::Search => &["annealing", "solve"],
             Side::Part(part) => match part {
                 Part::OtherData => &["tof", "time of flight", "energy dispersive", "hkl", "shelx"],
-                Part::Corrections => &["absorption", "texture", "march", "extinction"],
+                Part::Corrections => &["absorption", "texture", "march", "extinction", "b factor"],
                 Part::Own => &[
                     "shape",
                     "widths",

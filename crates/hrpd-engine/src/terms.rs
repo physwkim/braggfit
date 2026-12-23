@@ -20,9 +20,9 @@ use crate::tof::Bank;
 use crate::{
     Capillary, Component, CorrelatedStrain, Distribution, EnergyDispersive, EngineError,
     Extinction, ExtinctionModel, Extinguished, ExtraSize, Harmonics, HklShift, HklShifts,
-    Integrated, IntensityList, MagneticLines, March, Offset, Pitschke, Plate, PulseShape,
-    Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape, Strain,
-    StrainComponent, TextureAxis, TimeOfFlight, upstream,
+    Integrated, IntensityList, MagneticLines, March, Offset, OverallDisplacement, Pitschke, Plate,
+    PulseShape, Radiation, ResolutionFile, Roughness, SatelliteSize, Single, Size, SizeShape,
+    Strain, StrainComponent, TextureAxis, TimeOfFlight, upstream,
 };
 
 /// Largest axial span, in FWHM, that [`Axial`] integrates to 0.1 % of the height.
@@ -244,6 +244,12 @@ pub enum TermSpec {
     SatelliteSize {
         phase: usize,
     },
+    /// [`OverallDisplacement::new`]
+    OverallDisplacement {
+        phase: usize,
+        /// Å²
+        b: f64,
+    },
     /// [`Extinction::new`]
     Extinction {
         phase: usize,
@@ -336,6 +342,9 @@ impl TermSpec {
             Self::SatelliteSize { phase: index } => {
                 Arc::new(SatelliteSize::new(index, phase(index)?)?)
             }
+            Self::OverallDisplacement { phase: index, b } => {
+                Arc::new(OverallDisplacement::new(index, phase(index)?, b))
+            }
             Self::Extinction {
                 phase: index,
                 model,
@@ -371,6 +380,11 @@ pub trait Term: Debug + Send + Sync {
 
     /// Multiplies the integrated intensity.
     fn intensity(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
+        None
+    }
+
+    /// Multiplies |F|² itself, before extinction weakens it.
+    fn strength(&self, _ray: &Ray, _values: &[f64]) -> Option<Effect> {
         None
     }
 
@@ -778,8 +792,27 @@ impl Terms {
     }
 
     pub fn intensity(&self, ray: &Ray, values: &[f64]) -> Effect {
+        let all = 0..self.parameters.len();
+        let total = self.beside_strength(ray, values);
+        total.times(&self.strength(ray, values), &all)
+    }
+
+    /// What multiplies an intensity but does not belong to |F|².
+    pub fn beside_strength(&self, ray: &Ray, values: &[f64]) -> Effect {
+        self.product(values, |term, own| term.intensity(ray, own))
+    }
+
+    fn strength(&self, ray: &Ray, values: &[f64]) -> Effect {
+        self.product(values, |term, own| term.strength(ray, own))
+    }
+
+    fn product(
+        &self,
+        values: &[f64],
+        factor: impl Fn(&dyn Term, &[f64]) -> Option<Effect>,
+    ) -> Effect {
         let total = self.terms.iter().fold(self.unit(), |total, (term, own)| {
-            match term.intensity(ray, &values[own.clone()]) {
+            match factor(term.as_ref(), &values[own.clone()]) {
                 Some(factor) => total.times(&factor, own),
                 None => total,
             }
@@ -787,7 +820,8 @@ impl Terms {
         self.settled(total)
     }
 
-    /// `factor` of a line with |F|² = `square` after extinction, and its relative slope by |F|².
+    /// `factor` of a line with |F|² = `square` of its structure after extinction, and its relative
+    /// slope by it.
     pub fn extinguish(
         &self,
         factor: Effect,
@@ -796,9 +830,14 @@ impl Terms {
         unit: f64,
         values: &[f64],
     ) -> (Effect, f64) {
+        if !self.extinguishes(ray, values) {
+            return (factor, 0.0);
+        }
+        let strength = self.strength(ray, values);
+        let seen = square * strength.value;
         let (factor, slope) =
             (self.terms.iter()).fold((factor, 0.0), |(factor, slope), (term, own)| {
-                match term.extinction(ray, square, unit, &values[own.clone()]) {
+                match term.extinction(ray, seen, unit, &values[own.clone()]) {
                     Some(own_part) => (
                         factor.times(&own_part.factor, own),
                         slope + own_part.by_square / own_part.factor.value,
@@ -806,7 +845,11 @@ impl Terms {
                     None => (factor, slope),
                 }
             });
-        (self.settled(factor), slope)
+        let slope_by_structure = slope * strength.value;
+        let mut through = strength.scaled(slope * square);
+        through.value = 1.0;
+        let factor = factor.times(&through, &(0..self.parameters.len()));
+        (self.settled(factor), slope_by_structure)
     }
 
     pub fn extinguishes(&self, ray: &Ray, values: &[f64]) -> bool {

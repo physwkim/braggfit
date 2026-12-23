@@ -303,7 +303,7 @@ impl Model<'_> {
                 let Some(placed) = ray.and_then(|ray| self.place(ray, &at)) else {
                     continue;
                 };
-                let intensity = self.terms.intensity(&placed.ray, &at.terms).value;
+                let intensity = self.terms.beside_strength(&placed.ray, &at.terms).value;
                 let Some(arc) = self.arc(placed, &at)? else {
                     continue;
                 };

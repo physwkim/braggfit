@@ -46,7 +46,7 @@ impl Axis {
                 model: ExtinctionModel::Anisotropic,
                 ..
             } => list == Some(ListKind::Crystal),
-            TermSpec::Extinction { .. } => true,
+            TermSpec::OverallDisplacement { .. } | TermSpec::Extinction { .. } => true,
             TermSpec::Capillary { .. } | TermSpec::March { .. } | TermSpec::Harmonics { .. }
                 if axis == Self::Number =>
             {

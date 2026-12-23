@@ -4477,7 +4477,8 @@ mod tests {
         data.two_theta.truncate(300);
         data.intensity.truncate(300);
         let phase = &setup.phases[0];
-        let terms: [Arc<dyn crate::Term>; 11] = [
+        let terms: [Arc<dyn crate::Term>; 12] = [
+            Arc::new(crate::OverallDisplacement::new(0, phase, 0.8)),
             Arc::new(crate::Extinction::new(
                 0,
                 phase,

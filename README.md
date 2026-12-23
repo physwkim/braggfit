@@ -193,7 +193,12 @@ size = { diameter = 500, mixing = 1.0 }      # Å, Scherrer constant 1: PbSO4/si
 shifts = [{ cosine = [0, 0, 1] }, { form = 2 }]
 texture_order = 6                            # spherical harmonics, PbSO4/texture_…; needs [specimen.…]
 extinction = { model = "empirical", start = 0.01 }   # PbSO4/extinction
+b_overall = 0.0                              # Å², exp(−2B sin²θ/λ²): PbSO4/b_overall
 ```
+
+`b_overall` comes on top of the displacements of the atoms, is one parameter for each pattern (`<pattern>/PbSO4/b_overall`
+with several) and may be below zero. Refined together with the displacements of all atoms it is not determined: the
+result says so and names them.
 
 `mixing` is the Lorentzian share, `start` the strain Δd/d (rms) in every direction to start from. `size` takes `shape = { harmonics = 4 }`
 or `"quadratic"` for a size that depends on the direction, and `extra`, a list of `{ platelet = [0, 0, 1] }`,

@@ -6,6 +6,9 @@
 
 use phasesmith_crystallography::{CellGeometry, SpaceGroup, UnitCell};
 
+use crate::harmonics::Metric;
+use crate::model::Phase;
+use crate::terms::{Effect, Parameter, Ray, Term, TermSpec};
 use crate::{EngineError, upstream};
 
 pub(crate) const COMPONENTS: [&str; 6] = ["u11", "u22", "u33", "u23", "u13", "u12"];
@@ -14,6 +17,60 @@ pub(crate) const INDICES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (1, 2),
 const LEAST: f64 = 1.0e-6;
 
 type Matrix = [[f64; 3]; 3];
+
+/// exp(−2B sin²θ/λ²) on |F|², on top of the displacements of the atoms: International Tables C
+/// (2004), 6.1.1, with one B (Å²) for all of them. `<phase>/b_overall` is B, below zero where the
+/// atoms were given too much.
+#[derive(Debug)]
+pub struct OverallDisplacement {
+    phase: usize,
+    name: String,
+    b: f64,
+}
+
+impl OverallDisplacement {
+    /// `index` is the position of `phase` in [`crate::Setup::phases`].
+    #[must_use]
+    pub fn new(index: usize, phase: &Phase, b: f64) -> Self {
+        Self {
+            phase: index,
+            name: format!("{}/b_overall", phase.name),
+            b,
+        }
+    }
+}
+
+impl Term for OverallDisplacement {
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::OverallDisplacement {
+            phase: self.phase,
+            b: self.b,
+        })
+    }
+
+    fn parameters(&self) -> Vec<Parameter> {
+        vec![Parameter {
+            intensity_only: true,
+            ..Parameter::new(&self.name, self.b)
+        }]
+    }
+
+    fn strength(&self, ray: &Ray, values: &[f64]) -> Option<Effect> {
+        if ray.phase != self.phase {
+            return None;
+        }
+        // 1/d² = 4 sin²θ/λ²
+        let (q, by_cell) = Metric::new(ray.cell).q_squared(ray.hkl);
+        let value = (-0.5 * values[0] * q).exp();
+        Some(Effect {
+            value,
+            by_two_theta: 0.0,
+            by_wavelength: 0.0,
+            by_cell: by_cell.map(|by| -0.5 * values[0] * by * value),
+            by_parameters: vec![-0.5 * q * value],
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Displacement {

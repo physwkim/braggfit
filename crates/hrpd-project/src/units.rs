@@ -141,6 +141,7 @@ fn of_phase(name: &str, axis: Axis) -> Option<&'static str> {
             "scale" | "kx" | "ky" | "kz" => "",
             "a" | "b" | "c" => "angstrom",
             "alpha" | "beta" | "gamma" => DEGREE,
+            "b_overall" => ANGSTROM2,
             _ if name.starts_with("extinction") => "",
             "magnetic_shift" | "shift_cos" | "shift_sin" if axis == Axis::Angle => DEGREE,
             _ if name.ends_with("_mixing") => "",

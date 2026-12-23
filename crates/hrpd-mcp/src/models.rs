@@ -48,6 +48,7 @@ pub fn corrections() -> Vec<Value> {
             { "form": 4 },
         ] } }),
         json!({ "single": { "phase": 0, "reflections": [[1, 1, 1]] } }),
+        json!({ "overall_displacement": { "phase": 0, "b": 0.0 } }),
         json!({ "extinction": { "phase": 0, "model": "sabine", "start": 0.0 } }),
         json!({ "extinction": { "phase": 0, "model": "anisotropic", "start": 0.0 } }),
         json!({ "time_of_flight": {

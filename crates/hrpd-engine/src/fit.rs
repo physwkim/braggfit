@@ -74,7 +74,8 @@ pub(crate) enum End {
     /// No step lowers χ² although the predicted minimum is this many uncertainties away: the next
     /// one would be too short to tell.
     Stalled(f64),
-    Undetermined(Vec<usize>),
+    /// Each group can move together without a change of what is calculated.
+    Undetermined(Vec<Vec<usize>>),
     Cancelled,
 }
 
@@ -443,9 +444,10 @@ impl Problem<'_> {
                     held,
                 }
             };
-            let mut undetermined: Vec<usize> = flat
+            let mut undetermined: Vec<Vec<usize>> = flat
                 .into_iter()
                 .filter(|i| !unknowns[*i].degenerate && !point.idle.contains(i))
+                .map(|i| vec![i])
                 .collect();
             let start: Vec<Place> = (quadratic.gradient.iter().zip(&quadratic.room))
                 .map(|(gradient, room)| match room {
@@ -456,8 +458,8 @@ impl Problem<'_> {
                 .collect();
             let newton = match quadratic.minimum(0.0, start.clone()) {
                 Ok(newton) => newton.settled.then_some(newton),
-                Err(row) => {
-                    undetermined.push(order[row]);
+                Err(together) => {
+                    undetermined.push(together.into_iter().map(|row| order[row]).collect());
                     None
                 }
             };
@@ -614,7 +616,8 @@ impl Quadratic {
     /// Block principal pivoting: Portugal, Júdice & Vicente, Math. Comput. 63 (1994) 625. Every
     /// unknown on the wrong side changes place at once; when that stops helping, only the last
     /// one does, which cannot cycle. The error is the unknown whose pivot vanishes.
-    fn minimum(&self, damping: f64, mut places: Vec<Place>) -> Result<Minimum, usize> {
+    /// Fails with the unknowns that A cannot tell apart, the one with the largest share first.
+    fn minimum(&self, damping: f64, mut places: Vec<Place>) -> Result<Minimum, Vec<usize>> {
         const PATIENCE: usize = 3;
         const SLACK: f64 = 1.0e-9;
         let n = places.len();
@@ -638,7 +641,10 @@ impl Quadratic {
                 }
                 matrix[a * m + a] += self.ridge[i] + damping;
             }
-            let factor = cholesky(matrix, m).map_err(|row| free[row])?;
+            let factor = cholesky(matrix, m).map_err(|together| {
+                let together = together.into_iter().map(|row| free[row]);
+                together.collect::<Vec<_>>()
+            })?;
             let right: Vec<f64> = free
                 .iter()
                 .map(|&i| self.gradient[i] - dot(&self.matrix[i * n..(i + 1) * n], &step))
@@ -835,7 +841,9 @@ fn overlap(a: &Column, b: &Column) -> f64 {
 }
 
 /// Lower factor of a matrix with unit diagonal, or the row whose pivot vanishes.
-fn cholesky(mut matrix: Vec<f64>, n: usize) -> Result<Vec<f64>, usize> {
+/// Fails with the rows that have a share in a direction without curvature, the largest first.
+fn cholesky(mut matrix: Vec<f64>, n: usize) -> Result<Vec<f64>, Vec<usize>> {
+    const SHARE: f64 = 0.01;
     for i in 0..n {
         for j in 0..=i {
             let sum = matrix[i * n + j] - dot(&matrix[i * n..i * n + j], &matrix[j * n..j * n + j]);
@@ -844,7 +852,18 @@ fn cholesky(mut matrix: Vec<f64>, n: usize) -> Result<Vec<f64>, usize> {
             } else if sum > PIVOT {
                 matrix[i * n + i] = sum.sqrt();
             } else {
-                return Err(i);
+                let mut direction = vec![0.0; i + 1];
+                direction[i] = 1.0;
+                for j in (0..i).rev() {
+                    let above = (j + 1..=i).map(|k| matrix[k * n + j] * direction[k]);
+                    direction[j] = -above.sum::<f64>() / matrix[j * n + j];
+                }
+                let share = |row: &usize| direction[*row].abs();
+                let mut rows: Vec<usize> = (0..=i).collect();
+                rows.sort_by(|a, b| share(b).total_cmp(&share(a)));
+                let largest = share(&rows[0]);
+                rows.retain(|row| share(row) > SHARE * largest);
+                return Err(rows);
             }
         }
     }

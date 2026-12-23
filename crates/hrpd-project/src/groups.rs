@@ -93,6 +93,7 @@ fn of_phase(name: &str) -> Group {
     match name {
         "scale" => Group::Scale,
         "a" | "b" | "c" | "alpha" | "beta" | "gamma" => Group::Cell,
+        "b_overall" => Group::Atoms,
         "magnetic_shift" => Group::Zero,
         _ if name.starts_with("shift_") => Group::Zero,
         _ if is_width(name) || numbered(name, "s") => Group::Widths,
@@ -146,7 +147,7 @@ pub fn is_usual(experiment: &Experiment, name: &str) -> bool {
             Axis::Energy => rest == "sigma0",
             Axis::Angle | Axis::Number => rest == "W",
         },
-        (Group::Atoms, _) => last != "occ" && !from_body(experiment, name),
+        (Group::Atoms, _) => !matches!(last, "occ" | "b_overall") && !from_body(experiment, name),
         _ => false,
     }
 }
