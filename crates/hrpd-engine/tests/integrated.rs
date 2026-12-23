@@ -8,7 +8,7 @@ use hrpd_engine::{
     Anomalous, Component, Control, EngineError, Experiment, Extinction, ExtinctionModel,
     IntensityFormat, IntensityList, Line, ListFile, ListKind, Member, Outcome, Param, Params,
     Phase, Radiation, Sampling, Setup, State, Status, TermSpec, Weighting, calculate_all,
-    initial_parameters, lebail, rietveld,
+    initial_parameters, lebail, rietveld, sigma_of,
 };
 use hrpd_io::{Intensities, Pattern};
 
@@ -512,7 +512,11 @@ fn shelx_weights_of_the_result(c: f64, d: f64, e: f64) {
             };
             ((sigma * sigma + a * a * p * p + b * p + d + e * s) / share).sqrt()
         })
-        .collect();
+        .collect::<Vec<f64>>();
+    let told = sigma_of(&experiment.patterns[0].setup, calculated).unwrap();
+    for (told, sigma) in told.unwrap().iter().zip(&sigma) {
+        assert!((told / sigma - 1.0).abs() < 1.0e-9, "{told} {sigma}");
+    }
     data.sigma = Some(sigma);
     let again = rietveld(&fixed, &followed.params, &Control::default()).unwrap();
     for value in &again.values {

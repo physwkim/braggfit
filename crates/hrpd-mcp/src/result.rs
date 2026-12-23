@@ -6,7 +6,7 @@ use hrpd_engine::{
 use hrpd_project::{Method, PatternReport, Report, UNEXPLAINED};
 use serde::Serialize;
 
-use crate::curves::{Curves, Region, worst_regions};
+use crate::curves::{Curves, Region, offenders, worst_regions};
 use hrpd_project::axis::Axis;
 use hrpd_project::beside::Target;
 use hrpd_project::notes::sorted;
@@ -105,6 +105,10 @@ pub enum Grade {
 /// counts a small defect of the model is far above the noise.
 const NOISE: [f64; 2] = [0.5, 2.0];
 
+fn with_problems(problems: usize) -> String {
+    format!("Converged · ⚠ {}", counted(problems, "problem"))
+}
+
 impl Verdict {
     fn new(report: &Report, problems: usize, relative_weights: bool) -> Self {
         let chi2 = report.factors.chi2;
@@ -115,8 +119,7 @@ impl Verdict {
             let text = "Converged, but not a solution: peaks do not match";
             (Grade::NotASolution, text.into())
         } else if problems > 0 {
-            let text = format!("Converged · ⚠ {}", counted(problems, "problem"));
-            (Grade::Problems, text)
+            (Grade::Problems, with_problems(problems))
         } else if !relative_weights && chi2 > NOISE[1] {
             let text = format!("Converged · misfit above counting noise (Chi2 {chi2:.2})");
             (Grade::AboveNoise, text)
@@ -128,6 +131,14 @@ impl Verdict {
             (Grade::Converged, "Converged".into())
         };
         Self { kind, text }
+    }
+
+    /// Takes in problems that were found after it was made.
+    fn count(&mut self, problems: usize) {
+        if !matches!(self.kind, Grade::NotConverged | Grade::NotASolution) {
+            self.kind = Grade::Problems;
+            self.text = with_problems(problems);
+        }
     }
 }
 
@@ -346,8 +357,8 @@ impl Judged {
         }
     }
 
-    /// Adds what only the curves tell.
-    pub fn look_at(&mut self, curves: &[Curves]) {
+    /// Adds what only the curves tell, and the Bragg R values or why there are none.
+    pub fn look_at(&mut self, curves: &[Curves], observed: Result<Vec<Observed>, String>) {
         self.worst_regions = curves.iter().flat_map(worst_regions).collect();
         for pattern in &mut self.patterns {
             let mut lists = curves.iter().filter(|curves| curves.axis == Axis::Number);
@@ -364,10 +375,16 @@ impl Judged {
                 range: [worst.from, worst.to],
             }];
         }
-    }
-
-    /// Adds the Bragg R values, or why there are none.
-    pub fn partitioned(&mut self, observed: Result<Vec<Observed>, String>) {
+        for one in offenders(curves, observed.as_deref().unwrap_or_default()) {
+            self.problems.push(Problem {
+                text: one.text,
+                show: vec![Target::Range {
+                    pattern: one.pattern,
+                    range: one.range,
+                }],
+            });
+            self.verdict.count(self.problems.len());
+        }
         match observed {
             Ok(observed) => {
                 for (pattern, own) in self.patterns.iter_mut().zip(observed) {

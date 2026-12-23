@@ -9,7 +9,7 @@ use hrpd_engine::{
     Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, Outcome, Phase,
     RFactors, Radiation, Setup, State, Status, Texture, TimeOfFlight,
 };
-use hrpd_mcp::view::parse_list;
+use hrpd_mcp::view::{carriers, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
@@ -337,6 +337,9 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
         for problem in problems_of(outcome) {
             println!("warning: {problem}");
         }
+    }
+    for text in carriers(&project.snapshot().experiment, method, outcome) {
+        println!("warning: {text}");
     }
     factors(&outcome.factors);
     if let Some(deviance) = outcome.deviance {

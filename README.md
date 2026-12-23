@@ -405,6 +405,10 @@ twins = [[[0, 1, 0], [1, 0, 0], [0, 0, -1]]]    # turns h k l into those of doma
 # partial = 1                        # adds the partial structure factors of a FullProf file, times this
 ```
 
+The first fit has the σ of the data, and the weights follow the calculated intensities from then on, also when that first
+fit does not converge; a fit that ends before they are used says so. A point or reflection that alone makes most of chi2
+is named with its values in every result.
+
 Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ², and `shelx` also takes `c`, `d`, `e`
 and `f` of WGHT. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and

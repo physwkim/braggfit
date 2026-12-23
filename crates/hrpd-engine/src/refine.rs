@@ -263,6 +263,20 @@ impl<'a> Weigher<'a> {
     }
 }
 
+/// The σ that a fit with this calculated pattern was weighted by: those that
+/// [follow](Weighting::follows) it, or [`Setup::sigma`].
+pub fn sigma_of(setup: &Setup, calculated: &[f64]) -> Result<Option<Vec<f64>>, EngineError> {
+    let place = || {
+        let params = Resolved::new(&initial_parameters(setup)?)?.params;
+        let model = Model::new(setup)?.with_reflections(&params)?;
+        model.sines_over_lambda(&params)
+    };
+    match Weigher::new(setup, place)? {
+        Some(weigher) => weigher.sigma(calculated).map(Some),
+        None => Ok(setup.sigma()),
+    }
+}
+
 const PLAIN: &str = "the weights that follow the calculated pattern were not used: the fit ended \
                      before them, and its values and R factors are those with the σ of the data";
 

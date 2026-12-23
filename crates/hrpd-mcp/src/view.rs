@@ -16,10 +16,10 @@ use serde_json::{Value, json};
 pub use crate::bodies::{Centre, Form, Gathered, bodies, body, examples as example_bodies};
 use crate::cif;
 pub use crate::cif::{operation_text, with_esd};
-use crate::curves::of_outcome;
 pub use crate::curves::{
     Added, Curves, Mark, MarkRow, Region, Scattering, marks, reflections, structures,
 };
+use crate::curves::{of_outcome, offenders};
 use crate::magnetic;
 pub use crate::models::{background_parts, brief, brief_command, corrections, parts, terms};
 use crate::modulated;
@@ -399,6 +399,20 @@ pub struct Found {
     pub curves: Vec<Curves>,
 }
 
+/// The single points and reflections that make most of the chi2 of a fit.
+pub fn carriers(
+    experiment: &hrpd_engine::Experiment,
+    method: Method,
+    outcome: &hrpd_engine::Outcome,
+) -> Vec<String> {
+    let observed = partition(experiment, &outcome.params, method, &extracted(outcome));
+    let found = offenders(
+        &of_outcome(experiment, outcome),
+        &observed.unwrap_or_default(),
+    );
+    found.into_iter().map(|one| one.text).collect()
+}
+
 /// What a fit of the data in `snapshot` found.
 fn of_fit(
     snapshot: &Snapshot,
@@ -413,13 +427,10 @@ fn of_fit(
     };
     let mut judged = Judged::new(&Report::from(outcome), experiment, of_moments);
     judged.method = Some(method);
-    judged.look_at(&curves);
-    judged.partitioned(partition(
-        experiment,
-        &outcome.params,
-        method,
-        &extracted(outcome),
-    ));
+    judged.look_at(
+        &curves,
+        partition(experiment, &outcome.params, method, &extracted(outcome)),
+    );
     (judged, curves)
 }
 
@@ -630,13 +641,15 @@ pub fn found(
             judged.remark(&format!("no regions: {reason}"));
         }
         let curves = curves.unwrap_or_default();
-        judged.look_at(&curves);
-        judged.partitioned(partition(
-            &snapshot.experiment,
-            &snapshot.params,
-            *method,
-            snapshot.extracted(),
-        ));
+        judged.look_at(
+            &curves,
+            partition(
+                &snapshot.experiment,
+                &snapshot.params,
+                *method,
+                snapshot.extracted(),
+            ),
+        );
         return Ok(Found {
             judged,
             snapshot: Arc::new(snapshot.clone()),

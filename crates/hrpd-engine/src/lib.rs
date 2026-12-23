@@ -83,7 +83,7 @@ pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,
-    lebail, parameters, rietveld, shared,
+    lebail, parameters, rietveld, shared, sigma_of,
 };
 pub use restraints::{Covariance, Estimate, Image, Quantity, Restrained, Restraint};
 pub use rigid::{Body, Internal, Link, Placed, Tls};

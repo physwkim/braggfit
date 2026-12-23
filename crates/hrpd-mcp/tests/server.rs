@@ -2669,6 +2669,54 @@ fn a_list_of_intensities_is_one_everywhere() {
 }
 
 #[test]
+fn a_result_names_the_reflection_that_carries_its_chi2() {
+    let shared = project(60, 20);
+    let place = Place::new("carrier", Some(shared.clone()));
+    let client = place.client();
+    let file = place.root.join("project/list.txt");
+    list::write(&shared, &file);
+    let mut lines: Vec<String> = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    let fields: Vec<&str> = lines[20].split_whitespace().collect();
+    let sigma: f64 = fields[4].parse().unwrap();
+    let hkl = fields[..3].join(" ");
+    lines[20] = format!(
+        "{hkl} {} {sigma}",
+        fields[3].parse::<f64>().unwrap() + 60.0 * sigma
+    );
+    std::fs::write(&file, lines.join("\n")).unwrap();
+    shared.execute(list::load(&file)).unwrap();
+    let changes = json!([{ "name": "g/scale", "refine": true }]);
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "changes": changes });
+    client.call("set_parameters", asked).unwrap();
+    client.refine(shared.snapshot().revision);
+    let result = client.call("get_result", json!({})).unwrap();
+    let problems = result["problems"].as_array().unwrap();
+    let carrier = |own: &&Value| own["text"].as_str().unwrap().contains("% of chi2 is from");
+    let carrier = problems.iter().find(carrier).expect("one is named");
+    let text = carrier["text"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("({hkl})")) && text.contains("observed"),
+        "{text}"
+    );
+    assert!(
+        result["verdict"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("problem")
+    );
+    client
+        .call("export", json!({ "kind": "report", "path": "r.txt" }))
+        .unwrap();
+    let report = std::fs::read_to_string(place.root.join("project/r.txt")).unwrap();
+    assert!(report.contains(&format!("PROBLEM: {text}")), "{report}");
+}
+
+#[test]
 fn a_list_is_loaded_refined_undone_and_reopened() {
     let shared = project(60, 20);
     let place = Place::new("loaded-list", Some(shared.clone()));
