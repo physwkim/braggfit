@@ -4,6 +4,7 @@
 
 pub mod axis;
 mod container;
+pub mod control;
 mod cut;
 mod file;
 pub mod forms;

@@ -1005,7 +1005,7 @@ fn rejected(job: &hrpd_project::JobStatus) -> bool {
     )
 }
 
-fn options(form: &PcrForm) -> Result<hrpd_pcr::Options, String> {
+fn options(form: &PcrForm) -> Result<hrpd_project::control::Options, String> {
     let pattern = match form.pattern.trim() {
         "" => None,
         text => Some(cells::parse_whole(text)?),
@@ -1014,7 +1014,7 @@ fn options(form: &PcrForm) -> Result<hrpd_pcr::Options, String> {
         "" => None,
         text => Some(cells::parse_value(text)?),
     };
-    Ok(hrpd_pcr::Options {
+    Ok(hrpd_project::control::Options {
         pattern,
         radius_mm,
         drop_unsupported: form.drop_unsupported,

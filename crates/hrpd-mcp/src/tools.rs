@@ -7,7 +7,7 @@ use hrpd_engine::{
     Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation,
     Sampling, ScatteringLength, State, TermSpec, Weighting,
 };
-use hrpd_pcr::Options;
+use hrpd_project::control::{Beside, Options};
 use hrpd_project::{
     Author, Caller, Command, Method, Project, ProjectError, Reply, Sequence, Snapshot, Start,
     forms, guarded,
@@ -31,7 +31,7 @@ use crate::view::{
     mark_rows, matches, model, of_job, one, parts, pattern_name, progress, report_text, shapes,
     shown, structure, terms, words,
 };
-use crate::{Beside, Opened, Server, read_pcr};
+use crate::{Opened, Server, read_pcr};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -143,7 +143,7 @@ struct ImportModel {
     /// CIF: the name of the new phase; without it the name of the file.
     name: Option<String>,
     /// PCR: the data file, in the format the control file names. Without it the observed
-    /// intensities are zero.
+    /// intensities are zero; a control file of integrated intensities needs its list here.
     data: Option<PathBuf>,
     /// PCR with moments: the table that scripts/fetch-magnetic-form-factors.sh makes.
     magnetic_form_factors: Option<PathBuf>,
@@ -847,7 +847,7 @@ impl Server {
         let [data, table] = [&asked.data, &asked.magnetic_form_factors]
             .map(|path| path.as_deref().map(|path| self.folders.input(path)));
         let beside = Beside {
-            data: data.as_deref(),
+            data: data.as_slice(),
             magnetic_form_factors: table.as_deref(),
             table_with: "magnetic_form_factors",
         };

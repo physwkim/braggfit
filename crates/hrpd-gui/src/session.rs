@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use hrpd_engine::{Experiment, Found, Member, Params, State};
 use hrpd_mcp::view::{self, Judged};
-use hrpd_mcp::{Beside, Folders, Http, Reader, Server};
+use hrpd_mcp::{Folders, Http, Reader, Server};
+use hrpd_project::control::{Beside, Options};
 use hrpd_project::{
     Caller, Command, Job, JobStatus, Kind, Method, Project, ProjectError, Reply, Search, Sequence,
     Snapshot, guarded,
@@ -59,7 +60,7 @@ pub struct Pcr {
     pub path: PathBuf,
     pub data: Option<PathBuf>,
     pub magnetic_form_factors: Option<PathBuf>,
-    pub options: hrpd_pcr::Options,
+    pub options: Options,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -744,7 +745,7 @@ impl Worker {
         let converted = hrpd_mcp::read_pcr(
             &asked.path,
             Beside {
-                data: asked.data.as_deref(),
+                data: asked.data.as_slice(),
                 magnetic_form_factors: asked.magnetic_form_factors.as_deref(),
                 table_with: "“Choose table…”",
             },

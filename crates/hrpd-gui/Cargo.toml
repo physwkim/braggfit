@@ -11,7 +11,6 @@ hrpd-engine.workspace = true
 hrpd-project.workspace = true
 hrpd-cli = { path = "../hrpd-cli" }
 hrpd-mcp = { path = "../hrpd-mcp" }
-hrpd-pcr = { path = "../hrpd-pcr" }
 hrpd-search.workspace = true
 clap.workspace = true
 serde_json.workspace = true
