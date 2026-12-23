@@ -1050,12 +1050,14 @@ fn magnetic_group(lines: &mut Lines) -> Result<MagneticGroup> {
     while (lines.peek()).is_some_and(|l| ["TRANSFORM", "PARENT"].contains(&&*l.first_word())) {
         settings.push(text(lines, "setting of the magnetic space group")?);
     }
-    if let Some(line) = lines.peek()
-        && line.first_word().parse::<f64>().is_err()
-    {
-        let reason = "a magnetic space group without its operators, which the program takes from a \
-                      table of its own; a file that it has written has them";
-        return Err(Issue::new(line.number, "Isy", reason));
+    if (lines.peek()).is_some_and(|line| line.first_word().parse::<f64>().is_err()) {
+        return Ok(MagneticGroup {
+            settings,
+            cen: None,
+            centring: Vec::new(),
+            reversing: Vec::new(),
+            operators: Vec::new(),
+        });
     }
     let names = ["Nsym", "Cen", "N_Clat", "N_Ant"];
     let header = integers(lines, "line of Nsym", &names)?;
@@ -1078,10 +1080,10 @@ fn magnetic_group(lines: &mut Lines) -> Result<MagneticGroup> {
     let (centring, reversing) = (vectors(centring)?, vectors(reversing)?);
     Ok(MagneticGroup {
         settings,
-        cen: At {
+        cen: Some(At {
             line,
             item: header.item[1],
-        },
+        }),
         centring,
         reversing,
         operators: repeat(operators, || text(lines, "symmetry operator"))?,

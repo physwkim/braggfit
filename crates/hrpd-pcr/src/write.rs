@@ -331,8 +331,10 @@ fn phase_lines(f: &mut Formatter, layout: Layout, phase: &Phase) -> fmt::Result 
             operators,
             ..
         } = group;
-        let counts = [operators.len(), centring.len(), reversing.len()];
-        writeln!(f, "{} {} {} {}", counts[0], cen.item, counts[1], counts[2])?;
+        if let Some(cen) = cen {
+            let counts = [operators.len(), centring.len(), reversing.len()];
+            writeln!(f, "{} {} {} {}", counts[0], cen.item, counts[1], counts[2])?;
+        }
         for vector in centring.iter().chain(reversing) {
             line(f, vector.item)?;
         }

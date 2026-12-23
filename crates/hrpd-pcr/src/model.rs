@@ -425,8 +425,9 @@ pub struct MagneticGroup {
     /// `Transform to standard: …` and `Parent Space Group: …`, which the program uses only where
     /// the operators are missing.
     pub settings: Vec<At<String>>,
-    /// `Cen`: 2 with the inversion at the origin in addition to the operators.
-    pub cen: At<i32>,
+    /// `Cen`: 2 with the inversion at the origin in addition to the operators; none where only the
+    /// symbol gives the group.
+    pub cen: Option<At<i32>>,
     pub centring: Vec<At<[Number; 3]>>,
     /// The anti-centring vectors, translations with time reversal.
     pub reversing: Vec<At<[Number; 3]>>,

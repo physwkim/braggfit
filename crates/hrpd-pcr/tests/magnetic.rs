@@ -1268,12 +1268,69 @@ fn spherical_components_beside_nuclei() {
 }
 
 #[test]
-fn a_magnetic_space_group_without_its_operators_is_refused() {
-    let (head, _) = GROUP.split_once("! Nsym").unwrap();
-    let reason = Pcr::parse(&of_group(head)).unwrap_err().to_string();
-    assert!(reason.contains("without its operators"), "{reason}");
+fn an_operator_of_a_magnetic_space_group_needs_its_sign() {
     let reason = refusal(&of_group(&GROUP.replace("-x,-y,-z,-1", "-x,-y,-z")));
     assert!(reason.contains("1 or -1"), "{reason}");
+}
+
+fn by_symbol(symbol: &str, to_standard: &str) -> String {
+    of_group(&format!(
+        "{symbol}  number: 0.0     <--Magnetic Space group symbol\n\
+         Transform to standard: {to_standard}  <--Basis transformation\n"
+    ))
+}
+
+/// Written out by hand from the general positions of P 1 21/c 1.
+#[test]
+fn a_magnetic_space_group_by_its_symbol() {
+    let listed = |counts: &str, more: &str| {
+        let lines = format!("P1  number: 1.1  <--Magnetic Space group symbol\n{counts}\n{more}");
+        project(&of_group(&lines))
+    };
+    let cases = [
+        (
+            by_symbol("P2_1'/c'", "a,b,c;0,0,0"),
+            listed(
+                "4 1 0 0",
+                " 1 x,y,z,+1\n 2 -x,y+1/2,-z+1/2,-1\n 3 -x,-y,-z,+1\n 4 x,-y+1/2,z+1/2,-1\n",
+            ),
+        ),
+        (
+            by_symbol("P2_1'/c'", "c,-b,a;0,1/4,0"),
+            listed(
+                "4 1 0 0",
+                " 1 x,y,z,+1\n 2 -x+1/2,y+1/2,-z,-1\n 3 -x,-y+1/2,-z,+1\n 4 x+1/2,-y,z,-1\n",
+            ),
+        ),
+        (
+            by_symbol("P_a2_1/c", "a,b,c;0,0,0"),
+            listed(
+                "4 1 0 1",
+                " 0.5 0.0 0.0\n 1 x,y,z,+1\n 2 -x,y+1/2,-z+1/2,+1\n 3 -x,-y,-z,+1\n \
+                 4 x,-y+1/2,z+1/2,+1\n",
+            ),
+        ),
+    ];
+    for (symbol, listed) in cases {
+        let pcr = Pcr::parse(&symbol).unwrap().pcr;
+        assert_eq!(Pcr::parse(&pcr.to_string()).unwrap().pcr, pcr);
+        let symbol = project(&symbol);
+        for h in NODES.into_iter().chain([[1.0, 1.0, 1.0], [1.0, 2.0, 0.0]]) {
+            same(symbol.sum(0, h), listed.sum(0, h));
+        }
+        let scale = "Nuclei/scale";
+        assert!((symbol.value(scale) / listed.value(scale) - 1.0).abs() < 1.0e-12);
+    }
+}
+
+#[test]
+fn a_magnetic_space_group_that_the_file_does_not_settle_is_refused() {
+    let reason = refusal(&by_symbol("P2_1'/q'", "a,b,c;0,0,0"));
+    assert!(reason.contains("not a symbol"), "{reason}");
+    let reason = refusal(&of_group("P2_1'/c'  <--Magnetic Space group symbol\n"));
+    assert!(reason.contains("Transform to standard"), "{reason}");
+    let reason = refusal(&by_symbol("P2_1'/c'", "a,b,2c;0,0,0"));
+    assert!(reason.contains("not a translation"), "{reason}");
 }
 
 /// Without propagation vector and with `restraints` of moments.
