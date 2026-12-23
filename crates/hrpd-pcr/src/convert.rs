@@ -1773,7 +1773,7 @@ fn structure(
     let npr = peaks::function(setting, member.contribution);
     if contribution.list.is_none() {
         let axis = match &setting.pattern.flight {
-            Some(flight) => Some(Axis::Time(flight::per_degree(flight))),
+            Some(_) => Some(Axis::Time),
             None => (npr == 7).then_some(Axis::Degrees),
         };
         for line in anisotropy(member, axis, group, &crystal, links, log) {

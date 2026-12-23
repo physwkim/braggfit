@@ -306,10 +306,6 @@ fn reflections() -> impl Iterator<Item = [i32; 3]> {
         .filter(|&hkl| hkl != [0; 3])
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
-}
-
 fn image(hkl: [i32; 3], rotation: &Rotation) -> [i32; 3] {
     std::array::from_fn(|j| (0..3).map(|i| hkl[i] * rotation[i][j]).sum())
 }
@@ -544,19 +540,6 @@ impl Crystal {
 
     fn has(&self, rotation: Rotation) -> bool {
         self.rotations.contains(&rotation)
-    }
-
-    fn spacing(&self, hkl: [i32; 3]) -> f64 {
-        let hkl = hkl.map(f64::from);
-        let [x, y, z] = self.metric;
-        let cross = [
-            y[1] * z[2] - y[2] * z[1],
-            y[2] * z[0] - y[0] * z[2],
-            y[0] * z[1] - y[1] * z[0],
-        ];
-        // The metric is that of the reciprocal lattice times V², so its determinant is V⁴.
-        let square = dot(x, cross).sqrt();
-        (square / dot(hkl, self.metric.map(|row| dot(row, hkl)))).sqrt()
     }
 
     /// Whether the harmonics of a size model are those of the Laue class in these axes.
@@ -1149,12 +1132,11 @@ fn strain(
     None
 }
 
-/// What the widths and shifts of single reflections are in.
+/// Which unit the program gives the widths of single reflections in.
 #[derive(Clone, Copy)]
 pub enum Axis {
     Degrees,
-    /// Microseconds, with the time that a project gives a degree at 1 Å.
-    Time(f64),
+    Time,
 }
 
 /// Widths and shifts of single reflections. Without an axis they do not count.
@@ -1203,16 +1185,13 @@ fn single(
             continue;
         }
         let mut is_used = false;
-        let units = match axis {
-            Some(Axis::Time(per_degree)) => {
-                let degrees = 1.0 / (per_degree * crystal.spacing(hkl));
-                [degrees * degrees, degrees, -degrees]
-            }
-            _ => [VARIANCE, 1.0, 1.0],
+        let variance = match axis {
+            Some(Axis::Time) => 1.0,
+            _ => VARIANCE,
         };
         for ((what, unit), &param) in ["variance", "lorentzian", "shift"]
             .into_iter()
-            .zip(units)
+            .zip([variance, 1.0, 1.0])
             .zip(own)
         {
             if !is_active(param) {

@@ -272,17 +272,13 @@ fn single_reflections_of_a_bank_have_widths_in_time() {
     let p = project(&text);
     let phase = &p.toml["phase"][0];
     assert_eq!(phase["single"].to_string(), "[[1, 1, 1], [2, 0, 0]]");
-    // By Bragg's law at 2θ = 150°.
-    let d = 3.524 / 3.0f64.sqrt();
-    let degree = 6000.0 * d / (2.0 * 75.0f64.to_radians().tan()) * PI / 180.0;
-    p.is("p1/Nickel_in_both/variance_1_1_1", 400.0 / degree.powi(2));
-    p.is("p1/Nickel_in_both/lorentzian_1_1_1", 30.0 / degree);
-    p.is("p1/Nickel_in_both/shift_1_1_1", 20.0 / degree);
+    p.is("p1/Nickel_in_both/variance_1_1_1", 400.0);
+    p.is("p1/Nickel_in_both/lorentzian_1_1_1", 30.0);
+    p.is("p1/Nickel_in_both/shift_1_1_1", -20.0);
     assert!(p.is_free("p1/Nickel_in_both/variance_1_1_1"));
     p.is("p1/Nickel_in_both/variance_2_0_0", 0.0);
     p.is("p2/Nickel_in_both/variance_1_1_1", 0.0);
-    let degree = 4500.0 * 1.762 / 2.0 * PI / 180.0;
-    p.is("p2/Nickel_in_both/variance_2_0_0", 900.0 / degree.powi(2));
+    p.is("p2/Nickel_in_both/variance_2_0_0", 900.0);
 }
 
 #[test]
