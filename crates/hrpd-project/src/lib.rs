@@ -862,14 +862,10 @@ impl Project {
             Command::Save { path } => {
                 let _alone = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
                 let history = self.owned().history.clone();
-                for snapshot in &history {
-                    snapshot.need_data(&format!(
-                        "a project file with snapshot {}",
-                        snapshot.revision
-                    ))?;
-                }
+                let current = &history[history.len() - 1];
+                current.need_data("a project file")?;
                 file::write(&path, &history)?;
-                Ok(Reply::Saved(Arc::clone(&history[history.len() - 1])))
+                Ok(Reply::Saved(Arc::clone(current)))
             }
             Command::Open { path } => {
                 let history = file::read(&path)?;
@@ -894,7 +890,8 @@ impl Project {
         Ok(owned.replace(history))
     }
 
-    /// Adds the current state of a project made from the file `from` to this history.
+    /// Adds the current state of a project made from the file `from` to this history. A history has
+    /// data in every snapshot or in none: a file holds all of it, and none without data.
     pub fn import(
         &self,
         caller: Caller,
@@ -906,6 +903,13 @@ impl Project {
         next.origin = Origin::Imported { from };
         let mut owned = self.owned_by(caller)?;
         owned.changeable()?;
+        if owned.current().has_data() != next.has_data() {
+            return Err(ProjectError::Refused(
+                "of this project and what is imported only one has data, and such a history could \
+                 not be saved: import into an empty or a saved project"
+                    .into(),
+            ));
+        }
         Ok(owned.commit(next))
     }
 
