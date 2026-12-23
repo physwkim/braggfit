@@ -9,10 +9,14 @@ use super::desk::{Desk, colored, long_name, name};
 use super::{Purpose, Request, method_choice};
 use crate::cells;
 use crate::notation::Notation;
+use crate::picture::span;
 use crate::plot;
 use crate::runs;
 use crate::session::{Action, Subject};
 use crate::table;
+
+/// Drawn against the place in the series.
+const NUMBER: &str = "file number";
 
 pub struct Sequence {
     files: Vec<PathBuf>,
@@ -28,14 +32,15 @@ pub struct Sequence {
     pub table: Option<PathBuf>,
     /// Drawn against the number of the file.
     pub parameter: Option<String>,
+    /// What the files say, in place of that number.
+    pub against: Option<String>,
     trend: Plot1D,
-    drawn: Option<(u64, usize, String, Notation, bool)>,
+    drawn: Option<(u64, usize, [String; 2], Notation, bool)>,
 }
 
 impl Sequence {
     pub fn new(render: &egui_wgpu::RenderState) -> Self {
-        let mut trend = plot::new_plot(render, 3);
-        trend.set_graph_x_label("file");
+        let trend = plot::new_plot(render, 3);
         Self {
             files: Vec::new(),
             patterns: 0,
@@ -46,6 +51,7 @@ impl Sequence {
             rwp_factor: RWP_FACTOR.to_string(),
             table: None,
             parameter: None,
+            against: None,
             trend,
             drawn: None,
         }
@@ -330,20 +336,33 @@ impl Sequence {
                 });
             });
             name(ui.ctx(), response.response.id, "parameter to plot");
-            ui.label("against the file, with its esd");
+            ui.label("against");
+            let given = runs::given(job);
+            self.against = self.against.take().filter(|name| given.contains(name));
+            let shown = self.against.as_deref().unwrap_or(NUMBER);
+            let combo = ComboBox::from_id_salt("trend against").width(130.0);
+            let response = combo.selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.against, None, NUMBER);
+                for name in given {
+                    ui.selectable_value(&mut self.against, Some(name.clone()), name);
+                }
+            });
+            name(ui.ctx(), response.response.id, "what to plot against");
         });
-        let mut series = runs::series(job, &chosen);
+        let against = self.against.as_deref();
+        let mut series = runs::series(job, &chosen, against);
         for value in series.value.iter_mut().chain(&mut series.esd) {
             *value = shown.value(*value);
         }
         let dark = ui.visuals().dark_mode;
-        let wanted = (job.id, job.files.len(), shown.name, desk.notation, dark);
+        let names = [shown.name, against.unwrap_or(NUMBER).to_owned()];
+        let wanted = (job.id, job.files.len(), names, desk.notation, dark);
         if self.drawn.as_ref() != Some(&wanted) {
             plot::paint(&mut self.trend, desk.colors);
             self.trend.clear();
             for (warned, color) in [(false, desk.colors.observed), (true, desk.colors.warning)] {
                 let own = series.of(warned);
-                let mut spec = CurveSpec::new(&own.file, &own.value, color);
+                let mut spec = CurveSpec::new(&own.at, &own.value, color);
                 spec.line_style = LineStyle::None;
                 spec.symbol = Some(match warned {
                     true => Symbol::Triangle,
@@ -356,12 +375,19 @@ impl Sequence {
             for start in &series.starts {
                 self.trend.add_x_marker(*start, desk.colors.warning);
             }
-            self.trend
-                .set_graph_x_limits(0.5, job.file_count as f64 + 0.5);
+            let count = job.file_count as f64;
+            let width = match against {
+                None => Some((0.5, count + 0.5)),
+                Some(_) => span(&series.at),
+            };
+            if let Some((low, high)) = width {
+                self.trend.set_graph_x_limits(low, high);
+            }
             if let Some((low, high)) = runs::height(&series) {
                 self.trend.set_graph_y_limits(low, high, YAxis::Left);
             }
-            self.trend.set_graph_y_label(&wanted.2, YAxis::Left);
+            self.trend.set_graph_y_label(&wanted.2[0], YAxis::Left);
+            self.trend.set_graph_x_label(&wanted.2[1]);
             self.drawn = Some(wanted);
         }
         let size = vec2(ui.available_width(), ui.available_height().max(120.0));

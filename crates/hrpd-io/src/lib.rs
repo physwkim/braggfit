@@ -8,7 +8,7 @@ mod azint;
 mod intensities;
 mod irf;
 
-pub use azint::{Azint, Loaded, frames, is_hdf5};
+pub use azint::{Azint, Loaded, Quantity, frames, is_hdf5, quantities};
 pub use intensities::{Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TimeOfFlight};
 

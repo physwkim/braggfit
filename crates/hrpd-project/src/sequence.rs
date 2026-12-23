@@ -10,7 +10,7 @@ use std::sync::Arc;
 use hrpd_engine::{
     Control, EngineError, Experiment, Outcome, Params, RFactors, State, Status, Value,
 };
-use hrpd_io::Loaded;
+use hrpd_io::{Loaded, Quantity, quantities};
 use serde::{Deserialize, Serialize};
 
 use crate::azint::{self, Frames, Item};
@@ -66,6 +66,8 @@ pub struct FileResult {
     /// Position of the pattern whose result it started from; `None`: the snapshot.
     pub start: Option<usize>,
     pub end: FileEnd,
+    /// What the file says of this pattern beside the points, such as the temperature.
+    pub values: Vec<(Quantity, f64)>,
     /// Of an accepted pattern that has another one before it.
     pub rise: Option<Rise>,
     /// What the file says that a person has to know, unless the results before this one have it.
@@ -260,8 +262,11 @@ impl Sequence {
                 _ => (None, snapshot),
             };
             let mut notes = Vec::new();
+            let mut values = Vec::new();
             let result = guarded::<_, String>(|| {
-                let (from, own) = with_data(from, member, item)?;
+                let read = Loaded::read(&item.path, item.frame).map_err(|e| e.to_string())?;
+                values = (read.azint.as_ref()).map_or_else(Vec::new, |azint| azint.values.clone());
+                let (from, own) = with_data(from, member, read)?;
                 notes = own;
                 let outcome = fit(&from).map_err(|error| error.to_string())?;
                 Ok((from, outcome))
@@ -308,6 +313,7 @@ impl Sequence {
                 item: item.clone(),
                 start,
                 end,
+                values,
                 rise,
                 notes,
             };
@@ -320,9 +326,8 @@ impl Sequence {
 fn with_data(
     from: &Snapshot,
     member: usize,
-    item: &Item,
+    read: Loaded,
 ) -> Result<(Snapshot, Vec<String>), String> {
-    let read = Loaded::read(&item.path, item.frame).map_err(|error| error.to_string())?;
     let setup = &from.experiment.patterns[member].setup;
     if read.azint.is_some() && is_of_bank(setup) {
         return Err("the file is of angles, and the pattern is that of a detector bank".into());
@@ -354,6 +359,8 @@ struct Table {
     file: File,
     path: PathBuf,
     method: Method,
+    /// What the files say of each pattern.
+    given: Vec<Quantity>,
     values: Vec<String>,
     /// Pattern and phase.
     fractions: Vec<(String, String)>,
@@ -375,6 +382,8 @@ struct Row {
     fit: Option<(usize, RFactors)>,
     /// Those of the parameters and then of the fractions, none without a fit.
     values: Vec<Measured>,
+    /// In the order of [`Table::given`].
+    given: Vec<Option<f64>>,
     rise: Option<Rise>,
     warnings: String,
     message: String,
@@ -400,6 +409,15 @@ impl Table {
                 }
             }
         }
+        let mut given = Vec::new();
+        for file in &sequence.files {
+            // One that cannot be read fails in its turn.
+            for quantity in quantities(file).unwrap_or_default() {
+                if !given.contains(&quantity) {
+                    given.push(quantity);
+                }
+            }
+        }
         let mut names: Vec<String> = [
             "file",
             "frame",
@@ -419,6 +437,7 @@ impl Table {
             file: File::create(path).map_err(ProjectError::io(path))?,
             path: path.to_owned(),
             method,
+            given,
             values,
             fractions,
             done: Vec::new(),
@@ -427,6 +446,7 @@ impl Table {
             rwp_factor: sequence.rwp_factor,
             broken: None,
         };
+        names.extend(table.given.iter().map(Quantity::to_string));
         for name in table.columns() {
             names.extend([name.clone(), format!("{name} esd")]);
         }
@@ -500,6 +520,12 @@ impl Table {
                 .map_or_else(|| "snapshot".into(), |i| items[i].to_string()),
             fit: report.map(|report| (report.iterations, report.factors)),
             values: values.chain(fractions).collect(),
+            given: (self.given.iter())
+                .map(|wanted| {
+                    let mut own = result.values.iter();
+                    Some(own.find(|(quantity, _)| quantity == wanted)?.1)
+                })
+                .collect(),
             rise: result.rise,
             warnings: result.warnings().join("; "),
             message,
@@ -569,6 +595,17 @@ impl Table {
             let esds = numbers(&|row| own(row)?.1);
             data.field(&format!("{name}_errors"), esds);
             names.push(name);
+        }
+        for (index, quantity) in self.given.iter().enumerate() {
+            let mut about = vec![
+                ("long_name", quantity.to_string()),
+                ("description", "from the files of the patterns".into()),
+            ];
+            if let Some(unit) = &quantity.unit {
+                about.push(("units", unit.clone()));
+            }
+            let name = data.free_name(&quantity.name);
+            data.described(&name, numbers(&|row| row.given[index]), about);
         }
         let shown = names.split_first();
         if let Some((first, others)) = shown {
@@ -647,6 +684,7 @@ impl Row {
         let text = |value: Option<f64>| value.map_or_else(String::new, |value| value.to_string());
         fields.push(text(self.rise.map(|rise| rise.ratio())));
         fields.push(self.warnings.clone());
+        fields.extend(self.given.iter().copied().map(text));
         for value in &self.values {
             fields.extend([text(value.map(|v| v.0)), text(value.and_then(|v| v.1))]);
         }

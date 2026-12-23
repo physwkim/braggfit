@@ -2507,6 +2507,7 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     let times = |factor: f64| data.intensity.iter().map(|y| factor * y).collect();
     let mut file = Azint::new(data.two_theta.clone(), [1.0, 1.1, 1.2].map(times).to_vec());
     file.wavelength = Some(1.5);
+    file.temperature = Some(vec![300.0, 290.0, 280.5]);
     file.write(&folder.join("frames.h5"));
 
     let client = place.client();
@@ -2553,6 +2554,12 @@ fn frames_of_an_area_detector_are_loaded_started_and_refined_in_turn() {
     let status = client.until(job, |status| status["state"] != "running");
     assert_eq!(status["file_count"], 2, "{status}");
     assert_eq!(status["files"][1]["frame"], 3, "{status}");
+    let from_file = &status["files"][1]["from_file"];
+    assert_eq!(
+        *from_file,
+        json!({ "sample/temperature (K)": 280.5 }),
+        "{status}"
+    );
     assert!(status["files"][0]["notes"].is_array(), "{status}");
     assert!(status["files"][1]["notes"].is_null(), "{status}");
     // The atoms of the example are still to be searched for.

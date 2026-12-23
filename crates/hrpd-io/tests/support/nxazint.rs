@@ -19,6 +19,8 @@ pub struct Azint {
     pub normalized: bool,
     pub polarization: bool,
     pub monitor: bool,
+    /// Of the sample, in K, for every frame.
+    pub temperature: Option<Vec<f64>>,
 }
 
 impl Azint {
@@ -36,12 +38,21 @@ impl Azint {
             normalized: true,
             polarization: true,
             monitor: false,
+            temperature: None,
         }
     }
 
     pub fn write(&self, path: &Path) {
         let file = H5File::create(path).unwrap();
         let entry = group(&file.root_group(), "entry", "NXentry");
+        if let Some(temperature) = &self.temperature {
+            let sample = group(&entry, "sample", "NXsample");
+            let dataset = array(&sample, "temperature", &[temperature.len()], temperature);
+            attribute(&dataset, "units", "K");
+            sample
+                .write_vlen_strings("name", &vec!["none"; self.frames.len()])
+                .unwrap();
+        }
         let own = match self.nested {
             true => group(&entry, "azint1d", "NXsubentry"),
             false => entry,

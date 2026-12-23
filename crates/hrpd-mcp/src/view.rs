@@ -630,6 +630,11 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
         if let Some(frame) = file.item.frame {
             own["frame"] = json!(frame);
         }
+        if !file.values.is_empty() {
+            let values = file.values.iter();
+            let values = values.map(|(quantity, value)| (quantity.to_string(), json!(value)));
+            own["from_file"] = Value::Object(values.collect());
+        }
         let warnings = file.warnings();
         if !warnings.is_empty() {
             own["warnings"] = json!(warnings);

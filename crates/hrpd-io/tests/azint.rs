@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use hrpd_io::{Loaded, Pattern, frames};
+use hrpd_io::{Loaded, Pattern, frames, quantities};
 
 #[path = "support/nxazint.rs"]
 mod nxazint;
@@ -45,6 +45,43 @@ fn reads_a_frame_in_both_places() {
         assert_eq!(azint.polarization_applied, Some(true));
         assert_eq!(azint.probe.as_deref(), Some("x-ray"));
         assert_eq!(azint.notes, Vec::<String>::new());
+    }
+}
+
+#[test]
+fn what_the_file_says_of_every_frame_is_read() {
+    for nested in [false, true] {
+        let mut file = Azint {
+            nested,
+            monitor: true,
+            temperature: Some(vec![293.5, 158.0]),
+            // As many bins as frames, which makes them no values of the frames.
+            norm: Some(vec![9.0, 9.0]),
+            ..Azint::new(vec![10.0, 10.1], vec![vec![4.0, 5.0], vec![6.0, 7.0]])
+        };
+        let name = format!("values-{nested}.h5");
+        let said = |loaded: Loaded| {
+            let values = loaded.azint.unwrap().values.into_iter();
+            let mut values: Vec<_> = values.map(|(q, v)| (q.to_string(), v)).collect();
+            values.sort_by(|a, b| a.0.cmp(&b.0));
+            values
+        };
+        let monitor = if nested {
+            "azint1d/monitor/data"
+        } else {
+            "monitor/data"
+        };
+        let temperature = "sample/temperature (K)";
+        let wanted = [(monitor.to_owned(), 5.0), (temperature.to_owned(), 158.0)];
+        assert_eq!(said(read(&name, &file, Some(2)).unwrap()), wanted);
+        assert_eq!(quantities(&place(&name)).unwrap().len(), 2);
+
+        file.temperature = Some(vec![293.5, f64::NAN]);
+        assert_eq!(said(read(&name, &file, Some(2)).unwrap()), wanted[..1]);
+        file.frames.truncate(1);
+        file.temperature = Some(vec![293.5]);
+        assert_eq!(said(read(&name, &file, Some(1)).unwrap()), []);
+        assert_eq!(quantities(&place(&name)).unwrap(), []);
     }
 }
 

@@ -99,7 +99,11 @@ fn frames_are_a_sequence() {
     let project = project(50);
     project.execute(weights(Weighting::Unit)).unwrap();
     let [path, table] = ["many.h5", "many.csv"].map(place);
-    frames(&project, 5).write(&path);
+    Azint {
+        temperature: Some(vec![300.0, 290.0, 280.5, f64::NAN, 260.0]),
+        ..frames(&project, 5)
+    }
+    .write(&path);
     let sequence = |frames: Option<&str>| Sequence {
         method: Method::Rietveld,
         pattern: None,
@@ -132,6 +136,24 @@ fn frames_are_a_sequence() {
     let second = text.lines().nth(2).unwrap();
     let start = format!("{0},3,accepted,{0} frame 1,", path.display());
     assert!(second.starts_with(&start), "{second}");
+    let header: Vec<_> = text.lines().next().unwrap().split(',').collect();
+    let column = (header.iter()).position(|name| *name == "sample/temperature (K)");
+    let column = column.unwrap();
+    let cells: Vec<_> = (text.lines().skip(1))
+        .map(|line| line.split(',').nth(column).unwrap())
+        .collect();
+    assert_eq!(cells, ["300", "280.5", "260", ""]);
+    let given: Vec<_> = (status.files.iter())
+        .map(|own| own.values.first().map(|(_, value)| *value))
+        .collect();
+    assert_eq!(given, [Some(300.0), Some(280.5), Some(260.0), None]);
+    let made = rust_hdf5::H5File::open(Sequence::beside(&table)).unwrap();
+    let field = made.dataset("sequence/data/sample_temperature").unwrap();
+    let unit = field.attr("units").unwrap().read_string().unwrap();
+    assert_eq!(unit, "K");
+    let values = field.read_raw::<f64>().unwrap();
+    assert_eq!(values[..3], [300.0, 280.5, 260.0]);
+    assert!(values[3].is_nan());
 
     let beyond = Sequence {
         files: vec![path.clone()],

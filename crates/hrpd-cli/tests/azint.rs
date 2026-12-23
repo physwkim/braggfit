@@ -33,6 +33,7 @@ fn frames(folder: &Path) {
     let file = Azint {
         wavelength: Some(1.2),
         errors: Some(vec![errors; 3]),
+        temperature: Some(vec![300.0, 290.0, 280.5]),
         ..Azint::new(data.two_theta.clone(), [1.0, 1.1, 1.2].map(times).to_vec())
     };
     file.write(&folder.join("frames.h5"));
@@ -102,6 +103,8 @@ fn a_sequence_goes_over_the_frames() {
     assert!(text.contains("2 of 2 frames done, "), "{text}");
     let note = "note: frames.h5 frame 2: the wavelength of the file is 1.2";
     assert_eq!(text.matches(note).count(), 1, "{text}");
+    let temperature = "from the file: sample/temperature (K) 280.5";
+    assert_eq!(text.matches(temperature).count(), 1, "{text}");
     let (code, text) = run("two");
     assert!(code != 0 && text.contains("--frames"), "{text}");
 }

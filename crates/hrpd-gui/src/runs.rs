@@ -68,15 +68,27 @@ pub fn names(status: &JobStatus) -> Vec<String> {
     names
 }
 
+/// What the files say of themselves, as the axis to plot against.
+pub fn given(status: &JobStatus) -> Vec<String> {
+    let mut names = Vec::new();
+    for (quantity, _) in status.files.iter().flat_map(|file| &file.values) {
+        let name = quantity.to_string();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Series {
-    /// Number of the file, from 1.
-    pub file: Vec<f64>,
+    /// Number of the file, from 1, or what it says of itself.
+    pub at: Vec<f64>,
     pub value: Vec<f64>,
     pub esd: Vec<f64>,
     /// Whether the file has a warning.
     pub warned: Vec<bool>,
-    /// The files where the Rwp begins to be far above the lowest.
+    /// Where the Rwp begins to be far above the lowest.
     pub starts: Vec<f64>,
 }
 
@@ -91,7 +103,7 @@ impl Series {
                 .collect()
         };
         Self {
-            file: chosen(&self.file),
+            at: chosen(&self.at),
             value: chosen(&self.value),
             esd: chosen(&self.esd),
             ..Self::default()
@@ -99,19 +111,29 @@ impl Series {
     }
 }
 
-/// A parameter in the files that were accepted.
-pub fn series(status: &JobStatus, name: &str) -> Series {
+/// A parameter in the files that were accepted, against one of [`given`] or the number of the file.
+pub fn series(status: &JobStatus, name: &str, against: Option<&str>) -> Series {
     let mut series = Series::default();
     for (index, file) in status.files.iter().enumerate() {
         if !matches!(file.end, FileEnd::Accepted(_)) {
             continue;
         }
-        let at = index as f64 + 1.0;
+        let at = match against {
+            None => Some(index as f64 + 1.0),
+            Some(name) => {
+                let mut values = file.values.iter();
+                let own = values.find(|(quantity, _)| quantity.to_string() == name);
+                own.map(|(_, value)| *value)
+            }
+        };
+        let Some(at) = at else {
+            continue;
+        };
         if file.rise.is_some_and(|rise| rise.warned() && rise.starts) {
             series.starts.push(at);
         }
         if let Some((value, esd)) = value(file, name) {
-            series.file.push(at);
+            series.at.push(at);
             series.value.push(value);
             series.esd.push(esd.unwrap_or_default());
             series.warned.push(!file.warnings().is_empty());
@@ -147,7 +169,7 @@ mod tests {
     #[test]
     fn the_axis_holds_the_values_with_their_esds() {
         let series = Series {
-            file: vec![1.0, 2.0],
+            at: vec![1.0, 2.0],
             value: vec![5.0, 6.0],
             esd: vec![0.5, 0.25],
             ..Series::default()

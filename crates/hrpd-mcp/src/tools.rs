@@ -1904,7 +1904,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. A note on the data comes only with the first file it is true of, so look at file 1 too."
+        description = "How far a job is and how it ended: iteration, chi2, the files of a sequence, and the solutions of a search. Of a sequence at most 20 files come at once, the last ones without `first_file`; `verdict` is the whole in one sentence, to be passed on as it is; `not_accepted`, `warned` and `rwp_risen` have numbers of files. Accepted means only that the fit converged on a solution: one with `warnings` may have a model that no longer fits. `from_file` is what the data file says of the pattern, such as its temperature. A note on the data comes only with the first file it is true of, so look at file 1 too."
     )]
     async fn job_status(
         &self,

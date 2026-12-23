@@ -15,6 +15,7 @@ fn a_new_refinement_one_frame_after_another_and_a_series_of_all() {
     let times = |factor: f64| data.intensity.iter().map(|y| factor * y).collect();
     let mut file = Azint::new(data.two_theta.clone(), [1.0, 1.1, 1.2].map(times).to_vec());
     file.wavelength = Some(1.2);
+    file.temperature = Some(vec![300.0, 290.0, 280.5]);
     let path = there.join("frames.h5");
     file.write(&path);
 
@@ -96,4 +97,9 @@ fn a_new_refinement_one_frame_after_another_and_a_series_of_all() {
     screen.picture("azint-series");
     assert!(screen.sees("2 of 2 frames done, 2 accepted"));
     assert!(screen.sees("frames.h5 #3"));
+    screen.click("what to plot against");
+    screen.click("sample/temperature (K)");
+    screen.settle();
+    screen.picture("azint-temperature");
+    no_clash(&screen);
 }

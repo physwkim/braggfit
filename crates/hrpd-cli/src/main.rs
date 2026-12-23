@@ -535,6 +535,11 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
             }
             FileEnd::Failed(reason) => println!("FAILED ({reason})"),
         }
+        if !result.values.is_empty() {
+            let values = result.values.iter();
+            let values = values.map(|(quantity, value)| format!("{quantity} {value}"));
+            println!("  from the file: {}", values.collect::<Vec<_>>().join(", "));
+        }
         for warning in result.warnings() {
             println!("  warning: {warning}");
         }

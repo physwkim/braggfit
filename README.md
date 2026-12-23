@@ -50,7 +50,8 @@ such as mythen-reduce writes, and the model is averaged over each bin.
 `frame = 3` picks one of several. The axis may be 2θ or q. The wavelength is taken from the monochromator and can be left out
 under `[instrument]`; the rounded energy is not used. Bins without a value are left out. Without `I_errors` the
 `weighting` has to be given: normalised intensities are not counts. What else the file says, such as a monitor
-that was not applied, is printed. Temperatures and other values of the sample are not read.
+that was not applied, is printed. Every number in the entry with one value for each frame,
+such as the temperature of the sample, goes with the frame into the results of `hrpd sequence`.
 
 `weighting` under `[data]` is `"sqrt"` for raw counts without a third column, or `"unit"`. `"likelihood"` takes the weights
 from the calculated pattern and repeats the fit until they agree, which finds the maximum of the likelihood of counts:
@@ -489,7 +490,8 @@ positions and displacements fixed, then fix it; refined with those of the only p
 input with `--start initial`. A file is accepted if its fit converged on a solution; one that is not, or cannot be
 read, is recorded and the next one starts from the one before. Every frame of an NXazint1d file counts as a file;
 `--frames 3`, `--frames "2 to 9"` or `--frames "1 to 500 by 10"` picks some. The files are cut to the range of the input's
-data. The table is CSV and is written file by file.
+data. The table is CSV and is written file by file. What an NXazint1d file says of each frame, such as `sample/temperature (K)`,
+is a column of it, and Series in the window can plot against it.
 
 Accepted does not mean that the model still fits: a refinement also converges on a phase that has changed. An accepted file
 gets a warning if its Rwp is more than 1.5 times (`--rwp-factor`) the lowest one so far in the series, and if a parameter is at its bound.

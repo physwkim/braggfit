@@ -2,7 +2,7 @@
 //! azimuth of an area detector.
 
 use std::f64::consts::PI;
-use std::fmt::Display;
+use std::fmt::{Display, Formatter};
 use std::io::Read as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -15,6 +15,18 @@ const DEFINITION: &str = "NXazint1d";
 const SIGNATURE: [u8; 8] = *b"\x89HDF\r\n\x1a\n";
 /// Bins whose widths differ by less, relative to their mean, are of one width.
 const UNIFORM: f64 = 1e-3;
+/// What the definition itself has beside the intensities, along the bins.
+const OWN: [&str; 7] = [
+    "I",
+    "I_errors",
+    "norm",
+    "radial_axis",
+    "radial_axis_edges",
+    "azimuthal_axis",
+    "azimuthal_axis_edges",
+];
+/// Links can make a circle of groups.
+const DEEPEST: usize = 6;
 
 /// One pattern from a text file or from an NXazint1d file.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,8 +51,27 @@ pub struct Azint {
     pub polarization_applied: Option<bool>,
     /// The word of the file, such as "x-ray" or "neutron".
     pub probe: Option<String>,
+    /// Of this frame, such as the temperature of the sample. One that is no number is left out.
+    pub values: Vec<(Quantity, f64)>,
     /// What was left out, changed or could not be told, for the user to read.
     pub notes: Vec<String>,
+}
+
+/// What a file has a value of for every frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quantity {
+    /// The path in the entry, such as `sample/temperature`.
+    pub name: String,
+    pub unit: Option<String>,
+}
+
+impl Display for Quantity {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match &self.unit {
+            Some(unit) => write!(f, "{} ({unit})", self.name),
+            None => f.write_str(&self.name),
+        }
+    }
 }
 
 pub fn is_hdf5(path: &Path) -> std::io::Result<bool> {
@@ -56,6 +87,17 @@ pub fn frames(path: &Path) -> Result<usize, PatternError> {
         return Ok(1);
     }
     opened(path, |file| Ok(Source::find(file)?.frames))
+}
+
+/// What the file at `path` has a value of for every frame; a text file or a single pattern: nothing.
+pub fn quantities(path: &Path) -> Result<Vec<Quantity>, PatternError> {
+    if !hdf5(path)? {
+        return Ok(Vec::new());
+    }
+    opened(path, |file| {
+        let found = Source::find(file)?.along_frames()?;
+        Ok(found.into_iter().map(|(quantity, _)| quantity).collect())
+    })
 }
 
 impl Loaded {
@@ -286,6 +328,11 @@ impl<'a> Source<'a> {
         if keep.len() < 2 {
             return Err("the frame has fewer than two measured points".into());
         }
+        let values = self.along_frames()?.into_iter();
+        let values = values.filter_map(|(quantity, dataset)| {
+            let value = element(&dataset, frame)?;
+            value.is_finite().then_some((quantity, value))
+        });
         let pick = |values: &[f64]| keep.iter().map(|&bin| values[bin]).collect();
         Ok(Loaded {
             pattern: Pattern {
@@ -301,9 +348,49 @@ impl<'a> Source<'a> {
                 normalized: applied == Some(true) || divide.is_some(),
                 polarization_applied: self.flag("polarization_applied"),
                 probe: self.probe(),
+                values: values.collect(),
                 notes,
             }),
         })
+    }
+
+    /// The numbers in the entry that are as many as the frames.
+    fn along_frames(&self) -> Result<Vec<(Quantity, H5Dataset)>, String> {
+        let mut found = Vec::new();
+        if self.frames > 1 {
+            let entry = self.entry.as_ref().unwrap_or(&self.own);
+            self.collect(entry, &entry.path, DEEPEST, &mut found)?;
+        }
+        Ok(found)
+    }
+
+    fn collect(
+        &self,
+        node: &Node,
+        start: &str,
+        deeper: usize,
+        found: &mut Vec<(Quantity, H5Dataset)>,
+    ) -> Result<(), String> {
+        for name in node.group.dataset_names().map_err(text)? {
+            if node.path == self.data.path && OWN.contains(&name.as_str()) {
+                continue;
+            }
+            let Some(dataset) = node.dataset(&name) else {
+                continue;
+            };
+            let fits = (dataset.shape()).is_ok_and(|shape| shape == [self.frames as u64]);
+            if fits && element(&dataset, 1).is_some() {
+                let name = format!("{}{name}", &node.path[start.len()..]);
+                let unit = units(&dataset).filter(|unit| !unit.is_empty());
+                found.push((Quantity { name, unit }, dataset));
+            }
+        }
+        if deeper > 0 {
+            for group in node.groups()? {
+                self.collect(&group, start, deeper - 1, found)?;
+            }
+        }
+        Ok(())
     }
 
     fn corrections(&self, notes: &mut Vec<String>) {
@@ -431,6 +518,12 @@ impl<'a> Source<'a> {
         let outer = || self.entry.as_ref()?.child(class);
         self.own.child(class).or_else(outer)
     }
+}
+
+/// `None` if it is no number.
+fn element(dataset: &H5Dataset, frame: usize) -> Option<f64> {
+    let values = dataset.read_numeric_slice_as(&[frame as u64 - 1], &[1]);
+    values.ok()?.first().copied()
 }
 
 fn string(dataset: &H5Dataset) -> Option<String> {
