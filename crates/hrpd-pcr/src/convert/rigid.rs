@@ -345,6 +345,15 @@ fn as_spherical(values: Vector, kind: Internal) -> Vector {
     [dot(xyz, xyz).sqrt(), theta, phi]
 }
 
+/// Axes in which coordinates of atoms are given.
+struct Axes {
+    origin: Vector,
+    /// From these axes to those of the crystal.
+    turned: Matrix,
+    /// The origin, a point far along z, and one at a φ of 0.
+    points: [usize; 3],
+}
+
 struct Builder<'a, 'l> {
     phase: &'a Phase,
     name: &'a str,
@@ -436,6 +445,54 @@ impl Builder<'_, '_> {
         Some(shape)
     }
 
+    /// Adds an atom whose own coordinates are parameters, some of them of helping points.
+    fn follow(&mut self, shape: &mut Shape, axes: &Axes, body: &str, group: &Group, atom: usize) {
+        let own = self.own(atom);
+        let kind = group.head.kind;
+        let values = group.own_values(&own);
+        let given = own.map(|p| p.item.value.get());
+        let degree = group.degree();
+        let label = &self.labels[atom];
+        let name = format!("{}/{body}", self.name);
+        let [origin, up, side] = axes.points;
+        let at = |v| sum(axes.origin, apply(&axes.turned, v));
+        let place = at(spherical(as_spherical(values, kind)));
+        if kind == Internal::Spherical {
+            let [r, theta, phi] = values;
+            shape.push(label, place, &[r, theta, -phi], &[origin, up, side]);
+            self.refine(format!("{name}/{label}/distance"), own[0], Unit::scale(1.0));
+            let unit = Unit::meeting(degree, given[1], theta);
+            self.refine(format!("{name}/{label}/angle"), own[1], unit);
+            let unit = Unit::meeting(-degree, given[2], -phi);
+            self.refine(format!("{name}/{label}/torsion"), own[2], unit);
+            return;
+        }
+        let z = values[2];
+        let foot = shape.arms.len();
+        shape.push("", at([0.0, 0.0, z]), &[z, 0.0, 0.0], &[origin, up, side]);
+        self.refine(format!("{name}/{foot}/distance"), own[2], Unit::scale(1.0));
+        if kind == Internal::Cylindrical {
+            let [across, phi, _] = values;
+            shape.push(label, place, &[across, 90.0, -phi], &[foot, up, side]);
+            self.refine(format!("{name}/{label}/distance"), own[0], Unit::scale(1.0));
+            let unit = Unit::meeting(-degree, given[1], -phi);
+            self.refine(format!("{name}/{label}/torsion"), own[1], unit);
+            return;
+        }
+        // A distance along x and then one along y, with a far point to hold the direction of x.
+        let [x, y, _] = values;
+        let (far, corner) = (foot + 1, foot + 2);
+        shape.push("", at([FAR, 0.0, z]), &[FAR, 90.0, 0.0], &[foot, up, side]);
+        shape.push("", at([x, 0.0, z]), &[x, 0.0, 0.0], &[foot, far, up]);
+        shape.push(label, place, &[y, 90.0, 90.0], &[corner, far, up]);
+        self.refine(
+            format!("{name}/{corner}/distance"),
+            own[0],
+            Unit::scale(1.0),
+        );
+        self.refine(format!("{name}/{label}/distance"), own[1], Unit::scale(1.0));
+    }
+
     /// The atoms as a Z-matrix about three points on the axes of the body.
     fn about_axes(&mut self, group: &Group, body: &str, turned: &Matrix) -> Option<Shape> {
         let mut shape = Shape {
@@ -449,51 +506,25 @@ impl Builder<'_, '_> {
         shape.push("", axis([0.0, 0.0, FAR]), &[FAR], &[0]);
         shape.push("", axis([1.0, 0.0, 0.0]), &[1.0, 90.0], &[0]);
         let kind = group.head.kind;
-        let degree = group.degree();
         if kind == Internal::ZMatrix {
             let reason = "a satellite of a body given as a Z-matrix";
             self.log.fatal(group.line(), "P6", reason);
             return None;
         }
+        let axes = Axes {
+            origin: [0.0; 3],
+            turned: *turned,
+            points: [0, 1, 2],
+        };
         for &atom in &group.members {
             let own = self.own(atom);
-            let label = &self.labels[atom];
-            let prefix = format!("{}/{body}/{label}", self.name);
-            let values = group.own_values(&own);
-            let place = axis(spherical(as_spherical(values, kind)));
-            let [_, second, third] = own.map(|p| p.item.value.get());
-            if kind == Internal::Cylindrical {
-                let [across, phi, z] = values;
-                let foot = shape.rows.len();
-                shape.push("", axis([0.0, 0.0, z]), &[z, 0.0, 0.0], &[0, 1, 2]);
-                shape.push(label, place, &[across, 90.0, -phi], &[foot, 1, 2]);
-                let height = format!("{}/{body}/{foot}/distance", self.name);
-                self.refine(height, own[2], Unit::scale(1.0));
-                self.refine(format!("{prefix}/distance"), own[0], Unit::scale(1.0));
-                self.refine(
-                    format!("{prefix}/torsion"),
-                    own[1],
-                    Unit::meeting(-degree, second, -phi),
-                );
+            if kind != Internal::Cartesian || own.iter().any(|p| self.links.refines(*p)) {
+                self.follow(&mut shape, &axes, body, group, atom);
                 continue;
             }
-            let [r, theta, phi] = as_spherical(values, kind);
-            shape.push(label, place, &[r, theta, -phi], &[0, 1, 2]);
-            if kind == Internal::Spherical {
-                self.refine(format!("{prefix}/distance"), own[0], Unit::scale(1.0));
-                self.refine(
-                    format!("{prefix}/angle"),
-                    own[1],
-                    Unit::meeting(degree, second, theta),
-                );
-                self.refine(
-                    format!("{prefix}/torsion"),
-                    own[2],
-                    Unit::meeting(-degree, third, -phi),
-                );
-            } else {
-                self.fixed(&own, "a cartesian coordinate in a body with satellites");
-            }
+            let [r, theta, phi] = as_spherical(group.own_values(&own), kind);
+            let place = axis(spherical([r, theta, phi]));
+            shape.push(&self.labels[atom], place, &[r, theta, -phi], &[0, 1, 2]);
         }
         Some(shape)
     }
@@ -560,40 +591,62 @@ impl Builder<'_, '_> {
         }
         let chi = group.angle(placement.chi.item.value.get());
         let start = shape.arms[first];
-        let mut turns = Vec::new();
         let turns_as_one = self.links.refines(placement.chi);
+        let is_own = |atom: &usize| {
+            let own = self.own(*atom);
+            let [_, _, phi] = own.map(|p| self.links.refines(p));
+            let any = own.iter().any(|p| self.links.refines(*p));
+            if kind == Internal::Spherical {
+                phi && turns_as_one
+            } else {
+                any
+            }
+        };
+        if group.members.iter().any(is_own) {
+            let up = shape.arms.len();
+            let at = |v| sum(start, apply(&frame(chi), v));
+            let far = at([0.0, 0.0, FAR]);
+            shape.push("", far, &[FAR, 180.0, 0.0], &[first, second, third]);
+            let side = up + 1;
+            let angle = zero - chi;
+            shape.push(
+                "",
+                at([1.0, 0.0, 0.0]),
+                &[1.0, 90.0, angle],
+                &[first, up, third],
+            );
+            let unit = Unit::meeting(-degree, placement.chi.item.value.get(), angle);
+            self.refine(
+                format!("{}/{body}/{side}/torsion", self.name),
+                placement.chi,
+                unit,
+            );
+            let axes = Axes {
+                origin: start,
+                turned: frame(chi),
+                points: [first, up, side],
+            };
+            for &atom in &group.members {
+                self.follow(shape, &axes, body, group, atom);
+            }
+            return Some(());
+        }
+        let mut turns = Vec::new();
         for &atom in &group.members {
             let own = self.own(atom);
             let label = &self.labels[atom];
             let prefix = format!("{}/{body}/{label}", self.name);
-            let values = as_spherical(group.own_values(&own), kind);
-            let [r, theta, phi] = values;
-            let place = sum(start, apply(&frame(chi), spherical(values)));
+            let [r, theta, phi] = as_spherical(group.own_values(&own), kind);
+            let place = sum(start, apply(&frame(chi), spherical([r, theta, phi])));
             let torsion = phi + chi - zero;
-            shape.push(
-                label,
-                place,
-                &[r, 180.0 - theta, torsion],
-                &[first, second, third],
-            );
+            let to = [first, second, third];
+            shape.push(label, place, &[r, 180.0 - theta, torsion], &to);
             let [_, own_theta, own_phi] = own.map(|p| p.item.value.get());
+            self.refine(format!("{prefix}/distance"), own[0], Unit::scale(1.0));
             let bend = Unit::meeting(-degree, own_theta, 180.0 - theta);
-            if kind != Internal::Spherical {
-                let reason = "a cartesian or cylindrical coordinate in a satellite";
-                self.fixed(&own, reason);
-            } else {
-                self.refine(format!("{prefix}/distance"), own[0], Unit::scale(1.0));
-                self.refine(format!("{prefix}/angle"), own[1], bend);
-                if turns_as_one {
-                    self.fixed(&own[2..], "φ of an atom next to CHI of its satellite");
-                } else {
-                    self.refine(
-                        format!("{prefix}/torsion"),
-                        own[2],
-                        Unit::meeting(degree, own_phi, torsion),
-                    );
-                }
-            }
+            self.refine(format!("{prefix}/angle"), own[1], bend);
+            let unit = Unit::meeting(degree, own_phi, torsion);
+            self.refine(format!("{prefix}/torsion"), own[2], unit);
             if turns_as_one {
                 self.links.set(format!("{prefix}/torsion"), torsion);
                 let unit = Unit::meeting(degree, placement.chi.item.value.get(), torsion);
