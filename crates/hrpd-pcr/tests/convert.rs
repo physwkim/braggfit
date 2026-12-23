@@ -621,11 +621,35 @@ fn multipliers_beside_modes_name_no_parameter_without_aut() {
     assert!(p.is_free("Hexagonal/O/z"));
 }
 
+/// The value of a tie at these values of others, the rest as in the project.
+fn tied(p: &Project, name: &str, at: &[(&str, f64)]) -> f64 {
+    let text = p.entry(name)["tie"].as_str().unwrap().replace('-', "+ -");
+    let term = |term: &str| match term.split_once('*') {
+        None => term.replace("- ", "-").trim().parse().unwrap(),
+        Some((factor, master)) => {
+            let factor: f64 = factor.replace("- ", "-").trim().parse().unwrap();
+            let master = master.trim().trim_matches(['{', '}']);
+            let own = at.iter().find(|(name, _)| *name == master);
+            factor * own.map_or_else(|| p.value(master), |(_, value)| *value)
+        }
+    };
+    text.split('+')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(term)
+        .sum()
+}
+
 #[test]
-fn a_codeword_that_an_amplitude_and_another_value_share_is_dropped() {
-    let modes = of_modes("A1 0.6 41.0\nA2 -0.2 0.0\n");
-    let reason = refusal(&modes);
-    assert!(reason.contains("of an amplitude"), "{reason}");
+fn a_value_with_the_codeword_of_an_amplitude_moves_with_it() {
+    let p = project(&of_modes("A1 0.6 41.0\nA2 -0.2 0.0\n"));
+    let z = "Hexagonal/Zn/z";
+    assert!(p.is_free(z) && !p.is_free("Cubic/Zr/uiso"));
+    near(tied(&p, "Cubic/Zr/uiso", &[]), p.value("Cubic/Zr/uiso"));
+    // The coordinate moves by 0.1 with an amplitude of 1.
+    let moved = tied(&p, "Cubic/Zr/uiso", &[(z, p.value(z) + 0.1)]);
+    let biso = 8.0 * std::f64::consts::PI.powi(2);
+    assert!((moved - p.value("Cubic/Zr/uiso") - 1.0 / biso).abs() < 1.0e-6);
 }
 
 fn background(kind: &str, rows: &str) -> Project {

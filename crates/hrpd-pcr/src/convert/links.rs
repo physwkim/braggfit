@@ -87,6 +87,8 @@ pub struct Amplitude {
 
 /// A value of the control file by those of the project: Σ factor × parameter + `constant`.
 pub struct Sum {
+    /// The value at the start.
+    pub given: f64,
     pub terms: Vec<(f64, String)>,
     pub constant: f64,
     pub multiplier: f64,
@@ -109,6 +111,8 @@ pub struct Links {
     numbered: BTreeMap<u32, Param>,
     values: BTreeMap<String, f64>,
     owned: BTreeMap<Owner, Vec<Link>>,
+    /// Values with the number of the amplitude of a mode.
+    led: Vec<(u32, Link)>,
     count: usize,
     /// What other values give, as the state in the project.
     formulas: BTreeMap<String, String>,
@@ -136,6 +140,7 @@ impl Links {
             numbered: BTreeMap::new(),
             values: BTreeMap::new(),
             owned: BTreeMap::new(),
+            led: Vec::new(),
             count: 0,
             formulas: BTreeMap::new(),
             smooth: BTreeMap::new(),
@@ -304,16 +309,12 @@ impl Links {
 
     /// Give `name` the value Σ factor × term + `constant`.
     pub fn follow(&mut self, name: String, terms: Vec<(f64, String)>, constant: f64) {
-        let mut text = format!("{constant:?}");
-        for (factor, term) in terms {
-            let Some(term) = self.placed(term) else {
-                return;
-            };
-            let sign = if factor < 0.0 { '-' } else { '+' };
-            write!(text, " {sign} {:?} * {{{term}}}", factor.abs()).expect("a String takes all");
-        }
+        let placed = |(factor, term)| Some((factor, self.placed(term)?));
+        let Some(terms) = terms.into_iter().map(placed).collect::<Option<Vec<_>>>() else {
+            return;
+        };
         if let Some(name) = self.placed(name) {
-            self.formulas.insert(name, format!("tie = \"{text}\""));
+            self.formulas.insert(name, formula(constant, terms));
         }
     }
 
@@ -365,10 +366,21 @@ impl Links {
         if !self.refines(param) || coded.multiplier() == 0.0 {
             return;
         }
+        let given = coded.value.get();
+        let link = |(name, unit): (String, Unit)| Link {
+            line: param.line,
+            name,
+            multiplier: coded.multiplier(),
+            given,
+            gain: unit.gain,
+            value: unit.of(given.powi(power.unwrap_or(1))),
+            shift: unit.shift,
+            power,
+        };
         let owner = match coded.parameter() {
             number if self.amplitudes.contains_key(&number) => {
-                let reason = format!("{first} has the number {number} of an amplitude of a mode");
-                log.drop(param.line, "codeword", reason);
+                let links = names.into_iter().map(|named| (number, link(named)));
+                self.led.extend(links);
                 return;
             }
             0 => {
@@ -378,26 +390,51 @@ impl Links {
             number => Owner::Number(number),
         };
         let links = self.owned.entry(owner).or_default();
-        let given = coded.value.get();
-        for (name, unit) in names {
-            if links.iter().any(|link| link.name == name) {
-                continue;
+        for named in names {
+            if !links.iter().any(|link| link.name == named.0) {
+                links.push(link(named));
             }
-            links.push(Link {
-                line: param.line,
-                name,
-                multiplier: coded.multiplier(),
-                given,
-                gain: unit.gain,
-                value: unit.of(given.powi(power.unwrap_or(1))),
-                shift: unit.shift,
-                power,
+        }
+    }
+
+    /// The states of what has the number of an amplitude of a mode.
+    fn leads(&mut self, states: &mut BTreeMap<String, String>, log: &mut Log) {
+        for (number, link) in std::mem::take(&mut self.led) {
+            let sum = self.moved(number).and_then(|sum| match link.power {
+                Some(1) => Ok(sum),
+                _ => Err(format!("{} is no multiple of number {number}", link.name)),
             });
+            self.values.entry(link.name.clone()).or_insert(link.value);
+            match sum {
+                Ok(sum) => {
+                    let by = link.gain * link.multiplier / sum.multiplier;
+                    let constant = link.value - by * (sum.given - sum.constant);
+                    let terms = sum.terms.into_iter();
+                    let terms = terms.map(|(factor, name)| (by * factor, name));
+                    states.insert(link.name, formula(constant, terms));
+                }
+                Err(reason) => log.drop(link.line, "codeword", reason),
+            }
         }
     }
 
     /// The value that the program restrains under this number: the first in the file that has it.
     pub fn sum(&self, number: u32) -> Result<Sum, String> {
+        let sum = self.moved(number)?;
+        if let Some(first) = self.numbered.get(&number)
+            && (first.item.value.get(), first.item.multiplier()) != (sum.given, sum.multiplier)
+        {
+            return Err(format!(
+                "the first value with the number {number}, {} on line {}, is not converted, and \
+                 the restraint is of that one",
+                first.item.value, first.line
+            ));
+        }
+        Ok(sum)
+    }
+
+    /// The first value converted with this number.
+    fn moved(&self, number: u32) -> Result<Sum, String> {
         let links = |number| self.owned.get(&Owner::Number(number));
         let (given, multiplier, by) = if let Some(amplitude) = self.amplitudes.get(&number) {
             let Amplitude {
@@ -422,16 +459,8 @@ impl Links {
                 first.ok_or_else(|| format!("nothing here is refined as number {number}"))?;
             (link.given, link.multiplier, vec![(1.0, link)])
         };
-        if let Some(first) = self.numbered.get(&number)
-            && (first.item.value.get(), first.item.multiplier()) != (given, multiplier)
-        {
-            return Err(format!(
-                "the first value with the number {number}, {} on line {}, is not converted, and \
-                 the restraint is of that one",
-                first.item.value, first.line
-            ));
-        }
         let mut sum = Sum {
+            given,
             terms: Vec::new(),
             constant: given,
             multiplier,
@@ -477,6 +506,7 @@ impl Links {
                 log.note(limit.line, "limits", reason);
             }
         }
+        self.leads(&mut states, log);
         for (owner, links) in std::mem::take(&mut self.owned) {
             let place = links.iter().position(|l| l.multiplier == 1.0).unwrap_or(0);
             let limit = (limits.iter())
@@ -531,6 +561,16 @@ impl Links {
         }
         text
     }
+}
+
+/// The state of a value that is Σ factor × another + `constant`.
+fn formula(constant: f64, terms: impl IntoIterator<Item = (f64, String)>) -> String {
+    let mut text = format!("tie = \"{constant:?}");
+    for (factor, name) in terms {
+        let sign = if factor < 0.0 { '-' } else { '+' };
+        write!(text, " {sign} {:?} * {{{name}}}", factor.abs()).expect("a String takes all");
+    }
+    text + "\""
 }
 
 /// Limits of the program hold for the first value that moves one to one with the parameter.
