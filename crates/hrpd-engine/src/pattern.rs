@@ -3908,7 +3908,8 @@ fn value(params: &Params, name: &str) -> Result<f64, EngineError> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::PulseShape;
@@ -4010,11 +4011,8 @@ mod tests {
             Intensities::Extracted(_) => Intensities::Extracted(&ones[..model.extracted_count()]),
             Intensities::All(_) => Intensities::All(&ones),
         };
-        let mut failed = Vec::new();
-        for name in params.keys() {
-            if !structural && model.no_lebail(name).is_some() {
-                continue;
-            }
+        // Of the largest slope by the parameter, and whether that is too much.
+        let error = |name: &String| -> (f64, bool) {
             let wanted = [name.clone()];
             let analytic = model.evaluate(&params, &intensities, &wanted).unwrap();
             let analytic = model.filtered(analytic);
@@ -4050,10 +4048,31 @@ mod tests {
                 .zip(analytic)
                 .map(|(n, a)| (n - a).abs())
                 .fold(0.0, f64::max);
-            println!("{name:<24} {:.1e}", worst / largest);
             let rounding = 1.0e-13 * up.iter().fold(0.0f64, |m, v| m.max(v.abs())) / step;
-            if worst.is_nan() || worst > limit * largest + rounding {
-                failed.push(name.clone());
+            let is_wrong = worst.is_nan() || worst > limit * largest + rounding;
+            (worst / largest, is_wrong)
+        };
+        let names = params.keys();
+        let names: Vec<_> = names
+            .filter(|name| structural || model.no_lebail(name).is_none())
+            .collect();
+        let next = AtomicUsize::new(0);
+        let found = Mutex::new(BTreeMap::new());
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    while let Some(&name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let error = error(name);
+                        found.lock().unwrap().insert(name, error);
+                    }
+                });
+            }
+        });
+        let mut failed = Vec::new();
+        for (name, (error, is_wrong)) in found.into_inner().unwrap() {
+            println!("{name:<24} {error:.1e}");
+            if is_wrong {
+                failed.push(name);
             }
         }
         assert!(failed.is_empty(), "{failed:?}");
