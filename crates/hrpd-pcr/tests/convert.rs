@@ -1760,6 +1760,25 @@ fn scans_with_a_number_of_detectors() {
 }
 
 #[test]
+fn forty_lines_of_ten_points() {
+    let mut text = String::from("a\nb\n1 1234\nc\nd\n");
+    for i in 0..40 {
+        text += &format!("{:7.3}", 5.25 + f64::from(i));
+        for j in 0..10 {
+            text += &format!("{:6}", 100 + 10 * i + j);
+        }
+        text.push('\n');
+    }
+    let [x, y, variance] = scan(&text, 2);
+    assert_eq!((x.len(), y.len(), variance.len()), (400, 400, 0));
+    assert_eq!([x[0], x[1], x[399]], [10.5, 10.7, 90.3]);
+    assert_eq!([y[0], y[1], y[2], y[10]], [101.0, 101.0, 102.0, 110.0]);
+    assert_eq!([y[398], y[399]], [498.0, 498.0]);
+    let short = text.rsplit_once("\n ").unwrap().0;
+    assert!(Data::parse(short, 2).is_err());
+}
+
+#[test]
 fn scans_with_their_uncertainties_apart() {
     let x = vec![5.0, 5.1, 5.2, 5.3];
     let y = vec![10.0, 20.0, 30.0, 40.0];

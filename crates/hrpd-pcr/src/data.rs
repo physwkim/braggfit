@@ -86,6 +86,7 @@ impl Data {
             0 if lines.iter().any(is_bank) => raw_bank(&lines, index),
             0 => stepped(&lines, 1),
             1 => counted(&lines),
+            2 => forty_lines(&lines),
             3 => several_scans(&lines),
             4 | -4 => stepped(&lines, 2),
             5 => two_axis(&lines),
@@ -265,6 +266,28 @@ fn counted(lines: &[Numbered]) -> Result<Data, Issue> {
     let mut means = pairs(&lines[1..], [2, 6])?;
     enough(&mut means, count, 1)?;
     Ok(averaged(first, step, &means, 1.0))
+}
+
+/// `Ins` = 2: after five lines forty with an angle, half the first 2θ in the first of them, and
+/// ten intensities 0.2° apart. The first and the last take the place of their neighbours.
+fn forty_lines(lines: &[Numbered]) -> Result<Data, Issue> {
+    const LINES: usize = 40;
+    let start = field(line(lines, 5)?, 0, 7, 3)?;
+    let mut intensity = Vec::with_capacity(10 * LINES);
+    for index in 5..5 + LINES {
+        let line = line(lines, index)?;
+        for column in 0..10 {
+            intensity.push(field(line, 7 + 6 * column, 6, 0)?);
+        }
+    }
+    let last = intensity.len() - 1;
+    intensity[0] = intensity[1];
+    intensity[last] = intensity[last - 1];
+    Ok(Data {
+        two_theta: angles(2.0 * start, 0.2, intensity.len()),
+        intensity,
+        ..Data::default()
+    })
 }
 
 /// `Ins` = 3: the first angle, the step and, last of three temperatures, that of the sample stand
