@@ -241,7 +241,8 @@ pub fn progress(status: &JobStatus, value: &mut Value) {
         return;
     };
     let (problems, notes) = doubts(status, found);
-    value["problems"] = json!(problems);
+    let problems = problems.iter().map(|text| json!({ "text": text }));
+    value["problems"] = problems.collect();
     if !notes.is_empty() {
         value["notes"] = json!(notes);
     }

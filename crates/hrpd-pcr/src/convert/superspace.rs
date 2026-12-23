@@ -6,7 +6,8 @@ use std::fmt::Write;
 
 use hrpd_magnetic::{Fourth, Operation, Spherical, SphericalAxes};
 use num_complex::Complex64;
-use phasesmith_io::SpaceGroupInfo;
+use phasesmith_crystallography::SpaceGroup;
+use phasesmith_io::{SpaceGroupInfo, space_group_by_number};
 
 use super::links::{Links, Unit};
 use super::magnetic::{Magnetic, form_factor};
@@ -52,6 +53,17 @@ pub fn average(superspace: &Superspace, symbol: &str) -> Result<(SpaceGroupInfo,
         .any(|o| o.rotation() == [[-1, 0, 0], [0, -1, 0], [0, 0, -1]]);
     let info = if inverts { known("P -1")? } else { plain };
     Ok((info, own))
+}
+
+/// The group by its number, if its operations are those of the standard setting.
+pub fn standard(group: &SpaceGroup) -> Option<SpaceGroupInfo> {
+    let own = group.operations();
+    (1..=230)
+        .filter_map(|number| space_group_by_number(number).ok())
+        .find(|info| {
+            let operations = info.space_group.operations();
+            operations.len() == own.len() && operations.iter().all(|o| own.contains(o))
+        })
 }
 
 fn along(index: [i32; 3], v: [f64; 3]) -> f64 {

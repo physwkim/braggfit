@@ -1086,8 +1086,10 @@ fn one_pattern_of_several() {
     );
     near(first.value("Cubic_in_both/scale"), 0.01 * 0.5 * 2.0);
     assert!(!first.has("Cubic_in_the_second/scale"));
-    let mixed = choose(2).err().unwrap();
-    assert!(mixed.contains("cannot mix profile matching"), "{mixed}");
+    let second = choose(2).ok().unwrap();
+    let phases = second.toml["phase"].as_array().unwrap();
+    assert!(phases[0].get("lebail").is_none());
+    assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
     assert!(choose(3).err().unwrap().contains("no pattern 3"));
     assert!(choose(0).is_err());
 }
@@ -1249,6 +1251,25 @@ fn profile_matching_needs_no_atoms_and_has_no_scale() {
     assert!(p.is_free("Cubic/a"));
     assert!(p.notes().contains("run it as hrpd lebail"));
     assert!(p.notes().contains("atoms: are not used"));
+}
+
+#[test]
+fn profile_matching_beside_a_structure() {
+    let from = SINGLE.find("Zn      ZN").unwrap();
+    let to = SINGLE.find(" 0.3000000E-03").unwrap();
+    let text = [&SINGLE[..from], &SINGLE[to..]].concat();
+    let text = with(
+        &text,
+        "   2   0   0 0.0 0.0 1.0   0",
+        "   0   0   0 0.0 0.0 1.0   2",
+    );
+    let p = project(&text);
+    let phases = p.toml["phase"].as_array().unwrap();
+    assert!(phases[0].get("lebail").is_none());
+    assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
+    assert!(p.is_free("Cubic/scale") && p.has("Cubic/Zr/uiso"));
+    assert!(!p.has("Hexagonal/scale") && p.is_free("Hexagonal/a"));
+    assert!(!p.notes().contains("run it as hrpd lebail"));
 }
 
 #[test]

@@ -174,7 +174,7 @@ impl App {
             if let Some(place) = &place {
                 let there = there.on_hover_text(place);
                 if there.clicked() {
-                    self.go_to(ui.ctx(), view, &pointed.target);
+                    self.go_to(ui.ctx(), view, &pointed.target, 1.0);
                 }
             }
             let text = colored(format!("AI: {}", pointed.words), colors.notice);
@@ -182,13 +182,14 @@ impl App {
         });
     }
 
-    fn go_to(&mut self, ctx: &egui::Context, view: &View, target: &Target) {
+    /// Shows a range with `around` times its width on both sides.
+    pub(super) fn go_to(&mut self, ctx: &egui::Context, view: &View, target: &Target, around: f64) {
         match target {
             Target::Parameter(name) => self.go(ctx, view, Go::Parameter(name.clone())),
             Target::Range { pattern, range } => {
                 let mut patterns = view.snapshot.experiment.patterns.iter();
                 if let Some(index) = patterns.position(|known| known.name == *pattern) {
-                    let beside = range[1] - range[0];
+                    let beside = around * (range[1] - range[0]);
                     self.plot.go_to(index, range[0] - beside, range[1] + beside);
                 }
             }

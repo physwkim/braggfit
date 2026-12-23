@@ -789,6 +789,50 @@ fn corrections_and_backgrounds_are_those_of_the_project() {
     assert!(place.saved(&direct, "direct.json") == place.saved(&served, "served.json"));
 }
 
+/// By hand: the background is that of the data and the scale is held at 1.6 where they have 2, so
+/// that every line has 2 / 1.6 of its calculated intensity, and R is (2 - 1.6) / 2.
+#[test]
+fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
+    let shared = project(1500, 20);
+    let place = Place::new("bragg", Some(shared.clone()));
+    let client = place.client();
+    let cell = shared.snapshot().params["g/a"].value * 1.0002;
+    let settings = json!([
+        { "name": "g/scale", "value": 1.5, "refine": true, "max": 1.6 },
+        { "name": "g/a", "value": cell },
+        { "name": "pattern/background/0", "value": 50.0 },
+    ]);
+    let base = client.set(shared.snapshot().revision, settings).unwrap();
+    client.refine(base);
+    let result = client.call("get_result", json!({})).unwrap();
+    let own = &result["patterns"][0]["bragg_r"][0];
+    assert_eq!(own["phase"], "g");
+    assert!(
+        (own["percent"].as_f64().unwrap() - 20.0).abs() < 1.0e-6,
+        "{result}"
+    );
+    let problem = &result["problems"][0];
+    assert_eq!(
+        problem["show"],
+        json!([{ "parameter": "g/scale" }]),
+        "{result}"
+    );
+    let settings = json!([
+        { "name": "g/scale", "refine": false },
+        { "name": "pattern/background/0", "refine": true },
+    ]);
+    let base = client.set(shared.snapshot().revision, settings).unwrap();
+    client
+        .call(
+            "refine",
+            json!({ "base_revision": base, "method": "le_bail" }),
+        )
+        .unwrap();
+    let _ = shared.job().unwrap().wait();
+    let result = client.call("get_result", json!({})).unwrap();
+    assert!(result["patterns"][0].get("bragg_r").is_none(), "{result}");
+}
+
 #[test]
 fn problems_come_before_r_values() {
     let shared = project(1500, 2);
@@ -955,7 +999,7 @@ fn a_uiso_goes_below_zero_when_its_limit_does_and_the_result_says_so_once() {
     };
     let told = |result: &Value| {
         let problems = result["problems"].as_array().unwrap().iter();
-        let words = problems.filter(|told| told.as_str().unwrap().contains("not physical"));
+        let words = problems.filter(|told| told["text"].as_str().unwrap().contains("not physical"));
         words.count()
     };
     let uiso = || shared.snapshot().params["g/Pb1/uiso"].value;
@@ -1031,7 +1075,7 @@ fn a_running_fit_is_watched_and_cancelled() {
     assert_eq!(ended["state"], "not_converged");
     let result = client.call("get_result", json!({})).unwrap();
     assert!(
-        result["problems"][0]
+        result["problems"][0]["text"]
             .as_str()
             .unwrap()
             .contains("cancelled")
@@ -3022,7 +3066,7 @@ fn a_search_that_is_cancelled_or_not_repeated_says_so() {
     assert!(
         problems
             .iter()
-            .any(|p| p.as_str().unwrap().contains("a single run")),
+            .any(|p| p["text"].as_str().unwrap().contains("a single run")),
         "{one}"
     );
     assert_eq!(one["intensities"], 20);

@@ -35,7 +35,7 @@ use crate::model::{
 use crate::text::{At, Issue, Number};
 use anisotropy::{Crystal, anisotropy};
 use links::{Links, Unit};
-use magnetic::{element, is_magnetic, is_nuclear, magnetic};
+use magnetic::{element, is_magnetic, is_nuclear, magnetic, satellites};
 use restraints::{restraints, restraints_of_moments};
 use rigid::{Bodies, Place, bodies};
 use superspace::superspace;
@@ -499,11 +499,17 @@ fn pattern_tables(
     log: &mut Log,
 ) -> Option<String> {
     check_pattern(setting, log);
-    let lebail = is_lebail(setting, log)?;
-    if lebail && setting.scope.is_some() {
-        let reason = "profile matching of several patterns; choose one";
-        log.fatal(setting.phases[0].phase.control.line, "Jbt", reason);
-        return None;
+    let extracted = |member: &&Member| is_extracted(member.phase);
+    if let Some(first) = setting.phases.iter().find(extracted) {
+        let line = first.phase.control.line;
+        if setting.scope.is_some() {
+            let reason = "profile matching of several patterns; choose one";
+            log.fatal(line, "Jbt", reason);
+            return None;
+        }
+        if setting.phases.iter().all(|member| extracted(&member)) {
+            log.note(line, "Jbt", "profile matching: run it as hrpd lebail");
+        }
     }
     let (tables, list, intensity, terms) = match &setting.pattern.list {
         Some(own) => {
@@ -521,6 +527,7 @@ fn pattern_tables(
         let Member {
             contribution, name, ..
         } = member;
+        let lebail = is_extracted(member.phase);
         check_phase(setting, member, log);
         let place = entries.iter().position(|entry| entry.name == *name);
         let cell = contribution.cell.values().to_vec();
@@ -540,8 +547,7 @@ fn pattern_tables(
             (Some(scope), Some(before)) if !is_same(before) => format!("{scope}/{name}"),
             _ => name.clone(),
         };
-        let Some(converted) = structure(setting, member, &owner, lebail, intensity, links, log)
-        else {
+        let Some(converted) = structure(setting, member, &owner, intensity, links, log) else {
             continue;
         };
         if list.is_none() && !lebail {
@@ -694,22 +700,8 @@ fn curve(
     Some((tables, intensity, terms))
 }
 
-fn is_lebail(setting: &Setting, log: &mut Log) -> Option<bool> {
-    let line = |i: usize| setting.phases[i].phase.control.line;
-    let kinds: Vec<i32> = setting
-        .phases
-        .iter()
-        .map(|p| p.phase.control.item.jbt)
-        .collect();
-    if let Some(i) = kinds.iter().position(|k| (*k == 2) != (kinds[0] == 2)) {
-        let reason = "a project cannot mix profile matching with structures";
-        log.fatal(line(i), "Jbt", reason);
-        return None;
-    }
-    if kinds[0] == 2 {
-        log.note(line(0), "Jbt", "profile matching: run it as hrpd lebail");
-    }
-    Some(kinds[0] == 2)
+fn is_extracted(phase: &Phase) -> bool {
+    phase.control.item.jbt == 2
 }
 
 fn check_pattern(setting: &Setting, log: &mut Log) {
@@ -1377,8 +1369,12 @@ fn check_phase(setting: &Setting, member: &Member, log: &mut Log) {
     let is_list = contribution.list.is_some();
     if is_list {
         // See `list::tables`.
-    } else if control.irf != 0 && phase.control.item.jbt == 2 {
-        let reason = "extraction starts from equal intensities, for all reflections of the group";
+    } else if control.irf != 0 && is_extracted(phase) {
+        let of = match phase.waves.is_empty() {
+            true => "for all reflections of the group",
+            false => "for all satellites, and for all main reflections if there are any",
+        };
+        let reason = format!("extraction starts from equal intensities, {of}");
         log.note(line, "Irf", reason);
     } else if control.irf == -1 && is_magnetic(phase) {
         // Its reflections come from the symbol all the same.
@@ -1569,7 +1565,6 @@ fn structure(
     setting: &Setting,
     member: &Member,
     cell_owner: &str,
-    lebail: bool,
     polarized: f64,
     links: &mut Links,
     log: &mut Log,
@@ -1581,8 +1576,8 @@ fn structure(
         ..
     } = member;
     let control = &phase.control;
-    let moments = matches!(control.item.jbt.abs(), 1 | 5 | 7 | 10);
-    if control.item.nvk != 0 && !moments {
+    let lebail = is_extracted(phase);
+    if control.item.nvk != 0 && !is_magnetic(phase) && !lebail {
         let reason =
             "the satellites of a phase without moments; only a magnetic structure has them";
         log.drop(control.line, "Nvk", reason);
@@ -1610,6 +1605,19 @@ fn structure(
         None => None,
     };
     let known = match average {
+        // Which reflections are extracted as one follows from the symbol of the group.
+        Some((_, own)) if lebail => {
+            let Some(info) = superspace::standard(&own.group) else {
+                let reason = format!(
+                    "{}: the average group is not in a standard setting, so reflections that are \
+                     equivalent could not be extracted as one",
+                    symbol.item
+                );
+                log.fatal(symbol.line, "superspace group", reason);
+                return None;
+            };
+            Some((info, None))
+        }
         Some((info, own)) => Some((info, Some(own))),
         None => space_group(&symbol.item).map(|info| (info, None)),
     };
@@ -1686,6 +1694,9 @@ fn structure(
     refine_cell(&lattice, &unit_cell, &cell.values(), cell_owner, links, log);
 
     let mut toml = String::new();
+    if lebail {
+        toml.push_str("lebail = true\n");
+    }
     let nor = setting.pattern.control.item.nor;
     if let Some((axis, first)) = march(contribution, nor).filter(|_| !lebail) {
         let direction = axis.map(Number::get);
@@ -1803,7 +1814,9 @@ fn structure(
             let unit = if setting.is_neutron() { 100.0 } else { 1.0 };
             unit / (parts * parts) as f64
         };
-    } else if !lebail {
+    } else if lebail {
+        magnetic = satellites(setting, member, group, links, log)?;
+    } else {
         Sites {
             intensity,
             labels,

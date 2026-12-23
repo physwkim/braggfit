@@ -294,6 +294,65 @@ fn screw() -> [Operator; 2] {
     ]
 }
 
+/// The second phase with its intensities extracted instead of moments, by this Irf.
+fn extracted(irf: i32) -> String {
+    let header = format!("   0   0   0 0.0 0.0 1.0   2  {irf}   0   0   0   0.000   1   7   0");
+    let text = with(
+        MOMENTS,
+        &[
+            (HEADER, &header),
+            ("!Nsym Cen Laue MagMat\n", ""),
+            (OPERATORS, ""),
+            (ATOM, ""),
+            (VECTOR, "   0.0 0.31 0.0\n    0.0 21.0 0.0\n"),
+        ],
+    );
+    let (nuclei, moments) = text.split_at(text.find("\nMoments\n").unwrap());
+    nuclei.to_owned() + &moments.replace("      11.00000 ", "       0.00000 ")
+}
+
+fn beside_a_list(irf: i32, list: Option<&str>) -> Result<toml::Table, String> {
+    let pcr = Pcr::parse(&extracted(irf)).unwrap().pcr;
+    let intensities = list.map(|text| (2, text.to_owned()));
+    let input = Input {
+        intensities: intensities.into_iter().collect(),
+        ..Input::default()
+    };
+    convert_with(&pcr, &[input], &Options::default())
+        .map(|made| made.files[0].1.parse().unwrap())
+        .map_err(|issues| issues.iter().map(|i| format!("{i}\n")).collect())
+}
+
+#[test]
+fn satellites_are_extracted_beside_a_structure() {
+    let of = |irf, list| beside_a_list(irf, list).unwrap_or_else(|reasons| panic!("{reasons}"));
+    let project = of(-1, None);
+    let phases = project["phase"].as_array().unwrap();
+    assert!(phases[0].get("lebail").is_none());
+    assert_eq!(phases[1]["lebail"].as_bool(), Some(true));
+    let magnetic = &phases[1]["magnetic"];
+    assert_eq!(magnetic["waves"].to_string(), "[[0.0, 0.31, 0.0]]");
+    assert!(magnetic["moments"]["atoms"].as_array().unwrap().is_empty());
+    let all = project["parameters"].as_table().unwrap();
+    assert_eq!(all["Moments/ky"]["refine"].as_bool(), Some(true));
+    assert!(all.contains_key("Nuclei/scale") && !all.contains_key("Moments/scale"));
+
+    let has_main = |project: &toml::Table| project["phase"][1]["magnetic"]["nuclear"].as_bool();
+    let title =
+        "Made up\n 2 0 0.00 SPGr: P -1\nNumber of propagation vectors: 1\n 1 0.0 0.31 0.0\n";
+    let satellites = format!("{title} 0 1 0 1 2 5.0\n 0 1 0 -1 2 4.0\n");
+    let mixed = format!("{satellites} 0 1 1 0 2 7.0\n");
+    assert_eq!(has_main(&project), Some(false));
+    assert_eq!(has_main(&of(0, None)), Some(true));
+    assert_eq!(has_main(&of(2, Some(&satellites))), Some(false));
+    assert_eq!(has_main(&of(2, Some(&mixed))), Some(true));
+    let refused = beside_a_list(2, None).unwrap_err();
+    assert!(
+        refused.contains("Irf") && refused.contains("missing"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn printing_loses_nothing() {
     let k = vectors(&[[0.3, 0.0, 0.1]]);

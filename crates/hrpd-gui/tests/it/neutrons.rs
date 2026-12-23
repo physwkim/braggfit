@@ -66,7 +66,7 @@ fn a_disputed_length_is_a_note_and_no_problem() {
     screen.until("fit", |s| s.sees("1 note"));
     let shown = screen.session().shown().unwrap();
     let judged = shown.judged.as_ref().unwrap().as_ref().unwrap();
-    assert_eq!(judged.problems, [""; 0]);
+    assert_eq!(judged.problems, []);
     let [note] = &judged.notes[..] else {
         panic!("{:?}", judged.notes);
     };

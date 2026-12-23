@@ -1,11 +1,14 @@
 use std::fmt::Write as _;
 
-use hrpd_engine::{Experiment, IntensityList, Params, RFactors, State, Status, Weighting};
+use hrpd_engine::{
+    Experiment, IntensityList, Observed, Params, RFactors, State, Status, Weighting,
+};
 use hrpd_project::{Method, PatternReport, Report, UNEXPLAINED};
 use serde::Serialize;
 
 use crate::curves::{Curves, Region, worst_regions};
 use hrpd_project::axis::Axis;
+use hrpd_project::beside::Target;
 use hrpd_project::notes::sorted;
 pub use hrpd_project::numbers::number;
 use hrpd_project::numbers::with_esd;
@@ -23,7 +26,7 @@ pub struct Judged {
     pub verdict: Verdict,
     pub converged: bool,
     /// Empty when none was found.
-    pub problems: Vec<String>,
+    pub problems: Vec<Problem>,
     /// What the result rests on, where nothing is wrong and nothing is to be done.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -40,6 +43,41 @@ pub struct Judged {
     pub values: Vec<Refined>,
     pub worst_regions: Vec<Region>,
 }
+
+/// Something that speaks against a result, and where to look for it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Problem {
+    pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub show: Vec<Target>,
+}
+
+impl Problem {
+    fn of<'a>(text: String, parameters: impl IntoIterator<Item = &'a String>) -> Self {
+        let show = parameters.into_iter().cloned().map(Target::Parameter);
+        Self {
+            text,
+            show: show.collect(),
+        }
+    }
+
+    /// Leads to the first refined parameter of everything that `text` names: a parameter, an atom.
+    fn told(text: String, report: &Report) -> Self {
+        let mut show: Vec<&String> = Vec::new();
+        let words = text.split_whitespace();
+        let words = words.map(|word| word.trim_matches(|c: char| ":;,.()".contains(c)));
+        for word in words.filter(|word| word.contains('/')) {
+            let own = |name: &str| format!("/{name}/").contains(&format!("/{word}/"));
+            let first = report.values.iter().find(|value| own(&value.name));
+            if let Some(value) = first.filter(|value| !show.contains(&&value.name)) {
+                show.push(&value.name);
+            }
+        }
+        Self::of(text.clone(), show)
+    }
+}
+
+const NO_SOLUTION: &str = "not a solution: ";
 
 /// The one sentence on a result. "Converged" alone only says that the calculation came to an end.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -144,6 +182,16 @@ pub struct PatternResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub r_of_f_percent: Option<f64>,
     pub weight_fractions: Vec<Fraction>,
+    /// Of the phases that have their intensities from a structure.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bragg_r: Vec<BraggR>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BraggR {
+    pub phase: String,
+    /// `None` where nothing was observed.
+    pub percent: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -165,6 +213,7 @@ impl From<&PatternReport> for PatternResult {
             factors: report.factors.into(),
             r_of_f_percent: None,
             weight_fractions: fractions.collect(),
+            bragg_r: Vec::new(),
         }
     }
 }
@@ -206,32 +255,34 @@ fn not_converged(report: &Report) -> Option<String> {
 }
 
 /// What speaks against a result of `experiment`, the gravest first.
-pub fn problems(report: &Report, experiment: &Experiment) -> Vec<String> {
+pub fn problems(report: &Report, experiment: &Experiment) -> Vec<Problem> {
     let mut found = Vec::new();
     if let Some(reason) = not_converged(report) {
-        found.push(format!("not converged: {reason}; no snapshot was made"));
+        let text = format!("not converged: {reason}; no snapshot was made");
+        found.push(Problem::of(text, []));
     }
     if report.factors.unexplained > UNEXPLAINED {
-        found.push(format!(
-            "not a solution: {:.0}% of the peak misfit is left; check the starting cell, the zero \
+        let text = format!(
+            "{NO_SOLUTION}{:.0}% of the peak misfit is left; check the starting cell, the zero \
              and the structure",
             100.0 * report.factors.unexplained
-        ));
+        );
+        found.push(Problem::of(text, []));
     }
     for value in report.values.iter().filter(|value| value.at_bound) {
         let mut text = format!("at its bound: {} = {}", value.name, number(value.value));
         if !value.held_by.is_empty() {
             text += &format!(", held by {}", value.held_by.join("; "));
         }
-        found.push(text);
+        found.push(Problem::of(text, [&value.name]));
     }
     for (a, b) in &report.unresolved {
-        found.push(format!(
-            "large correlation, not told apart by the data: {a} and {b}"
-        ));
+        let text = format!("large correlation, not told apart by the data: {a} and {b}");
+        found.push(Problem::of(text, [a, b]));
     }
     let (warnings, _) = sorted(&report.warnings, experiment);
-    found.extend(warnings.iter().map(|w| format!("warning: {w}")));
+    let warnings = warnings.iter().map(|w| format!("warning: {w}"));
+    found.extend(warnings.map(|text| Problem::told(text, report)));
     found
 }
 
@@ -239,7 +290,7 @@ impl Judged {
     /// Of a refinement of `experiment`, with the problems that the report does not know of.
     pub fn new(report: &Report, experiment: &Experiment, more: Vec<String>) -> Self {
         let mut problems = problems(report, experiment);
-        problems.extend(more);
+        problems.extend(more.into_iter().map(|text| Problem::told(text, report)));
         let relative_weights = relative_weights(experiment);
         let values = report.values.iter().map(|value| Refined {
             name: value.name.clone(),
@@ -274,6 +325,39 @@ impl Judged {
             pattern.r_of_f_percent = (lists.find(|curves| curves.pattern == pattern.name))
                 .map(|list| 100.0 * IntensityList::r_of_f(&list.observed, &list.calculated));
         }
+        let mut problems = self.problems.iter_mut();
+        let unsolved = problems.find(|problem| problem.text.starts_with(NO_SOLUTION));
+        let regions = self.worst_regions.iter();
+        let worst = regions.max_by(|a, b| a.share_of_misfit.total_cmp(&b.share_of_misfit));
+        if let (Some(problem), Some(worst)) = (unsolved, worst) {
+            problem.show = vec![Target::Range {
+                pattern: worst.pattern.clone(),
+                range: [worst.from, worst.to],
+            }];
+        }
+    }
+
+    /// Adds the Bragg R values, or why there are none.
+    pub fn partitioned(&mut self, observed: Result<Vec<Observed>, String>) {
+        match observed {
+            Ok(observed) => {
+                for (pattern, own) in self.patterns.iter_mut().zip(observed) {
+                    let own = own.bragg.into_iter().map(|(phase, r)| BraggR {
+                        phase,
+                        percent: r.map(|r| 100.0 * r),
+                    });
+                    pattern.bragg_r = own.collect();
+                }
+            }
+            Err(reason) => self.remark(&format!("no Bragg R: {reason}")),
+        }
+    }
+
+    pub fn remark(&mut self, text: &str) {
+        self.note = Some(match self.note.take() {
+            Some(note) => format!("{note}; {text}"),
+            None => text.into(),
+        });
     }
 }
 
@@ -318,7 +402,7 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
         text += "No problem found\n";
     }
     for problem in &judged.problems {
-        let _ = writeln!(text, "PROBLEM: {problem}");
+        let _ = writeln!(text, "PROBLEM: {}", problem.text);
     }
     for note in &judged.notes {
         let _ = writeln!(text, "Note: {note}");
@@ -346,6 +430,12 @@ pub fn text(judged: &Judged, params: &Params, history: &[String]) -> String {
                 fraction.phase,
                 with_esd(fraction.percent, fraction.esd)
             );
+        }
+        for own in &pattern.bragg_r {
+            if let Some(percent) = own.percent {
+                let (name, phase) = (&pattern.name, &own.phase);
+                let _ = writeln!(text, "{name}: Bragg R of {phase} {percent:.3}%");
+            }
         }
     }
     if !judged.worst_regions.is_empty() {
@@ -434,7 +524,7 @@ mod tests {
         let found = problems(&report, &empty());
         assert_eq!(found.len(), expected.len(), "{found:?}");
         for (found, expected) in found.iter().zip(expected) {
-            assert!(found.starts_with(expected), "{found}");
+            assert!(found.text.starts_with(expected), "{found:?}");
         }
         let judged = Judged::new(&report, &empty(), Vec::new());
         let json = serde_json::to_string(&judged).unwrap();

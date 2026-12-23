@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hrpd_engine::{Body, Found as Measured, Magnetic, Params, Phase, Radiation, Site};
+use hrpd_project::bragg::partition;
 use hrpd_project::{
     Author, Command, End, FileEnd, JobStatus, Kind, Method, Origin, Project, ProjectError, Reply,
     Report, Snapshot, mirror, moments,
@@ -25,7 +26,8 @@ use crate::modulated;
 use crate::restraints;
 use crate::result::text;
 pub use crate::result::{
-    Factors, Grade, Judged, PatternResult, Refined, counted, number, parse_value, problems, state,
+    Factors, Grade, Judged, PatternResult, Problem, Refined, counted, number, parse_value,
+    problems, state,
 };
 use crate::search;
 pub use hrpd_project::axis::{Axis, Places};
@@ -416,6 +418,13 @@ pub fn of_job(status: &JobStatus) -> Result<Found, String> {
             judged.revision = committed.as_ref().map(|snapshot| snapshot.revision);
             judged.method = Some(status.method);
             judged.look_at(&curves);
+            let experiment = &status.snapshot.experiment;
+            judged.partitioned(partition(
+                experiment,
+                &outcome.params,
+                status.method,
+                Some(outcome),
+            ));
             Ok(Found {
                 judged,
                 snapshot: Arc::clone(committed.as_ref().unwrap_or(&status.snapshot)),
@@ -541,13 +550,22 @@ pub fn found(project: &Project, job: Option<u64>, revision: Option<u64>) -> Resu
         }
         let curves = curves(project, snapshot);
         if let Err(reason) = &curves {
-            judged.note = Some(match judged.note.take() {
-                Some(note) => format!("{note}; no regions: {reason}"),
-                None => format!("no regions: {reason}"),
-            });
+            judged.remark(&format!("no regions: {reason}"));
         }
         let curves = curves.unwrap_or_default();
         judged.look_at(&curves);
+        let made = project.refinement_of(snapshot.revision);
+        let made = made.map(|job| job.status().end);
+        let outcome = match &made {
+            Some(Some(End::Refined { outcome, .. })) => Some(&**outcome),
+            _ => None,
+        };
+        judged.partitioned(partition(
+            &snapshot.experiment,
+            &snapshot.params,
+            *method,
+            outcome,
+        ));
         return Ok(Found {
             judged,
             snapshot: Arc::new(snapshot.clone()),
@@ -656,7 +674,9 @@ pub fn progress(status: &JobStatus, first: Option<usize>) -> Value {
                     "values": judged.values,
                 })
             }
-            Err(reason) => json!({ "file": file.item.path, "end": end, "problems": [reason] }),
+            Err(reason) => {
+                json!({ "file": file.item.path, "end": end, "problems": [{ "text": reason }] })
+            }
         };
         if let Some(frame) = file.item.frame {
             own["frame"] = json!(frame);

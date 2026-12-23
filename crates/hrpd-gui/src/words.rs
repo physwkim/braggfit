@@ -71,6 +71,13 @@ pub static RP: About = about(
     "가중치 없이 구한 곡선 전체의 불일치도입니다.",
     &["rp", "profile r"],
 );
+pub static BRAGG_R: About = about(
+    "Misfit of the intensities of the reflections of a phase, without weights. The data are shared \
+     among overlapping lines as the model has them, which favours the model.",
+    "상의 반사 세기만 비교한 불일치도로, 가중치가 없습니다. 겹친 선은 모델의 비율대로 데이터를 나누므로 \
+     모델에 유리하게 나옵니다.",
+    &["bragg r", "r_bragg", "rb"],
+);
 pub static REXP: About = about(
     "What Rwp would be if only the counting noise were left.",
     "계수 잡음만 남았을 때의 Rwp입니다. 이보다 더 잘 맞을 수는 없습니다.",

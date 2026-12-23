@@ -1112,6 +1112,82 @@ pub fn refine_wave(
     }
 }
 
+/// The wave vectors of a phase whose intensities are extracted; empty without any.
+pub fn satellites(
+    setting: &Setting,
+    member: &Member,
+    group: &SpaceGroup,
+    links: &mut Links,
+    log: &mut Log,
+) -> Option<String> {
+    let Member { phase, name, .. } = member;
+    let line = phase.control.line;
+    if phase.waves.is_empty() {
+        return Some(String::new());
+    }
+    if !setting.is_neutron() {
+        let reason = "satellites whose intensities are extracted, in a pattern of X-rays";
+        log.fatal(line, "Nvk", reason);
+        return None;
+    }
+    if let Some(superspace) = &phase.superspace {
+        if let Some(other) = superspace.harmonics.iter().find(|n| n.item.abs() != 1) {
+            let reason = "harmonics of a phase whose intensities are extracted";
+            log.fatal(other.line, "Q_coeff", reason);
+            return None;
+        }
+        let reason = "satellites that the superspace group leaves out are extracted too";
+        log.note(phase.space_group.line, "superspace group", reason);
+    }
+    let control = &member.contribution.control;
+    let has_main = match control.item.irf {
+        0 => true,
+        // The program leaves the main reflections out of a space group alone.
+        -1 => phase.superspace.is_some(),
+        irf => {
+            let list = setting.input.intensities.get(&member.number);
+            let Some(has_main) = list.and_then(|text| lists_main_reflections(text)) else {
+                let reason = format!(
+                    "{irf}: the file of the reflections is missing, and it alone says whether \
+                     the main ones are among them"
+                );
+                log.fatal(control.line, "Irf", reason);
+                return None;
+            };
+            has_main
+        }
+    };
+    let mut lattice = vec![[0.0; 3]];
+    lattice.extend(centring_vectors(group));
+    let (own, _) = waves(phase, &lattice);
+    for (i, wave) in own.iter().enumerate() {
+        refine_wave(name, i, wave, false, links, log);
+    }
+    let vectors: Vec<[f64; 3]> = (own.iter())
+        .map(|w| w.k.map(|v| v.item.value.get()))
+        .collect();
+    Some(format!(
+        "\n[phase.magnetic]\nnuclear = {has_main}\nwaves = {vectors:?}\nmoments = {{ atoms = [] }}\n"
+    ))
+}
+
+/// Of a file with lines `h k l n m …`, where n is 0 for a main reflection and else the number of
+/// the wave vector.
+fn lists_main_reflections(text: &str) -> Option<bool> {
+    let mut found = None;
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let whole: Vec<i32> = (words.by_ref().take(4))
+            .map_while(|word| word.parse().ok())
+            .collect();
+        let multiplicity = words.next().and_then(|word| word.parse::<f64>().ok());
+        if let (&[_, _, _, n], Some(_)) = (whole.as_slice(), multiplicity) {
+            found = Some(found == Some(true) || n == 0);
+        }
+    }
+    found
+}
+
 /// The moments of a phase, with the atoms at `positions`.
 pub fn magnetic(
     setting: &Setting,
