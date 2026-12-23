@@ -69,8 +69,12 @@ impl Complex {
         Self { re, im }
     }
 
+    fn square(self) -> f64 {
+        self.re * self.re + self.im * self.im
+    }
+
     fn inverse(self) -> Self {
-        let square = self.re * self.re + self.im * self.im;
+        let square = self.square();
         Self::new(self.re / square, -self.im / square)
     }
 
@@ -113,7 +117,7 @@ fn scaled_e1(z: Complex) -> Complex {
             let n = f64::from(n);
             power = power.times(z).scaled(-1.0 / n);
             sum = sum.plus(power.scaled(1.0 / n));
-            if n > size && power.re.hypot(power.im) < 1.0e-17 * n * sum.re.hypot(sum.im) {
+            if n > size && power.square() < 1.0e-34 * n * n * sum.square() {
                 break;
             }
         }
