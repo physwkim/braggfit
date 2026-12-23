@@ -1269,16 +1269,21 @@ fn through_points(
     log: &mut Log,
 ) -> String {
     let line = given.line();
-    let ordered = |w: &[Point]| w[0].two_theta.get() < w[1].two_theta.get();
-    if points.len() < 2 || !points.windows(2).all(ordered) {
-        log.fatal(line, "background", "its points are not in order");
+    let mut knots: Vec<(f64, Param)> = Vec::new();
+    for point in points {
+        let at = point.two_theta.get();
+        if knots.last().is_some_and(|last| last.0 >= at) {
+            let reason = format!("the point at {at} is not beyond the one before it");
+            log.drop(line, "background", reason);
+        } else {
+            knots.push((at, point.value));
+        }
+    }
+    if knots.len() < 2 {
+        log.fatal(line, "background", "it needs two points in order");
         return String::new();
     }
     let is_spline = matches!(given, Background::Spline(_));
-    let mut knots: Vec<(f64, Param)> = points
-        .iter()
-        .map(|p| (p.two_theta.get(), p.value))
-        .collect();
     let (first, last) = (knots[0], knots[knots.len() - 1]);
     let (before, after) = (range[0] < first.0, range[1] > last.0);
     if is_spline && (before || after) {

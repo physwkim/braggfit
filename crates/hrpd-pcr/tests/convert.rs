@@ -448,6 +448,20 @@ fn polarization_and_wavelengths_in_the_scale() {
 }
 
 /// The fixture with this kind of background and these rows of it.
+/// The program passes over such a point, except from the one before it to the one after.
+#[test]
+fn a_point_of_the_background_out_of_order_is_left_out() {
+    let last = "      100.0000        75.0000";
+    let text = with(
+        SINGLE,
+        last,
+        &format!("       30.0000        50.0000\n{last}"),
+    );
+    let text = with(&text, "2   4   1   1   1", "2   5   1   1   1");
+    assert!(refusal(&text).contains("is not beyond the one before it"));
+    assert_eq!(dropping(&text).points(), project(SINGLE).points());
+}
+
 fn background(kind: &str, rows: &str) -> Project {
     project(&with_background(kind, rows))
 }
