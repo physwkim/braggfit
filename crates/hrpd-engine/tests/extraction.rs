@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Control, Extracted, Extraction, Held, Line, Magnetic, Moments, Outcome, Overlap, Params, Part,
-    Phase, Radiation, Sampling, Setup, State, Status, Weighting, area_squares, calculate_extracted,
-    initial_parameters, lebail, read_held, rietveld,
+    Control, Extracted, Extraction, Held, HklFactor, HklFactors, Line, Magnetic, Moments, Outcome,
+    Overlap, Params, Part, Phase, Radiation, Sampling, Setup, State, Status, Weighting,
+    area_squares, calculate_extracted, initial_parameters, lebail, read_held, rietveld,
 };
 use hrpd_io::Pattern;
 
@@ -369,5 +369,25 @@ fn the_squares_of_the_areas_are_those_of_the_profile() {
             .map(|(y, c)| (y - c).powi(2) / y)
             .sum();
         assert!((form / direct - 1.0).abs() < 1.0e-6, "{form} {direct}");
+    }
+}
+
+#[test]
+fn a_reflection_that_a_factor_takes_away_is_not_extracted() {
+    let (mut setup, start, mut truth) = made(0.8, false);
+    let gone = truth[2].hkl;
+    truth[2].area = 0.0;
+    let y = calculate_extracted(&setup, &start, &[truth.clone()]).unwrap();
+    Arc::make_mut(&mut setup.data).intensity = y.into_iter().next().unwrap().calculated;
+    let factors = [HklFactor {
+        hkl: gone,
+        value: 0.0,
+    }];
+    let known = HklFactors::new(0, &setup.phases[0], &factors).unwrap();
+    setup.terms.push(Arc::new(known));
+    let found = fit(&setup, &start).patterns.remove(0).extracted;
+    for (one, truth) in found.iter().zip(&truth) {
+        assert_eq!(one.held, one.hkl == gone, "{one:?}");
+        assert!((one.area - truth.area).abs() < 0.1, "{one:?}");
     }
 }

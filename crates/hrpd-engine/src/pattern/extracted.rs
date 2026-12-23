@@ -205,6 +205,9 @@ fn steps(x: &[f64]) -> impl Iterator<Item = f64> {
     })
 }
 
+/// A term that takes a reflection away gives it a factor just above zero.
+const NO_FACTOR: f64 = 1.0e-100;
+
 impl Model<'_> {
     /// What a reflection has of `net`, in units of its intensity: every point divided in
     /// proportion to the `calculated` contributions. `None` without a point.
@@ -452,10 +455,7 @@ impl Model<'_> {
             warnings: Vec::new(),
         };
         let phases = self.phases.iter().zip(&self.setup.phases);
-        if !phases
-            .clone()
-            .any(|(own, phase)| own.extracted && !phase.extraction.is_whole())
-        {
+        if !self.phases.iter().any(|own| own.extracted) {
             return Ok(division);
         }
         let mut placed: Vec<Vec<(usize, usize, Extracted)>> = vec![Vec::new(); self.phases.len()];
@@ -479,6 +479,12 @@ impl Model<'_> {
                 let main = !kind.magnetic && kind.satellite.is_none();
                 if !inside || asked.only.is_some_and(|only| (only == Part::Main) != main) {
                     division.held[numbers.start + r] = Some(0.0);
+                }
+            }
+            // Nothing of these is in the pattern, whatever area they have.
+            for (number, _, one) in placed {
+                if one.factor < NO_FACTOR {
+                    division.held[*number] = Some(0.0);
                 }
             }
             let absent = self.hold(p, params, &asked.held, &mut division.held[numbers.clone()])?;
