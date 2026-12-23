@@ -4081,8 +4081,8 @@ fn every_command_has_a_tool() {
         ("show", "list_parameters", json!({ "revision": 0 })),
         ("history", "list_snapshots", json!({})),
         ("geometry", "geometry", json!({})),
-        ("reflections", "reflections", json!({})),
-        ("density", "density", json!({})),
+        ("reflections", "reflections", json!({ "pattern": "first" })),
+        ("density", "density", json!({ "pattern": "first" })),
         ("calculate", "plot", json!({ "pattern": "second" })),
         ("save", "export", saved),
     ] {
