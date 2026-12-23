@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Covariance, EnergyDispersive, Experiment, Extracted, Fitted, Fraction, Member, Observed,
-    Outcome, Params, RFactors, Radiation, Sampling, Setup, State, Status, TimeOfFlight, Value,
+    Covariance, EnergyDispersive, Experiment, Fitted, Fraction, Member, Observed, Outcome, Params,
+    RFactors, Radiation, Sampling, Setup, State, Status, TimeOfFlight, Value,
 };
 use hrpd_io::Pattern;
 
 use crate::axis::Axis;
+use crate::bragg::{areas, partition};
 use crate::guard::guarded;
 use crate::nexus::{Data, Group};
 use crate::{Method, Origin, PatternReport, Report, Snapshot, mirror, units};
@@ -64,18 +65,11 @@ pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Grou
             }
         },
     };
-    let observed = match every().all(|phase| phase.lebail) || (extracts && outcome.is_none()) {
+    let observed = match extracts && outcome.is_none() {
         true => None,
-        false => {
-            let areas = areas(outcome, |_| true);
-            let observed = guarded::<_, String>(|| {
-                hrpd_engine::observed_intensities(experiment, &snapshot.params, &areas)
-                    .map_err(|error| error.to_string())
-            });
-            observed
-                .map_err(|reason| notes.push(format!("No reflections: {reason}")))
-                .ok()
-        }
+        false => partition(experiment, &snapshot.params, Method::Rietveld, outcome)
+            .map_err(|reason| notes.push(format!("No reflections: {reason}")))
+            .ok(),
     };
     let report = match &snapshot.origin {
         Origin::Refined { report, .. } => Some(report),
@@ -123,16 +117,6 @@ pub(crate) fn groups(snapshot: &Snapshot, outcome: Option<&Outcome>) -> Vec<Grou
 }
 
 const REFINEMENT: &str = "refinement";
-
-/// The intensities that a fit took from the data, by pattern.
-fn areas(fit: Option<&Outcome>, of: impl Fn(&str) -> bool) -> Vec<Vec<Extracted>> {
-    let patterns = fit.into_iter().flat_map(|fit| &fit.patterns);
-    let own = patterns.map(|fitted| {
-        let own = fitted.extracted.iter().filter(|r| of(&r.phase));
-        own.cloned().collect()
-    });
-    own.collect()
-}
 
 fn calculated(
     experiment: &Experiment,

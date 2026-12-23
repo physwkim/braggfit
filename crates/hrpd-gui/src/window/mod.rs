@@ -23,7 +23,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use egui::{
-    Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, Ui, ViewportCommand,
+    Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, Ui,
+    ViewportCommand,
 };
 use hrpd_engine::{Amount, EnergyDispersive, ListFile, State, TimeOfFlight};
 use hrpd_mcp::Reader;
@@ -941,16 +942,22 @@ impl App {
                     .on_hover_text(words::CHI2.text(language));
             }
         });
+        let mut wanted = None;
         if self.problems {
             if let Some(texts) = self.settings.notation.texts() {
                 ui.label(colored(texts, colors.muted));
             }
             for problem in &judged.problems {
-                ui.label(format!("• {problem}"));
+                let text = RichText::new(format!("• {}", problem.text));
+                let there = result::leading(ui, view, self.settings.notation, problem, text);
+                wanted = there.or(wanted);
             }
             for note in &judged.notes {
                 ui.label(colored(format!("• {note}"), colors.muted));
             }
+        }
+        if let Some(target) = wanted {
+            self.go_to(ui.ctx(), view, &target, 0.0);
         }
     }
 
@@ -1370,11 +1377,8 @@ impl App {
         match self.drawer {
             Drawer::Result => {
                 let wanted = result::show(ui, &desk, shown.map(|shown| &**shown));
-                if let Some((pattern, from, to)) = wanted {
-                    let patterns = &view.snapshot.experiment.patterns;
-                    if let Some(index) = patterns.iter().position(|m| m.name == pattern) {
-                        self.plot.go_to(index, from, to);
-                    }
+                if let Some(target) = wanted {
+                    self.go_to(ui.ctx(), view, &target, 0.0);
                 }
             }
             Drawer::History => self.history.show(ui, &desk),

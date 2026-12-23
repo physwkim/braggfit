@@ -1,14 +1,16 @@
-use egui::{Grid, ScrollArea, Ui};
-use hrpd_mcp::view::Judged;
+use egui::{Grid, Label, RichText, ScrollArea, Ui};
+use hrpd_mcp::view::{Judged, PatternResult, Problem};
+use hrpd_project::axis::Axis;
+use hrpd_project::beside::Target;
 
 use super::desk::{Desk, colored, fact, heading, parameter_text};
 use crate::cells;
 use crate::notation::Notation;
-use crate::session::Shown;
+use crate::session::{Shown, View};
 use crate::{summary, table, words};
 
-/// What speaks against the last refinement, then what it gave. True if a region is to be shown.
-pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(String, f64, f64)> {
+/// What speaks against the last refinement, then what it gave. Returns what is to be shown of it.
+pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<Target> {
     let judged = match shown.and_then(|shown| shown.judged.as_ref()) {
         None => {
             ui.label("Nothing was refined yet.");
@@ -20,38 +22,32 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
         }
         Some(Ok(judged)) => judged,
     };
-    let mut wanted = None;
+    let (mut named, mut region) = (None, None);
     ui.columns(3, |columns| {
         let parts: [&mut dyn FnMut(&mut Ui); 3] = [
-            &mut |ui| agreement(ui, desk, judged),
+            &mut |ui| agreement(ui, desk, judged, &mut named),
             &mut |ui| values(ui, desk, judged),
-            &mut |ui| misfit(ui, shown, judged, &mut wanted),
+            &mut |ui| {
+                for pattern in &judged.patterns {
+                    phases(ui, desk, pattern, judged.patterns.len() > 1);
+                }
+                misfit(ui, shown, judged, &mut region);
+            },
         ];
         for (index, (ui, part)) in columns.iter_mut().zip(parts).enumerate() {
             let scroll = ScrollArea::vertical().id_salt(("result", index));
             scroll.auto_shrink(false).show(ui, |ui| part(ui));
         }
     });
-    wanted
+    named.or(region)
 }
 
-fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
-    problems(ui, desk, judged);
+fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged, wanted: &mut Option<Target>) {
+    problems(ui, desk, judged, wanted);
     if let Some(note) = &judged.note {
         ui.label(colored(note, desk.colors.muted));
     }
     heading(ui, "Agreement");
-    if let Some(method) = judged.method {
-        fact(ui, desk.colors, "method", table::method(method));
-    }
-    fact(
-        ui,
-        desk.colors,
-        "iterations",
-        &judged.iterations.to_string(),
-    );
-    let snapshot = judged.revision.map_or("none".into(), |r| r.to_string());
-    fact(ui, desk.colors, "snapshot", &snapshot);
     let lists = judged
         .patterns
         .iter()
@@ -108,23 +104,62 @@ fn agreement(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
             let text = "Rwp and Rp of a list are wR(F²) and R(F²).";
             ui.label(colored(text, desk.colors.muted));
         }
-        let mixed = judged
-            .patterns
-            .iter()
-            .filter(|p| !p.weight_fractions.is_empty());
-        for pattern in mixed {
-            heading(ui, &format!("Weight fractions, {}", pattern.name));
-            for part in &pattern.weight_fractions {
-                let text = match part.esd {
+    });
+    ui.add_space(6.0);
+    if let Some(method) = judged.method {
+        fact(ui, desk.colors, "method", table::method(method));
+    }
+    fact(
+        ui,
+        desk.colors,
+        "iterations",
+        &judged.iterations.to_string(),
+    );
+    let snapshot = judged.revision.map_or("none".into(), |r| r.to_string());
+    fact(ui, desk.colors, "snapshot", &snapshot);
+}
+
+/// The Bragg R and the weight fraction of each phase that has one.
+fn phases(ui: &mut Ui, desk: &Desk<'_>, pattern: &PatternResult, several: bool) {
+    let (r, fractions) = (&pattern.bragg_r, &pattern.weight_fractions);
+    if r.is_empty() && fractions.is_empty() {
+        return;
+    }
+    match several {
+        true => heading(ui, &format!("Phases of {}", pattern.name)),
+        false => heading(ui, "Phases"),
+    }
+    let mut names: Vec<&str> = r.iter().map(|own| &*own.phase).collect();
+    for part in fractions {
+        if !names.contains(&&*part.phase) {
+            names.push(&part.phase);
+        }
+    }
+    let grid = Grid::new(("phases", &pattern.name)).striped(true);
+    grid.spacing([18.0, 4.0]).show(ui, |ui| {
+        ui.label(colored("Phase", desk.colors.muted));
+        ui.label(colored("Bragg R %", desk.colors.muted))
+            .on_hover_text(words::BRAGG_R.text(desk.language));
+        if !fractions.is_empty() {
+            ui.label(colored("weight %", desk.colors.muted));
+        }
+        ui.end_row();
+        for name in names {
+            ui.label(name);
+            let own = r.iter().find(|own| own.phase == name);
+            let percent = own.and_then(|own| own.percent);
+            ui.label(percent.map_or("–".into(), |percent| format!("{percent:.2}")));
+            if let Some(part) = fractions.iter().find(|part| part.phase == name) {
+                ui.label(match part.esd {
                     Some(_) => format!(
-                        "{} ± {} %",
+                        "{} ± {}",
                         cells::value(part.percent, part.esd),
                         cells::uncertainty(part.esd)
                     ),
-                    None => format!("{} %", cells::number(part.percent)),
-                };
-                fact(ui, desk.colors, &part.phase, &text);
+                    None => cells::number(part.percent),
+                });
             }
+            ui.end_row();
         }
     });
 }
@@ -157,20 +192,15 @@ fn values(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
                     None => String::new(),
                 });
                 if !value.held_by.is_empty() {
-                    let held = format!("held by {}", value.held_by.join("; "));
-                    ui.label(colored(held, desk.colors.warning));
+                    ui.label(colored("⚠ held", desk.colors.warning))
+                        .on_hover_text(format!("by {}", value.held_by.join("; ")));
                 }
                 ui.end_row();
             }
         });
 }
 
-fn misfit(
-    ui: &mut Ui,
-    shown: Option<&Shown>,
-    judged: &Judged,
-    wanted: &mut Option<(String, f64, f64)>,
-) {
+fn misfit(ui: &mut Ui, shown: Option<&Shown>, judged: &Judged, wanted: &mut Option<Target>) {
     let restrained = shown.and_then(|shown| shown.snapshot.fit.as_ref());
     let restrained = restrained.map_or(&[][..], |fit| &fit.restraints);
     if !restrained.is_empty() {
@@ -194,7 +224,10 @@ fn misfit(
                 None => region.axis.range(ends),
             };
             if ui.link(text).on_hover_text("Show it").clicked() {
-                *wanted = Some((region.pattern.clone(), region.from, region.to));
+                *wanted = Some(Target::Range {
+                    pattern: region.pattern.clone(),
+                    range: [region.from, region.to],
+                });
             }
             let share = 100.0 * region.share_of_misfit;
             let worst = region.worst;
@@ -203,7 +236,7 @@ fn misfit(
     }
 }
 
-fn problems(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
+fn problems(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged, wanted: &mut Option<Target>) {
     let verdict = &judged.verdict;
     ui.label(colored(
         &verdict.text,
@@ -215,7 +248,9 @@ fn problems(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
             ui.label(colored(texts, desk.colors.muted));
         }
         for problem in &judged.problems {
-            ui.label(colored(format!("⚠ {problem}"), desk.colors.critical));
+            let text = colored(format!("⚠ {}", problem.text), desk.colors.critical);
+            let there = leading(ui, desk.view, desk.notation, problem, text);
+            *wanted = there.or(wanted.take());
         }
     }
     if !judged.notes.is_empty() {
@@ -224,4 +259,43 @@ fn problems(ui: &mut Ui, desk: &Desk<'_>, judged: &Judged) {
     for note in &judged.notes {
         ui.label(note);
     }
+}
+
+/// A problem with links to what it names, as far as the project still has it.
+pub fn leading(
+    ui: &mut Ui,
+    view: &View,
+    notation: Notation,
+    problem: &Problem,
+    text: RichText,
+) -> Option<Target> {
+    let mut wanted = None;
+    ui.add(Label::new(text).wrap());
+    let experiment = &view.snapshot.experiment;
+    let place = |target: &Target| match target {
+        Target::Parameter(name) => (view.rows.iter())
+            .any(|row| row.name == *name)
+            .then(|| notation.of(experiment, name).spaced()),
+        Target::Range { pattern, range } => {
+            let mut patterns = experiment.patterns.iter();
+            let member = patterns.find(|member| member.name == *pattern)?;
+            let ends = range.map(|end| (end * 100.0).round() / 100.0);
+            Some(Axis::of(&member.setup).range(ends))
+        }
+    };
+    let places = problem
+        .show
+        .iter()
+        .filter_map(|target| Some((target, place(target)?)));
+    let places: Vec<_> = places.collect();
+    if !places.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for (target, place) in places {
+                if ui.link(format!("Show {place}")).clicked() {
+                    wanted = Some(target.clone());
+                }
+            }
+        });
+    }
+    wanted
 }

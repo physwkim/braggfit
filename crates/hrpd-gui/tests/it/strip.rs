@@ -82,11 +82,11 @@ fn problems_are_counted_and_listed_in_full() {
     let judged = shown.judged.as_ref().unwrap().as_ref().unwrap();
     assert!(!judged.problems.is_empty());
     for problem in &judged.problems {
-        assert!(!screen.sees(&format!("• {problem}")), "{problem}");
+        assert!(!screen.sees(&format!("• {}", problem.text)), "{problem:?}");
     }
     screen.click_part("problem");
     for problem in &judged.problems {
-        assert!(screen.sees(&format!("• {problem}")), "{problem}");
+        assert!(screen.sees(&format!("• {}", problem.text)), "{problem:?}");
     }
     screen.picture("strip-problems");
 }

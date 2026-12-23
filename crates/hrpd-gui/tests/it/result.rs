@@ -1,0 +1,94 @@
+//! What the part Result says of a refinement, and where it leads.
+
+use std::sync::Arc;
+
+use egui_kittest::kittest::Queryable as _;
+use hrpd_engine::{Phase, State, TermSpec};
+use hrpd_gui::window::Side;
+use hrpd_project::beside::Target;
+use hrpd_project::groups::Group;
+use hrpd_project::{Command, Method, Project};
+
+use crate::common::{cif, folder, save, setup};
+use crate::screen::{SIZES, Screen};
+
+/// Two phases, the scale of the first held below that of the data, and two shifts that the data
+/// do not tell apart.
+fn refined() -> Project {
+    let mut setup = setup(3000, 1.0);
+    (setup.phases).push(Phase::from_cif("h", &cif()).unwrap());
+    let offset = TermSpec::Offset { radius_mm: 1000.0 };
+    setup.terms = vec![offset.build(&setup.phases).unwrap()];
+    let mut truth = hrpd_engine::initial_parameters(&setup).unwrap();
+    let cell = truth["h/a"].value * 1.03;
+    for (name, value) in [
+        ("g/scale", 2.0),
+        ("h/a", cell),
+        ("pattern/background/0", 50.0),
+    ] {
+        truth.get_mut(name).unwrap().value = value;
+    }
+    let calculated = hrpd_engine::calculate(&setup, &truth).unwrap().calculated;
+    Arc::make_mut(&mut setup.data).intensity = calculated;
+    let project = Project::new(setup).unwrap();
+    for (name, value) in [("h/a", cell), ("pattern/background/0", 50.0)] {
+        let name = name.into();
+        project.execute(Command::Set { name, value }).unwrap();
+    }
+    for (name, max) in [
+        ("g/scale", Some(1.6)),
+        ("h/scale", None),
+        ("pattern/zero", None),
+        ("pattern/offset_across", None),
+    ] {
+        let (name, state) = (name.into(), State::Free { min: None, max });
+        project.execute(Command::SetState { name, state }).unwrap();
+    }
+    let method = Method::Rietveld;
+    project.execute(Command::Refine { method }).unwrap();
+    let _ = project.job().unwrap().wait();
+    project
+}
+
+#[test]
+fn a_problem_leads_to_what_it_names() {
+    let path = folder("problems").join("p.json");
+    save(&refined(), &path);
+    let mut screen = Screen::opened("problems", &path, SIZES[0]);
+    screen.drawer("Result");
+    screen.picture("result-problems");
+    let shown = screen.session().shown().unwrap();
+    let judged = shown.judged.as_ref().unwrap().as_ref().unwrap();
+    let parameter = |name: &str| Target::Parameter(name.into());
+    let expected = [
+        vec![parameter("g/scale")],
+        vec![
+            parameter("pattern/offset_across"),
+            parameter("pattern/zero"),
+        ],
+    ];
+    let show: Vec<_> = judged.problems.iter().map(|p| p.show.clone()).collect();
+    assert_eq!(show, expected);
+    let [g, h] = &judged.patterns[0].bragg_r[..] else {
+        panic!("{:?}", judged.patterns);
+    };
+    assert_eq!((&*g.phase, &*h.phase), ("g", "h"));
+    // The scale of g is held at 1.6 where the data have 2, and h takes a part where both overlap.
+    let (of_g, of_h) = (g.percent.unwrap(), h.percent.unwrap());
+    assert!((10.0..20.0).contains(&of_g) && of_h < of_g, "{of_g} {of_h}");
+    assert!(screen.sees("Bragg R %"));
+    assert!(screen.sees(&format!("{of_g:.2}")) && screen.sees(&format!("{of_h:.2}")));
+
+    screen.click("Show pattern ▸ zero");
+    assert_eq!(screen.harness.state().side, Side::Step(Group::Zero));
+    screen.settle();
+    screen.picture("result-problem-shown");
+    screen.click("Show g ▸ scale");
+    assert_eq!(screen.harness.state().side, Side::Step(Group::Scale));
+    // The same from the list below the verdict.
+    screen.click_part("problems ▸");
+    assert_eq!(
+        screen.harness.query_all_by_label("Show g ▸ scale").count(),
+        2
+    );
+}

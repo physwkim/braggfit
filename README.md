@@ -323,6 +323,10 @@ The free ion has g·J for 4f and 5f and 2S for 3d by Hund's rules, with the elem
 form factor is of, or else those in the CIF; without a charge, or for another ion, nothing is compared. The files of a
 sequence do not have these checks.
 
+Result and `get_result` also have the Bragg R of each phase, the unweighted misfit of its reflection intensities where the
+data of overlapping lines are shared as the model has them; there is none for Le Bail. A problem leads to what it names:
+"Show" in the window opens the step of that parameter, and over MCP `show` holds it in the form that `point_at` takes.
+
 - For moments in a phase of their own (`nuclear = false`), tie cell and scale to the nuclear phase; with a cell n times as
   large, its scale is that of the nuclear phase / n². Such a phase has no weight fraction and is not in X-ray patterns.
 - Of an incommensurate wave the data do not determine the common phase angle: fix one component, such as `my` for a helix

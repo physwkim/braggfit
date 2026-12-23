@@ -30,7 +30,7 @@ pub fn rows(status: &JobStatus) -> Vec<FileRow> {
             FileEnd::Accepted(fit) => (true, Some(fit), None),
             FileEnd::Rejected(fit) => {
                 let problems = view::problems(&fit.report, &status.snapshot.experiment);
-                let first = problems.into_iter().next();
+                let first = problems.into_iter().next().map(|problem| problem.text);
                 (false, Some(fit), Some(first.unwrap_or("rejected".into())))
             }
             FileEnd::Failed(reason) => (false, None, Some(reason.clone())),
