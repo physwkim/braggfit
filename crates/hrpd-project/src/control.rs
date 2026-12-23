@@ -254,7 +254,8 @@ fn input(pcr: &Pcr, index: usize, control: &Path, data: Option<&Path>) -> Result
     let stem = control.file_stem().unwrap_or_default().to_string_lossy();
     for number in 1..=pcr.phases.len() {
         let names = [stem.as_ref(), "hkl", "HKL"];
-        let paths = names.map(|name| control.with_file_name(format!("{name}{number}.hkl")));
+        let kind = if pattern.list.is_some() { "int" } else { "hkl" };
+        let paths = names.map(|name| control.with_file_name(format!("{name}{number}.{kind}")));
         if let Some(path) = first(&paths) {
             input.intensities.insert(number, read(&path)?);
         }

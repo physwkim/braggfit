@@ -5,8 +5,10 @@ mod background;
 mod bns;
 mod commands;
 mod cone;
+mod density;
 mod energy;
 mod flight;
+mod flipping;
 mod images;
 mod links;
 mod list;
@@ -79,7 +81,8 @@ pub struct Input {
     /// The measured background, which has the name of the control file or the data, with `.bac`.
     pub background: Option<Data>,
     /// Text of the intensities of a phase, by its number from 1: the file has the name of the
-    /// control file with this number, or `hkl` with it, and the extension `.hkl`.
+    /// control file with this number, or `hkl` with it, and the extension `.hkl`. For a list of
+    /// several phases that is not one file, the list of each, with the extension `.int`.
     pub intensities: BTreeMap<usize, String>,
     /// Text of the table of magnetic form factors that `scripts/fetch-magnetic-form-factors.sh`
     /// makes, for phases with moments.
@@ -289,7 +292,7 @@ impl Setting<'_> {
 
     fn wavelength(&self) -> Option<f64> {
         match self.pattern.list {
-            Some(_) => list::wavelength(self.input.list.as_ref()?),
+            Some(_) => list::wavelength(self.input),
             None => Some(self.pattern.optics.item.lambda1.get()),
         }
     }
@@ -1949,6 +1952,15 @@ fn squared(cell: UnitCell) -> UnitCell {
     }
 }
 
+/// By how much a structure factor exceeds that over the operations without centring and inversion,
+/// which the program has in some places.
+fn repeats(group: &SpaceGroup) -> f64 {
+    let turned = group
+        .rotations()
+        .contains(&[[-1, 0, 0], [0, -1, 0], [0, 0, -1]]);
+    ((1 + centring_vectors(group).len()) * if turned { 2 } else { 1 }) as f64
+}
+
 struct Structure {
     toml: String,
     cif: String,
@@ -2229,12 +2241,8 @@ fn structure(
             // As observed: the polarisation is in them.
             1.0 / polarized
         } else {
-            let turned = group
-                .rotations()
-                .contains(&[[-1, 0, 0], [0, -1, 0], [0, 0, -1]]);
-            let parts = (1 + centring_vectors(group).len()) * if turned { 2 } else { 1 };
             let unit = if setting.is_neutron() { 100.0 } else { 1.0 };
-            unit / (parts * parts) as f64
+            unit / repeats(group).powi(2)
         };
     } else if lebail {
         magnetic = satellites(setting, member, group, links, log)?;
@@ -2254,6 +2262,9 @@ fn structure(
             links,
             log,
         )?;
+        if phase.atoms.iter().any(|atom| atom.density.is_some()) {
+            intensity /= repeats(group).powi(2);
+        }
     }
     let mut structure = Structure {
         toml,

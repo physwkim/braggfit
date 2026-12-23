@@ -4,10 +4,11 @@ use std::fmt::Write;
 
 use hrpd_io::{Intensities, IntensityFormat};
 
+use super::flipping::Flipping;
 use super::links::{Links, Unit};
-use super::{Log, Member, Setting, is_active};
+use super::{Input, Log, Member, Setting, is_active};
 use crate::model::{List, ListScale, Param};
-use crate::text::{At, Number};
+use crate::text::At;
 
 const FILE: &str = "list.int";
 /// The program has neutron lengths in 10⁻¹² cm and the engine in fm.
@@ -18,8 +19,9 @@ const POWDER: f64 = 0.5;
 /// A list as the engine takes it.
 pub struct Given {
     is_powder: bool,
-    /// How many scales its reflections use.
-    domains: usize,
+    is_flipping: bool,
+    /// How many scales the reflections of each phase use.
+    domains: Vec<usize>,
 }
 
 /// `[data]` and `[instrument]`. With them comes by how much the program's intensities exceed ours
@@ -31,31 +33,334 @@ pub fn tables(
     log: &mut Log,
 ) -> Option<(String, Given, f64)> {
     let control = &setting.pattern.control;
-    let [member] = &setting.phases[..] else {
-        let reason = "2: a list that names the phase and the domain of each reflection";
-        log.fatal(control.line, "Int", reason);
-        return None;
-    };
-    let kind = member.contribution.control;
-    if kind.item.irf.abs() != 4 {
-        let reason = format!("{}: a list of one phase needs 4 or -4", kind.item.irf);
-        log.fatal(kind.line, "Irf", reason);
-        return None;
-    }
-    if matches!(member.phase.control.item.jbt, 2 | 3 | -3) {
+    let member = setting.phases.first()?;
+    if let Some(other) =
+        (setting.phases.iter()).find(|m| matches!(m.phase.control.item.jbt, 2 | 3 | -3))
+    {
         let reason = "integrated intensities without a structure";
-        log.fatal(member.phase.control.line, "Jbt", reason);
+        log.fatal(other.phase.control.line, "Jbt", reason);
         return None;
     }
-    let Some(text) = &setting.input.list else {
-        log.fatal(control.line, "data", "the list of intensities is missing");
+    let kind = member.contribution.control;
+    let read = match &setting.input.list {
+        Some(text) if is_mixed(text) => mixed_read(setting, text, log)?,
+        _ if setting.phases.len() > 1 => {
+            let text = joined(setting, log)?;
+            mixed_read(setting, &text, log)?
+        }
+        None => {
+            log.fatal(control.line, "data", "the list of intensities is missing");
+            return None;
+        }
+        Some(_) if kind.item.irf.abs() != 4 => {
+            let reason = format!("{}: a list of one phase needs 4 or -4", kind.item.irf);
+            log.fatal(kind.line, "Irf", reason);
+            return None;
+        }
+        Some(text) => match Flipping::read(text) {
+            Some(ratios) => ratios_read(setting, member, &ratios, log)?,
+            None => intensities_read(setting, member, text, log)?,
+        },
+    };
+    let Read {
+        text,
+        is_powder,
+        is_flipping,
+        domains,
+        format,
+        polarized,
+    } = read;
+
+    let name = setting.file(FILE);
+    let mut toml = format!("[{}]\nfile = \"{name}\"\n", setting.table("data"));
+    if let Some(weighting) = weighting(control.at(control.item.iwg), list, log) {
+        writeln!(toml, "weighting = {weighting}").ok()?;
+    }
+    let table = setting.table("data.intensities");
+    write!(toml, "\n[{table}]\n{format}").ok()?;
+    if setting.scope.is_some() && !is_mixed(&text) {
+        writeln!(toml, "phase = \"{}\"", member.name).ok()?;
+    }
+    if kind.item.irf < 0 {
+        let unit = if setting.is_neutron() { 10.0 } else { 1.0 };
+        writeln!(toml, "partial = {unit:?}").ok()?;
+    }
+    let mut scales = setting
+        .phases
+        .iter()
+        .filter_map(|m| m.contribution.list.as_ref());
+    if scales.any(|scale| has_half(scale, is_powder || is_flipping)) {
+        toml.push_str("half_wavelength = true\n");
+    }
+    let least = member.contribution.orientation.item.rmu_b;
+    if least.get() != 0.0 {
+        writeln!(toml, "min_over_sigma = {:?}", least.get()).ok()?;
+    }
+    for own in setting.phases.iter().map(|m| m.contribution.orientation) {
+        if own.item.rmu_b != least {
+            let reason = "another limit of the intensities than that of the first phase";
+            log.drop(own.line, "RMub", reason);
+        }
+        let weight = own.item.rmu_a.get();
+        if weight != 0.0 && weight != 1.0 {
+            let reason = format!("{weight}: a weight of this phase alone");
+            log.drop(own.line, "RMua", reason);
+        }
+        if own.item.rmu_c.get() > 0.9 {
+            let reason = "weights divided by χ²";
+            match setting.scope {
+                Some(_) => log.drop(own.line, "RMuc", reason),
+                None => log.note(own.line, "RMuc", format!("{reason}; it moves no value")),
+            }
+        }
+    }
+    if setting.pattern.control.item.ste > 1 {
+        log.drop(control.line, "Ste", "only some of the list");
+    }
+    write!(toml, "\n[{}]\n", setting.table("instrument")).ok()?;
+    if is_flipping {
+        writeln!(toml, "wavelength = {:?}", setting.wavelength()?).ok()?;
+    }
+    let intensity = if setting.is_neutron() {
+        toml.push_str("radiation = \"neutron\"\n");
+        NEUTRON
+    } else {
+        1.0
+    };
+    let intensity = if is_powder {
+        POWDER * polarized * intensity
+    } else {
+        intensity
+    };
+    if setting.scope.is_none() {
+        toml.push_str("\n[model]\n");
+    }
+    let search = setting.pcr.control.item.cry;
+    if search > 1 {
+        let reason = format!(
+            "{search}: a search; the project starts a refinement from the values of the file"
+        );
+        log.note(setting.pcr.control.line, "Cry", reason);
+    }
+    files.push((name, text));
+    let given = Given {
+        is_powder,
+        is_flipping,
+        domains,
+    };
+    Some((toml, given, intensity))
+}
+
+/// A list as the project has it.
+struct Read {
+    text: String,
+    is_powder: bool,
+    is_flipping: bool,
+    domains: Vec<usize>,
+    /// The lines that say how it is written.
+    format: String,
+    /// By how much the program's polarization exceeds ours.
+    polarized: f64,
+}
+
+/// Whether every reflection of the list names its phase and domain.
+fn is_mixed(text: &str) -> bool {
+    let second = text.lines().nth(1).unwrap_or_default();
+    let word = second.split_whitespace().next().unwrap_or_default();
+    word.eq_ignore_ascii_case("dim")
+}
+
+fn mixed_read(setting: &Setting, text: &str, log: &mut Log) -> Option<Read> {
+    let line = setting.pattern.control.line;
+    // The lists it is made of may keep their last lines, which are the direct beam.
+    let is_beam = |line: &str| line.split_whitespace().take(3).all(|index| index == "0");
+    let mut kept = String::new();
+    for (i, line) in text.lines().enumerate() {
+        if i < 4 || !is_beam(line) || line.trim().is_empty() {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    let text = kept;
+    let (text, unknown) = with_uncertainties(&text).unwrap_or((text, 0));
+    if unknown > 0 {
+        let reason =
+            format!("{unknown} with an uncertainty of zero, for which the program takes 2");
+        log.note(line, "data", reason);
+    }
+    let read = match Intensities::parse(&text, IntensityFormat::Fullprof) {
+        Ok(read) => read,
+        Err(error) => {
+            log.fatal(line, "data", format!("the list of intensities: {error}"));
+            return None;
+        }
+    };
+    let count = setting.phases.len();
+    if count != setting.pcr.phases.len() {
+        let reason = "a list of several phases, one of which is not in this pattern";
+        log.fatal(line, "data", reason);
+        return None;
+    }
+    let mut domains = vec![1; count];
+    for own in read.observations.iter().flat_map(|own| &own.reflections) {
+        let phase = own.phase.unwrap_or(0);
+        let Some(most) = domains.get_mut(phase) else {
+            let reason = format!("the list has a phase {} and the file {count}", phase + 1);
+            log.fatal(line, "data", reason);
+            return None;
+        };
+        *most = (*most).max(own.domain + 1);
+    }
+    Some(Read {
+        text,
+        is_powder: false,
+        is_flipping: false,
+        domains,
+        format: "format = \"fullprof\"\n".into(),
+        polarized: 1.0,
+    })
+}
+
+/// The lists of the phases, each in its own file, as one that names the phases.
+fn joined(setting: &Setting, log: &mut Log) -> Option<String> {
+    let line = setting.pattern.control.line;
+    let mut wavelength = None;
+    let mut body = String::new();
+    for member in &setting.phases {
+        let kind = member.contribution.control;
+        let mut fatal = |item: &str, reason: String| {
+            log.fatal(kind.line, item, reason);
+            None
+        };
+        if kind.item.irf != 4 {
+            let reason = "one of several phases, each with a list of its own, needs 4";
+            return fatal("Irf", format!("{}: {reason}", kind.item.irf));
+        }
+        let Some(text) = setting.input.intensities.get(&member.number) else {
+            let reason = "the list of this phase is missing: the name of the control file with \
+                          the number of the phase, and .int";
+            return fatal("data", reason.into());
+        };
+        let text = match with_uncertainties(text) {
+            Some((text, _)) => text,
+            None => text.clone(),
+        };
+        let read = match Intensities::parse(&text, IntensityFormat::Fullprof) {
+            Ok(read) => read,
+            Err(error) => return fatal("data", format!("its list: {error}")),
+        };
+        if read.powder == Some(true) || Flipping::read(&text).is_some() {
+            let reason = "a list of powder lines or flipping ratios next to one of another phase";
+            return fatal("data", reason.into());
+        }
+        if *wavelength.get_or_insert(read.wavelength) != read.wavelength {
+            return fatal("data", "another wavelength than in the first list".into());
+        }
+        for own in &read.observations {
+            let last = own.reflections.len() - 1;
+            for (i, reflection) in own.reflections.iter().enumerate() {
+                if reflection.wave.is_some() {
+                    let reason = "propagation vectors in one of several lists";
+                    return fatal("data", reason.into());
+                }
+                let [h, k, l] = reflection.hkl;
+                let value = if i == last { own.value } else { -1.0 };
+                let (phase, domain) = (member.number, reflection.domain + 1);
+                writeln!(
+                    body,
+                    "{h:5}{k:5}{l:5}{value:16.6}{:16.6}{phase:4}{domain:4}",
+                    own.sigma
+                )
+                .ok()?;
+            }
+        }
+    }
+    let Some(wavelength) = wavelength.flatten() else {
+        log.fatal(line, "data", "the lists have no wavelength");
         return None;
     };
+    let head = "Lists of several phases\ndim 3\n(3i5,2f16.6,2i4)\nlambda";
+    Some(format!("{head} {wavelength:?}\n{body}"))
+}
+
+fn ratios_read(
+    setting: &Setting,
+    member: &Member,
+    ratios: &Flipping,
+    log: &mut Log,
+) -> Option<Read> {
+    let control = &setting.pattern.control;
+    let mut fatal = |line, item: &str, reason: &str| {
+        log.fatal(line, item, reason);
+        None
+    };
+    if !setting.is_neutron() {
+        return fatal(control.line, "Job", "flipping ratios of X-rays");
+    }
+    if member.contribution.control.item.irf < 0 {
+        let line = member.contribution.control.line;
+        return fatal(
+            line,
+            "Irf",
+            "-4: partial structure factors with flipping ratios",
+        );
+    }
+    let mut atoms = member.phase.atoms.iter();
+    if let Some(atom) =
+        atoms.find(|atom| (atom.moment.as_ref()).is_some_and(|own| !own.values.is_empty()))
+    {
+        let reason = "flipping ratios of a moment that is not a density along the field";
+        return fatal(atom.numbers.line, &atom.label, reason);
+    }
+    let [up, down] = ratios.polarizations;
+    if !(up > 0.0 && up <= 1.0 && down > 0.0 && down <= up) {
+        let reason = format!("polarizations {up} and {down}: only 0 to 1, the second not above");
+        return fatal(control.line, "data", &reason);
+    }
+    if ratios.has_factors {
+        let reason = "nuclear structure factors in the list; the project takes those of its atoms";
+        log.drop(control.line, "data", reason);
+    }
+    let cell = member.contribution.cell.values();
+    let (field, missed) = match ratios.direction(std::array::from_fn(|i| value(cell[i]))) {
+        Ok(found) => found,
+        Err(reason) => {
+            log.fatal(control.line, "data", reason);
+            return None;
+        }
+    };
+    let reason = "the field is taken from the list, by its components along a, b and c";
+    log.note(control.line, "data", reason);
+    if missed > 0 {
+        let reason = format!(
+            "{missed} of {} reflections have another angle to the field than this direction gives; \
+             the project uses the direction",
+            ratios.reflections.len()
+        );
+        log.note(control.line, "data", reason);
+    }
+    let format = format!(
+        "format = \"columns\"\nflipping = {{ field = {field:?}, polarization = {up:?}, flipper = \
+         {:?} }}\n",
+        down / up
+    );
+    Some(Read {
+        text: ratios.columns(),
+        is_powder: false,
+        is_flipping: true,
+        domains: vec![1],
+        format,
+        polarized: 1.0,
+    })
+}
+
+fn intensities_read(setting: &Setting, member: &Member, text: &str, log: &mut Log) -> Option<Read> {
+    let control = &setting.pattern.control;
     let wave = member.phase.superspace.as_ref().and_then(|_| {
         let wave = member.phase.waves.first()?;
         Some(wave.map(|v| v.item.value.get()))
     });
-    let text = with_vectors(text, wave).unwrap_or_else(|| text.clone());
+    let text = with_vectors(text, wave).unwrap_or_else(|| text.to_owned());
     let (text, unknown) = with_uncertainties(&text).unwrap_or((text, 0));
     if unknown > 0 {
         let reason =
@@ -82,76 +387,28 @@ pub fn tables(
     }
     let all = read.observations.iter().flat_map(|own| &own.reflections);
     let domains = 1 + all.map(|own| own.domain).max().unwrap_or(0);
-
-    let name = setting.file(FILE);
-    let mut toml = format!("[{}]\nfile = \"{name}\"\n", setting.table("data"));
-    if let Some(weighting) = weighting(control.at(control.item.iwg), list, log) {
-        writeln!(toml, "weighting = {weighting}").ok()?;
-    }
-    let table = setting.table("data.intensities");
-    write!(toml, "\n[{table}]\nformat = \"fullprof\"\n").ok()?;
-    if setting.scope.is_some() {
-        writeln!(toml, "phase = \"{}\"", member.name).ok()?;
-    }
-    if kind.item.irf < 0 {
-        let unit = if setting.is_neutron() { 10.0 } else { 1.0 };
-        writeln!(toml, "partial = {unit:?}").ok()?;
-    }
-    let scale = member.contribution.list.as_ref()?;
-    if has_half(scale, is_powder) {
-        toml.push_str("half_wavelength = true\n");
-    }
-    let own = member.contribution.orientation;
-    let [weight, least, divided] =
-        [own.item.rmu_a, own.item.rmu_b, own.item.rmu_c].map(Number::get);
-    if least != 0.0 {
-        writeln!(toml, "min_over_sigma = {least:?}").ok()?;
-    }
-    if weight != 0.0 && weight != 1.0 {
-        let reason = format!("{weight}: a weight of this phase alone");
-        log.drop(own.line, "RMua", reason);
-    }
-    if divided > 0.9 {
-        let reason = "weights divided by χ²";
-        match setting.scope {
-            Some(_) => log.drop(own.line, "RMuc", reason),
-            None => log.note(own.line, "RMuc", format!("{reason}; it moves no value")),
-        }
-    }
-    if setting.pattern.control.item.ste > 1 {
-        log.drop(control.line, "Ste", "only some of the list");
-    }
-    write!(toml, "\n[{}]\n", setting.table("instrument")).ok()?;
-    let intensity = if setting.is_neutron() {
-        toml.push_str("radiation = \"neutron\"\n");
-        NEUTRON
-    } else {
-        1.0
-    };
-    let intensity = if is_powder {
-        POWDER * polarized * intensity
-    } else {
-        intensity
-    };
-    if setting.scope.is_none() {
-        toml.push_str("\n[model]\n");
-    }
-    let search = setting.pcr.control.item.cry;
-    if search > 1 {
-        let reason = format!(
-            "{search}: a search; the project starts a refinement from the values of the file"
-        );
-        log.note(setting.pcr.control.line, "Cry", reason);
-    }
-    files.push((name, text));
-    let given = Given { is_powder, domains };
-    Some((toml, given, intensity))
+    Some(Read {
+        text,
+        is_powder,
+        is_flipping: false,
+        domains: vec![domains],
+        format: "format = \"fullprof\"\n".into(),
+        polarized,
+    })
 }
 
 /// The wavelength of a list.
-pub fn wavelength(text: &str) -> Option<f64> {
-    let mut words = text.lines().nth(2)?.split_whitespace();
-    words.next()?.parse().ok()
+pub fn wavelength(input: &Input) -> Option<f64> {
+    let text = input.list.as_ref().or(input.intensities.values().next())?;
+    if is_mixed(text) {
+        return text.lines().nth(3)?.split_whitespace().nth(1)?.parse().ok();
+    }
+    let mut lines = text.lines().skip(2).filter(|line| !is_remark(line));
+    lines.next()?.split_whitespace().next()?.parse().ok()
+}
+
+fn is_remark(line: &str) -> bool {
+    line.trim_start().starts_with('!')
 }
 
 fn weighting(iwg: At<i32>, list: &List, log: &mut Log) -> Option<String> {
@@ -251,8 +508,9 @@ fn with_polarization(text: &str) -> Option<(String, f64)> {
 /// The list with a σ of 2 in place of each zero, and how many these are.
 fn with_uncertainties(text: &str) -> Option<(String, usize)> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let [value, sigma] = reals(lines.get(1)?)?;
-    let body = body(&lines)?;
+    let format = 1 + usize::from(is_mixed(text));
+    let [value, sigma] = reals(lines.get(format)?)?;
+    let body = if format == 2 { 4 } else { body(&lines)? };
     let mut count = 0;
     for line in lines.get_mut(body..)? {
         let read = |(from, width): (usize, usize)| {
@@ -339,8 +597,8 @@ fn value(param: Param) -> f64 {
     param.item.value.get()
 }
 
-fn has_half(scale: &ListScale, is_powder: bool) -> bool {
-    !is_powder
+fn has_half(scale: &ListScale, is_out: bool) -> bool {
+    !is_out
         && scale
             .half_wavelength
             .first()
@@ -359,15 +617,22 @@ pub fn scale(
     log: &mut Log,
 ) -> Option<String> {
     let own = member.contribution.list.as_ref()?;
-    domains(setting, member, own, given, intensity, links, log);
-    if let Some(half) = own
-        .half_wavelength
-        .first()
-        .copied()
-        .filter(|p| is_active(*p))
-    {
-        if given.is_powder {
-            let reason = "half the wavelength in a list of powder lines";
+    if given.is_flipping {
+        links.set(format!("{}/scale", member.name), intensity);
+    } else {
+        domains(setting, member, own, given, intensity, links, log);
+    }
+    let half = own.half_wavelength.first().copied();
+    let first = setting.phases.first()?;
+    if first.number != member.number {
+        let first = first.contribution.list.as_ref()?.half_wavelength.first();
+        if half.map(|p| p.item) != first.map(|p| p.item) {
+            let reason = "another value or codeword than that of the first phase";
+            log.drop(own.domains.values()[0].line, "x-Lambda/2", reason);
+        }
+    } else if let Some(half) = half.filter(|p| is_active(*p)) {
+        if given.is_powder || given.is_flipping {
+            let reason = "half the wavelength in a list of powder lines or flipping ratios";
             log.drop(half.line, "x-Lambda/2", reason);
         } else {
             let name = "pattern/half_wavelength";
@@ -424,10 +689,12 @@ fn domains(
     links: &mut Links,
     log: &mut Log,
 ) {
+    let place = (setting.phases.iter()).position(|other| other.number == member.number);
+    let count = place.map_or(1, |place| given.domains[place]);
     let all = own.domains.values();
-    let (used, unused) = all.split_at(given.domains.min(all.len()));
-    if given.domains > all.len() {
-        let reason = format!("the list has {} domains", given.domains);
+    let (used, unused) = all.split_at(count.min(all.len()));
+    if count > all.len() {
+        let reason = format!("the list has {count} domains");
         log.fatal(all[0].line, "Sc1", reason);
         return;
     }

@@ -229,7 +229,7 @@ fn spherical([r, theta, phi]: Vector) -> Vector {
 }
 
 /// Fractional coordinates in axes with x along a and z along c*, and back.
-fn axes([a, b, c, alpha, beta, gamma]: [f64; 6]) -> (Matrix, Matrix) {
+pub fn axes([a, b, c, alpha, beta, gamma]: [f64; 6]) -> (Matrix, Matrix) {
     let [ca, cb, cg] = [alpha, beta, gamma].map(|v: f64| v.to_radians().cos());
     let sg = gamma.to_radians().sin();
     let yz = (ca - cb * cg) / sg;

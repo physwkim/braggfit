@@ -249,13 +249,6 @@ fn the_constraints_of_annealing_are_written() {
 }
 
 #[test]
-fn multipole_atoms_are_refused() {
-    let text = with(CRYSTAL, "Ni      NI  ", "Ni      MULT");
-    let issue = Pcr::parse(&text).err().unwrap();
-    assert!(issue.to_string().contains("MULT"), "{issue}");
-}
-
-#[test]
 fn an_uncertainty_of_zero_is_two() {
     let list = with(TWINNED, "    90.0     3.0   2", "    90.0     0.0   2");
     let list = with(&list, "   -90.0     3.0", "   -90.0     0.0");
@@ -273,4 +266,96 @@ fn an_uncertainty_of_zero_is_two() {
             .iter()
             .any(|n| n.to_string().contains("1 with an uncertainty of zero"))
     );
+}
+
+/// Two phases, the second of its own domains; `irf` is that of both.
+fn two_phases(irf: i32, change: impl Fn(&str) -> String) -> String {
+    let start = CRYSTAL.find("Oxide\n").unwrap();
+    let end = CRYSTAL.find("!  2Th1").unwrap();
+    let kind = "Jbt Irf Isy Str Furth       ATZ    Nvk Npr More\n   2   0   0 0.0 0.0 1.0   0   ";
+    let first = with(
+        &CRYSTAL[start..end],
+        &format!("{kind}4"),
+        &format!("{kind}{irf}"),
+    );
+    let second = with(&first, "Oxide\n", "Film\n");
+    let second = with(&second, "31.00       41.00", "71.00       81.00");
+    let head = with(&CRYSTAL[..start], "Aut\n   1   0   1", "Aut\n   1   0   2");
+    let head = with(&head, "       6    !Number", "       8    !Number");
+    format!("{head}{first}{}{}", change(&second), &CRYSTAL[end..])
+}
+
+const MIXED: &str = "Made up\ndim 3\n(3i4,2f8.1,2i4)\nlambda 1.5\n   \
+                     1   0   0   -90.0     3.0   1   1\n   \
+                     0   1   0    90.0     3.0   2   2\n   \
+                     0   0   2   120.0     0.0   1   1\n   \
+                     0   0   0     0.0     0.0   1   0\n";
+
+#[test]
+fn a_mixed_list_has_the_domains_of_each_phase() {
+    let conversion = convert(&two_phases(0, str::to_owned), Some(MIXED), false).unwrap();
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    let list = &p["data"]["intensities"];
+    assert_eq!(list["format"].as_str(), Some("fullprof"));
+    assert!(list.get("phase").is_none());
+    near(value(&p, "Film/twin2"), 0.25);
+    assert!(p["parameters"].get("Oxide/twin2").is_none());
+    near(value(&p, "pattern/half_wavelength"), 0.002);
+    let (_, text) = conversion.files.iter().find(|f| f.0 == "list.int").unwrap();
+    assert_eq!(text.lines().count(), 7);
+    assert!(text.lines().nth(6).unwrap().contains(" 2.0"));
+}
+
+#[test]
+fn a_mixed_list_is_refused_where_it_does_not_fit() {
+    let third = with(MIXED, "3.0   2   2", "3.0   3   2");
+    let reason = refusal(&two_phases(0, str::to_owned), &third);
+    assert!(reason.contains("phase 3"), "{reason}");
+    let other_half = |phase: &str| with(phase, "     0.00200", "     0.00300");
+    let reason = refusal(&two_phases(0, other_half), MIXED);
+    assert!(reason.contains("x-Lambda/2"), "{reason}");
+    let reason = refusal(&two_phases(4, str::to_owned), TWINNED);
+    assert!(
+        reason.contains("the list of this phase is missing"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn the_lists_of_two_phases_become_one() {
+    let pcr = Pcr::parse(&two_phases(4, str::to_owned)).unwrap().pcr;
+    let single = "Made up\n(3i4,2f8.1,i4)\n 1.5000 0 1\n   \
+                  1   0   1    70.0     2.0   1\n   \
+                  1   1   0    60.0     2.0   1\n";
+    let attempt = |second: &str| {
+        let input = Input {
+            list: Some(TWINNED.into()),
+            intensities: [(1, TWINNED.into()), (2, second.into())].into(),
+            ..Input::default()
+        };
+        convert_with(&pcr, &[input], &Options::default())
+    };
+    let conversion = attempt(single).unwrap();
+    let p: toml::Table = conversion.files[0].1.parse().unwrap();
+    near(value(&p, "Oxide/twin2"), 0.25);
+    assert!(p["parameters"].get("Film/twin2").is_none());
+    let (_, text) = conversion.files.iter().find(|f| f.0 == "list.int").unwrap();
+    let read = hrpd_io::Intensities::parse(text, hrpd_io::IntensityFormat::Fullprof).unwrap();
+    assert_eq!(read.wavelength, Some(1.5));
+    let seen: Vec<_> = (read.observations.iter())
+        .map(|own| {
+            let domains = own.reflections.iter().map(|r| (r.phase, r.domain));
+            (own.value, own.sigma, domains.collect::<Vec<_>>())
+        })
+        .collect();
+    let expected = [
+        (90.0, 3.0, vec![(Some(0), 0), (Some(0), 1)]),
+        (120.0, 4.0, vec![(Some(0), 0)]),
+        (70.0, 2.0, vec![(Some(1), 0)]),
+        (60.0, 2.0, vec![(Some(1), 0)]),
+    ];
+    assert_eq!(seen, expected);
+    let other = with(single, "1.5000", "1.6000");
+    let issues = attempt(&other).err().unwrap();
+    assert!(issues.iter().any(|i| i.to_string().contains("wavelength")));
 }

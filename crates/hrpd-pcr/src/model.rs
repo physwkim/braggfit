@@ -570,6 +570,8 @@ pub struct Atom {
     pub beta: Option<Beta>,
     /// Of an object in the place of an atom.
     pub object: Option<Object>,
+    /// Of an atom whose moment along the field has a shape of its own.
+    pub density: Option<Density>,
     /// Of an atom in a rigid body.
     pub rigid: Option<Rigid>,
     /// Of an atom in a magnetic phase.
@@ -583,6 +585,26 @@ pub struct Object {
     pub values: Vec<Param>,
     /// With the type `SASH`.
     pub harmonics: Option<Harmonics>,
+}
+
+/// What stands where `N_t` is 4 or 5 in a phase with moments; the type of the atom says what it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Density {
+    pub values: Vec<Param>,
+    /// Powers of the radius for `MULT`; `n` and the radial model for an orbital, with a second `n`
+    /// before the model for `DISP`; none for `MPOL`.
+    pub exponents: Option<At<Vec<i32>>>,
+    /// None for `MPOL`.
+    pub frame: Option<At<Axes>>,
+}
+
+/// Axes of a density.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Axes {
+    /// An angle in degrees and the direction in the cell that the usual axes are turned about.
+    Turned([Number; 4]),
+    /// Two axes along the lines from the first atom to the second and from the third to the fourth.
+    Atoms { axes: [i32; 2], names: [String; 4] },
 }
 
 #[derive(Clone, Debug, PartialEq)]

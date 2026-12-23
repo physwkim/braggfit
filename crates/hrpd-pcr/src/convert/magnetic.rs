@@ -10,6 +10,7 @@ use num_complex::Complex64;
 use phasesmith_crystallography::{SpaceGroup, SymmetryOperation};
 
 use super::cone::cones;
+use super::density;
 use super::links::{Links, Unit};
 use super::order::{numbered, product};
 use super::symmetry::shub;
@@ -150,8 +151,11 @@ pub fn is_nuclear(phase: &Phase) -> bool {
     !matches!(phase.control.item.jbt.abs(), 1 | 5)
 }
 
-/// The element of `MCU2` or `JDY3`.
+/// The element of `MCU2` or `JDY3`, or that of an atom with a density.
 pub fn element(atom: &Atom) -> Option<String> {
+    if atom.density.is_some() {
+        return density::element(atom);
+    }
     ion(&atom.kind).map(|(_, element, _)| element)
 }
 
@@ -1006,20 +1010,34 @@ pub fn form_factor(setting: &Setting, atom: &Atom, label: &str, log: &mut Log) -
         log.fatal(line, label, reason);
         return None;
     };
-    let Some(table) = &setting.input.magnetic_form_factors else {
-        let reason =
-            format!("{ion} needs the table of magnetic form factors, which {SCRIPT} fetches");
-        log.refuse(Issue::new(line, label, reason).of_kind(IssueKind::FormFactorTableMissing));
-        return None;
-    };
-    if let Err(error) = MagneticFormFactor::from_table(table, &ion, c2) {
-        let reason = format!("{error} (table of magnetic form factors, from {SCRIPT})");
-        log.refuse(Issue::new(line, label, reason).of_kind(IssueKind::FormFactorTableUnfit));
+    if let Err(issue) = check_ion(setting, (line, label), &ion, c2) {
+        log.refuse(issue);
         return None;
     }
     Some(format!(
         "{{ table = {TABLE:?}, ion = {ion:?}, c2 = {c2:?} }}"
     ))
+}
+
+/// Whether the table of magnetic form factors is there and has the ion.
+pub fn check_ion(
+    setting: &Setting,
+    (line, label): (usize, &str),
+    ion: &str,
+    c2: f64,
+) -> Result<(), Issue> {
+    let Some(table) = &setting.input.magnetic_form_factors else {
+        let reason =
+            format!("{ion} needs the table of magnetic form factors, which {SCRIPT} fetches");
+        return Err(Issue::new(line, label, reason).of_kind(IssueKind::FormFactorTableMissing));
+    };
+    match MagneticFormFactor::from_table(table, ion, c2) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            let reason = format!("{error} (table of magnetic form factors, from {SCRIPT})");
+            Err(Issue::new(line, label, reason).of_kind(IssueKind::FormFactorTableUnfit))
+        }
+    }
 }
 
 /// An atom with a moment, before its modes.
@@ -1578,6 +1596,25 @@ pub fn magnetic(
             }
         }
         toml.push_str("]\n");
+    }
+    for (index, atom) in phase.atoms.iter().enumerate() {
+        if atom.density.is_none() {
+            continue;
+        }
+        count += 1;
+        let (label, xyz) = (labels[index].as_str(), positions[index]);
+        let place = density::Place {
+            atom,
+            label,
+            xyz,
+            images: &images(&moves, &summed, &vectors, xyz).texts,
+        };
+        if vectors != [[0.0; 3]] {
+            let reason = "a density along the field together with a propagation vector";
+            log.fatal(atom.numbers.line, label, reason);
+        } else if let Some(entry) = density::entry(setting, member, group, &place, links, log) {
+            toml.push_str(&entry);
+        }
     }
     if count == 0 {
         if !is_nuclear(phase) {
