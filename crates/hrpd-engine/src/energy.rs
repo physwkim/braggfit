@@ -92,9 +92,11 @@ impl EnergyDispersive {
 
     pub(crate) fn check(setup: &Setup) -> Result<(), EngineError> {
         let neutrons = setup.radiation == Radiation::Neutron;
+        let widths = setup.phases.iter().any(|phase| phase.own_widths);
         let sized = setup.phases.iter().any(|phase| phase.particle_um.is_some());
         let refused = [
             (neutrons, "neutrons"),
+            (widths, "own widths of a phase"),
             (sized, "a correction for microabsorption"),
         ];
         let first = refused.iter().find(|(is, _)| *is).map(|(_, what)| *what);

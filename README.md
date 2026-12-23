@@ -256,7 +256,9 @@ the Debye scattering of an amorphous part, `file` for a measured one, and `filte
 fit leaves all waves longer than that many points.
 
 `own_widths = true` under `[[phase]]` adds `<phase>/U` to `<phase>/Y` to the widths of the pattern, for phases that
-differ in size or strain. With widths of every phase free, those of the pattern must be fixed.
+differ in size or strain. In time of flight it adds `<phase>/sigma0` to `<phase>/gamma2`, the alpha, beta and kappa of the
+pulse and, where the pattern has one, the absorption; all are 0 at first and add to those of the pattern. With widths of
+every phase free, those of the pattern must be fixed.
 
 `anisotropic = ["*"]` (labels, `*` for any) refines displacement tensors as `<phase>/<site>/u11` to `u23`, in Å²
 and kept to the site symmetry; a CIF that gives Uani or Bani does so by itself. A tensor that is not positive

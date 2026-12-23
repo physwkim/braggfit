@@ -2552,12 +2552,18 @@ fn a_pattern_of_times_of_flight_is_one_everywhere() {
     call("set_parameters", json!({ "changes": changes })).unwrap();
     call(
         "set_model",
-        json!({ "excluded": [[15000, 15200]], "sampling": { "bins": { "width": 5.0 } } }),
+        json!({
+            "excluded": [[15000, 15200]], "sampling": { "bins": { "width": 5.0 } },
+            "own_widths": true,
+        }),
     )
     .unwrap();
+    let change = json!([{ "name": "g/beta0", "value": 0.004 }]);
+    call("set_parameters", json!({ "changes": change })).unwrap();
 
     let now = client.call("list_models", json!({})).unwrap()["in_use"][0].clone();
     assert_eq!(now["time_us"][0], 10_000.0);
+    assert_eq!(now["phases"][0]["own_widths"], true);
     assert_eq!(now["excluded"], json!([[15000.0, 15200.0]]));
     assert_eq!(now["sampling"], json!({ "bins": { "width": 5.0 } }));
     for name in ["two_theta", "lines", "shape", "axial", "radius_mm"] {

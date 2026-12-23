@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::absorption::transmission;
 use crate::background::{curvature, spline};
-use crate::model::{Radiation, Sampling, Setup};
+use crate::model::{Phase, Radiation, Sampling, Setup};
 use crate::shapes::{Drawn, accumulate, thompson_cox_hastings};
 use crate::tails::{Pulse, erfc, pulse};
 use crate::terms::{
@@ -74,7 +74,8 @@ pub enum BeamAbsorption {
 /// sigma2 d⁴ + sigma_over_d2/d² + sigma_times_d d (µs²; the fourth of Huq et al., J. Appl. Cryst.
 /// 52 (2019) 1189, eq. (7), the fifth the Sigma-Q of FullProf) and Lorentzian FWHM gamma0 +
 /// gamma1 d + gamma2 d² (µs), to which size and strain add Δt = difC Δd; all these under
-/// `pattern/`.
+/// `pattern/`. A phase with [`Phase::own_widths`] has parameters of its own that add to those of
+/// the widths, the pulse and the absorption, as `<phase>/sigma1`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimeOfFlight {
     /// Scattering angle of the bank (degrees).
@@ -156,14 +157,12 @@ pub(crate) fn for_angles(setup: &Setup) -> Option<&'static str> {
         _ => None,
     };
     let mut parts = setup.background_parts.iter().filter_map(|part| part.spec());
-    let widths = setup.phases.iter().any(|phase| phase.own_widths);
     let shapes = setup.phases.iter().any(|phase| phase.shape.is_some());
     let refused = [
         (setup.lines.len() != 1, "several emission lines"),
         (setup.axial.is_some(), "axial divergence"),
         (setup.shape.is_some() || shapes, "a peak shape in degrees"),
         (setup.radius_mm.is_some(), "a specimen displacement"),
-        (widths, "own widths U, V, W, X, Y of a phase"),
         (banks.count() > 1, "a second bank"),
         (
             parts.any(|p| matches!(p, BackgroundSpec::Debye { .. })),
@@ -315,6 +314,10 @@ pub struct Bank {
     /// Shortest and longest d-spacing of the data, where the conditions hold.
     range: Option<[f64; 2]>,
     cylinder: Cylinder,
+    /// Those with [`Phase::own_widths`]: position, name and where their parameters begin.
+    phases: Vec<(usize, String, usize)>,
+    /// Whether a phase has none of its own.
+    alone: bool,
 }
 
 /// Positions among the parameters: the time, the variance, the Lorentzian width, then those of
@@ -322,6 +325,8 @@ pub struct Bank {
 const SIGMA: usize = 4;
 const GAMMA: usize = 9;
 const PULSE: usize = 12;
+/// Of beta0 and kappa in the pulse of Ikeda and Carpenter.
+const LEAST: f64 = 1.0e-3;
 
 impl Bank {
     /// # Errors
@@ -353,7 +358,58 @@ impl Bank {
             spectrum: spec.spectrum.as_ref().map(Spectrum::new).transpose()?,
             spec: spec.clone(),
             range: None,
+            phases: Vec::new(),
+            alone: true,
             cylinder: Cylinder::new(spec.two_theta),
+        })
+    }
+
+    /// Gives those of `phases` that have widths of their own parameters which add to what
+    /// [`Self::shared`] names.
+    pub(crate) fn with_phases(mut self, phases: &[Phase]) -> Self {
+        let (all, each) = (self.of_pattern().len(), self.shared().len());
+        let own = phases.iter().enumerate().filter(|(_, p)| p.own_widths);
+        let own = own.enumerate();
+        self.phases = own
+            .map(|(i, (p, phase))| (p, phase.name.clone(), all + i * each))
+            .collect();
+        self.alone = phases.len() > self.phases.len() || phases.is_empty();
+        self
+    }
+
+    /// Positions of the widths, the pulse and the absorption among the parameters of the pattern:
+    /// all but what gives the time.
+    fn shared(&self) -> Vec<usize> {
+        let of_time = match self.spec.pulse {
+            PulseShape::Crossover => PULSE..PULSE + 4,
+            PulseShape::BackToBack | PulseShape::IkedaCarpenter => PULSE..PULSE,
+        };
+        let all = SIGMA..self.of_pattern().len();
+        all.filter(|i| !of_time.contains(i)).collect()
+    }
+
+    /// What `make` finds with the sums of the parameters of the pattern and those of the phase of
+    /// `ray`, whose slopes are the same.
+    fn summed<const N: usize>(
+        &self,
+        ray: &Ray,
+        values: &[f64],
+        make: impl Fn(&[f64]) -> [Effect; N],
+    ) -> [Effect; N] {
+        let mut own = self.phases.iter().filter(|(p, ..)| *p == ray.phase);
+        let Some(&(_, _, first)) = own.next() else {
+            return make(values);
+        };
+        let shared = self.shared();
+        let mut sums = values.to_vec();
+        for (i, &at) in shared.iter().enumerate() {
+            sums[at] += values[first + i];
+        }
+        make(&sums).map(|mut effect| {
+            for (i, &at) in shared.iter().enumerate() {
+                effect.by_parameters[first + i] = effect.by_parameters[at];
+            }
+            effect
         })
     }
 
@@ -440,11 +496,11 @@ impl Bank {
         Ok(high)
     }
 
-    fn absorption(&self, wavelength: f64, values: &[f64]) -> Option<Effect> {
+    fn absorption(&self, kind: BeamAbsorption, wavelength: f64, values: &[f64]) -> Effect {
         let mut effect = Effect::constant(1.0, values.len());
         let first = self.first_of_absorption();
         let own = &values[first..];
-        let [value, slope] = match self.spec.absorption? {
+        let [value, slope] = match kind {
             BeamAbsorption::Cylinder { .. } => {
                 self.cylinder.transmission(own[0] + own[1] * wavelength)
             }
@@ -456,14 +512,124 @@ impl Bank {
                 effect.value = (-own[0] * square).exp();
                 effect.by_wavelength = -2.0 * own[0] * square * effect.value;
                 effect.by_parameters[first] = -square * effect.value;
-                return Some(effect);
+                return effect;
             }
         };
         effect.value = value;
         effect.by_wavelength = slope * own[1] * wavelength;
         effect.by_parameters[first] = slope;
         effect.by_parameters[first + 1] = slope * wavelength;
-        Some(effect)
+        effect
+    }
+
+    fn of_pattern(&self) -> Vec<Parameter> {
+        let dif_c = self.spec.dif_c;
+        // σ = 0.1 % of the time.
+        let sigma1 = (1.0e-3 * dif_c).powi(2);
+        let mut all = vec![
+            Parameter::new("pattern/zero", 0.0),
+            Parameter::new(DIF_C, dif_c),
+            Parameter::new("pattern/difA", 0.0),
+            Parameter::new("pattern/difB", 0.0),
+            Parameter::new("pattern/sigma0", 0.0),
+            Parameter::new("pattern/sigma1", sigma1),
+            Parameter::new("pattern/sigma2", 0.0),
+            Parameter::new("pattern/sigma_over_d2", 0.0),
+            Parameter::new("pattern/sigma_times_d", 0.0),
+            Parameter::new("pattern/gamma0", 0.0),
+            Parameter::new("pattern/gamma1", 0.0),
+            Parameter::new("pattern/gamma2", 0.0),
+        ];
+        all.extend(self.pulse_parameters());
+        let mut absorbing = |name: &str, default: f64| {
+            all.push(Parameter {
+                limits: [0.0, 20.0],
+                intensity_only: true,
+                caution: Some(format!(
+                    "pattern/{name} is refined: it is hardly separable from the displacement \
+                     parameters; better fix it at a measured value"
+                )),
+                ..Parameter::new(&format!("pattern/{name}"), default)
+            });
+        };
+        match self.spec.absorption {
+            Some(BeamAbsorption::Cylinder { mu_r, per_angstrom }) => {
+                absorbing("muR", mu_r);
+                absorbing("muR_per_A", per_angstrom);
+            }
+            Some(BeamAbsorption::Plate { mu_t, per_angstrom }) => {
+                absorbing("muT", mu_t);
+                absorbing("muT_per_A", per_angstrom);
+            }
+            Some(BeamAbsorption::Exponential { coefficient }) => {
+                absorbing("absorption", coefficient);
+            }
+            None => {}
+        }
+        all
+    }
+
+    fn rates(&self, ray: &Ray, values: &[f64]) -> Tails {
+        let d = self.spacing(ray);
+        let own = &values[PULSE..];
+        // From a sum over consecutive parameters.
+        let linear = |first: usize, factors: &[f64], powers: &[f64]| {
+            let mut effect = Effect::constant(0.0, values.len());
+            for i in 0..factors.len() {
+                let part = own[first + i] * factors[i];
+                effect.value += part;
+                effect.by_wavelength += powers[i] * part;
+                effect.by_parameters[PULSE + first + i] = factors[i];
+            }
+            effect
+        };
+        let none = Effect::constant(0.0, values.len());
+        match self.spec.pulse {
+            PulseShape::BackToBack => Tails {
+                rise: linear(0, &[1.0, 1.0 / d, d.powf(-0.5)], &[0.0, -1.0, -0.5]),
+                fall: linear(3, &[1.0, d.powi(-4), d.powi(-2)], &[0.0, -4.0, -2.0]),
+                share: none,
+            },
+            PulseShape::IkedaCarpenter => {
+                let square = ray.line.wavelength.powi(2);
+                let (beta, kappa) = (1.0 / own[2], own[3]);
+                let mut fall = none.clone();
+                fall.value = beta;
+                fall.by_parameters[PULSE + 2] = -beta * beta;
+                let exponent = 81.799 / (kappa * square);
+                let mut share = none;
+                share.value = (-exponent).exp();
+                share.by_wavelength = 2.0 * exponent * share.value;
+                share.by_parameters[PULSE + 3] = exponent / kappa * share.value;
+                Tails {
+                    rise: linear(0, &[1.0, ray.line.wavelength], &[0.0, 1.0]).inverse(),
+                    fall,
+                    share,
+                }
+            }
+            PulseShape::Crossover => {
+                let [n, by_d, by_place, by_width] = epithermal(d, own);
+                let mut mix = none.clone();
+                mix.value = n;
+                mix.by_wavelength = by_d;
+                mix.by_parameters[PULSE + 2] = by_place;
+                mix.by_parameters[PULSE + 3] = by_width;
+                let mut rest = mix.clone().scaled(-1.0);
+                rest.value += 1.0;
+                let all = 0..values.len();
+                let mean = |first: usize| {
+                    let cold = linear(first + 2, &[1.0, -1.0 / d], &[0.0, -1.0]);
+                    let mut time = linear(first, &[1.0, d], &[0.0, 1.0]).times(&mix, &all);
+                    time.add(&cold.times(&rest, &all), &all);
+                    time.inverse()
+                };
+                Tails {
+                    rise: mean(4),
+                    fall: mean(8),
+                    share: none,
+                }
+            }
+        }
     }
 
     fn first_of_absorption(&self) -> usize {
@@ -493,7 +659,7 @@ impl Bank {
                     ("kappa", 50.0),
                 ]);
                 for positive in &mut all[2..] {
-                    positive.limits = [1.0e-3, f64::INFINITY];
+                    positive.limits = [LEAST, f64::INFINITY];
                 }
                 all
             }
@@ -572,68 +738,85 @@ impl Term for Bank {
     }
 
     fn parameters(&self) -> Vec<Parameter> {
-        let dif_c = self.spec.dif_c;
-        // σ = 0.1 % of the time.
-        let sigma1 = (1.0e-3 * dif_c).powi(2);
-        let mut all = vec![
-            Parameter::new("pattern/zero", 0.0),
-            Parameter::new(DIF_C, dif_c),
-            Parameter::new("pattern/difA", 0.0),
-            Parameter::new("pattern/difB", 0.0),
-            Parameter::new("pattern/sigma0", 0.0),
-            Parameter::new("pattern/sigma1", sigma1),
-            Parameter::new("pattern/sigma2", 0.0),
-            Parameter::new("pattern/sigma_over_d2", 0.0),
-            Parameter::new("pattern/sigma_times_d", 0.0),
-            Parameter::new("pattern/gamma0", 0.0),
-            Parameter::new("pattern/gamma1", 0.0),
-            Parameter::new("pattern/gamma2", 0.0),
-        ];
-        all.extend(self.pulse_parameters());
-        let mut absorbing = |name: &str, default: f64| {
-            all.push(Parameter {
-                limits: [0.0, 20.0],
-                intensity_only: true,
-                caution: Some(format!(
-                    "pattern/{name} is refined: it is hardly separable from the displacement \
-                     parameters; better fix it at a measured value"
-                )),
-                ..Parameter::new(&format!("pattern/{name}"), default)
-            });
-        };
-        match self.spec.absorption {
-            Some(BeamAbsorption::Cylinder { mu_r, per_angstrom }) => {
-                absorbing("muR", mu_r);
-                absorbing("muR_per_A", per_angstrom);
+        let mut all = self.of_pattern();
+        let shared = self.shared();
+        for (_, phase, _) in &self.phases {
+            for &at in &shared {
+                let of_pattern = &all[at];
+                let name = of_pattern.name.replacen("pattern", phase, 1);
+                let caution = of_pattern.caution.as_ref();
+                all.push(Parameter {
+                    intensity_only: of_pattern.intensity_only,
+                    caution: caution.map(|text| text.replace(&of_pattern.name, &name)),
+                    ..Parameter::new(&name, 0.0)
+                });
             }
-            Some(BeamAbsorption::Plate { mu_t, per_angstrom }) => {
-                absorbing("muT", mu_t);
-                absorbing("muT_per_A", per_angstrom);
-            }
-            Some(BeamAbsorption::Exponential { coefficient }) => {
-                absorbing("absorption", coefficient);
-            }
-            None => {}
         }
         all
     }
 
-    /// Positive widths and rates over the data.
+    /// Positive widths and rates over the data, each sum once, for the refinement needs independent
+    /// conditions. Limits keep the constants of the pattern, but not their sums with those of a
+    /// phase.
     fn conditions(&self, _values: &[f64]) -> Vec<Condition> {
         const INTERVALS: i32 = 8;
         let Some([low, high]) = self.range else {
             return Vec::new();
         };
         let names = self.parameters();
+        let shared = self.shared();
+        let sum = |first: usize, factors: &[f64], own: Option<usize>| -> Vec<(String, f64)> {
+            let place = shared.iter().position(|at| *at == first);
+            let place = place.expect("nothing that gives the time");
+            let firsts = std::iter::once(first).chain(own.map(|start| start + place));
+            let pairs = firsts.flat_map(|first| names[first..].iter().zip(factors));
+            pairs.map(|(p, c)| (p.name.clone(), *c)).collect()
+        };
         let mut all = Vec::new();
+        let mut of_phases = |what: &str, end: &str, least: f64, first: usize, factors: &[f64]| {
+            for (_, phase, start) in &self.phases {
+                all.push(Condition {
+                    offset: -least,
+                    terms: sum(first, factors, Some(*start)),
+                    slack: if least > 0.0 { 0.0 } else { 1.0e-9 },
+                    broken: format!("the {what} of the pattern and {phase} together is {end}"),
+                });
+            }
+        };
+        if self.spec.pulse == PulseShape::IkedaCarpenter {
+            for (first, what) in [(2, "time of fall (beta0)"), (3, "kappa")] {
+                let end = format!("below {LEAST}");
+                of_phases(what, &end, LEAST, PULSE + first, &[1.0]);
+            }
+        }
+        let absorption = self.first_of_absorption();
+        match self.spec.absorption {
+            Some(BeamAbsorption::Cylinder { .. } | BeamAbsorption::Plate { .. }) => {
+                for d in [low, high] {
+                    let factors = [1.0, self.wavelength(d)];
+                    let end = format!("negative at d = {d:.3} Å");
+                    of_phases("absorption", &end, 0.0, absorption, &factors);
+                }
+            }
+            Some(BeamAbsorption::Exponential { .. }) => {
+                of_phases("absorption", "negative", 0.0, absorption, &[1.0]);
+            }
+            None => {}
+        }
         let mut add = |what: &str, d: f64, slack: f64, first: usize, factors: &[f64]| {
-            let named = names[first..].iter().zip(factors);
-            all.push(Condition {
-                offset: 0.0,
-                terms: named.map(|(p, c)| (p.name.clone(), *c)).collect(),
-                slack,
-                broken: format!("the {what} is not positive at d = {d:.3} Å"),
+            let own = self.phases.iter().map(|(_, phase, start)| {
+                let who = format!(" of the pattern and {phase} together");
+                (Some(*start), who)
             });
+            let pattern = self.alone.then(|| (None, String::new()));
+            for (own, who) in pattern.into_iter().chain(own) {
+                all.push(Condition {
+                    offset: 0.0,
+                    terms: sum(first, factors, own),
+                    slack,
+                    broken: format!("the {what}{who} is not positive at d = {d:.3} Å"),
+                });
+            }
         };
         for i in 0..=INTERVALS {
             let d = low * (high / low).powf(f64::from(i) / f64::from(INTERVALS));
@@ -692,7 +875,10 @@ impl Term for Bank {
             incident.value = value;
             total = total.times(&incident, &all);
         }
-        if let Some(absorption) = self.absorption(ray.line.wavelength, values) {
+        if let Some(kind) = self.spec.absorption {
+            let [absorption] = self.summed(ray, values, |values| {
+                [self.absorption(kind, ray.line.wavelength, values)]
+            });
             total = total.times(&absorption, &all);
         }
         Some(total)
@@ -704,7 +890,7 @@ impl Term for Bank {
 
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
         let d = self.spacing(ray);
-        let sum = |first: usize, factors: &[f64], powers: &[f64]| {
+        let sum = |values: &[f64], first: usize, factors: &[f64], powers: &[f64]| {
             let mut effect = Effect::constant(0.0, values.len());
             for (i, &factor) in factors.iter().enumerate() {
                 let part = values[first + i] * factor;
@@ -714,77 +900,25 @@ impl Term for Bank {
             }
             effect.not_negative(1.0e-9)
         };
+        let factors = [1.0, d * d, d.powi(4), d.powi(-2), d];
+        let [variance, lorentzian] = self.summed(ray, values, |values| {
+            [
+                sum(values, SIGMA, &factors, &[0.0, 2.0, 4.0, -2.0, 1.0]),
+                sum(values, GAMMA, &[1.0, d, d * d], &[0.0, 1.0, 2.0]),
+            ]
+        });
         Some(Widths {
-            variance: sum(
-                SIGMA,
-                &[1.0, d * d, d.powi(4), d.powi(-2), d],
-                &[0.0, 2.0, 4.0, -2.0, 1.0],
-            ),
-            lorentzian: sum(GAMMA, &[1.0, d, d * d], &[0.0, 1.0, 2.0]),
+            variance,
+            lorentzian,
         })
     }
 
     fn tails(&self, ray: &Ray, values: &[f64]) -> Option<Tails> {
-        let d = self.spacing(ray);
-        let own = &values[PULSE..];
-        // From a sum over consecutive parameters.
-        let linear = |first: usize, factors: &[f64], powers: &[f64]| {
-            let mut effect = Effect::constant(0.0, values.len());
-            for i in 0..factors.len() {
-                let part = own[first + i] * factors[i];
-                effect.value += part;
-                effect.by_wavelength += powers[i] * part;
-                effect.by_parameters[PULSE + first + i] = factors[i];
-            }
-            effect
-        };
-        let none = Effect::constant(0.0, values.len());
-        Some(match self.spec.pulse {
-            PulseShape::BackToBack => Tails {
-                rise: linear(0, &[1.0, 1.0 / d, d.powf(-0.5)], &[0.0, -1.0, -0.5]),
-                fall: linear(3, &[1.0, d.powi(-4), d.powi(-2)], &[0.0, -4.0, -2.0]),
-                share: none,
-            },
-            PulseShape::IkedaCarpenter => {
-                let square = ray.line.wavelength.powi(2);
-                let (beta, kappa) = (1.0 / own[2], own[3]);
-                let mut fall = none.clone();
-                fall.value = beta;
-                fall.by_parameters[PULSE + 2] = -beta * beta;
-                let exponent = 81.799 / (kappa * square);
-                let mut share = none;
-                share.value = (-exponent).exp();
-                share.by_wavelength = 2.0 * exponent * share.value;
-                share.by_parameters[PULSE + 3] = exponent / kappa * share.value;
-                Tails {
-                    rise: linear(0, &[1.0, ray.line.wavelength], &[0.0, 1.0]).inverse(),
-                    fall,
-                    share,
-                }
-            }
-            PulseShape::Crossover => {
-                let [n, by_d, by_place, by_width] = epithermal(d, own);
-                let mut mix = none.clone();
-                mix.value = n;
-                mix.by_wavelength = by_d;
-                mix.by_parameters[PULSE + 2] = by_place;
-                mix.by_parameters[PULSE + 3] = by_width;
-                let mut rest = mix.clone().scaled(-1.0);
-                rest.value += 1.0;
-                let all = 0..values.len();
-                let mean = |first: usize| {
-                    let cold = linear(first + 2, &[1.0, -1.0 / d], &[0.0, -1.0]);
-                    let mut time = linear(first, &[1.0, d], &[0.0, 1.0]).times(&mix, &all);
-                    time.add(&cold.times(&rest, &all), &all);
-                    time.inverse()
-                };
-                Tails {
-                    rise: mean(4),
-                    fall: mean(8),
-                    share: none,
-                }
-            }
-        })
+        let [rise, fall, share] = self.summed(ray, values, |values| {
+            let Tails { rise, fall, share } = self.rates(ray, values);
+            [rise, fall, share]
+        });
+        Some(Tails { rise, fall, share })
     }
 }
 

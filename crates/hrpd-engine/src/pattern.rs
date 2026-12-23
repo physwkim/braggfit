@@ -4455,6 +4455,132 @@ mod tests {
         }
         let (setup, params) = bank(None, pulse);
         check_params(&setup, params, &Intensities::All(&[]), false, 1.0e-6);
+        let (setup, params) = two_in_a_bank(pulse);
+        let all = Intensities::All(&[]);
+        check_params(
+            &setup,
+            params.clone(),
+            &Intensities::Structure,
+            true,
+            1.0e-6,
+        );
+        check_params(&setup, params, &all, false, 1.0e-6);
+    }
+
+    /// Of the phases of [`bank`], the second has parameters of its own besides.
+    fn two_in_a_bank(pulse: PulseShape) -> (Setup, Params) {
+        let (mut setup, mut params) = bank(None, pulse);
+        let mut second = setup.phases[0].clone();
+        (second.name, second.own_widths) = ("h".into(), true);
+        setup.phases.push(second);
+        let mut all = initial_parameters(&setup).unwrap();
+        for (name, param) in &mut all {
+            if let Some(known) = params.get(name) {
+                *param = known.clone();
+            }
+        }
+        params = all;
+        params.get_mut("h/scale").unwrap().value = 0.7;
+        params.get_mut("h/a").unwrap().value *= 1.003;
+        for (name, value) in [
+            ("sigma0", 9.0),
+            ("sigma1", -4.0),
+            ("sigma2", 0.7),
+            ("sigma_over_d2", 6.0),
+            ("sigma_times_d", -1.5),
+            ("gamma0", 0.6),
+            ("gamma1", -0.5),
+            ("gamma2", 0.1),
+            ("alpha0", 0.04),
+            ("alpha1", -0.03),
+            ("alphaQ", 0.05),
+            ("beta0", 0.004),
+            ("beta1", -0.002),
+            ("betaQ", 0.003),
+            ("kappa", 2.0),
+            ("alpha0_e", 0.1),
+            ("alpha1_e", -0.2),
+            ("alpha0_t", 0.3),
+            ("alpha1_t", 0.1),
+            ("beta0_e", 0.5),
+            ("beta1_e", -0.4),
+            ("beta0_t", 1.5),
+            ("beta1_t", 0.7),
+            ("muR", 0.1),
+            ("muR_per_A", -0.05),
+        ] {
+            if let Some(param) = params.get_mut(&format!("h/{name}")) {
+                param.value = value;
+            }
+        }
+        (setup, params)
+    }
+
+    /// What a phase has of its own does what the same added to the pattern does to it.
+    #[test]
+    fn a_phase_of_a_bank_adds_its_own_to_the_pattern() {
+        for pulse in [
+            PulseShape::BackToBack,
+            PulseShape::IkedaCarpenter,
+            PulseShape::Crossover,
+        ] {
+            let (setup, mut params) = two_in_a_bank(pulse);
+            params.get_mut("g/scale").unwrap().value = 0.0;
+            let mut moved = params.clone();
+            let own: Vec<_> = (params.keys())
+                .filter_map(|name| {
+                    let of_pattern = format!("pattern/{}", name.strip_prefix("h/")?);
+                    params
+                        .contains_key(&of_pattern)
+                        .then_some((name, of_pattern))
+                })
+                .collect();
+            let of_time = ["zero", "difC", "difA", "difB", "crossover"];
+            let shared = params
+                .keys()
+                .filter_map(|name| name.strip_prefix("pattern/"));
+            let shared = shared.filter(|name| {
+                !of_time.iter().any(|start| name.starts_with(start)) && !name.contains('/')
+            });
+            assert_eq!(own.len(), shared.count());
+            for (name, of_pattern) in own {
+                let value = std::mem::take(&mut moved.get_mut(name).unwrap().value);
+                assert!(value != 0.0, "{name}");
+                moved.get_mut(&of_pattern).unwrap().value += value;
+            }
+            let of = |params: &Params| calculate(&setup, params).unwrap().calculated;
+            let (split, whole) = (of(&params), of(&moved));
+            let highest = whole.iter().fold(0.0, |most: f64, y| most.max(*y));
+            for (a, b) in split.iter().zip(&whole) {
+                assert!((a - b).abs() < 1.0e-9 * highest, "{pulse:?}: {a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_phase_adds_leaves_every_sum_positive() {
+        for (pulse, name, value, message) in [
+            (
+                PulseShape::BackToBack,
+                "sigma0",
+                -500.0,
+                "Gaussian variance",
+            ),
+            (PulseShape::BackToBack, "gamma0", -90.0, "Lorentzian width"),
+            (PulseShape::BackToBack, "alpha0", -9.0, "rate of rise"),
+            (PulseShape::BackToBack, "beta0", -9.0, "rate of fall"),
+            (PulseShape::IkedaCarpenter, "beta0", -30.0, "below 0.001"),
+            (PulseShape::IkedaCarpenter, "kappa", -50.0, "below 0.001"),
+            (PulseShape::Crossover, "alpha0_e", -90.0, "time of rise"),
+            (PulseShape::Crossover, "muR", -2.0, "absorption"),
+        ] {
+            let (setup, mut params) = two_in_a_bank(pulse);
+            calculate(&setup, &params).unwrap();
+            params.get_mut(&format!("h/{name}")).unwrap().value = value;
+            let error = calculate(&setup, &params).err().unwrap().to_string();
+            assert!(error.contains(message), "{name}: {error}");
+            assert!(error.contains("of the pattern and h together"), "{error}");
+        }
     }
 
     /// Values of a single reflection do what those of the whole axis do to a pattern that has no

@@ -159,6 +159,22 @@ fn times_of_flight_are_loaded_with_their_bank_in_one_step() {
         screen.until("0.16", |s| per_angstrom(s) == Some(0.16));
         screen.settle();
         screen.picture("times-absorption");
+        let own = |s: &Screen| {
+            let params = &s.session().view().snapshot.params;
+            ["sigma1", "alpha0", "muR"].map(|name| {
+                (params.keys()).any(|own| !own.starts_with("pattern/") && own.ends_with(name))
+            })
+        };
+        assert_eq!(own(&screen), [false; 3]);
+        let phase = &screen.session().view().snapshot.experiment.patterns[0]
+            .setup
+            .phases[0];
+        let widths = format!("widths pattern/{}: widths", phase.name);
+        screen.reach(&widths);
+        screen.click(&widths);
+        screen.click("own ones, added to those");
+        screen.until("own widths", |s| own(s) == [true; 3]);
+        screen.settle();
         screen.reach("Load data…");
         screen.picture("times-loaded");
         screen.drawer("History");

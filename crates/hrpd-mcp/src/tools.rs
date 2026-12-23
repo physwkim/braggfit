@@ -496,8 +496,9 @@ struct SetModel {
     scattering_lengths: Option<BTreeMap<String, Value>>,
     /// Replaces f′ and f″ of the phase. Not for neutrons.
     anomalous: Option<AnomalousName>,
-    /// Whether the phase has <phase>/U, V, W, X and Y, which add to the widths of the pattern. With
-    /// those of every phase free, those of the pattern have to be fixed.
+    /// Whether the phase has <phase>/U, V, W, X and Y, which add to the widths of the pattern; in
+    /// time of flight sigma0 to gamma2, the alpha, beta and kappa of the pulse and the absorption,
+    /// which add to theirs. With those of every phase free, those of the pattern have to be fixed.
     own_widths: Option<bool>,
     /// Whether a fit by "rietveld" takes the intensities of the phase from the data, as a Le Bail
     /// fit does, and those of the other phases from their structure: for an impurity with a known

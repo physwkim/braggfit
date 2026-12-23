@@ -1930,6 +1930,8 @@ fn set_bank(
     bank: &TermSpec,
 ) -> Result<(), EngineError> {
     let setup = &mut member(next, pattern)?.setup;
+    let stays_in_times =
+        TimeOfFlight::of(setup).is_some() && matches!(bank, TermSpec::TimeOfFlight(_));
     let before = std::mem::take(&mut setup.terms);
     setup.radiation = match (bank, setup.radiation) {
         (TermSpec::Intensities(_), own) => own,
@@ -1951,7 +1953,7 @@ fn set_bank(
     setup.weighting = setup.weighting.filter(|own| !goes(own));
     for phase in &mut setup.phases {
         phase.shape = None;
-        phase.own_widths = false;
+        phase.own_widths &= stays_in_times;
         phase.lebail = phase.lebail && !is_list;
         phase.particle_um = phase.particle_um.filter(|_| !is_list);
     }

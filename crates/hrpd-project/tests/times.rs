@@ -144,10 +144,28 @@ fn a_pattern_of_angles_becomes_one_of_times_in_one_step() {
     calculates(&other);
     assert_eq!(other.params["pattern/difC"].value, 4000.0);
     assert_eq!(other.experiment.patterns[0].setup.terms.len(), 2);
-    // Without one it stays, with its values.
+    // Without one it stays, with its values, and so do the widths of a phase.
     set(&project, "pattern/difC", 4003.0);
+    assert!(!other.params.contains_key("g/sigma1"));
+    let own_widths = Command::SetOwnWidths {
+        pattern: pattern(),
+        phase: "g".into(),
+        own_widths: true,
+    };
+    project.execute(own_widths).unwrap();
+    set(&project, "g/sigma1", 30.0);
+    set(&project, "g/alpha1", 0.2);
     project.execute(load("pattern", &path, None)).unwrap();
     let again = project.snapshot();
+    calculates(&again);
+    assert!(!again.params.contains_key("g/U") && !again.params.contains_key("g/difC"));
+    for (name, value, unit) in [
+        ("g/sigma1", 30.0, Some("us^2/angstrom^2")),
+        ("g/alpha1", 0.2, None),
+    ] {
+        assert_eq!(again.params[name].value, value);
+        assert_eq!(hrpd_project::units::unit(&again.experiment, name), unit);
+    }
     assert_eq!(again.params["pattern/difC"].value, 4003.0);
 
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("times-one.json");
@@ -193,6 +211,18 @@ fn a_pattern_of_several_becomes_one_of_times_and_leaves_the_others() {
         assert_eq!(now.params[name].value, value, "{name}");
     }
     assert!(TimeOfFlight::of(&now.experiment.patterns[0].setup).is_none());
+    let own_widths = |pattern: &str| Command::SetOwnWidths {
+        pattern: pattern.into(),
+        phase: "g".into(),
+        own_widths: true,
+    };
+    project.execute(own_widths("first")).unwrap();
+    project.execute(own_widths("second")).unwrap();
+    let both = project.snapshot();
+    calculates(&both);
+    for name in ["first/g/U", "second/g/sigma1", "second/g/beta0"] {
+        assert_eq!(both.params[name].value, 0.0);
+    }
 }
 
 #[test]

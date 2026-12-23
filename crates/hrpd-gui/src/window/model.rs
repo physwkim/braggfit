@@ -1078,8 +1078,8 @@ impl Model {
     ) {
         for (index, phase) in member.setup.phases.iter().enumerate() {
             heading(ui, &phase.name);
-            let of_angles = Axis::of(&member.setup) == Axis::Angle;
-            if of_angles {
+            let axis = Axis::of(&member.setup);
+            if axis == Axis::Angle {
                 self.shape(ui, desk, member, Some(index));
             }
             let shown = phase.symmetry().join("; ");
@@ -1091,7 +1091,7 @@ impl Model {
                     operations: operations.filter(|part| !part.is_empty()).collect(),
                 }])
             });
-            if of_angles {
+            if matches!(axis, Axis::Angle | Axis::Time) {
                 let words = ["those of the pattern", "own ones, added to those"];
                 let words = words.map(str::to_owned);
                 let key = format!("{}/{}: widths", member.name, phase.name);
@@ -1104,7 +1104,7 @@ impl Model {
                     }])
                 });
             }
-            if Axis::of(&member.setup) != Axis::Number {
+            if axis != Axis::Number {
                 let words = ["its structure", "the data, by Le Bail"].map(str::to_owned);
                 let key = format!("{}/{}: intensities from", member.name, phase.name);
                 let now = &words[usize::from(phase.lebail)];

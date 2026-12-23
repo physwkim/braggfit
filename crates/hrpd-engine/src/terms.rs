@@ -671,7 +671,7 @@ impl Terms {
         }
         if let Some(bank) = TimeOfFlight::of(setup) {
             bank.check(setup)?;
-            let bank = Arc::new(Bank::new(&bank)?.over(ends)?);
+            let bank = Arc::new(Bank::new(&bank)?.with_phases(&setup.phases).over(ends)?);
             return Ok(Self::at_one_angle(setup, bank));
         }
         if let Some(detector) = EnergyDispersive::of(setup) {

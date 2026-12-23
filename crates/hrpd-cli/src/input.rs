@@ -2287,9 +2287,13 @@ mod tests {
         let with_single = text.replace("[[phase]]", "[[phase]]\nsingle = [[1, 1, 1]]");
         let instrument = format!("{bank}\"back_to_back\"");
         let with_single = with_single.replace("wavelength = 1.2\npolarization = 0.5", &instrument);
+        let with_single = with_single.replace("[[phase]]", "[[phase]]\nown_widths = true");
         let made = toml::from_str::<Input>(&with_single).unwrap();
-        let made = made.project(&directory).unwrap();
-        let made = made.snapshot().experiment.patterns[0].setup.terms.clone();
+        let made = made.project(&directory).unwrap().snapshot();
+        let of_phase = |name: &str| made.params.keys().any(|own| own.ends_with(name));
+        assert!(of_phase("/sigma_times_d") && !of_phase("/U"));
+        assert!(made.experiment.patterns[0].setup.phases[0].own_widths);
+        let made = made.experiment.patterns[0].setup.terms.clone();
         let single = TermSpec::Single {
             phase: 0,
             reflections: vec![[1, 1, 1]],
