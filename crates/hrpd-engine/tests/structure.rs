@@ -64,6 +64,58 @@ fn written_operations_give_the_pattern_of_the_symbol() {
     );
 }
 
+/// One orthorhombic crystal on the axes of its centred cell and on those of a primitive one.
+#[test]
+fn a_primitive_cell_gives_the_pattern_of_the_centred_one() {
+    let named = setup("general");
+    let site = [0.15, 0.22, 0.31];
+    // A cell of half the size has half the structure factor.
+    let on =
+        |scale: f64, centring: &str, operations: &[&str], cell: [f64; 6], positions: [f64; 3]| {
+            let [a, b, c, alpha, beta, gamma] = cell;
+            let [x, y, z] = positions;
+            let cif = format!(
+                "data_g\n_cell_length_a {a}\n_cell_length_b {b}\n_cell_length_c {c}\n\
+             _cell_angle_alpha {alpha}\n_cell_angle_beta {beta}\n_cell_angle_gamma {gamma}\n\
+             _symmetry_space_group_name_H-M 'P 1'\nloop_\n_atom_site_label\n\
+             _atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n\
+             _atom_site_fract_z\n_atom_site_U_iso_or_equiv\nPb1 Pb {x} {y} {z} 0.01\n"
+            );
+            let mut setup = named.clone();
+            setup.phases = vec![Phase::from_cif_text("g", cif.into()).unwrap()];
+            let operations = [centring].into_iter().chain(operations.iter().copied());
+            let operations: Vec<String> = operations.map(String::from).collect();
+            setup.phases[0].set_symmetry(&operations).unwrap();
+            let mut params = params(&setup, &PROFILE);
+            params.get_mut("g/scale").unwrap().value *= scale;
+            calculate(&setup, &params).unwrap().calculated
+        };
+    let mirrors = ["-x,y,z", "x,-y,z", "x,y,-z"];
+    let edges = [6.0, 7.0, 8.0, 90.0, 90.0, 90.0];
+    let angle = |cos: f64| cos.acos().to_degrees();
+    let [x, y, z] = site;
+
+    let centred = on(1.0, "C", &mirrors, edges, site);
+    let half = 85.0_f64.sqrt() / 2.0;
+    let cell = [half, half, 8.0, 90.0, 90.0, angle(-13.0 / 85.0)];
+    let primitive = on(
+        4.0,
+        "P",
+        &["-y,-x,z", "y,x,z", "x,y,-z"],
+        cell,
+        [x - y, x + y, z],
+    );
+    assert_same(&centred, &primitive);
+
+    let centred = on(1.0, "I", &mirrors, edges, site);
+    let half = 149.0_f64.sqrt() / 2.0;
+    let angles = [36.0, 49.0, 64.0].map(|own| angle((2.0 * own - 149.0) / 149.0));
+    let cell = [half, half, half, angles[0], angles[1], angles[2]];
+    let operations = ["x,x-z,x-y", "y-z,y,y-x", "z-y,z-x,z"];
+    let primitive = on(4.0, "P", &operations, cell, [y + z, x + z, x + y]);
+    assert_same(&centred, &primitive);
+}
+
 #[test]
 fn a_body_puts_its_atoms_where_they_were() {
     let setup = setup("general");

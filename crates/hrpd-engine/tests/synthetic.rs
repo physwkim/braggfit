@@ -894,6 +894,28 @@ const WRITTEN: Case = Case {
     ..RIETVELD
 };
 
+/// A mirror between a and c, which are no axes of a symbol: a = c and α = γ.
+const DIAGONAL: Case = Case {
+    cif: "tests/data/diagonal.cif",
+    prepare: |setup| {
+        let operations = ["z, y, x".to_owned()];
+        setup.phases[0].set_symmetry(&operations).unwrap();
+    },
+    truth: &[
+        ("g/scale", 1.0e-3),
+        ("g/a", 6.0021),
+        ("g/b", 6.9987),
+        ("g/alpha", 96.021),
+        ("g/beta", 102.987),
+        ("g/Pb1/x", 0.152),
+        ("g/Pb1/uiso", 0.012),
+        ("pattern/W", 0.003),
+        ("pattern/background/0", 80.0),
+        ("pattern/background/1", -15.0),
+    ],
+    ..RIETVELD
+};
+
 /// Areas of LaB6 made up for the test, in the place of its atoms.
 const GIVEN: Case = Case {
     prepare: |setup| {
@@ -1614,6 +1636,16 @@ fn a_written_group_recovers_the_truth() {
 #[test]
 fn a_written_group_has_standard_normal_pulls() {
     pulls_are_standard_normal(&WRITTEN, [0.432, 0.705, 1.316]);
+}
+
+#[test]
+fn a_mirror_between_two_axes_recovers_the_truth() {
+    recovers_the_truth(&DIAGONAL);
+}
+
+#[test]
+fn a_mirror_between_two_axes_has_standard_normal_pulls() {
+    pulls_are_standard_normal(&DIAGONAL, [0.432, 0.705, 1.316]);
 }
 
 #[test]

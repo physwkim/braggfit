@@ -283,7 +283,8 @@ and kept to the site symmetry; a CIF that gives Uani or Bani does so by itself. 
 definite is reported.
 
 `symmetry = ["C", "-x,-y,-z", "x,-y,z+1/2"]` under `[[phase]]` gives the phase the smallest space group with these
-operations and lattices in place of that of the CIF, for settings without a symbol.
+operations and lattices in place of that of the CIF, for settings without a symbol. Any axes will do, such as those of
+a primitive cell or with a mirror `z,y,x`: the first constants of the cell are then parameters and the others follow.
 
 `intensities = { path = "h.int", amount = "area" }` under `[[phase]]` puts the reflections of a file in the place of its
 atoms, so that only scale, cell and profile are refined: two title lines, then h k l multiplicity value. `amount` is

@@ -16,6 +16,7 @@ mod form_factors;
 mod harmonics;
 mod instrument;
 mod known;
+mod lattice;
 mod likelihood;
 mod list;
 #[cfg(test)]
@@ -71,6 +72,7 @@ pub use hrpd_io::IntensityFormat;
 pub use hrpd_magnetic::{Spherical, SphericalAxes};
 pub use instrument::ResolutionFile;
 pub use known::{Found, geometry, placed, resolve, restrained};
+pub use lattice::Lattice;
 pub use likelihood::{Counts, Maximum};
 pub use list::{Component, Flipping, Integrated, IntensityList, ListFile, ListKind};
 pub use magnetic::{

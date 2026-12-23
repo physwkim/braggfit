@@ -19,9 +19,7 @@ use phasesmith_crystallography::{
     calculate_structure_factor_selected_with_context,
 };
 use phasesmith_execution::ExecutionContext;
-use phasesmith_workflows::{
-    LatticeBounds, LatticeParameterization, SiteCoordinateModel, cw_lattice_geometry,
-};
+use phasesmith_workflows::SiteCoordinateModel;
 
 use crate::anomalous::Dispersion;
 use crate::background::{Curve, fourier_filter};
@@ -30,6 +28,7 @@ use crate::energy::Plain;
 use crate::fixed::FixedIntensities;
 use crate::form_factors::{FormFactors, form_factor};
 use crate::harmonics::Metric;
+use crate::lattice::{Bounds, Lattice};
 use crate::magnetic::{By, Kind, MagneticModel, Now, Nuclear, SiteNow};
 use crate::model::{
     DEFAULT_U_ISO, Line, Params, Phase, Setup, State, Texture, cell_array, unit_cell,
@@ -197,7 +196,7 @@ struct PhaseModel {
     /// Without an intensity of their own, since their reference line is outside the data, which a
     /// line of theirs reaches all the same.
     beside: Vec<[f64; 3]>,
-    lattice: LatticeParameterization,
+    lattice: Lattice,
     lattice_names: Vec<String>,
     sites: Vec<SiteModel>,
     scattering: Scattering,
@@ -401,7 +400,7 @@ fn directions<const N: usize>(basis: &[f64]) -> Vec<(usize, [f64; N])> {
 
 /// The tensors a site allows, which must be the same for every cell the lattice allows.
 fn tensors(
-    lattice: &LatticeParameterization,
+    lattice: &Lattice,
     cell: UnitCell,
     xyz: [f64; 3],
 ) -> Result<Vec<(usize, [f64; 6])>, EngineError> {
@@ -411,11 +410,11 @@ fn tensors(
             .map(|projector| directions(projector.as_flattened()))
     };
     let allowed: Vec<(usize, [f64; 6])> = at(cell)?;
-    let values = lattice.values_from_cell(cell).map_err(upstream)?;
+    let values = lattice.values_from_cell(cell)?;
     for j in 0..values.len() {
         let mut moved = values.clone();
         moved[j] *= 1.01;
-        let other = at(lattice.to_cell(&moved).map_err(upstream)?)?;
+        let other = at(lattice.to_cell(&moved)?)?;
         let same = allowed
             .iter()
             .zip(&other)
@@ -438,16 +437,23 @@ fn spacing(
     values: &[f64],
     indices: &[[f64; 3]],
 ) -> Result<(Vec<f64>, Vec<f64>), EngineError> {
-    let cell = phase.lattice.to_cell(values).map_err(upstream)?;
-    // Only the spacings are used; the short wavelength keeps every reflection accessible.
-    let geometry =
-        cw_lattice_geometry(&phase.lattice, cell, &phase.hkl, 1.0e-3).map_err(upstream)?;
-    let mut d = geometry.d_spacing_angstrom;
-    let mut slopes = geometry.d_d_spacing_d_parameters;
+    let cell = phase.lattice.to_cell(values)?;
+    let jacobian = phase.lattice.cell_jacobian(values)?;
+    let geometry = cell.geometry().map_err(upstream)?;
+    let mut d = Vec::with_capacity(indices.len());
+    let mut slopes = Vec::with_capacity(indices.len() * values.len());
+    for &hkl in &phase.hkl {
+        let (spacing, by_cell) = geometry.d_spacing_and_derivatives(hkl).map_err(upstream)?;
+        d.push(spacing);
+        slopes.extend((0..values.len()).map(|j| {
+            let by = by_cell.iter().enumerate();
+            by.map(|(c, by)| by * jacobian[c * values.len() + j])
+                .sum::<f64>()
+        }));
+    }
     let satellites = &indices[phase.hkl.len()..];
     if !satellites.is_empty() {
         let metric = Metric::new(cell_array(&cell));
-        let jacobian = phase.lattice.cell_jacobian(values).map_err(upstream)?;
         for &index in satellites {
             let (square, by_cell) = metric.q_squared(index);
             let spacing = square.sqrt().recip();
@@ -726,8 +732,7 @@ fn species(phase: &Phase, warnings: &mut Vec<String>) -> Vec<String> {
 impl PhaseModel {
     fn new(phase: &Phase, setup: &Setup) -> Result<Self, EngineError> {
         let structure = &phase.structure;
-        let lattice = LatticeParameterization::new(structure.space_group.clone(), structure.cell)
-            .map_err(upstream)?;
+        let lattice = Lattice::new(structure.space_group.clone(), structure.cell)?;
         let fixed = (phase.intensities.as_ref())
             .map(|own| FixedIntensities::new(phase, own.amount, &own.reflections));
         let atoms = phase.atoms();
@@ -1456,7 +1461,7 @@ impl<'a> Model<'a> {
         Ok(match self.entries.get(name).map(|e| e.slot) {
             Some(Slot::Lattice(p, j)) => {
                 let bounds = self.lattice_bounds(p, params)?;
-                [bounds.lower()[j], bounds.upper()[j]]
+                [bounds.lower[j], bounds.upper[j]]
             }
             Some(Slot::Wavelength(line)) => self.wavelength_bounds(line, params)?,
             Some(Slot::Wave(p, i)) => self.wave_bounds(p, i, params)?,
@@ -1660,21 +1665,18 @@ impl<'a> Model<'a> {
         names.map(String::as_str).filter(length)
     }
 
-    fn lattice_bounds(&self, phase: usize, params: &Params) -> Result<LatticeBounds, EngineError> {
+    fn lattice_bounds(&self, phase: usize, params: &Params) -> Result<Bounds, EngineError> {
         let model = &self.phases[phase];
         let values = self.lattice_values(phase, params)?;
-        let cell = model.lattice.to_cell(&values).map_err(upstream)?;
-        let current = LatticeParameterization::new(model.lattice.space_group().clone(), cell)
-            .map_err(upstream)?;
-        let around = LatticeBounds::around(&current, LATTICE_RANGE, 1.0).map_err(upstream)?;
-        let (mut lower, mut upper) = (around.lower().to_vec(), around.upper().to_vec());
+        let mut bounds = model.lattice.around(&values, LATTICE_RANGE, 1.0);
         for (j, name) in model.lattice_names.iter().enumerate() {
             if let State::Free { min, max } = params[name].state {
-                lower[j] = min.unwrap_or(lower[j]);
-                upper[j] = max.unwrap_or(upper[j]);
+                bounds.lower[j] = min.unwrap_or(bounds.lower[j]);
+                bounds.upper[j] = max.unwrap_or(bounds.upper[j]);
             }
         }
-        LatticeBounds::new(&current, lower, upper).map_err(upstream)
+        bounds.check(&model.lattice, &values)?;
+        Ok(bounds)
     }
 
     /// The lines, and 2θ, of the shortest d-spacing that comes within `margin` of the data: above
@@ -1710,9 +1712,9 @@ impl<'a> Model<'a> {
             let bounds = self.lattice_bounds(p, params)?;
             let values = self.lattice_values(p, params)?;
             let model = &self.phases[p];
-            let cell = model.lattice.to_cell(&values).map_err(upstream)?;
-            let corners = bounds.corner_values().into_iter().map(|values| {
-                let cell = model.lattice.to_cell(&values).map_err(upstream)?;
+            let cell = model.lattice.to_cell(&values)?;
+            let corners = bounds.corners().map(|values| {
+                let cell = model.lattice.to_cell(&values)?;
                 Ok(cell_array(&cell))
             });
             let corners = corners.collect::<Result<Vec<_>, EngineError>>()?;
@@ -2090,20 +2092,14 @@ impl<'a> Model<'a> {
     /// A longer wavelength counts as a shorter spacing.
     fn spacing_ranges(&self, p: usize, params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
         let bounds = self.lattice_bounds(p, params)?;
-        let (lower, upper) = (bounds.lower(), bounds.upper());
         let phase = &self.phases[p];
         let indices = self.indices(p, params)?;
         let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
         let mut ranges: Vec<[f64; 2]> = d.into_iter().map(|d| [d, d]).collect();
         let mut corners = Vec::new();
-        for corner in 0..1usize << lower.len() {
-            let values: Vec<f64> = (0..lower.len())
-                .map(|j| [lower[j], upper[j]][corner >> j & 1])
-                .collect();
+        for values in bounds.corners() {
             let (d, _) = spacing(phase, &values, &indices)?;
-            corners.push(cell_array(
-                &phase.lattice.to_cell(&values).map_err(upstream)?,
-            ));
+            corners.push(cell_array(&phase.lattice.to_cell(&values)?));
             for (range, d) in ranges.iter_mut().zip(d) {
                 *range = [range[0].min(d), range[1].max(d)];
             }

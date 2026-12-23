@@ -42,7 +42,7 @@ fn inverse(m: &Matrix) -> Matrix {
 }
 
 /// Metric of the direct cell and its derivatives by a, b, c, α, β, γ (degrees).
-fn metric(cell: [f64; 6]) -> (Matrix, [Matrix; 6]) {
+pub(crate) fn metric(cell: [f64; 6]) -> (Matrix, [Matrix; 6]) {
     let mut metric = [[0.0; 3]; 3];
     let mut by_cell = [[[0.0; 3]; 3]; 6];
     for i in 0..3 {

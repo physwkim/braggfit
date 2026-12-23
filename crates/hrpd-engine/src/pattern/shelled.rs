@@ -4,6 +4,7 @@
 use std::f64::consts::{PI, TAU};
 
 use super::*;
+use crate::lattice::Lattice;
 use crate::shell::{ShellModel, Spread, q};
 
 /// Real and imaginary part of the scattering factors summed apart.
@@ -16,10 +17,7 @@ pub(super) struct Sums {
 
 impl PhaseModel {
     /// The rotations of the operations that keep a site in place.
-    pub(super) fn site_rotations(
-        lattice: &LatticeParameterization,
-        xyz: [f64; 3],
-    ) -> Vec<[[i32; 3]; 3]> {
+    pub(super) fn site_rotations(lattice: &Lattice, xyz: [f64; 3]) -> Vec<[[i32; 3]; 3]> {
         let keeps = |image: [f64; 3]| {
             image.iter().zip(xyz).all(|(a, b)| {
                 let distance = (a - b).rem_euclid(1.0);
