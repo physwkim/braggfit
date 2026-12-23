@@ -2,6 +2,7 @@
 //! work out is in the modules next to this one.
 
 mod atoms;
+mod create;
 pub mod desk;
 pub mod find;
 pub mod history;
@@ -57,6 +58,13 @@ pub enum Purpose {
     Open,
     SaveAs,
     Export(Export),
+    /// For a new refinement.
+    NewData,
+    NewStructures,
+    Instrument,
+    KeepInstrument {
+        name: String,
+    },
     Pcr,
     PcrData,
     PcrIons,
@@ -156,6 +164,7 @@ const DRAWERS: [(Drawer, &str); 3] = [
 enum Leaving {
     Close,
     Open,
+    New,
 }
 
 #[derive(Default)]
@@ -195,6 +204,7 @@ pub struct App {
     /// Why the settings could not be read, for the notes of the project of the command line.
     unread: Option<String>,
     pcr: Option<PcrForm>,
+    new: Option<create::Form>,
     /// Waits until what was sent is done, as that may change the project.
     wish: Option<Leaving>,
     /// Asks what to do with changes that no file holds.
@@ -273,6 +283,7 @@ impl App {
             notes: unread.iter().cloned().collect(),
             unread,
             pcr: None,
+            new: None,
             wish: None,
             asking: None,
             problems: false,
@@ -306,7 +317,11 @@ impl App {
 
     fn ask(&self, ctx: &egui::Context, purpose: Purpose) {
         let place = self.session.place();
-        let question = question(&purpose, &place.folder, self.session.file().as_deref());
+        let folder = match &purpose {
+            Purpose::Instrument | Purpose::KeepInstrument { .. } => self.instruments(),
+            _ => place.folder.clone(),
+        };
+        let question = question(&purpose, &folder, self.session.file().as_deref());
         let base = self.session.view().snapshot.revision;
         let wait = (self.chooser)(question);
         let (picks, ctx) = (self.picks.clone(), ctx.clone());
@@ -321,6 +336,13 @@ impl App {
             let _ = picks.send(picked);
             ctx.request_repaint();
         });
+    }
+
+    /// The folder for the files of instruments; that of the data if there are no settings.
+    fn instruments(&self) -> PathBuf {
+        let own = self.home.as_deref().map(create::instruments);
+        let own = own.filter(|own| std::fs::create_dir_all(own).is_ok());
+        own.unwrap_or_else(|| self.session.place().folder.clone())
     }
 
     fn take(&mut self, picked: Picked) {
@@ -345,6 +367,30 @@ impl App {
                 }
             },
             Purpose::Export(export) => Action::Export(export, path),
+            Purpose::NewData => {
+                if let Some(form) = &mut self.new {
+                    form.add_patterns(paths);
+                }
+                return;
+            }
+            Purpose::NewStructures => {
+                if let Some(form) = &mut self.new {
+                    form.add_structures(paths);
+                }
+                return;
+            }
+            Purpose::Instrument => {
+                if let Some(form) = &mut self.new {
+                    form.open_instrument(&path);
+                }
+                return;
+            }
+            Purpose::KeepInstrument { .. } => {
+                if let Some(form) = &mut self.new {
+                    form.keep_instrument(path, self.home.as_deref());
+                }
+                return;
+            }
             Purpose::Pcr => {
                 self.pcr = Some(PcrForm {
                     path,
@@ -468,6 +514,9 @@ impl App {
                     if let Some(form) = &mut self.pcr {
                         form.reason = Some(reason);
                         form.sent = false;
+                    } else if let Some(form) = &mut self.new {
+                        form.reason = Some(reason);
+                        form.sent = false;
                     }
                 }
                 (Subject::Form | Subject::Window, Ok(done)) => {
@@ -482,6 +531,7 @@ impl App {
                         self.notes = done.notes;
                     }
                     self.pcr = self.pcr.take().filter(|form| !form.sent);
+                    self.new = self.new.take().filter(|form| !form.sent);
                     self.notice = done.words.map(|words| (false, words));
                 }
                 (Subject::Window, Err(reason)) => self.notice = Some((true, reason)),
@@ -506,6 +556,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             Leaving::Open => self.ask(ctx, Purpose::Open),
+            Leaving::New => self.new = Some(create::Form::new(self.home.as_deref())),
         }
     }
 
@@ -561,6 +612,7 @@ impl App {
 
     fn go(&mut self, ctx: &egui::Context, view: &View, go: Go) {
         match go {
+            Go::New => self.wish = Some(Leaving::New),
             Go::Open => self.wish = Some(Leaving::Open),
             Go::Save => self.save(ctx),
             Go::SaveAs => self.ask(ctx, Purpose::SaveAs),
@@ -633,6 +685,14 @@ impl App {
         let some = !patterns.is_empty();
         let running = view.running();
         ui.horizontal(|ui| {
+            let new = ui.button("New…");
+            if new
+                .on_hover_text("From data and structures (Ctrl+N)")
+                .clicked()
+            {
+                self.wish = Some(Leaving::New);
+                ctx.request_repaint();
+            }
             if ui.button("Open…").clicked() {
                 self.wish = Some(Leaving::Open);
                 ctx.request_repaint();
@@ -837,7 +897,10 @@ impl App {
 
     /// True if a refinement is to start, once the fields have sent what was typed.
     fn shortcuts(&mut self, ctx: &egui::Context, view: &View) -> bool {
-        let asked = self.asking.is_some() || self.pcr.is_some() || self.find.is_some();
+        let asked = self.asking.is_some()
+            || self.pcr.is_some()
+            || self.new.is_some()
+            || self.find.is_some();
         if asked || egui::Popup::is_any_open(ctx) {
             return false;
         }
@@ -846,6 +909,9 @@ impl App {
         let pressed = |modifiers, key| ctx.input_mut(|input| input.consume_key(modifiers, key));
         if some && pressed(Modifiers::COMMAND, Key::S) {
             self.save(ctx);
+        }
+        if pressed(Modifiers::COMMAND, Key::N) {
+            self.wish = Some(Leaving::New);
         }
         if pressed(Modifiers::COMMAND, Key::O) {
             self.wish = Some(Leaving::Open);
@@ -929,7 +995,7 @@ impl App {
         let patterns = &shown.snapshot.experiment.patterns;
         if patterns.is_empty() {
             ui.centered_and_justified(|ui| {
-                ui.label("Open an input file or a project, or import a FullProf PCR file.");
+                ui.label("Start a new refinement, open an input file or a project, or import a FullProf PCR file.");
             });
             return;
         }
@@ -1287,6 +1353,25 @@ impl App {
         }
     }
 
+    fn create(&mut self, ctx: &egui::Context, colors: &Colors) {
+        let Some(form) = &mut self.new else {
+            return;
+        };
+        match form.show(ctx, colors, self.settings.wavelength) {
+            None => {}
+            Some(create::Wanted::Close) => self.new = None,
+            Some(create::Wanted::Files(purpose)) => self.ask(ctx, purpose),
+            Some(create::Wanted::Create(new)) => {
+                self.set(Settings {
+                    wavelength: new.wavelength,
+                    ..self.settings.clone()
+                });
+                let base = self.session.view().snapshot.revision;
+                self.session.send(Action::New(new), base, Subject::Form);
+            }
+        }
+    }
+
     fn question(&mut self, ctx: &egui::Context) {
         let Some(leaving) = self.asking else {
             return;
@@ -1297,6 +1382,7 @@ impl App {
             ui.heading(match leaving {
                 Leaving::Close => "Close hrpd?",
                 Leaving::Open => "Open another project?",
+                Leaving::New => "Start a new refinement?",
             });
             if let Some(job) = self.session.view().running() {
                 let what = match job.run_count {
@@ -1408,6 +1494,29 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         }
         Purpose::Export(Export::Structure { phase, .. }) => {
             ask("Export the structure", new(&format!("-{phase}.cif")))
+        }
+        Purpose::NewData => Question {
+            many: true,
+            ..ask("Choose the data", None)
+        },
+        Purpose::NewStructures => Question {
+            kinds: vec![("CIF", &["cif", "CIF"]), ("any file", &["*"])],
+            many: true,
+            ..ask("Choose the structures", None)
+        },
+        Purpose::Instrument => Question {
+            kinds: vec![("instrument", &["json"])],
+            ..ask("Open an instrument", None)
+        },
+        Purpose::KeepInstrument { name } => {
+            let name = match &**name {
+                "" => "instrument".to_owned(),
+                name => name.replace(['/', '\\'], "_"),
+            };
+            Question {
+                kinds: vec![("instrument", &["json"])],
+                ..ask("Save the instrument", Some(format!("{name}.json")))
+            }
         }
         Purpose::Pcr => Question {
             kinds: vec![("FullProf PCR", &["pcr", "PCR"]), ("any file", &["*"])],
@@ -1525,6 +1634,7 @@ impl eframe::App for App {
             self.curves(ui, &view, shown.as_ref(), &colors);
         });
         self.import(&ctx, &colors);
+        self.create(&ctx, &colors);
         self.question(&ctx);
         self.finding(&ctx, &view, &colors);
 

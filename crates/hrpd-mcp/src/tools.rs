@@ -8,6 +8,7 @@ use hrpd_engine::{
     Sampling, ScatteringLength, State, TermSpec, Weighting,
 };
 use hrpd_project::control::{Beside, Options};
+use hrpd_project::create::{Instrument, New, Structure};
 use hrpd_project::groups::{self, Group, group};
 use hrpd_project::units::NOTE;
 use hrpd_project::{
@@ -33,7 +34,121 @@ use crate::view::{
     mark_rows, matches, model, of_job, one, parts, pattern_name, progress, report_text, shapes,
     shown, structure, terms, words,
 };
-use crate::{Opened, Server, read_pcr};
+use crate::{Created, Opened, Server, Source, create, read_pcr};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NewProject {
+    /// Files of 2theta, intensity and optional sigma. Several are refined together; a series of
+    /// measurements that are fitted one by one is for run_sequence.
+    patterns: Vec<PathBuf>,
+    structures: Vec<CifFile>,
+    /// Angstrom.
+    wavelength: Option<f64>,
+    /// The values of the instrument, unless they come from `instrument_file`.
+    instrument: Option<InstrumentValues>,
+    /// A file that the window or `save_instrument` wrote.
+    instrument_file: Option<PathBuf>,
+    /// Keeps the values of the instrument in this new file, with those that are not known empty.
+    save_instrument: Option<PathBuf>,
+    /// Needed for data without sigma, and only used for them. Square root is for raw counts;
+    /// normalized intensities are not counts.
+    weighting: Option<NewWeighting>,
+    /// Absorption coefficient (1/cm) of the packed powder; without it absorption is not corrected.
+    mu_per_cm: Option<f64>,
+    /// The current revision; needed when a project is open, which this replaces.
+    base_revision: Option<u64>,
+    /// Gives up the changes of the open project that are not saved. Never without being asked to.
+    /// In a window a person works in it is refused all the same.
+    #[serde(default)]
+    discard_unsaved: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CifFile {
+    path: PathBuf,
+    /// Of the phase; without it that of the file.
+    name: Option<String>,
+}
+
+/// A value that nobody told you stays out: never fill in a usual one.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InstrumentValues {
+    #[serde(default)]
+    name: String,
+    /// Needed.
+    radiation: Option<BeamName>,
+    geometry: Option<GeometryName>,
+    /// Needed for X-rays: the fraction p of p + (1 - p)cos^2(2theta), or "corrected" for data that
+    /// are corrected already.
+    polarization: Option<PolarizationValue>,
+    /// Needed.
+    sampling: Option<PointName>,
+    /// S/L and H/L of the axial divergence.
+    axial: Option<[f64; 2]>,
+    /// From the specimen to the detector.
+    radius_mm: Option<f64>,
+    capillary_radius_mm: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum BeamName {
+    Xray,
+    Neutron,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum GeometryName {
+    Capillary,
+    /// Flat, in symmetric reflection.
+    Plate,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+enum PolarizationValue {
+    Fraction(f64),
+    Applied(PolarizationName),
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum PolarizationName {
+    Corrected,
+}
+
+/// What one point of the data is.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum PointName {
+    /// The intensity at its 2theta, as in a step scan.
+    Point,
+    /// The mean over a bin of this width (degrees), as from a position-sensitive detector.
+    #[serde(untagged)]
+    Bins { bin_width: f64 },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum NewWeighting {
+    Sqrt,
+    Unit,
+    Likelihood,
+}
+
+impl From<NewWeighting> for Weighting {
+    fn from(name: NewWeighting) -> Self {
+        match name {
+            NewWeighting::Sqrt => Self::Sqrt,
+            NewWeighting::Unit => Self::Unit,
+            NewWeighting::Likelihood => Self::Likelihood,
+        }
+    }
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -892,7 +1007,7 @@ impl Changed {
 impl Server {
     fn project(&self) -> Result<Project, String> {
         let project = self.slot().clone();
-        project.ok_or_else(|| "no project is open: call open_project first".into())
+        project.ok_or_else(|| "no project is open: call open_project or new_project first".into())
     }
 
     /// Runs `work` where it may take its time.
@@ -1100,13 +1215,70 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
             let path = server.folders.input(&asked.path);
-            let opened = (server.reader)(&path)?;
+            let opened = (server.reader)(Source::File(&path))?;
             let snapshot = server.put(&opened, asked.base_revision, |project, caller| {
                 project.take_over(caller, &opened.project, asked.discard_unsaved)
             })?;
             answer(&Changed {
                 stages: open_stages(&opened),
                 search: opened.search.map(search::arguments),
+                ..Changed::of(&snapshot)
+            })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Start a refinement from data, structures (CIF) and the values of the instrument, with the scale and the background refined, in the place of what is open. A value of the instrument that is not known stays out: ask the person, never invent one. The notes say what is done without. Save it with export."
+    )]
+    async fn new_project(
+        &self,
+        Parameters(asked): Parameters<NewProject>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let folders = &server.folders;
+            let instrument = match (asked.instrument, &asked.instrument_file) {
+                (Some(_), Some(_)) => {
+                    return Err("give `instrument` or `instrument_file`, not both".into());
+                }
+                (None, None) => Instrument::default(),
+                (None, Some(path)) => Instrument::read(&folders.input(path))?,
+                (Some(values), None) => {
+                    serde_json::from_value(json!(values)).map_err(|e| e.to_string())?
+                }
+            };
+            let structures = asked.structures.into_iter().map(|own| Structure {
+                path: folders.input(&own.path),
+                name: own.name,
+            });
+            let new = New {
+                patterns: asked.patterns.iter().map(|p| folders.input(p)).collect(),
+                structures: structures.collect(),
+                instrument,
+                wavelength: asked.wavelength,
+                weighting: asked.weighting.map(Weighting::from),
+                mu_per_cm: asked.mu_per_cm,
+            };
+            let Created { opened, mut notes } = create(&new, &server.reader)?;
+            let place = || {
+                server.put(&opened, asked.base_revision, |project, caller| {
+                    project.take_over(caller, &opened.project, asked.discard_unsaved)
+                })
+            };
+            let snapshot = match &asked.save_instrument {
+                None => place()?,
+                Some(path) => {
+                    let (path, snapshot) = folders.write(path, |path| {
+                        std::fs::write(path, new.instrument.text())
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        place()
+                    })?;
+                    notes.push(format!("the instrument is in {}", path.display()));
+                    snapshot
+                }
+            };
+            answer(&Changed {
+                notes,
                 ..Changed::of(&snapshot)
             })
         })
@@ -1910,7 +2082,7 @@ impl Server {
 
 #[tool_handler(
     name = "hrpd",
-    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
+    instructions = "Rietveld and Le Bail refinement of powder diffraction patterns. Every change names the revision it is meant for (base_revision) and is refused if someone changed the project since. Work in steps: open_project or new_project, set_parameters, refine (group by group, in the order scale, zero, cell, widths, atoms, with `usual`), job_status until it ends, get_result, plot. Without known positions of the atoms, a Le Bail refinement, search, job_status and take_solution come before the Rietveld refinement. Read the problems of get_result before its R values, and look at the plot. Nothing is overwritten that this server did not write; input data are only read."
 )]
 impl ServerHandler for Server {}
 

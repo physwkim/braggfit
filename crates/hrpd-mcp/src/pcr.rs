@@ -3,7 +3,7 @@ use std::path::Path;
 use hrpd_project::control::{self, Beside, Options};
 use hrpd_project::guarded;
 
-use crate::{Folders, Opened, Reader};
+use crate::{Folders, Opened, Reader, Source};
 
 /// A control file of FullProf as a project.
 #[derive(Debug)]
@@ -33,7 +33,7 @@ pub fn read_pcr<T>(
         for (name, text) in &done.files {
             folders.write_text(&folder.join(name), text)?;
         }
-        let opened = reader(&folder.join("project.toml"))?;
+        let opened = reader(Source::File(&folder.join("project.toml")))?;
         let placed = place(&opened)?;
         Ok::<_, String>((opened, placed))
     });

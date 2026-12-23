@@ -14,6 +14,7 @@ use crate::words::{self, About, Language};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Go {
+    New,
     Open,
     Save,
     SaveAs,
@@ -61,6 +62,13 @@ fn commands(view: &View) -> Vec<(Entry, Vec<&'static str>, Option<&'static About
             all.push((entry, others.to_vec(), None));
         }
     };
+    add(
+        true,
+        "New refinement",
+        "Ctrl+N",
+        Go::New,
+        &["project", "create"],
+    );
     add(true, "Open", "Ctrl+O", Go::Open, &["load", "project"]);
     add(some, "Save", "Ctrl+S", Go::Save, &["project"]);
     add(some, "Save as", "", Go::SaveAs, &["project"]);

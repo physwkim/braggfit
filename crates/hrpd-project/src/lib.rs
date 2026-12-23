@@ -5,6 +5,7 @@
 pub mod axis;
 mod container;
 pub mod control;
+pub mod create;
 mod cut;
 mod file;
 pub mod forms;
@@ -652,8 +653,8 @@ pub struct Project {
 struct Owned {
     /// Never empty. The last one is current.
     history: Vec<Arc<Snapshot>>,
-    /// The last revision that can be read again from a file.
-    saved: u64,
+    /// The last revision that can be read again from a file, if there is one.
+    saved: Option<u64>,
     /// A person sees this project and has to be asked before it goes.
     attended: bool,
     /// Not in the file of the project.
@@ -694,7 +695,7 @@ impl Owned {
     }
 
     fn unsaved(&self) -> bool {
-        self.saved != self.current().revision
+        self.saved != Some(self.current().revision)
     }
 
     fn job(&self, id: u64) -> Result<&Arc<Job>, ProjectError> {
@@ -708,9 +709,9 @@ impl Owned {
         refining.map_or(Ok(()), |job| Err(ProjectError::Busy(job.id())))
     }
 
-    fn replace(&mut self, history: Vec<Arc<Snapshot>>) -> Arc<Snapshot> {
+    fn replace(&mut self, history: Vec<Arc<Snapshot>>, filed: bool) -> Arc<Snapshot> {
         self.history = file::numbered(history, self.current().revision + 1);
-        self.saved = self.current().revision;
+        self.saved = filed.then(|| self.current().revision);
         self.tell();
         Arc::clone(self.current())
     }
@@ -770,7 +771,7 @@ impl Project {
     fn with(history: Vec<Arc<Snapshot>>) -> Self {
         Self {
             state: Arc::new(Mutex::new(Owned {
-                saved: history.last().expect("never empty").revision,
+                saved: Some(history.last().expect("never empty").revision),
                 attended: false,
                 history,
                 jobs: job::Jobs::default(),
@@ -941,14 +942,15 @@ impl Project {
                 let mut owned = self.owned();
                 // Another project may have come in its place meanwhile.
                 if owned.history.iter().any(|s| Arc::ptr_eq(s, current)) {
-                    owned.saved = current.revision;
+                    owned.saved = Some(current.revision);
                     owned.tell();
                 }
                 Ok(Reply::Saved(Arc::clone(current)))
             }
             Command::Open { path } => {
                 let history = file::read(&path)?;
-                self.replace(caller, history, false).map(Reply::Snapshot)
+                self.replace(caller, history, true, false)
+                    .map(Reply::Snapshot)
             }
         }
     }
@@ -962,14 +964,23 @@ impl Project {
         other: &Self,
         discard: bool,
     ) -> Result<Arc<Snapshot>, ProjectError> {
-        let history = other.owned().history.clone();
-        self.replace(caller, history, discard)
+        let (history, filed) = {
+            let other = other.owned();
+            (other.history.clone(), other.saved.is_some())
+        };
+        self.replace(caller, history, filed, discard)
+    }
+
+    /// Says that no file holds what this project was made of.
+    pub fn without_file(&self) {
+        self.owned().saved = None;
     }
 
     fn replace(
         &self,
         caller: Caller,
         history: Vec<Arc<Snapshot>>,
+        filed: bool,
         discard: bool,
     ) -> Result<Arc<Snapshot>, ProjectError> {
         let mut owned = self.owned_by(caller)?;
@@ -983,7 +994,7 @@ impl Project {
                 return Err(ProjectError::Unsaved(revision));
             }
         }
-        Ok(owned.replace(history))
+        Ok(owned.replace(history, filed))
     }
 
     /// Adds the current state of a project made from the file `from` to this history. A history has

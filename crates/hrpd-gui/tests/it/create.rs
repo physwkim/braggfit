@@ -1,0 +1,216 @@
+//! A new refinement in the window.
+
+use std::path::{Path, PathBuf};
+
+use egui::{Key, Modifiers};
+use hrpd_engine::Experiment;
+use hrpd_project::create::Instrument;
+
+use crate::common::{folder, input};
+use crate::pictures::{SMALL, no_clash};
+use crate::screen::{SIZES, Screen};
+
+fn first(screen: &Screen) -> (f64, usize) {
+    let shown = screen.session().shown().unwrap();
+    let rwp = shown
+        .judged
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .factors
+        .rwp_percent;
+    (rwp, screen.session().view().snapshot.params.len())
+}
+
+fn refined(screen: &mut Screen) -> (f64, usize) {
+    screen.click("Refine");
+    screen.until("result", |s| {
+        s.session().view().snapshot.fit.is_some()
+            && (s.session().shown()).is_some_and(|shown| shown.judged.is_some())
+    });
+    first(screen)
+}
+
+fn by_key(screen: &mut Screen) {
+    screen
+        .harness
+        .key_press_modifiers(Modifiers::COMMAND, Key::N);
+    screen.until("form", |s| s.sees("New refinement"));
+}
+
+fn files(screen: &mut Screen, folder: &Path) {
+    screen.pick(&folder.join("data.xye"));
+    screen.click("Choose data files…");
+    screen.until("data", |s| s.sees("2500 points, 12.00–61.98°, with σ"));
+    screen.pick(&folder.join("g.cif"));
+    screen.click("Choose CIF files…");
+    screen.until("structure", |s| s.sees("Remove g.cif"));
+}
+
+fn experiment(screen: &Screen) -> std::sync::Arc<Experiment> {
+    std::sync::Arc::clone(&screen.session().view().snapshot.experiment)
+}
+
+#[test]
+fn it_refines_as_an_input_of_the_same_content_does() {
+    let there = folder("same");
+    input(&there);
+    let same = there.join("same.toml");
+    let text = "[data]\nfile = \"data.xye\"\nsampling = \"point\"\n\
+                [instrument]\nwavelength = 1.2\npolarization = 0.5\nradius_mm = 600\n\
+                [specimen.plate]\n[[phase]]\nname = \"g\"\ncif = \"g.cif\"\n\
+                [parameters]\n\"g/scale\" = { refine = true }\n\
+                \"pattern/background/*\" = { refine = true }\n";
+    std::fs::write(&same, text).unwrap();
+    let mut screen = Screen::new("input", Some(&same)).ready();
+    let by_input = refined(&mut screen);
+    drop(screen);
+
+    let mut screen = Screen::new("new", None);
+    screen.picture("new-nothing-open");
+    by_key(&mut screen);
+    screen.until("what is missing", |s| {
+        s.sees("Missing: data, structure, wavelength, radiation, polarization, sampling")
+    });
+    screen.picture("new-empty");
+    no_clash(&screen);
+    files(&mut screen, &there);
+    screen.typed("Wavelength", "1.2");
+    screen.typed("Instrument name", "made up");
+    screen.click("X-rays");
+    screen.click("Fraction");
+    screen.typed("Polarized fraction", "0.5");
+    screen.click("the intensity at its 2θ");
+    screen.click("Flat plate");
+    screen.typed("Detector radius", "600");
+    screen.until("nothing needed", |s| !s.sees("Missing:"));
+    assert!(screen.sees("the asymmetry of the peaks at low angles is not calculated"));
+    screen.picture("new-filled");
+    no_clash(&screen);
+
+    let kept = there.join("made up");
+    screen.pick(&kept);
+    screen.click("Save instrument…");
+    let kept = there.join("made up.json");
+    screen.until("kept", |_| kept.exists());
+    let instrument = Instrument::read(&kept).unwrap();
+    assert_eq!(
+        (instrument.radius_mm, instrument.axial),
+        (Some(600.0), None)
+    );
+
+    screen.click("Create");
+    screen.until("project", |s| !s.session().view().rows.is_empty());
+    screen.settle();
+    assert!(!screen.sees("Do not create"));
+    assert!(screen.sees("the axial divergence is not known"));
+    assert!(screen.session().unsaved(), "no file holds it");
+    assert_eq!(screen.session().file(), None);
+    assert_eq!(experiment(&screen).patterns[0].setup.radius_mm, Some(600.0));
+    screen.picture("new-created");
+    let free = screen.session().view();
+    let free = free.snapshot.params.iter();
+    let free = free
+        .filter(|(_, param)| matches!(param.state, hrpd_engine::State::Free { .. }))
+        .map(|(name, _)| name);
+    assert!(free.clone().count() > 2);
+    assert!(
+        free.clone()
+            .all(|name| name == "g/scale" || name.starts_with("pattern/background/"))
+    );
+    assert_eq!(refined(&mut screen), by_input);
+}
+
+#[test]
+fn a_saved_instrument_is_picked_again_with_its_gaps() {
+    let there = folder("again");
+    input(&there);
+    let mut screen = Screen::new("again-window", None);
+    let home = |screen: &Screen| screen.session().place().folder.join("settings/instruments");
+    by_key(&mut screen);
+    files(&mut screen, &there);
+    screen.until("none yet", |s| s.sees("None saved yet"));
+    screen.click("Neutrons");
+    assert!(!screen.sees("Data are corrected"), "neutrons have none");
+    screen.typed("S/L", "0.01");
+    screen.until("half", |s| s.sees("give both S/L and H/L"));
+    screen.typed("S/L", "");
+    std::fs::create_dir_all(home(&screen)).unwrap();
+    let kept: PathBuf = home(&screen).join("half known.json");
+    screen.pick(&kept);
+    screen.click("Save instrument…");
+    screen.until("kept", |s| s.sees("Choose a saved one"));
+    assert_eq!(Instrument::read(&kept).unwrap().name, "half known");
+    screen.click("Do not create");
+
+    by_key(&mut screen);
+    screen.click("Choose a saved one");
+    screen.click("half known");
+    screen.until("read", |s| {
+        s.sees("Missing: data, structure, wavelength, sampling")
+    });
+    screen.picture("new-instrument-picked");
+
+    // A file that is something else says so and changes nothing.
+    let other = there.join("other.json");
+    std::fs::write(&other, "{ \"radius\": 3 }").unwrap();
+    screen.pick(&other);
+    screen.click("From file…");
+    screen.until("reason", |s| s.sees("not the values of an instrument"));
+    assert!(screen.sees("Missing: data, structure, wavelength, sampling"));
+}
+
+#[test]
+fn the_last_wavelength_is_offered_and_not_filled_in() {
+    let there = folder("last");
+    let path = input(&there);
+    std::fs::create_dir_all(there.join("settings")).unwrap();
+    let settings = "{ \"wavelength\": 1.2 }";
+    std::fs::write(there.join("settings/window.json"), settings).unwrap();
+    let mut screen = Screen::new("last", Some(&path)).ready();
+    screen.click("New…");
+    screen.until("form", |s| s.sees("Use 1.2 of last time"));
+    assert!(screen.sees("Missing: data, structure, wavelength"));
+    screen.click("Use 1.2 of last time");
+    screen.until("filled", |s| s.sees("Missing: data, structure, radiation"));
+}
+
+#[test]
+fn a_change_that_is_not_saved_is_asked_about_and_a_refusal_changes_nothing() {
+    let there = folder("asked");
+    let path = input(&there);
+    let mut screen = Screen::new("asked", Some(&path)).ready();
+    screen.click("refine step 4 Zero");
+    screen.until("change", |s| s.session().unsaved());
+    let before = screen.session().view().snapshot.revision;
+    screen.click("New…");
+    screen.until("question", |s| s.sees("Start a new refinement?"));
+    screen.click("Do not save");
+    screen.until("form", |s| s.sees("New refinement"));
+    files(&mut screen, &there);
+    // One with an error in it: the form stays and says why.
+    std::fs::write(there.join("g.cif"), "nothing").unwrap();
+    screen.typed("Wavelength", "1.2");
+    screen.click("Neutrons");
+    screen.click("the intensity at its 2θ");
+    screen.click("Create");
+    screen.until("reason", |s| s.sees("g.cif"));
+    screen.until("reason", |s| s.sees("⚠"));
+    assert!(screen.sees("Do not create"));
+    assert_eq!(screen.session().view().snapshot.revision, before);
+}
+
+#[test]
+fn the_form_fits_a_small_window() {
+    for size in [SMALL, SIZES[1]] {
+        let there = folder(&format!("small-{}", size[0]));
+        input(&there);
+        let mut screen = Screen::sized("small", Some(&there.join("p.toml")), size).ready();
+        by_key(&mut screen);
+        files(&mut screen, &there);
+        screen.picture("new-form");
+        no_clash(&screen);
+        assert!(screen.sees("Do not create"));
+    }
+}

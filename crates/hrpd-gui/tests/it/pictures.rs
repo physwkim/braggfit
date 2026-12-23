@@ -14,7 +14,7 @@ use crate::common::{folder, many_phases, project, save, two_patterns};
 use crate::screen::{SIZES, Screen};
 
 /// The smallest window that is still to be of use.
-const SMALL: [f32; 2] = [960.0, 600.0];
+pub const SMALL: [f32; 2] = [960.0, 600.0];
 
 /// egui writes over the window where two parts of it have the same id.
 pub fn no_clash(screen: &Screen) {

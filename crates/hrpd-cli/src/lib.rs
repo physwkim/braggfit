@@ -4,7 +4,7 @@ pub mod input;
 
 use std::path::{Path, PathBuf};
 
-use hrpd_mcp::Opened;
+use hrpd_mcp::{Opened, Source};
 use hrpd_project::{Command, Origin, Project, Reply, Search, is_project};
 
 use crate::input::{Error, Input};
@@ -35,23 +35,35 @@ pub fn open(path: &Path) -> Result<(Option<Input>, Project), Error> {
 
 /// The input at `path` and its project for `search`, which needs no `[data]` if it has its own list.
 pub fn open_to_search(path: &Path, search: Option<&Search>) -> Result<(Input, Project), Error> {
-    let mut input = Input::read(path)?;
+    project_to_search(Input::read(path)?, folder(path), search)
+}
+
+fn project_to_search(
+    mut input: Input,
+    folder: &Path,
+    search: Option<&Search>,
+) -> Result<(Input, Project), Error> {
     if search.is_some_and(|search| search.intensities.is_some()) {
         input = input.without_data();
     }
-    let project = input.project(folder(path))?;
+    let project = input.project(folder)?;
     Ok((input, project))
 }
 
-/// The [`hrpd_mcp::Reader`] of the files that [`open`] takes.
-pub fn read(path: &Path) -> Result<Opened, String> {
+/// The [`hrpd_mcp::Reader`] of the files that [`open`] takes, and of their content.
+pub fn read(source: Source<'_>) -> Result<Opened, String> {
     let read = || -> Result<Opened, Error> {
-        let (input, project) = match is_project(path) {
-            true => (None, Project::open(path)?),
-            false => {
-                let search = Input::read(path)?.search;
-                let (input, project) = open_to_search(path, search.as_ref())?;
-                (Some(input), project)
+        let (path, input) = match source {
+            Source::File(path) if is_project(path) => (path, None),
+            Source::File(path) => (path, Some(Input::read(path)?)),
+            Source::Input(input) => (Path::new(""), Some(serde_json::from_value(input)?)),
+        };
+        let (input, project) = match input {
+            None => (None, Project::open(path)?),
+            Some(input) => {
+                let search = input.search.clone();
+                let made = project_to_search(input, folder(path), search.as_ref())?;
+                (Some(made.0), made.1)
             }
         };
         let mut stages = Vec::new();
