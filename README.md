@@ -463,7 +463,8 @@ fit does not converge; a fit that ends before they are used says so. A point or 
 is named with its values in every result.
 
 Without `weighting` the weights are 1/σ²; `"common"` gives all the mean of the σ², and `shelx` also takes `c`, `d`, `e`
-and `f` of WGHT. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
+and `f` of WGHT. A σ of 0 is none: a list without any takes `weighting = "unit"`, and where others have one the
+reflection is left out. `columns` may have the number of the domain after σ, or those of the phase and the domain. μR and the
 polarization of a FullProf powder list are used, and are not to be given a second time. The output has R(F²), wR(F²) and
 R(F) of each list. The wavelength is that of the file unless `[instrument]` has one.
 X-ray intensities of a crystal are taken as corrected for polarization. A twin adds `<phase>/twin2`, `…3`, the shares of

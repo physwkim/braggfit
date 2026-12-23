@@ -46,6 +46,7 @@ pub struct Observation {
     pub reflections: Vec<Indexed>,
     /// Of F², or of the sums of powder lines, on the scale of the file.
     pub value: f64,
+    /// 0 where the file does not say.
     pub sigma: f64,
 }
 
@@ -112,8 +113,11 @@ impl Sums {
         reflection: Indexed,
         [value, sigma]: [f64; 2],
     ) -> Result<(), PatternError> {
-        if !(value.is_finite() && sigma > 0.0 && sigma.is_finite()) {
-            return Err(fail(line, "needs an intensity and a σ above zero"));
+        // Below 0 without a σ it is the sign of a sum, in a list that has none.
+        let has_sigma = sigma > 0.0 || sigma == 0.0 && value >= 0.0;
+        if !(value.is_finite() && has_sigma && sigma.is_finite()) {
+            let needs = "needs an intensity and a σ from zero on, above it for a negative one";
+            return Err(fail(line, needs));
         }
         self.open.push(reflection);
         self.done.push(Observation {
@@ -795,7 +799,7 @@ mod tests {
         let mixed = format!("{text}1 1 1 5 1 2\n");
         assert!(refused(&mixed, IntensityFormat::Columns).contains("line 3: names a phase"));
         assert!(refused("1 0 0 5 1 0 1\n", IntensityFormat::Columns).contains("a phase or"));
-        assert!(refused("1 0 0 5 0\n", IntensityFormat::Columns).contains("σ above zero"));
+        assert!(refused("1 0 0 5 -1\n", IntensityFormat::Columns).contains("σ from zero on"));
         assert!(refused("1 0 0.5 5 1\n", IntensityFormat::Columns).contains("line 1"));
     }
 }

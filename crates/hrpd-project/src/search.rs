@@ -215,8 +215,8 @@ fn listed(
     if list.flipping.is_some() {
         return refuse("flipping ratios are no intensities".into());
     }
-    let Some(sigma) = &setup.data.sigma else {
-        return refuse("the intensities of the list have no σ".into());
+    let Some(sigma) = setup.data.sigma.clone().or_else(|| setup.sigma()) else {
+        return refuse("the intensities of the list have no σ: choose the weights".into());
     };
     let value = |own: String| snapshot.params.get(&own).map(|param| param.value);
     let (of_phase, of_pattern) = match patterns.len() {
