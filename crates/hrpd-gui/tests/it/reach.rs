@@ -58,8 +58,7 @@ pub fn chooses(screen: &mut Screen, list: &str, item: &str) {
     changes(screen, item, |s| {
         s.reach(list);
         s.click(list);
-        s.reach(item);
-        s.click(item);
+        s.take(item);
     });
 }
 

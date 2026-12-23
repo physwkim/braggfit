@@ -206,6 +206,15 @@ impl Screen {
         self.harness.step();
     }
 
+    /// Clicks an entry of an open menu, which may have to scroll for it.
+    #[track_caller]
+    pub fn take(&mut self, label: &str) {
+        self.wait_for(label, false);
+        self.harness.get_by_label(label).scroll_to_me();
+        self.harness.run_steps(20);
+        self.click(label);
+    }
+
     /// The only button of that name, where other things have it too.
     #[track_caller]
     pub fn click_button(&mut self, label: &str) {
