@@ -156,3 +156,56 @@ fn a_pattern_of_nothing_has_no_peaks() {
     assert!(refused(&vec![0.0; x.len()]).contains("nothing above zero"));
     assert!(refused(&y[1..]).contains("not as many"));
 }
+
+/// Weak lines that overlap, where the strongest tops are blends and wider than one line.
+#[test]
+fn a_weak_pair_that_shows_one_broad_top_is_found_as_two() {
+    let (x, waves) = (places(), Wavelengths::default());
+    let alone = [(22.0, 260.0), (26.0, 420.0), (47.0, 330.0), (58.0, 280.0)];
+    let blends = [
+        (33.0, 2500.0),
+        (39.0, 1800.0),
+        (52.0, 1500.0),
+        (66.0, 1300.0),
+    ];
+    let mut made = vec![peak(14.0, 160.0, 0.4), peak(14.56, 110.0, 0.4)];
+    made.extend(alone.map(|(at, height)| peak(at, height, 0.4)));
+    let blends = blends.iter();
+    made.extend(blends.flat_map(|(at, h)| [peak(*at, *h, 0.4), peak(at + 0.45, 0.8 * h, 0.4)]));
+    made.sort_by(|a, b| a.at.total_cmp(&b.at));
+    for seed in 0..10 {
+        let y = counts(&made, &waves, seed);
+        // The background falls steeply towards the pair.
+        let y: Vec<f64> = (x.iter().zip(&y))
+            .map(|(x, y)| y + 300.0 * (-(x - 10.0) / 3.0).exp())
+            .collect();
+        let data = Data {
+            places: &x,
+            counts: &y,
+            errors: None,
+        };
+        let found = find(&data, &waves, &Search::default()).unwrap();
+        let at: Vec<f64> = found.iter().map(|p| p.at).collect();
+        assert_eq!(found.len(), made.len(), "{seed}: {at:.2?}");
+        for (found, made) in found.iter().zip(&made) {
+            let place = (found.at - made.at).abs();
+            assert!(place < 0.4 * made.fwhm, "{seed}: {found:?} of {made:?}");
+        }
+    }
+}
+
+#[test]
+fn a_line_broader_than_the_others_stays_one() {
+    let (x, waves) = (places(), Wavelengths::default());
+    let mut made = made();
+    made[4] = peak(44.1, 700.0, 0.28);
+    for seed in 0..10 {
+        let y = counts(&made, &waves, seed);
+        let data = Data {
+            places: &x,
+            counts: &y,
+            errors: None,
+        };
+        agree(&find(&data, &waves, &Search::default()).unwrap(), &made);
+    }
+}

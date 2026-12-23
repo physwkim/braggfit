@@ -785,7 +785,8 @@ files with a warning. The exit code does not change.
 
 `hrpd peaks` lists the peaks of a pattern with their place, d, width, height and area, each with its uncertainty. A peak is
 listed if it stands out by `--significance` of its standard deviations, 5 unless told otherwise; data without uncertainties
-get them from their scatter. A peak
+get them from their scatter. A top
+broader than the others is listed as two lines where these fit it better than one. A peak
 only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
 `--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
 Tools, Peaks of the pattern. A new search replaces the list, and none of this changes the model or its refinement.
