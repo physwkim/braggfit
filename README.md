@@ -471,7 +471,8 @@ With more than one phase, `phase = "A"` says whose atoms they are. The R factors
 each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
 
-Mixtures print weight fractions. `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption
+Mixtures print weight fractions. Their esds take the whole covariance of the fit, so those of two phases are equal.
+`particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption
 (Brindley 1945). The sizes are never refined and change neither the fit nor any other value, so an assumed one goes
 straight into the fractions. The correction holds for small contrast only; a warning says when it depends on the angle.
 

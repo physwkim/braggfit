@@ -153,6 +153,36 @@ fn a_mixture_is_as_wrong_as_its_esds_say() {
     );
 }
 
+/// The esds of two fractions that sum to 1 are the same, and what repeats of the data spread by.
+#[test]
+fn weight_fractions_spread_as_their_esds_say() {
+    let of = |setup: &Setup, params: &Params| {
+        let outcome = rietveld(setup, params, &Control::default()).unwrap();
+        assert_eq!(outcome.status, Status::Converged);
+        outcome.patterns[0].fractions.clone()
+    };
+    const SEEDS: u64 = 40;
+    let (setup, truth) = made(None);
+    let mut start = start(&truth);
+    free(&mut start, "other/scale");
+    let wanted = of(&setup, &start);
+    let mut square = 0.0;
+    for seed in 0..SEEDS {
+        let (setup, _) = made(Some(100 + seed));
+        let found = of(&setup, &start);
+        let [main, other] = &found[..] else {
+            panic!("{found:?}")
+        };
+        let (esd, same) = (main.esd.unwrap(), other.esd.unwrap());
+        assert!((main.value + other.value - 1.0).abs() < 1.0e-12);
+        assert!((esd / same - 1.0).abs() < 1.0e-6, "{esd} {same}");
+        assert!((esd / wanted[0].esd.unwrap() - 1.0).abs() < 0.1);
+        square += ((main.value - wanted[0].value) / esd).powi(2) / SEEDS as f64;
+    }
+    // χ² of 40 between its 0.1 and 99.9 percent points.
+    assert!((0.44..1.84).contains(&square), "{square}");
+}
+
 #[test]
 fn all_phases_extracted_are_a_le_bail_fit() {
     let (mut setup, truth) = made(Some(7));
