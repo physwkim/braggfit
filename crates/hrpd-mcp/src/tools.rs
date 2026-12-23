@@ -453,7 +453,12 @@ struct SetModel {
     /// refinable wavelength, wavelength and widths of a further emission line, widths and shift of
     /// the magnetic lines of a phase, single reflections), `time_of_flight`, `energy_dispersive` and `intensities`;
     /// write out those that stay, as list_models shows them. `phase` in one is the position in the phases of
-    /// the pattern, `line` that in its emission lines, both from 0. A `form` of `correlated_strain`
+    /// the pattern, `line` that in its emission lines, both from 0. `overall_displacement` gives a
+    /// phase `b_overall`, B in Å² on top of what its atoms have: every |F|² times
+    /// exp(-2B sin²θ/λ²), below 0 where the atoms were given too much, and not to be told from the
+    /// uiso of all atoms freed with it. `line_wavelength` gives the second line or a later one a
+    /// wavelength of its own (`line` 1 is `pattern/wavelength2`), which stays where
+    /// `pattern/wavelength` moves the others. A `form` of `correlated_strain`
     /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of
     /// the component, with the symmetry of the phase. `time_of_flight` makes the
     /// pattern that of a neutron bank at the angle `two_theta` (degrees): the positions of its data,

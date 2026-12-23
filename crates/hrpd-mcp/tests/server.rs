@@ -789,6 +789,51 @@ fn corrections_and_backgrounds_are_those_of_the_project() {
     assert!(place.saved(&direct, "direct.json") == place.saved(&served, "served.json"));
 }
 
+#[test]
+fn an_overall_b_and_the_wavelength_of_a_line_are_added_and_refined() {
+    let place = Place::new("overall", Some(project(600, 30)));
+    let client = place.client();
+    let asked = json!({
+        "base_revision": 0,
+        "lines": [{ "wavelength": 1.0 }, { "wavelength": 1.0025, "weight": 0.01 }],
+        "corrections": [
+            { "overall_displacement": { "phase": 0, "b": 0.5 } },
+            { "line_wavelength": { "line": 1 } },
+        ],
+    });
+    let base = client.call("set_model", asked).unwrap()["revision"].clone();
+    for (group, name, value) in [
+        ("atoms", "g/b_overall", 0.5),
+        ("data", "pattern/wavelength2", 1.0025),
+    ] {
+        let listed = client.call("list_parameters", json!({ "group": group }));
+        let listed = listed.unwrap()["parameters"].clone();
+        let mut rows = listed.as_array().unwrap().iter();
+        let row = rows.find(|row| row["name"] == name).expect(name);
+        assert_eq!(row["value"], value, "{row}");
+    }
+    let base = client
+        .set(
+            base.as_u64().unwrap(),
+            json!([
+                { "name": "g/scale", "refine": true },
+                { "name": "g/a", "refine": true },
+                { "name": "g/b_overall", "refine": true, "value": 0.4 },
+                { "name": "pattern/wavelength2", "refine": true },
+            ]),
+        )
+        .unwrap();
+    let (job, status) = client.refine(base);
+    assert_eq!(status["state"], "converged", "{status}");
+    let result = client.call("get_result", json!({ "job": job })).unwrap();
+    assert!(result.to_string().contains("g/b_overall"), "{result}");
+    let listed = client.call("list_parameters", json!({ "group": "atoms" }));
+    let listed = listed.unwrap()["parameters"].clone();
+    let mut rows = listed.as_array().unwrap().iter();
+    let row = rows.find(|row| row["name"] == "g/b_overall").unwrap();
+    assert!(row["value"].as_f64().unwrap().abs() < 0.2, "{row}");
+}
+
 /// By hand: the background is that of the data and the scale is held at 1.6 where they have 2, so
 /// that every line has 2 / 1.6 of its calculated intensity, and R is (2 - 1.6) / 2.
 #[test]
