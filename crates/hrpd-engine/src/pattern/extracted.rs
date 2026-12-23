@@ -7,7 +7,7 @@ use phasesmith_crystallography::ScatteringBatch;
 use serde::{Deserialize, Serialize};
 
 use super::shelled::Sums;
-use super::{Atoms, Column, Intensities, Model, PhaseModel, spacing, value};
+use super::{Atoms, Column, Intensities, Model, PhaseModel, listed, spacing, value};
 use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::extraction::{Held, Overlap, Part, equivalents, is_same};
 use crate::fit::Fit;
@@ -479,6 +479,38 @@ impl Model<'_> {
                 let main = !kind.magnetic && kind.satellite.is_none();
                 if !inside || asked.only.is_some_and(|only| (only == Part::Main) != main) {
                     division.held[numbers.start + r] = Some(0.0);
+                }
+            }
+            if !asked.listed.is_empty() {
+                let group = own.lattice.space_group();
+                let indices = self.indices(p, params)?;
+                let mut open = vec![false; indices.len()];
+                let mut absent = Vec::new();
+                for &hkl in &asked.listed {
+                    let images = equivalents(group, hkl);
+                    let mut found = false;
+                    // A magnetic reflection can have the indices of a nuclear one.
+                    for (open, own) in open.iter_mut().zip(&indices) {
+                        let same = is_same(&images, *own);
+                        *open |= same;
+                        found |= same;
+                    }
+                    if !found {
+                        absent.push(hkl);
+                    }
+                }
+                for (r, _) in open.iter().enumerate().filter(|(_, open)| !**open) {
+                    division.held[numbers.start + r] = Some(0.0);
+                }
+                if !absent.is_empty() {
+                    division.warnings.push(format!(
+                        "{} of the {} reflections listed for the extraction of {} are not among \
+                         those of the data: {}",
+                        absent.len(),
+                        asked.listed.len(),
+                        phase.name,
+                        listed(&absent)
+                    ));
                 }
             }
             // Nothing of these is in the pattern, whatever area they have.

@@ -387,6 +387,7 @@ fn everything() -> Project {
             extraction: hrpd_engine::Extraction {
                 region: Some([20.0, 60.0]),
                 only: Some(hrpd_engine::Part::Main),
+                listed: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 1.0]],
                 held: vec![hrpd_engine::Held {
                     hkl: [1.0, 0.0, 0.0],
                     area: 25.5,
@@ -1083,6 +1084,7 @@ versions! {
     version_39 39
     version_40 40
     version_41 41
+    version_42 42
 }
 
 #[test]

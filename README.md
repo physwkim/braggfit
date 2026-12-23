@@ -347,7 +347,8 @@ vector is one of the centred lattice of the phase, unless `operations` give a ce
 Pawley fit do: `extraction = { region = [20, 60], only = "satellites", held = "known.hkl", overlap = { within = 0.3, spread
 = 1.4 } }`. Reflections outside `region` or not of the kind `only` (`"main"` or `"satellites"`, which magnetic ones are) keep
 the area `held` for them, a list of `[h, k, l, area]` or a file with these on each line, and have none without one. What is in
-`held` stays as it is everywhere. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
+`held` stays as it is everywhere. `listed = "take.hkl"`, a file with h, k and l on each line, or `listed = [[1, 0, 0]]`
+takes only these reflections and their equivalents from the data, and a warning names those that the data do not have. `overlap` restrains neighbours nearer than 0.3 FWHM to |F|² that differ by about 1.4 times
 their mean, the spread that chance gives without a centre of symmetry; the data still overrule it.
 
 A phase of a neutron pattern can have a magnetic structure, whose intensity adds to the nuclear one with the same scale,

@@ -1104,6 +1104,7 @@ struct PhaseFile {
 struct ExtractionEntry {
     region: Option<[f64; 2]>,
     only: Option<Part>,
+    listed: Option<ListedEntry>,
     held: Option<HeldEntry>,
     overlap: Option<Overlap>,
 }
@@ -1116,22 +1117,45 @@ enum HeldEntry {
     List(Vec<[f64; 4]>),
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ListedEntry {
+    /// A file with h, k and l on each line.
+    Path(PathBuf),
+    List(Vec<[f64; 3]>),
+}
+
+impl ListedEntry {
+    fn read(&self, directory: &Path) -> Result<Vec<[f64; 3]>, EngineError> {
+        match self {
+            Self::List(list) => Ok(list.clone()),
+            Self::Path(path) => lines_of(&directory.join(path), hrpd_engine::read_indices),
+        }
+    }
+}
+
+/// What `read` makes of a file, with its name in every error.
+fn lines_of<T>(
+    path: &Path,
+    read: impl Fn(&str) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let explain = |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
+    let text = std::fs::read_to_string(path).map_err(|error| explain(error.to_string()))?;
+    read(&text).map_err(|error| explain(error.to_string()))
+}
+
 impl HeldEntry {
     fn read(&self, directory: &Path) -> Result<Vec<Held>, EngineError> {
-        let path = match self {
+        match self {
             Self::List(list) => {
                 let of = |&[h, k, l, area]: &[f64; 4]| Held {
                     hkl: [h, k, l],
                     area,
                 };
-                return Ok(list.iter().map(of).collect());
+                Ok(list.iter().map(of).collect())
             }
-            Self::Path(path) => directory.join(path),
-        };
-        let explain =
-            |error: String| EngineError::Unsupported(format!("{}: {error}", path.display()));
-        let text = std::fs::read_to_string(&path).map_err(|error| explain(error.to_string()))?;
-        hrpd_engine::read_held(&text).map_err(|error| explain(error.to_string()))
+            Self::Path(path) => lines_of(&directory.join(path), hrpd_engine::read_held),
+        }
     }
 }
 
@@ -1281,9 +1305,11 @@ impl PhaseFile {
         if let Some(entry) = &self.extraction {
             let held = entry.held.as_ref().map(|own| own.read(directory));
             let held = held.transpose()?.unwrap_or_default();
+            let listed = entry.listed.as_ref().map(|own| own.read(directory));
             phase.extraction = Extraction {
                 region: entry.region,
                 only: entry.only,
+                listed: listed.transpose()?.unwrap_or_default(),
                 held,
                 overlap: entry.overlap,
             };
