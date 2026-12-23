@@ -170,7 +170,9 @@ pub fn fitted(example: &Value, snapshot: &Snapshot, member: &Member) -> Value {
         let present = view::structures(snapshot).unwrap_or_default();
         let own = present.iter().find(|(name, _)| *name == member.name);
         let phases = own.map_or(&member.setup.phases, |(_, phases)| phases);
-        *form = json!(inverse_squares(phases[0].cell()));
+        if let Some(phase) = phases.first() {
+            *form = json!(inverse_squares(phase.cell()));
+        }
     }
     if example.get("single").is_some() {
         let rows = view::mark_rows(snapshot, &snapshot.params, &member.name, range);
