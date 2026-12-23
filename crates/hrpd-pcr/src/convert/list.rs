@@ -62,6 +62,10 @@ pub fn tables(
             format!("{unknown} with an uncertainty of zero, for which the program takes 2");
         log.note(control.line, "data", reason);
     }
+    let (text, polarized) = match with_polarization(&text) {
+        Some(changed) if !setting.is_neutron() => changed,
+        _ => (text, 1.0),
+    };
     let read = match Intensities::parse(&text, IntensityFormat::Fullprof) {
         Ok(read) => read,
         Err(error) => {
@@ -125,7 +129,7 @@ pub fn tables(
         1.0
     };
     let intensity = if is_powder {
-        POWDER * intensity
+        POWDER * polarized * intensity
     } else {
         intensity
     };
@@ -222,6 +226,26 @@ fn with_vectors(text: &str, wave: Option<[f64; 3]>) -> Option<String> {
         None => lines.insert(start, count),
     }
     Some(lines.join("\n") + "\n")
+}
+
+/// The list with Cthm and Rpolarz by which K = Rpolarz has 1 - K + K·cos² 2θ, and by how much the
+/// program's factor exceeds it: without Rpolarz the program takes 1 + Cthm·cos² 2θ, with one it
+/// ignores Cthm.
+fn with_polarization(text: &str) -> Option<(String, f64)> {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let is_powder = lines.get(2)?.split_whitespace().nth(2) == Some("2");
+    let words: Vec<&str> = lines.get(3)?.split_whitespace().collect();
+    let [cthm, k] = words[..] else { return None };
+    let (cthm, k): (f64, f64) = (cthm.parse().ok()?, k.parse().ok()?);
+    if !is_powder || cthm < 0.0 {
+        return None;
+    }
+    let (k, factor) = match k {
+        0.0 => (cthm / (1.0 + cthm), 1.0 + cthm),
+        k => (k, 1.0),
+    };
+    lines[3] = format!("1.0 {k:?}");
+    Some((lines.join("\n") + "\n", factor))
 }
 
 /// The list with a σ of 2 in place of each zero, and how many these are.
