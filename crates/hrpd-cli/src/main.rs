@@ -143,7 +143,8 @@ enum Action {
         /// Not needed when there is only one
         #[arg(long)]
         phase: Option<String>,
-        /// difference (Fo − Fc), observed (Fo), calculated (Fc) or double (2Fo − Fc)
+        /// difference (Fo − Fc), observed (Fo), calculated (Fc), double (2Fo − Fc), patterson (Fo²) or
+        /// patterson_calculated (Fc²)
         #[arg(long, default_value = "difference", value_parser = map_kind)]
         map: MapKind,
         /// Leave out reflections of a smaller d (Å)

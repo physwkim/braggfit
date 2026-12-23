@@ -2,13 +2,13 @@
 //! of its model: Giacovazzo (ed.), Fundamentals of Crystallography (2011), ch. 5. The amplitudes a
 //! powder pattern has are Rietveld's partition and lean on the model where reflections overlap.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::TAU;
 
 use phasesmith_crystallography::SpaceGroup;
 use serde::{Deserialize, Serialize};
 
-use super::{Model, execution};
+use super::{Extracted, Model, execution};
 use crate::bragg::Reflection;
 use crate::harmonics::Metric;
 use crate::model::{Params, Radiation};
@@ -31,14 +31,21 @@ pub enum MapKind {
     Difference,
     /// 2Fo − Fc
     Double,
+    /// Fo² without a phase, which gives the vectors between the atoms: Patterson, Phys. Rev. 46
+    /// (1934) 372.
+    Patterson,
+    /// Fc²
+    PattersonCalculated,
 }
 
 impl MapKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Difference,
         Self::Observed,
         Self::Calculated,
         Self::Double,
+        Self::Patterson,
+        Self::PattersonCalculated,
     ];
 
     #[must_use]
@@ -48,14 +55,21 @@ impl MapKind {
             Self::Calculated => "calculated",
             Self::Difference => "difference",
             Self::Double => "double",
+            Self::Patterson => "patterson",
+            Self::PattersonCalculated => "patterson_calculated",
         }
     }
 
-    /// Of Fo and of Fc.
+    #[must_use]
+    pub fn is_patterson(self) -> bool {
+        matches!(self, Self::Patterson | Self::PattersonCalculated)
+    }
+
+    /// Of Fo and of Fc, or of their squares.
     fn weights(self) -> [f64; 2] {
         match self {
-            Self::Observed => [1.0, 0.0],
-            Self::Calculated => [0.0, 1.0],
+            Self::Observed | Self::Patterson => [1.0, 0.0],
+            Self::Calculated | Self::PattersonCalculated => [0.0, 1.0],
             Self::Difference => [1.0, -1.0],
             Self::Double => [2.0, -1.0],
         }
@@ -90,14 +104,15 @@ pub struct Density {
     pub kind: MapKind,
     /// Å and degrees.
     pub cell: [f64; 6],
-    /// "e" or "fm", per Å³.
+    /// "e" or "fm", in a Patterson map "e²" or "fm²", or "arb." from intensities without a scale;
+    /// per Å³.
     pub unit: &'static str,
     /// Points along a, b and c; the first is at the origin and the one past the last is a whole
     /// axis away.
     pub size: [usize; 3],
     /// That along a runs fastest.
     pub values: Vec<f32>,
-    /// F(000) / V, which a difference map does not have.
+    /// F(000) / V, which a difference map does not have and a Patterson map is without.
     pub mean: f64,
     /// Root of the mean square of the deviation from `mean`.
     pub rms: f64,
@@ -114,13 +129,67 @@ pub struct Density {
 /// A maximum above the mean, or a minimum below it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Peak {
-    /// Of the equivalent ones that nearest to an atom of the list.
+    /// Of the equivalent ones that nearest to an atom of the list, or to a vector between atoms.
     pub xyz: [f64; 3],
     pub height: f64,
     /// (height − mean) / rms
     pub sigmas: f64,
-    /// Label of the nearest atom and the distance to it (Å).
+    /// Label of the nearest atom, or labels of the pair whose vector is nearest, and the distance
+    /// to it (Å).
     pub nearest: Option<(String, f64)>,
+    /// How long the vector is (Å), in a Patterson map.
+    pub length: Option<f64>,
+}
+
+/// x → Rx + t
+#[derive(Clone, Copy, PartialEq)]
+struct Motion {
+    rotation: [[i32; 3]; 3],
+    shift: [f64; 3],
+}
+
+impl Motion {
+    fn of_group(group: &SpaceGroup) -> Vec<Self> {
+        let operations = group.operations().iter();
+        let own = operations.map(|operation| Self {
+            rotation: operation.rotation(),
+            shift: operation.translation().map(|t| t.as_f64()),
+        });
+        own.collect()
+    }
+
+    /// Those of the vectors between the atoms: the rotations with a centre of symmetry, and the
+    /// centring of the lattice.
+    fn of_vectors(group: &SpaceGroup) -> Vec<Self> {
+        let all = Self::of_group(group);
+        let identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        let centring = all.iter().filter(|own| own.rotation == identity);
+        let mut found: Vec<Self> = Vec::new();
+        for Self { shift, .. } in centring {
+            for own in &all {
+                for sign in [1, -1] {
+                    let rotation = own.rotation.map(|row| row.map(|r| sign * r));
+                    let one = Self {
+                        rotation,
+                        shift: *shift,
+                    };
+                    if !found.contains(&one) {
+                        found.push(one);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn apply(&self, xyz: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|i| {
+            let turned: f64 = (0..3)
+                .map(|k| f64::from(self.rotation[i][k]) * xyz[k])
+                .sum();
+            turned + self.shift[i]
+        })
+    }
 }
 
 /// F(hkl) of one of h and −h, for ρ(x) = Σ F exp(−2πi h·x) / V.
@@ -133,15 +202,13 @@ struct Terms {
 impl Terms {
     /// By F(hR) = F(h) exp(−2πi h·t) of every operation x → Rx + t, and Friedel's law. Two
     /// reflections of the list that the group makes equal count by their mean.
-    fn new(list: &[([i32; 3], Complex64)], group: &SpaceGroup, mean: f64, volume: f64) -> Self {
+    fn new(list: &[([i32; 3], Complex64)], motions: &[Motion], mean: f64, volume: f64) -> Self {
         let mut all: BTreeMap<[i32; 3], (Complex64, f64)> = BTreeMap::new();
         for &(hkl, factor) in list {
             let mut own = BTreeMap::new();
-            for operation in group.operations() {
-                let rotation = operation.rotation();
+            for Motion { rotation, shift } in motions {
                 let turned: [i32; 3] =
                     std::array::from_fn(|i| (0..3).map(|k| hkl[k] * rotation[k][i]).sum());
-                let shift = operation.translation().map(|t| t.as_f64());
                 let phase: f64 = (0..3).map(|k| f64::from(hkl[k]) * shift[k]).sum();
                 let value = factor * Complex64::cis(-TAU * phase);
                 match turned > [0; 3] {
@@ -289,12 +356,12 @@ fn solve(m: [[f64; 3]; 3], v: [f64; 3]) -> Option<[f64; 3]> {
         .map(|sums: [f64; 3]| sums.map(|sum| sum / determinant))
 }
 
-struct Place<'a> {
+struct Place {
     metric: Metric,
-    group: &'a SpaceGroup,
+    motions: Vec<Motion>,
 }
 
-impl Place<'_> {
+impl Place {
     fn length(&self, v: [f64; 3]) -> f64 {
         let m = &self.metric.direct;
         let square: f64 = (0..3)
@@ -320,8 +387,7 @@ impl Place<'_> {
     }
 
     fn images(&self, xyz: [f64; 3]) -> impl Iterator<Item = [f64; 3]> + '_ {
-        let operations = self.group.operations().iter();
-        operations.map(move |operation| operation.apply_fractional(xyz))
+        self.motions.iter().map(move |motion| motion.apply(xyz))
     }
 
     /// From a grid point to the extremum of the sum, or the point itself where none is within
@@ -344,12 +410,28 @@ impl Place<'_> {
         xyz
     }
 
+    /// The vectors from each atom of the list to every one of the cell, one of each that is zero.
+    fn vectors(&self, atoms: &[(String, [f64; 3])], whole: &[(usize, [f64; 3])]) -> Vec<Target> {
+        let mut found = Vec::new();
+        for (from, start) in atoms {
+            for (i, end) in whole {
+                let way = std::array::from_fn(|k| end[k] - start[k]);
+                let is_origin = self.way([0.0; 3], way).1 < 1.0e-6;
+                if !is_origin {
+                    found.push((format!("{from}–{}", atoms[*i].0), way));
+                }
+            }
+        }
+        found.push(("origin".into(), [0.0; 3]));
+        found
+    }
+
     fn peaks(
         &self,
         terms: &Terms,
         found: &[(usize, [usize; 3])],
         size: [usize; 3],
-        atoms: &[(String, [f64; 3])],
+        targets: &[Target],
         most: usize,
     ) -> Vec<Peak> {
         // Nothing in the sum is finer than the smallest d, of which a step is a quarter at most, so
@@ -380,7 +462,7 @@ impl Place<'_> {
             let height = terms.at(xyz).0;
             images.extend(self.images(xyz));
             let pairs = self.images(xyz).flat_map(|image| {
-                atoms.iter().map(move |(label, atom)| {
+                targets.iter().map(move |(label, atom)| {
                     let (way, distance) = self.way(*atom, image);
                     let place: [f64; 3] = std::array::from_fn(|i| atom[i] + way[i]);
                     (place, label, distance)
@@ -392,6 +474,7 @@ impl Place<'_> {
                 height,
                 sigmas: (height - terms.mean) / rms,
                 nearest: nearest.map(|(_, label, distance)| (label.clone(), distance)),
+                length: None,
             });
         }
         peaks.sort_by(|a: &Peak, b| b.sigmas.abs().total_cmp(&a.sigmas.abs()));
@@ -399,12 +482,17 @@ impl Place<'_> {
     }
 }
 
+/// What a peak may stand for, by name.
+type Target = (String, [f64; 3]);
+
 impl Model<'_> {
-    /// Of the phase `name`, whose reflections are among `list`.
+    /// Of the phase `name`, whose reflections are among `list`, or among `extracted` when a fit took
+    /// their intensities from the data.
     pub(crate) fn density(
         &self,
         name: &str,
         list: &[Reflection],
+        extracted: &[Extracted],
         params: &Params,
         wanted: &Synthesis,
     ) -> Result<Density, EngineError> {
@@ -412,51 +500,114 @@ impl Model<'_> {
         let p = found.ok_or_else(|| unsupported(format!("no phase is named {name}")))?;
         let phase = &self.phases[p];
         let no_phases = |why: &str| Err(unsupported(format!("no density of {name}: {why}")));
-        if phase.extracted {
-            return no_phases("its intensities are those of a Le Bail fit, without phases");
+        let patterson = wanted.kind.is_patterson();
+        let has_atoms = !self.setup.phases[p].sites().is_empty();
+        if phase.has_areas() {
+            return no_phases("it is a list of areas, not of structure factors");
         }
-        if phase.has_areas() || self.setup.phases[p].sites().is_empty() {
+        if phase.extracted && !extracted.iter().any(|own| own.phase == name) {
+            return no_phases("the intensities of its Le Bail fit are not there");
+        }
+        if phase.extracted && wanted.kind != MapKind::Patterson {
+            return no_phases(
+                "its intensities are those of a Le Bail fit, and it has no atoms to give the \
+                 phases; only a Patterson map needs none",
+            );
+        }
+        let listed = phase.fixed.is_some();
+        if listed && !patterson {
+            return no_phases(
+                "its intensities are a list, without phases; ask for a Patterson map",
+            );
+        }
+        if !has_atoms && !phase.extracted && !listed {
             return no_phases("it has no atoms, and only they give the phases");
         }
+        let cell = self.cell(p, params)?;
+        let metric = Metric::new(cell);
         let d_min = wanted.d_min.unwrap_or(0.0);
         let own = list.iter().filter(|r| r.phase == name && r.d >= d_min);
-        let own = own.filter_map(|r| Some((r, r.factor?)));
+        let factor = |r: &Reflection| match listed {
+            true => r.squared.map(|squared| [squared.sqrt(), 0.0]),
+            false => r.factor,
+        };
+        let own: Vec<_> = own.filter_map(|r| Some((r, factor(r)?))).collect();
+        let taken: HashMap<[i32; 3], f64> = (extracted.iter())
+            .filter(|r| r.phase == name && r.factor > 0.0)
+            .map(|r| (rounded(r.hkl), r.area / r.factor))
+            .collect();
+        let sums = own.iter().fold([0.0; 2], |[model, data], (r, _)| {
+            let known = taken.get(&rounded(r.hkl)).zip(r.squared);
+            let known = known.filter(|_| r.measured >= 0.5);
+            let m = r.multiplicity as f64;
+            known.map_or([model, data], |(own, squared)| {
+                [model + m * squared, data + m * own]
+            })
+        });
+        let observed = |r: &Reflection| match taken.is_empty() {
+            true => r.squared_observed(),
+            false => taken
+                .get(&rounded(r.hkl))
+                .map(|own| own * sums[0] / sums[1]),
+        };
         let [fo, fc] = wanted.kind.weights();
         let (mut terms, mut unmeasured) = (Vec::new(), Vec::new());
         let mut range = [f64::INFINITY, 0.0f64];
         for (r, [a, b]) in own {
-            let observed = r.squared_observed().filter(|_| r.measured >= 0.5);
+            let observed = observed(r).filter(|_| r.measured >= 0.5);
             let (Some(observed), Some(squared)) = (observed, r.squared) else {
                 if r.squared != Some(0.0) {
                     unmeasured.push(r.d);
                 }
                 continue;
             };
-            let ratio = (observed.max(0.0) / squared).sqrt();
-            let hkl = r.hkl.map(|h| h.round() as i32);
-            terms.push((hkl, Complex64::new(a, b) * (fo * ratio + fc)));
+            let ratio = observed.max(0.0) / squared;
+            terms.push((
+                rounded(r.hkl),
+                match patterson {
+                    true => ((a * a + b * b) * (fo * ratio + fc)).into(),
+                    false => Complex64::new(a, b) * (fo * ratio.sqrt() + fc),
+                },
+            ));
             range = [range[0].min(r.d), range[1].max(r.d)];
+        }
+        let x = &self.setup.data.two_theta;
+        let seen = x.first().zip(x.last());
+        let alone = extracted.iter().filter(|_| phase.extracted);
+        for r in alone.filter(|r| r.phase == name && r.factor > 0.0) {
+            let within = seen.is_some_and(|(a, b)| (*a..=*b).contains(&r.position));
+            let d = metric.spacing(r.hkl);
+            if within && d >= d_min {
+                terms.push((rounded(r.hkl), (r.area.max(0.0) / r.factor).into()));
+                range = [range[0].min(d), range[1].max(d)];
+            }
         }
         if terms.is_empty() {
             return no_phases("no reflection in this range of d is on measured points");
         }
-
-        let cell = self.cell(p, params)?;
-        let metric = Metric::new(cell);
         let edges = [0, 1, 2].map(|i| metric.direct[i][i].sqrt());
         let group = phase.lattice.space_group();
         let xyz = self.coordinates(p, params)?;
-        let occupancy = self.site_values(p, params, "occ")?;
-        let forward = phase.amplitudes(&[0.0], &phase.anomalous[phase.set[0]])?;
         let images = group
             .expand_sites(&xyz, super::COORDINATE_TOLERANCE)
             .map_err(crate::upstream)?;
-        let whole = images.source_site.iter();
-        let whole: f64 = whole.map(|&i| occupancy[i] * forward.real[i]).sum();
         let volume = determinant(&metric.direct).sqrt();
-        let mean = (fo + fc) * whole / volume;
+        let mean = match patterson {
+            true => 0.0,
+            false => {
+                let occupancy = self.site_values(p, params, "occ")?;
+                let forward = phase.amplitudes(&[0.0], &phase.anomalous[phase.set[0]])?;
+                let whole = images.source_site.iter();
+                let whole: f64 = whole.map(|&i| occupancy[i] * forward.real[i]).sum();
+                (fo + fc) * whole / volume
+            }
+        };
+        let motions = match patterson {
+            true => Motion::of_vectors(group),
+            false => Motion::of_group(group),
+        };
         let terms_count = terms.len();
-        let terms = Terms::new(&terms, group, mean, volume);
+        let terms = Terms::new(&terms, &motions, mean, volume);
 
         let coarsest = 0.25 * range[0];
         let step = wanted.step.unwrap_or(coarsest);
@@ -482,15 +633,29 @@ impl Model<'_> {
             .into_iter()
             .zip(xyz)
             .collect::<Vec<_>>();
-        let place = Place { metric, group };
+        let place = Place { metric, motions };
         let candidates = extrema(&values, size, mean);
-        let peaks = place.peaks(&terms, &candidates, size, &sites, wanted.peaks);
+        let whole = images.source_site.iter().copied();
+        let whole: Vec<(usize, [f64; 3])> = whole.zip(images.fractional_xyz).collect();
+        let targets = match patterson {
+            true => place.vectors(&sites, &whole),
+            false => sites,
+        };
+        let mut peaks = place.peaks(&terms, &candidates, size, &targets, wanted.peaks);
+        if patterson {
+            for peak in &mut peaks {
+                peak.length = Some(place.way([0.0; 3], peak.xyz).1);
+            }
+        }
         Ok(Density {
             kind: wanted.kind,
             cell,
-            unit: match self.setup.radiation {
-                Radiation::XRay { .. } => "e",
-                _ => "fm",
+            unit: match (&self.setup.radiation, patterson) {
+                _ if phase.extracted || listed => "arb.",
+                (Radiation::XRay { .. }, false) => "e",
+                (Radiation::XRay { .. }, true) => "e²",
+                (_, false) => "fm",
+                (_, true) => "fm²",
             },
             size,
             mean,
@@ -502,6 +667,10 @@ impl Model<'_> {
             values,
         })
     }
+}
+
+fn rounded(hkl: [f64; 3]) -> [i32; 3] {
+    hkl.map(|h| h.round() as i32)
 }
 
 fn phase_labels(model: &Model, p: usize) -> Vec<String> {

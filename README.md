@@ -551,13 +551,16 @@ intensities are the counts. The data keep the scale of the model, and σ is that
 of the same model gives χ² near 1; where under one count is expected σ is that of one count, and χ² is lower. The same seed
 gives the same data. `--from`, `--to` and `--step` set the points, and `[data]` may then be left out. Over MCP it is
 `export` of `simulated`, in the window Tools ▸ Simulated data.
-`hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over the
-rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc) or `double` (2Fo − Fc), `--d-min` and
-`--step` (Å) set the reflections and the grid, `--phase` and `--pattern` choose among several. The unit is e/Å³ with X-rays and
-fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`) writes one cell of the map as MRC2014, the format of CCP4, and
-`--out peaks.txt` the list. The phases and, where reflections overlap, the shares come from the model, so a peak is a hint to
-test by a refinement. Le Bail phases have no phases to sum with, phases from an intensity list have none either, and there is
-no map of magnetic moments. Over MCP it is `density` and `export`, in the window "Density" of the Result and Export ▸ Density.
+`hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over
+the rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc), `double` (2Fo − Fc) or
+`patterson` (Fo², or `patterson_calculated`, Fc²), whose peaks are the vectors between the atoms, with their length and the
+pair nearest to them; F(000)² is left out. `--d-min` and `--step` (Å) set the reflections and the grid, `--phase` and
+`--pattern` choose among several. The unit is e/Å³ with X-rays and fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`)
+writes one cell of the map as MRC2014, the format of CCP4, and `--out peaks.txt` the list. The phases and, where reflections
+overlap, the shares come from the model, so a peak is a hint to test by a refinement. The intensities of a Le Bail fit get
+the phases, and the scale, of the atoms that its phase has; without atoms there is only the Patterson map, in units of its
+own, as for a phase from a list of strengths or amplitudes. Magnetic moments have no map. Over MCP it is `density` and
+`export`, in the window "Density" of the Result and Export ▸ Density.
 
 Mixtures print weight fractions. Their esds take the whole covariance of the fit, so those of two phases are equal.
 `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption

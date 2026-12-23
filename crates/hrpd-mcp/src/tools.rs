@@ -649,6 +649,10 @@ enum MapName {
     Calculated,
     /// 2Fo − Fc
     Double,
+    /// Fo²: the vectors between the atoms, also from the intensities of a Le Bail fit
+    Patterson,
+    /// Fc²
+    PattersonCalculated,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -674,6 +678,8 @@ impl AskedMap {
                 Some(MapName::Observed) => MapKind::Observed,
                 Some(MapName::Calculated) => MapKind::Calculated,
                 Some(MapName::Double) => MapKind::Double,
+                Some(MapName::Patterson) => MapKind::Patterson,
+                Some(MapName::PattersonCalculated) => MapKind::PattersonCalculated,
             },
             d_min: self.d_min,
             step: self.step,
@@ -2486,7 +2492,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. Magnetic scattering has no map. export writes the map itself.",
+        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. A patterson map needs no phases: its peaks are vectors between atoms, with their length and the pair of atoms whose vector is nearest. Magnetic scattering has no map. export writes the map itself.",
         annotations(read_only_hint = true)
     )]
     async fn density(

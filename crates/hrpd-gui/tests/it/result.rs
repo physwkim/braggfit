@@ -141,4 +141,24 @@ fn a_map_is_that_of_the_tool_and_says_when_it_is_old() {
     screen.reach(&told.summary());
     assert!(screen.sees(&format!("{:.3}", highest.height)));
     screen.picture("result-density");
+
+    screen.reach("kind of map");
+    screen.click("kind of map");
+    screen.settle();
+    screen.click("Patterson, Fo²");
+    screen.settle();
+    screen.reach("Calculate map");
+    screen.click("Calculate map");
+    screen.until("vectors", |s| {
+        let place = s.session().place();
+        place.density.as_ref().unwrap().density.kind == MapKind::Patterson
+    });
+    screen.settle();
+    let drawn = screen.session().place().density.clone().unwrap();
+    let mut far = drawn.density.peaks.iter();
+    let far = far.find(|peak| peak.length.unwrap() > 1.0).unwrap();
+    screen.reach(&format!("{:.3}", far.height));
+    assert!(screen.sees(&far.nearest.as_ref().unwrap().0));
+    assert!(screen.sees(&format!("{:.3}", far.length.unwrap())));
+    screen.picture("result-patterson");
 }

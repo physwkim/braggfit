@@ -98,6 +98,12 @@ impl Metric {
         (dot(hkl, vector), self.by_cell.each_ref().map(slope))
     }
 
+    /// Å
+    pub fn spacing(&self, hkl: [f64; 3]) -> f64 {
+        let vector = self.reciprocal.map(|row| dot(row, hkl));
+        dot(hkl, vector).sqrt().recip()
+    }
+
     /// By the indices (Å⁻²).
     pub fn q_squared_by_index(&self, hkl: [f64; 3]) -> [f64; 3] {
         self.reciprocal.map(|row| 2.0 * dot(row, hkl))

@@ -25,6 +25,10 @@ fn the_name_of_the_file_says_whether_it_is_the_map_or_its_peaks() {
     let printed = density(&["--map", "calculated", "--peaks", "2"]).stdout;
     assert!(printed.starts_with(b"# calculated map of "));
     assert_eq!(std::fs::read(path).unwrap(), printed);
+    let vectors = density(&["--map", "patterson_calculated", "--peaks", "2"]).stdout;
+    let vectors = String::from_utf8(vectors).unwrap();
+    assert!(vectors.contains(" pair distance length\n"), "{vectors}");
+    assert!(vectors.contains(" origin 0.000 0.000\n"), "{vectors}");
     let (done, said, _) = written("density.dat");
     assert!(!done && said.contains(".ccp4"), "{said}");
 }

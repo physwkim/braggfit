@@ -80,15 +80,22 @@ impl Drawn {
 
     pub fn text(&self) -> String {
         let mut text = format!("# {}\n# {}\n", self.title(), self.summary());
-        text.push_str("# x y z height height/rms atom distance\n");
+        text.push_str(match self.density.kind.is_patterson() {
+            true => "# x y z height height/rms pair distance length\n",
+            false => "# x y z height height/rms atom distance\n",
+        });
         for peak in &self.density.peaks {
             let [x, y, z] = peak.xyz;
             let _ = write!(text, "{x:.5} {y:.5} {z:.5} ");
             let _ = write!(text, "{} {:.2}", number(peak.height), peak.sigmas);
             let _ = match &peak.nearest {
-                Some((label, distance)) => writeln!(text, " {label} {distance:.3}"),
-                None => writeln!(text, " - nan"),
+                Some((label, distance)) => write!(text, " {label} {distance:.3}"),
+                None => write!(text, " - nan"),
             };
+            if let Some(length) = peak.length {
+                let _ = write!(text, " {length:.3}");
+            }
+            text.push('\n');
         }
         text
     }
@@ -122,8 +129,15 @@ impl Drawn {
                 "height_over_rms": round(peak.sigmas, 2),
             });
             if let Some((label, distance)) = &peak.nearest {
-                told["nearest_atom"] = json!(label);
+                let name = match self.density.kind.is_patterson() {
+                    true => "nearest_pair",
+                    false => "nearest_atom",
+                };
+                told[name] = json!(label);
                 told["distance"] = json!(round(*distance, 3));
+            }
+            if let Some(length) = peak.length {
+                told["length"] = json!(round(length, 3));
             }
             told
         });

@@ -322,6 +322,8 @@ fn density(ui: &mut Ui, desk: &Desk<'_>) {
             MapKind::Observed => "Fo",
             MapKind::Calculated => "Fc",
             MapKind::Double => "2Fo − Fc",
+            MapKind::Patterson => "Patterson, Fo²",
+            MapKind::PattersonCalculated => "Patterson, Fc²",
         };
         ui.horizontal_wrapped(|ui| {
             let combo = ComboBox::from_id_salt("map").selected_text(text(kind));
@@ -367,8 +369,13 @@ fn density(ui: &mut Ui, desk: &Desk<'_>) {
         ui.label(colored(drawn.summary(), desk.colors.muted));
         let grid = Grid::new("peaks").striped(true).spacing([14.0, 4.0]);
         grid.show(ui, |ui| {
-            for title in ["x", "y", "z", "height", "/ rms", "atom", "Å"] {
+            let is_patterson = drawn.density.kind.is_patterson();
+            let nearest = if is_patterson { "pair" } else { "atom" };
+            for title in ["x", "y", "z", "height", "/ rms", nearest, "Å"] {
                 ui.label(colored(title, desk.colors.muted));
+            }
+            if is_patterson {
+                ui.label(colored("length", desk.colors.muted));
             }
             ui.end_row();
             for peak in &drawn.density.peaks {
@@ -380,6 +387,9 @@ fn density(ui: &mut Ui, desk: &Desk<'_>) {
                 if let Some((label, distance)) = &peak.nearest {
                     ui.label(label);
                     ui.label(format!("{distance:.2}"));
+                }
+                if let Some(length) = peak.length {
+                    ui.label(format!("{length:.3}"));
                 }
                 ui.end_row();
             }

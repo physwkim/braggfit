@@ -932,6 +932,116 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
     assert!(result["patterns"][0].get("bragg_r").is_none(), "{result}");
 }
 
+/// Of `general.cif`, in Å.
+const EDGES: [f64; 3] = [6.0, 7.0, 8.0];
+/// The largest step of the grid.
+const STEP: f64 = 0.21;
+
+/// Of two vectors between atoms that the symmetry of P 21 21 21 and the lattice may move: the
+/// vectors have the point group mmm.
+fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ways = (0..8).map(|signs| {
+        let way = |i: usize| {
+            let sign = if signs >> i & 1 == 1 { -1.0 } else { 1.0 };
+            let way: f64 = a[i] - sign * b[i];
+            EDGES[i] * (way - way.round())
+        };
+        (0..3).map(|i| way(i).powi(2)).sum::<f64>().sqrt()
+    });
+    ways.fold(f64::INFINITY, f64::min)
+}
+
+/// The peaks above half of the highest beside the origin, each of which has to be on a vector that
+/// the atoms of `general.cif` give. By the electrons Pb–Pb vectors have 1 and Pb–S at most 0.4,
+/// where one merges with its mirror image nearer than the smallest d and the peak is between them.
+fn strong_vectors(map: &Value) -> Vec<[f64; 3]> {
+    let atoms = [
+        (82.0, [0.150, 0.220, 0.310]),
+        (16.0, [0.400, 0.100, 0.700]),
+        (8.0, [0.600, 0.350, 0.120]),
+    ];
+    let whole = atoms.iter().flat_map(|&(electrons, [x, y, z])| {
+        [
+            (electrons, [x, y, z]),
+            (electrons, [0.5 - x, -y, 0.5 + z]),
+            (electrons, [-x, 0.5 + y, 0.5 - z]),
+            (electrons, [0.5 + x, 0.5 - y, -z]),
+        ]
+    });
+    let whole: Vec<(f64, [f64; 3])> = whole.collect();
+    let mut vectors = Vec::new();
+    for (i, (a, from)) in whole.iter().enumerate() {
+        for (j, (b, to)) in whole.iter().enumerate() {
+            if i != j {
+                vectors.push((a * b, std::array::from_fn(|k| to[k] - from[k])));
+            }
+        }
+    }
+    let peaks = map["peaks"].as_array().unwrap().iter().map(|peak| {
+        let xyz = std::array::from_fn(|i| peak["xyz"][i].as_f64().unwrap());
+        (peak["height"].as_f64().unwrap(), xyz)
+    });
+    let (origin, others): (Vec<_>, Vec<_>) =
+        peaks.partition(|(_, xyz)| apart(*xyz, [0.0; 3]) < STEP);
+    assert_eq!(origin.len(), 1, "{map}");
+    let most = others
+        .iter()
+        .fold(0.0f64, |most, (height, _)| most.max(*height));
+    assert!(origin[0].0 > most, "{map}");
+    let strong = others.iter().filter(|(height, _)| *height > 0.5 * most);
+    let strong: Vec<[f64; 3]> = strong.map(|(_, xyz)| *xyz).collect();
+    for peak in &strong {
+        let is_vector = vectors.iter().any(|(_, way)| apart(*peak, *way) < STEP);
+        assert!(is_vector, "{peak:?} is on no vector: {map}");
+    }
+    for (_, way) in vectors.iter().filter(|(weight, _)| *weight == 82.0 * 82.0) {
+        let is_peak = strong.iter().any(|peak| apart(*peak, *way) < STEP);
+        assert!(is_peak, "no peak at {way:?}: {map}");
+    }
+    strong
+}
+
+#[test]
+fn intensities_of_a_le_bail_fit_have_a_patterson_map() {
+    let shared = project(3000, 5);
+    let place = Place::new("patterson", Some(shared.clone()));
+    let client = place.client();
+    let vectors = |kind: &str| {
+        let map = json!({ "kind": kind, "peaks": 12 });
+        client.call("density", json!({ "map": map }))
+    };
+    let modelled = vectors("patterson_calculated").unwrap();
+    assert_eq!(modelled["unit"], "e²/Å³");
+    let base = shared.snapshot().revision;
+    let phase = json!({ "base_revision": base, "phase": "g", "lebail": true });
+    client.call("set_model", phase).unwrap();
+    assert!(vectors("patterson").unwrap_err().contains("refine first"));
+    let base = shared.snapshot().revision;
+    let asked = json!({ "base_revision": base, "method": "le_bail" });
+    let job = client.call("refine", asked).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let ended = client.until(job, |status| status["state"] != "running");
+    let found = vectors("patterson").unwrap();
+    assert_eq!(found["unit"], "arb./Å³", "{ended}");
+    let [own, expected] = [&found, &modelled].map(strong_vectors);
+    for (set, other) in [(&own, &expected), (&expected, &own)] {
+        for one in set {
+            assert!(
+                other.iter().any(|each| apart(*one, *each) < STEP),
+                "{one:?} of {own:?} {expected:?}"
+            );
+        }
+    }
+    // The atoms of the phase give the phases and the scale.
+    let observed = vectors("observed").unwrap();
+    assert_eq!(observed["unit"], "e/Å³");
+    assert!(
+        observed["peaks"][0]["distance"].as_f64().unwrap() < 0.1,
+        "{observed}"
+    );
+}
+
 #[test]
 fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
     let shared = project(3000, 5);
