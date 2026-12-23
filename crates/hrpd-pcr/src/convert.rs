@@ -708,7 +708,8 @@ fn curve(
         writeln!(tables, "excluded = {:?}", data.regions).ok()?;
     }
     let least = setting.phases.iter().filter_map(|member| {
-        let d = commands::smallest_spacing(member.phase, setting.number)?;
+        let limit = commands::smallest_spacing(member.phase, setting.number)?;
+        let d = commands::spacing_of_cell(setting, limit)?;
         Some(format!("{} = {d:?}", member.name))
     });
     let least: Vec<String> = least.collect();
