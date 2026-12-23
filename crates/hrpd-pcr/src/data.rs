@@ -268,14 +268,19 @@ fn counted(lines: &[Numbered]) -> Result<Data, Issue> {
     Ok(averaged(first, step, &means, 1.0))
 }
 
-/// `Ins` = 2: after five lines forty with an angle, half the first 2θ in the first of them, and
-/// ten intensities 0.2° apart. The first and the last take the place of their neighbours.
+/// `Ins` = 2: after five lines forty with half their first 2θ and ten intensities 0.2° apart. The
+/// first and the last point take the intensities of their neighbours.
 fn forty_lines(lines: &[Numbered]) -> Result<Data, Issue> {
     const LINES: usize = 40;
     let start = field(line(lines, 5)?, 0, 7, 3)?;
     let mut intensity = Vec::with_capacity(10 * LINES);
     for index in 5..5 + LINES {
         let line = line(lines, index)?;
+        let angle = field(line, 0, 7, 3)?;
+        if (angle - start - (index - 5) as f64).abs() > 0.01 {
+            let reason = format!("{angle} is not 1° behind the angle of the line before");
+            return Err(Issue::new(line.0, "angle", reason));
+        }
         for column in 0..10 {
             intensity.push(field(line, 7 + 6 * column, 6, 0)?);
         }
@@ -286,6 +291,11 @@ fn forty_lines(lines: &[Numbered]) -> Result<Data, Issue> {
     Ok(Data {
         two_theta: angles(2.0 * start, 0.2, intensity.len()),
         intensity,
+        remarks: vec![
+            "the program takes the angle before each line but the first for an intensity, and \
+             loses the last of the line; here all ten are read"
+                .into(),
+        ],
         ..Data::default()
     })
 }

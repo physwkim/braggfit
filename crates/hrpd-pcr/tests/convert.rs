@@ -1782,6 +1782,8 @@ fn forty_lines_of_ten_points() {
     assert_eq!([y[398], y[399]], [498.0, 498.0]);
     let short = text.rsplit_once("\n ").unwrap().0;
     assert!(Data::parse(short, 2).is_err());
+    let error = Data::parse(&text.replace("  6.250", "  7.250"), 2).unwrap_err();
+    assert_eq!(error.line, 7);
 }
 
 #[test]
