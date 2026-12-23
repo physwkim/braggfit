@@ -14,6 +14,7 @@ mod cif;
 pub mod correlation;
 mod create;
 mod curves;
+pub mod density;
 mod folders;
 mod http;
 pub mod magnetic;

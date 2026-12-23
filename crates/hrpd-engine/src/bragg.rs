@@ -1,9 +1,9 @@
 //! What a pattern says about the intensity of every reflection of a structure model.
 
-use crate::experiment::{Patterns, Reflections, Stack};
+use crate::experiment::{Part, Patterns, Reflections, Stack};
 use crate::known::resolve;
 use crate::model::Params;
-use crate::pattern::Extracted;
+use crate::pattern::{Density, Extracted, Synthesis};
 use crate::{EngineError, unsupported};
 
 /// The intensities of one pattern, by its reference line.
@@ -149,18 +149,44 @@ pub fn observed_intensities<'a>(
     let parts = stack.parts.iter().enumerate();
     parts
         .map(|(i, part)| {
-            let local = part.local(&params)?;
             let own = extracted.get(i).map_or(&[][..], Vec::as_slice);
-            if own.is_empty() && part.model.extracted_count() > 0 {
-                let names: Vec<_> = part.model.extracted_phases().collect();
-                return Err(unsupported(part.say(format!(
-                    "the intensities of {} are those a fit extracts, and none are given",
-                    names.join(", ")
-                ))));
-            }
-            let areas = part.model.areas(own, &local);
-            let observed = areas.and_then(|areas| part.model.observed(&local, &areas));
-            observed.map_err(|error| part.explain(error))
+            observed(part, &part.local(&params)?, own)
         })
         .collect()
+}
+
+fn observed(part: &Part, local: &Params, own: &[Extracted]) -> Result<Observed, EngineError> {
+    if own.is_empty() && part.model.extracted_count() > 0 {
+        let names: Vec<_> = part.model.extracted_phases().collect();
+        return Err(unsupported(part.say(format!(
+            "the intensities of {} are those a fit extracts, and none are given",
+            names.join(", ")
+        ))));
+    }
+    let areas = part.model.areas(own, local);
+    let observed = areas.and_then(|areas| part.model.observed(local, &areas));
+    observed.map_err(|error| part.explain(error))
+}
+
+/// The Fourier synthesis of `phase` with the observed intensities of `pattern`. `extracted` is what
+/// [`observed_intensities`] takes.
+pub fn density<'a>(
+    patterns: impl Into<Patterns<'a>>,
+    params: &Params,
+    extracted: &[Vec<Extracted>],
+    [pattern, phase]: [&str; 2],
+    wanted: &Synthesis,
+) -> Result<Density, EngineError> {
+    let patterns = patterns.into();
+    let params = resolve(patterns.clone(), params)?;
+    let stack = Stack::new(&patterns, &Reflections::Calculated(&params))?;
+    let mut parts = stack.parts.iter().enumerate();
+    let (i, part) = parts
+        .find(|(_, part)| part.name == pattern)
+        .ok_or_else(|| unsupported(format!("no pattern is named {pattern}")))?;
+    let local = part.local(&params)?;
+    let own = extracted.get(i).map_or(&[][..], Vec::as_slice);
+    let list = observed(part, &local, own)?.reflections;
+    let density = part.model.density(phase, &list, &local, wanted);
+    density.map_err(|error| part.explain(error))
 }

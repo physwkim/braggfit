@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, Outcome, Phase,
-    RFactors, Radiation, Setup, State, Status, Texture, TimeOfFlight,
+    Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind, Outcome,
+    Phase, RFactors, Radiation, Setup, State, Status, Synthesis, Texture, TimeOfFlight,
 };
 use hrpd_mcp::correlation::{self, Correlations};
+use hrpd_mcp::density::density;
 use hrpd_mcp::reflections::{file_text, reflections, text};
 use hrpd_mcp::view::{carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
@@ -32,6 +33,11 @@ use hrpd_cli::{eprintln, folder, open, print, println};
 struct Cli {
     #[command(subcommand)]
     command: Action,
+}
+
+fn map_kind(text: &str) -> Result<MapKind, String> {
+    let found = MapKind::ALL.into_iter().find(|kind| kind.name() == text);
+    found.ok_or_else(|| MapKind::ALL.map(MapKind::name).join(", ") + " are the maps there are")
 }
 
 #[derive(Subcommand)]
@@ -62,6 +68,30 @@ enum Action {
         /// The whole matrix instead
         #[arg(long)]
         matrix: bool,
+    },
+    /// Calculate a Fourier map and list its peaks.
+    Density {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        pattern: Option<String>,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// difference (Fo − Fc), observed (Fo), calculated (Fc) or double (2Fo − Fc)
+        #[arg(long, default_value = "difference", value_parser = map_kind)]
+        map: MapKind,
+        /// Leave out reflections of a smaller d (Å)
+        #[arg(long)]
+        d_min: Option<f64>,
+        /// Largest distance of grid points (Å) [default: a quarter of the smallest d]
+        #[arg(long)]
+        step: Option<f64>,
+        #[arg(long, default_value_t = Synthesis::default().peaks)]
+        peaks: usize,
+        /// Write a file instead: the map as .ccp4, .map or .mrc, the peaks as .txt
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// List the reflections with d, position, width, F² observed and calculated, size and strain.
     Reflections {
@@ -687,6 +717,30 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
             match matrix {
                 true => print!("{}", found.text()),
                 false => print!("{}", found.pairs_text(*above)),
+            }
+        }
+        Action::Density {
+            input,
+            pattern,
+            phase,
+            map,
+            d_min,
+            step,
+            peaks,
+            out,
+        } => {
+            let synthesis = Synthesis {
+                kind: *map,
+                d_min: *d_min,
+                step: *step,
+                peaks: *peaks,
+            };
+            let project = open(input)?.1;
+            let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
+            let found = density(&project, None, pattern, phase, synthesis)?;
+            match out {
+                Some(path) => std::fs::write(path, found.file(path)?)?,
+                None => print!("{}", found.text()),
             }
         }
         Action::Reflections {

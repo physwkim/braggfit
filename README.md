@@ -488,6 +488,13 @@ are Rietveld's partition of the data by the model. The size λ/(β cos θ) and t
 breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
 of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
 MCP it is `reflections`, in the window Export ▸ Reflections.
+`hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over the
+rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc) or `double` (2Fo − Fc), `--d-min` and
+`--step` (Å) set the reflections and the grid, `--phase` and `--pattern` choose among several. The unit is e/Å³ with X-rays and
+fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`) writes one cell of the map as MRC2014, the format of CCP4, and
+`--out peaks.txt` the list. The phases and, where reflections overlap, the shares come from the model, so a peak is a hint to
+test by a refinement. Le Bail phases have no phases to sum with, phases from an intensity list have none either, and there is
+no map of magnetic moments. Over MCP it is `density` and `export`, in the window "Density" of the Result and Export ▸ Density.
 
 Mixtures print weight fractions. Their esds take the whole covariance of the fit, so those of two phases are equal.
 `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption

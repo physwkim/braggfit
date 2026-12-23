@@ -1,9 +1,11 @@
-use hrpd_engine::Extracted;
+use std::sync::Arc;
+
+use hrpd_engine::{Density, Experiment, Extracted, Synthesis};
 
 use crate::axis::Axis;
 use crate::bragg::partition;
 use crate::results::spacing;
-use crate::{Method, ProjectError, Snapshot};
+use crate::{Method, ProjectError, Snapshot, guarded};
 
 /// The reflections between the ends of a pattern, in the order of their positions.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,16 +90,36 @@ impl Listed {
     }
 }
 
-pub(crate) fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectError> {
-    snapshot.need_data("a list of observed reflections")?;
+fn fitted(snapshot: &Snapshot) -> Result<Arc<Experiment>, ProjectError> {
     let experiment = snapshot.as_fitted();
-    let extracted = snapshot.extracted();
-    let phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
-    if extracted.is_empty() && phases.clone().any(|phase| phase.lebail) {
+    let mut phases = (experiment.patterns.iter()).flat_map(|member| &member.setup.phases);
+    if snapshot.extracted().is_empty() && phases.any(|phase| phase.lebail) {
         return Err(ProjectError::Refused(
             "the intensities of a Le Bail fit are not there: refine first".into(),
         ));
     }
+    Ok(experiment)
+}
+
+pub(crate) fn density(
+    snapshot: &Snapshot,
+    of: [&str; 2],
+    synthesis: &Synthesis,
+) -> Result<Box<Density>, ProjectError> {
+    snapshot.need_data("a density")?;
+    let experiment = fitted(snapshot)?;
+    let found = guarded(|| {
+        let extracted = snapshot.extracted();
+        hrpd_engine::density(&*experiment, &snapshot.params, extracted, of, synthesis)
+            .map_err(|error| error.to_string())
+    });
+    found.map(Box::new).map_err(ProjectError::Refused)
+}
+
+pub(crate) fn listed(snapshot: &Snapshot) -> Result<Vec<Reflections>, ProjectError> {
+    snapshot.need_data("a list of observed reflections")?;
+    let experiment = fitted(snapshot)?;
+    let extracted = snapshot.extracted();
     let mut modelled = partition(&experiment, &snapshot.params, Method::Rietveld, extracted)
         .map_err(ProjectError::Refused)?
         .into_iter();

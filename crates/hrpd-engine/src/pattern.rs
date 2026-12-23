@@ -1,9 +1,11 @@
 //! The calculated pattern and its derivatives, shared by Rietveld and Le Bail refinement.
 
+mod density;
 mod extracted;
 mod integrated;
 mod shelled;
 
+pub use density::{Density, MapKind, Peak, Synthesis};
 pub(crate) use extracted::Areas;
 pub use extracted::{Amplitudes, Extracted, amplitudes, esd_of_sum};
 

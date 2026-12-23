@@ -9,8 +9,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hrpd_engine::{Experiment, Found, Member, Params, State};
+use hrpd_engine::{Experiment, Found, MapKind, Member, Params, State, Synthesis};
 use hrpd_mcp::correlation::Correlations;
+use hrpd_mcp::density::{Drawn, density};
 use hrpd_mcp::plot::{Format, Plot, picture};
 use hrpd_mcp::reflections::{file_text, reflections};
 use hrpd_mcp::view::{self, Judged};
@@ -50,6 +51,12 @@ pub enum Action {
     },
     Geometry {
         reach: f64,
+    },
+    /// The map of a phase in a pattern.
+    Density {
+        pattern: String,
+        phase: String,
+        kind: MapKind,
     },
     Undo,
     Redo,
@@ -93,6 +100,8 @@ pub enum Export {
     Reflections {
         pattern: String,
     },
+    /// The map in [`Place::density`], or its peaks, by the name of the file.
+    Density,
     Curves {
         pattern: String,
     },
@@ -230,6 +239,7 @@ pub struct Place {
     pub opened: u64,
     pub server: Option<Serving>,
     pub geometry: Option<Arc<Geometry>>,
+    pub density: Option<Arc<Drawn>>,
 }
 
 /// The distances and angles in a snapshot.
@@ -891,6 +901,19 @@ impl Worker {
                 let geometry = Some(Arc::new(Geometry { revision, found }));
                 self.place(|place| place.geometry = geometry);
             }
+            Action::Density {
+                pattern,
+                phase,
+                kind,
+            } => {
+                let synthesis = Synthesis {
+                    kind,
+                    ..Synthesis::default()
+                };
+                let (pattern, phase) = (Some(pattern.as_str()), Some(phase.as_str()));
+                let drawn = density(&self.project, None, pattern, phase, synthesis)?;
+                self.place(|place| place.density = Some(Arc::new(drawn)));
+            }
             Action::Undo => self.step(Command::Undo, base)?,
             Action::Redo => self.step(Command::Redo, base)?,
             Action::UndoAi => self.undo_ai()?,
@@ -1011,6 +1034,7 @@ impl Worker {
             place.stages = opened.stages;
             place.opened = revision;
             place.geometry = None;
+            place.density = None;
         });
         // The folders of a server are those it was started with.
         if moved && let Some(http) = self.http.take() {
@@ -1065,6 +1089,10 @@ impl Worker {
             Export::Plot(plot) => {
                 let picture = picture(&self.project, plot, Format::of(path)?)?;
                 return Ok(picture.file);
+            }
+            Export::Density => {
+                let drawn = locked(&self.shared.place).density.clone();
+                return drawn.ok_or("no map was calculated yet")?.file(path);
             }
             Export::Report => view::report_text(&self.project, None),
             Export::Correlations => Correlations::of(&snapshot).map(|found| found.text()),

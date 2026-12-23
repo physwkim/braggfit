@@ -308,6 +308,7 @@ fn the_tools_are_those_of_the_design() {
             "cancel",
             "compare",
             "correlations",
+            "density",
             "export",
             "geometry",
             "get_result",
@@ -919,6 +920,67 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
     let _ = shared.job().unwrap().wait();
     let result = client.call("get_result", json!({})).unwrap();
     assert!(result["patterns"][0].get("bragg_r").is_none(), "{result}");
+}
+
+#[test]
+fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
+    let shared = project(3000, 5);
+    let place = Place::new("density", Some(shared.clone()));
+    let client = place.client();
+    let truth = json!([
+        { "name": "g/scale", "value": 2.0 },
+        { "name": "pattern/background/0", "value": 50.0 },
+    ]);
+    client.set(shared.snapshot().revision, truth).unwrap();
+    let map = json!({ "kind": "observed", "peaks": 5 });
+    let found = client.call("density", json!({ "map": map })).unwrap();
+    let peaks = found["peaks"].as_array().unwrap();
+    for (peak, atom) in peaks.iter().zip(["Pb1", "S1"]) {
+        assert_eq!(peak["nearest_atom"], atom, "{found}");
+        assert!(peak["distance"].as_f64().unwrap() < 0.05, "{found}");
+    }
+
+    let write = |file: &str| {
+        let asked = json!({ "kind": "density", "path": file, "map": map });
+        let told = client.call("export", asked).unwrap();
+        std::fs::read(told["path"].as_str().unwrap()).unwrap()
+    };
+    let volume = write("map.ccp4");
+    let word = |n: usize| -> [u8; 4] { volume[4 * n..][..4].try_into().unwrap() };
+    let size = [0, 1, 2].map(|n| i32::from_le_bytes(word(n)));
+    assert_eq!(json!(size), found["grid"]);
+    let count = size.iter().product::<i32>() as usize;
+    assert_eq!(volume.len(), 1024 + 4 * count);
+    // The grid point nearest to the first peak, x fastest.
+    let at = [0, 1, 2].map(|i| {
+        let x = peaks[0]["xyz"][i].as_f64().unwrap();
+        (x * f64::from(size[i])).round() as i32 % size[i]
+    });
+    let index = (at[2] * size[1] + at[1]) * size[0] + at[0];
+    let near = f64::from(f32::from_le_bytes(word(256 + index as usize)));
+    let height = peaks[0]["height"].as_f64().unwrap();
+    assert!(
+        (0.8 * height..1.001 * height).contains(&near),
+        "{near} {height}"
+    );
+    let list = String::from_utf8(write("peaks.txt")).unwrap();
+    let lines = list.lines().filter(|line| !line.starts_with('#'));
+    assert_eq!(lines.count(), peaks.len());
+
+    for (asked, says) in [
+        (json!({ "kind": "density", "path": "map.dat" }), ".ccp4"),
+        (
+            json!({ "kind": "report", "path": "r.txt", "map": map }),
+            "`map` is for",
+        ),
+        (
+            json!({ "kind": "density", "path": "m.map", "phase": "x" }),
+            "x",
+        ),
+    ] {
+        let refused = client.call("export", asked).unwrap_err();
+        assert!(refused.contains(says), "{refused}");
+    }
 }
 
 /// The data are the calculated pattern of the parameters set here, so that every reflection is

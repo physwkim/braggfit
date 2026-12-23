@@ -52,7 +52,9 @@ pub use anomalous::Anomalous;
 pub use background::{
     Background, BackgroundSpec, Curve, Debye, Interpolation, Measured, Points, fourier_filter,
 };
-pub use bragg::{Observed, PhaseFit, Reflection, effective_reflections, observed_intensities};
+pub use bragg::{
+    Observed, PhaseFit, Reflection, density, effective_reflections, observed_intensities,
+};
 pub use displacement::OverallDisplacement;
 pub use energy::{
     EnergyAbsorption, EnergyDetector, EnergyDispersive, SpecimenShape, SpectrumCurve,
@@ -81,6 +83,7 @@ pub use neutron::ScatteringLength;
 pub use nuclides::{TabulatedLength, tabulated_length};
 pub use offset::Offset;
 pub use pattern::{Amplitudes, Extracted, amplitudes, esd_of_sum};
+pub use pattern::{Density, MapKind, Peak, Synthesis};
 pub use plate::{Pitschke, Plate, Roughness};
 pub use refine::{
     Calculation, calculate, calculate_all, calculate_extracted, explain, initial_parameters,

@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use egui_kittest::kittest::Queryable as _;
-use hrpd_engine::{Phase, State, TermSpec};
+use hrpd_engine::{MapKind, Phase, State, Synthesis, TermSpec};
 use hrpd_gui::window::Side;
 use hrpd_mcp::correlation::{Correlations, STRONG};
+use hrpd_mcp::density::density;
 use hrpd_project::beside::Target;
 use hrpd_project::groups::Group;
 use hrpd_project::{Command, Method, Project};
@@ -103,4 +104,41 @@ fn a_problem_leads_to_what_it_names() {
         screen.harness.query_all_by_label("Show g ▸ scale").count(),
         2
     );
+}
+
+#[test]
+fn a_map_is_that_of_the_tool_and_says_when_it_is_old() {
+    let project = refined();
+    let path = folder("map").join("p.json");
+    save(&project, &path);
+    let mut screen = Screen::opened("map", &path, SIZES[0]);
+    screen.drawer("Result");
+    screen.reach("Density");
+    screen.click("Density");
+    screen.settle();
+    for (list, next) in [("kind of map", "Fo"), ("phase of the map", "h in pattern")] {
+        screen.reach(list);
+        screen.click(list);
+        screen.settle();
+        screen.click(next);
+        screen.settle();
+    }
+    screen.reach("Calculate map");
+    screen.click("Calculate map");
+    screen.until("map", |s| s.session().place().density.is_some());
+    screen.settle();
+    let drawn = screen.session().place().density.clone().unwrap();
+    let wanted = Synthesis {
+        kind: MapKind::Observed,
+        ..Synthesis::default()
+    };
+    let told = density(&project, None, Some("pattern"), Some("h"), wanted).unwrap();
+    assert_eq!(drawn.density, told.density);
+    assert_eq!(drawn.phase, "h");
+    let highest = &told.density.peaks[0];
+    let (label, _) = highest.nearest.as_ref().unwrap();
+    assert!(highest.height > 0.0 && label == "Pb1", "{highest:?}");
+    screen.reach(&told.summary());
+    assert!(screen.sees(&format!("{:.3}", highest.height)));
+    screen.picture("result-density");
 }

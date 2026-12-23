@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation,
-    Sampling, ScatteringLength, Shell, State, TermSpec, Weighting,
+    Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, MapKind, Params, PeakShape,
+    Radiation, Sampling, ScatteringLength, Shell, State, Synthesis, TermSpec, Weighting,
 };
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::correlation::{self, Correlations};
+use crate::density;
 use crate::magnetic;
 use crate::modulated;
 use crate::plot::{Format, Plot, picture};
@@ -618,6 +619,62 @@ struct AskedCorrelations {
     matrix: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum MapName {
+    /// Fo − Fc
+    Difference,
+    /// Fo
+    Observed,
+    /// Fc
+    Calculated,
+    /// 2Fo − Fc
+    Double,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedMap {
+    /// difference if left out
+    kind: Option<MapName>,
+    /// Leaves out reflections of a smaller d (Å).
+    d_min: Option<f64>,
+    /// The largest distance of grid points (Å); a quarter of the smallest d if left out.
+    step: Option<f64>,
+    /// How many peaks and holes to look for; 20 if left out.
+    peaks: Option<usize>,
+}
+
+impl AskedMap {
+    fn synthesis(self) -> Synthesis {
+        let usual = Synthesis::default();
+        Synthesis {
+            kind: match self.kind {
+                None => usual.kind,
+                Some(MapName::Difference) => MapKind::Difference,
+                Some(MapName::Observed) => MapKind::Observed,
+                Some(MapName::Calculated) => MapKind::Calculated,
+                Some(MapName::Double) => MapKind::Double,
+            },
+            d_min: self.d_min,
+            step: self.step,
+            peaks: self.peaks.unwrap_or(usual.peaks),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedDensity {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    map: Option<AskedMap>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AskedReflections {
@@ -916,12 +973,14 @@ struct Export {
     path: PathBuf,
     /// Of this snapshot instead of the current one; not for a project, which has its history.
     revision: Option<u64>,
-    /// For cif, not needed when there is only one, and for reflections, all if left out.
+    /// For cif and density, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
-    /// For cif, xye, curves and reflections; not needed when there is only one.
+    /// For cif, xye, curves, reflections and density; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
     plot: Option<Plot>,
+    /// For density; a difference map if left out.
+    map: Option<AskedMap>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -944,6 +1003,9 @@ enum Kind {
     /// The reflections with d, position, F² observed and calculated, width, apparent size and
     /// strain; the path ends in .cif for a CIF, else it is a table.
     Reflections,
+    /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
+    /// or in .txt for its peaks.
+    Density,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
     /// tree, or .json).
     Project,
@@ -1334,6 +1396,20 @@ impl Server {
             })?;
             return answer(&json!({ "path": path, "revision": revision }));
         }
+        if asked.map.is_some() && asked.kind != Kind::Density {
+            return Err("`map` is for the kind density".into());
+        }
+        if asked.kind == Kind::Density {
+            let map = asked.map.unwrap_or_default().synthesis();
+            let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
+            let found = density::density(&project, asked.revision, pattern, phase, map)?;
+            let file = found.file(&asked.path)?;
+            let (path, ()) = self.folders.write(&asked.path, |path| {
+                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            let about = [found.title(), found.summary()].join("; ");
+            return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
+        }
         if asked.kind == Kind::Plot {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
                 return Err("say what is in a picture in `plot`".into());
@@ -1350,7 +1426,7 @@ impl Server {
         let snapshot = shown(&project, asked.revision)?;
         let pattern = asked.pattern.as_deref();
         let text = match asked.kind {
-            Kind::Plot | Kind::Project => unreachable!("handled above"),
+            Kind::Plot | Kind::Project | Kind::Density => unreachable!("handled above"),
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
@@ -2252,6 +2328,24 @@ impl Server {
                 "reflections": shown.collect::<Vec<_>>(),
                 "about": reflections::ABOUT,
             }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. Magnetic scattering has no map. export writes the map itself.",
+        annotations(read_only_hint = true)
+    )]
+    async fn density(
+        &self,
+        Parameters(asked): Parameters<AskedDensity>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let map = asked.map.unwrap_or_default().synthesis();
+            let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
+            let found = density::density(&project, asked.revision, pattern, phase, map)?;
+            answer(&found.shown())
         })
         .await
     }

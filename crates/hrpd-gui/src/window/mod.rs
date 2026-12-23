@@ -864,6 +864,23 @@ impl App {
                     if ui.button("Correlation matrix…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Correlations));
                     }
+                    let drawn = self.session.place().density.clone();
+                    let text = match &drawn {
+                        Some(drawn) => {
+                            let kind = drawn.density.kind.name();
+                            format!("Density: {kind} map of {} in {}…", drawn.phase, drawn.pattern)
+                        }
+                        None => "Density map…".to_owned(),
+                    };
+                    let about = "The map calculated under Density of the Result, or its peaks as \
+                                 text";
+                    let button = ui.add_enabled(drawn.is_some(), Button::new(text));
+                    if (button.on_hover_text(about))
+                        .on_disabled_hover_text("Calculate one under Density of the Result first")
+                        .clicked()
+                    {
+                        self.ask(&ctx, Purpose::Export(Export::Density));
+                    }
                     let shown = self.session.shown();
                     let seen = shown.as_ref().and_then(|shown| self.plot.seen(shown));
                     let button = ui.add_enabled(seen.is_some(), egui::Button::new("Plot image…"));
@@ -1805,6 +1822,10 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
         Purpose::Export(Export::Correlations) => {
             ask("Export the correlation matrix", new("-correlations.txt"))
         }
+        Purpose::Export(Export::Density) => Question {
+            kinds: vec![("map", &["ccp4", "map", "mrc"]), ("peaks", &["txt"])],
+            ..ask("Export the density", new("-density.ccp4"))
+        },
         Purpose::Export(Export::Reflections { pattern }) => Question {
             kinds: vec![("table", &["txt"]), ("CIF", &["cif"])],
             ..ask(

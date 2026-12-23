@@ -8,11 +8,13 @@ mod azint;
 mod instprm;
 mod intensities;
 mod irf;
+mod volume;
 
 pub use azint::{Azint, Loaded, Quantity, frames, is_hdf5, quantities};
 pub use instprm::{InstprmBank, read_instprm};
 pub use intensities::{Indexed, Intensities, IntensityFormat, Observation};
 pub use irf::{Bank, Form, Irf, Law, Resolution, TimeOfFlight};
+pub use volume::mrc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern {
