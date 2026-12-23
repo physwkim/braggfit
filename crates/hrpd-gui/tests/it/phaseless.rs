@@ -24,7 +24,8 @@ fn every_part_is_drawn_without_a_phase() {
     bare.execute(Command::SetState { name, state }).unwrap();
     let method = Method::Rietveld;
     bare.execute(Command::Refine { method }).unwrap();
-    bare.job().unwrap().wait();
+    let done = bare.job().unwrap().wait();
+    assert!(done.end.is_some());
     let path = folder("phaseless").join("p.json");
     save(&bare, &path);
     let mut screen = Screen::opened("phaseless", &path, SIZES[0]);

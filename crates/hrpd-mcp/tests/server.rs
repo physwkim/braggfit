@@ -1375,7 +1375,6 @@ fn every_tool_answers_for_a_pattern_without_a_phase() {
     let base = client.set(bare.snapshot().revision, background).unwrap();
     let (_, ended) = client.refine(base);
     assert_eq!(ended["state"], "converged", "{ended}");
-    let base = bare.snapshot().revision;
     for tool in [
         "get_result",
         "list_models",
