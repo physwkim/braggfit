@@ -58,6 +58,33 @@ pub fn group(experiment: &Experiment, name: &str) -> Group {
     }
 }
 
+/// Refined parameters by what they act on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ParameterCounts {
+    /// Of a pattern, whatever its phases.
+    pub global: usize,
+    /// Of a phase: scale, cell, widths, shifts.
+    pub profile: usize,
+    /// What makes one reflection stronger than another: atoms, moments, texture.
+    pub intensity: usize,
+}
+
+pub fn parameter_counts<'a>(
+    experiment: &Experiment,
+    names: impl IntoIterator<Item = &'a str>,
+) -> ParameterCounts {
+    let mut counts = ParameterCounts::default();
+    for name in names {
+        let of_pattern = matches!(owner(experiment, name), Some(Owner::Pattern(..)));
+        match group(experiment, name) {
+            _ if of_pattern => counts.global += 1,
+            Group::Atoms | Group::More => counts.intensity += 1,
+            _ => counts.profile += 1,
+        }
+    }
+    counts
+}
+
 fn starts(name: &str, starts: &[&str]) -> bool {
     starts.iter().any(|start| name.starts_with(start))
 }

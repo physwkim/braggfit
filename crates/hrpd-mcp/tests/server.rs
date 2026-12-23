@@ -310,6 +310,8 @@ fn the_tools_are_those_of_the_design() {
         [
             "cancel",
             "compare",
+            "correlations",
+            "density",
             "edit_peaks",
             "export",
             "find_peaks",
@@ -329,6 +331,7 @@ fn the_tools_are_those_of_the_design() {
             "point_at",
             "redo",
             "refine",
+            "reflections",
             "representations",
             "revert",
             "run_sequence",
@@ -885,6 +888,27 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
         (own["percent"].as_f64().unwrap() - 20.0).abs() < 1.0e-6,
         "{result}"
     );
+    // F goes with the root of the intensity.
+    let by_f = 100.0 * (1.0 - 0.8_f64.sqrt());
+    let found = own["r_of_f_percent"].as_f64().unwrap();
+    assert!((found - by_f).abs() < 1.0e-6, "{result}");
+    assert_eq!(own["share_percent"], 100.0, "{result}");
+    assert!(own.get("magnetic_percent").is_none(), "{result}");
+    assert_eq!(
+        result["parameters"],
+        json!({ "global": 0, "profile": 1, "intensity": 0 })
+    );
+    let more = &result["patterns"][0]["statistics"];
+    let net = &more["without_background"];
+    assert!(
+        (net["rwp_percent"].as_f64().unwrap() - 20.0).abs() < 0.1,
+        "{result}"
+    );
+    assert_eq!(more["durbin_watson"]["serial_correlation"], "positive");
+    // The one parameter ended at its bound, where it is no longer free.
+    assert_eq!(more["akaike"], more["deviance"]);
+    let effective = more["effective_reflections"].as_array().unwrap();
+    assert_eq!(effective.len(), 3);
     let problem = &result["problems"][0];
     assert_eq!(
         problem["show"],
@@ -905,6 +929,227 @@ fn a_result_has_the_bragg_r_and_leads_to_what_a_problem_names() {
     let _ = shared.job().unwrap().wait();
     let result = client.call("get_result", json!({})).unwrap();
     assert!(result["patterns"][0].get("bragg_r").is_none(), "{result}");
+}
+
+#[test]
+fn a_map_has_its_peaks_at_the_atoms_and_is_written_as_a_volume() {
+    let shared = project(3000, 5);
+    let place = Place::new("density", Some(shared.clone()));
+    let client = place.client();
+    let truth = json!([
+        { "name": "g/scale", "value": 2.0 },
+        { "name": "pattern/background/0", "value": 50.0 },
+    ]);
+    client.set(shared.snapshot().revision, truth).unwrap();
+    let map = json!({ "kind": "observed", "peaks": 5 });
+    let found = client.call("density", json!({ "map": map })).unwrap();
+    let peaks = found["peaks"].as_array().unwrap();
+    for (peak, atom) in peaks.iter().zip(["Pb1", "S1"]) {
+        assert_eq!(peak["nearest_atom"], atom, "{found}");
+        assert!(peak["distance"].as_f64().unwrap() < 0.05, "{found}");
+    }
+
+    let write = |file: &str| {
+        let asked = json!({ "kind": "density", "path": file, "map": map });
+        let told = client.call("export", asked).unwrap();
+        std::fs::read(told["path"].as_str().unwrap()).unwrap()
+    };
+    let volume = write("map.ccp4");
+    let word = |n: usize| -> [u8; 4] { volume[4 * n..][..4].try_into().unwrap() };
+    let size = [0, 1, 2].map(|n| i32::from_le_bytes(word(n)));
+    assert_eq!(json!(size), found["grid"]);
+    let count = size.iter().product::<i32>() as usize;
+    assert_eq!(volume.len(), 1024 + 4 * count);
+    // The grid point nearest to the first peak, x fastest.
+    let at = [0, 1, 2].map(|i| {
+        let x = peaks[0]["xyz"][i].as_f64().unwrap();
+        (x * f64::from(size[i])).round() as i32 % size[i]
+    });
+    let index = (at[2] * size[1] + at[1]) * size[0] + at[0];
+    let near = f64::from(f32::from_le_bytes(word(256 + index as usize)));
+    let height = peaks[0]["height"].as_f64().unwrap();
+    assert!(
+        (0.8 * height..1.001 * height).contains(&near),
+        "{near} {height}"
+    );
+    let list = String::from_utf8(write("peaks.txt")).unwrap();
+    let lines = list.lines().filter(|line| !line.starts_with('#'));
+    assert_eq!(lines.count(), peaks.len());
+
+    for (asked, says) in [
+        (json!({ "kind": "density", "path": "map.dat" }), ".ccp4"),
+        (
+            json!({ "kind": "report", "path": "r.txt", "map": map }),
+            "`map` is for",
+        ),
+        (
+            json!({ "kind": "density", "path": "m.map", "phase": "x" }),
+            "x",
+        ),
+    ] {
+        let refused = client.call("export", asked).unwrap_err();
+        assert!(refused.contains(says), "{refused}");
+    }
+}
+
+/// The data are the calculated pattern of the parameters set here, so that every reflection is
+/// observed as it is calculated, and the area is scale × multiplicity × |F|² × its corrections
+/// also in a Le Bail fit.
+#[test]
+fn reflections_are_listed_and_written_as_a_table_and_as_a_cif() {
+    let shared = project(3000, 5);
+    let place = Place::new("reflections", Some(shared.clone()));
+    let client = place.client();
+    let a = shared.snapshot().params["g/a"].value;
+    let truth = json!([
+        { "name": "g/scale", "value": 2.0 },
+        { "name": "g/a", "value": a * 1.0002 },
+        { "name": "pattern/background/0", "value": 50.0 },
+    ]);
+    let revision = client.set(shared.snapshot().revision, truth).unwrap();
+    let found = client.call("reflections", json!({ "most": 100_000 }));
+    let found = found.unwrap();
+    let list = found["reflections"].as_array().unwrap();
+    assert_eq!(found["count"], json!(list.len()));
+    let number = |own: &Value, name: &str| own[name].as_f64().unwrap();
+    let mut before = 0.0;
+    for own in list {
+        let place = number(own, "two_theta");
+        assert!(place >= before, "{own}");
+        before = place;
+        let sine = 0.5 / number(own, "d");
+        let seen = (0.5 * place).to_radians().sin();
+        assert!((seen - sine).abs() < 1.0e-5, "{own}");
+        if own.get("f2_observed").is_some() && number(own, "measured") > 0.9 {
+            let (seen, model) = (number(own, "f2_observed"), number(own, "f2_calculated"));
+            assert!((seen - model).abs() < 1.0e-4 * model.max(1.0), "{own}");
+        }
+    }
+    let some = json!({ "min": 20.0, "max": 30.0, "most": 3 });
+    let some = client.call("reflections", some).unwrap();
+    let inside = list.iter().filter(|own| {
+        let place = number(own, "two_theta");
+        (20.0..=30.0).contains(&place)
+    });
+    let inside: Vec<_> = inside.collect();
+    assert_eq!(some["count"], json!(inside.len()));
+    assert_eq!(some["reflections"], json!(inside[..3]));
+
+    let write = |file: &str| {
+        let asked = json!({ "kind": "reflections", "path": file });
+        let told = client.call("export", asked).unwrap();
+        std::fs::read_to_string(told["path"].as_str().unwrap()).unwrap()
+    };
+    let table = write("reflections.txt");
+    let lines: Vec<&str> = table
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(lines.len(), list.len());
+    let names = table.lines().find_map(|line| line.strip_prefix("# h k l"));
+    let columns = 3 + names.unwrap().split_whitespace().count();
+    assert!(lines.iter().all(|line| line.split(' ').count() == columns));
+
+    let cif = write("reflections.CIF");
+    let loops: Vec<&str> = cif.split("loop_\n").skip(1).collect();
+    assert_eq!(loops.len(), 2);
+    for part in &loops {
+        let (names, rows): (Vec<&str>, Vec<&str>) =
+            part.lines().partition(|line| line.starts_with('_'));
+        assert_eq!(rows.len(), list.len());
+        let count = |row: &&str| row.split(' ').count() == names.len();
+        assert!(rows.iter().all(count), "{part}");
+    }
+
+    let held = json!([
+        { "name": "g/scale", "refine": false },
+        { "name": "pattern/background/0", "refine": true },
+    ]);
+    let base = client.set(revision, held).unwrap();
+    let asked = json!({ "base_revision": base, "method": "le_bail" });
+    client.call("refine", asked).unwrap();
+    let _ = shared.job().unwrap().wait();
+    let fitted = client.call("reflections", json!({ "most": 100_000 }));
+    let fitted = fitted.unwrap();
+    let fitted = fitted["reflections"].as_array().unwrap();
+    let indices = |list: &[Value]| -> Vec<String> {
+        let mut all: Vec<_> = list.iter().map(|own| own["hkl"].to_string()).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(indices(fitted), indices(list));
+    // The first one stands alone and is all on the data.
+    let (own, model) = (&fitted[0], &list[0]);
+    assert_eq!(own["hkl"], model["hkl"]);
+    assert!(own.get("f2_calculated").is_none() && own.get("size").is_none());
+    let ratio = |name: &str| number(own, name) / number(model, name);
+    assert!((ratio("d") - 1.0).abs() < 1.0e-4, "{own} {model}");
+    assert!(
+        (ratio("area_observed") - 1.0).abs() < 1.0e-2,
+        "{own} {model}"
+    );
+}
+
+/// Scale and background are linear, so that their covariance is the inverse of a normal matrix
+/// made here from the pattern of each.
+#[test]
+fn correlations_are_those_of_the_normal_matrix() {
+    let shared = project(1500, 20);
+    let place = Place::new("correlations", Some(shared.clone()));
+    let client = place.client();
+    let names = ["g/scale", "pattern/background/0", "pattern/background/1"];
+    let refused = client.call("correlations", json!({}));
+    assert!(refused.unwrap_err().contains("not of a refinement"));
+    let mut settings = vec![json!({ "name": "g/a", "refine": false })];
+    settings.extend(names.map(|name| json!({ "name": name, "refine": true })));
+    let base = client.set(shared.snapshot().revision, json!(settings));
+    client.refine(base.unwrap());
+
+    let snapshot = shared.snapshot();
+    let setup = &snapshot.experiment.patterns[0].setup;
+    let mut none = snapshot.params.clone();
+    for name in names {
+        none.get_mut(name).unwrap().value = 0.0;
+    }
+    let columns = names.map(|name| {
+        let mut one = none.clone();
+        one.get_mut(name).unwrap().value = 1.0;
+        hrpd_engine::calculate(setup, &one).unwrap().calculated
+    });
+    let sigma = setup.sigma().unwrap();
+    let normal = |i: usize, j: usize| -> f64 {
+        let products = columns[i].iter().zip(&columns[j]).zip(&sigma);
+        products
+            .map(|((a, b), sigma)| a * b / (sigma * sigma))
+            .sum()
+    };
+    let inverse = |i: usize, j: usize| {
+        let [a, b] = [(j + 1) % 3, (j + 2) % 3];
+        let [c, d] = [(i + 1) % 3, (i + 2) % 3];
+        normal(a, c) * normal(b, d) - normal(a, d) * normal(b, c)
+    };
+    let expected = |i: usize, j: usize| inverse(i, j) / (inverse(i, i) * inverse(j, j)).sqrt();
+
+    let asked = json!({ "matrix": true, "above": 0.0 });
+    let found = client.call("correlations", asked).unwrap();
+    assert_eq!(found["names"], json!(names), "{found}");
+    let mut largest = 0.0_f64;
+    for i in 0..3 {
+        for j in 0..3 {
+            let own = found["matrix"][i][j].as_f64().unwrap();
+            assert!((own - expected(i, j)).abs() < 1.0e-6, "{i} {j} {found}");
+            if i != j {
+                largest = largest.max(own.abs());
+            }
+        }
+    }
+    let first = found["pairs"][0]["correlation"].as_f64().unwrap();
+    assert_eq!(first.abs(), largest);
+    let asked = json!({ "above": 1.01 });
+    let found = client.call("correlations", asked).unwrap();
+    assert_eq!(found["pairs"], json!([]));
+    let asked = json!({ "kind": "correlations", "path": "c.txt" });
+    client.call("export", asked).unwrap();
 }
 
 #[test]
@@ -3856,6 +4101,8 @@ fn every_command_has_a_tool() {
         ("show", "list_parameters", json!({ "revision": 0 })),
         ("history", "list_snapshots", json!({})),
         ("geometry", "geometry", json!({})),
+        ("reflections", "reflections", json!({ "pattern": "first" })),
+        ("density", "density", json!({ "pattern": "first" })),
         ("calculate", "plot", json!({ "pattern": "second" })),
         ("save", "export", saved),
     ] {
@@ -4045,6 +4292,8 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
     }
     let reading = [
         "compare",
+        "correlations",
+        "density",
         "geometry",
         "get_result",
         "job_status",
@@ -4054,6 +4303,7 @@ fn read_only_refuses_every_tool_that_changes_or_writes() {
         "list_snapshots",
         "plot",
         "point_at",
+        "reflections",
         "representations",
         "view_state",
     ];

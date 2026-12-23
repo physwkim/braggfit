@@ -16,6 +16,7 @@ use crate::model::{Line, Phase, Setup};
 use crate::shapes::{
     Accumulation, Asymmetry, Drawn, accumulate, asymmetry_factor, thompson_cox_hastings,
 };
+use crate::tails::scaled_erfc;
 use crate::tof::Bank;
 use crate::{
     AngleCurve, Capillary, Component, CorrelatedStrain, DirectedPart, DirectedStrain, Distribution,
@@ -535,9 +536,59 @@ pub trait Term: Debug + Send + Sync {
         None
     }
 
+    /// What of [`Self::widths`] the crystallites make. `is_resolved` says that the pattern has the
+    /// widths of the instrument from elsewhere.
+    fn sample(&self, _ray: &Ray, _values: &[f64], _is_resolved: bool) -> Option<Sample> {
+        None
+    }
+
     /// The pulse of a time-of-flight source, or what a term adds to its rates.
     fn tails(&self, _ray: &Ray, _values: &[f64]) -> Option<Tails> {
         None
+    }
+}
+
+/// Widths in degrees 2θ by their cause.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sample {
+    pub size: Breadths,
+    pub strain: Breadths,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Breadths {
+    pub variance: f64,
+    /// FWHM
+    pub lorentzian: f64,
+}
+
+impl Breadths {
+    pub(crate) fn of(widths: &Widths) -> Self {
+        Self {
+            variance: widths.variance.value,
+            lorentzian: widths.lorentzian.value,
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.variance += other.variance;
+        self.lorentzian += other.lorentzian;
+    }
+
+    /// The integral breadth of the Voigt function: Langford, J. Appl. Cryst. 11 (1978) 10. `None`
+    /// without a broadening, or with one below zero.
+    #[must_use]
+    pub fn breadth(self) -> Option<f64> {
+        let gaussian = (2.0 * std::f64::consts::PI * self.variance).sqrt();
+        let lorentzian = 0.5 * std::f64::consts::PI * self.lorentzian;
+        match (self.variance, self.lorentzian) {
+            (v, l) if v < 0.0 || l < 0.0 || v + l == 0.0 => None,
+            (0.0, _) => Some(lorentzian),
+            _ => {
+                let k = lorentzian / (std::f64::consts::PI.sqrt() * gaussian);
+                Some(gaussian / scaled_erfc(k))
+            }
+        }
     }
 }
 
@@ -1087,6 +1138,20 @@ impl Terms {
             lorentzian: self.settled(total.lorentzian),
         }
     }
+
+    pub fn sample(&self, ray: &Ray, values: &[f64]) -> Sample {
+        let specs = self.terms.iter().filter_map(|(term, _)| term.spec());
+        let is_file = |spec| matches!(spec, TermSpec::ResolutionFile { .. });
+        let is_resolved = specs.into_iter().any(is_file);
+        let mut total = Sample::default();
+        for (term, own) in &self.terms {
+            if let Some(part) = term.sample(ray, &values[own.clone()], is_resolved) {
+                total.size.add(part.size);
+                total.strain.add(part.strain);
+            }
+        }
+        total
+    }
 }
 
 fn no_pulse(setup: &Setup) -> Result<(), EngineError> {
@@ -1454,6 +1519,17 @@ impl Resolution {
         let sets = self.sets.iter();
         sets.filter(|set| whose.contains(&set.whose)).collect()
     }
+
+    /// U, V, W, X and Y of a line, whoever they are of.
+    fn sums(&self, ray: &Ray, values: &[f64]) -> [f64; 5] {
+        let mut sums = [0.0; 5];
+        for set in self.of(ray.phase, ray.source) {
+            for (sum, value) in sums[..set.names.len()].iter_mut().zip(&values[set.first..]) {
+                *sum += value;
+            }
+        }
+        sums
+    }
 }
 
 impl Term for Resolution {
@@ -1538,15 +1614,25 @@ impl Term for Resolution {
         sums.into_iter().flat_map(of).collect()
     }
 
+    /// U, X and Y, once a file has the widths of the instrument. V and W are of neither cause.
+    fn sample(&self, ray: &Ray, values: &[f64], is_resolved: bool) -> Option<Sample> {
+        let [u, v, w, x, y] = self.sums(ray, values);
+        let theta = (0.5 * ray.two_theta).to_radians();
+        (is_resolved && v == 0.0 && w == 0.0).then(|| Sample {
+            size: Breadths {
+                variance: 0.0,
+                lorentzian: x / theta.cos(),
+            },
+            strain: Breadths {
+                variance: u * theta.tan().powi(2),
+                lorentzian: y * theta.tan(),
+            },
+        })
+    }
+
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
         let sets = self.of(ray.phase, ray.source);
-        let mut sums = [0.0; 5];
-        for set in &sets {
-            for (sum, value) in sums[..set.names.len()].iter_mut().zip(&values[set.first..]) {
-                *sum += value;
-            }
-        }
-        let [u, v, w, x, y] = sums;
+        let [u, v, w, x, y] = self.sums(ray, values);
         let theta = (0.5 * ray.two_theta).to_radians();
         let (tan, secant) = (theta.tan(), 1.0 / theta.cos());
         let variance = u * tan * tan + v * tan + w - self.floor;

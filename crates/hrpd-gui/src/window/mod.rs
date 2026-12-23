@@ -873,6 +873,26 @@ impl App {
                     if ui.button("Report…").clicked() {
                         self.ask(&ctx, Purpose::Export(Export::Report));
                     }
+                    if ui.button("Correlation matrix…").clicked() {
+                        self.ask(&ctx, Purpose::Export(Export::Correlations));
+                    }
+                    let drawn = self.session.place().density.clone();
+                    let text = match &drawn {
+                        Some(drawn) => {
+                            let kind = drawn.density.kind.name();
+                            format!("Density: {kind} map of {} in {}…", drawn.phase, drawn.pattern)
+                        }
+                        None => "Density map…".to_owned(),
+                    };
+                    let about = "The map calculated under Density of the Result, or its peaks as \
+                                 text";
+                    let button = ui.add_enabled(drawn.is_some(), Button::new(text));
+                    if (button.on_hover_text(about))
+                        .on_disabled_hover_text("Calculate one under Density of the Result first")
+                        .clicked()
+                    {
+                        self.ask(&ctx, Purpose::Export(Export::Density));
+                    }
                     let shown = self.session.shown();
                     let seen = shown.as_ref().and_then(|shown| self.plot.seen(shown));
                     let button = ui.add_enabled(seen.is_some(), egui::Button::new("Plot image…"));
@@ -894,6 +914,15 @@ impl App {
                         };
                         if ui.button(format!("Curves of {pattern}…")).clicked() {
                             self.ask(&ctx, Purpose::Export(curves));
+                        }
+                        let text = format!("Reflections of {pattern}…");
+                        let about = "Positions, widths, F² observed and calculated, size and strain, \
+                                     as a table or as CIF";
+                        if ui.button(text).on_hover_text(about).clicked() {
+                            let reflections = Export::Reflections {
+                                pattern: pattern.clone(),
+                            };
+                            self.ask(&ctx, Purpose::Export(reflections));
                         }
                         if ui.button(format!("Data of {pattern}…")).clicked() {
                             self.ask(&ctx, Purpose::Export(data));
@@ -1845,6 +1874,20 @@ fn question(purpose: &Purpose, folder: &Path, opened: Option<&Path>) -> Question
             ..ask("Save the project", new(".h5"))
         },
         Purpose::Export(Export::Report) => ask("Export the report", new("-report.txt")),
+        Purpose::Export(Export::Correlations) => {
+            ask("Export the correlation matrix", new("-correlations.txt"))
+        }
+        Purpose::Export(Export::Density) => Question {
+            kinds: vec![("map", &["ccp4", "map", "mrc"]), ("peaks", &["txt"])],
+            ..ask("Export the density", new("-density.ccp4"))
+        },
+        Purpose::Export(Export::Reflections { pattern }) => Question {
+            kinds: vec![("table", &["txt"]), ("CIF", &["cif"])],
+            ..ask(
+                "Export the reflections",
+                new(&format!("-{pattern}-reflections.txt")),
+            )
+        },
         Purpose::Export(Export::Curves { pattern }) => {
             ask("Export the curves", new(&format!("-{pattern}-curves.txt")))
         }

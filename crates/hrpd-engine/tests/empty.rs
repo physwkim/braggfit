@@ -198,7 +198,7 @@ fn the_background_of_a_pattern_without_a_phase_is_refined() {
             assert!(own.factors.rwp < 1e-6);
         }
         let own = observed_intensities(&setup, &params, &[]).unwrap();
-        assert!(own[0].bragg.is_empty());
+        assert!(own[0].phases.is_empty());
     }
 }
 

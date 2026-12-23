@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::harmonics::{Basis, HIGHEST, Metric};
 use crate::model::{Phase, unit_cell};
 use crate::strain::{Invariant, Rotation, directions, geometry, image, invariants};
-use crate::terms::{Condition, Effect, Parameter, Ray, Term, TermSpec, Widths, whole};
+use crate::terms::{
+    Breadths, Condition, Effect, Parameter, Ray, Sample, Term, TermSpec, Widths, whole,
+};
 use crate::{EngineError, upstream};
 
 /// 1/D is refined in units of this (Å⁻¹).
@@ -329,6 +331,13 @@ impl Term for Size {
         self.positive.iter().map(condition).collect()
     }
 
+    fn sample(&self, ray: &Ray, values: &[f64], _is_resolved: bool) -> Option<Sample> {
+        Some(Sample {
+            size: Breadths::of(&self.widths(ray, values)?),
+            ..Sample::default()
+        })
+    }
+
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
         if ray.phase != self.phase {
             return None;
@@ -426,6 +435,13 @@ impl Term for SatelliteSize {
             ..Parameter::new(name, 0.0)
         };
         self.names.iter().map(parameter).collect()
+    }
+
+    fn sample(&self, ray: &Ray, values: &[f64], _is_resolved: bool) -> Option<Sample> {
+        Some(Sample {
+            size: Breadths::of(&self.widths(ray, values)?),
+            ..Sample::default()
+        })
     }
 
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {

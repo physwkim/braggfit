@@ -5,8 +5,10 @@ mod background;
 mod bns;
 mod commands;
 mod cone;
+mod density;
 mod energy;
 mod flight;
+mod flipping;
 mod images;
 mod links;
 mod list;
@@ -1949,6 +1951,15 @@ fn squared(cell: UnitCell) -> UnitCell {
     }
 }
 
+/// By how much a structure factor exceeds that over the operations without centring and inversion,
+/// which the program has in some places.
+fn repeats(group: &SpaceGroup) -> f64 {
+    let turned = group
+        .rotations()
+        .contains(&[[-1, 0, 0], [0, -1, 0], [0, 0, -1]]);
+    ((1 + centring_vectors(group).len()) * if turned { 2 } else { 1 }) as f64
+}
+
 struct Structure {
     toml: String,
     cif: String,
@@ -2229,12 +2240,8 @@ fn structure(
             // As observed: the polarisation is in them.
             1.0 / polarized
         } else {
-            let turned = group
-                .rotations()
-                .contains(&[[-1, 0, 0], [0, -1, 0], [0, 0, -1]]);
-            let parts = (1 + centring_vectors(group).len()) * if turned { 2 } else { 1 };
             let unit = if setting.is_neutron() { 100.0 } else { 1.0 };
-            unit / (parts * parts) as f64
+            unit / repeats(group).powi(2)
         };
     } else if lebail {
         magnetic = satellites(setting, member, group, links, log)?;
@@ -2254,6 +2261,9 @@ fn structure(
             links,
             log,
         )?;
+        if phase.atoms.iter().any(|atom| atom.density.is_some()) {
+            intensity /= repeats(group).powi(2);
+        }
     }
     let mut structure = Structure {
         toml,

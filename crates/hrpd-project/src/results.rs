@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hrpd_engine::{
-    Covariance, EnergyDispersive, Experiment, Extracted, Fraction, Member, Observed, Params,
-    RFactors, Radiation, Sampling, Setup, State, Status, TimeOfFlight, Value,
+    EnergyDispersive, Experiment, Extracted, Fraction, Member, Observed, Params, RFactors,
+    Radiation, Sampling, Setup, State, Status, TimeOfFlight, Value,
 };
 use hrpd_io::Pattern;
 
@@ -323,8 +323,8 @@ fn phases(setup: &Setup, report: Option<&PatternReport>, observed: Option<&Obser
         group.field("weight_fraction", fraction(|own| Some(own.value)));
         group.field("weight_fraction_errors", fraction(|own| own.esd));
     }
-    if let Some(observed) = observed.filter(|observed| !observed.bragg.is_empty()) {
-        let own = |name: &str| observed.bragg.iter().find(|(phase, _)| phase == name)?.1;
+    if let Some(observed) = observed.filter(|observed| !observed.phases.is_empty()) {
+        let own = |name: &str| observed.phases.iter().find(|own| own.phase == name)?.bragg;
         let phases = setup.phases.iter();
         let values = phases.map(|phase| own(&phase.name).unwrap_or(f64::NAN));
         let about = "sum |Io - Ic| / sum Io on integrated intensities, as a fraction";
@@ -422,7 +422,7 @@ fn extracted(entry: &mut Group, member: &Member, all: &[Extracted]) {
 }
 
 /// Å, from the lengths and angles of the direct cell.
-fn spacing([a, b, c, alpha, beta, gamma]: [f64; 6], [h, k, l]: [f64; 3]) -> f64 {
+pub(crate) fn spacing([a, b, c, alpha, beta, gamma]: [f64; 6], [h, k, l]: [f64; 3]) -> f64 {
     let [ca, cb, cg] = [alpha, beta, gamma].map(|angle| angle.to_radians().cos());
     let volume2 = 1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg;
     let [x, y, z] = [h / a, k / b, l / c];
@@ -483,27 +483,17 @@ fn refinement(snapshot: &Snapshot, report: Option<&Report>, notes: Vec<String>) 
         .fit
         .as_ref()
         .and_then(|fit| fit.covariance.as_ref());
-    if let Some((names, matrix)) = covariance.and_then(parts) {
+    if let Some(covariance) = covariance {
         let mut group = Group::new("covariance", "NXcollection");
         let about = "covariances of the refined parameters, scaled as their esds are; rows and \
                      columns in the order of 'names'";
         group.attribute("description", about);
-        let count = names.len();
-        group.field("names", Data::Texts(names));
-        group.field("matrix", Data::Table(matrix, count));
+        let (names, matrix) = (covariance.names(), covariance.matrix());
+        group.field("names", Data::Texts(names.to_vec()));
+        group.field("matrix", Data::Table(matrix.to_vec(), names.len()));
         entry.add(group);
     }
     entry
-}
-
-/// The names and the matrix, which the engine keeps to itself but for its serialized form.
-fn parts(covariance: &Covariance) -> Option<(Vec<String>, Vec<f64>)> {
-    let value = serde_json::to_value(covariance).ok()?;
-    let names = value.get("names")?.as_array()?.iter();
-    let names = names.map(|name| name.as_str().map(str::to_owned));
-    let matrix = value.get("matrix")?.as_array()?.iter();
-    let matrix = matrix.map(|value| value.as_f64().unwrap_or(f64::NAN));
-    Some((names.collect::<Option<_>>()?, matrix.collect()))
 }
 
 fn parameters(snapshot: &Snapshot, report: Option<&Report>) -> Group {

@@ -39,7 +39,7 @@ pub struct Input {
     patterns: Vec<PatternFile>,
     #[serde(default)]
     model: Model,
-    #[serde(rename = "phase")]
+    #[serde(default, rename = "phase")]
     phases: Vec<PhaseFile>,
     /// By name or pattern; see [`Input::entry`].
     #[serde(default, deserialize_with = "entries")]
@@ -120,6 +120,7 @@ impl BodyEntry {
             (Some(name), _) => (phases.iter().find(|own| own.name == *name))
                 .ok_or_else(|| format!("no phase is named {name}"))?,
             (None, [only]) => only,
+            (None, []) => return Err("there is no phase that its atoms could belong to".into()),
             _ => return Err("it needs the phase its atoms belong to".into()),
         };
         let centre = match &self.centre {
@@ -246,6 +247,7 @@ impl RestraintEntry {
         let phase = || match (&self.phase, phases) {
             (Some(name), _) => Ok(name.clone()),
             (None, [only]) => Ok(only.name.clone()),
+            (None, []) => Err("a restraint needs a phase, and there is none"),
             _ => Err("a restraint needs the phase its atoms belong to"),
         };
         let quantity = match (&self.distance, &self.angle, &self.sum) {

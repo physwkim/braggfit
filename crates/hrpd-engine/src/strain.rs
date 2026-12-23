@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::harmonics::Metric;
 use crate::model::{Phase, unit_cell};
-use crate::terms::{Condition, Effect, Parameter, Ray, Term, TermSpec, Widths};
+use crate::terms::{Breadths, Condition, Effect, Parameter, Ray, Sample, Term, TermSpec, Widths};
 use crate::{EngineError, upstream};
 
 pub(crate) type Rotation = [[i32; 3]; 3];
@@ -280,6 +280,13 @@ impl Term for Strain {
         Some(format!("{}/strain_mixing", self.name))
     }
 
+    fn sample(&self, ray: &Ray, values: &[f64], _is_resolved: bool) -> Option<Sample> {
+        Some(Sample {
+            strain: Breadths::of(&self.widths(ray, values)?),
+            ..Sample::default()
+        })
+    }
+
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
         if ray.phase != self.phase {
             return None;
@@ -538,6 +545,13 @@ impl Term for CorrelatedStrain {
         self.positive.iter().filter_map(condition).collect()
     }
 
+    fn sample(&self, ray: &Ray, values: &[f64], _is_resolved: bool) -> Option<Sample> {
+        Some(Sample {
+            strain: Breadths::of(&self.widths(ray, values)?),
+            ..Sample::default()
+        })
+    }
+
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {
         if ray.phase != self.phase {
             return None;
@@ -691,6 +705,13 @@ impl Term for DirectedStrain {
         };
         let parts = self.parts.iter().enumerate().map(part);
         parts.chain([mixing]).collect()
+    }
+
+    fn sample(&self, ray: &Ray, values: &[f64], _is_resolved: bool) -> Option<Sample> {
+        Some(Sample {
+            strain: Breadths::of(&self.widths(ray, values)?),
+            ..Sample::default()
+        })
     }
 
     fn widths(&self, ray: &Ray, values: &[f64]) -> Option<Widths> {

@@ -422,7 +422,11 @@ form factor is of, or else those in the CIF; without a charge, or for another io
 sequence do not have these checks.
 
 Result and `get_result` also have the Bragg R of each phase, the unweighted misfit of its reflection intensities where the
-data of overlapping lines are shared as the model has them; there is none for Le Bail. A problem leads to what it names:
+data of overlapping lines are shared as the model has them; there is none for Le Bail. Beside it stand the same of F, that
+of the magnetic reflections alone and the share of the phase in the observed intensity. "More statistics" in the window and
+`statistics` of `get_result` have R values without background and of the points that a reflection reaches, Durbin-Watson d with
+the range that noise allows, for counts the deviance with the Akaike and Schwarz criteria (the latter with ln n of the n
+points), and the effective number of reflections, where those that overlap count as one. A problem leads to what it names:
 "Show" in the window opens the step of that parameter, and over MCP `show` holds it in the form that `point_at` takes.
 
 - For moments in a phase of their own (`nuclear = false`), tie cell and scale to the nuclear phase; with a cell n times as
@@ -544,6 +548,21 @@ sigma = 0.001
 With more than one phase, `phase = "A"` says whose atoms they are. The R factors leave restraints out; the report prints
 each with its own χ². They need weights with a scale, so not `weighting = "unit"`, and a Le Bail fit ignores them.
 `hrpd geometry lab6.h5 --reach 2.5` lists distances and angles, with esds after a fit.
+`hrpd correlations lab6.h5 --above 0.5` lists the pairs of refined parameters that go together, `--matrix` the whole matrix;
+over MCP it is `correlations`, in the window "Correlations" of the Result and Export.
+`hrpd reflections lab6.h5 --out lab6.cif` lists the reflections of every phase in the range of the data with d, position, width, |F|² observed and
+calculated and the real and imaginary part of F; as a table, or as a CIF by the name of the file. The observed values
+are Rietveld's partition of the data by the model. The size λ/(β cos θ) and the strain β/(4 tan θ) come from the integral
+breadths β that the size and strain models give this reflection, or X/cos θ and U, Y once a resolution file has the widths
+of the instrument (V and W must be 0 then). A phase of a Le Bail fit has observed values only, |F|² up to its scale. Over
+MCP it is `reflections`, in the window Export ▸ Reflections.
+`hrpd density lab6.h5` lists the peaks and holes of the difference map Fo − Fc of a phase, with the height, the height over the
+rms of the map and the nearest atom; `--map` asks for `observed` (Fo), `calculated` (Fc) or `double` (2Fo − Fc), `--d-min` and
+`--step` (Å) set the reflections and the grid, `--phase` and `--pattern` choose among several. The unit is e/Å³ with X-rays and
+fm/Å³ with neutrons. `--out map.ccp4` (or `.map`, `.mrc`) writes one cell of the map as MRC2014, the format of CCP4, and
+`--out peaks.txt` the list. The phases and, where reflections overlap, the shares come from the model, so a peak is a hint to
+test by a refinement. Le Bail phases have no phases to sum with, phases from an intensity list have none either, and there is
+no map of magnetic moments. Over MCP it is `density` and `export`, in the window "Density" of the Result and Export ▸ Density.
 
 Mixtures print weight fractions. Their esds take the whole covariance of the fit, so those of two phases are equal.
 `particle_um = 28.0` under every `[[phase]]` corrects them for microabsorption
@@ -656,6 +675,19 @@ get them from their scatter. A peak
 only about one data point wide is not told from scatter. The list belongs to the project: `--save` keeps it, `--add`,
 `--remove` and `--unused` change it, and over MCP `find_peaks`, `edit_peaks` and `list_peaks` do the same as the window's
 Tools, Peaks of the pattern. A new search replaces the list, and none of this changes the model or its refinement.
+
+An unknown sample needs no `[[phase]]` for either command; this is a complete `data.toml`:
+
+```toml
+[data]
+file = "unknown.xy"      # 2theta and counts, from the folder of this file
+sampling = "point"
+weighting = "sqrt"       # only without a column of uncertainties
+
+[instrument]
+wavelength = 0.8265      # Å
+polarization = 0.95      # 0.5 for an unpolarized tube without monochromator
+```
 
 `hrpd index` looks for the cell from the first 20 of these peaks (`--lines`), in all crystal systems or in those of `--systems`.
 Up to two of them may belong to another phase (`--impurities`), and the places may have a zero shift. Two methods look for

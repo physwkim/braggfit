@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use phasesmith_crystallography::ScatteringBatch;
 use serde::{Deserialize, Serialize};
 
-use super::{Column, Intensities, Model, PhaseModel, spacing, value};
-use crate::bragg::{Observed, Reflection};
+use super::shelled::Sums;
+use super::{Atoms, Column, Intensities, Model, PhaseModel, spacing, value};
+use crate::bragg::{Misfit, Observed, PhaseFit, Reflection};
 use crate::fit::Fit;
 use crate::model::{Params, Setup};
 use crate::{EngineError, unsupported};
@@ -190,7 +191,7 @@ impl Model<'_> {
         if self.terms.list().is_some() {
             return Ok(Observed {
                 reflections: Vec::new(),
-                bragg: Vec::new(),
+                phases: Vec::new(),
             });
         }
         let whole = self.filtered(self.evaluate(params, &Intensities::Extracted(areas), &[])?);
@@ -209,13 +210,25 @@ impl Model<'_> {
         let all: f64 = self.shares(params)?.iter().sum();
         let mut found = Observed {
             reflections: Vec::new(),
-            bragg: Vec::new(),
+            phases: Vec::new(),
         };
-        let mut first = 0;
+        let on_points = |column: &Column| {
+            let widths = steps.iter().skip(column.start);
+            let part: f64 = column.values.iter().zip(widths).map(|(v, w)| v * w).sum();
+            (part / all).clamp(0.0, 1.0)
+        };
+        let (mut first, mut taken, mut everything) = (0, 0, 0.0);
         for (p, phase) in self.phases.iter().enumerate() {
             let shapes = &shapes.reflections[first..];
             first += phase.count();
             if phase.extracted {
+                let areas = &areas[taken..][..phase.count()];
+                taken += phase.count();
+                let shares = areas.iter().zip(shapes).filter_map(|(area, column)| {
+                    let share = Self::share(column, &net, &calculated)?;
+                    Some(area * share * on_points(column))
+                });
+                everything += shares.sum::<f64>();
                 continue;
             }
             let name = &self.setup.phases[p].name;
@@ -225,9 +238,11 @@ impl Model<'_> {
             let (d, _) = spacing(phase, &self.lattice_values(p, params)?, &indices)?;
             let structures = self.structures(p, &d, params)?;
             let strengths = &structures[phase.set[0]].intensity;
-            let (mut difference, mut total) = (0.0, 0.0);
+            let factors = self.factors(p, &d, params)?;
+            let [mut bragg, mut amplitudes, mut magnetic] = [Misfit::default(); 3];
             for (r, (&hkl, d)) in indices.iter().zip(d).enumerate() {
-                let ray = self.ray(p, (hkl, self.kind(p, r)), cell, (0, lines[0]), d);
+                let kind = self.kind(p, r);
+                let ray = self.ray(p, (hkl, kind), cell, (0, lines[0]), d);
                 let Some(placed) = ray.and_then(|ray| self.place(ray, &at)) else {
                     continue;
                 };
@@ -242,29 +257,75 @@ impl Model<'_> {
                 };
                 let area = scale * factor * strengths[r];
                 let column = &shapes[r];
-                let widths = steps.iter().skip(column.start);
-                let part: f64 = column.values.iter().zip(widths).map(|(v, w)| v * w).sum();
-                let measured = (part / all).clamp(0.0, 1.0);
+                let measured = on_points(column);
                 let observed = Self::share(column, &net, &calculated).map(|share| area * share);
                 if let Some(observed) = observed {
-                    difference += measured * (observed - area).abs();
-                    total += measured * observed;
+                    bragg.add(measured, observed, area);
+                    if kind.magnetic {
+                        magnetic.add(measured, observed, area);
+                    }
                 }
-                found.reflections.push(Reflection {
+                let position = placed.position;
+                let sample = self.terms.sample(&placed.ray, &at.terms);
+                let theta = (0.5 * placed.ray.two_theta).to_radians();
+                let wavelength = placed.ray.line.wavelength;
+                let [size, strain] =
+                    [sample.size, sample.strain].map(|own| own.breadth().map(f64::to_radians));
+                let one = Reflection {
                     phase: name.clone(),
                     hkl,
                     multiplicity: phase.multiplicity[r],
+                    magnetic: kind.magnetic,
                     d,
-                    position: placed.position,
+                    position,
+                    width: self.arc(placed, &at)?.map(|arc| arc.mean()),
                     calculated: area,
+                    squared: (!phase.has_areas())
+                        .then(|| strengths[r] / phase.multiplicity[r] as f64),
+                    factor: factors.get(r).copied(),
+                    size: size.map(|breadth| wavelength / (breadth * theta.cos())),
+                    strain: strain.map(|breadth| breadth / (4.0 * theta.tan())),
                     observed,
                     measured,
-                });
+                };
+                if let (Some(o), Some(c)) = (one.squared_observed(), one.squared) {
+                    amplitudes.add(measured, o.max(0.0).sqrt(), c.max(0.0).sqrt());
+                }
+                found.reflections.push(one);
             }
-            let bragg = (total > 0.0).then(|| difference / total);
-            found.bragg.push((name.clone(), bragg));
+            everything += bragg.total;
+            found.phases.push(PhaseFit {
+                phase: name.clone(),
+                bragg: bragg.ratio(),
+                structure_factor: amplitudes.ratio(),
+                magnetic: magnetic.ratio(),
+                share: (bragg.total > 0.0).then_some(bragg.total),
+            });
+        }
+        for own in &mut found.phases {
+            own.share = own.share.map(|part| part / everything);
         }
         Ok(found)
+    }
+
+    /// [`Reflection::factor`] of the reflections of a phase that are no satellites.
+    fn factors(&self, p: usize, d: &[f64], params: &Params) -> Result<Vec<[f64; 2]>, EngineError> {
+        let phase = &self.phases[p];
+        if phase.has_areas() || phase.hkl.is_empty() {
+            return Ok(Vec::new());
+        }
+        let s: Vec<f64> = d[..phase.hkl.len()].iter().map(|d| 0.5 / d).collect();
+        let scattering = phase.amplitudes(&s, &phase.anomalous[phase.set[0]])?;
+        let atoms = Atoms {
+            xyz: &self.coordinates(p, params)?,
+            occupancy: &self.site_values(p, params, "occ")?,
+            displacements: &self.displacements(p, params)?,
+        };
+        // The real parts of the scattering factors alone make the mean of F(hkl) and the conjugate
+        // of F(-h-k-l), which is the Fourier coefficient of the density.
+        let sums = self.sums(p, &s, params, &atoms, &scattering)?;
+        let factor = |sum: &Sums| [sum.value[0].re, sum.value[0].im];
+        Ok(sums.iter().map(factor).collect())
     }
 
     /// The areas of the extracted phases among `found`, in the order of their reflections.

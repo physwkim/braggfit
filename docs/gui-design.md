@@ -248,7 +248,7 @@ Converged · Rwp 8.4% · Chi2 2.1 · Bragg R 4.0% · ⚠ 2 problems ▸
 | 단계별 보기·켜기·끄기 | — | **없음**: 두 도구에 `group` 인자 |
 | 정련, 진행, 취소 | `refine`, `job_status`, `cancel` | 있음. 사람이 시작한 작업의 번호를 AI가 알 길은 **없음** → `view_state` |
 | 판정: 문제, R, 상관 쌍, 중량%, 안 맞는 구간 | `get_result` | 있음 |
-| Bragg R | — | **없음** (창에도 없음): 엔진 → `get_result` |
+| Bragg R, R(F), 자기 R, 상별 세기 몫, 그 밖의 통계 | `get_result` | 있음 (Result, More statistics) |
 | 상태 띠의 판정 말 | `get_result`의 `problems` | Chi2 문구는 **없음** |
 | 범위를 정해 그림 보기 | `plot` | 있음 |
 | 두 스냅샷 곡선 겹치기 | `compare`는 변수·모델·R만 | **없음**: `plot`에 `against` |
@@ -307,12 +307,13 @@ F = FullProf 사용자, G = GSAS-II 사용자. "걸림"은 제안대로 만들�
 | 폭 | 단계 6 → U V W, X Y | 같음 | 표기를 바꾸지 않고 옛 값을 치면 틀린다(X·Y 반대, U V W 크기 다름) |
 | 원자 | 표기 FullProf → 단계 7 → 체크 | 단계 7 → Uiso | F: Occ 값의 뜻이 다르다 |
 | 구간 제외 | 그림 Exclude → 끌기, 또는 단계 1에 숫자 | 같음 | 없음 |
-| 판정 | 상태 띠 → Result | 같음 | 전체 상관행렬은 없고 큰 쌍만 보인다. Bragg R은 엔진 작업 뒤 |
+| 판정 | 상태 띠 → Result | 같음 | 상관행렬은 Result의 Correlations에 그림과 큰 쌍으로, 전체는 Export |
 | 되돌리기 | Ctrl+Z | 같음 | 없음 |
 | 비교 | History → 둘 고르기 → Overlay | 같음 | 없음 |
 | 불순물 상 | + Phase → CIF → Result의 wt % | 같음 | 없음 |
 | 연속 | 첫 파일 맞춤 → Series → 파일 고르기 → Refine all | 같음 | G: 파일마다 다른 변수를 켜는 표는 없다 |
-| 내보내기 | Export ▸ CIF/Curves/Report/Plot image | 같음 | F: `.prf` 형식은 없다 |
+| 전자·핵 밀도 | Result의 Density → 지도 종류 → Calculate map → 봉우리 목록 | 같음 | 단면 그림은 없다. 지도 파일(Export ▸ Density)을 다른 프로그램에서 연다 |
+| 내보내기 | Export ▸ CIF/Curves/Reflections/Density/Report/Plot image | 같음 | F: `.prf` 형식은 없다 |
 
 ## 7. 순서
 

@@ -289,6 +289,7 @@ impl Search {
     fn phase<'a>(&self, setup: &'a Setup) -> Result<&'a Phase, String> {
         match (&self.phase, &setup.phases[..]) {
             (None, [phase]) => Ok(phase),
+            (_, []) => refuse("there is no phase to search the structure of".into()),
             (None, _) => refuse("name the phase that the search is for".into()),
             (Some(name), phases) => match phases.iter().find(|phase| phase.name == *name) {
                 Some(phase) => Ok(phase),

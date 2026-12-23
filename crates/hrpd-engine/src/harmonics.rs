@@ -68,7 +68,7 @@ pub(crate) fn metric(cell: [f64; 6]) -> (Matrix, [Matrix; 6]) {
 
 /// Lengths in one cell, with their derivatives by a, b, c, α, β, γ.
 pub(crate) struct Metric {
-    direct: Matrix,
+    pub direct: Matrix,
     by_cell: [Matrix; 6],
     reciprocal: Matrix,
 }

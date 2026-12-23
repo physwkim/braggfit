@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hrpd_engine::{
-    Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, Params, PeakShape, Radiation,
-    Sampling, ScatteringLength, Shell, State, TermSpec, Weighting,
+    Amount, Anomalous, FormFactor, Formula, Line, Listed, Listing, MapKind, Params, PeakShape,
+    Radiation, Sampling, ScatteringLength, Shell, State, Synthesis, TermSpec, Weighting,
 };
 use hrpd_project::beside::Target;
 use hrpd_project::control::{self, Beside, Options, Place};
@@ -29,10 +29,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cells::{self, Index};
+use crate::correlation::{self, Correlations};
+use crate::density;
 use crate::magnetic;
 use crate::modulated;
 use crate::peaks::{self, EditPeaks, FindPeaks};
 use crate::plot::{Format, Plot, picture};
+use crate::reflections;
 use crate::restraints;
 use crate::search::{self, Search};
 use crate::view::{
@@ -630,6 +633,91 @@ impl From<AmountName> for Amount {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct AskedCorrelations {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Only pairs whose correlation is at least this, whatever its sign; 0.5 if left out.
+    above: Option<f64>,
+    /// Also the whole matrix, in the order of `names`.
+    #[serde(default)]
+    matrix: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum MapName {
+    /// Fo − Fc
+    Difference,
+    /// Fo
+    Observed,
+    /// Fc
+    Calculated,
+    /// 2Fo − Fc
+    Double,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedMap {
+    /// difference if left out
+    kind: Option<MapName>,
+    /// Leaves out reflections of a smaller d (Å).
+    d_min: Option<f64>,
+    /// The largest distance of grid points (Å); a quarter of the smallest d if left out.
+    step: Option<f64>,
+    /// How many peaks and holes to look for; 20 if left out.
+    peaks: Option<usize>,
+}
+
+impl AskedMap {
+    fn synthesis(self) -> Synthesis {
+        let usual = Synthesis::default();
+        Synthesis {
+            kind: match self.kind {
+                None => usual.kind,
+                Some(MapName::Difference) => MapKind::Difference,
+                Some(MapName::Observed) => MapKind::Observed,
+                Some(MapName::Calculated) => MapKind::Calculated,
+                Some(MapName::Double) => MapKind::Double,
+            },
+            d_min: self.d_min,
+            step: self.step,
+            peaks: self.peaks.unwrap_or(usual.peaks),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedDensity {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// Not needed when there is only one.
+    phase: Option<String>,
+    map: Option<AskedMap>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskedReflections {
+    /// The current snapshot if left out.
+    revision: Option<u64>,
+    /// Not needed when there is only one.
+    pattern: Option<String>,
+    /// All if left out.
+    phase: Option<String>,
+    /// From this position, in the units of the pattern.
+    min: Option<f64>,
+    /// Up to this position.
+    max: Option<f64>,
+    /// At most this many, from the lowest position on; 50 if left out.
+    most: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Geometry {
     /// The current snapshot if left out.
     revision: Option<u64>,
@@ -912,12 +1000,14 @@ struct Export {
     path: PathBuf,
     /// Of this snapshot instead of the current one; not for a project, which has its history.
     revision: Option<u64>,
-    /// For cif; not needed when there is only one.
+    /// For cif and density, not needed when there is only one, and for reflections, all if left out.
     phase: Option<String>,
-    /// For cif, xye, curves and peaks; not needed when there is only one.
+    /// For cif, xye, curves, peaks, reflections and density; not needed when there is only one.
     pattern: Option<String>,
     /// For plot: what is in the picture, as for the tool plot; all of the pattern if left out.
     plot: Option<Plot>,
+    /// For density; a difference map if left out.
+    map: Option<AskedMap>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -938,6 +1028,14 @@ enum Kind {
     Plot,
     /// The result, all parameters and the history as text.
     Report,
+    /// The whole correlation matrix of the refined parameters.
+    Correlations,
+    /// The reflections with d, position, F² observed and calculated, width, apparent size and
+    /// strain; the path ends in .cif for a CIF, else it is a table.
+    Reflections,
+    /// The Fourier map that `map` describes, over one cell; the path ends in .ccp4, .map or .mrc,
+    /// or in .txt for its peaks.
+    Density,
     /// The project with its history (.h5, where any HDF5 reader finds the results as a NeXus
     /// tree, or .json).
     Project,
@@ -1343,6 +1441,20 @@ impl Server {
             })?;
             return answer(&json!({ "path": path, "revision": revision }));
         }
+        if asked.map.is_some() && asked.kind != Kind::Density {
+            return Err("`map` is for the kind density".into());
+        }
+        if asked.kind == Kind::Density {
+            let map = asked.map.unwrap_or_default().synthesis();
+            let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
+            let found = density::density(&project, asked.revision, pattern, phase, map)?;
+            let file = found.file(&asked.path)?;
+            let (path, ()) = self.folders.write(&asked.path, |path| {
+                std::fs::write(path, &file).map_err(|e| format!("{}: {e}", path.display()))
+            })?;
+            let about = [found.title(), found.summary()].join("; ");
+            return answer(&json!({ "path": path, "shows": about, "revision": found.revision }));
+        }
         if asked.kind == Kind::Plot {
             if asked.pattern.is_some() || asked.phase.is_some() || asked.revision.is_some() {
                 return Err("say what is in a picture in `plot`".into());
@@ -1359,12 +1471,18 @@ impl Server {
         let snapshot = shown(&project, asked.revision)?;
         let pattern = asked.pattern.as_deref();
         let text = match asked.kind {
-            Kind::Plot | Kind::Project => unreachable!("handled above"),
+            Kind::Plot | Kind::Project | Kind::Density => unreachable!("handled above"),
             Kind::Cif => structure(&snapshot, pattern, asked.phase.as_deref())?,
             Kind::Xye => data_text(&snapshot, pattern)?,
             Kind::Curves => curves_text(&project, &snapshot, pattern)?,
             Kind::Peaks => peaks::text(&snapshot, pattern)?,
             Kind::Report => report_text(&project, asked.revision)?,
+            Kind::Correlations => Correlations::of(&snapshot)?.text(),
+            Kind::Reflections => {
+                let phase = asked.phase.as_deref();
+                let found = reflections::reflections(&project, asked.revision, pattern, phase)?;
+                reflections::file_text(&found, &asked.path)
+            }
         };
         let path = self.folders.write_text(&asked.path, &text)?;
         answer(&json!({ "path": path, "revision": snapshot.revision }))
@@ -2202,6 +2320,82 @@ impl Server {
                 shown(&project, Some(asked.to))?,
             );
             with_units(&compare(&from, &to))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Correlations between the refined parameters of the refinement that made a snapshot: the strong pairs, the strongest first, and on request the whole matrix. A parameter at a bound is not among them. Two parameters near ±1 are not told apart by the data: fix one, tie them, or add data or a restraint.",
+        annotations(read_only_hint = true)
+    )]
+    async fn correlations(
+        &self,
+        Parameters(asked): Parameters<AskedCorrelations>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let snapshot = shown(&server.project()?, asked.revision)?;
+            let found = Correlations::of(&snapshot)?;
+            let above = asked.above.unwrap_or(correlation::STRONG);
+            let mut told = json!({
+                "revision": snapshot.revision,
+                "above": above,
+                "pairs": found.strong(above),
+            });
+            if asked.matrix {
+                told["names"] = json!(found.names);
+                told["matrix"] = json!(found.matrix);
+            }
+            answer(&told)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The reflections of a snapshot in the order of their positions: indices, d, position, width, |F|² observed and calculated, and the size and strain that the refined widths stand for. For a reflection that overlaps with others the observed value leans on the model. `count` is how many there are in the range; export writes all to a file.",
+        annotations(read_only_hint = true)
+    )]
+    async fn reflections(
+        &self,
+        Parameters(asked): Parameters<AskedReflections>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
+            let found = reflections::reflections(&project, asked.revision, pattern, phase)?;
+            let (min, max) = (
+                asked.min.unwrap_or(f64::NEG_INFINITY),
+                asked.max.unwrap_or(f64::INFINITY),
+            );
+            let inside = found.list.iter();
+            let inside: Vec<_> = inside
+                .filter(|own| (min..=max).contains(&own.position))
+                .collect();
+            let shown = inside.iter().take(asked.most.unwrap_or(50));
+            let shown = shown.map(|own| reflections::shown(found.axis, own));
+            answer(&json!({
+                "pattern": found.pattern,
+                "count": inside.len(),
+                "reflections": shown.collect::<Vec<_>>(),
+                "about": reflections::ABOUT,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The peaks and holes of a Fourier map of a phase, with the phases of its model: a difference map shows what the model lacks, by a peak away from every atom, or has too much of. The amplitudes come from Rietveld's partition of the data, which leans on the model where reflections overlap, so that a peak is a hint to test by a refinement. Magnetic scattering has no map. export writes the map itself.",
+        annotations(read_only_hint = true)
+    )]
+    async fn density(
+        &self,
+        Parameters(asked): Parameters<AskedDensity>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(move |server| {
+            let project = server.project()?;
+            let map = asked.map.unwrap_or_default().synthesis();
+            let (pattern, phase) = (asked.pattern.as_deref(), asked.phase.as_deref());
+            let found = density::density(&project, asked.revision, pattern, phase, map)?;
+            answer(&found.shown())
         })
         .await
     }

@@ -24,9 +24,8 @@ fn the_cell_of_a_pattern_is_found() {
     let points = two_theta.iter().zip(counts);
     let points: String = points.map(|(at, y)| format!("{at:.3} {y}\n")).collect();
     std::fs::write(folder.join("data.xy"), points).unwrap();
-    let text = "phase = []\n[data]\nfile = \"data.xy\"\nsampling = \"point\"\n\
-                weighting = \"sqrt\"\n[instrument]\nwavelength = 1.0\npolarization = 0.5\n\
-                [model]\nbackground_terms = 2\n";
+    let text = "[data]\nfile = \"data.xy\"\nsampling = \"point\"\n\
+                weighting = \"sqrt\"\n[instrument]\nwavelength = 1.0\npolarization = 0.5\n";
     std::fs::write(folder.join("a.toml"), text).unwrap();
 
     let done = hrpd(&folder, &["index", "a.toml", "--threads", "2"]);

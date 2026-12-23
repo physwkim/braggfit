@@ -997,9 +997,21 @@ fn files_come_in_and_go_out() {
     screen.click("Report…");
     screen.until("refusal", |s| s.sees("nothing was refined yet"));
     steps(&mut screen);
+    screen.drawer("Result");
+    screen.reach("Density");
+    screen.click("Density");
+    screen.settle();
+    screen.reach("Calculate map");
+    screen.click("Calculate map");
+    screen.until("map", |s| s.session().place().density.is_some());
     for (item, file) in [
         ("Report…", "out.txt"),
+        ("Correlation matrix…", "correlations.txt"),
         ("Curves of pattern…", "curves.txt"),
+        ("Reflections of pattern…", "reflections.txt"),
+        ("Reflections of pattern…", "reflections.cif"),
+        ("Density: difference map of g in pattern…", "density.ccp4"),
+        ("Density: difference map of g in pattern…", "density.txt"),
         ("Data of pattern…", "out.xye"),
         ("CIF of g in pattern…", "out.cif"),
     ] {

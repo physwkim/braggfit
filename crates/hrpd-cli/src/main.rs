@@ -8,10 +8,13 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hrpd_engine::{
-    Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, Outcome, Phase,
-    RFactors, Radiation, Setup, State, Status, Texture, TimeOfFlight,
+    Anomalous, EnergyDispersive, Experiment, Found, Fraction, IntensityList, MapKind, Outcome,
+    Phase, RFactors, Radiation, Setup, State, Status, Synthesis, Texture, TimeOfFlight,
 };
-use hrpd_mcp::view::{carriers, parse_list};
+use hrpd_mcp::correlation::{self, Correlations};
+use hrpd_mcp::density::density;
+use hrpd_mcp::reflections::{file_text, reflections, text};
+use hrpd_mcp::view::{carriers, of_fit, parse_list};
 use hrpd_mcp::{Folders, Http, Server};
 use hrpd_project::moments::problems_of;
 use hrpd_project::notes::sorted;
@@ -34,6 +37,11 @@ struct Cli {
     command: Action,
 }
 
+fn map_kind(text: &str) -> Result<MapKind, String> {
+    let found = MapKind::ALL.into_iter().find(|kind| kind.name() == text);
+    found.ok_or_else(|| MapKind::ALL.map(MapKind::name).join(", ") + " are the maps there are")
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// List parameter names, values and states.
@@ -53,6 +61,51 @@ enum Action {
         /// Å, up to 5
         #[arg(long, default_value_t = 2.5)]
         reach: f64,
+    },
+    /// List the strong correlations of the fit that a saved project ends in.
+    Correlations {
+        input: PathBuf,
+        #[arg(long, default_value_t = correlation::STRONG)]
+        above: f64,
+        /// The whole matrix instead
+        #[arg(long)]
+        matrix: bool,
+    },
+    /// Calculate a Fourier map and list its peaks.
+    Density {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        pattern: Option<String>,
+        /// Not needed when there is only one
+        #[arg(long)]
+        phase: Option<String>,
+        /// difference (Fo − Fc), observed (Fo), calculated (Fc) or double (2Fo − Fc)
+        #[arg(long, default_value = "difference", value_parser = map_kind)]
+        map: MapKind,
+        /// Leave out reflections of a smaller d (Å)
+        #[arg(long)]
+        d_min: Option<f64>,
+        /// Largest distance of grid points (Å) [default: a quarter of the smallest d]
+        #[arg(long)]
+        step: Option<f64>,
+        #[arg(long, default_value_t = Synthesis::default().peaks)]
+        peaks: usize,
+        /// Write a file instead: the map as .ccp4, .map or .mrc, the peaks as .txt
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// List the reflections with d, position, width, F² observed and calculated, size and strain.
+    Reflections {
+        input: PathBuf,
+        /// Not needed when there is only one
+        #[arg(long)]
+        pattern: Option<String>,
+        #[arg(long)]
+        phase: Option<String>,
+        /// Write a file instead, a CIF if its name ends in .cif
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Rietveld refinement.
     Rietveld(Refine),
@@ -376,6 +429,13 @@ fn report(method: Method, project: &Project, outcome: &Outcome) {
             );
         }
     }
+    let (judged, _) = of_fit(&project.snapshot().experiment, method, outcome);
+    println!("{}", judged.counts());
+    for pattern in &judged.patterns {
+        for line in pattern.more() {
+            println!("{}: {line}", pattern.name);
+        }
+    }
     for value in &outcome.values {
         let esd = value
             .esd
@@ -456,6 +516,14 @@ fn note_missing_anomalous(project: &Project) {
     }
 }
 
+fn note_no_phase(project: &Project, consequence: &str) {
+    let snapshot = project.snapshot();
+    let mut setups = snapshot.experiment.patterns.iter().map(|m| &m.setup);
+    if setups.all(|setup| setup.phases.is_empty()) {
+        println!("note: there is no phase; {consequence}");
+    }
+}
+
 /// Every stage in turn; whether they ended in a solution. `last` gets the outcome of the
 /// last one tried.
 fn stages(
@@ -507,6 +575,7 @@ fn refine(method: Method, args: &Refine) -> Result<ExitCode, Error> {
             println!("note: {note}");
         }
     }
+    note_no_phase(&project, "only the background is fitted");
     if method == Method::Rietveld {
         note_missing_anomalous(&project);
     }
@@ -542,6 +611,7 @@ fn sequence(args: &Files) -> Result<ExitCode, Error> {
         _ => None,
     };
     let (input, project) = open(&args.input)?;
+    note_no_phase(&project, "only the background is fitted");
     let method = if args.lebail {
         Method::LeBail
     } else {
@@ -662,12 +732,62 @@ fn run(action: &Action) -> Result<ExitCode, Error> {
                 write_data(path, &snapshot.experiment)?;
             }
         }
+        Action::Correlations {
+            input,
+            above,
+            matrix,
+        } => {
+            let found = Correlations::of(&open(input)?.1.snapshot())?;
+            match matrix {
+                true => print!("{}", found.text()),
+                false => print!("{}", found.pairs_text(*above)),
+            }
+        }
+        Action::Density {
+            input,
+            pattern,
+            phase,
+            map,
+            d_min,
+            step,
+            peaks,
+            out,
+        } => {
+            let synthesis = Synthesis {
+                kind: *map,
+                d_min: *d_min,
+                step: *step,
+                peaks: *peaks,
+            };
+            let project = open(input)?.1;
+            let (pattern, phase) = (pattern.as_deref(), phase.as_deref());
+            let found = density(&project, None, pattern, phase, synthesis)?;
+            match out {
+                Some(path) => std::fs::write(path, found.file(path)?)?,
+                None => print!("{}", found.text()),
+            }
+        }
+        Action::Reflections {
+            input,
+            pattern,
+            phase,
+            out,
+        } => {
+            let project = open(input)?.1;
+            let found = reflections(&project, None, pattern.as_deref(), phase.as_deref())?;
+            match out {
+                Some(path) => std::fs::write(path, file_text(&found, path))?,
+                None => print!("{}", text(&found)),
+            }
+        }
         Action::Geometry { input, reach } => {
             let request = Request::Geometry {
                 revision: None,
                 reach: *reach,
             };
-            let Reply::Geometry { found, .. } = open(input)?.1.execute(request)? else {
+            let (_, project) = open(input)?;
+            note_no_phase(&project, "distances and angles are of its atoms");
+            let Reply::Geometry { found, .. } = project.execute(request)? else {
                 unreachable!("the reply to this request");
             };
             for Found {

@@ -25,6 +25,7 @@ mod nexus;
 pub mod notes;
 pub mod numbers;
 pub mod peaks;
+pub mod reflections;
 mod results;
 pub mod search;
 mod sequence;
@@ -38,12 +39,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hrpd_engine::{
-    Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Covariance, Debye,
+    Amount, Anomalous, Background, BackgroundSpec, Body, Calculation, Covariance, Debye, Density,
     EnergyDispersive, EngineError, Experiment, Extracted, FormFactor, Found, Fraction,
     IntensityList, Line, ListFile, Listing, Magnetic, Measured, Member, Modulated, Outcome, Param,
     Params, PeakShape, Phase, RFactors, Radiation, Restrained, Restraint, Sampling,
-    ScatteringLength, Setup, Shell, State, Status, TermSpec, Texture, TimeOfFlight, Value,
-    Weighting,
+    ScatteringLength, Setup, Shell, State, Status, Synthesis, TermSpec, Texture, TimeOfFlight,
+    Value, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern, PatternError};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,7 @@ pub use guard::{Panicked, guarded};
 pub use index::Index;
 pub use job::{End, Job, JobStatus, Kind};
 pub use moments::read_cif;
+use reflections::Reflections;
 pub use search::{Search, Solved};
 pub use sequence::{
     FileEnd, FileFit, FileResult, Opened, RWP_FACTOR, Rise, Sequence, Start, XAxis,
@@ -561,6 +563,18 @@ pub enum Command {
     Calculate {
         revision: Option<u64>,
     },
+    /// The reflections of the current snapshot, or of an earlier one, with what the data say of
+    /// each.
+    Reflections {
+        revision: Option<u64>,
+    },
+    /// A Fourier map of a phase, with the observed intensities of a pattern.
+    Density {
+        revision: Option<u64>,
+        pattern: String,
+        phase: String,
+        synthesis: Synthesis,
+    },
     /// The pattern `file`, from 1, of the sequence `id`, as if it had been refined alone. Reads its
     /// data again.
     OpenFile {
@@ -617,6 +631,15 @@ pub enum Reply {
     Calculated {
         snapshot: Arc<Snapshot>,
         patterns: Vec<Calculation>,
+    },
+    Reflections {
+        snapshot: Arc<Snapshot>,
+        /// By pattern.
+        patterns: Vec<Reflections>,
+    },
+    Density {
+        snapshot: Arc<Snapshot>,
+        density: Box<Density>,
     },
     Opened {
         opened: Opened,
@@ -1084,6 +1107,21 @@ impl Project {
                     snapshot.extracted(),
                 )?;
                 Ok(Reply::Calculated { snapshot, patterns })
+            }
+            Command::Reflections { revision } => {
+                let snapshot = self.owned().at(revision)?;
+                let patterns = reflections::listed(&snapshot)?;
+                Ok(Reply::Reflections { snapshot, patterns })
+            }
+            Command::Density {
+                revision,
+                pattern,
+                phase,
+                synthesis,
+            } => {
+                let snapshot = self.owned().at(revision)?;
+                let density = reflections::density(&snapshot, [&pattern, &phase], &synthesis)?;
+                Ok(Reply::Density { snapshot, density })
             }
             Command::OpenFile { id, file } => {
                 let job = Arc::clone(self.owned().job(id)?);
