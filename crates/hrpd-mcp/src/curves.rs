@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hrpd_engine::{
     Component, Control, Experiment, IntensityList, Observed, Outcome, Params, Phase, Reflection,
-    Setup, SmallestSpacing, State, lebail, rietveld, sigma_of,
+    Setup, SmallestMagneticSpacing, SmallestSpacing, State, lebail, rietveld, sigma_of,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Snapshot, guarded};
@@ -427,6 +427,9 @@ pub fn marks(
     let [shortest, longest] = places.spacings([from, to])?;
     let index = setup.phases.iter().position(|own| own.name == phase.name);
     let least = index.and_then(|index| SmallestSpacing::of(setup, index));
+    let magnetic = index.filter(|_| scattering == Scattering::Magnetic);
+    let magnetic = magnetic.and_then(|index| SmallestMagneticSpacing::of(setup, index));
+    let least = least.into_iter().chain(magnetic).reduce(f64::max);
     let shortest = least.map_or(shortest, |d| shortest.max(d * (1.0 - 1.0e-9)));
     if shortest >= longest {
         return Ok(Vec::new());

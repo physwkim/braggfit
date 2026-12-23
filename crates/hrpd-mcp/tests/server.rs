@@ -2581,6 +2581,22 @@ fn a_representation_becomes_the_magnetic_structure_of_a_phase() {
         assert!((mark.two_theta - wanted).abs() < 1.0e-2, "{mark:?}");
     }
 
+    let ends = inside.iter().map(|mark| mark.d);
+    let least = (ends.clone().fold(f64::MAX, f64::min) + ends.fold(0.0, f64::max)) / 2.0;
+    let limit = |corrections: Value| {
+        let asked =
+            json!({ "base_revision": shared.snapshot().revision, "corrections": corrections });
+        client.call("set_model", asked).unwrap();
+        let now = shared.snapshot();
+        hrpd_mcp::view::mark_rows(&now, &now.params, "pattern", [15.0, 40.0]).unwrap()
+    };
+    let cut = limit(json!([{ "smallest_magnetic_spacing": { "phase": 0, "d": least } }]));
+    assert_eq!(cut[0].marks.len(), rows[0].marks.len());
+    let kept = inside.iter().filter(|mark| mark.d >= least).count();
+    assert!(kept < inside.len());
+    assert_eq!(cut[1].marks.len(), kept);
+    limit(json!([]));
+
     // Every form that list_models offers, for the atom and the ion that are here.
     let offered = client.call("list_models", json!({})).unwrap()["magnetic"].clone();
     for example in offered.as_array().unwrap() {

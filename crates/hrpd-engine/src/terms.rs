@@ -1471,7 +1471,9 @@ impl SmallestMagneticSpacing {
         Ok(Self { phase: index, d })
     }
 
-    pub(crate) fn of(setup: &Setup, index: usize) -> Option<f64> {
+    /// What `setup` has for the phase at `index`.
+    #[must_use]
+    pub fn of(setup: &Setup, index: usize) -> Option<f64> {
         let specs = setup.terms.iter().filter_map(|term| term.spec());
         let own = specs.filter_map(|spec| match spec {
             TermSpec::SmallestMagneticSpacing { phase, d } if phase == index => Some(d),
