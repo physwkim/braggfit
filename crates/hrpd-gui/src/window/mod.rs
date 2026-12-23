@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use egui::{
     Align, Button, FontDefinitions, FontFamily, Key, Layout, Modifiers, Ui, ViewportCommand,
 };
-use hrpd_engine::{Amount, EnergyDispersive, TimeOfFlight};
+use hrpd_engine::{Amount, EnergyDispersive, ListFile, TimeOfFlight};
 use hrpd_mcp::Reader;
 use hrpd_mcp::view::Axis;
 use hrpd_project::{Command, Method};
@@ -33,14 +33,18 @@ use crate::session::{Action, Export, Pcr, Place, Session, Shown, Source, Subject
 use crate::{cells, summary, table};
 use desk::{Desk, colored, name};
 
-/// What files are asked for.
-/// What gives data that are not angles.
+/// Data that are not angles.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Detector {
+pub enum Other {
     Times(Box<TimeOfFlight>),
     Energies(EnergyDispersive),
+    List {
+        list: ListFile,
+        wavelength: Option<f64>,
+    },
 }
 
+/// What files are asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Purpose {
     Open,
@@ -56,8 +60,7 @@ pub enum Purpose {
         pattern: String,
         min: Option<f64>,
         max: Option<f64>,
-        /// Of data that are not angles.
-        detector: Option<Detector>,
+        other: Option<Other>,
     },
     Resolution {
         pattern: String,
@@ -317,16 +320,22 @@ impl App {
                 pattern,
                 min,
                 max,
-                detector,
-            } => change(match detector {
-                Some(Detector::Energies(detector)) => Command::LoadEnergies {
+                other,
+            } => change(match other {
+                Some(Other::List { list, wavelength }) => Command::LoadIntensityList {
+                    pattern,
+                    path,
+                    list,
+                    wavelength,
+                },
+                Some(Other::Energies(detector)) => Command::LoadEnergies {
                     pattern,
                     path,
                     min,
                     max,
                     detector,
                 },
-                Some(Detector::Times(bank)) => Command::LoadData {
+                Some(Other::Times(bank)) => Command::LoadData {
                     pattern,
                     path,
                     min,

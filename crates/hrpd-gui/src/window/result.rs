@@ -109,6 +109,10 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, shown: Option<&Shown>) -> Option<(Stri
                         Some(_) => format!("± {}", cells::uncertainty(value.esd)),
                         None => String::new(),
                     });
+                    if !value.held_by.is_empty() {
+                        let held = format!("held by {}", value.held_by.join("; "));
+                        ui.label(super::desk::colored(held, desk.colors.warning));
+                    }
                     ui.end_row();
                 }
             });

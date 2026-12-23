@@ -1785,6 +1785,8 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
     };
     let (detectors, corrections): (Vec<Value>, _) =
         list("corrections").into_iter().partition(of_detector);
+    let of_crystal = |example: &Value| example["extinction"]["model"] == "anisotropic";
+    let (of_crystal, corrections): (Vec<Value>, _) = corrections.into_iter().partition(of_crystal);
     for example in corrections {
         let shown = set(json!({ "corrections": [example] }));
         assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
@@ -1840,6 +1842,22 @@ fn every_correction_shape_and_background_is_offered_and_taken() {
         assert_eq!(shown["in_use"][0]["corrections"], json!([example]));
         corrections.insert(kind(&example));
     }
+    let revision = shared.snapshot().revision;
+    let back = json!({ "base_revision": revision, "revision": 0 });
+    client.call("revert", back).unwrap();
+    std::fs::write(folder.join("list.txt"), "1 0 0 25 1\n0 1 0 36 2\n").unwrap();
+    let load = json!({
+        "base_revision": shared.snapshot().revision, "path": "list.txt",
+        "intensity_list": { "format": "columns" },
+    });
+    client.call("load_data", load).unwrap();
+    let shown = client.call("list_models", json!({})).unwrap();
+    let mut shown = shown["in_use"][0]["corrections"].clone();
+    corrections.insert(kind(&shown[0]));
+    shown[0]["intensities"]["half_wavelength"] = json!(true);
+    shown.as_array_mut().unwrap().extend(of_crystal);
+    let again = set(json!({ "corrections": shown }));
+    assert_eq!(again["in_use"][0]["corrections"], shown);
     assert_eq!(corrections, variants::<TermSpec>(json!("no such")));
 }
 
@@ -2101,6 +2119,83 @@ fn a_list_of_intensities_is_one_everywhere() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn a_list_is_loaded_refined_undone_and_reopened() {
+    let shared = project(60, 20);
+    let place = Place::new("loaded-list", Some(shared.clone()));
+    let client = place.client();
+    let folder = place.root.join("project");
+    list::write(&shared, &folder.join("list.txt"));
+    let call = |tool: &str, change: Value| {
+        let mut asked = json!({ "base_revision": shared.snapshot().revision });
+        let fields = asked.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        client.call(tool, asked)
+    };
+    let scale = |max: f64| {
+        let change = json!({ "name": "g/scale", "refine": true, "value": 1.0, "max": max });
+        call("set_parameters", json!({ "changes": [change] })).unwrap();
+    };
+    let load = |options: Value| {
+        let asked = json!({ "path": "list.txt", "intensity_list": options });
+        call("load_data", asked)
+    };
+    assert!(load(json!({ "format": "columns", "colour": 1 })).is_err());
+    let refused =
+        json!({ "path": "list.txt", "min": 10, "intensity_list": { "format": "columns" } });
+    assert!(call("load_data", refused).is_err());
+    let twin = [[-1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    load(json!({ "format": "columns", "twins": [twin], "wavelength": 0.71 })).unwrap();
+    let now = shared.snapshot();
+    assert!(now.params.contains_key("g/twin2"));
+    assert_eq!(now.experiment.patterns[0].setup.lines[0].wavelength, 0.71);
+    load(json!({ "format": "columns", "min_over_sigma": 3.0 })).unwrap();
+    assert!(!shared.snapshot().params.contains_key("g/twin2"));
+
+    let shown = client.call("list_models", json!({})).unwrap();
+    let mut corrections = shown["in_use"][0]["corrections"].clone();
+    let text = corrections.to_string();
+    assert!(text.contains("loaded, "), "{text}");
+    let extinction = json!({ "phase": 0, "model": "anisotropic", "start": 0.0 });
+    let all = corrections.as_array_mut().unwrap();
+    all.push(json!({ "extinction": extinction }));
+    let weights = json!({ "shelx": { "a": 0.02 } });
+    let model = json!({ "corrections": corrections, "weighting": weights });
+    call("set_model", model).unwrap();
+    let shown = client.call("list_models", json!({})).unwrap();
+    assert_eq!(shown["in_use"][0]["weighting"]["shelx"]["a"], 0.02);
+    assert!(shared.snapshot().params.contains_key("g/extinction11"));
+
+    scale(1.5);
+    client.refine(shared.snapshot().revision);
+    let result = client.call("get_result", json!({})).unwrap();
+    let values = result["values"].as_array().unwrap();
+    let held = values[0]["held_by"][0].as_str().unwrap();
+    assert!(held.contains("1.5"), "{held}");
+    assert!(result["problems"].to_string().contains(held), "{result}");
+    scale(9.0);
+    let before = shared.snapshot();
+    client.refine(before.revision);
+    let refined = shared.snapshot();
+    assert!((refined.params["g/scale"].value - 2.0).abs() < 0.05);
+    let result = client.call("get_result", json!({})).unwrap();
+    assert!(result["values"][0].get("held_by").is_none());
+
+    let saved = json!({ "kind": "project", "path": "saved.json" });
+    client.call("export", saved).unwrap();
+    call("revert", json!({ "revision": before.revision })).unwrap();
+    assert_eq!(shared.snapshot().params, before.params);
+    call("open_project", json!({ "path": "saved.json" })).unwrap();
+    let again = shared.snapshot();
+    assert_eq!(again.params, refined.params);
+    let setup = |snapshot: &hrpd_project::Snapshot| {
+        let setup = &snapshot.experiment.patterns[0].setup;
+        let terms = setup.terms.iter().map(|term| json!(term.spec()));
+        (terms.collect::<Vec<_>>(), setup.weighting)
+    };
+    assert_eq!(setup(&again), setup(&refined));
 }
 
 /// Of a crystal, made up.
@@ -2553,5 +2648,11 @@ fn every_command_has_a_tool() {
     let base = shared.snapshot().revision;
     let saved = json!({ "base_revision": base, "path": "saved.json" });
     asked("open", "open_project", saved);
+    write("list.txt", "1 0 0 25 1\n0 1 0 36 2\n");
+    let load = json!({
+        "base_revision": shared.snapshot().revision, "pattern": "first", "path": "list.txt",
+        "intensity_list": { "format": "columns", "kind": "crystal" },
+    });
+    asked("load_intensity_list", "load_data", load);
     assert_eq!(reached, commands());
 }

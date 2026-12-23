@@ -36,14 +36,14 @@ fn revision(session: &Session) -> u64 {
 }
 
 /// Does something in the window and waits for the snapshot that it makes.
-fn changes(screen: &mut Screen, what: &str, act: impl FnOnce(&mut Screen)) {
+pub fn changes(screen: &mut Screen, what: &str, act: impl FnOnce(&mut Screen)) {
     let before = revision(screen.session());
     act(screen);
     screen.until(what, |s| revision(s.session()) > before);
     screen.harness.run_steps(3);
 }
 
-fn enters(screen: &mut Screen, field: &str, text: &str) {
+pub fn enters(screen: &mut Screen, field: &str, text: &str) {
     changes(screen, field, |s| {
         s.reach(field);
         s.enter(field, text);
@@ -51,7 +51,7 @@ fn enters(screen: &mut Screen, field: &str, text: &str) {
 }
 
 /// Opens a menu or a list and takes something in it.
-fn chooses(screen: &mut Screen, list: &str, item: &str) {
+pub fn chooses(screen: &mut Screen, list: &str, item: &str) {
     changes(screen, item, |s| {
         s.reach(list);
         s.click(list);
@@ -88,6 +88,23 @@ fn load_energies(screen: &mut Screen, file: &Path) {
     screen.settle();
     screen.enter("angle of the detector", "14");
     loads(screen, "Choose the energies…", file);
+}
+
+pub fn load_list(screen: &mut Screen, format: &str, phase: Option<&str>, file: &Path) {
+    let button = "Load a list of intensities…";
+    screen.reach(button);
+    screen.click(button);
+    screen.settle();
+    screen.reach("format of the list");
+    screen.click("format of the list");
+    screen.click(format);
+    screen.settle();
+    if let Some(phase) = phase {
+        screen.click("phase of the list");
+        screen.click_button(phase);
+        screen.settle();
+    }
+    loads(screen, "Choose the list…", file);
 }
 
 fn body(screen: &mut Screen) {
@@ -316,6 +333,12 @@ fn every_command_has_a_widget() {
 
     let session = screen.session();
     assert_every_field_was_changed(&session.view().history);
+    screen.click("pattern");
+    screen.click("first");
+    screen.settle();
+    let list = write("list.txt", "1 0 0 25 1\n0 1 0 36 2\n");
+    load_list(&mut screen, "columns h k l F² σ", Some("phase2"), &list);
+    let session = screen.session();
     for snapshot in &session.view().history {
         if let Origin::Changed(command) = &snapshot.origin {
             let command = json!(command);
@@ -373,19 +396,15 @@ fn every_correction_shape_and_background_has_a_widget() {
             s.click(&label);
         });
     };
-    let mut times = Vec::new();
     for (button, examples) in [
         ("Add correction", view::corrections()),
         ("Add part", view::background_parts()),
     ] {
         for example in examples {
             let kind = kind(&example);
-            if kind == "time_of_flight" {
-                times.push(example);
-                continue;
-            }
-            // It comes with its data.
-            if kind == "energy_dispersive" {
+            // These come with their data, and an anisotropic extinction needs a crystal.
+            let of_crystal = example["extinction"]["model"] == "anisotropic";
+            if matches!(kind, "time_of_flight" | "energy_dispersive") || of_crystal {
                 continue;
             }
             chooses(&mut screen, button, &example_name(&example));
@@ -427,17 +446,19 @@ fn every_correction_shape_and_background_has_a_widget() {
     screen.enter("angle of the bank", "90");
     screen.enter("difC of the bank", "5000");
     loads(&mut screen, "Choose the times…", &file);
-    for example in times {
-        removes(&mut screen, kind(&example));
-        chooses(&mut screen, "Add correction", &example_name(&example));
-        note(&screen);
-    }
+    note(&screen);
     let mut screen = Screen::opened("kinds", &path, SIZES[0]);
     screen.click("Model");
     let lines = (0..600).map(|i| format!("{:.2} 5\n", 20.0 + 0.1 * f64::from(i)));
     let file = folder.join("energies.xy");
     std::fs::write(&file, lines.collect::<String>()).unwrap();
     load_energies(&mut screen, &file);
+    note(&screen);
+    let file = folder.join("list.txt");
+    std::fs::write(&file, "1 0 0 25 1\n0 1 0 36 2\n").unwrap();
+    let mut screen = Screen::opened("kinds", &path, SIZES[0]);
+    screen.click("Model");
+    load_list(&mut screen, "columns h k l F² σ", None, &file);
     note(&screen);
     assert_eq!(
         reached,

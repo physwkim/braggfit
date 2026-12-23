@@ -135,11 +135,12 @@ pub fn kind(spec: &Value) -> &str {
 }
 
 /// Parts that need not be there and are one of several kinds.
-pub const PARTS: [&str; 4] = [
+pub const PARTS: [&str; 5] = [
     "/time_of_flight/absorption",
     "/time_of_flight/spectrum",
     "/energy_dispersive/absorption",
     "/energy_dispersive/spectrum",
+    "/energy_dispersive/curve",
 ];
 
 /// The kind of such a part, which is its shape where it has one.
@@ -147,6 +148,7 @@ pub fn part_kind(part: &Value) -> &str {
     match part {
         Value::Null => "none",
         Value::Array(_) => "table",
+        part if part.get("terms").is_some() => "polynomial",
         part => part["shape"].as_str().unwrap_or_else(|| kind(part)),
     }
 }
@@ -164,7 +166,7 @@ pub fn choices(label: &str) -> &'static [&'static str] {
     match label {
         "axis" => &["scattering_vector", "spindle"],
         "kind" => &["crystal", "powder"],
-        "model" => &["sabine", "empirical"],
+        "model" => &["sabine", "empirical", "anisotropic"],
         "pulse" => &["back_to_back", "ikeda_carpenter", "crossover"],
         "interpolation" => &["linear", "spline"],
         _ => &[],
@@ -201,7 +203,8 @@ mod tests {
     fn the_choices_are_those_of_the_engine() {
         let examples = view::corrections()
             .into_iter()
-            .chain(view::background_parts());
+            .chain(view::background_parts())
+            .chain([json!({ "intensities": { "kind": "crystal", "observations": [] } })]);
         for example in examples {
             for leaf in leaves(&example) {
                 let name = leaf.pointer.rsplit('/').next().unwrap();

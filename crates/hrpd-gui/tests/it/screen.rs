@@ -183,6 +183,15 @@ impl Screen {
         self.harness.step();
     }
 
+    /// The only button of that name, where other things have it too.
+    #[track_caller]
+    pub fn click_button(&mut self, label: &str) {
+        self.harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, label)
+            .click();
+        self.harness.run_steps(2);
+    }
+
     /// The only one whose name has `part` in it.
     #[track_caller]
     pub fn click_part(&mut self, part: &str) {

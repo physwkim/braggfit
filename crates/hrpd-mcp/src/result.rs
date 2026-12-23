@@ -94,6 +94,9 @@ pub struct Refined {
     pub name: String,
     pub value: f64,
     pub esd: Option<f64>,
+    /// The limits and conditions that keep it where it is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held_by: Vec<String>,
 }
 
 /// A number, which may carry its uncertainty in brackets as in 4.1569(3).
@@ -133,11 +136,11 @@ pub fn problems(report: &Report) -> Vec<String> {
         ));
     }
     for value in report.values.iter().filter(|value| value.at_bound) {
-        found.push(format!(
-            "at its bound: {} = {}",
-            value.name,
-            number(value.value)
-        ));
+        let mut text = format!("at its bound: {} = {}", value.name, number(value.value));
+        if !value.held_by.is_empty() {
+            text += &format!(", held by {}", value.held_by.join("; "));
+        }
+        found.push(text);
     }
     for (a, b) in &report.unresolved {
         found.push(format!(
@@ -154,6 +157,7 @@ impl Judged {
             name: value.name.clone(),
             value: value.value,
             esd: value.esd,
+            held_by: value.held_by.clone(),
         });
         Self {
             revision: None,

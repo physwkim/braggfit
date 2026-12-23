@@ -49,6 +49,7 @@ pub fn corrections() -> Vec<Value> {
         ] } }),
         json!({ "single": { "phase": 0, "reflections": [[1, 1, 1]] } }),
         json!({ "extinction": { "phase": 0, "model": "sabine", "start": 0.0 } }),
+        json!({ "extinction": { "phase": 0, "model": "anisotropic", "start": 0.0 } }),
         json!({ "time_of_flight": {
             "two_theta": 90.0, "dif_c": 5000.0, "pulse": "back_to_back", "relative_bins": null,
             "spectrum": null, "absorption": { "cylinder": { "mu_r": 0.1, "per_angstrom": 0.1 } },
@@ -76,6 +77,7 @@ pub fn corrections() -> Vec<Value> {
         } }),
         json!({ "energy_dispersive": {
             "two_theta": 14.0, "spectrum": null,
+            "curve": { "range": [20.0, 80.0], "terms": 4 },
             "absorption": {
                 "shape": "plate", "size_mm": 0.5, "coefficients": [[20.0, 0.5], [80.0, 0.1]],
             },
@@ -99,6 +101,10 @@ pub fn brief(spec: &impl Serialize) -> Value {
     if let Some(file) = spec.get_mut("resolution_file") {
         let lines = file["text"].as_str().map_or(0, |text| text.lines().count());
         file["text"] = json!(format!("loaded, {lines} lines"));
+    }
+    if let Some(list) = spec.get_mut("intensities") {
+        let count = list["observations"].as_array().map_or(0, Vec::len);
+        list["observations"] = json!(format!("loaded, {count} intensities"));
     }
     if let Some(Value::Object(file)) = spec.get_mut("measured") {
         for column in file.values_mut() {
@@ -142,29 +148,45 @@ pub fn brief_command(command: &Command) -> Value {
 }
 
 pub fn terms(asked: Vec<Value>, loaded: Vec<TermSpec>) -> Result<Vec<TermSpec>, String> {
-    specs(asked, loaded, "corrections", "resolution_file")
+    let from_file = [
+        ("resolution_file", &["text"][..]),
+        ("intensities", &["observations"]),
+    ];
+    specs(asked, loaded, "corrections", &from_file)
 }
 
 pub fn parts(
     asked: Vec<Value>,
     loaded: Vec<BackgroundSpec>,
 ) -> Result<Vec<BackgroundSpec>, String> {
-    specs(asked, loaded, "background", "measured")
+    let from_file = [("measured", &["two_theta", "intensity"][..])];
+    specs(asked, loaded, "background", &from_file)
 }
 
-/// `from_file` is the kind that only a file gives.
+/// `from_file` has the kinds that only a file gives, with the names of what it holds.
 fn specs<T: Serialize + DeserializeOwned>(
     asked: Vec<Value>,
     mut loaded: Vec<T>,
     what: &str,
-    from_file: &str,
+    from_file: &[(&str, &[&str])],
 ) -> Result<Vec<T>, String> {
-    let spec = |given: Value| {
-        if given.get(from_file).is_some() {
-            let same = loaded.iter().position(|spec| brief(spec) == given);
-            return same.map(|index| loaded.swap_remove(index)).ok_or_else(|| {
-                format!("{what}: `{from_file}` has to be one that list_models shows; load others by their path")
-            });
+    let spec = |mut given: Value| {
+        let kind = from_file.iter().find(|(kind, _)| given.get(kind).is_some());
+        if let Some((kind, held)) = kind {
+            let same = |spec: &T| {
+                let shown = brief(spec);
+                held.iter().all(|name| {
+                    let own = shown.get(kind).and_then(|shown| shown.get(name));
+                    own.is_some() && own == given[kind].get(name)
+                })
+            };
+            let index = loaded.iter().position(same).ok_or_else(|| {
+                format!("{what}: `{kind}` has to be one that list_models shows; load others by their path")
+            })?;
+            let mut whole = json!(loaded.swap_remove(index));
+            for name in *held {
+                given[kind][name] = whole[kind][name].take();
+            }
         }
         let spec: T =
             serde_json::from_value(given.clone()).map_err(|error| format!("{what}: {error}"))?;
@@ -176,12 +198,14 @@ fn specs<T: Serialize + DeserializeOwned>(
     asked.into_iter().map(spec).collect()
 }
 
-/// A name in `given` that is not in what was read from it.
+/// A name in `given` that is not in what was read from it. A null is the same as leaving the
+/// name out, and what is left out may be missing from what was read.
 pub fn unknown<'a>(given: &'a Value, read: &Value) -> Option<&'a str> {
     match (given, read) {
         (Value::Object(given), Value::Object(read)) => {
             given.iter().find_map(|(name, value)| match read.get(name) {
                 Some(read) => unknown(value, read),
+                None if value.is_null() => None,
                 None => Some(name.as_str()),
             })
         }
@@ -199,7 +223,15 @@ mod tests {
 
     #[test]
     fn everything_that_is_offered_is_taken() {
-        let offered = corrections();
+        let mut offered = corrections();
+        assert_eq!(
+            terms(offered.clone(), Vec::new()).unwrap().len(),
+            offered.len()
+        );
+        let bank = offered
+            .iter_mut()
+            .find_map(|spec| spec.get_mut("energy_dispersive"));
+        bank.unwrap()["curve"] = Value::Null;
         assert_eq!(
             terms(offered.clone(), Vec::new()).unwrap().len(),
             offered.len()
@@ -231,6 +263,24 @@ mod tests {
         let taken = terms(vec![shown.clone()], vec![file.clone()]).unwrap();
         assert_eq!(taken, [file]);
         assert!(terms(vec![shown], Vec::new()).is_err());
+
+        let list = json!({ "intensities": { "kind": "crystal", "observations": [
+            [{ "hkl": [1, 0, 0] }], [{ "hkl": [1, 1, 0] }],
+        ] } });
+        let list: TermSpec = serde_json::from_value(list).unwrap();
+        let mut shown = brief(&list);
+        assert_eq!(
+            shown["intensities"]["observations"],
+            "loaded, 2 intensities"
+        );
+        let same = terms(vec![shown.clone()], vec![list.clone()]).unwrap();
+        assert_eq!(json!(same), json!([list]));
+        shown["intensities"]["half_wavelength"] = json!(true);
+        let changed = terms(vec![shown.clone()], vec![list.clone()]).unwrap();
+        assert!(matches!(&changed[..], [TermSpec::Intensities(list)]
+            if list.half_wavelength && list.observations.len() == 2));
+        shown["intensities"]["observations"] = json!("loaded, 3 intensities");
+        assert!(terms(vec![shown], vec![list]).is_err());
 
         let empty = BackgroundSpec::Measured {
             two_theta: vec![1.0, 2.0],

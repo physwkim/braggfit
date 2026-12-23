@@ -2,9 +2,17 @@
 
 use hrpd_gui::window::Tab;
 
+use hrpd_engine::{Setup, TermSpec, Weighting};
+
 use crate::common::{folder, project, save};
 use crate::list;
+use crate::reach::{changes, chooses, enters, load_list};
 use crate::screen::{SIZES, Screen};
+
+fn setup(screen: &Screen) -> Setup {
+    let snapshot = &screen.session().view().snapshot;
+    snapshot.experiment.patterns[0].setup.clone()
+}
 
 /// Nothing on the screen speaks of angles, a background or a region of one.
 #[track_caller]
@@ -67,5 +75,75 @@ fn a_list_is_plotted_against_what_is_calculated() {
         for text in ["Load data…", "Remove intensities"] {
             assert!(!screen.sees(text), "{text}");
         }
+    }
+}
+
+#[test]
+fn a_list_is_loaded_refined_undone_and_reopened() {
+    for size in SIZES {
+        let folder = folder("loaded-list");
+        let (path, file) = (folder.join("start.json"), folder.join("list.txt"));
+        let project = project(60);
+        list::write(&project, &file);
+        save(&project, &path);
+        let mut screen = Screen::opened("loaded-list", &path, size);
+        screen.click("Model");
+        load_list(&mut screen, "columns h k l F² σ", None, &file);
+        screen.settle();
+        of_a_list(&screen);
+        screen.picture("list-form");
+
+        chooses(&mut screen, "weighting pattern: weighting", "SHELX");
+        enters(&mut screen, "a pattern: weights/shelx/a", "0.02");
+        let weights = setup(&screen).weighting;
+        assert!(matches!(weights, Some(Weighting::Shelx { a, .. }) if a == 0.02));
+        chooses(&mut screen, "Add correction", "extinction, anisotropic");
+        screen.settle();
+        screen.picture("list-corrections");
+        let specs = |s: &Screen| {
+            let terms = setup(s).terms;
+            terms
+                .iter()
+                .filter_map(|term| term.spec())
+                .collect::<Vec<_>>()
+        };
+        assert!(matches!(
+            specs(&screen)[..],
+            [TermSpec::Intensities(_), TermSpec::Extinction { .. }]
+        ));
+
+        screen.click("Parameters");
+        assert!(
+            screen
+                .session()
+                .view()
+                .snapshot
+                .params
+                .contains_key("g/extinction11")
+        );
+        enters(&mut screen, "g/scale value", "1.9");
+        screen.reach("refine g/scale");
+        changes(&mut screen, "state", |s| s.click("refine g/scale"));
+        let before = screen.session().view().snapshot.clone();
+        changes(&mut screen, "refinement", |s| s.click("Refine"));
+        let refined = screen.session().view().snapshot.clone();
+        assert!((refined.params["g/scale"].value - 2.0).abs() < 0.05);
+
+        let saved = folder.join("saved.json");
+        screen.pick(&saved);
+        screen.click("Save as…");
+        screen.until("file", |s| !s.session().unsaved());
+        screen.click("History");
+        changes(&mut screen, "undo", |s| {
+            s.click(&format!("snapshot {}", before.revision));
+            s.click("Go back to it");
+        });
+        assert_eq!(screen.session().view().snapshot.params, before.params);
+
+        let screen = Screen::opened("loaded-list-again", &saved, size);
+        let again = &screen.session().view().snapshot;
+        assert_eq!(again.params, refined.params);
+        assert_eq!(specs(&screen).len(), 2);
+        of_a_list(&screen);
     }
 }
