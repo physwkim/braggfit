@@ -828,6 +828,7 @@ fn excluded_points_are_in_no_curve_and_come_back() {
 
     let arguments = json!({ "from": start.revision, "to": marked });
     let compared = client.call("compare", arguments).unwrap();
+    assert_eq!(compared["units"], hrpd_project::units::NOTE);
     assert_eq!(compared["data_changed"], false);
     assert_eq!(compared["model"]["to"][0]["excluded"], regions);
 
@@ -2985,6 +2986,8 @@ fn parameters_are_listed_and_freed_by_the_steps_of_a_refinement() {
             .collect()
     };
     let all = client.call("list_parameters", json!({})).unwrap();
+    // An AI client reads what the numbers are, whatever the window calls them.
+    assert_eq!(all["units"], hrpd_project::units::NOTE);
     let mut together = Vec::new();
     for count in all["groups"].as_array().unwrap() {
         let asked = json!({ "group": count["group"] });

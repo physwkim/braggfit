@@ -9,6 +9,7 @@ use hrpd_engine::{
 };
 use hrpd_project::control::{Beside, Options};
 use hrpd_project::groups::{self, Group, group};
+use hrpd_project::units::NOTE;
 use hrpd_project::{
     Author, Caller, Command, Method, Project, ProjectError, Reply, Sequence, Snapshot, Start,
     forms, guarded,
@@ -708,6 +709,17 @@ fn answer(value: &impl Serialize) -> Answer {
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
+/// With what the names and values of its parameters are.
+fn with_units<T: Serialize>(value: &T) -> Answer {
+    #[derive(Serialize)]
+    struct Noted<'a, T> {
+        #[serde(flatten)]
+        value: &'a T,
+        units: &'static str,
+    }
+    answer(&Noted { value, units: NOTE })
+}
+
 /// A table of magnetic form factors.
 fn table(server: &Server, path: &str) -> Result<String, String> {
     let path = server.folders.input(Path::new(path));
@@ -1237,7 +1249,8 @@ impl Server {
             let counts = groups::counts(experiment, &snapshot.params);
             let groups: Vec<_> = counts.iter().filter(|c| c.parameters > 0).collect();
             answer(&json!({
-                "revision": snapshot.revision, "groups": groups, "parameters": list,
+                "revision": snapshot.revision, "units": NOTE, "groups": groups,
+                "parameters": list,
             }))
         })
         .await
@@ -1699,7 +1712,7 @@ impl Server {
         Parameters(asked): Parameters<Which>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(move |server| {
-            answer(&found(&server.project()?, asked.job, asked.revision)?.judged)
+            with_units(&found(&server.project()?, asked.job, asked.revision)?.judged)
         })
         .await
     }
@@ -1740,7 +1753,7 @@ impl Server {
                 shown(&project, Some(asked.from))?,
                 shown(&project, Some(asked.to))?,
             );
-            answer(&compare(&from, &to))
+            with_units(&compare(&from, &to))
         })
         .await
     }
