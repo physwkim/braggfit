@@ -834,6 +834,26 @@ fn an_overall_b_and_the_wavelength_of_a_line_are_added_and_refined() {
     assert!(row["value"].as_f64().unwrap().abs() < 0.2, "{row}");
 }
 
+#[test]
+fn a_smallest_spacing_takes_the_marks_below_it_away() {
+    let project = project(600, 30);
+    let place = Place::new("smallest", Some(project.clone()));
+    let spacings = || {
+        let snapshot = project.snapshot();
+        let rows = view::mark_rows(&snapshot, &snapshot.params, "pattern", [0.0, 170.0]).unwrap();
+        rows[0].marks.iter().map(|mark| mark.d).collect::<Vec<_>>()
+    };
+    let before = spacings();
+    let asked = json!({
+        "base_revision": 0,
+        "corrections": [{ "smallest_spacing": { "phase": 0, "d": 2.0 } }],
+    });
+    place.client().call("set_model", asked).unwrap();
+    let kept: Vec<f64> = before.iter().copied().filter(|d| *d >= 2.0).collect();
+    assert!(!kept.is_empty() && kept.len() < before.len());
+    assert_eq!(spacings(), kept);
+}
+
 /// By hand: the background is that of the data and the scale is held at 1.6 where they have 2, so
 /// that every line has 2 / 1.6 of its calculated intensity, and R is (2 - 1.6) / 2.
 #[test]

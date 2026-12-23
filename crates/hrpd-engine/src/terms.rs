@@ -189,6 +189,11 @@ pub enum TermSpec {
     LineWavelength {
         line: usize,
     },
+    /// [`SmallestSpacing::new`]
+    SmallestSpacing {
+        phase: usize,
+        d: f64,
+    },
     /// `pattern/U2`, `pattern/V2` and `pattern/W2`, which add to U, V and W for the second of
     /// [`Setup::lines`], `line` = 1, and so on.
     LineWidths {
@@ -298,6 +303,9 @@ impl TermSpec {
             Self::Pitschke { c, tau } => Arc::new(Pitschke { c, tau }),
             Self::Wavelength => Arc::new(Wavelength),
             Self::LineWavelength { line } => Arc::new(LineWavelength { line }),
+            Self::SmallestSpacing { phase: index, d } => {
+                Arc::new(SmallestSpacing::new(index, phase(index)?, d)?)
+            }
             Self::LineWidths { line } => Arc::new(LineWidths { line }),
             Self::Offset { radius_mm } => Arc::new(Offset::new(radius_mm)?),
             Self::March {
@@ -1108,6 +1116,50 @@ impl Term for LineWavelength {
 
     fn spec(&self) -> Option<TermSpec> {
         Some(TermSpec::LineWavelength { line: self.line })
+    }
+}
+
+/// Leaves the reflections of a phase with a spacing below `d` (Å) out of the pattern.
+#[derive(Debug)]
+pub struct SmallestSpacing {
+    phase: usize,
+    d: f64,
+}
+
+impl SmallestSpacing {
+    /// `index` is the position of `phase` in [`Setup::phases`].
+    pub fn new(index: usize, phase: &Phase, d: f64) -> Result<Self, EngineError> {
+        if !(d.is_finite() && d > 0.0) {
+            return Err(EngineError::Unsupported(format!(
+                "{}: a smallest d of {d} Å; it has to be above zero",
+                phase.name
+            )));
+        }
+        Ok(Self { phase: index, d })
+    }
+
+    /// What `setup` has for the phase at `index`.
+    #[must_use]
+    pub fn of(setup: &Setup, index: usize) -> Option<f64> {
+        let specs = setup.terms.iter().filter_map(|term| term.spec());
+        let own = specs.filter_map(|spec| match spec {
+            TermSpec::SmallestSpacing { phase, d } if phase == index => Some(d),
+            _ => None,
+        });
+        own.reduce(f64::max)
+    }
+}
+
+impl Term for SmallestSpacing {
+    fn parameters(&self) -> Vec<Parameter> {
+        Vec::new()
+    }
+
+    fn spec(&self) -> Option<TermSpec> {
+        Some(TermSpec::SmallestSpacing {
+            phase: self.phase,
+            d: self.d,
+        })
     }
 }
 

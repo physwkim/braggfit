@@ -203,6 +203,7 @@ fn of_term<'a>(term: &'a mut TermSpec, phases: &[String]) -> Vec<Slot<'a>> {
         TermSpec::Extinction { .. }
         | TermSpec::Wavelength
         | TermSpec::LineWavelength { .. }
+        | TermSpec::SmallestSpacing { .. }
         | TermSpec::LineWidths { .. }
         | TermSpec::Offset { .. }
         | TermSpec::Harmonics { .. }

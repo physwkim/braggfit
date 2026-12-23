@@ -458,7 +458,8 @@ struct SetModel {
     /// exp(-2B sin²θ/λ²), below 0 where the atoms were given too much, and not to be told from the
     /// uiso of all atoms freed with it. `line_wavelength` gives the second line or a later one a
     /// wavelength of its own (`line` 1 is `pattern/wavelength2`), which stays where
-    /// `pattern/wavelength` moves the others. `single` with `of_axis` true has its shift and
+    /// `pattern/wavelength` moves the others. `smallest_spacing` leaves the reflections of a phase
+    /// with a spacing below `d` (Å) out of this pattern. `single` with `of_axis` true has its shift and
     /// widths in µs or keV, for a time-of-flight or an energy-dispersive pattern; without, in
     /// degrees 2θ. A `form` of `correlated_strain`
     /// has the coefficients of h², k², l², kl, hl and hk in what 1/d² (Å⁻²) gains by one unit of

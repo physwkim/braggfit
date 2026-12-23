@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Component, Control, Experiment, IntensityList, Outcome, Params, Phase, Setup, State, lebail,
-    rietveld,
+    Component, Control, Experiment, IntensityList, Outcome, Params, Phase, Setup, SmallestSpacing,
+    State, lebail, rietveld,
 };
 use hrpd_io::Pattern;
 use hrpd_project::{Snapshot, guarded};
@@ -317,6 +317,12 @@ pub fn marks(
     };
     let within = |mark: &Mark| (from..=to).contains(&mark.two_theta);
     let [shortest, longest] = places.spacings([from, to])?;
+    let index = setup.phases.iter().position(|own| own.name == phase.name);
+    let least = index.and_then(|index| SmallestSpacing::of(setup, index));
+    let shortest = least.map_or(shortest, |d| shortest.max(d * (1.0 - 1.0e-9)));
+    if shortest >= longest {
+        return Ok(Vec::new());
+    }
     if scattering == Scattering::Magnetic {
         let Some(own) = &phase.magnetic else {
             return Ok(Vec::new());

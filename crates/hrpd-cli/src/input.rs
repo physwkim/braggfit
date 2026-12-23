@@ -12,8 +12,9 @@ use hrpd_engine::{
     ListKind, Listing, Magnetic, MagneticLines, March, Measured, Member, Modulated, Offset,
     OverallDisplacement, PeakShape, Phase, Pitschke, Plate, Points, PulseShape, Quantity,
     Radiation, ResolutionFile, Restraint, Roughness, Sampling, SatelliteSize, ScatteringLength,
-    Setup, Single, Size, SizeShape, SpecimenShape, SpectrumCurve, Spherical, SphericalAxes, State,
-    Strain, StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls, Wavelength, Weighting,
+    Setup, Single, Size, SizeShape, SmallestSpacing, SpecimenShape, SpectrumCurve, Spherical,
+    SphericalAxes, State, Strain, StrainComponent, Term, TermSpec, TextureAxis, TimeOfFlight, Tls,
+    Wavelength, Weighting,
 };
 use hrpd_io::{Intensities, Loaded, Pattern};
 use hrpd_project::magnetic::form_factor;
@@ -353,6 +354,22 @@ struct Own<'a> {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum SmallestD {
+    All(f64),
+    ByPhase(BTreeMap<String, f64>),
+}
+
+impl SmallestD {
+    fn of(&self, phase: &str) -> Option<f64> {
+        match self {
+            Self::All(d) => Some(*d),
+            Self::ByPhase(given) => given.get(phase).copied(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Data {
     file: PathBuf,
@@ -368,6 +385,8 @@ struct Data {
     /// 2θ regions left out of the fit, `low <= 2θ <= high`.
     #[serde(default)]
     excluded: Vec<[f64; 2]>,
+    /// Å, of all phases or by phase: the reflections with a smaller one are left out of the pattern.
+    smallest_d: Option<SmallestD>,
     /// `"sqrt"`, `"unit"`, `"likelihood"` or `{ shelx = { a = …, b = …, f = … } }`.
     weighting: Option<Weighting>,
     /// See [`Input::without_data`].
@@ -1331,6 +1350,7 @@ impl Input {
             max: None,
             excluded: Vec::new(),
             weighting: Some(Weighting::Unit),
+            smallest_d: None,
             absent: true,
         });
         self
@@ -1409,6 +1429,10 @@ impl Input {
             if let Some(order) = entry.texture_order.filter(|_| has_texture) {
                 let texture = Harmonics::new(index, phase, order, axis("texture_order")?)?;
                 terms.push(Arc::new(texture));
+            }
+            let smallest = own.data.smallest_d.as_ref();
+            if let Some(d) = smallest.and_then(|given| given.of(&entry.name)) {
+                terms.push(Arc::new(SmallestSpacing::new(index, phase, d)?));
             }
             if !has_lines {
                 phase.own_widths = false;
@@ -1495,6 +1519,17 @@ impl Input {
             let without = entry.magnetic.is_some() && phase.magnetic.is_none();
             if has_lines && entry.satellite_widths && !without {
                 terms.push(Arc::new(SatelliteSize::new(index, phase)?));
+            }
+        }
+        if let Some(given) = &own.data.smallest_d {
+            if list.is_some() {
+                return Err("smallest_d is for a pattern, not for a list of intensities".into());
+            }
+            if let SmallestD::ByPhase(given) = given
+                && let Some(name) =
+                    (given.keys()).find(|name| !phases.iter().any(|phase| phase.name == **name))
+            {
+                return Err(format!("smallest_d: no phase is named {name}").into());
             }
         }
         for name in own.anomalous.into_iter().flat_map(BTreeMap::keys) {
@@ -2734,6 +2769,33 @@ mod tests {
             input.free_stage(&project, stage)?;
         }
         Ok(project)
+    }
+
+    #[test]
+    fn a_pattern_takes_a_smallest_d_for_all_phases_or_by_phase() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let given = |entry: &str| {
+            let text = TWO.replacen(
+                "sampling = \"point\"",
+                &format!("sampling = \"point\"\nsmallest_d = {entry}"),
+                1,
+            );
+            let project = toml::from_str::<Input>(&text)?.project(&directory)?;
+            let snapshot = project.snapshot();
+            let patterns = snapshot.experiment.patterns.iter();
+            let found = patterns.map(|member| SmallestSpacing::of(&member.setup, 0));
+            Ok::<_, Error>(found.collect::<Vec<_>>())
+        };
+        for entry in ["1.5", "{ g = 1.5 }"] {
+            assert_eq!(given(entry).unwrap(), [Some(1.5), None]);
+        }
+        let told = given("{ other = 1.5 }").unwrap_err().to_string();
+        assert!(
+            told.contains("smallest_d: no phase is named other"),
+            "{told}"
+        );
+        let told = given("0.0").unwrap_err().to_string();
+        assert!(told.contains("a smallest d of 0 Å"), "{told}");
     }
 
     #[test]

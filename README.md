@@ -84,6 +84,10 @@ as the size of one count. The output then has the deviance.
 `excluded = [[20.0, 21.5], [35.2, 35.6]]` under `[data]` leaves out the points of these 2θ regions, both limits
 included. They stay in the project, count nowhere, and come back when the region is taken out.
 
+`smallest_d = 1.5` under `[data]` leaves the reflections with a spacing below 1.5 Å out of this pattern, and
+`smallest_d = { name = 2.14 }` only those of that phase, satellites included. The cell given for the phase decides, so that
+none comes or goes while the cell is refined. In the project it is the correction `smallest_spacing`.
+
 The axis of a pattern of times of flight is the time in µs everywhere: excluded regions, bin width, nodes of the
 background, plots and exports. A pattern of angles becomes one of times in one step, with the file and its detector bank:
 "Load times of flight…" in the step Data, or `load_data` with `time_of_flight` by MCP. The phases with their parameters stay

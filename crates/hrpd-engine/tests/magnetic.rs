@@ -5,9 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrpd_engine::{
-    Amount, BasisVector, FourierMoment, Line, Listed, Listing, Magnetic, MagneticAtom,
-    MagneticFormFactor, MagneticSite, Moments, Phase, RadialTerm, Radiation, Sampling, Setup,
-    Single, Weighting, calculate, initial_parameters,
+    Amount, BasisVector, Experiment, FourierMoment, Line, Listed, Listing, Magnetic, MagneticAtom,
+    MagneticFormFactor, MagneticSite, Member, Moments, Params, Phase, RadialTerm, Radiation,
+    Sampling, Setup, Single, SmallestSpacing, Weighting, calculate, initial_parameters,
+    observed_intensities,
 };
 use hrpd_io::Pattern;
 
@@ -538,4 +539,52 @@ fn a_changed_field_of_a_phase_shows_in_its_fields() {
     let changed = bare.iter().zip(&own).filter(|(bare, own)| bare != own);
     let changed: Vec<&str> = changed.map(|(_, own)| own.0).collect();
     assert_eq!(changed, ["magnetic"]);
+}
+
+/// d and hkl of the reflections in each pattern.
+fn listed(experiment: &Experiment, params: &Params) -> Vec<Vec<(f64, [f64; 3])>> {
+    let observed = observed_intensities(experiment, params, &[]).unwrap();
+    let lists = observed.into_iter().map(|own| own.reflections);
+    lists
+        .map(|own| own.into_iter().map(|r| (r.d, r.hkl)).collect())
+        .collect()
+}
+
+#[test]
+fn a_smallest_spacing_is_for_one_pattern_and_for_satellites_too() {
+    let phase = with_magnetic_axes([0.0, 0.5, 0.0], &[]);
+    let limit = 2.99;
+    let mut short = setup(phase.clone());
+    short.terms = vec![Arc::new(SmallestSpacing::new(0, &phase, limit).unwrap())];
+    let member = |name: &str, setup| Member {
+        name: name.into(),
+        weight: 1.0,
+        setup,
+    };
+    let experiment = Experiment {
+        patterns: vec![member("all", setup(phase.clone())), member("short", short)],
+        restraints: Vec::new(),
+        bodies: Vec::new(),
+    };
+    let mut params = initial_parameters(&experiment).unwrap();
+    let lists = listed(&experiment, &params);
+    let above: Vec<_> = (lists[0].iter().copied())
+        .filter(|(d, _)| *d >= limit)
+        .collect();
+    assert!(above.len() < lists[0].len());
+    assert_eq!(lists[1], above);
+    let is_satellite = |(_, hkl): &(f64, [f64; 3])| hkl[1].fract() != 0.0;
+    assert!(above.iter().any(is_satellite) && !above.iter().all(is_satellite));
+
+    // The cell of the phase decides, whatever the refined one is.
+    params.get_mut("g/a").unwrap().value *= 0.98;
+    params.get_mut("g/b").unwrap().value *= 0.98;
+    params.get_mut("g/c").unwrap().value *= 0.98;
+    let moved = &listed(&experiment, &params)[1];
+    let indices = |list: &[(f64, [f64; 3])]| list.iter().map(|(_, hkl)| *hkl).collect::<Vec<_>>();
+    assert_eq!(indices(moved), indices(&above));
+
+    for d in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(SmallestSpacing::new(0, &phase, d).is_err(), "{d}");
+    }
 }
